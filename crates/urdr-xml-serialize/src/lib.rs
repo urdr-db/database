@@ -7,6 +7,8 @@
 //! implemented, without indentation or character maps; the others report
 //! `SEPM0016`. [`canonical`] writes a node as Canonical XML 1.1 (with
 //! comments), for comparing documents in round-trip tests.
+//! [`write_events`] writes parser events back as the markup the author
+//! wrote, for returning stored documents (invariant 21).
 //!
 //! # Where Urdr differs from the specification
 //!
@@ -19,10 +21,12 @@
 #![deny(missing_docs)]
 
 mod canonical;
+mod events;
 mod json;
 mod xml;
 
 pub use canonical::canonical;
+pub use events::write_events;
 pub use urdr_xdm::{XdmError, XdmResult};
 
 use urdr_xdm::Sequence;

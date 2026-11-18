@@ -38,3 +38,16 @@ declaration or DOCTYPE, `<a></a>` for empty elements, attributes sorted,
 namespace declarations only where they change, and fixed escaping. Two
 documents are "canonical-equal" when this gives the same string; the
 round-trip tests compare documents this way.
+
+## Writing stored documents back (`write_events`)
+
+A stored document must come back as its author wrote it (invariant 21).
+The node store keeps the parser's events, and `write_events` turns them
+back into text. It writes `&eacute;` as `&eacute;` (not `é`), keeps CDATA
+sections and the DOCTYPE with its internal subset, leaves out attributes
+the DTD filled in, keeps `<a/>` as `<a/>` and writes `>` in text as is.
+
+The only differences from the original file are whitespace the parser
+never reports: inside tags (`<a  b="1" >`) and between the nodes outside
+the document element, where a line feed is written. The output parses to
+the same events and is canonical-equal to the original.
