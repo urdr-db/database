@@ -58,6 +58,10 @@ These hold at all times. A change that would break one is out of scope for a wor
 19. Library crates do not panic on bad input. They return errors. `unwrap` is for tests and proven-unreachable cases with a comment.
 20. Public APIs of layer 6 and below are documented. `urdr-engine` is marked unstable until 1.0.
 
+### Data fidelity
+21. A stored document round-trips exactly: processing instructions (`xml-model`, `xml-stylesheet`), comments, `xsi:` attributes, namespace declarations and prefixes, and all whitespace in mixed content come back as stored. Tests compare canonical XML. Normalization (accent folding, whitespace collapsing, case) happens only in index keys and query functions, never in stored data.
+22. Documents in different namespaces, including root elements in no namespace that reuse TEI element names, coexist in one database. Index rules match on namespace URI and local name.
+
 ## Versioned surfaces
 
 | Surface | How it is versioned |

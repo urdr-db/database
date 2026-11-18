@@ -1,0 +1,1 @@
+- `urdr-io`: `Fs` and `File` traits with owned 4096-aligned buffers, the portable thread-pool backend with direct I/O, durable flush per platform and poisoning after a failed flush, and the shared I/O test suite (`testsuite` feature) (P0-15, part 1). See `docs/storage/io.md`.

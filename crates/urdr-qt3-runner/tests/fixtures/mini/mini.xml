@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<test-set xmlns="http://www.w3.org/2010/09/qt-fots-catalog" name="mini">
+  <description>Fixture for runner tests. Queries are understood by the fake processor only.</description>
+  <dependency type="spec" value="XP31+ XQ31+"/>
+  <test-case name="true-pass">
+    <description/><created by="t" on="2026-11-18"/>
+    <environment ref="empty"/>
+    <test>true</test>
+    <result><assert-true/></result>
+  </test-case>
+  <test-case name="count-fail">
+    <description/><created by="t" on="2026-11-18"/>
+    <test>items:2</test>
+    <result><assert-count>3</assert-count></result>
+  </test-case>
+  <test-case name="error-pass">
+    <description/><created by="t" on="2026-11-18"/>
+    <test>error:err:XPTY0004</test>
+    <result><any-of><assert-empty/><error code="XPTY0004"/></any-of></result>
+  </test-case>
+  <test-case name="error-wildcard">
+    <description/><created by="t" on="2026-11-18"/>
+    <test>error:err:FOAR0001</test>
+    <result><error code="*"/></result>
+  </test-case>
+  <test-case name="string-normalised">
+    <description/><created by="t" on="2026-11-18"/>
+    <test>string: a   b </test>
+    <result><all-of><assert-string-value normalize-space="true">a b</assert-string-value><not><assert-empty/></not></all-of></result>
+  </test-case>
+  <test-case name="xpath-check">
+    <description/><created by="t" on="2026-11-18"/>
+    <test>items:1</test>
+    <result><assert-eq>1</assert-eq></result>
+  </test-case>
+  <test-case name="xpath-check-fails">
+    <description/><created by="t" on="2026-11-18"/>
+    <test>items:1</test>
+    <result><assert-eq>2</assert-eq></result>
+  </test-case>
+  <test-case name="needs-feature">
+    <description/><created by="t" on="2026-11-18"/>
+    <dependency type="feature" value="schemaImport"/>
+    <test>true</test>
+    <result><assert-true/></result>
+  </test-case>
+  <test-case name="needs-missing-feature">
+    <description/><created by="t" on="2026-11-18"/>
+    <dependency type="feature" value="staticTyping" satisfied="false"/>
+    <test>true</test>
+    <result><assert-true/></result>
+  </test-case>
+  <test-case name="xquery-only-old">
+    <description/><created by="t" on="2026-11-18"/>
+    <dependency type="spec" value="XQ10"/>
+    <test>true</test>
+    <result><assert-true/></result>
+  </test-case>
+  <test-case name="panics">
+    <description/><created by="t" on="2026-11-18"/>
+    <test>panic</test>
+    <result><assert-true/></result>
+  </test-case>
+</test-set>

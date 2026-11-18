@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Downloads the W3C QT3 test suite at the pinned commit into testdata/qt3/.
+#
+# The commit lives in crates/urdr-qt3-runner/qt3-commit.txt. Set
+# URDR_QT3_DIR to download somewhere else. The suite is never committed.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+commit="$(tr -d '[:space:]' < "$root/crates/urdr-qt3-runner/qt3-commit.txt")"
+dest="${URDR_QT3_DIR:-$root/testdata/qt3}"
+marker="$dest/.urdr-commit"
+
+if [ -f "$marker" ] && [ "$(tr -d '[:space:]' < "$marker")" = "$commit" ]; then
+  echo "QT3 suite already at $commit in $dest"
+  exit 0
+fi
+
+echo "Fetching QT3 suite at $commit into $dest"
+rm -rf "$dest"
+mkdir -p "$dest"
+# core.autocrlf=false keeps query files byte-identical on Windows.
+git -c init.defaultBranch=main -C "$dest" init -q
+git -C "$dest" -c core.autocrlf=false fetch -q --depth 1 https://github.com/w3c/qt3tests.git "$commit"
+git -C "$dest" -c core.autocrlf=false -c advice.detachedHead=false checkout -q FETCH_HEAD
+rm -rf "$dest/.git"
+echo "$commit" > "$marker"
+echo "Done."

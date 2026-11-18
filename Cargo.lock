@@ -797,6 +797,10 @@ version = "0.0.0"
 [[package]]
 name = "urdr-io"
 version = "0.0.0"
+dependencies = [
+ "libc",
+ "urdr-io",
+]
 
 [[package]]
 name = "urdr-nodestore"
@@ -818,6 +822,11 @@ dependencies = [
 [[package]]
 name = "urdr-qt3-runner"
 version = "0.0.0"
+dependencies = [
+ "quick-xml",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "urdr-security"
@@ -846,6 +855,10 @@ dependencies = [
 [[package]]
 name = "urdr-storage-mem"
 version = "0.0.0"
+dependencies = [
+ "urdr-storage-api",
+ "urdr-storage-mem",
+]
 
 [[package]]
 name = "urdr-storage-page"
