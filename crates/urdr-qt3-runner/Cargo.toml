@@ -12,3 +12,4 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+quick-xml = "0.41.0"
