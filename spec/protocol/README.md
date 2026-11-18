@@ -166,7 +166,7 @@ Each resource request runs in its own transaction, committed before the server a
 | `urdr:RES0003` | Invalid database, collection or document name | no |
 | `urdr:DOC0001` | Document is not well-formed XML or breaks a parser limit | no |
 | `urdr:PERM0001` | The user lacks the permission for this operation | no |
-| `urdr:IMPL0001` | The feature is not implemented in this server build | no |
+| `urdr:NIMP0001` | The query or request uses a feature not implemented in this server build | no |
 
 After a fatal error, the server sends `Goodbye` (reason `PROTOCOL_ERROR`, or `NORMAL` after an authentication failure) and closes the connection.
 
