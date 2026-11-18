@@ -1,0 +1,9 @@
+/target
+**/node_modules
+**/dist
+*.swp
+.DS_Store
+.idea/
+.vscode/
+/testdata/qt3/
+/testdata/xslt30/
