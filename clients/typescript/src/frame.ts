@@ -1,0 +1,140 @@
+/**
+ * Ratatoskr frame codec. The frame header is defined in
+ * `spec/protocol/README.md`; message bodies are generated from
+ * `spec/protocol/proto` into `src/gen` (run `npm run generate`).
+ */
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import type { DescMessage, MessageInitShape, MessageShape } from "@bufbuild/protobuf";
+import * as v1 from "./gen/urdr/ratatoskr/v1/ratatoskr_pb.js";
+
+export { v1 };
+
+/** Bytes of header after the length prefix: type, flags, request id. */
+export const HEADER_LEN = 6;
+/** Bytes of the big-endian length prefix. */
+export const LENGTH_PREFIX_LEN = 4;
+/** Payload limit when the peer announces none: 16 MiB. */
+export const DEFAULT_MAX_FRAME_SIZE = 16 * 1024 * 1024;
+/** Payload limit before the handshake has negotiated one: 64 KiB. */
+export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
+/** The highest protocol version this client implements. */
+export const PROTOCOL_VERSION = { major: 1, minor: 0 } as const;
+
+/** Message schema for each frame type. */
+export const MESSAGE_SCHEMAS = {
+  [v1.FrameType.HELLO]: v1.HelloSchema,
+  [v1.FrameType.WELCOME]: v1.WelcomeSchema,
+  [v1.FrameType.AUTH_START]: v1.AuthStartSchema,
+  [v1.FrameType.AUTH_CHALLENGE]: v1.AuthChallengeSchema,
+  [v1.FrameType.AUTH_RESPONSE]: v1.AuthResponseSchema,
+  [v1.FrameType.READY]: v1.ReadySchema,
+  [v1.FrameType.GOODBYE]: v1.GoodbyeSchema,
+  [v1.FrameType.EXECUTE]: v1.ExecuteSchema,
+  [v1.FrameType.RESULT_CHUNK]: v1.ResultChunkSchema,
+  [v1.FrameType.RESULT_END]: v1.ResultEndSchema,
+  [v1.FrameType.CANCEL]: v1.CancelSchema,
+  [v1.FrameType.ERROR]: v1.ErrorSchema,
+} as const;
+
+type Schemas = typeof MESSAGE_SCHEMAS;
+/** A frame type that carries a message. */
+export type MessageFrameType = keyof Schemas;
+
+/** A decoded frame. `message` matches `type`. */
+export type Frame = {
+  [T in MessageFrameType]: {
+    type: T;
+    flags: number;
+    requestId: number;
+    message: MessageShape<Schemas[T]>;
+  };
+}[MessageFrameType];
+
+/** Error codes in the `urn:urdr:errors` namespace for frame problems. */
+export type ProtocolErrorCode = "PROT0002" | "PROT0003" | "PROT0004";
+
+export class ProtocolError extends Error {
+  constructor(
+    readonly code: ProtocolErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ProtocolError";
+  }
+}
+
+function schemaFor(type: number): DescMessage {
+  const schema = (MESSAGE_SCHEMAS as Record<number, DescMessage | undefined>)[type];
+  if (schema === undefined) {
+    throw new ProtocolError("PROT0003", `unknown frame type ${type}`);
+  }
+  return schema;
+}
+
+/** Encodes a frame. Throws if the payload exceeds `maxPayload`. */
+export function encodeFrame(frame: Frame, maxPayload: number = DEFAULT_MAX_FRAME_SIZE): Uint8Array {
+  const payload = toBinary(schemaFor(frame.type), frame.message);
+  if (payload.length > maxPayload) {
+    throw new ProtocolError(
+      "PROT0004",
+      `frame payload of ${payload.length} bytes exceeds the limit of ${maxPayload} bytes`,
+    );
+  }
+  const out = new Uint8Array(LENGTH_PREFIX_LEN + HEADER_LEN + payload.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, HEADER_LEN + payload.length);
+  view.setUint8(4, frame.type);
+  view.setUint8(5, frame.flags);
+  view.setUint32(6, frame.requestId);
+  out.set(payload, LENGTH_PREFIX_LEN + HEADER_LEN);
+  return out;
+}
+
+/**
+ * Decodes one frame from the start of `buf`. Returns `undefined` if `buf` does
+ * not yet hold a whole frame, otherwise the frame and the bytes it used.
+ */
+export function decodeFrame(
+  buf: Uint8Array,
+  maxPayload: number = DEFAULT_MAX_FRAME_SIZE,
+): { frame: Frame; used: number } | undefined {
+  if (buf.length < LENGTH_PREFIX_LEN) return undefined;
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const length = view.getUint32(0);
+  if (length < HEADER_LEN) {
+    throw new ProtocolError("PROT0002", `frame length ${length} is shorter than the ${HEADER_LEN}-byte header`);
+  }
+  const payloadLen = length - HEADER_LEN;
+  if (payloadLen > maxPayload) {
+    throw new ProtocolError(
+      "PROT0004",
+      `frame payload of ${payloadLen} bytes exceeds the limit of ${maxPayload} bytes`,
+    );
+  }
+  const used = LENGTH_PREFIX_LEN + length;
+  if (buf.length < used) return undefined;
+  const type = view.getUint8(4);
+  const flags = view.getUint8(5);
+  if (flags !== 0) {
+    throw new ProtocolError("PROT0003", `reserved frame flags set: 0x${flags.toString(16).padStart(2, "0")}`);
+  }
+  const requestId = view.getUint32(6);
+  const schema = schemaFor(type);
+  let message;
+  try {
+    message = fromBinary(schema, buf.subarray(LENGTH_PREFIX_LEN + HEADER_LEN, used));
+  } catch (e) {
+    throw new ProtocolError("PROT0002", `malformed payload for frame type ${type}: ${String(e)}`);
+  }
+  return { frame: { type, flags, requestId, message } as Frame, used };
+}
+
+/** Builds a frame with no flags set. */
+export function frame<T extends MessageFrameType>(
+  type: T,
+  requestId: number,
+  init?: MessageInitShape<Schemas[T]>,
+): Frame {
+  const schema: DescMessage = MESSAGE_SCHEMAS[type];
+  return { type, flags: 0, requestId, message: create(schema, init as never) } as Frame;
+}

@@ -7,3 +7,4 @@
 .vscode/
 /testdata/qt3/
 /testdata/xslt30/
+**/build-test

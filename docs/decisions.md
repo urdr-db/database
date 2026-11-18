@@ -21,3 +21,4 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 15 | AI features | Vector index in Phase 3; no MCP server |
 | 16 | Platforms | Linux, macOS and Windows supported equally at 1.0 |
 | 17 | Name | Urdr; wire protocol "Ratatoskr", security layer "Heimdall" |
+| 18 | Protocol schema format | Protocol Buffers for Ratatoskr message bodies (prost + protox in Rust, protobuf-es in TypeScript); see `spec/protocol/schema-format.md` |

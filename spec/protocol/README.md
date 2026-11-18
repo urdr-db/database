@@ -1,38 +1,153 @@
-# Ratatoskr wire protocol
+# Ratatoskr wire protocol, version 1.0
 
-Status: draft outline. The message schema format and full message definitions are work package P0-19 and need the maintainer's approval.
+Status: **draft for maintainer review** (work package P0-19). Nothing here is stable until the maintainer approves it.
 
 Licensed under Apache-2.0 (see `spec/LICENSE`) so that anyone can implement a client.
 
-## Transport
+Contents of this directory:
 
-- TCP with mandatory TLS 1.3 on its own port. WebSocket carrying the same frames for browsers.
-- Plaintext only on localhost when explicitly enabled.
-
-## Frames
-
-Every frame is length-prefixed:
-
-| Field | Size | Meaning |
-| --- | --- | --- |
-| length | u32, big-endian | Bytes that follow |
-| type | u8 | Message type |
-| flags | u8 | More-to-follow, compressed, and so on |
-| request id | u32 | Correlates responses to requests; many requests share one connection |
-| payload | length - 6 bytes | Message body |
-
-## Message groups
-
-| Group | Messages |
+| Path | What it is |
 | --- | --- |
-| Session | `Hello` (protocol version, features), `Auth` (SCRAM-SHA-256 or token), `Ready`, `Goodbye` |
-| Query | `Prepare`, `Execute` (query, external variables, options such as `version` and output method), `ResultChunk`, `Cancel`, `Cursor` (fetch next page) |
-| Transactions | `Begin` (isolation), `Commit`, `Rollback` |
-| Resources | `Store`, `Retrieve`, `Delete`, `List` |
-| Admin | database, collection, index, user and grant commands |
-| Events | `Subscribe` / `Event` for change streams |
-| Errors | `Error` with W3C error code, message and source span |
+| `README.md` | This specification: transport, framing, message flow, errors, versioning |
+| `schema-format.md` | Why message bodies use Protocol Buffers, with the options that were weighed |
+| `proto/urdr/ratatoskr/v1/ratatoskr.proto` | The normative message schema |
+| `test-vectors/v1.json` | Shared test vectors: every conforming codec must produce and accept these exact bytes |
 
-## Versioning
+The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
-The client sends the major and minor versions it supports in `Hello`; the server picks the highest common one. Within a major version, changes are additive only.
+## 1. Transport
+
+- TCP with mandatory TLS 1.3, default port **7878**, ALPN protocol id `ratatoskr/1`.
+- WebSocket for browsers, subprotocol `ratatoskr.v1`. Each WebSocket binary message carries exactly one frame, including its length prefix.
+- Plaintext TCP only on a loopback address and only when the server is explicitly configured for it.
+
+## 2. Frames
+
+Every message travels in one frame. All integers in the header are big-endian.
+
+| Offset | Field | Size | Meaning |
+| --- | --- | --- | --- |
+| 0 | length | u32 | Bytes that follow this field: `6 + payload length` |
+| 4 | type | u8 | Which message the payload holds (`FrameType` in the schema) |
+| 5 | flags | u8 | Reserved. MUST be 0 in 1.0; a receiver MUST reject a frame with any flag set |
+| 6 | request id | u32 | 0 for session frames; otherwise correlates a request with its responses |
+| 10 | payload | length - 6 | The message body, encoded as the Protocol Buffers message for `type` |
+
+Frame types:
+
+| Type | Message | Direction | Request id |
+| --- | --- | --- | --- |
+| 1 | `Hello` | client → server | 0 |
+| 2 | `Welcome` | server → client | 0 |
+| 3 | `AuthStart` | client → server | 0 |
+| 4 | `AuthChallenge` | server → client | 0 |
+| 5 | `AuthResponse` | client → server | 0 |
+| 6 | `Ready` | server → client | 0 |
+| 7 | `Goodbye` | either | 0 |
+| 16 | `Execute` | client → server | client-chosen, non-zero |
+| 17 | `ResultChunk` | server → client | that of the `Execute` |
+| 18 | `ResultEnd` | server → client | that of the `Execute` |
+| 19 | `Cancel` | client → server | that of the request to cancel |
+| 127 | `Error` | server → client | that of the failed request, or 0 |
+
+Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 48–63 (resources), 64–95 (admin) and 96–111 (change streams) are reserved for later packages.
+
+A receiver MUST treat these as protocol errors: a length below 6, an unknown type, a set flag, a payload that does not decode as the message for its type, and a payload larger than the limit it announced.
+
+### Frame size limits
+
+Each side announces the largest payload it accepts (`Hello.max_frame_size`, `Welcome.max_frame_size`; 0 means 16 MiB). A sender MUST NOT exceed the peer's limit. Until `Welcome` has been received, both sides use 64 KiB. A receiver checks the limit as soon as it has read the length prefix, so it never buffers an oversized frame.
+
+## 3. Connection lifecycle
+
+```
+client                                  server
+  | Hello(versions, client info)  ----->  |
+  | <-----  Welcome(version, features,    |
+  |                 auth mechanisms)      |
+  | AuthStart(mechanism, first msg) ---->  |
+  | <-----  AuthChallenge(data)            |   SCRAM only
+  | AuthResponse(data)  ------------->     |   SCRAM only
+  | <-----  Ready(final data, user)        |
+  |                                        |
+  | Execute #1, Execute #2 ...  ------>    |   requests may overlap
+  | <-----  ResultChunk #1 / #2 ...        |
+  | <-----  ResultEnd #1 | Error #1        |
+  | Goodbye  ----------------------->      |
+```
+
+1. The client MUST send `Hello` as its first frame. The server MUST answer with `Welcome`, or with a fatal `Error` (`urdr:PROT0001`) if no protocol version is shared.
+2. The client then authenticates. Query messages before `Ready` are protocol errors.
+3. After `Ready`, the client may have many requests in flight on one connection.
+4. Either side may send `Goodbye` and then close. After sending or receiving `Goodbye`, a peer MUST NOT start new requests.
+
+### Version negotiation
+
+`Hello.versions` lists one entry per supported major version, with the highest supported minor for that major. The server picks the highest major both support. For that major it uses the lower of the two minors, and it reports the choice in `Welcome.version`. Within a major version, changes are additive only (see §7).
+
+### Authentication
+
+Authentication follows the SASL pattern: `AuthStart` carries the mechanism and its first message, and `AuthChallenge` / `AuthResponse` repeat as the mechanism requires. `Ready` carries the mechanism's final server data.
+
+| Mechanism | Exchange |
+| --- | --- |
+| `SCRAM-SHA-256-PLUS` | RFC 5802 / RFC 7677 with `tls-exporter` channel binding (RFC 9266). Preferred over TLS. |
+| `SCRAM-SHA-256` | Same without channel binding. For WebSocket clients that cannot reach TLS keying material. |
+| `TOKEN` | `initial_response` is a bearer token; the server answers `Ready` directly. |
+
+The client MUST verify the SCRAM server signature in `Ready.final_data` before sending queries. A failed attempt ends with a fatal `Error` (`urdr:AUTH0001`), the same code for an unknown user and a wrong password.
+
+## 4. Queries
+
+`Execute` runs one query. Its frame's request id MUST be non-zero and MUST NOT match another request still in flight on the connection. The server answers with zero or more `ResultChunk` frames, then exactly one `ResultEnd` (success) or `Error` (failure), all with the same request id. Frames of different requests may interleave.
+
+- **Language and version.** `language` defaults to XQuery and `language_version` to the server default. A version declaration in the query prolog wins over `language_version`, so a query keeps its meaning however it is sent (architecture invariant 11).
+- **External variables.** Each variable is bound to a `Value`, a sequence of `ValueItem`s. Common atomic types have their own cases. Any other atomic type is sent as `TypedAtomic` (type name plus lexical form). `xml` is parsed into a document node under the same security limits as stored documents, and `json` is parsed as by `fn:parse-json`.
+- **Output.** `output.method` selects Serialization 3.1 output (XML by default, or JSON, adaptive, text, HTML, XHTML). `output.parameters` sets further serialization parameters. Parameters in the query prolog take precedence.
+
+### Results
+
+Each `ResultItem` is one item of the result sequence, serialized on its own with the requested method, with its kind (and, for atomic values, its type) alongside. Clients can therefore stream items one at a time, without parsing a wrapper document.
+
+An item larger than the frame limit is split: every piece but the last has `continued = true`, and the next `ResultItem` for the same request carries the next piece. Pieces of one item are never interleaved with other items of the same request.
+
+`ResultEnd` carries the item count and the server execution time.
+
+### Cancellation
+
+`Cancel` carries the request id of the request to stop in its frame header. The server stops that request and ends it with `Error` `urdr:CANC0001`. If the request has already finished, the server ignores the `Cancel`. `Cancel` gets no reply of its own.
+
+## 5. Errors
+
+`Error` carries the error code as a namespace URI, a conventional prefix and a local name, plus a message, an optional source span and a `fatal` flag.
+
+- Query errors use the W3C codes in `http://www.w3.org/2005/xqt-errors` (prefix `err`), for example `err:XPST0003`, with the span of the offending source (architecture invariant 13).
+- Urdr's own errors use `urn:urdr:errors` (prefix `urdr`):
+
+| Code | Meaning | Fatal |
+| --- | --- | --- |
+| `urdr:PROT0001` | No common protocol version | yes |
+| `urdr:PROT0002` | Malformed frame or payload | yes |
+| `urdr:PROT0003` | Unknown frame type, reserved flag set, or message not allowed in this state | yes |
+| `urdr:PROT0004` | Frame exceeds the announced size limit | yes |
+| `urdr:PROT0005` | Request id 0 or already in use | no |
+| `urdr:AUTH0001` | Authentication failed | yes |
+| `urdr:AUTH0002` | Mechanism not offered | yes |
+| `urdr:CANC0001` | Request cancelled by the client | no |
+| `urdr:TIME0001` | Request exceeded its time limit | no |
+
+After a fatal error, the server sends `Goodbye` (reason `PROTOCOL_ERROR`, or `NORMAL` after an authentication failure) and closes the connection.
+
+## 6. Encoding rules
+
+Payloads use the Protocol Buffers binary encoding of the messages in `proto/`. To make the shared test vectors byte-exact across implementations:
+
+- encoders write fields in field-number order and omit fields that have their default value (proto3 implicit presence); a oneof member is written even when it holds its default value;
+- the schema declares fields in field-number order, puts a oneof last in its message, and uses no `map<>` fields;
+- decoders MUST skip unknown fields, which is what lets newer peers add fields within a major version.
+
+`test-vectors/v1.json` gives each vector's message in the proto3 JSON mapping alongside the exact frame bytes. A conforming codec MUST encode each message to exactly those bytes and decode those bytes back to an equal message. The Rust crate `urdr-protocol` and the TypeScript client `@urdr/client` both run every vector in CI.
+
+## 7. Versioning
+
+Within major version 1, the following are allowed in a minor version: new fields, new messages, new frame types and new enum values. A new frame type or message is only sent once the negotiated minor version includes it. Field numbers and enum values are never renumbered, retyped or reused; removed ones are marked `reserved`. Anything else needs a new major version, which gets its own `proto/urdr/ratatoskr/v2` package.

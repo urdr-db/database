@@ -1,4 +1,457 @@
 //! Ratatoskr wire protocol: frame format and message codec generated from `spec/protocol`.
 //!
 //! Layer: 7. See `ARCHITECTURE.md` for what this crate may depend on.
+//!
+//! The message bodies are Protocol Buffers messages generated at build time
+//! from `spec/protocol/proto/urdr/ratatoskr/v1/ratatoskr.proto` (module [`v1`]).
+//! The frame header around them is defined in `spec/protocol/README.md` and
+//! implemented by [`Frame`]:
+//!
+//! | Field | Size | Meaning |
+//! | --- | --- | --- |
+//! | length | u32, big-endian | Bytes that follow this field (`6 + payload`) |
+//! | type | u8 | [`v1::FrameType`] |
+//! | flags | u8 | Reserved, must be 0 in protocol 1.0 |
+//! | request id | u32, big-endian | 0 for session frames, client-chosen otherwise |
+//! | payload | length - 6 | The encoded message |
 #![forbid(unsafe_code)]
+
+use std::fmt;
+
+/// Generated message types for protocol major version 1.
+#[allow(clippy::all, clippy::pedantic, missing_docs)]
+pub mod v1 {
+    include!(concat!(env!("OUT_DIR"), "/urdr.ratatoskr.v1.rs"));
+    include!(concat!(env!("OUT_DIR"), "/urdr.ratatoskr.v1.serde.rs"));
+}
+
+use prost::Message as _;
+use v1::FrameType;
+
+/// Size of the frame header after the length field (type, flags, request id).
+pub const HEADER_LEN: usize = 6;
+
+/// Size of the length prefix.
+pub const LENGTH_PREFIX_LEN: usize = 4;
+
+/// Default largest payload a peer accepts when it does not announce one: 16 MiB.
+pub const DEFAULT_MAX_FRAME_SIZE: u32 = 16 * 1024 * 1024;
+
+/// Largest payload accepted before the handshake has negotiated a limit: 64 KiB.
+pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
+
+/// The highest protocol version this crate implements.
+pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 0 };
+
+/// A decoded message body, tagged by its frame type.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Message {
+    /// `FRAME_TYPE_HELLO`
+    Hello(v1::Hello),
+    /// `FRAME_TYPE_WELCOME`
+    Welcome(v1::Welcome),
+    /// `FRAME_TYPE_AUTH_START`
+    AuthStart(v1::AuthStart),
+    /// `FRAME_TYPE_AUTH_CHALLENGE`
+    AuthChallenge(v1::AuthChallenge),
+    /// `FRAME_TYPE_AUTH_RESPONSE`
+    AuthResponse(v1::AuthResponse),
+    /// `FRAME_TYPE_READY`
+    Ready(v1::Ready),
+    /// `FRAME_TYPE_GOODBYE`
+    Goodbye(v1::Goodbye),
+    /// `FRAME_TYPE_EXECUTE`
+    Execute(v1::Execute),
+    /// `FRAME_TYPE_RESULT_CHUNK`
+    ResultChunk(v1::ResultChunk),
+    /// `FRAME_TYPE_RESULT_END`
+    ResultEnd(v1::ResultEnd),
+    /// `FRAME_TYPE_CANCEL`
+    Cancel(v1::Cancel),
+    /// `FRAME_TYPE_ERROR`
+    Error(v1::Error),
+}
+
+impl Message {
+    /// The frame type that carries this message.
+    pub fn frame_type(&self) -> FrameType {
+        match self {
+            Message::Hello(_) => FrameType::Hello,
+            Message::Welcome(_) => FrameType::Welcome,
+            Message::AuthStart(_) => FrameType::AuthStart,
+            Message::AuthChallenge(_) => FrameType::AuthChallenge,
+            Message::AuthResponse(_) => FrameType::AuthResponse,
+            Message::Ready(_) => FrameType::Ready,
+            Message::Goodbye(_) => FrameType::Goodbye,
+            Message::Execute(_) => FrameType::Execute,
+            Message::ResultChunk(_) => FrameType::ResultChunk,
+            Message::ResultEnd(_) => FrameType::ResultEnd,
+            Message::Cancel(_) => FrameType::Cancel,
+            Message::Error(_) => FrameType::Error,
+        }
+    }
+
+    /// Encodes the message body (the frame payload).
+    pub fn encode_payload(&self, buf: &mut Vec<u8>) {
+        // Encoding into a Vec cannot run out of capacity, so `encode_raw` is
+        // used instead of the fallible `encode`.
+        match self {
+            Message::Hello(m) => m.encode_raw(buf),
+            Message::Welcome(m) => m.encode_raw(buf),
+            Message::AuthStart(m) => m.encode_raw(buf),
+            Message::AuthChallenge(m) => m.encode_raw(buf),
+            Message::AuthResponse(m) => m.encode_raw(buf),
+            Message::Ready(m) => m.encode_raw(buf),
+            Message::Goodbye(m) => m.encode_raw(buf),
+            Message::Execute(m) => m.encode_raw(buf),
+            Message::ResultChunk(m) => m.encode_raw(buf),
+            Message::ResultEnd(m) => m.encode_raw(buf),
+            Message::Cancel(m) => m.encode_raw(buf),
+            Message::Error(m) => m.encode_raw(buf),
+        }
+    }
+
+    /// Length in bytes of the encoded message body.
+    pub fn payload_len(&self) -> usize {
+        match self {
+            Message::Hello(m) => m.encoded_len(),
+            Message::Welcome(m) => m.encoded_len(),
+            Message::AuthStart(m) => m.encoded_len(),
+            Message::AuthChallenge(m) => m.encoded_len(),
+            Message::AuthResponse(m) => m.encoded_len(),
+            Message::Ready(m) => m.encoded_len(),
+            Message::Goodbye(m) => m.encoded_len(),
+            Message::Execute(m) => m.encoded_len(),
+            Message::ResultChunk(m) => m.encoded_len(),
+            Message::ResultEnd(m) => m.encoded_len(),
+            Message::Cancel(m) => m.encoded_len(),
+            Message::Error(m) => m.encoded_len(),
+        }
+    }
+
+    /// Decodes a message body of the given frame type.
+    pub fn decode_payload(frame_type: u8, payload: &[u8]) -> Result<Message, ProtocolError> {
+        let ty = FrameType::try_from(i32::from(frame_type))
+            .map_err(|_| ProtocolError::UnknownFrameType(frame_type))?;
+        let bad = |e: prost::DecodeError| ProtocolError::Malformed {
+            frame_type,
+            reason: e.to_string(),
+        };
+        Ok(match ty {
+            FrameType::Unspecified => return Err(ProtocolError::UnknownFrameType(frame_type)),
+            FrameType::Hello => Message::Hello(v1::Hello::decode(payload).map_err(bad)?),
+            FrameType::Welcome => Message::Welcome(v1::Welcome::decode(payload).map_err(bad)?),
+            FrameType::AuthStart => {
+                Message::AuthStart(v1::AuthStart::decode(payload).map_err(bad)?)
+            }
+            FrameType::AuthChallenge => {
+                Message::AuthChallenge(v1::AuthChallenge::decode(payload).map_err(bad)?)
+            }
+            FrameType::AuthResponse => {
+                Message::AuthResponse(v1::AuthResponse::decode(payload).map_err(bad)?)
+            }
+            FrameType::Ready => Message::Ready(v1::Ready::decode(payload).map_err(bad)?),
+            FrameType::Goodbye => Message::Goodbye(v1::Goodbye::decode(payload).map_err(bad)?),
+            FrameType::Execute => Message::Execute(v1::Execute::decode(payload).map_err(bad)?),
+            FrameType::ResultChunk => {
+                Message::ResultChunk(v1::ResultChunk::decode(payload).map_err(bad)?)
+            }
+            FrameType::ResultEnd => {
+                Message::ResultEnd(v1::ResultEnd::decode(payload).map_err(bad)?)
+            }
+            FrameType::Cancel => Message::Cancel(v1::Cancel::decode(payload).map_err(bad)?),
+            FrameType::Error => Message::Error(v1::Error::decode(payload).map_err(bad)?),
+        })
+    }
+}
+
+/// One protocol frame: header fields plus a message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    /// Correlates responses with requests. 0 for session frames.
+    pub request_id: u32,
+    /// Frame flags. Reserved in protocol 1.0; must be 0.
+    pub flags: u8,
+    /// The message body.
+    pub message: Message,
+}
+
+impl Frame {
+    /// Creates a frame with no flags set.
+    pub fn new(request_id: u32, message: Message) -> Frame {
+        Frame {
+            request_id,
+            flags: 0,
+            message,
+        }
+    }
+
+    /// Appends the encoded frame to `buf`.
+    ///
+    /// Fails if the payload is larger than `max_payload` (the limit the peer
+    /// announced).
+    pub fn encode(&self, buf: &mut Vec<u8>, max_payload: u32) -> Result<(), ProtocolError> {
+        let payload_len = self.message.payload_len();
+        if payload_len > max_payload as usize {
+            return Err(ProtocolError::FrameTooLarge {
+                len: payload_len,
+                max: max_payload,
+            });
+        }
+        // payload_len <= max_payload <= u32::MAX, and a peer limit leaves room
+        // for the header in practice; still guard the addition.
+        let length =
+            u32::try_from(payload_len + HEADER_LEN).map_err(|_| ProtocolError::FrameTooLarge {
+                len: payload_len,
+                max: max_payload,
+            })?;
+        buf.reserve(LENGTH_PREFIX_LEN + HEADER_LEN + payload_len);
+        buf.extend_from_slice(&length.to_be_bytes());
+        // FrameType values are defined in 0..=127, so they fit in a u8.
+        buf.push(self.message.frame_type() as u8);
+        buf.push(self.flags);
+        buf.extend_from_slice(&self.request_id.to_be_bytes());
+        self.message.encode_payload(buf);
+        Ok(())
+    }
+
+    /// Encodes the frame into a new buffer.
+    pub fn to_bytes(&self, max_payload: u32) -> Result<Vec<u8>, ProtocolError> {
+        let mut buf = Vec::new();
+        self.encode(&mut buf, max_payload)?;
+        Ok(buf)
+    }
+
+    /// Decodes one frame from the start of `buf`.
+    ///
+    /// Returns `Ok(None)` if `buf` does not yet hold a whole frame, otherwise
+    /// the frame and the number of bytes it used. Fails on a frame whose
+    /// payload exceeds `max_payload`, as soon as its length prefix is read.
+    pub fn decode(buf: &[u8], max_payload: u32) -> Result<Option<(Frame, usize)>, ProtocolError> {
+        let Some(prefix) = buf.get(..LENGTH_PREFIX_LEN) else {
+            return Ok(None);
+        };
+        let mut len_bytes = [0u8; LENGTH_PREFIX_LEN];
+        len_bytes.copy_from_slice(prefix);
+        let length = u32::from_be_bytes(len_bytes) as usize;
+        if length < HEADER_LEN {
+            return Err(ProtocolError::ShortFrame(length));
+        }
+        let payload_len = length - HEADER_LEN;
+        if payload_len > max_payload as usize {
+            return Err(ProtocolError::FrameTooLarge {
+                len: payload_len,
+                max: max_payload,
+            });
+        }
+        let total = LENGTH_PREFIX_LEN + length;
+        let Some(frame) = buf.get(LENGTH_PREFIX_LEN..total) else {
+            return Ok(None);
+        };
+        let frame_type = frame[0];
+        let flags = frame[1];
+        if flags != 0 {
+            return Err(ProtocolError::ReservedFlags(flags));
+        }
+        let mut id_bytes = [0u8; 4];
+        id_bytes.copy_from_slice(&frame[2..HEADER_LEN]);
+        let request_id = u32::from_be_bytes(id_bytes);
+        let message = Message::decode_payload(frame_type, &frame[HEADER_LEN..])?;
+        Ok(Some((
+            Frame {
+                request_id,
+                flags,
+                message,
+            },
+            total,
+        )))
+    }
+}
+
+/// Picks the protocol version for a connection from the client's `Hello`.
+///
+/// `server` lists the versions the server supports, one entry per major with
+/// its highest minor. The result is the highest common major, at the lower
+/// of the two minors, or `None` if no major is shared.
+pub fn negotiate_version(
+    client: &[v1::ProtocolVersion],
+    server: &[v1::ProtocolVersion],
+) -> Option<v1::ProtocolVersion> {
+    server
+        .iter()
+        .filter_map(|s| {
+            client
+                .iter()
+                .filter(|c| c.major == s.major)
+                .map(|c| c.minor)
+                .max()
+                .map(|minor| v1::ProtocolVersion {
+                    major: s.major,
+                    minor: minor.min(s.minor),
+                })
+        })
+        .max_by_key(|v| (v.major, v.minor))
+}
+
+/// Errors from encoding or decoding frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProtocolError {
+    /// The length prefix is smaller than the frame header.
+    ShortFrame(usize),
+    /// The payload is larger than the negotiated limit.
+    FrameTooLarge {
+        /// Payload length in bytes.
+        len: usize,
+        /// The limit in force.
+        max: u32,
+    },
+    /// The type byte names no known message.
+    UnknownFrameType(u8),
+    /// A reserved flag bit is set.
+    ReservedFlags(u8),
+    /// The payload is not a valid encoding of the message for its type.
+    Malformed {
+        /// The frame's type byte.
+        frame_type: u8,
+        /// Decoder message.
+        reason: String,
+    },
+}
+
+impl ProtocolError {
+    /// The Urdr error code (in the `urn:urdr:errors` namespace) a server
+    /// reports for this error.
+    pub fn code(&self) -> &'static str {
+        match self {
+            ProtocolError::ShortFrame(_) | ProtocolError::Malformed { .. } => "PROT0002",
+            ProtocolError::FrameTooLarge { .. } => "PROT0004",
+            ProtocolError::UnknownFrameType(_) | ProtocolError::ReservedFlags(_) => "PROT0003",
+        }
+    }
+}
+
+impl fmt::Display for ProtocolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ProtocolError::ShortFrame(len) => {
+                write!(
+                    f,
+                    "frame length {len} is shorter than the {HEADER_LEN}-byte header"
+                )
+            }
+            ProtocolError::FrameTooLarge { len, max } => {
+                write!(
+                    f,
+                    "frame payload of {len} bytes exceeds the limit of {max} bytes"
+                )
+            }
+            ProtocolError::UnknownFrameType(t) => write!(f, "unknown frame type {t}"),
+            ProtocolError::ReservedFlags(flags) => {
+                write!(f, "reserved frame flags set: {flags:#04x}")
+            }
+            ProtocolError::Malformed { frame_type, reason } => {
+                write!(f, "malformed payload for frame type {frame_type}: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ProtocolError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(major: u32, minor: u32) -> v1::ProtocolVersion {
+        v1::ProtocolVersion { major, minor }
+    }
+
+    #[test]
+    fn negotiates_highest_common_version() {
+        assert_eq!(negotiate_version(&[v(1, 3)], &[v(1, 0)]), Some(v(1, 0)));
+        assert_eq!(negotiate_version(&[v(1, 0)], &[v(1, 2)]), Some(v(1, 0)));
+        assert_eq!(
+            negotiate_version(&[v(1, 4), v(2, 1)], &[v(1, 2), v(2, 0)]),
+            Some(v(2, 0))
+        );
+        assert_eq!(negotiate_version(&[v(2, 0)], &[v(1, 0)]), None);
+        assert_eq!(negotiate_version(&[], &[v(1, 0)]), None);
+    }
+
+    #[test]
+    fn partial_frames_need_more_bytes() {
+        let frame = Frame::new(
+            7,
+            Message::ResultEnd(v1::ResultEnd {
+                item_count: 3,
+                elapsed_micros: 10,
+            }),
+        );
+        let bytes = frame.to_bytes(DEFAULT_MAX_FRAME_SIZE).expect("encodes");
+        for cut in 0..bytes.len() {
+            assert_eq!(
+                Frame::decode(&bytes[..cut], DEFAULT_MAX_FRAME_SIZE),
+                Ok(None)
+            );
+        }
+        let mut extra = bytes.clone();
+        extra.extend_from_slice(&[0xde, 0xad]);
+        assert_eq!(
+            Frame::decode(&extra, DEFAULT_MAX_FRAME_SIZE),
+            Ok(Some((frame, bytes.len())))
+        );
+    }
+
+    #[test]
+    fn rejects_bad_headers() {
+        assert_eq!(
+            Frame::decode(&[0, 0, 0, 5, 1, 0, 0, 0, 0], DEFAULT_MAX_FRAME_SIZE),
+            Err(ProtocolError::ShortFrame(5))
+        );
+        assert_eq!(
+            Frame::decode(&[0, 0, 0, 6, 200, 0, 0, 0, 0, 0], DEFAULT_MAX_FRAME_SIZE),
+            Err(ProtocolError::UnknownFrameType(200))
+        );
+        assert_eq!(
+            Frame::decode(&[0, 0, 0, 6, 0, 0, 0, 0, 0, 0], DEFAULT_MAX_FRAME_SIZE),
+            Err(ProtocolError::UnknownFrameType(0))
+        );
+        assert_eq!(
+            Frame::decode(&[0, 0, 0, 6, 19, 1, 0, 0, 0, 0], DEFAULT_MAX_FRAME_SIZE),
+            Err(ProtocolError::ReservedFlags(1))
+        );
+        // Too large is reported from the prefix alone, before the body arrives.
+        assert_eq!(
+            Frame::decode(&[0, 1, 0, 7], HANDSHAKE_MAX_FRAME_SIZE),
+            Err(ProtocolError::FrameTooLarge {
+                len: 65537,
+                max: HANDSHAKE_MAX_FRAME_SIZE
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_payload() {
+        // Field 1 of Hello is a message; a truncated length-delimited field.
+        let err = Frame::decode(
+            &[0, 0, 0, 8, 1, 0, 0, 0, 0, 0, 0x0a, 0x05],
+            DEFAULT_MAX_FRAME_SIZE,
+        );
+        assert!(matches!(
+            err,
+            Err(ProtocolError::Malformed { frame_type: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn refuses_to_encode_oversized_frames() {
+        let frame = Frame::new(
+            1,
+            Message::AuthChallenge(v1::AuthChallenge { data: vec![0; 100] }),
+        );
+        assert!(matches!(
+            frame.to_bytes(50),
+            Err(ProtocolError::FrameTooLarge { max: 50, .. })
+        ));
+    }
+}
