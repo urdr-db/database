@@ -1238,6 +1238,14 @@ dependencies = [
 [[package]]
 name = "urdr-xsd-types"
 version = "0.0.0"
+dependencies = [
+ "num-bigint",
+ "num-traits",
+ "urdr-qt3-runner",
+ "urdr-xdm",
+ "urdr-xq-analyze",
+ "urdr-xq-syntax",
+]
 
 [[package]]
 name = "urdr-xslt"
