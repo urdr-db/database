@@ -1,0 +1,1 @@
+- Workspace: the minimum supported Rust version is now 1.88 (was 1.85), so dependency security fixes can be used (decision 31).

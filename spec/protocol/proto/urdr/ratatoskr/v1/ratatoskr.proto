@@ -39,7 +39,19 @@ enum FrameType {
 
   // 20-31 reserved for Prepare, Cursor and other query messages.
   // 32-47 reserved for transactions (Begin, Commit, Rollback).
-  // 48-63 reserved for resources (Store, Retrieve, Delete, List).
+
+  // Resources (request id chosen by the client).
+  FRAME_TYPE_CREATE_DATABASE = 48;    // client -> server
+  FRAME_TYPE_DROP_DATABASE = 49;      // client -> server
+  FRAME_TYPE_CREATE_COLLECTION = 50;  // client -> server
+  FRAME_TYPE_DROP_COLLECTION = 51;    // client -> server
+  FRAME_TYPE_STORE_DOCUMENT = 52;     // client -> server
+  FRAME_TYPE_RETRIEVE_DOCUMENT = 53;  // client -> server
+  FRAME_TYPE_DELETE_DOCUMENT = 54;    // client -> server
+  FRAME_TYPE_DOCUMENT_DATA = 55;      // either direction
+  FRAME_TYPE_RESOURCE_DONE = 56;      // server -> client
+  // 57-63 reserved for listing, binary resources and metadata.
+
   // 64-95 reserved for admin commands.
   // 96-111 reserved for change streams (Subscribe, Event).
 
@@ -233,6 +245,12 @@ message Execute {
   OutputOptions output = 5;
   // Server-side time limit in milliseconds; 0 means the server default.
   uint32 timeout_ms = 6;
+  // The stored document that is the query's initial context item, so that
+  // `//lemma` searches it: its database and its path in that database (see
+  // Resources). Both empty means no context item (XPDY0002 if the query
+  // needs one).
+  string context_database = 7;
+  string context_path = 8;
 }
 
 enum ItemKind {
@@ -282,6 +300,95 @@ message ResultEnd {
 // The server ends that request with an Error frame (urdr:CANC0001), or does
 // nothing if the request already finished. Cancel itself gets no answer.
 message Cancel {
+}
+
+// ---------------------------------------------------------------------------
+// Resources
+// ---------------------------------------------------------------------------
+//
+// A database holds collections, and collections hold documents. Within a
+// database, a collection is named by a path of one or more segments
+// separated by "/" (for example "dict" or "dict/haller"), and a document by
+// its collection's path plus its own name ("dict/haller/0001.xml"). Every
+// request below runs in its own transaction and is committed before the
+// server answers with ResourceDone. Each is answered with exactly one
+// ResourceDone or Error frame carrying the request's id (RetrieveDocument
+// sends DocumentData frames first).
+
+// Creates a database. Fails with urdr:RES0002 if it exists.
+message CreateDatabase {
+  string name = 1;
+}
+
+// Drops a database with everything in it. Fails with urdr:RES0001 if it
+// does not exist.
+message DropDatabase {
+  string name = 1;
+}
+
+// Creates a collection. Its parent collection, if any, must exist.
+message CreateCollection {
+  string database = 1;
+  string path = 2;
+}
+
+// Drops a collection with everything in it.
+message DropCollection {
+  string database = 1;
+  string path = 2;
+}
+
+enum StoreMode {
+  // Treated as STORE_MODE_UPSERT.
+  STORE_MODE_UNSPECIFIED = 0;
+  // Fail with urdr:RES0002 if the document exists.
+  STORE_MODE_CREATE = 1;
+  // Fail with urdr:RES0001 if the document does not exist.
+  STORE_MODE_REPLACE = 2;
+  // Create the document, or replace it if it exists.
+  STORE_MODE_UPSERT = 3;
+}
+
+// Stores an XML document. `data` holds the document's bytes as they are to
+// be stored (any encoding its XML declaration names). A document larger than
+// the server's frame limit is sent in pieces: this frame carries the first
+// piece with `continued = true`, and DocumentData frames with the same
+// request id carry the rest, the last with `continued = false`.
+message StoreDocument {
+  string database = 1;
+  string path = 2;
+  StoreMode mode = 3;
+  bytes data = 4;
+  bool continued = 5;
+}
+
+// Fetches a stored document exactly as stored (architecture invariant 21).
+// The server answers with one or more DocumentData frames, the last with
+// `continued = false`, then ResourceDone.
+message RetrieveDocument {
+  string database = 1;
+  string path = 2;
+}
+
+// Deletes a document. Fails with urdr:RES0001 if it does not exist.
+message DeleteDocument {
+  string database = 1;
+  string path = 2;
+}
+
+// A piece of a document: client -> server after a StoreDocument with
+// `continued = true`, server -> client in answer to RetrieveDocument.
+message DocumentData {
+  bytes data = 1;
+  // True if more pieces of the same document follow.
+  bool continued = 2;
+}
+
+// A resource request succeeded and its transaction is committed. Last frame
+// for the request.
+message ResourceDone {
+  // Server-side execution time in microseconds.
+  uint64 elapsed_micros = 1;
 }
 
 // ---------------------------------------------------------------------------

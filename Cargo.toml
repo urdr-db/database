@@ -48,7 +48,7 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MPL-2.0"
 repository = "https://github.com/silencesys/dh--urdr"
 publish = false
@@ -62,6 +62,11 @@ all = { level = "warn", priority = -1 }
 dbg_macro = "deny"
 todo = "warn"
 unwrap_used = "warn"
+# Lints that became active when the MSRV moved to 1.88 (decision 31). Allowed
+# so the bump does not rewrite every lane's code at once; a cleanup pull
+# request can turn them back on.
+collapsible_if = "allow"
+manual_is_multiple_of = "allow"
 
 [profile.release]
 lto = "thin"

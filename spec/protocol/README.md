@@ -48,9 +48,18 @@ Frame types:
 | 17 | `ResultChunk` | server → client | that of the `Execute` |
 | 18 | `ResultEnd` | server → client | that of the `Execute` |
 | 19 | `Cancel` | client → server | that of the request to cancel |
+| 48 | `CreateDatabase` | client → server | client-chosen, non-zero |
+| 49 | `DropDatabase` | client → server | client-chosen, non-zero |
+| 50 | `CreateCollection` | client → server | client-chosen, non-zero |
+| 51 | `DropCollection` | client → server | client-chosen, non-zero |
+| 52 | `StoreDocument` | client → server | client-chosen, non-zero |
+| 53 | `RetrieveDocument` | client → server | client-chosen, non-zero |
+| 54 | `DeleteDocument` | client → server | client-chosen, non-zero |
+| 55 | `DocumentData` | either | that of the `StoreDocument` or `RetrieveDocument` |
+| 56 | `ResourceDone` | server → client | that of the resource request |
 | 127 | `Error` | server → client | that of the failed request, or 0 |
 
-Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 48–63 (resources), 64–95 (admin) and 96–111 (change streams) are reserved for later packages.
+Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 57–63 (more resource messages: listing, binary resources, metadata), 64–95 (admin) and 96–111 (change streams) are reserved for later packages.
 
 A receiver MUST treat these as protocol errors: a length below 6, an unknown type, a set flag, a payload that does not decode as the message for its type, and a payload larger than the limit it announced.
 
@@ -103,6 +112,7 @@ The client MUST verify the SCRAM server signature in `Ready.final_data` before s
 
 - **Language and version.** `language` defaults to XQuery and `language_version` to the server default. A version declaration in the query prolog wins over `language_version`, so a query keeps its meaning however it is sent (architecture invariant 11).
 - **External variables.** Each variable is bound to a `Value`, a sequence of `ValueItem`s. Common atomic types have their own cases. Any other atomic type is sent as `TypedAtomic` (type name plus lexical form). `xml` is parsed into a document node under the same security limits as stored documents, and `json` is parsed as by `fn:parse-json`.
+- **Context document.** `context_database` and `context_path` name a stored document (see §4a) that becomes the query's initial context item, so `//lemma` searches that document. Without them the context item is absent, and a query that needs it fails with `err:XPDY0002`. Searching many documents at once is done with `fn:collection` and `fn:doc` as they become available.
 - **Output.** `output.method` selects Serialization 3.1 output (XML by default, or JSON, adaptive, text, HTML, XHTML). `output.parameters` sets further serialization parameters. Parameters in the query prolog take precedence.
 
 ### Results
@@ -116,6 +126,23 @@ An item larger than the frame limit is split: every piece but the last has `cont
 ### Cancellation
 
 `Cancel` carries the request id of the request to stop in its frame header. The server stops that request and ends it with `Error` `urdr:CANC0001`. If the request has already finished, the server ignores the `Cancel`. `Cancel` gets no reply of its own.
+
+## 4a. Resources
+
+Databases, collections and documents are managed with their own messages rather than through queries, so a read-only query never changes data and a large document streams in pieces instead of riding inside one query frame.
+
+A database holds collections; collections hold documents. Inside a database, a collection is named by a path of `/`-separated segments (`dict`, `dict/haller`) and a document by its collection's path plus its name (`dict/haller/0001.xml`). A segment is non-empty, is not `.` or `..`, and contains no `/` and no control characters. The parent collection must exist before a collection or document is created in it.
+
+Each resource request runs in its own transaction, committed before the server answers. Its request id follows the same rules as `Execute` (§4), and it ends with exactly one `ResourceDone` (success) or `Error` frame. `Cancel` works on resource requests too.
+
+| Request | Answer on success |
+| --- | --- |
+| `CreateDatabase`, `DropDatabase`, `CreateCollection`, `DropCollection`, `DeleteDocument` | `ResourceDone` |
+| `StoreDocument` | `ResourceDone`, after the last piece is stored |
+| `RetrieveDocument` | one or more `DocumentData`, then `ResourceDone` |
+
+- **Storing.** `StoreDocument.data` carries the document's bytes exactly as they are to be stored. `mode` chooses between create only, replace only, and create-or-replace (the default). If the document does not fit in one frame, `StoreDocument` carries the first piece with `continued = true`, and `DocumentData` frames with the same request id carry the rest, the last one with `continued = false`. The client MUST NOT send other frames for that request id in between. The server parses the whole document under the same security limits as any stored document (architecture invariant 16) and stores nothing if it is not well-formed.
+- **Retrieving.** The server sends the document exactly as stored (architecture invariant 21), in `DocumentData` pieces no larger than the client's frame limit, the last with `continued = false`.
 
 ## 5. Errors
 
@@ -135,6 +162,12 @@ An item larger than the frame limit is split: every piece but the last has `cont
 | `urdr:AUTH0002` | Mechanism not offered | yes |
 | `urdr:CANC0001` | Request cancelled by the client | no |
 | `urdr:TIME0001` | Request exceeded its time limit | no |
+| `urdr:RES0001` | Database, collection or document not found | no |
+| `urdr:RES0002` | Database, collection or document already exists | no |
+| `urdr:RES0003` | Invalid database, collection or document name | no |
+| `urdr:DOC0001` | Document is not well-formed XML or breaks a parser limit | no |
+| `urdr:PERM0001` | The user lacks the permission for this operation | no |
+| `urdr:NIMP0001` | The query or request uses a feature not implemented in this server build | no |
 
 After a fatal error, the server sends `Goodbye` (reason `PROTOCOL_ERROR`, or `NORMAL` after an authentication failure) and closes the connection.
 
