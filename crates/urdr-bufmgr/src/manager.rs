@@ -623,11 +623,20 @@ impl<B: StorageBackend, L: LogFlush> PageRead<'_, B, L> {
 impl<B: StorageBackend, L: LogFlush> Drop for PageRead<'_, B, L> {
     fn drop(&mut self) {
         if let Ok(state) = self.bm.state(self.id) {
-            let _ = state.fetch_update(Ordering::AcqRel, Ordering::Acquire, |w| {
+            let mut w = state.load(Ordering::Acquire);
+            loop {
                 let s = state_of(w);
                 let next = if s == 2 { UNLOCKED } else { s - 1 };
-                Some(word(next, version_of(w)))
-            });
+                match state.compare_exchange_weak(
+                    w,
+                    word(next, version_of(w)),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => break,
+                    Err(now) => w = now,
+                }
+            }
         }
         hold(-1);
     }
