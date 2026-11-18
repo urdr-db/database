@@ -1,0 +1,1 @@
+- `urdr-wal`: write-ahead log with checksummed, self-locating records in preallocated segments, group commit, checkpoints, segment truncation and recovery that discards a torn tail but stops on mid-log damage (P0-16, part 1). See `docs/storage/wal.md`.
