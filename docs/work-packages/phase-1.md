@@ -18,9 +18,23 @@ Packages can run in parallel unless a dependency is listed. Packages marked **re
 | D1-1 | How nodes are laid out in pages | Decided (decision 25): documents stored as compact chunks of consecutive nodes in document order; every node keeps its ORDPATH ID, and a per-document chunk directory maps ID ranges to chunks |
 | D1-2 | Where old versions live for MVCC | Decided (decision 26): the newest version of each record (a node chunk, a directory entry, an index entry) stays in place; older versions sit in an undo chain behind it, removed by garbage collection once no snapshot needs them |
 | D1-3 | How the evaluator runs queries | Decided (decision 27): lazy, pull-based iterator interpreter over a logical plan; compiling hot paths may come later if benchmarks need it |
-| D1-4 | Build order | Pending; recommended: a thin end-to-end slice first, then widen |
+| D1-4 | Build order | Decided (decision 28): a thin end-to-end slice first (below), then widen each package |
 
-Packages that depend on a pending decision say so. Until the decision is recorded in `docs/decisions.md`, an agent may build only the parts that do not depend on it.
+All four are recorded in `docs/decisions.md`.
+
+## Slice 1: end to end before wide (decision 28)
+
+Before any package widens, each lane builds the smallest part of its packages that lets this scenario run in CI:
+
+1. The TypeScript client connects to `urdr` over TLS and authenticates.
+2. It creates a database and a collection and stores `testdata/fixtures/haller1_0001-0017.xml`.
+3. It runs `//lemma[. = 'všemír']/ancestor::entry/@num` and gets `["1"]` back as JSON.
+4. It fetches the stored document as XML, and the result is canonical-equal to the fixture.
+5. The server is killed and restarted, and steps 3 and 4 still pass.
+
+The slice parts are: P1-01 tree and P1-04 `xml` and `json` output; P1-02 and P1-03 for path expressions, general comparisons and attribute and ancestor axes only; P1-10 single-writer commit and snapshot reads; P1-11 labels without careting; P1-12 load and read of chunks; P1-13 databases, collections and documents; P1-20 `store` and `query`; P1-21 one built-in admin user with SCRAM; P1-22 handshake, auth and query; P1-24 connect, store and query. Indexes, functions, the HTTP API and the shell come after.
+
+The scenario lives in `tests/slice1/` and runs in CI from the first pull request that makes it pass. Every slice part is a normal pull request in its own package and lane; an agent marks it "slice 1" in the title. Widening a package starts once the scenario is green.
 
 ## Language lane
 

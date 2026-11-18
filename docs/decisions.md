@@ -31,3 +31,4 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 25 | Node layout on disk | Documents stored as compact chunks of consecutive nodes in document order, with a per-document chunk directory; nodes keep stable ORDPATH IDs; one edit rewrites one chunk |
 | 26 | MVCC version storage | Newest version of each record in place, older versions in an undo chain behind it; garbage collection removes versions no snapshot can see |
 | 27 | Query evaluation | Lazy, pull-based iterator interpreter over a logical plan; compilation of hot paths only later, if benchmarks need it |
+| 28 | Phase 1 build order | A thin end-to-end slice first (store a fixture and query it from TypeScript, surviving a restart), then widen each package |
