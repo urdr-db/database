@@ -10,7 +10,10 @@
 //!   the executor moves it;
 //! - the **disk** ([`SimDisk`]): files with a volatile cache, `sync`, and
 //!   injectable faults (lost writes, torn writes, reordered persistence,
-//!   sync errors, full disk), configured by [`FaultConfig`];
+//!   sync errors, full disk), configured by [`FaultConfig`], with
+//!   directory entries that are durable only after `sync_dir`;
+//! - the same disk as an [`urdr_io::Fs`] ([`SimFs`]), so storage code
+//!   written against `urdr-io` runs on it unchanged;
 //! - any randomness the code under test asks for.
 //!
 //! Replaying a seed replays the run exactly. [`Runner`] sweeps many seeds
@@ -47,12 +50,14 @@
 
 pub mod disk;
 pub mod executor;
+pub mod fs;
 pub mod rng;
 pub mod runner;
 pub mod sync;
 
 pub use disk::{DiskError, FaultConfig, FaultStats, SimDisk};
 pub use executor::{JoinHandle, NoAwaitGuard, SimError, SimHandle, SimInstant};
+pub use fs::{SimFile, SimFs};
 pub use rng::SimRng;
 pub use runner::{Runner, SimFailure, SimReport, run_seed};
 
@@ -97,6 +102,12 @@ impl Sim {
     #[must_use]
     pub fn disk(&self) -> SimDisk {
         self.disk.clone()
+    }
+
+    /// The simulated disk as an [`urdr_io::Fs`].
+    #[must_use]
+    pub fn fs(&self) -> SimFs {
+        self.disk.fs()
     }
 
     /// Simulates a process crash and power loss: every task is dropped and

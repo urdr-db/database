@@ -90,6 +90,8 @@ impl std::error::Error for SimError {}
 type TaskId = u64;
 type BoxFuture = Pin<Box<dyn Future<Output = ()>>>;
 type ReadySet = Arc<Mutex<BTreeSet<TaskId>>>;
+/// Polls `block_on`'s future in place; returns whether it completed.
+type RootPoll<'a> = &'a mut dyn FnMut(&mut Context<'_>) -> bool;
 
 struct TaskWaker {
     id: TaskId,
@@ -341,22 +343,40 @@ impl SimHandle {
 
     /// Runs tasks until `future` completes and returns its output.
     ///
+    /// `future` need not be `'static`: it is polled in place, so it may
+    /// borrow from the caller. It takes part in scheduling like a spawned
+    /// task.
+    ///
     /// # Errors
     /// [`SimError::Stalled`] if the future can never complete, and
     /// [`SimError::AwaitInNoAwaitZone`] if a task breaks a no-await zone.
-    pub fn block_on<F>(&self, future: F) -> Result<F::Output, SimError>
-    where
-        F: Future + 'static,
-        F::Output: 'static,
-    {
-        let join = self.spawn(future);
-        let done = || join.state.borrow().result.is_some();
-        self.run(&done, None, true)?;
-        join.state
-            .borrow_mut()
-            .result
-            .take()
-            .ok_or(SimError::Stalled { at: self.now() })
+    pub fn block_on<F: Future>(&self, future: F) -> Result<F::Output, SimError> {
+        let mut future = std::pin::pin!(future);
+        let id = {
+            let mut inner = self.shared.inner.borrow_mut();
+            let id = inner.next_task;
+            inner.next_task += 1;
+            id
+        };
+        self.shared
+            .ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id);
+        let mut output = None;
+        let mut poll_root = |cx: &mut Context<'_>| {
+            if let Poll::Ready(v) = future.as_mut().poll(cx) {
+                output = Some(v);
+                true
+            } else {
+                false
+            }
+        };
+        let finished = self.run(&|| false, None, true, Some((id, &mut poll_root)))?;
+        match (finished, output) {
+            (true, Some(v)) => Ok(v),
+            _ => Err(SimError::Stalled { at: self.now() }),
+        }
     }
 
     /// Runs tasks for `d` of simulated time, or until no task is left.
@@ -368,26 +388,37 @@ impl SimHandle {
     pub fn run_for(&self, d: Duration) -> Result<(), SimError> {
         let deadline = self.now().saturating_add(d).0;
         let never = || false;
-        self.run(&never, Some(deadline), false)
+        self.run(&never, Some(deadline), false, None).map(|_| ())
     }
 
+    /// Runs the scheduler. With a root future (from `block_on`), returns
+    /// `Ok(true)` once it completes; the root is polled in place whenever
+    /// its id is picked.
     fn run(
         &self,
         stop: &dyn Fn() -> bool,
         deadline: Option<u64>,
         stall_is_error: bool,
-    ) -> Result<(), SimError> {
+        mut root: Option<(TaskId, RootPoll<'_>)>,
+    ) -> Result<bool, SimError> {
         loop {
             if stop() {
-                return Ok(());
+                return Ok(false);
             }
             if let Some(d) = deadline {
                 if self.shared.inner.borrow().now >= d {
-                    return Ok(());
+                    return Ok(false);
                 }
             }
             if let Some(id) = self.pick_ready() {
-                self.poll_task(id)?;
+                match &mut root {
+                    Some((root_id, poll)) if *root_id == id => {
+                        if self.poll_root(id, &mut **poll)? {
+                            return Ok(true);
+                        }
+                    }
+                    _ => self.poll_task(id)?,
+                }
                 continue;
             }
             // Nothing ready: move the clock to the next timer.
@@ -397,21 +428,21 @@ impl SimHandle {
                     if let Some(d) = deadline {
                         if at > d {
                             self.shared.inner.borrow_mut().now = d;
-                            return Ok(());
+                            return Ok(false);
                         }
                     }
                     self.fire_timers(at);
                 }
                 None => {
                     if stop() {
-                        return Ok(());
+                        return Ok(false);
                     }
                     let mut inner = self.shared.inner.borrow_mut();
                     if inner.tasks.is_empty() || !stall_is_error {
                         if let Some(d) = deadline {
                             inner.now = inner.now.max(d);
                         }
-                        return Ok(());
+                        return Ok(false);
                     }
                     return Err(SimError::Stalled {
                         at: SimInstant(inner.now),
@@ -438,6 +469,36 @@ impl SimHandle {
             .copied()?;
         ready.remove(&id);
         Some(id)
+    }
+
+    /// Polls `block_on`'s future, with the same trace, clock step and
+    /// no-await check as a spawned task. Returns whether it completed.
+    fn poll_root(
+        &self,
+        id: TaskId,
+        poll: &mut dyn FnMut(&mut Context<'_>) -> bool,
+    ) -> Result<bool, SimError> {
+        self.trace(id);
+        let waker = Waker::from(Arc::new(TaskWaker {
+            id,
+            ready: Arc::clone(&self.shared.ready),
+        }));
+        let mut cx = Context::from_waker(&waker);
+        let done = poll(&mut cx);
+        let mut inner = self.shared.inner.borrow_mut();
+        let jitter = inner.max_jitter_ns;
+        let step = inner.rng.range_inclusive(0, jitter);
+        inner.now = inner.now.saturating_add(step);
+        if !done {
+            let open = inner.no_await_depth + inner.external_check.map_or(0, |f| f());
+            if open > 0 {
+                return Err(SimError::AwaitInNoAwaitZone {
+                    task: id,
+                    at: SimInstant(inner.now),
+                });
+            }
+        }
+        Ok(done)
     }
 
     fn poll_task(&self, id: TaskId) -> Result<(), SimError> {
