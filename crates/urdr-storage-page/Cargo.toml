@@ -12,3 +12,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+urdr-io = { path = "../urdr-io" }
+urdr-storage-api = { path = "../urdr-storage-api" }
+
+[dev-dependencies]
+urdr-io = { path = "../urdr-io", features = ["testsuite"] }
+urdr-sim = { path = "../urdr-sim" }
+urdr-storage-mem = { path = "../urdr-storage-mem", features = ["conformance"] }
