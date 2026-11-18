@@ -19,6 +19,8 @@
 
 mod buf;
 mod file;
+#[cfg(windows)]
+mod iocp;
 mod oneshot;
 mod platform;
 mod pool;
@@ -29,6 +31,8 @@ mod uring;
 
 pub use buf::{IO_ALIGN, IoBuf};
 pub use file::{BufResult, DirectIo, File, Fs, OpenOptions, check_aligned, poisoned_error};
+#[cfg(windows)]
+pub use iocp::{IocpFile, IocpFs};
 pub use pool::{PoolFile, PoolFs};
 #[cfg(target_os = "linux")]
 pub use uring::{UringFile, UringFs};
