@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use urdr_qt3_runner::{
-    Assertion, Catalog, Execution, Outcome, Processor, QueryValue, RunInfo, RunOptions, Spec,
-    StubProcessor, TestRequest, qt3_dir, run_catalog, testdata_required, write_reports,
+    Assertion, Catalog, Detail, Execution, Outcome, Processor, QueryValue, RunInfo, RunOptions,
+    Spec, StubProcessor, TestRequest, qt3_dir, run_catalog, testdata_required, write_reports,
 };
 
 /// A value made of `count` items whose string value is `text`.
@@ -156,7 +156,7 @@ fn info(processor: &str) -> RunInfo {
 fn writes_json_and_html_per_set() {
     let results = run_catalog(&mini(), &RunOptions::new(Spec::XQ31), &mut FakeProcessor);
     let dir = scratch_dir("mini-report");
-    let totals = write_reports(&dir, &info("fake"), &results).unwrap();
+    let totals = write_reports(&dir, &info("fake"), &results, Detail::Full).unwrap();
     assert_eq!(totals.total(), 11);
     for f in ["index.html", "index.json", "mini.html", "mini.json"] {
         assert!(dir.join(f).exists(), "{f} missing");
@@ -185,7 +185,7 @@ fn stub_report_covers_the_whole_suite() {
     let results = run_catalog(&catalog, &RunOptions::new(Spec::XQ31), &mut StubProcessor);
     assert_eq!(results.len(), catalog.test_sets.len());
     let out = scratch_dir("stub-report");
-    let totals = write_reports(&out, &info("stub"), &results).unwrap();
+    let totals = write_reports(&out, &info("stub"), &results, Detail::Full).unwrap();
     assert_eq!(totals.total(), catalog.test_case_count());
     assert_eq!(totals.pass, 0);
     assert_eq!(totals.error, 0, "the harness itself must not error");

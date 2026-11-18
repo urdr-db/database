@@ -61,6 +61,16 @@ impl Counts {
     }
 }
 
+/// How much a report shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detail {
+    /// Every test case with its outcome and reason.
+    Full,
+    /// Counts per test set only. Used for the holdout, so its membership
+    /// is not published.
+    CountsOnly,
+}
+
 /// Facts about the run shown at the top of every report.
 #[derive(Debug, Clone, Serialize)]
 pub struct RunInfo {
@@ -79,7 +89,8 @@ struct SetReport<'a> {
     run: &'a RunInfo,
     test_set: &'a str,
     counts: Counts,
-    cases: &'a [crate::run::CaseResult],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cases: Option<&'a [crate::run::CaseResult]>,
 }
 
 #[derive(Serialize)]
@@ -141,7 +152,7 @@ fn counts_row(c: Counts) -> String {
 const COUNT_HEADS: &str =
     "<th>Pass</th><th>Fail</th><th>Error</th><th>N/A</th><th>Total</th><th>Pass rate</th>";
 
-fn set_html(run: &RunInfo, set: &SetResult, counts: Counts) -> String {
+fn set_html(run: &RunInfo, set: &SetResult, counts: Counts, detail: Detail) -> String {
     let mut out = String::new();
     header(&mut out, &format!("QT3 · {}", set.name), run);
     let _ = write!(
@@ -149,6 +160,12 @@ fn set_html(run: &RunInfo, set: &SetResult, counts: Counts) -> String {
         "<p><a href=\"index.html\">All test sets</a></p><table><tr>{COUNT_HEADS}</tr><tr>{}</tr></table><h2>Test cases</h2><table><tr><th>Test case</th><th>Outcome</th><th>Reason</th></tr>",
         counts_row(counts)
     );
+    if detail == Detail::CountsOnly {
+        out.push_str(
+            "</table><p>Test cases are not listed for this selection.</p></body></html>\n",
+        );
+        return out;
+    }
     for case in &set.cases {
         let (class, reason) = match &case.outcome {
             Outcome::Pass => ("pass", ""),
@@ -182,11 +199,17 @@ fn file_stem(name: &str) -> String {
 }
 
 /// Writes `<set>.json` and `<set>.html` for every test set, and
-/// `index.json` and `index.html` with totals, into `dir`.
+/// `index.json` and `index.html` with totals, into `dir`. With
+/// [`Detail::CountsOnly`] no test-case names or reasons are written.
 ///
 /// # Errors
 /// I/O or serialisation errors.
-pub fn write_reports(dir: &Path, run: &RunInfo, sets: &[SetResult]) -> std::io::Result<Counts> {
+pub fn write_reports(
+    dir: &Path,
+    run: &RunInfo,
+    sets: &[SetResult],
+    detail: Detail,
+) -> std::io::Result<Counts> {
     std::fs::create_dir_all(dir)?;
     let mut totals = Counts::default();
     let mut entries = Vec::new();
@@ -198,11 +221,14 @@ pub fn write_reports(dir: &Path, run: &RunInfo, sets: &[SetResult]) -> std::io::
             run,
             test_set: &set.name,
             counts,
-            cases: &set.cases,
+            cases: (detail == Detail::Full).then_some(set.cases.as_slice()),
         };
         let json = serde_json::to_string_pretty(&report).map_err(std::io::Error::other)?;
         std::fs::write(dir.join(format!("{stem}.json")), json)?;
-        std::fs::write(dir.join(format!("{stem}.html")), set_html(run, set, counts))?;
+        std::fs::write(
+            dir.join(format!("{stem}.html")),
+            set_html(run, set, counts, detail),
+        )?;
         entries.push(IndexEntry {
             test_set: &set.name,
             counts,
