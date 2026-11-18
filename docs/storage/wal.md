@@ -112,8 +112,13 @@ or the start of the log), the end of the log, and every record from the
 redo start on. `Recovered::committed` lists transactions with a commit
 record.
 
-A segment file whose header never reached the disk (a crash while it was
-created) holds no records; it is initialised again when the log reaches it.
+Before the log writes to a segment for the first time in a process, it
+writes and syncs the segment's header and directory entry again, even if
+the file already reads back a valid header. What a read returns can be
+cached data that never became durable: a crash while the segment was
+created, or a failed sync whose writes the operating system dropped.
+Rewriting identical bytes is harmless; trusting the cache would let a
+later crash take the whole segment with it. The crash suite found this.
 
 ## Checkpoints and truncation
 
@@ -130,5 +135,19 @@ through `PoolFs`, wrapped to count and fail syncs: reopen cycles, segment
 rollover and exact boundaries, group commit, poisoning, torn tails, stale
 bytes from older epochs, mid-log damage within and across segments,
 checkpoints and truncation. Property tests in `format.rs` check that
-records round-trip and that any flipped bit is detected. The crash suite on
-the simulated disk over 10,000 seeds is the second part of P0-16.
+records round-trip and that any flipped bit is detected.
+
+`crates/urdr-wal/tests/crash.rs` is the acceptance suite. It runs the log
+on the simulated disk (`urdr-sim`): four writers append and commit, a
+checkpointer checkpoints and truncates, and a crash at a random moment
+drops, tears and reorders unsynced writes. Each seed does three crash and
+recovery cycles. After each recovery, every record of every acknowledged
+commit from the redo start on must be back byte for byte, the redo start
+must not be older than the last acknowledged checkpoint, and nothing that
+was never appended may appear. A second sweep also fails 2% of syncs; a
+failed sync is fatal, so the process "dies" and recovers.
+
+Plain `cargo test` runs 1,000 seeds (`URDR_SIM_RUNS` overrides it). CI
+runs 10,000 seeds per platform in release mode:
+`URDR_SIM_RUNS=10000 cargo test --release -p urdr-wal --test crash`.
+A failure prints its seed; `URDR_SIM_SEED=<seed>` replays it exactly.

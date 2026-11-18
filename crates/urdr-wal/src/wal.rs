@@ -469,48 +469,44 @@ impl<F: Fs> Wal<F> {
         Ok(())
     }
 
-    /// Opens segment `index`, creating, preallocating and syncing it first
-    /// if it does not exist.
+    /// Opens segment `index` for writing, creating and preallocating it if
+    /// needed, and makes its header and directory entry durable.
     async fn segment_file(&self, index: u64) -> Result<Arc<F::File>> {
         if let Some(f) = self.files_lock().get(&index) {
             return Ok(Arc::clone(f));
         }
         let path = self.dir.join(segment_name(index));
-        let (file, fresh) = match self.fs.open(&path, opts(false)).await {
-            Ok(f) => {
-                // A crash while creating a segment can leave a file whose
-                // header never reached the disk. Such a file holds no
-                // records, so it is initialised again.
-                let valid = if f.size().await? >= self.config.segment_size {
-                    let block = read_all(&f, ALIGN, 0).await?;
-                    SegmentHeader::decode(&block, &segment_name(index)).is_ok_and(|h| {
-                        h.database_id == self.database_id
-                            && h.index == index
-                            && h.segment_size == self.config.segment_size
-                    })
-                } else {
-                    false
-                };
-                (f, !valid)
+        let file = self.fs.open(&path, opts(true)).await?;
+        if file.size().await? >= self.config.segment_size {
+            let block = read_all(&file, ALIGN, 0).await?;
+            if let Ok(h) = SegmentHeader::decode(&block, &segment_name(index)) {
+                if h.database_id != self.database_id {
+                    return Err(WalError::WrongDatabase);
+                }
+                if h.index != index || h.segment_size != self.config.segment_size {
+                    return Err(WalError::BadSegment {
+                        name: segment_name(index),
+                        reason: "header does not match its position".into(),
+                    });
+                }
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                (self.fs.open(&path, opts(true)).await?, true)
-            }
-            Err(e) => return Err(e.into()),
-        };
-        if fresh {
-            let mut block = vec![0u8; IO_ALIGN];
-            SegmentHeader {
-                database_id: self.database_id,
-                segment_size: self.config.segment_size,
-                index,
-            }
-            .encode(&mut block);
+        } else {
             file.set_len(self.config.segment_size).await?;
-            write_all(&file, &block, 0).await?;
-            file.sync_data().await?;
-            self.fs.sync_dir(&self.dir).await?;
         }
+        // Write and sync the header even when the file already has a valid
+        // one: what reads return may be cached data that never became
+        // durable (a crash during creation, or a failed sync whose writes
+        // were dropped). Rewriting identical bytes is harmless.
+        let mut block = vec![0u8; IO_ALIGN];
+        SegmentHeader {
+            database_id: self.database_id,
+            segment_size: self.config.segment_size,
+            index,
+        }
+        .encode(&mut block);
+        write_all(&file, &block, 0).await?;
+        file.sync_data().await?;
+        self.fs.sync_dir(&self.dir).await?;
         let file = Arc::new(file);
         self.files_lock().insert(index, Arc::clone(&file));
         Ok(file)

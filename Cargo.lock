@@ -1118,6 +1118,7 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "urdr-io",
+ "urdr-sim",
  "urdr-storage-api",
 ]
 
