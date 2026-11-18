@@ -53,6 +53,29 @@ jobs:
           # Tests that need fetched test data fail instead of skipping.
           URDR_REQUIRE_TESTDATA: "1"
 
+  qt3-report:
+    name: QT3 report
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache QT3 suite
+        uses: actions/cache@v4
+        with:
+          path: testdata/qt3
+          key: qt3-${{ hashFiles('crates/urdr-qt3-runner/qt3-commit.txt') }}
+      - name: Fetch QT3 suite
+        run: bash scripts/fetch-testdata.sh
+      - name: Run QT3 (XQuery 3.1)
+        run: cargo run --release -p urdr-qt3-runner --bin urdr-qt3 -- --spec XQ31 --out target/qt3-report/XQ31
+      - name: Run QT3 (XPath 3.1)
+        run: cargo run --release -p urdr-qt3-runner --bin urdr-qt3 -- --spec XP31 --out target/qt3-report/XP31
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qt3-report
+          path: target/qt3-report
+
   msrv:
     name: Minimum supported Rust (1.85)
     runs-on: ubuntu-latest
