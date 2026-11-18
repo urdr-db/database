@@ -43,6 +43,7 @@ members = [
     "crates/urdr-difftest",
     "xtask",
 ]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.0.0"

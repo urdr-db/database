@@ -1005,6 +1005,10 @@ version = "0.0.0"
 [[package]]
 name = "urdr-xq-syntax"
 version = "0.0.0"
+dependencies = [
+ "proptest",
+ "quick-xml",
+]
 
 [[package]]
 name = "urdr-xq-test"

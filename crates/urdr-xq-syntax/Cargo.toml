@@ -12,3 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+
+[dev-dependencies]
+proptest = "1"
+quick-xml = "0.41.0"
