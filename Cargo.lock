@@ -1155,6 +1155,14 @@ dependencies = [
 [[package]]
 name = "urdr-txn"
 version = "0.0.0"
+dependencies = [
+ "urdr-bufmgr",
+ "urdr-io",
+ "urdr-sim",
+ "urdr-storage-api",
+ "urdr-storage-page",
+ "urdr-wal",
+]
 
 [[package]]
 name = "urdr-wal"
