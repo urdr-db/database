@@ -53,6 +53,7 @@ Packages can run in parallel unless a dependency is listed. Each package lists t
 - **Crate:** `urdr-xsd-types`. **Depends on:** P0-07.
 - **Do:** all XSD 1.1 built-in primitive and derived types used by XPath 3.1, lexical parsing, canonical output, casting table.
 - **Done when:** QT3 test sets `prod-CastExpr` and `op-*` comparison sets that need no other features pass at 90%+ (run through a temporary evaluator or unit-level harness).
+- **Notes:** XML Schema 1.1 rules apply where 1.0 differs (decision D15). The harness is `crates/urdr-xsd-types/tests/qt3_cast.rs`; see `docs/query/xsd-types.md`.
 
 ### P0-09 XPath/XQuery lexer
 - **Crate:** `urdr-xq-syntax`
