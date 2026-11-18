@@ -1,0 +1,1 @@
+- `urdr-server`: the `urdr` binary with `init` and `serve`: TLS 1.3 listener, Ratatoskr handshake, SCRAM-SHA-256(-PLUS) login, queries with streamed result chunks and cancel, and database, collection and document requests with documents sent in pieces (P1-22, slice 1).

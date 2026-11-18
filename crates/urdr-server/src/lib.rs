@@ -1,4 +1,118 @@
 //! The `urdr` server binary: TLS listeners, sessions, wire protocol and HTTP front ends.
 //!
 //! Layer: 7. See `ARCHITECTURE.md` for what this crate may depend on.
+//!
+//! The server speaks Ratatoskr (`spec/protocol`) over TCP with TLS 1.3.
+//! [`datadir`] sets up a data directory (administrator credential and,
+//! optionally, a self-signed certificate), [`tls`] builds the TLS
+//! configuration, [`connection`] runs the protocol for one client, and
+//! [`Server`] accepts connections. WebSocket, the configuration file and
+//! the HTTP API come later (P1-22, P1-23).
 #![forbid(unsafe_code)]
+
+pub mod backend;
+pub mod connection;
+pub mod datadir;
+pub mod tls;
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
+use urdr_security::scram::{ChannelBinding, TLS_EXPORTER_LABEL, TLS_EXPORTER_LEN};
+
+pub use backend::Backend;
+pub use connection::{Limits, Shared};
+
+/// Why the server could not start.
+#[derive(Debug)]
+pub enum ServerError {
+    /// Bad configuration or data directory contents.
+    Config(String),
+    /// An I/O failure.
+    Io(String),
+}
+
+impl fmt::Display for ServerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ServerError::Config(m) | ServerError::Io(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for ServerError {}
+
+/// A bound Ratatoskr listener.
+pub struct Server<B> {
+    listener: TcpListener,
+    acceptor: TlsAcceptor,
+    shared: Arc<Shared<B>>,
+}
+
+impl<B> fmt::Debug for Server<B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Server")
+            .field("listener", &self.listener)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<B: Backend> Server<B> {
+    /// Binds `addr` (port 0 picks a free port).
+    pub async fn bind(
+        addr: SocketAddr,
+        tls: Arc<rustls::ServerConfig>,
+        shared: Shared<B>,
+    ) -> Result<Self, ServerError> {
+        let listener = TcpListener::bind(addr)
+            .await
+            .map_err(|e| ServerError::Io(format!("cannot listen on {addr}: {e}")))?;
+        Ok(Self {
+            listener,
+            acceptor: TlsAcceptor::from(tls),
+            shared: Arc::new(shared),
+        })
+    }
+
+    /// The address the server listens on.
+    pub fn local_addr(&self) -> Result<SocketAddr, ServerError> {
+        self.listener
+            .local_addr()
+            .map_err(|e| ServerError::Io(e.to_string()))
+    }
+
+    /// Accepts connections until the task is dropped.
+    pub async fn run(self) {
+        loop {
+            let Ok((tcp, _peer)) = self.listener.accept().await else {
+                // Out of file descriptors or similar: back off briefly.
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                continue;
+            };
+            let _ = tcp.set_nodelay(true);
+            let acceptor = self.acceptor.clone();
+            let shared = Arc::clone(&self.shared);
+            tokio::spawn(async move {
+                let handshake = acceptor.accept(tcp);
+                let Ok(Ok(stream)) =
+                    tokio::time::timeout(shared.limits.handshake_timeout, handshake).await
+                else {
+                    return;
+                };
+                let mut exporter = [0u8; TLS_EXPORTER_LEN];
+                let binding = match stream.get_ref().1.export_keying_material(
+                    &mut exporter,
+                    TLS_EXPORTER_LABEL,
+                    Some(&[]),
+                ) {
+                    Ok(_) => ChannelBinding::TlsExporter(exporter.to_vec()),
+                    Err(_) => ChannelBinding::None,
+                };
+                connection::serve_connection(stream, binding, shared).await;
+            });
+        }
+    }
+}
