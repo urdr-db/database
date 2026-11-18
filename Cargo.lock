@@ -1107,6 +1107,12 @@ dependencies = [
 [[package]]
 name = "urdr-storage-page"
 version = "0.0.0"
+dependencies = [
+ "urdr-io",
+ "urdr-sim",
+ "urdr-storage-api",
+ "urdr-storage-mem",
+]
 
 [[package]]
 name = "urdr-txn"

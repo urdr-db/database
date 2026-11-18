@@ -1,0 +1,128 @@
+//! Page store behaviour beyond the shared conformance suite: page map
+//! groups, file growth and header checks, on the simulated disk.
+#![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+use std::path::Path;
+
+use urdr_sim::{FaultConfig, Sim, SimFs};
+use urdr_storage_api::{PAGE_SIZE, PageBuf, PageId, PageType, StorageBackend, StorageError};
+use urdr_storage_page::PageStore;
+use urdr_storage_page::map::{GROUP_PAGES, map_page};
+
+const PATH: &str = "/db/data.urdr";
+const DB: [u8; 16] = *b"page-store-test!";
+
+fn sim() -> (Sim, SimFs) {
+    let sim = Sim::with_faults(7, FaultConfig::none());
+    let fs = sim.fs();
+    (sim, fs)
+}
+
+fn page(seed: u8) -> PageBuf {
+    let mut p = PageBuf::new(PageType::BTreeLeaf);
+    p.payload_mut().fill(seed);
+    p
+}
+
+#[test]
+fn allocation_skips_map_pages_and_spans_groups() {
+    let (sim, fs) = sim();
+    sim.handle()
+        .block_on(async {
+            let store = PageStore::create(&fs, Path::new(PATH), DB).await.unwrap();
+            assert_eq!(store.allocate_page().await.unwrap(), PageId(2));
+            let n = 2 * GROUP_PAGES + 10;
+            let mut last = PageId(2);
+            for _ in 3..n {
+                last = store.allocate_page().await.unwrap();
+                assert_ne!(last, map_page(1));
+                assert_ne!(last, map_page(2));
+            }
+            // Two map pages were skipped.
+            assert_eq!(last.0, n + 1);
+            assert_eq!(store.page_count(), n + 2);
+
+            // Write pages in each group, then reopen.
+            let ids = [
+                PageId(5),
+                PageId(GROUP_PAGES + 1),
+                PageId(2 * GROUP_PAGES + 3),
+            ];
+            for (i, id) in ids.iter().enumerate() {
+                store.write_page(*id, &mut page(i as u8)).await.unwrap();
+            }
+            store.free_page(PageId(GROUP_PAGES + 7)).await.unwrap();
+            store.sync().await.unwrap();
+            drop(store);
+
+            let store = PageStore::open(&fs, Path::new(PATH)).await.unwrap();
+            assert_eq!(store.page_count(), n + 2);
+            for (i, id) in ids.iter().enumerate() {
+                let mut buf = PageBuf::zeroed();
+                store.read_page(*id, &mut buf).await.unwrap();
+                assert_eq!(buf.payload(), page(i as u8).payload());
+            }
+            for id in [map_page(0), map_page(1), map_page(2)] {
+                let mut buf = PageBuf::zeroed();
+                assert!(matches!(
+                    store.read_page(id, &mut buf).await,
+                    Err(StorageError::ReservedPage(_))
+                ));
+            }
+            // The freed page is reused first.
+            assert_eq!(
+                store.allocate_page().await.unwrap(),
+                PageId(GROUP_PAGES + 7)
+            );
+        })
+        .unwrap();
+}
+
+#[test]
+fn file_grows_in_steps() {
+    let (sim, fs) = sim();
+    sim.handle()
+        .block_on(async {
+            let store = PageStore::create(&fs, Path::new(PATH), DB).await.unwrap();
+            let disk = fs.disk();
+            let start = disk.len(PATH).unwrap();
+            assert_eq!(start, 1024 * 1024);
+            let mut id = PageId(0);
+            for _ in 0..300 {
+                id = store.allocate_page().await.unwrap();
+            }
+            store.write_page(id, &mut page(1)).await.unwrap();
+            let len = disk.len(PATH).unwrap();
+            assert!(len >= (id.0 + 1) * PAGE_SIZE as u64);
+            assert_eq!(len % PAGE_SIZE as u64, 0);
+            assert!(len > start);
+        })
+        .unwrap();
+}
+
+#[test]
+fn opening_a_damaged_or_foreign_file_fails() {
+    let (sim, fs) = sim();
+    sim.handle()
+        .block_on(async {
+            drop(PageStore::create(&fs, Path::new(PATH), DB).await.unwrap());
+            let disk = fs.disk();
+            // Creating over an existing file is refused.
+            assert!(PageStore::create(&fs, Path::new(PATH), DB).await.is_err());
+            // A damaged file header.
+            let mut p0 = disk.read(PATH, 0, PAGE_SIZE).await.unwrap();
+            p0[100] ^= 1;
+            disk.write(PATH, 0, &p0).await.unwrap();
+            assert!(matches!(
+                PageStore::open(&fs, Path::new(PATH)).await,
+                Err(StorageError::ChecksumMismatch { .. })
+            ));
+            // Not a database at all.
+            disk.write(PATH, 0, &vec![0u8; PAGE_SIZE]).await.unwrap();
+            assert!(matches!(
+                PageStore::open(&fs, Path::new(PATH)).await,
+                Err(StorageError::BadMagic)
+            ));
+        })
+        .unwrap();
+}

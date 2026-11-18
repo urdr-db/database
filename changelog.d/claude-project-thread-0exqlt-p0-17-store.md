@@ -1,0 +1,1 @@
+- `urdr-storage-page`: `PageStore`, the on-disk storage backend: one data file of checksummed 8 KiB pages, a two-bit page map per 32,576-page group, lowest-free-first allocation and stepped file growth; passes the backend conformance suite on the simulated and real disk (P0-17, part 1). See `docs/storage/page-store.md`.
