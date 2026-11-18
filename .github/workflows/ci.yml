@@ -146,7 +146,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [xq_lexer]
+        target: [xq_lexer, xq_parser]
     env:
       RUSTFLAGS: ""
     steps:
