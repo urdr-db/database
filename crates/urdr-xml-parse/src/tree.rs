@@ -1,0 +1,590 @@
+//! An immutable in-memory XDM tree built from parser events (P1-01).
+//!
+//! [`Tree`] holds one document as a flat table of nodes in document order:
+//! the document node first, then each element followed by its attributes
+//! and then its children. A node's [`NodeKey`] is its index in that table,
+//! so comparing keys gives document order, and the nodes below a node are
+//! exactly the indices up to its last descendant.
+//!
+//! The tree implements [`TreeSource`], so its nodes can be queried. It is
+//! used for `fn:doc`, `fn:parse-xml`, constructed nodes and test source
+//! documents; stored documents use the node store instead.
+//!
+//! What the tree keeps is what XDM sees, not what the author typed: entity
+//! references are expanded, CDATA sections become text, adjacent text is
+//! merged into one text node and the document type declaration is dropped.
+//! Lossless storage (invariant 21) is the node store's job.
+//!
+//! Namespace nodes are not materialized; the in-scope namespaces of an
+//! element are available through [`TreeSource::in_scope_namespaces`].
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use urdr_xdm::{NodeHandle, NodeKey, NodeKind, QName, TreeId, TreeSource};
+
+use crate::error::{ErrorKind, XmlError};
+use crate::{Event, ParseOptions, Parser};
+
+/// The XML namespace, bound to the `xml` prefix in every element.
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+
+/// A namespace binding: `(prefix, uri)`.
+type Binding = (Arc<str>, Arc<str>);
+
+/// Marks "no node" in the link fields.
+const NONE: u32 = u32::MAX;
+
+#[derive(Debug, Clone)]
+struct Node {
+    kind: NodeKind,
+    parent: u32,
+    /// Next sibling; for attributes, the next attribute.
+    next: u32,
+    first_child: u32,
+    first_attribute: u32,
+    /// Index of the last node below this one (itself for leaves).
+    last_descendant: u32,
+    name: Option<QName>,
+    /// The value of text, attribute, comment and processing-instruction nodes.
+    value: Option<Arc<str>>,
+    /// Namespace declarations on an element, as `(prefix, uri)`.
+    namespaces: Option<Box<[Binding]>>,
+}
+
+impl Node {
+    fn new(kind: NodeKind, parent: u32) -> Self {
+        Self {
+            kind,
+            parent,
+            next: NONE,
+            first_child: NONE,
+            first_attribute: NONE,
+            last_descendant: NONE,
+            name: None,
+            value: None,
+            namespaces: None,
+        }
+    }
+}
+
+/// An immutable document tree. See the [module documentation](self).
+#[derive(Debug)]
+pub struct Tree {
+    id: TreeId,
+    nodes: Vec<Node>,
+    document_uri: Option<Arc<str>>,
+    base_uri: Option<Arc<str>>,
+}
+
+fn link(k: u32) -> Option<NodeKey> {
+    (k != NONE).then_some(NodeKey(u64::from(k)))
+}
+
+impl Tree {
+    fn get(&self, key: NodeKey) -> Option<&Node> {
+        usize::try_from(key.0).ok().and_then(|i| self.nodes.get(i))
+    }
+
+    /// The number of nodes, attributes included.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Always `false`: a tree has at least its document node.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// A handle to the document node.
+    #[must_use]
+    pub fn root_handle(self: &Arc<Self>) -> NodeHandle {
+        let tree: Arc<dyn TreeSource> = Arc::clone(self) as Arc<dyn TreeSource>;
+        NodeHandle::new(tree, NodeKey(0))
+    }
+
+    /// The `xml:base` attribute value of an element, if it has one.
+    fn xml_base(&self, node: &Node) -> Option<&Arc<str>> {
+        let mut a = node.first_attribute;
+        while let Some(attr) = self.nodes.get(a as usize) {
+            if let Some(name) = &attr.name
+                && name.local_name() == "base"
+                && name.namespace() == Some(XML_NS)
+            {
+                return attr.value.as_ref();
+            }
+            a = attr.next;
+        }
+        None
+    }
+}
+
+/// Resolves a relative reference against a base URI: enough for `xml:base`
+/// values that are absolute, absolute paths or plain relative paths.
+fn resolve_uri(base: Option<&str>, reference: &str) -> Arc<str> {
+    let has_scheme = reference.split_once(':').is_some_and(|(s, _)| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    });
+    match base {
+        Some(base) if !has_scheme => {
+            if reference.starts_with('/') {
+                // Keep the base's scheme and authority.
+                let authority_end = base
+                    .find("://")
+                    .and_then(|i| base[i + 3..].find('/').map(|j| i + 3 + j))
+                    .unwrap_or(base.len());
+                Arc::from(format!("{}{reference}", &base[..authority_end]))
+            } else {
+                let dir = base.rfind('/').map_or("", |i| &base[..=i]);
+                Arc::from(format!("{dir}{reference}"))
+            }
+        }
+        _ => Arc::from(reference),
+    }
+}
+
+impl TreeSource for Tree {
+    fn tree_id(&self) -> TreeId {
+        self.id
+    }
+
+    fn root(&self) -> NodeKey {
+        NodeKey(0)
+    }
+
+    fn kind(&self, node: NodeKey) -> NodeKind {
+        self.get(node).map_or(NodeKind::Document, |n| n.kind)
+    }
+
+    fn name(&self, node: NodeKey) -> Option<QName> {
+        self.get(node).and_then(|n| n.name.clone())
+    }
+
+    fn parent(&self, node: NodeKey) -> Option<NodeKey> {
+        self.get(node).and_then(|n| link(n.parent))
+    }
+
+    fn first_child(&self, node: NodeKey) -> Option<NodeKey> {
+        self.get(node).and_then(|n| link(n.first_child))
+    }
+
+    fn next_sibling(&self, node: NodeKey) -> Option<NodeKey> {
+        self.get(node)
+            .filter(|n| n.kind != NodeKind::Attribute)
+            .and_then(|n| link(n.next))
+    }
+
+    fn first_attribute(&self, node: NodeKey) -> Option<NodeKey> {
+        self.get(node).and_then(|n| link(n.first_attribute))
+    }
+
+    fn next_attribute(&self, node: NodeKey) -> Option<NodeKey> {
+        self.get(node)
+            .filter(|n| n.kind == NodeKind::Attribute)
+            .and_then(|n| link(n.next))
+    }
+
+    fn in_scope_namespaces(&self, node: NodeKey) -> Vec<(Arc<str>, Arc<str>)> {
+        let mut out: Vec<(Arc<str>, Arc<str>)> = vec![(Arc::from("xml"), Arc::from(XML_NS))];
+        if self.get(node).is_none_or(|n| n.kind != NodeKind::Element) {
+            return Vec::new();
+        }
+        let mut seen: Vec<Arc<str>> = vec![Arc::from("xml")];
+        let mut current = Some(node);
+        while let Some(n) = current.and_then(|k| self.get(k)) {
+            for (prefix, uri) in n.namespaces.iter().flat_map(|d| d.iter()) {
+                if seen.contains(prefix) {
+                    continue;
+                }
+                seen.push(Arc::clone(prefix));
+                // An empty URI undeclares the default namespace.
+                if !uri.is_empty() {
+                    out.push((Arc::clone(prefix), Arc::clone(uri)));
+                }
+            }
+            current = link(n.parent);
+        }
+        out
+    }
+
+    fn string_value(&self, node: NodeKey) -> String {
+        let Some(n) = self.get(node) else {
+            return String::new();
+        };
+        match n.kind {
+            NodeKind::Document | NodeKind::Element => {
+                let start = usize::try_from(node.0).unwrap_or(usize::MAX);
+                let end = n.last_descendant as usize;
+                let mut s = String::new();
+                for d in self.nodes.get(start + 1..=end).unwrap_or(&[]) {
+                    if d.kind == NodeKind::Text
+                        && let Some(v) = &d.value
+                    {
+                        s.push_str(v);
+                    }
+                }
+                s
+            }
+            _ => n.value.as_deref().unwrap_or_default().to_owned(),
+        }
+    }
+
+    fn base_uri(&self, node: NodeKey) -> Option<Arc<str>> {
+        // Collect xml:base values from the node up, then resolve top down.
+        let mut bases = Vec::new();
+        let mut current = self.get(node).map(|n| match n.kind {
+            NodeKind::Element | NodeKind::Document => node,
+            _ => link(n.parent).unwrap_or(node),
+        });
+        while let Some(n) = current.and_then(|k| self.get(k)) {
+            if n.kind == NodeKind::Element
+                && let Some(b) = self.xml_base(n)
+            {
+                bases.push(Arc::clone(b));
+            }
+            current = link(n.parent);
+        }
+        let mut base = self.base_uri.clone();
+        for b in bases.iter().rev() {
+            base = Some(resolve_uri(base.as_deref(), b));
+        }
+        base
+    }
+
+    fn document_uri(&self, node: NodeKey) -> Option<Arc<str>> {
+        (node.0 == 0).then(|| self.document_uri.clone()).flatten()
+    }
+
+    fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
+        a.0.cmp(&b.0)
+    }
+}
+
+/// Builds a [`Tree`] from parser [`Event`]s.
+///
+/// Feed every event of one document with [`TreeBuilder::event`], then call
+/// [`TreeBuilder::finish`]. Events must be well formed (as the parser
+/// produces them): the builder checks only what it needs to stay consistent.
+#[derive(Debug)]
+pub struct TreeBuilder {
+    nodes: Vec<Node>,
+    /// Open document and element nodes.
+    open: Vec<u32>,
+    /// Last child added to each open node.
+    last_child: Vec<u32>,
+    text: String,
+    names: HashMap<(Option<String>, Option<String>, String), QName>,
+    document_uri: Option<Arc<str>>,
+    base_uri: Option<Arc<str>>,
+}
+
+impl Default for TreeBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn too_large() -> XmlError {
+    XmlError::new(
+        ErrorKind::Limit,
+        "the document has too many nodes for an in-memory tree",
+    )
+}
+
+impl TreeBuilder {
+    /// A builder for a new document.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            nodes: vec![Node::new(NodeKind::Document, NONE)],
+            open: vec![0],
+            last_child: vec![NONE],
+            text: String::new(),
+            names: HashMap::new(),
+            document_uri: None,
+            base_uri: None,
+        }
+    }
+
+    /// Sets the document URI, which is also the base URI.
+    #[must_use]
+    pub fn with_document_uri(mut self, uri: Option<&str>) -> Self {
+        self.document_uri = uri.map(Arc::from);
+        self.base_uri = self.document_uri.clone();
+        self
+    }
+
+    fn qname(&mut self, name: &crate::QName) -> QName {
+        let key = (name.uri.clone(), name.prefix.clone(), name.local.clone());
+        self.names
+            .entry(key)
+            .or_insert_with(|| QName::new(name.uri.as_deref(), name.prefix.as_deref(), &name.local))
+            .clone()
+    }
+
+    fn push(&mut self, node: Node) -> Result<u32, XmlError> {
+        let index = u32::try_from(self.nodes.len())
+            .ok()
+            .filter(|i| *i != NONE)
+            .ok_or_else(too_large)?;
+        self.nodes.push(node);
+        Ok(index)
+    }
+
+    /// Adds a child to the innermost open node.
+    fn add_child(&mut self, mut node: Node) -> Result<u32, XmlError> {
+        let parent = *self.open.last().ok_or_else(too_large)?;
+        node.parent = parent;
+        node.last_descendant = NONE;
+        let index = self.push(node)?;
+        if let Some(n) = self.nodes.get_mut(index as usize) {
+            n.last_descendant = index;
+        }
+        let prev = self.last_child.last().copied().unwrap_or(NONE);
+        if prev == NONE {
+            if let Some(p) = self.nodes.get_mut(parent as usize) {
+                p.first_child = index;
+            }
+        } else if let Some(p) = self.nodes.get_mut(prev as usize) {
+            p.next = index;
+        }
+        if let Some(last) = self.last_child.last_mut() {
+            *last = index;
+        }
+        Ok(index)
+    }
+
+    fn flush_text(&mut self) -> Result<(), XmlError> {
+        if self.text.is_empty() {
+            return Ok(());
+        }
+        if self.open.len() == 1 {
+            // Whitespace outside the document element is not part of XDM.
+            self.text.clear();
+            return Ok(());
+        }
+        let mut node = Node::new(NodeKind::Text, NONE);
+        node.value = Some(Arc::from(std::mem::take(&mut self.text)));
+        self.add_child(node)?;
+        Ok(())
+    }
+
+    /// Closes the innermost open node.
+    fn close(&mut self) {
+        if let Some(index) = self.open.pop() {
+            self.last_child.pop();
+            let last = u32::try_from(self.nodes.len().saturating_sub(1)).unwrap_or(NONE);
+            if let Some(n) = self.nodes.get_mut(index as usize) {
+                n.last_descendant = last;
+            }
+        }
+    }
+
+    /// Adds one event.
+    ///
+    /// # Errors
+    /// [`ErrorKind::Limit`] if the tree would exceed `u32::MAX - 1` nodes.
+    pub fn event(&mut self, event: Event) -> Result<(), XmlError> {
+        match event {
+            Event::Text(t) | Event::CData(t) => self.text.push_str(&t),
+            Event::StartEntity(_)
+            | Event::EndEntity(_)
+            | Event::SkippedEntity(_)
+            | Event::XmlDeclaration { .. }
+            | Event::Doctype { .. } => {}
+            Event::Comment(c) => {
+                self.flush_text()?;
+                let mut node = Node::new(NodeKind::Comment, NONE);
+                node.value = Some(Arc::from(c));
+                self.add_child(node)?;
+            }
+            Event::ProcessingInstruction { target, data } => {
+                self.flush_text()?;
+                let mut node = Node::new(NodeKind::ProcessingInstruction, NONE);
+                node.name = Some(QName::local(&target));
+                node.value = Some(Arc::from(data));
+                self.add_child(node)?;
+            }
+            Event::StartElement(start) => {
+                self.flush_text()?;
+                let mut node = Node::new(NodeKind::Element, NONE);
+                node.name = Some(self.qname(&start.name));
+                if !start.namespaces.is_empty() {
+                    node.namespaces = Some(
+                        start
+                            .namespaces
+                            .iter()
+                            .map(|d| {
+                                (
+                                    Arc::from(d.prefix.as_deref().unwrap_or("")),
+                                    Arc::from(d.uri.as_str()),
+                                )
+                            })
+                            .collect(),
+                    );
+                }
+                let element = self.add_child(node)?;
+                let mut prev = NONE;
+                for attr in &start.attributes {
+                    let mut a = Node::new(NodeKind::Attribute, element);
+                    a.name = Some(self.qname(&attr.name));
+                    a.value = Some(Arc::from(attr.value.as_str()));
+                    let index = self.push(a)?;
+                    if let Some(n) = self.nodes.get_mut(index as usize) {
+                        n.last_descendant = index;
+                    }
+                    if prev == NONE {
+                        if let Some(e) = self.nodes.get_mut(element as usize) {
+                            e.first_attribute = index;
+                        }
+                    } else if let Some(p) = self.nodes.get_mut(prev as usize) {
+                        p.next = index;
+                    }
+                    prev = index;
+                }
+                self.open.push(element);
+                self.last_child.push(NONE);
+            }
+            Event::EndElement(_) => {
+                self.flush_text()?;
+                if self.open.len() > 1 {
+                    self.close();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Finishes the document and returns the tree.
+    ///
+    /// # Errors
+    /// [`ErrorKind::Limit`] if pending text would exceed the node limit.
+    pub fn finish(mut self) -> Result<Arc<Tree>, XmlError> {
+        self.flush_text()?;
+        while !self.open.is_empty() {
+            self.close();
+        }
+        Ok(Arc::new(Tree {
+            id: TreeId::fresh(),
+            nodes: self.nodes,
+            document_uri: self.document_uri,
+            base_uri: self.base_uri,
+        }))
+    }
+}
+
+/// Parses a document into a [`Tree`]. `options.base_uri` becomes the
+/// document URI and base URI.
+///
+/// # Errors
+/// The first parse error, or [`ErrorKind::Limit`] for a document too large
+/// for an in-memory tree.
+pub fn parse_tree(input: &[u8], options: ParseOptions<'_>) -> Result<Arc<Tree>, XmlError> {
+    let mut parser = Parser::new(input, options)?;
+    let mut builder = TreeBuilder::new().with_document_uri(options.base_uri);
+    while let Some(e) = parser.next_event()? {
+        builder.event(e)?;
+    }
+    builder.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn tree(xml: &str) -> Arc<Tree> {
+        parse_tree(xml.as_bytes(), ParseOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn layout_and_links() {
+        let t = tree("<?pi x?><a xmlns:p='u' p:x='1' y='2'>t<b/>&amp;<![CDATA[c]]><!--k--></a>");
+        let doc = t.root_handle();
+        let kids: Vec<_> = doc.children().map(|n| n.kind()).collect();
+        assert_eq!(kids, [NodeKind::ProcessingInstruction, NodeKind::Element]);
+        let a = doc.children().nth(1).unwrap();
+        let attrs: Vec<_> = a
+            .attributes()
+            .map(|n| n.name().unwrap().to_string())
+            .collect();
+        assert_eq!(attrs, ["p:x", "y"]);
+        let kids: Vec<_> = a.children().map(|n| n.kind()).collect();
+        assert_eq!(
+            kids,
+            [
+                NodeKind::Text,
+                NodeKind::Element,
+                NodeKind::Text,
+                NodeKind::Comment
+            ]
+        );
+        // Entity expansion and CDATA merge into one text node.
+        assert_eq!(a.children().nth(2).unwrap().string_value(), "&c");
+        assert_eq!(a.string_value(), "t&c");
+        assert_eq!(doc.string_value(), "t&c");
+        let x = a.attributes().next().unwrap();
+        assert_eq!(x.name().unwrap().namespace(), Some("u"));
+        assert_eq!(x.parent(), Some(a.clone()));
+        assert!(doc < a && a < x);
+        let ns = t.in_scope_namespaces(a.key());
+        assert!(ns.iter().any(|(p, u)| &**p == "p" && &**u == "u"));
+        assert!(ns.iter().any(|(p, _)| &**p == "xml"));
+    }
+
+    #[test]
+    fn undeclared_default_namespace() {
+        let t = tree("<a xmlns='u'><b xmlns=''/></a>");
+        let b = t
+            .root_handle()
+            .children()
+            .next()
+            .unwrap()
+            .children()
+            .next()
+            .unwrap();
+        assert_eq!(b.name().unwrap().namespace(), None);
+        assert!(
+            !t.in_scope_namespaces(b.key())
+                .iter()
+                .any(|(p, _)| p.is_empty())
+        );
+    }
+
+    #[test]
+    fn base_uri() {
+        let t = parse_tree(
+            b"<a xml:base='http://x.org/d/'><b xml:base='e/f.xml'/></a>",
+            ParseOptions {
+                base_uri: Some("file:///doc.xml"),
+                ..ParseOptions::default()
+            },
+        )
+        .unwrap();
+        let a = t.root_handle().children().next().unwrap();
+        let b = a.children().next().unwrap();
+        assert_eq!(
+            t.base_uri(b.key()).as_deref(),
+            Some("http://x.org/d/e/f.xml")
+        );
+        assert_eq!(
+            t.document_uri(NodeKey(0)).as_deref(),
+            Some("file:///doc.xml")
+        );
+        assert_eq!(t.document_uri(a.key()), None);
+    }
+
+    #[test]
+    fn foreign_keys_do_not_panic() {
+        let t = tree("<a/>");
+        let k = NodeKey(99);
+        assert_eq!(t.parent(k), None);
+        assert_eq!(t.string_value(k), "");
+        assert!(t.in_scope_namespaces(k).is_empty());
+    }
+}

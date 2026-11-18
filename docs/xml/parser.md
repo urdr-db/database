@@ -92,3 +92,26 @@ Each limit can be changed in `ParseOptions::limits`.
   a document with hand-made markup are parsed, written back from the
   events and parsed again with identical events.
 - Fuzz target `xml_parser` (`fuzz/`), run for 10 minutes in the nightly workflow.
+
+## In-memory trees (`tree` module, P1-01)
+
+`parse_tree` (or `TreeBuilder`, fed with events) builds an immutable
+`Tree` that queries can walk: it implements `urdr_xdm::TreeSource`. It is
+used for `fn:doc`, `fn:parse-xml`, constructed nodes and test documents;
+stored documents use the node store instead.
+
+Think of the tree as one long list of nodes in the order they appear in
+the file: the document node, then each element followed by its attributes
+and then its children. A node's key is its place in that list, so
+"comes earlier in the document" is simply "has a smaller key", and every
+node below an element sits between the element and its last descendant.
+
+The tree keeps what the XPath data model sees, not what the author typed:
+entity references are expanded, CDATA sections become plain text,
+neighbouring pieces of text are merged into one text node, and whitespace
+outside the root element and the document type declaration are dropped.
+Keeping the author's markup exactly (invariant 21) is the node store's
+job. Namespace nodes are not stored as nodes; an element's in-scope
+namespaces are worked out from the declarations on it and its ancestors.
+`xml:base` is resolved with a simplified rule (absolute URI, absolute path
+or relative path) until the URI functions arrive in P1-05.

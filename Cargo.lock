@@ -1178,12 +1178,19 @@ name = "urdr-xml-parse"
 version = "0.0.0"
 dependencies = [
  "encoding_rs",
+ "proptest",
  "quick-xml",
+ "urdr-xdm",
 ]
 
 [[package]]
 name = "urdr-xml-serialize"
 version = "0.0.0"
+dependencies = [
+ "urdr-xdm",
+ "urdr-xml-parse",
+ "urdr-xsd-types",
+]
 
 [[package]]
 name = "urdr-xml-validate"
@@ -1201,6 +1208,16 @@ dependencies = [
 [[package]]
 name = "urdr-xq-exec"
 version = "0.0.0"
+dependencies = [
+ "proptest",
+ "urdr-xdm",
+ "urdr-xml-parse",
+ "urdr-xml-serialize",
+ "urdr-xq-analyze",
+ "urdr-xq-plan",
+ "urdr-xq-syntax",
+ "urdr-xsd-types",
+]
 
 [[package]]
 name = "urdr-xq-fmt"
@@ -1220,6 +1237,12 @@ version = "0.0.0"
 [[package]]
 name = "urdr-xq-plan"
 version = "0.0.0"
+dependencies = [
+ "urdr-xdm",
+ "urdr-xq-analyze",
+ "urdr-xq-syntax",
+ "urdr-xsd-types",
+]
 
 [[package]]
 name = "urdr-xq-syntax"
