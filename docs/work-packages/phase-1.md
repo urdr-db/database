@@ -17,7 +17,7 @@ Packages can run in parallel unless a dependency is listed. Packages marked **re
 | --- | --- | --- |
 | D1-1 | How nodes are laid out in pages | Decided (decision 25): documents stored as compact chunks of consecutive nodes in document order; every node keeps its ORDPATH ID, and a per-document chunk directory maps ID ranges to chunks |
 | D1-2 | Where old versions live for MVCC | Decided (decision 26): the newest version of each record (a node chunk, a directory entry, an index entry) stays in place; older versions sit in an undo chain behind it, removed by garbage collection once no snapshot needs them |
-| D1-3 | How the evaluator runs queries | Pending; recommended: lazy iterator interpreter over a logical plan |
+| D1-3 | How the evaluator runs queries | Decided (decision 27): lazy, pull-based iterator interpreter over a logical plan; compiling hot paths may come later if benchmarks need it |
 | D1-4 | Build order | Pending; recommended: a thin end-to-end slice first, then widen |
 
 Packages that depend on a pending decision say so. Until the decision is recorded in `docs/decisions.md`, an agent may build only the parts that do not depend on it.
@@ -33,13 +33,13 @@ These packages need no storage: the evaluator runs on in-memory trees first, so 
 - **Must not touch:** the `TreeSource` trait signature without a separate pull request that updates every implementation.
 
 ### P1-02 Query plan
-- **Crate:** `urdr-xq-plan`. **Depends on:** D1-3.
+- **Crate:** `urdr-xq-plan`.
 - **Do:** lower the analyzed AST to a logical plan; constant folding, path step merging, predicate push-down, early `fn:exists`/`fn:empty` cut-offs; a hook where index rules (P1-14) replace path steps with index scans; `EXPLAIN` text and JSON output.
 - **Done when:** every QT3 query that passes analysis lowers to a plan without error; `EXPLAIN` golden tests cover each plan operator; the rewrite rules are checked by evaluating rewritten and unrewritten plans on QT3 inputs and comparing results.
 
 ### P1-03 Evaluator core
-- **Crate:** `urdr-xq-exec`. **Depends on:** P1-01, P1-02, D1-3.
-- **Do:** run plans: FLWOR (including window and group by), path expressions and axes, predicates, comparisons, arithmetic, conditionals, quantifiers, `try`/`catch`, typeswitch, constructors (direct and computed), maps, arrays, inline and partial functions, dynamic calls, string templates. Dynamic errors carry W3C codes and source spans. Implements the QT3 runner's `Processor`.
+- **Crate:** `urdr-xq-exec`. **Depends on:** P1-01, P1-02.
+- **Do:** run plans as lazy, pull-based iterators (decision 27), so `head`, `exists` and positional predicates stop early: FLWOR (including window and group by), path expressions and axes, predicates, comparisons, arithmetic, conditionals, quantifiers, `try`/`catch`, typeswitch, constructors (direct and computed), maps, arrays, inline and partial functions, dynamic calls, string templates. Dynamic errors carry W3C codes and source spans. Implements the QT3 runner's `Processor`.
 - **Done when:** the QT3 report runs through the evaluator in CI; XP31 reaches 60% and XQ31 50% of applicable tests on the visible set (functions arrive in P1-05 and push this to the gate).
 - **Must not:** special-case test names or queries.
 
