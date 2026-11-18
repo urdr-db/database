@@ -1,0 +1,545 @@
+<?xml-model href="https://tei-c.org/Vault/P5/current/xml/tei/custom/schema/xsd/tei_all.xsd"
+  type="application/xml"
+  schematypens="http://relaxng.org/ns/structure/1.0"?><?xml-model href="https://tei-c.org/Vault/P5/current/xml/tei/custom/schema/xsd/tei_all.xsd"
+  type="application/xml"
+  schematypens="http://purl.oclc.org/dsdl/schematron"?>
+<TEI xmlns="http://www.tei-c.org/ns/1.0">
+  <teiHeader>
+    <fileDesc>
+      <titleStmt>
+        <title xml:lang="lat">Sermo de die iudicii</title>
+        <title xml:lang="eng">Sermon on the last judgement</title>
+        <title xml:lang="cze">Kázání o soudném dni</title>
+        <author xml:id="Author_Unknown">
+          <name xml:lang="eng">Unknown</name>
+          <name xml:lang="cze">Neznámý</name>
+          <name xml:lang="lat">Ignotus</name>
+        </author>
+        <respStmt>
+          <resp>Adapted by</resp>
+          <name type="author">Crux de Telcz</name>
+        </respStmt>
+        <editor xml:id="Editor_Dolezalova">Lucie Doležalová</editor>
+        <editor xml:id="Editor_Kralova">Magda Králová</editor>
+        <editor xml:id="Editor_Dragoun">Michal Dragoun</editor>
+        <respStmt>
+          <resp>Encoded by</resp>
+          <name type="author">Jan Šmejkal</name>
+        </respStmt>
+        <respStmt>
+          <resp>XML edited by</resp>
+          <name type="author">Karel Pacovský</name>
+        </respStmt>
+      </titleStmt>
+      <publicationStmt>
+        <publisher>Faculty of Arts</publisher>
+        <pubPlace>
+          <country>Czechia</country>
+          <settlement>Prague</settlement>
+        </pubPlace>
+        <date when="2024-07-08"> 8th July 2024 </date>
+        <availability>
+          <p>This is an open access work licensed under a Creative Commons Attribution 4.0
+            International license.</p>
+        </availability>
+      </publicationStmt>
+      <sourceDesc>
+        <listWit>
+          <witness xml:id="NK_I_F_37">
+            <msDesc>
+              <msIdentifier>
+                <country>Czechia</country>
+                <settlement>Praha</settlement>
+                <institution>Národní knihovna České republiky</institution>
+                <idno>I F 37</idno>
+              </msIdentifier>
+              <msContents>
+                <msItem n="1">
+                  <locus from="46v" to="48r"
+                    facs="I_F_37_46V.JPG I_F_37_47R.JPG I_F_37_47V.JPG I_F_37_48R.JPG">ff. 46v-48r</locus>
+                  <title />
+                </msItem>
+              </msContents>
+              <physDesc>
+                <objectDesc form="codex" />
+                <handDesc hands="1">
+                  <!--<handNote
+                  xml:id="" scope="">
+                            <p></p>
+                          </handNote>-->
+                  <p>Crux’s hand is not present in the codex</p>
+                </handDesc>
+              </physDesc>
+              <history>
+                <origin>
+                  <p> from the Augustinian house in <origPlace>
+                      <country>Czechia</country>
+                      <region>Bohemia</region>
+                      <settlement>Třeboň</settlement>
+            , </origPlace>
+                    <origDate notBefore="1450-01-01" notAfter="1476-01-01"> ca. third fourth
+            of the 15th century </origDate>
+                  </p>
+                </origin>
+              </history>
+            </msDesc>
+          </witness>
+        </listWit>
+      </sourceDesc>
+    </fileDesc>
+
+    <profileDesc>
+      <abstract xml:lang="cze">
+				<p>Kázání neznámého autora o posledním soudu se věnuje posmrtnému utrpení, které čeká hříšníky. Výrazným rysem je však ironické ladění celého kázání, protože k popisu pekelných muk autor využívá obratů spojených s hodováním a zábavami, čímž cílí zejména na bohaté posluchače libující si v podobných kratochvílích. Text se otevírá poukazem na stížnosti mnohých návštěvníků kostela, že kázání jsou příliš dlouhá, a proto přijdou pozdě k jídlu. Kazatel tedy vychází posluchačům zdánlivě vstříc a nabízí kázání o pouhých šesti položkách, načež zve posluchače na hostinu. Jde však o hostinu pekelnou! Mezi chody je vlastní maso, které člověk pozře v důsledku extrémního hladu, mezi nápoji se podává strašlivá žízeň, mezi hudebními nástroji zní nesnesitelné skučení démonů atd. Zvláštností tohoto kázání je část o strašlivém tanci vedeném a řízeném démony. Tanec byl ve středověku kritizován často a mnohdy byl, stejně jako zde, pozemský tanec spojován s tancem pekelným. U nás proti němu v pozdním středověku kázali Milíč z Kroměříže, Konrád Waldhauser, Tomáš Štítný, Jan Hus, Jan Rokycana a mnoho dalších.
+				</p>
+			</abstract>
+      <textClass>
+        <keywords>
+          <term type="genre" xml:lang="eng">Sermons</term>
+          <term type="genre" xml:lang="cze">Kázání</term>
+          <term type="genre" xml:lang="lat">Sermones</term>
+          <term type="form" xml:lang="eng">Prose</term>
+          <term type="form" xml:lang="cze">Próza</term>
+        </keywords>
+      </textClass>
+    </profileDesc>
+  </teiHeader>
+  <text>
+    <body>
+      <div xml:lang="lat" type="original">
+        <pb source="#NK_I_E_37" n="46v" />
+        <head>Sermo de die iudicii pulcerrimus</head>
+        <p><quote>Ite maledicti in ignem eternum qui paratus est diabolo et angelis eius</quote>[Mt
+          25,41]. Notandum quod homines terreni et mundani frequenter dicunt: „Ach longa farcimina,
+          longe assature! Sermo brevis bene placet nobis.“ Et si vident vel audiunt contrarium, male
+          contentantur et murmurant vel cum indignacione audiunt, et sepius inde recedunt, timent
+          enim ne saturentur vel ne alii plus de convivio oblectentur quam ipsi. Ideo summus
+          archipredicator non vult eis facere tedium sicut aliquando facit frater F., sed mittit eis
+          denunctiare per suos ministros quod vult eis facere valde brevem sermonem, solum sex
+          dicciones continentem, valde tamen terribilia imprecantem.</p>
+
+        <p>Primum erit separacio a Deo, quia „Ite“. Secundum maledictio, quia „maledicti“. Tercium
+          incarceracionis inclusio, quia „in“. Quartum pene magnitudo, quia „ignem“. Quintum
+          liberacionis desperacio, quia „eternum“. Sextum demonum associacio, quia „qui paratus
+          diabolo et angelis eius“.</p>
+
+        <p>Et postea mittet eos ad valde magnum convivium parata in magnis copiis eis neccessaria,
+          scilicet pati.</p>
+
+        <p>Erunt namque ibi diversa fercula.</p>
+
+        <p>Primum erit magnitudo famis. Psalmus: <quote>Famem pacientur ut canes</quote> [Ps 58,15].
+          Tam enim famelici sunt, ut si possibile eis esset, et si haberent, libenter commederent
+          eciam vilissimas res corporales ut bufones, ranas etc., que licet comedere non possunt,
+          comedendi tamen desiderium habent. Ideo dicit Salvator Luce 6: Ve vobis, qui nunc saturati
+          estis [Lc 6,25] etc. Hoc heu non advertunt, qui semper lauta et superflua fercula habere
+          volunt, non solum ad necessitatem, sed eciam ad periculosam delectacionem, quibus bene
+          obviat Ieronimus in epistola:</p>
+
+        <p><pb source="#NK_I_E_37" n="47r" /> „Difficile est, ymmo impossibile ut in presentibus
+          quis et in futuris fruatur bonis ut hic ventrem ibi mentem impleat et de deliciis mundi
+          transeat ad delicias celi.“</p>
+
+        <p>Secundum ferculum est mors eterna, quia dicit Psalmus: <quote>Sicut oves in inferno
+          positi sunt, mors depascet eos</quote> [Ps 48,15]. <quote>In illis enim diebus</quote>, ut
+          dicitur …, <quote>querent homines mortem et non invenient</quote> [Apc 9,6].</p>
+
+        <p>Tercium ferculum sunt carnes proprii corporis, Ysaie 9: <quote>Unusquisque carnem brachii
+          sui comedet</quote> [cf. Is 9,20]. O quam magna fames hoc esset, considera, o homo, quando
+          quis pre magnitudine famis unum digittum comederet vel aliud membrum.</p>
+
+        <p>Quartum ferculum erit lingue proprie. Apoc. XVI: <quote>Manducabunt linguas suas pre
+          doloribus</quote> [cf. Apc 16,10]. Quocienscumque lingua comedetur, totiens reintegretur,
+          ut iterum comedatur.</p>
+
+        <p>Erunt eciam ibi pocula acerbissima.</p>
+
+        <p>Primus erit sitis aridissima. Tanta enim erit quod si totum mare occeanum influeret in os
+          unius dampnati, non extingueretur, et tamen tantum angustiabit eos, ut eciam libenter
+          caperent unam guttam, si habere possent. Exemplum in divite epulone qui desiderabat et
+          petebat mitti sibi Lazarum ut immitteret extremum di s in etc. Sed non potuit habere, ideo
+          responsum est ei: <quote>„Recordare, fili, quoniam rece“</quote> [cf. Lc 16,19–25] etc.</p>
+
+        <p>Habebunt eciam adhuc alia pocula forciora, ut dicit Psalmus: <quote>Ignis, sulphur et
+          spiritus procellarum</quote> [Ps 10,7]. Ys. 24: <quote>Amara erit pena bibentibus illam</quote>
+          [Is 24,9]. Et sicut Christus dicet electis suis in celo: <quote>„Bibite, amici, et
+          inebriamini, karissimi“</quote> [Ct 5,1], econtrario hortabitur diabolus eciam suos
+          dicens: „Bibite, bibite, dampnati, et inebriamini, maledicti.“</p>
+
+        <p>Erunt eciam sicut in magnis conviviis instrumenta musicalia et presertim triplicia:</p>
+
+        <p>Primum erunt lutine seu organa, per quas intelligitur <quote>stridor dencium</quote>, qui
+          in diversis locis Sacre scripture repperitur conscriptus [Mt 8,12; 13,42; 13,50; 22,13;
+          24,51; 25,30; Lc 13,28].</p>
+
+        <p>Secundum erunt tube, id est horribiles ululatus demonum, quia dicitur Ysaie 16: <quote>Ululabit
+          Moab ad Moab universus ululabit</quote> [Is 16,7]. <quote>Moab</quote>, id est demon, <quote>ululabit
+          ad Moab</quote>, id est ad alium demonem, et <quote>universus</quote>, scilicet
+          dampnatorum exercitus, ululabit. Et hec est specialis pena dampnatis audire tam horrendum
+          sonum ululatuum. Sicut specialis est leticia convivancium audire tube instrumentum, et
+          sicut delectabile est sanctis in celo audire dulce canticum angelorum, sic terribile erit
+          dampnatis audire ululatum demonum.</p>
+
+        <p>Tercium genus erit cantus diversarum vocum et lingwarum. Et per hunc intelligitur
+          planctus omnium dampnatorum. Mt. 24: <quote>Tunc plangent se omnes tribus terre</quote>
+          [Mt 24,30; Apc 1,7; cf. Za 12,12], scilicet infernalis, id est unaqueque tribus seorsum,
+          familie luxuriosorum seorsum. Tunc maledicent viri mulieribus, dicentes: „O maledicte vos
+          pessime meretrices, que nos vestris blandiciis ad luxuriam provocastis.“ Et econtra
+          mulieres: „O maledicti letatores, qui nobis diversimode hovisastis et nos fragiles sepius
+          eciam invitas ad consensum allexistis.“ Item plangent se similiter familie avarorum, quod
+          unus multociens propter alium divicias congregavit et maxime pater propter filios, amicus
+          propter amicum. Exemplum in Summa viciorum.1 Item plangent se similiter familie
+          superborum, dicent superbi rustici et cives seu rustice ad civissas et civisse ad
+          nobilistas: „Maledicti vos nobiles, qui vestro superfluo ornatu et precioso vestitu ac
+          solempni apparatu ab humilitate nostra ad similia procuranda induxistis.“ Econtra dicent
+          isti vel iste: „Maledicti estis vos, qui nobis et statui nostro equari voluistis, ideo ad
+          distinctionem nostre nobilitatis a vestra rusticitate, maiora et altiora appeti
+          compulistis.“ Similiter unus superbus ad alium, una superba ad aliam etc. Item plangent se
+          similiter amici et cari noti dicentes: „Maledictus es tu, quia propter tuam amiciciam sepe
+          dimisi rectum iudicium, sepe dedi testimonium falsum, sepe percussi vel interfeci
+          proximum.“ O quam amara cantica erunt ista! Qui autem magis reos se cognoscent, nec
+          excusacionem de obiectis sibi scient, cantabunt: „Ve ve ve nobis miseris, ve quia nati
+          sumus, ve quia secundum carnem viximus, ve quod umquam illicite gavisi sumus.“</p>
+
+        <p>Sed nichil valerent nupcie sine choreis. Ideo ad talem sonum musicorum saltabunt <quote>de
+          aquis niveis ad calorem nimium</quote> [Iob 24,19]. Illi enim demones, qui nunc intersunt
+          choreis, post diem iudicii erunt in inferno <pb source="#NK_I_E_37" n="47v" /> qui sunt
+          quinque ut demonstratum est in quodam exemplo, dum semel quedam puella possessa esset in
+          chorea, sacerdos, qui expellebat ex ea demones, interrogabat eos, qui essent vel que
+          nomina eorum. Responderunt: „Nos sumus principes et duces chorearum et raro sit chorea
+          aliqua absque nobis. Nomina nostra sunt: Schigkentancz, Vadzyren, Rokgita, Rosenkrancz,
+          Skyrgka.“ Primus ergo disponit choream, secundus ducit eam, tercius pungit seu violenter
+          trudit alios ad illam, quartus hovisat chorisantibus, quintus candelas eis anteportat.</p>
+
+        <p>Erunt eciam ibi pulchra specula, in que ad choream respicient transeuntes.</p>
+
+        <p>Unum erit deformitas dampnatorum, quia ut dicitur Trenorum 4, <quote>denigrata est
+          uniuscuiusque facies super carbonem</quote> [cf. Lam 4,8]. Et Naum: <quote>Facies omnium
+          nigredo olle</quote> [Na 2,10]. Ymmo ut dicit Thomas in Compendio theologice veritatis,
+          quod „tam ignominosum erit corpus peccatoris, quod anima assumens ipsum stupebit, quando
+          illud videbit et libencius vellet habere tale quando fuit sicut erat dimidium comestum a
+          vermibus.“ Nota de milite resuscitato qui fecit cellam iuxta fluvium etc.</p>
+
+        <p>Aliud speculum erit horribilis aspectus demonum. Unde semel quidam suscitatus et
+          interrogatus a beato Ieronimo que esset maior pena in inferno, dixit: „Quamvis multe sunt,
+          una tamen de maioribus est horribilis aspectus demonum, quia tam inportabilis est, quod
+          unus deberet pocius velle pati omnem penam tocius mundi quam ad instans cernere in sua
+          deformitate diabolum.“</p>
+
+        <p>Sed propter hanc choream fatigabuntur convive. Ideo erunt eciam ibi loca requiei, ubi
+          dormient tales, ut lectuli, camere, sompnus etc.</p>
+
+        <p>Igitur pro splendidis cameris habebunt tenebrosos carceres, in quibus iacebunt <quote>ligati
+          manibus et pedibus</quote> [Mt 22,13] <quote>donec, id est semper, solvent novissimum
+          quadrantem</quote> [Mt 5,26], id est peccatum, scilicet in penis.</p>
+
+        <p>Lectus sic preparatus, ut dicit Ysaias 14 capitulo: <quote>Subter te sternetur tynea et
+          opperimentum tuum erunt vermes</quote> [Is 14,11].</p>
+
+        <p>Sompnus erunt tenebre palpabiles. Ubi nota, quod beatus Thomas de hiis tenebris loquens
+          dicit in Compendio theologice veritatis, quod ibi non est, ut quidam putant, omnimoda
+          tenebrositas ita, quod nichil penitus ibi videatur. Sed „erit in inferno aliquid obscuri
+          luminis, quo dampnati videre possunt, unde doleant, non unde delectentur.“ Vel per hunc
+          sompnum potest accipi carencia visionis Dei et sanctorum atque glorie celestis, quia, ut
+          dicit ibidem Thomas, quod „reprobi vident usque ad diem iudicii gloriam bonorum in
+          universali, non particulari, quia vident eos in magna gloria, sed non in quali.“ Unde ille
+          dives epulo, quamvis sepultus esset in inferno, vidit tamen Lazarum in sinu Abrahe [cf. Lc
+          16,23]. Et consimile est de dampnatis. „Sed de hac visione non letantur, sed magis
+          tristantur tum propter invidiam aliene felicitatis, tum propter carenciam proprie
+          beatitudinis.“ Sed tamen dicit idem doctor, quod „post diem iudicii hoc ipsum eis
+          subtrahetur in penam spiritualem quam ex hoc habebunt, cum videbunt se eciam hoc
+          conspectum indignos reputari.“ Iste ergo sompnus erit diutissimus quia non septem horarum,
+          non unius diei, non unius anni etc. sed perpetuus.</p>
+
+        <p>O Deus, hoc considerare deberent, qui de mane ad laudandum Deum surgere nolunt, sed diu
+          se in lectulo molli de latere in latus volvunt etc.</p>
+
+        <p>Unde si anime dampnate fieret talis promissio, quod si omnia frumenta, que fuerunt et
+          creverunt ab inicio creature Dei et iam sunt in toto mundo et adhuc erunt usque ad diem
+          novissimum, essent unus mons et ad istum semper finitis mille annis una avis volaret et
+          caperet inde granum, tamdiu quod auferret istum montem, si post tot annorum curricula
+          promitteretur sibi liberacio, haberet tamen aliquam spem redempcionis et regraciaret Deo
+          et diceret: „Benedictus Deus, quia pena mea quamvis permaxima est, tamen finem habebit.“
+          Sed, o Deus, non erit ita, quia finito hoc longissimo tempore reincipiet de nowo, et hoc
+          terminato iterum nowum incipiet et hoc usque in infinita secula seculorum. Et sic habemus
+          de hoc lugubratissimo convivio et leticia horribili et deflenda.</p>
+
+        <p>Sed ut plena fiat hec lugubris leticia dampnatorum, ideo ad modum delicatorum huius mundi
+          habebunt ibi eciam valde solempne balneum, ubi secundum modum Stiriensium balneabunt omnes
+          simul viri cum mulieribus etc. Corrige! Ista stuba erit valde calida <pb
+            source="#NK_I_E_37" n="48r" /> quia tota de igne inextinguibili. Ysaie ultimo: <quote>Ignis
+          eorum non extinguetur</quote> [Is 66,24] et erit lata ut non nimium comprimantur et alta
+          ut non caput ledant, quia quilibet dampnatus habebit ignem supra se et infra se ac
+          circumquaque quantum distat celum a terra. Unde dicit Raby Moyses,2 quod sit spacium illud
+          in distancia quantum unus posset transire in septem milibus annis et septuaginta annis.</p>
+
+        <p>In illa eciam stuba erit vapor densissimus, id est fumus, et fetor fetidissimus, quia
+          post finem mundi innovabuntur terre elementa, quia omnia elementa manebunt in substancia
+          sed non in propria, sicut iam sunt, sed pulchriori forma. Omnis enim grossicies et omne
+          terrenum opacum et fetidum descendet ad inferos ad maiorem cruciacionem dampnatorum. Ex
+          illo igitur tam magno igne et horribili vapore habebunt sudorem ferventissimum, ultra quam
+          dici potest, quod potest probari per exemplum quod legitur in Legenda sanctorum de
+          animabus,3 quod contigit Parisius in studio cuidam magistro qui habuit quendam scolarem,
+          quem, ut narrat cantor Parisiensis, obnixe rogabat egrotantem ut sibi post mortem apparere
+          vellet etc. Nota, quomodo postea unam guttam sui calidi sudoris super manum suam scillare
+          fecit, que cicius sagitta manus eius pertransiit. O si nunc est tanta pena ibi, quanta
+          erit post diem iudicii quando augebitur in multis? Erunt eciam ibi fricatores, id est
+          demones, cum ferreis ungulis pecatores dilacerantes, aspectu horribiles, effectu crudeles,
+          in torquendo infatigabiles.</p>
+
+        <p>Item perisomata erunt mallei percucientes super incudes candentes.</p>
+
+        <p>Et post hec ministri demones dabunt eis spulpat, quia de nimio calore trudent eos ad
+          aquas niveas ita, quod ex mutacione unius ad alterum totum corpus sibilabit. Insuper ut
+          ait Psalmus pro ablucione huius sudoris <quote>pluet super peccatores laqueus</quote> [Ps
+          10,7] etc. Et notanter dicit „pluet“, quia sicut guttas pluvie nemo potest numerare, sic
+          nec penas dampnatorum.</p>
+
+        <p>Et dicit Bernardus quod una stilla gehenne ignis plus ledit pecatorem quam si una domina
+          in labore et partu prolis laboraret per mille annos. Si ergo una gutta tam amara est, quid
+          erit de infinitis?</p>
+
+        <p>Dicit eciam beatus Anshelmus quod si omnes homines nati ab Adam usque in hodiernum diem
+          et amplius nascituri usque ad novissimum et omnia gramina, que umquam exorta sunt vel
+          orientur, essent homines et si unam penam, quam pacietur anima pro uno peccato mortali in
+          inferno, eligerent et quicumque daret unicuique homini equalem partem illius pene, tunc
+          sine dubio pars illius pene maior esset quam omnia tormenta que omnes sancti martyres et
+          omnes malefici in mundo umquam passi sunt.</p>
+
+        <p>O Deus, si hoc est sic, quid tunc erit anime peccatrici, que mille milia peccatorum sola
+          habebit? Pro quibus omnibus singularem penam habebit, quia quamvis „ignis infernalis omnes
+          cruciabit, non tamen equaliter, sed secundum plus et minus, secundum quod plus vel minus
+          peccaverunt.“ Dicit enim beatus Thomas ut supra, quod „quamvis ille ignis sit corporeus
+          nec possit agere in spiritum, ipsum calefaciendo, agit tamen in ipsum ut instrumentum
+          divine iusticie, ipsum puniendo, et ille dolor erit ideo maximus, tum propter potenciam
+          divine manus ipsum moventis, tum propter sensibilitatem pacientis, tum propter
+          inmediacionem coniunctionis.“ Sed super omnia ista erunt ibi pene innumerabiles et hoc in
+          omnibus membris speciales quia ut ait …: „Per quod homo peccat, per hoc et punietur.“</p>
+
+        <p>De hoc legitur quoddam notabile exemplum, quod erant duo fratres quorum unus erat domini
+          pape penitenciarius, alter vero innocens et pius, discurrendum ad predicandum. Tandem
+          recepti semel in quodam castro cuiusdam nobilis matrone ubi celebraverunt. Unde gavisa
+          illa domina cogitavit dicens: „Nequaquam oportet te hos formidare nec verecundare sed
+          secure confitere eis cum sint peregrini“ etc.</p>
+
+
+      </div>
+      <div xml:lang="cze" type="translation">
+        <head>Překrásné kázání o soudném dni</head>
+
+        <p>„Jděte ode mne, prokletí, do věčného ohně, připraveného ďáblu a jeho andělům!“ Musíme se
+          zmínit o tom, co často říkají lidé oddaní světským a pomíjivým věcem: „Ach, dlouhá
+          jelítka, dlouhé klobásky! Nám je po chuti krátké kázání.“1 A když vidí nebo slyší opak,
+          nespokojeně mrmlají či poslouchají jen s nevolí a nezřídka odtud odcházejí: mají totiž
+          obavu, že se dost nenají či že někdo jiný bude mít z hostiny více než oni. Proto je vrchní
+          arcikazatel nechce nudit (jako to někdy činí bratr F.), ale posílá za nimi po svých
+          služebnících zprávu, že jim chce přednést kratinké kázání, které sestává z pouhých šesti
+          položek, zato se však dotýká strašlivých věcí.</p>
+
+        <p>První bude oddělení od Boha, poněvadž „Jděte“. Druhou proklínání, poněvadž „prokletí“.
+          Třetí uvěznění v žaláři, poněvadž „do“. Čtvrtou velikost trestu, poněvadž „ohně“. Pátou
+          marná naděje na vysvobození, poněvadž „věčného“. Šestou společnost démonů, poněvadž
+          „připraveného ďáblu a jeho andělům“.</p>
+
+        <p>A poté pro ně připraví ve velkém množství vše potřebné a pošle je na nesmírně velikou
+          hostinu, totiž zakusit muka.</p>
+
+        <p>Budou tam rozmanité chody.</p>
+
+        <p>Prvním bude obrovský hlad. Žalm: „Budou trpět hlady jak psi.“ Jsou totiž tak vyhladovělí,
+          že kdyby se jim naskytla příležitost a měli by po ruce sebeodpornější tělesné bytosti jako
+          ropuchy, žáby atd., s radostí by pozřeli i je. A přestože je pozřít nemohou, přece po tom
+          prahnou. Proto Spasitel praví v Lukášovi 6: „Běda vám, kdo jste nyní nasyceni“ atd. Běda,
+          to nepochopí ti, kdo chtějí mít neustále přehršel vybraných lahůdek nejen proto, aby
+          ukojili [přirozenou] potřebu, ale také svou nebezpečnou náruživost! Proti takovým lidem
+          správně ve svém listu vystupuje Jeroným:</p>
+
+        <p>„Je obtížné, ba nemožné, aby se kdo těšil stejně z přítomných jako z budoucích statků,
+          aby si na tomto [světě] sytil břich, na onom mysl a přešel od světských radostí k radostem
+          nebeským.“</p>
+
+        <p>Druhým chodem bude věčná smrt, neboť Žalm praví: „Ženou se jak ovce do podsvětí, sama
+          smrt je pase.“ „V ty dny budou,“ jak praví …, „lidé hledat smrt, ale nenajdou ji.“</p>
+
+        <p>Třetím hodem bude maso vlastního těla, dle Izajáše 9: „Každý pojí maso vlastní paže.“
+          Považ jen, člověče, jaký hlad by to musel být, kdyby kvůli jeho velikosti někdo pozřel
+          jeden prst či jiný úd!</p>
+
+        <p>Čtvrtým chodem bude vlastní jazyk. Zjevení 16: „Bolestí hryzli vlastní jazyk.“ A kolikrát
+          bude jazyk pozřen, tolikrát se obnoví, aby byl pozřen znovu.</p>
+
+        <p>Budou tam také poháry plné hořčin.</p>
+
+        <p>Nejprve přijde palčivá žízeň. A bude tak sžíravá, že i kdyby celý oceán proudil do úst
+          jednoho jediného ze zatracených, nebude ji možné uhasit, a přece bude [zatracené] sužovat
+          natolik, že by byli vděčni třeba jen za jedinou kapku, kdyby se jim jí mohlo dostat.
+          Podobenství o nenasytném boháči, který si přál a požadoval, ať za ním pošlou Lazara, aby
+          omočil špičku prstu ve vodě atd. Ale nedosáhl toho, neboť mu bylo řečeno: „Synu, vzpomeň
+          si, že se ti dostalo“ atd.6</p>
+
+        <p>Krom toho budou mít také další poháry a v nich bude něco ještě silnějšího, jak praví
+          Žalm: „Oheň, síra a žhoucí vichr.“ Izajáš 24: „Trest pijákům zhořkne.“ A jako Kristus
+          řekne na nebesích svým vyvoleným: „Pijte, přátelé, a opájejte se,“ tak bude naproti tomu i
+          ďábel pobízet své slovy: „Pijte, pijte, zavržení, a opájejte se, zlořečení.“</p>
+
+        <p>Budou tam také jako při velkých hostinách hudební nástroje, a to zejména tyto tři:</p>
+
+        <p>Za prvé loutny čili hudební nástroje, jimiž se rozumí „skřípění zubů“, o kterém se
+          opakovaně píše na různých místech Písma svatého.</p>
+
+        <p>Za druhé trubky, tj. strašlivé kvílení démonů, neboť v Izajášovi 16 se praví: „Moáb bude
+          kvílet nad Moábem, všichni budou kvílet.“ „Moáb“, tj. démon, „bude kvílet nad Moábem“, tj.
+          jiným démonem, a „všichni“, totiž zástup zatracených, „budou kvílet“. A pro zatracené je
+          mimořádným trestem slyšet tak strašlivé kvílení. Jak mimořádné je veselí hodovníků, když
+          naslouchají trubkám, a jak nesmírnou radost působí na nebesích světcům, když naslouchají
+          sladkému zpěvu andělů, stejně tak strašlivé bude pro zavržené, když budou muset poslouchat
+          kvílení démonů.</p>
+
+        <p>Za třetí tam bude zpěv různých hlasů v různých jazycích. Matouš 24: „Tu budou naříkat
+          všechna pokolení země,“ totiž pekel, tj. každé pokolení zvlášť, každá čeleď smilníků
+          zvlášť. Pak budou muži zlořečit ženám slovy: „Ach, vy zlořečené, vy nejhorší z nevěstek,
+          které jste nás svými lichotkami svedly k smilstvu.“ A ženy zase jim: „Ach, vy zlořečení
+          svůdníci, kteří jste se nám porůznu dvořili a nás v naší křehkosti často svedli k souhlasu
+          i proti naší vůli.“ Podobně budou nad sebou naříkat čeledi lakomců, že často jeden
+          nahromadil bohatství kvůli jinému, zejména otec kvůli dětem, přítel kvůli příteli.
+          Exemplum ze Souhrnu nepravostí. Podobně budou nad sebou naříkat čeledi domýšlivců: pyšní
+          venkované a měšťané či venkovanky budou vyčítat měšťkám a ty šlechticům: „Vy zlořečení
+          šlechtici, kteří jste nás svými zbytečnými cetkami, drahocenným oděním a sváteční nádherou
+          odvedli od naší skromnosti a svedli k tomu, abychom si pořídili podobné věci.“ A oni či
+          ony zase jim: „Zlořečení jste vy, neboť jste se chtěli vyrovnat nám a našemu postavení, ba
+          nás přímo donutili dychtit po větších a vznešenějších věcech, abychom svou urozenost
+          odlišili od vašeho nízkého rodu.“ Podobně [bude hovořit] jeden pyšný muž k druhému, jedna
+          pyšná žena k druhé atd. Podobně budou nad sebou naříkat přátelé a dobří známí: „Zlořečen
+          jsi ty, protože z přátelství vůči tobě jsem často nevynesl spravedlivý rozsudek, často
+          vydal falešné svědectví, často zbil či zabil bližního.“ Ach, jak hořké písně to budou! A
+          ti pak, kteří poznají, že jsou nejvíce vinni oni sami a nebudou vědět, jak omluvit to, z
+          čeho jsou obviněni, zapějí: „Běda, běda, běda nám ubohým, běda, že jsme se narodili, běda,
+          že jsme se dali vést tělesností, běda, že jsme se kdy oddávali nedovoleným radovánkám.“</p>
+
+        <p>Avšak co by to bylo za svatební veselí bez tanců? Proto budou k takovému hudebnímu
+          doprovodu tancovat „ze sněhových vod k nesmírnému žáru“. Neboť oni démoni, kteří se nyní
+          zapojili do tance, budou po soudném dni v pekle. Těch démonů je pět, jak je ukázáno v
+          jednom exemplu: když byla jednou jistá dívka posednuta při tanci, kněz, který z ní vyháněl
+          démony, se jich ptal, co jsou zač a jak se jmenují. Odpověděli: „Jsme hlavní tanečníci,
+          kteří tance vedou, a málokdy se nějaký obejde bez nás. Naše jména jsou: Schigkentancz,
+          Vadzyren, Rokgita, Rosenkrancz, Skyrgka.“ První</p>
+
+        <p>totiž rozmísťuje tanečníky, druhý tanec vede, třetí k němu ponouká a neodbytně navádí
+          další, čtvrtý svádí k lásce, pátý před nimi nese svíce.</p>
+
+        <p>Budou tam také krásná zrcadla, do nichž budou pohlížet tanečníci, až půjdou do kola.</p>
+
+        <p>Jedním bude zrůdnost zatracených, neboť jak se praví v Pláči 4, „jejich postava potemněla
+          víc než saze“. A Nahum: „Tváře všech černé jako hrnec.“ Ba jak praví Tomáš v Kompendiu
+          teologické pravdy, „tak ohavné bude hříšníkovo tělo, že až se jím bude duše odívat,
+          ustrne, když je uvidí, a raději si bude přát, aby mohla mít takové, jaké bylo, když bylo
+          napůl sežrané od červů.“ Poznámka o vzkříšeném vojákovi, který si zbudoval celu u řeky
+          atd.</p>
+
+        <p>Druhým bude strašlivý pohled na démony. Když totiž jednou svatý Jeroným kohosi vyvolal a
+          ptal se ho, jaký je v pekle největší trest, dotyčný odpověděl: „Přestože je trestů mnoho,
+          přece je jedním z největších strašlivý pohled na démony, neboť je tak nesnesitelný, že by
+          si člověk raději přál snášet veškeré tresty celého světa než na okamžik hledět na
+          nestvůrnost ďáblů.“</p>
+
+        <p>Tento tanec však hodovníky unaví. Proto tam budou také místa k odpočinku, kde si budou
+          moci unavení zdřímnout, jako lůžka, ložnice, spánek atd.</p>
+
+        <p>Místo nádherných ložnic budou mít temné žaláře, v nichž budou ležet „spoutáni na rukou i
+          nohou“, dokud, tj. navždy, nezaplatí „do posledního haléře“, tj. hřích, rozumí se svými
+          tresty.</p>
+
+        <p>Lůžko bude rozestláno tak, jak praví Izajáš ve 14. kapitole: „Máš ustláno na hnilobě,
+          přikrývku máš z červů.“</p>
+
+        <p>Spánkem budou husté temnoty. Zde si uvědom, co praví svatý Tomáš v Kompendiu teologické
+          pravdy, když o těchto temnotách hovoří, totiž že v těch místech není tak naprosto
+          neproniknutelná temnota, aby tam nebylo vidět zhola nic, jak se někteří domnívají, avšak
+          že „v pekle bude jakési přítmí, při němž budou moci zavržení vidět proto, aby z toho
+          zakoušeli bolest, nikoli radost.“ Tento spánek lze chápat jako zbavení možnosti patřit na
+          Boha a svaté a nebeskou slávu, protože, jak na tomtéž místě praví Tomáš, „nehodní hledí až
+          do soudného dne na slávu dobrých obecně, ale ne v jednotlivostech, protože je zří ve velké
+          slávě, ale nevidí, jakého charakteru tato sláva je.“ Proto onen nenasytný boháč viděl
+          Lazara v klínu Abrahámově, přestože byl sám uvržen v pekle. A podobně se to má se
+          zavrženými. „Avšak tento pohled jim nepůsobí radost, ale spíše zármutek, a to jak proto,
+          že závidí štěstí jiným, tak proto, že blaženost postrádají oni sami.“ Týž učenec však
+          praví, že „po soudném dni jim bude jakožto trest duchaodepřeno i toto. Tento trest bude
+          spočívat v tom, že uvidí, že jsou považováni za nehodné dokonce i tohoto pohledu.“ A
+          spánek to bude předlouhý, neboť [nepotrvá] sedm hodin ani jeden den ani jeden rok atd.,
+          ale navěky.</p>
+
+        <p>Ach Bože, na to by měli pamatovat ti, kteří zrána nechtějí vstávat, aby chválili Boha,
+          ale dlouho se na měkkém lůžku převalují z boku na bok atd.</p>
+
+        <p>Proto kdyby bylo zavržené duši přislíbeno – kdyby všechno obilí, kolik ho jen bylo a
+          vyrostlo od počátku Božího stvoření, kolik ho jen roste na celém světě a kolik ho ještě
+          poroste až do soudného dne, vytvořilo jednu horu a k té vždy jednou za tisíc let přiletěl
+          jediný pták a bral si z ní vždy [jediné] zrnko, dokud by celou horu neodstranil – kdyby jí
+          tedy bylo po uběhnutí tolika let přislíbeno vysvobození, měla by alespoň nějakou naději na
+          vykoupení a děkovala by Bohu a pravila: „Chvála budiž Hospodinu, že můj trest, byť tak
+          nesmírně dlouhý, má přeci jen konec.“ Avšak, Bože, to se nestane, neboť i po uplynutí
+          tohoto předlouhého času trest začne nanovo, a až čas opět uplyne, začne znovu a tak tomu
+          bude donekonečna až na věky věků. Tolik tedy pravíme o této přežalostné hostině a
+          strašlivých radovánkách, nad nimiž bychom měli naříkat.</p>
+
+        <p>Avšak aby těmto žalostným radovánkám zavržených nic nechybělo, budou tam mít po způsobu
+          požitkářů tohoto světa také kromobyčejně nádhernou lázeň, kde se na způsob štýrského lidu
+          budou koupat všichni najednou, muži i ženy atd. Oprav! Lázeň to bude nesmírně horká, neboť
+          bude celá z neuhasitelného ohně. Izajáš v poslední [kapitole]: „Jejich oheň neuhasne.“
+          Lázeňská místnost bude rozlehlá, aby se v ní příliš netísnili, a vysoká, aby se neuhodili
+          do hlavy, neboť každý zavržený bude mít oheň nad sebou a pod sebou a všude kolem sebe na
+          takovém prostoru, jaký dělí nebesa od země. A rabi Moše praví, že to je taková vzdálenost,
+          jakou lze přejít za sedm tisíc sedmdesát let.</p>
+
+        <p>V té místnosti bude ta nejhustší pára, tj. dým, a nejsmrdutější puch, protože po konci
+          světa se obnoví zemské prvky a protože všechny prvky zůstanou ve stavu substance, avšak ne
+          své vlastní, v níž jsou nyní, avšak v krásnější podobě. Neboť všechny husté prvky a
+          všechny tmavé a smrduté zemské prvky klesnou do pekel, aby byla muka zavržených ještě
+          větší. Z onoho tak nesmírného ohně a strašlivých výparů budou mít horečnatý pot,
+          palčivější, než lze vyjádřit, což lze dokázat pomocí exempla o duších z Legendy svatých,
+          které se přihodilo při studiu v Paříži jistému mistrovi. Ten měl jistého žáka, jak vypráví
+          Kantor Pařížský, a když byl tento žák nemocen, mistr jej úpěnlivě žádal, aby se mu po
+          smrti zjevil atd. Povšimni si, jak poté nechal skanout jednu jedinou kapku toho palčivého
+          potu na svou ruku, a ta jí pronikla skrz naskrz rychleji než šíp. Běda, jestliže je tam
+          takový trest již nyní, jaký bude po soudném dni, kdy ještě mnohonásobně vzroste? Budou tam
+          také služebníci, kteří je budou drhnout, tj. démoni, kteří budou hříšníky drásat kovovými
+          drápy, na pohled strašliví, v počínání krutí, v mučení neúnavní.</p>
+
+        <p>Věníky budou kladiva bušící na rozžhavené kovadliny.</p>
+
+        <p>A poté jim služební démoni dají očistnou lázeň, protože je ze žhnoucí výhně vyhodí do
+          sněhových vod tak prudce, že tou změnou celé tělo zasyčí. Navíc, jak praví Žalm, pro smytí
+          potu „bude dopadat na hříšníky déšť rozžhaveného [ohně]“ atd. A dobře užívá slovo „déšť“,
+          neboť tak jako nikdo nemůže spočíst kapky deště, tak [nemůže spočíst] ani tresty
+          zavržených.</p>
+
+        <p>A Bernard praví, že jedna jediná jiskra pekelného ohně způsobí hříšníkovi více bolesti,
+          než kdyby jedna žena trpěla porodními bolestmi tisíc let. Jestliže je tedy jedna jediná
+          jiskra tak trpká, co teprve, když jich bude nespočet?</p>
+
+        <p>Svatý Anselm mimo to praví, že kdyby všichni lidé narození od Adama až po dnešní den i
+          ti, kteří ještě budou přicházet na svět až do skonání času, a kdyby všechna stébla trávy,
+          která kdy vyrostla a ještě vyrostou, byla lidmi a kdyby si zvolili jeden jediný trest,
+          který si bude duše v pekle odpykávat za jeden jediný smrtelný hřích, a rozdělili by jej
+          rovným dílem mezi každého člověka, pak by nade vší pochybnost byla jeho část větší, než
+          všechna muka, která kdy na světě vytrpěli všichni svatí mučedníci a všichni zločinci.</p>
+
+        <p>Ach Bože, jestliže tomu tak je, jak jen asi bude hříšné duši, která sama bude obtížena
+          tisícem tisíců hříchů? A za každý z nich bude mít zvláštní trest, neboť přestože „pekelný
+          oheň přinese muka všem, přeci jen ne všem stejně, ale [někomu] více, [někomu] méně podle
+          toho, zda zhřešil více či méně.“ Svatý Tomáš totiž praví, jako již výše, že „přestože je
+          onen oheň tělesným a nemůže postihnout ducha tím, že ho zahřeje, přece jej postihne jako
+          nástroj Boží spravedlnosti tím, že ho potrestá, a ona bolest bude nezměrná, jak pro sílu
+          Boží ruky, která jej uvede do pohybu, tak pro citlivost smyslů trpícího, tak pro
+          bezprostřednost spojení.“ Avšak mimo to všechno tam bude bezpočet trestů, a to pro každý
+          úd zvlášť, jak praví …: „Skrze co člověk hřeší, skrze to bude i potrestán.“</p>
+
+        <p>K tomu se vztahuje i jedno pozoruhodné exemplum: žili dva bratři, z nichž jeden byl
+          papežský penitenciář, druhý zato nezištný a zbožný člověk. Ti se vydali kázat. Jednou pak
+          byli přijati na hradě jisté vznešené paní, kde sloužili mši. Proto se ta paní zaradovala a
+          pomyslela si: „Nemusíš se jich bát ani mít před nimi ostych, ale můžeš se jim bez obav
+          vyzpovídat, protože to jsou cizí lidé“ atd.</p>
+      </div>
+    </body>
+  </text>
+</TEI>
