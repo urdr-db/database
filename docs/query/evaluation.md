@@ -1,0 +1,72 @@
+# Query plans and evaluation (`urdr-xq-plan`, `urdr-xq-exec`)
+
+A query goes through four steps: parse (`urdr-xq-syntax`), analyze
+(`urdr-xq-analyze`), **plan** and **evaluate**.
+
+## Plans (P1-02)
+
+`lower` turns the analyzed syntax tree into a tree of plan operators
+(`Op`). Each operator does one job: produce a literal, take an axis step,
+filter by a predicate, compare, and so on. Writing the query in this
+smaller vocabulary lets later work rewrite it (for example replacing a
+path step with an index lookup, P1-14) without touching the parser.
+
+Rewrites applied today:
+
+- `//x` is short for `/descendant-or-self::node()/child::x`. That visits
+  every node twice, so it becomes `descendant::x` whenever the result
+  cannot change, which is when `x`'s predicates are plain true/false
+  tests. `//x[1]` keeps the long form, because it means "the first `x`
+  child of each parent", not "the first `x` in the document".
+- Literals are parsed once, at planning time.
+
+`explain` prints the plan, one operator per line:
+
+```text
+Path
+  Path
+    Path
+      Root
+      AxisStep descendant::lemma
+        Predicate
+          GeneralComparison =
+            ContextItem
+            Literal xs:string "všemír"
+    AxisStep ancestor::entry
+  AxisStep attribute::num
+```
+
+Constructs that are not supported yet fail with `urdr:NIMP0001` (not
+implemented). So far: literals, `.`, sequences, path expressions on every
+axis except `namespace`, name and kind tests (`prefix:*` excepted),
+predicates, `and`, `or`, and general and value comparisons. Functions,
+variables, FLWOR and the rest arrive as P1-03 and P1-05 widen.
+
+## Evaluation (P1-03, decision 27)
+
+The evaluator runs a plan as a chain of lazy iterators. Picture a row of
+people passing buckets: nobody fills a bucket until the person after them
+asks for one. When the client asks for the first result, only the work
+for that result is done. `(//v)[2]` stops reading the document after the
+second `v`, and a comparison such as `//lemma[. = 'všemír']` stops at the
+first matching value.
+
+Some operators must see all of their input before answering. A path such
+as `//lemma/ancestor::entry` may reach the same `entry` from many lemmas,
+and the result must be in document order without duplicates, so that step
+collects, sorts and removes duplicates. Paths that start from one node and
+step along a forward axis (`/a/b`, `//a`) are already in order and stream.
+
+Navigation calls `TreeSource` methods, which never wait for storage: a
+stored document is opened (asynchronously) before the query runs, and the
+query then walks it in memory (maintainer's decision, Phase 1).
+
+Comparisons follow XPath 3.1. Text from documents is untyped: compared
+with a number it is read as a number (`<n>10</n> > 9` is true), compared
+with a string it is compared as a string. String comparison uses Unicode
+code points until collations land (P1-06).
+
+Errors carry W3C codes and the source span of the expression that raised
+them (`XPDY0002` absent context item, `XPTY0019` and `XPTY0020` for
+non-nodes in paths, `XPTY0004` for incomparable values, `FORG0006` for
+an undefined effective boolean value, and so on).

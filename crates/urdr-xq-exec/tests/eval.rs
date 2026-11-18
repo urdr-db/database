@@ -1,0 +1,339 @@
+//! Evaluator tests (P1-03): the slice 1 query, axes against a reference
+//! walk, comparisons, predicates and laziness.
+#![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+use std::cmp::Ordering;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+use proptest::prelude::*;
+use urdr_xdm::{Item, NodeHandle, NodeKey, NodeKind, QName, Sequence, TreeId, TreeSource};
+use urdr_xml_parse::{ParseOptions, Tree, parse_tree};
+use urdr_xml_serialize::{Method, Params, serialize};
+use urdr_xq_analyze::{NoModules, StaticContext, analyze_query};
+use urdr_xq_exec::{DynamicContext, DynamicError, evaluate, evaluate_to_sequence};
+use urdr_xq_plan::{Op, lower};
+use urdr_xq_syntax::{Language, Version};
+
+fn plan(q: &str) -> Op {
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    lower(&analyze_query(q, &ctx, &NoModules).unwrap()).unwrap()
+}
+
+fn run(q: &str, context: Option<Item>) -> Result<Sequence, DynamicError> {
+    let ctx = DynamicContext {
+        context_item: context,
+        ..DynamicContext::default()
+    };
+    evaluate_to_sequence(&plan(q), &ctx)
+}
+
+fn doc(xml: &str) -> NodeHandle {
+    parse_tree(xml.as_bytes(), ParseOptions::default())
+        .unwrap()
+        .root_handle()
+}
+
+/// Each item serialized on its own with the JSON method, as the protocol
+/// sends results, then joined into a JSON array as the client shows them.
+fn json_items(seq: &Sequence) -> String {
+    let params = Params::for_method(Method::Json);
+    let items: Vec<String> = seq
+        .iter()
+        .map(|i| serialize(&Sequence::one(i.clone()), &params).unwrap())
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+fn haller() -> NodeHandle {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/fixtures/haller1_0001-0017.xml");
+    let bytes = std::fs::read(path).unwrap();
+    parse_tree(&bytes, ParseOptions::default())
+        .unwrap()
+        .root_handle()
+}
+
+#[test]
+fn slice_1_query() {
+    let result = run(
+        "//lemma[. = 'všemír']/ancestor::entry/@num",
+        Some(Item::Node(haller())),
+    )
+    .unwrap();
+    assert_eq!(json_items(&result), r#"["1"]"#);
+}
+
+#[test]
+fn paths_and_predicates() {
+    let d = doc("<r><a n='1'><b>x</b><b>y</b></a><a n='2'><b>y</b></a></r>");
+    let ctx = Some(Item::Node(d));
+    let names = |q: &str| {
+        let s = run(q, ctx.clone()).unwrap();
+        s.iter()
+            .map(|i| i.as_node().unwrap().string_value())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names("//b[. = 'y']/../@n"), ["1", "2"]);
+    assert_eq!(names("/r/a/b[2]"), ["y"]);
+    assert_eq!(names("(//b)[2]"), ["y"]);
+    assert_eq!(names("//b[1]"), ["x", "y"]);
+    assert_eq!(names("//a[@n = 2]/b"), ["y"]);
+    assert_eq!(names("//a[@n = (3, 1)]/@n"), ["1"]);
+    assert_eq!(names("//b/ancestor::*[1]/@n"), ["1", "2"]);
+    assert_eq!(names("//b[. = 'x' or @q]"), ["x"]);
+    assert_eq!(names("//b[. != 'x' and . = 'y']"), ["y", "y"]);
+    assert_eq!(names("//a[@n eq '2']/b"), ["y"]);
+    assert!(names("//nothing").is_empty());
+    // Duplicates from several inputs are removed and sorted.
+    assert_eq!(names("//b/ancestor::r"), ["xyy"]);
+}
+
+#[test]
+fn errors() {
+    let code = |q: &str, ctx: Option<Item>| run(q, ctx).unwrap_err().prefixed_code();
+    let d = Some(Item::Node(doc("<a><b/><b/></a>")));
+    assert_eq!(code("//b", None), "err:XPDY0002");
+    assert_eq!(code("(1, 2)/a", d.clone()), "err:XPTY0019");
+    assert_eq!(code("//a[b eq 'x']", d.clone()), "err:XPTY0004");
+    assert_eq!(code("//a[(1, 2) = 'x']", d.clone()), "err:XPTY0004");
+    // `/` needs a document node at the root.
+    let tree = parse_tree(b"<x y='1'/>", ParseOptions::default()).unwrap();
+    let x = tree.root_handle().children().next().unwrap();
+    assert_eq!(run("/x", Some(Item::Node(x))).unwrap().len(), 1);
+    assert_eq!(
+        code("/x", Some(Item::Atomic(urdr_xdm::AtomicValue::integer(1)))),
+        "err:XPTY0020"
+    );
+}
+
+#[test]
+fn general_comparison_conversions() {
+    let d = Some(Item::Node(doc("<a><n>10</n><n>9</n></a>")));
+    let count = |q: &str| run(q, d.clone()).unwrap().len();
+    // Untyped compared with a number is compared as a number...
+    assert_eq!(count("//n[. > 9]"), 1);
+    // ...and with a string as a string ('9' > '10').
+    assert_eq!(count("//n[. > '9']"), 0);
+    assert_eq!(count("//n[. = 10.0]"), 1);
+    assert_eq!(count("//a[n = n]"), 1);
+}
+
+/// A tree that counts navigation calls, to show evaluation is lazy.
+#[derive(Debug)]
+struct Counting {
+    inner: Arc<Tree>,
+    calls: AtomicUsize,
+}
+
+impl Counting {
+    fn tick(&self) {
+        self.calls.fetch_add(1, AtomicOrdering::Relaxed);
+    }
+}
+
+impl TreeSource for Counting {
+    fn tree_id(&self) -> TreeId {
+        self.inner.tree_id()
+    }
+    fn root(&self) -> NodeKey {
+        self.inner.root()
+    }
+    fn kind(&self, n: NodeKey) -> NodeKind {
+        self.inner.kind(n)
+    }
+    fn name(&self, n: NodeKey) -> Option<QName> {
+        self.inner.name(n)
+    }
+    fn parent(&self, n: NodeKey) -> Option<NodeKey> {
+        self.tick();
+        self.inner.parent(n)
+    }
+    fn first_child(&self, n: NodeKey) -> Option<NodeKey> {
+        self.tick();
+        self.inner.first_child(n)
+    }
+    fn next_sibling(&self, n: NodeKey) -> Option<NodeKey> {
+        self.tick();
+        self.inner.next_sibling(n)
+    }
+    fn first_attribute(&self, n: NodeKey) -> Option<NodeKey> {
+        self.inner.first_attribute(n)
+    }
+    fn next_attribute(&self, n: NodeKey) -> Option<NodeKey> {
+        self.inner.next_attribute(n)
+    }
+    fn in_scope_namespaces(&self, n: NodeKey) -> Vec<(Arc<str>, Arc<str>)> {
+        self.inner.in_scope_namespaces(n)
+    }
+    fn string_value(&self, n: NodeKey) -> String {
+        self.inner.string_value(n)
+    }
+    fn base_uri(&self, n: NodeKey) -> Option<Arc<str>> {
+        self.inner.base_uri(n)
+    }
+    fn document_uri(&self, n: NodeKey) -> Option<Arc<str>> {
+        self.inner.document_uri(n)
+    }
+    fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
+        self.inner.compare(a, b)
+    }
+}
+
+#[test]
+fn evaluation_is_lazy() {
+    let mut xml = String::from("<r>");
+    for i in 0..10_000 {
+        xml.push_str(&format!("<e><v>{i}</v></e>"));
+    }
+    xml.push_str("</r>");
+    let inner = parse_tree(xml.as_bytes(), ParseOptions::default()).unwrap();
+    let counting = Arc::new(Counting {
+        inner,
+        calls: AtomicUsize::new(0),
+    });
+    let source: Arc<dyn TreeSource> = counting.clone();
+    let root = NodeHandle::new(source, NodeKey(0));
+    let ctx = DynamicContext {
+        context_item: Some(Item::Node(root)),
+        ..DynamicContext::default()
+    };
+    let p = plan("//e[v = '3']");
+    let first = evaluate(&p, &ctx).next().unwrap().unwrap();
+    assert_eq!(first.as_node().unwrap().string_value(), "3");
+    let calls = counting.calls.load(AtomicOrdering::Relaxed);
+    assert!(
+        calls < 100,
+        "pulling the first result made {calls} navigation calls"
+    );
+    // A positional predicate stops its input.
+    counting.calls.store(0, AtomicOrdering::Relaxed);
+    let p = plan("(//v)[2]");
+    assert_eq!(evaluate_to_sequence(&p, &ctx).unwrap().len(), 1);
+    let calls = counting.calls.load(AtomicOrdering::Relaxed);
+    assert!(calls < 100, "(//v)[2] made {calls} navigation calls");
+}
+
+// ---- axes against a reference walk ----
+
+fn xml_strategy() -> impl Strategy<Value = String> {
+    let leaf = prop_oneof![
+        "[a-c]{1,3}".prop_map(|t| t),
+        Just("<!--c-->".to_owned()),
+        Just("<?p d?>".to_owned()),
+        Just("<e/>".to_owned()),
+        Just("<f x='1'/>".to_owned()),
+    ];
+    leaf.prop_recursive(5, 60, 4, |inner| {
+        (prop::collection::vec(inner, 0..4), any::<bool>()).prop_map(|(kids, attr)| {
+            let a = if attr { " a='v' b='w'" } else { "" };
+            format!("<e{a}>{}</e>", kids.join(""))
+        })
+    })
+}
+
+/// Every node of the tree in document order, attributes after their element.
+fn all_nodes(root: &NodeHandle) -> Vec<NodeHandle> {
+    let mut out = vec![root.clone()];
+    out.extend(root.attributes());
+    for c in root.children() {
+        out.extend(all_nodes(&c));
+    }
+    out
+}
+
+fn ancestors(n: &NodeHandle) -> Vec<NodeHandle> {
+    let mut v = Vec::new();
+    let mut p = n.parent();
+    while let Some(x) = p {
+        p = x.parent();
+        v.push(x);
+    }
+    v
+}
+
+fn is_attr(n: &NodeHandle) -> bool {
+    n.kind() == NodeKind::Attribute
+}
+
+fn reference(axis: &str, n: &NodeHandle, all: &[NodeHandle]) -> Vec<NodeHandle> {
+    let anc = ancestors(n);
+    let keep: Box<dyn Fn(&NodeHandle) -> bool> = match axis {
+        "child" => Box::new(|m| !is_attr(m) && m.parent().as_ref() == Some(n)),
+        "attribute" => Box::new(|m| is_attr(m) && m.parent().as_ref() == Some(n)),
+        "self" => Box::new(|m| m == n),
+        "parent" => Box::new(|m| n.parent().as_ref() == Some(m)),
+        "ancestor" => Box::new(|m| anc.contains(m)),
+        "ancestor-or-self" => Box::new(|m| m == n || anc.contains(m)),
+        "descendant" => Box::new(|m| !is_attr(m) && ancestors(m).contains(n)),
+        "descendant-or-self" => Box::new(|m| m == n || (!is_attr(m) && ancestors(m).contains(n))),
+        "following" => Box::new(|m| !is_attr(m) && m > n && !ancestors(m).contains(n)),
+        "preceding" => Box::new(|m| !is_attr(m) && m < n && !anc.contains(m)),
+        "following-sibling" => Box::new(|m| {
+            !is_attr(n) && !is_attr(m) && m > n && m.parent().is_some() && m.parent() == n.parent()
+        }),
+        "preceding-sibling" => Box::new(|m| {
+            !is_attr(n) && !is_attr(m) && m < n && m.parent().is_some() && m.parent() == n.parent()
+        }),
+        _ => unreachable!(),
+    };
+    all.iter().filter(|m| keep(m)).cloned().collect()
+}
+
+const AXES: [&str; 12] = [
+    "child",
+    "attribute",
+    "self",
+    "parent",
+    "ancestor",
+    "ancestor-or-self",
+    "descendant",
+    "descendant-or-self",
+    "following",
+    "preceding",
+    "following-sibling",
+    "preceding-sibling",
+];
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn axes_match_reference(xml in xml_strategy()) {
+        let root = doc(&format!("<r>{xml}</r>"));
+        let all = all_nodes(&root);
+        let plans: Vec<(&str, Op)> = AXES
+            .iter()
+            .map(|a| {
+                let test = if *a == "attribute" { "attribute()" } else { "node()" };
+                (*a, plan(&format!("{a}::{test}")))
+            })
+            .collect();
+        for n in &all {
+            let ctx = DynamicContext { context_item: Some(Item::Node(n.clone())), ..DynamicContext::default() };
+            for (a, p) in &plans {
+                let got: Vec<NodeHandle> = evaluate_to_sequence(p, &ctx)
+                    .unwrap()
+                    .iter()
+                    .map(|i| i.as_node().unwrap().clone())
+                    .collect();
+                let want = reference(a, n, &all);
+                prop_assert_eq!(got, want, "axis {} from {:?}", a, n);
+            }
+        }
+    }
+
+    #[test]
+    fn reverse_axis_positions(xml in xml_strategy()) {
+        let root = doc(&format!("<r>{xml}</r>"));
+        let all = all_nodes(&root);
+        let p = plan("ancestor-or-self::node()[1]");
+        for n in &all {
+            let ctx = DynamicContext { context_item: Some(Item::Node(n.clone())), ..DynamicContext::default() };
+            let got = evaluate_to_sequence(&p, &ctx).unwrap();
+            prop_assert_eq!(got.len(), 1);
+            prop_assert_eq!(got.get(0).unwrap().as_node().unwrap(), n);
+        }
+    }
+}
