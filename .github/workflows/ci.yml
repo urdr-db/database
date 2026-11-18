@@ -139,7 +139,7 @@ jobs:
       - run: cargo install cargo-fuzz --locked
       - name: Fuzz for 10 minutes
         working-directory: fuzz
-        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=600 -timeout=10
+        run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=600 -timeout=10
       - name: Upload crash artifacts
         if: failure()
         uses: actions/upload-artifact@v4
