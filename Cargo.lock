@@ -1015,6 +1015,16 @@ dependencies = [
 [[package]]
 name = "urdr-bufmgr"
 version = "0.0.0"
+dependencies = [
+ "libc",
+ "urdr-io",
+ "urdr-sim",
+ "urdr-storage-api",
+ "urdr-storage-mem",
+ "urdr-storage-page",
+ "urdr-wal",
+ "windows-sys",
+]
 
 [[package]]
 name = "urdr-catalog"

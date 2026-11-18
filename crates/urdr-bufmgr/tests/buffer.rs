@@ -1,0 +1,585 @@
+//! P0-18 buffer manager tests.
+//!
+//! The simulation suite runs several tasks against one buffer manager over a
+//! page store on the simulated disk, with caches from 8 pages to the whole
+//! data set. Each task allocates, writes, reads and frees its own pages and
+//! reads a set of shared pages; every read must return the page's latest
+//! contents, and after `flush_all` the store must hold them too. The
+//! simulator fails a run if a task awaits while it holds a page latch.
+#![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
+
+use urdr_bufmgr::{BufferConfig, BufferManager, LogFlush, NoLog, held_latches};
+use urdr_sim::{Runner, Sim, SimFs};
+use urdr_storage_api::{
+    Lsn, PAGE_SIZE, PageBuf, PageHeader, PageId, PageType, Result, StorageBackend, StorageError,
+};
+use urdr_storage_mem::MemBackend;
+use urdr_storage_page::PageStore;
+use urdr_wal::{RecordKind, Wal, WalConfig};
+
+const HEADER: usize = 32;
+
+/// Fills a page image for `(id, version)`: the page type, then a pattern.
+fn fill(bytes: &mut [u8; PAGE_SIZE], id: PageId, version: u64) {
+    bytes[6] = PageType::BTreeLeaf as u8;
+    bytes[HEADER..HEADER + 8].copy_from_slice(&id.0.to_le_bytes());
+    bytes[HEADER + 8..HEADER + 16].copy_from_slice(&version.to_le_bytes());
+    for (i, b) in bytes[HEADER + 16..].iter_mut().enumerate() {
+        *b = (i as u64).wrapping_mul(31) as u8 ^ version as u8 ^ id.0 as u8;
+    }
+}
+
+fn holds(bytes: &[u8; PAGE_SIZE], id: PageId, version: u64) -> bool {
+    let mut want = [0u8; PAGE_SIZE];
+    fill(&mut want, id, version);
+    bytes[HEADER..] == want[HEADER..] && bytes[6] == want[6]
+}
+
+fn block_on<T>(f: impl std::future::Future<Output = T>) -> T {
+    Sim::new(1).handle().block_on(f).unwrap()
+}
+
+fn mem(capacity: usize) -> BufferManager<MemBackend> {
+    BufferManager::new(
+        MemBackend::new(),
+        NoLog,
+        BufferConfig {
+            capacity,
+            max_pages: 4096,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn pages_survive_eviction() {
+    block_on(async {
+        let bm = mem(4);
+        let mut ids = Vec::new();
+        for v in 0..20 {
+            let mut p = bm.allocate().await.unwrap();
+            let id = p.id();
+            fill(p.bytes_mut(), id, v);
+            drop(p);
+            ids.push(id);
+            assert!(bm.resident() <= 4);
+        }
+        for (v, id) in ids.iter().enumerate() {
+            assert!(bm.read(*id, |b| holds(b, *id, v as u64)).await.unwrap());
+            let p = bm.fix_shared(*id).await.unwrap();
+            assert!(holds(p.bytes(), *id, v as u64));
+        }
+        let s = bm.stats();
+        assert!(s.evictions >= 16, "{s:?}");
+        assert!(s.writes >= 16, "{s:?}");
+        assert!(s.misses >= 16, "{s:?}");
+        assert!(s.hits > 0, "{s:?}");
+    });
+}
+
+#[test]
+fn hot_pages_stay_resident() {
+    block_on(async {
+        let bm = mem(8);
+        let mut ids = Vec::new();
+        for v in 0..40 {
+            let mut p = bm.allocate().await.unwrap();
+            let id = p.id();
+            fill(p.bytes_mut(), id, v);
+            ids.push(id);
+        }
+        bm.flush_all().await.unwrap();
+        // Touch page 0 between every cold access: the clock keeps it.
+        let hot = ids[0];
+        let before = bm.stats().misses;
+        bm.read(hot, |_| ()).await.unwrap();
+        for id in &ids[1..] {
+            bm.read(*id, |_| ()).await.unwrap();
+            bm.read(hot, |_| ()).await.unwrap();
+        }
+        let misses = bm.stats().misses - before;
+        assert!(
+            misses <= ids.len() as u64,
+            "hot page was evicted: {misses} misses"
+        );
+    });
+}
+
+#[test]
+fn writes_bump_version_and_stay_dirty_until_flushed() {
+    block_on(async {
+        let bm = mem(4);
+        let mut p = bm.allocate().await.unwrap();
+        let id = p.id();
+        fill(p.bytes_mut(), id, 1);
+        drop(p);
+        assert_eq!(bm.dirty_pages(), 1);
+        bm.flush_all().await.unwrap();
+        assert_eq!(bm.dirty_pages(), 0);
+        let mut buf = PageBuf::zeroed();
+        bm.backend().read_page(id, &mut buf).await.unwrap();
+        assert!(holds(buf.as_bytes(), id, 1));
+        // Fixing exclusively without changing bytes keeps the page clean.
+        drop(bm.fix_exclusive(id).await.unwrap());
+        assert_eq!(bm.dirty_pages(), 0);
+        let mut p = bm.fix_exclusive(id).await.unwrap();
+        fill(p.bytes_mut(), id, 2);
+        drop(p);
+        assert_eq!(bm.dirty_pages(), 1);
+        assert!(bm.read(id, |b| holds(b, id, 2)).await.unwrap());
+    });
+}
+
+#[test]
+fn freed_page_is_dropped_without_write_back() {
+    block_on(async {
+        let bm = mem(4);
+        let mut p = bm.allocate().await.unwrap();
+        let id = p.id();
+        fill(p.bytes_mut(), id, 1);
+        drop(p);
+        bm.free(id).await.unwrap();
+        assert_eq!(bm.dirty_pages(), 0);
+        assert_eq!(bm.resident(), 0);
+        assert_eq!(bm.stats().writes, 0);
+        assert!(matches!(
+            bm.read(id, |_| ()).await,
+            Err(StorageError::PageNotAllocated(_))
+        ));
+        // The backend reuses the ID; the new page starts zeroed.
+        let p = bm.allocate().await.unwrap();
+        assert_eq!(p.id(), id);
+        assert!(p.bytes().iter().all(|&b| b == 0));
+    });
+}
+
+#[test]
+fn latched_page_cannot_be_freed() {
+    block_on(async {
+        let bm = mem(4);
+        let p = bm.allocate().await.unwrap();
+        let id = p.id();
+        assert!(bm.free(id).await.is_err());
+        drop(p);
+        let r = bm.fix_shared(id).await.unwrap();
+        assert!(bm.free(id).await.is_err());
+        drop(r);
+    });
+}
+
+#[test]
+fn full_pool_of_latched_pages_is_an_error() {
+    block_on(async {
+        let bm = mem(2);
+        let a = bm.allocate().await.unwrap();
+        let b = bm.allocate().await.unwrap();
+        assert!(matches!(bm.allocate().await, Err(StorageError::Io(_))));
+        drop((a, b));
+        assert!(bm.allocate().await.is_ok());
+    });
+}
+
+#[test]
+fn bad_config_and_out_of_range_pages_are_errors() {
+    assert!(
+        BufferManager::new(
+            MemBackend::new(),
+            NoLog,
+            BufferConfig {
+                capacity: 1,
+                max_pages: 16
+            }
+        )
+        .is_err()
+    );
+    block_on(async {
+        let bm = mem(4);
+        assert!(matches!(
+            bm.read(PageId(1 << 40), |_| ()).await,
+            Err(StorageError::PageOutOfRange(_))
+        ));
+    });
+}
+
+#[test]
+fn shared_latches_count_and_release() {
+    block_on(async {
+        let bm = mem(4);
+        let mut p = bm.allocate().await.unwrap();
+        let id = p.id();
+        fill(p.bytes_mut(), id, 1);
+        assert_eq!(held_latches(), 1);
+        drop(p);
+        assert_eq!(held_latches(), 0);
+        let a = bm.fix_shared(id).await.unwrap();
+        let b = bm.fix_shared(id).await.unwrap();
+        assert_eq!(held_latches(), 2);
+        assert!(holds(a.bytes(), id, 1) && holds(b.bytes(), id, 1));
+        drop((a, b));
+        assert_eq!(held_latches(), 0);
+        // With all readers gone a writer gets the page.
+        drop(bm.fix_exclusive(id).await.unwrap());
+    });
+}
+
+/// A backend wrapper that checks the write-ahead rule on every write.
+struct Checked {
+    inner: MemBackend,
+    flushed: Rc<Cell<u64>>,
+}
+
+impl StorageBackend for Checked {
+    async fn read_page(&self, id: PageId, buf: &mut PageBuf) -> Result<PageHeader> {
+        self.inner.read_page(id, buf).await
+    }
+    async fn write_page(&self, id: PageId, buf: &mut PageBuf) -> Result<()> {
+        assert!(
+            buf.raw_lsn().0 <= self.flushed.get(),
+            "{id} written with LSN {} before the log was flushed past {}",
+            buf.raw_lsn().0,
+            self.flushed.get()
+        );
+        self.inner.write_page(id, buf).await
+    }
+    async fn allocate_page(&self) -> Result<PageId> {
+        self.inner.allocate_page().await
+    }
+    async fn free_page(&self, id: PageId) -> Result<()> {
+        self.inner.free_page(id).await
+    }
+    async fn sync(&self) -> Result<()> {
+        self.inner.sync().await
+    }
+    fn page_count(&self) -> u64 {
+        self.inner.page_count()
+    }
+}
+
+struct CountingLog {
+    flushed: Rc<Cell<u64>>,
+    calls: Cell<u32>,
+}
+
+impl LogFlush for CountingLog {
+    async fn flush_to(&self, lsn: Lsn) -> Result<()> {
+        self.calls.set(self.calls.get() + 1);
+        self.flushed.set(self.flushed.get().max(lsn.0));
+        Ok(())
+    }
+}
+
+#[test]
+fn log_is_flushed_before_a_page_is_written_back() {
+    block_on(async {
+        let flushed = Rc::new(Cell::new(0));
+        let bm = BufferManager::new(
+            Checked {
+                inner: MemBackend::new(),
+                flushed: Rc::clone(&flushed),
+            },
+            CountingLog {
+                flushed: Rc::clone(&flushed),
+                calls: Cell::new(0),
+            },
+            BufferConfig {
+                capacity: 3,
+                max_pages: 1024,
+            },
+        )
+        .unwrap();
+        for v in 0..30u64 {
+            let mut p = bm.allocate().await.unwrap();
+            let id = p.id();
+            fill(p.bytes_mut(), id, v);
+            p.set_lsn(Lsn(1000 + v * 10));
+        }
+        bm.flush_all().await.unwrap();
+        assert_eq!(flushed.get(), 1000 + 29 * 10);
+        assert_eq!(bm.stats().writes, 30);
+    });
+}
+
+#[test]
+fn wal_is_durable_before_page_write_back() {
+    let sim = Sim::new(7);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let db = *b"bufmgr-wal-test!";
+            let wal = Rc::new(
+                Wal::create(fs.clone(), Path::new("/db/wal"), db, WalConfig::default())
+                    .await
+                    .unwrap(),
+            );
+            let store = PageStore::create(&fs, Path::new("/db/data.urdr"), db)
+                .await
+                .unwrap();
+            let bm = BufferManager::new(
+                store,
+                Rc::clone(&wal),
+                BufferConfig {
+                    capacity: 2,
+                    max_pages: 1024,
+                },
+            )
+            .unwrap();
+            let mut ids = Vec::new();
+            for v in 0..6u64 {
+                let lsn = wal
+                    .append(RecordKind::FIRST_USER, 1, Lsn(0), &v.to_le_bytes())
+                    .unwrap();
+                let mut p = bm.allocate().await.unwrap();
+                let id = p.id();
+                fill(p.bytes_mut(), id, v);
+                p.set_lsn(lsn);
+                drop(p);
+                ids.push((id, lsn));
+            }
+            // Pages evicted so far were written only after their records.
+            assert!(bm.stats().writes >= 4);
+            for (id, lsn) in &ids[..4] {
+                assert!(
+                    wal.durable_lsn() > *lsn,
+                    "{id} evicted before {lsn:?} was durable"
+                );
+            }
+            bm.flush_all().await.unwrap();
+            assert!(wal.durable_lsn() > ids[5].1);
+            for (v, (id, _)) in ids.iter().enumerate() {
+                let mut buf = PageBuf::zeroed();
+                bm.backend().read_page(*id, &mut buf).await.unwrap();
+                assert!(holds(buf.as_bytes(), *id, v as u64));
+            }
+        })
+        .unwrap();
+    sim.crash();
+}
+
+// ---------------------------------------------------------------------------
+// Simulation suite.
+
+const TASKS: u64 = 3;
+const SHARED: u64 = 12;
+const OPS: u32 = 150;
+
+#[derive(Default)]
+struct Model {
+    /// Latest version of every live page.
+    pages: BTreeMap<PageId, u64>,
+    next_version: u64,
+}
+
+impl Model {
+    fn bump(&mut self) -> u64 {
+        self.next_version += 1;
+        self.next_version
+    }
+}
+
+type Bm = BufferManager<PageStore<SimFs>>;
+
+async fn check_page(
+    bm: &Bm,
+    model: &RefCell<Model>,
+    id: PageId,
+    how: u64,
+) -> std::result::Result<(), String> {
+    let want = model.borrow().pages[&id];
+    let ok = match how {
+        0 => bm.read(id, |b| holds(b, id, want)).await,
+        _ => bm.fix_shared(id).await.map(|p| holds(p.bytes(), id, want)),
+    }
+    .map_err(|e| format!("{id}: {e}"))?;
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{id} does not hold version {want}"))
+    }
+}
+
+async fn worker(
+    bm: Rc<Bm>,
+    model: Rc<RefCell<Model>>,
+    shared: Rc<Vec<PageId>>,
+    h: urdr_sim::SimHandle,
+    capacity: usize,
+) -> std::result::Result<(), String> {
+    let mut mine: Vec<PageId> = Vec::new();
+    for _ in 0..OPS {
+        let roll = h.random_below(100);
+        if roll < 25 || mine.is_empty() {
+            let v = model.borrow_mut().bump();
+            let mut p = bm.allocate().await.map_err(|e| format!("allocate: {e}"))?;
+            let id = p.id();
+            fill(p.bytes_mut(), id, v);
+            drop(p);
+            model.borrow_mut().pages.insert(id, v);
+            mine.push(id);
+        } else if roll < 35 {
+            let id = mine.swap_remove(h.random_below(mine.len() as u64) as usize);
+            model.borrow_mut().pages.remove(&id);
+            bm.free(id).await.map_err(|e| format!("free {id}: {e}"))?;
+        } else if roll < 60 {
+            let id = mine[h.random_below(mine.len() as u64) as usize];
+            let mut p = bm
+                .fix_exclusive(id)
+                .await
+                .map_err(|e| format!("fix {id}: {e}"))?;
+            let v = model.borrow_mut().bump();
+            fill(p.bytes_mut(), id, v);
+            drop(p);
+            model.borrow_mut().pages.insert(id, v);
+        } else if roll < 80 {
+            let id = mine[h.random_below(mine.len() as u64) as usize];
+            check_page(&bm, &model, id, h.random_below(2)).await?;
+        } else if roll < 97 {
+            let id = shared[h.random_below(shared.len() as u64) as usize];
+            check_page(&bm, &model, id, h.random_below(2)).await?;
+        } else {
+            bm.flush_all().await.map_err(|e| format!("flush: {e}"))?;
+        }
+        if bm.resident() > capacity + TASKS as usize {
+            return Err(format!("{} pages resident", bm.resident()));
+        }
+        if h.random_below(4) == 0 {
+            h.sleep(Duration::from_micros(h.random_below(50))).await;
+        }
+    }
+    Ok(())
+}
+
+fn sim_workload(sim: &mut Sim, capacity: usize) -> std::result::Result<(), String> {
+    let h = sim.handle();
+    h.set_no_await_check(held_latches);
+    let fs = sim.fs();
+    let store = h
+        .block_on(PageStore::create(
+            &fs,
+            Path::new("/db/data.urdr"),
+            *b"bufmgr-sim-test!",
+        ))
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let bm = Rc::new(
+        BufferManager::new(
+            store,
+            NoLog,
+            BufferConfig {
+                capacity,
+                max_pages: 4096,
+            },
+        )
+        .map_err(|e| e.to_string())?,
+    );
+    let model = Rc::new(RefCell::new(Model::default()));
+    // Shared pages, read by every task; written once here.
+    let shared = h
+        .block_on({
+            let (bm, model) = (Rc::clone(&bm), Rc::clone(&model));
+            async move {
+                let mut ids = Vec::new();
+                for _ in 0..SHARED {
+                    let v = model.borrow_mut().bump();
+                    let mut p = bm.allocate().await?;
+                    let id = p.id();
+                    fill(p.bytes_mut(), id, v);
+                    drop(p);
+                    model.borrow_mut().pages.insert(id, v);
+                    ids.push(id);
+                }
+                bm.flush_all().await?;
+                Ok::<_, StorageError>(ids)
+            }
+        })
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let shared = Rc::new(shared);
+    let tasks: Vec<_> = (0..TASKS)
+        .map(|_| {
+            h.spawn(worker(
+                Rc::clone(&bm),
+                Rc::clone(&model),
+                Rc::clone(&shared),
+                h.clone(),
+                capacity,
+            ))
+        })
+        .collect();
+    for t in tasks {
+        h.block_on(t).map_err(|e| e.to_string())??;
+    }
+    h.block_on({
+        let (bm, model) = (Rc::clone(&bm), Rc::clone(&model));
+        async move {
+            if held_latches() != 0 {
+                return Err(format!("{} latches still held", held_latches()));
+            }
+            bm.flush_all().await.map_err(|e| e.to_string())?;
+            if bm.dirty_pages() != 0 {
+                return Err(format!("{} pages dirty after flush_all", bm.dirty_pages()));
+            }
+            let pages = model.borrow().pages.clone();
+            for (id, v) in pages {
+                let mut buf = PageBuf::zeroed();
+                bm.backend()
+                    .read_page(id, &mut buf)
+                    .await
+                    .map_err(|e| format!("store {id}: {e}"))?;
+                if !holds(buf.as_bytes(), id, v) {
+                    return Err(format!("store {id} does not hold version {v}"));
+                }
+            }
+            Ok(())
+        }
+    })
+    .map_err(|e| e.to_string())?
+}
+
+fn runs() -> u64 {
+    std::env::var(urdr_sim::runner::RUNS_ENV)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100)
+}
+
+#[test]
+fn simulation_with_8_page_cache() {
+    Runner::new("bufmgr_sim_8")
+        .runs(runs())
+        .run(|sim| sim_workload(sim, 8));
+}
+
+#[test]
+fn simulation_with_16_page_cache() {
+    Runner::new("bufmgr_sim_16")
+        .runs(runs())
+        .run(|sim| sim_workload(sim, 16));
+}
+
+#[test]
+fn simulation_with_64_page_cache() {
+    Runner::new("bufmgr_sim_64")
+        .runs(runs())
+        .run(|sim| sim_workload(sim, 64));
+}
+
+#[test]
+fn simulation_with_whole_data_set_cached() {
+    Runner::new("bufmgr_sim_all")
+        .runs(runs())
+        .run(|sim| sim_workload(sim, 4096));
+}
+
+#[test]
+fn simulation_runs_are_deterministic() {
+    Runner::new("bufmgr_sim_determinism")
+        .runs(20)
+        .check_determinism(true)
+        .run(|sim| sim_workload(sim, 8));
+}

@@ -1,0 +1,692 @@
+//! [`BufferManager`]: caches pages of a [`StorageBackend`] in a reserved
+//! memory region, evicts with the clock algorithm and writes dirty pages
+//! back only after their log records are durable.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, poll_fn};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Poll, Waker};
+
+use urdr_io::Fs;
+use urdr_storage_api::{Lsn, PAGE_SIZE, PageBuf, PageId, Result, StorageBackend, StorageError};
+use urdr_wal::Wal;
+
+use crate::vm::Region;
+
+// Page states, in the top byte of a page's state word. The low 56 bits are
+// the page's version, which grows every time an exclusive latch is
+// released, so an optimistic reader can tell whether a page changed.
+const EVICTED: u64 = 0;
+const UNLOCKED: u64 = 1;
+// 2..=250: shared, holding (state - 1) readers.
+const MAX_SHARED: u64 = 250;
+const LOADING: u64 = 252;
+const LOCKED: u64 = 253;
+/// Unlocked, and not used since the clock hand last passed.
+const MARKED: u64 = 254;
+
+const VERSION_BITS: u32 = 56;
+const VERSION_MASK: u64 = (1 << VERSION_BITS) - 1;
+
+fn state_of(word: u64) -> u64 {
+    word >> VERSION_BITS
+}
+
+fn version_of(word: u64) -> u64 {
+    word & VERSION_MASK
+}
+
+fn word(state: u64, version: u64) -> u64 {
+    (state << VERSION_BITS) | (version & VERSION_MASK)
+}
+
+thread_local! {
+    static HELD: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Page latches the current thread holds. Register this with the
+/// simulator's no-await check (`SimHandle::set_no_await_check`) so a task
+/// that awaits while holding a latch fails the run.
+pub fn held_latches() -> u32 {
+    HELD.with(Cell::get)
+}
+
+fn hold(delta: i32) {
+    HELD.with(|h| h.set(h.get().saturating_add_signed(delta)));
+}
+
+/// Where the buffer manager makes log records durable before it writes a
+/// page back (the write-ahead rule).
+pub trait LogFlush {
+    /// Makes every log record up to and including `lsn` durable.
+    fn flush_to(&self, lsn: Lsn) -> impl Future<Output = Result<()>>;
+}
+
+/// No log: for tests and tools that do not need crash safety.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoLog;
+
+impl LogFlush for NoLog {
+    async fn flush_to(&self, _lsn: Lsn) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl<F: Fs> LogFlush for Rc<Wal<F>> {
+    async fn flush_to(&self, lsn: Lsn) -> Result<()> {
+        self.flush(Lsn(lsn.0.saturating_add(1)))
+            .await
+            .map_err(|e| StorageError::Io(std::io::Error::other(format!("write-ahead log: {e}"))))
+    }
+}
+
+/// Buffer manager settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BufferConfig {
+    /// Pages kept in memory at most.
+    pub capacity: usize,
+    /// Highest page ID + 1 the database may reach. Address space for this
+    /// many pages is reserved (it costs no memory), plus 8 bytes of state
+    /// per page.
+    pub max_pages: u64,
+}
+
+impl Default for BufferConfig {
+    fn default() -> Self {
+        Self {
+            capacity: 16 * 1024,
+            max_pages: 1 << 20,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Inner {
+    /// Resident pages, in clock order.
+    resident: Vec<u64>,
+    hand: usize,
+    /// Pages changed since they were last written back.
+    dirty: BTreeSet<u64>,
+    /// Pages being written back. One write per page at a time: two writes
+    /// of different versions could reach the disk in either order.
+    writing: BTreeSet<u64>,
+    /// Tasks waiting for a page to finish loading or being written.
+    waiters: BTreeMap<u64, Vec<Waker>>,
+}
+
+/// Counts of buffer manager events.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BufferStats {
+    /// Accesses that found the page in memory.
+    pub hits: u64,
+    /// Pages read from the backend.
+    pub misses: u64,
+    /// Pages evicted.
+    pub evictions: u64,
+    /// Dirty pages written back.
+    pub writes: u64,
+}
+
+/// A page cache in the vmcache style.
+///
+/// Page `n` always lives in slot `n` of a reserved memory region, so a hit
+/// is one load of the page's state word. When more than
+/// [`capacity`](BufferConfig::capacity) pages would be resident, the clock
+/// hand evicts a page that was not used since its last pass, writing it
+/// back first if it is dirty, after flushing the log up to the page's LSN.
+///
+/// # Latches and the async rule
+///
+/// [`fix_shared`](Self::fix_shared) and [`fix_exclusive`](Self::fix_exclusive)
+/// are async because they may read the page from disk; the guards they
+/// return are plain synchronous values. A guard must never be held across an
+/// `.await`. [`read`](Self::read) runs a closure on an optimistic snapshot:
+/// it takes no latch and retries if the page changed.
+///
+/// The manager runs on one executor thread; it is neither `Send` nor `Sync`.
+/// Sharing it across threads would need atomic page reads in
+/// [`read`](Self::read), and comes with the per-core executor work.
+pub struct BufferManager<B: StorageBackend, L: LogFlush = NoLog> {
+    backend: B,
+    log: L,
+    region: Region,
+    states: Box<[AtomicU64]>,
+    capacity: usize,
+    inner: RefCell<Inner>,
+    stats: Cell<BufferStats>,
+}
+
+impl<B: StorageBackend, L: LogFlush> std::fmt::Debug for BufferManager<B, L> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BufferManager")
+            .field("capacity", &self.capacity)
+            .field("max_pages", &self.region.pages())
+            .field("stats", &self.stats.get())
+            .finish_non_exhaustive()
+    }
+}
+
+fn full_error() -> StorageError {
+    StorageError::Io(std::io::Error::other(
+        "buffer pool exhausted: every resident page is latched",
+    ))
+}
+
+impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
+    /// A buffer manager over `backend` that flushes `log` before writing
+    /// pages back.
+    pub fn new(backend: B, log: L, config: BufferConfig) -> Result<Self> {
+        if config.capacity < 2 {
+            return Err(StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "buffer capacity must be at least 2 pages",
+            )));
+        }
+        let region = Region::reserve(config.max_pages)?;
+        let states = (0..config.max_pages).map(|_| AtomicU64::new(0)).collect();
+        Ok(Self {
+            backend,
+            log,
+            region,
+            states,
+            capacity: config.capacity,
+            inner: RefCell::new(Inner::default()),
+            stats: Cell::new(BufferStats::default()),
+        })
+    }
+
+    /// The backend.
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
+    /// Event counts so far.
+    pub fn stats(&self) -> BufferStats {
+        self.stats.get()
+    }
+
+    /// Pages currently in memory.
+    pub fn resident(&self) -> usize {
+        self.inner.borrow().resident.len()
+    }
+
+    /// Pages changed since they were last written back.
+    pub fn dirty_pages(&self) -> usize {
+        self.inner.borrow().dirty.len()
+    }
+
+    fn bump(&self, f: impl FnOnce(&mut BufferStats)) {
+        let mut s = self.stats.get();
+        f(&mut s);
+        self.stats.set(s);
+    }
+
+    fn state(&self, id: PageId) -> Result<&AtomicU64> {
+        usize::try_from(id.0)
+            .ok()
+            .and_then(|i| self.states.get(i))
+            .ok_or(StorageError::PageOutOfRange(id))
+    }
+
+    fn bytes(&self, id: PageId) -> &[u8; PAGE_SIZE] {
+        let p = self.region.slot_ptr(id.0).cast::<[u8; PAGE_SIZE]>();
+        // SAFETY: the slot lies inside the region, is page-aligned, and the
+        // page is resident (committed and loaded). The manager is
+        // single-threaded and no exclusive guard is live while this shared
+        // reference exists: callers hold a shared latch or run inside
+        // `read`, which no task can interrupt.
+        unsafe { &*p }
+    }
+
+    #[allow(clippy::mut_from_ref)]
+    fn bytes_mut(&self, id: PageId) -> &mut [u8; PAGE_SIZE] {
+        let p = self.region.slot_ptr(id.0).cast::<[u8; PAGE_SIZE]>();
+        // SAFETY: as for `bytes`; additionally the caller holds the page's
+        // exclusive latch (or the page is LOADING and owned by the loader),
+        // so no other reference to this slot exists.
+        unsafe { &mut *p }
+    }
+
+    /// Makes `id` resident, reading it from the backend if needed.
+    async fn ensure_resident(&self, id: PageId) -> Result<()> {
+        let state = self.state(id)?;
+        loop {
+            let w = state.load(Ordering::Acquire);
+            match state_of(w) {
+                EVICTED => {
+                    state.store(word(LOADING, version_of(w)), Ordering::Release);
+                    let result = self.load(id).await;
+                    let mut inner = self.inner.borrow_mut();
+                    match &result {
+                        Ok(()) => {
+                            state.store(word(UNLOCKED, version_of(w)), Ordering::Release);
+                            inner.resident.push(id.0);
+                        }
+                        Err(_) => {
+                            let _ = self.region.release(id.0);
+                            state.store(word(EVICTED, version_of(w)), Ordering::Release);
+                        }
+                    }
+                    drop(inner);
+                    self.wake(id);
+                    self.bump(|s| s.misses += 1);
+                    return result;
+                }
+                LOADING => {
+                    self.wait_while(id, || state_of(state.load(Ordering::Acquire)) == LOADING)
+                        .await;
+                }
+                _ => {
+                    self.bump(|s| s.hits += 1);
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    async fn load(&self, id: PageId) -> Result<()> {
+        self.make_room().await?;
+        let mut buf = PageBuf::zeroed();
+        self.backend.read_page(id, &mut buf).await?;
+        self.region.commit(id.0)?;
+        self.bytes_mut(id).copy_from_slice(buf.as_bytes());
+        Ok(())
+    }
+
+    /// Evicts pages until there is room for one more.
+    async fn make_room(&self) -> Result<()> {
+        let mut idle_steps = 0usize;
+        loop {
+            let (id, len) = {
+                let mut inner = self.inner.borrow_mut();
+                let len = inner.resident.len();
+                if len < self.capacity {
+                    return Ok(());
+                }
+                if inner.hand >= len {
+                    inner.hand = 0;
+                }
+                let id = inner.resident[inner.hand];
+                inner.hand += 1;
+                (PageId(id), len)
+            };
+            idle_steps += 1;
+            if idle_steps > 3 * len + 3 {
+                return Err(full_error());
+            }
+            let state = self.state(id)?;
+            let w = state.load(Ordering::Acquire);
+            match state_of(w) {
+                UNLOCKED => {
+                    // First pass: mark it. A use before the hand returns
+                    // clears the mark and saves the page.
+                    state.store(word(MARKED, version_of(w)), Ordering::Release);
+                }
+                MARKED => {
+                    if self.inner.borrow().dirty.contains(&id.0) {
+                        self.write_back(id).await?;
+                        // The page may have been used or changed meanwhile;
+                        // the next pass decides again.
+                        continue;
+                    }
+                    self.evict(id, w)?;
+                    idle_steps = 0;
+                }
+                _ => {} // Latched or loading: skip.
+            }
+        }
+    }
+
+    fn evict(&self, id: PageId, expected: u64) -> Result<()> {
+        let state = self.state(id)?;
+        if state
+            .compare_exchange(
+                expected,
+                // A new version, so a write-back or optimistic read that
+                // started before the eviction sees that the page changed.
+                word(EVICTED, version_of(expected) + 1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return Ok(());
+        }
+        self.region.release(id.0)?;
+        let mut inner = self.inner.borrow_mut();
+        if let Some(pos) = inner.resident.iter().position(|&p| p == id.0) {
+            inner.resident.swap_remove(pos);
+            if inner.hand > pos {
+                inner.hand -= 1;
+            }
+        }
+        self.bump(|s| s.evictions += 1);
+        Ok(())
+    }
+
+    /// Writes a dirty page back without holding a latch across the I/O: the
+    /// page is copied, the log is flushed to the copy's LSN, the copy is
+    /// written, and the page is marked clean only if it did not change.
+    /// Waits for a write of the page already in flight, which may have
+    /// copied it before its latest change. Does nothing if the page is
+    /// latched.
+    async fn write_back(&self, id: PageId) -> Result<()> {
+        let state = self.state(id)?;
+        self.wait_while(id, || self.inner.borrow().writing.contains(&id.0))
+            .await;
+        let before = state.load(Ordering::Acquire);
+        if !matches!(state_of(before), UNLOCKED | MARKED | 2..=MAX_SHARED)
+            || !self.inner.borrow_mut().writing.insert(id.0)
+        {
+            return Ok(());
+        }
+        let result = self.write_copy(id, state, before).await;
+        self.inner.borrow_mut().writing.remove(&id.0);
+        self.wake(id);
+        result
+    }
+
+    /// Waits until `busy` returns false. Whoever ends the busy condition
+    /// calls [`wake`](Self::wake) for the page.
+    async fn wait_while(&self, id: PageId, busy: impl Fn() -> bool) {
+        poll_fn(|cx| {
+            if busy() {
+                self.inner
+                    .borrow_mut()
+                    .waiters
+                    .entry(id.0)
+                    .or_default()
+                    .push(cx.waker().clone());
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        })
+        .await;
+    }
+
+    /// Wakes the tasks waiting for page `id` to finish loading or writing.
+    fn wake(&self, id: PageId) {
+        let waiters = self.inner.borrow_mut().waiters.remove(&id.0);
+        for waker in waiters.unwrap_or_default() {
+            waker.wake();
+        }
+    }
+
+    async fn write_copy(&self, id: PageId, state: &AtomicU64, before: u64) -> Result<()> {
+        let mut copy = PageBuf::zeroed();
+        copy.as_bytes_mut().copy_from_slice(self.bytes(id));
+        let lsn = copy.raw_lsn();
+        self.log.flush_to(lsn).await?;
+        if version_of(state.load(Ordering::Acquire)) != version_of(before) {
+            // Changed, evicted or freed while the log was flushed: the copy
+            // may belong to a page that no longer exists. The caller looks
+            // at the page again.
+            return Ok(());
+        }
+        self.backend.write_page(id, &mut copy).await?;
+        self.bump(|s| s.writes += 1);
+        let after = state.load(Ordering::Acquire);
+        if version_of(after) == version_of(before) {
+            self.inner.borrow_mut().dirty.remove(&id.0);
+        }
+        Ok(())
+    }
+
+    /// Clears the clock mark: the page was just used.
+    fn touch(&self, state: &AtomicU64) {
+        let w = state.load(Ordering::Acquire);
+        if state_of(w) == MARKED {
+            let _ = state.compare_exchange(
+                w,
+                word(UNLOCKED, version_of(w)),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    /// Runs `f` on page `id` without taking a latch. If the page changes
+    /// while `f` runs, `f` runs again on the new contents, so `f` must have
+    /// no side effects besides its result.
+    pub async fn read<T>(&self, id: PageId, mut f: impl FnMut(&[u8; PAGE_SIZE]) -> T) -> Result<T> {
+        loop {
+            self.ensure_resident(id).await?;
+            let state = self.state(id)?;
+            self.touch(state);
+            let before = state.load(Ordering::Acquire);
+            if !matches!(state_of(before), UNLOCKED | 2..=MAX_SHARED) {
+                yield_once().await;
+                continue;
+            }
+            let out = f(self.bytes(id));
+            let after = state.load(Ordering::Acquire);
+            if version_of(after) == version_of(before) && state_of(after) != EVICTED {
+                return Ok(out);
+            }
+        }
+    }
+
+    /// Fixes page `id` for reading.
+    pub async fn fix_shared(&self, id: PageId) -> Result<PageRead<'_, B, L>> {
+        loop {
+            self.ensure_resident(id).await?;
+            let state = self.state(id)?;
+            self.touch(state);
+            let w = state.load(Ordering::Acquire);
+            let next = match state_of(w) {
+                UNLOCKED => 2,
+                s @ 2..MAX_SHARED => s + 1,
+                _ => {
+                    // Locked by a writer that has not finished yet, or full of
+                    // readers; let other tasks run.
+                    yield_once().await;
+                    continue;
+                }
+            };
+            if state
+                .compare_exchange(
+                    w,
+                    word(next, version_of(w)),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                hold(1);
+                return Ok(PageRead { bm: self, id });
+            }
+        }
+    }
+
+    /// Fixes page `id` for writing.
+    pub async fn fix_exclusive(&self, id: PageId) -> Result<PageWrite<'_, B, L>> {
+        loop {
+            self.ensure_resident(id).await?;
+            let state = self.state(id)?;
+            self.touch(state);
+            let w = state.load(Ordering::Acquire);
+            if state_of(w) == UNLOCKED
+                && state
+                    .compare_exchange(
+                        w,
+                        word(LOCKED, version_of(w)),
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+            {
+                hold(1);
+                return Ok(PageWrite { bm: self, id });
+            }
+            yield_once().await;
+        }
+    }
+
+    /// Allocates a new page in the backend and fixes it for writing. Its
+    /// bytes start zeroed; the caller sets the page type and LSN.
+    pub async fn allocate(&self) -> Result<PageWrite<'_, B, L>> {
+        self.make_room().await?;
+        let id = self.backend.allocate_page().await?;
+        let state = self.state(id)?;
+        let w = state.load(Ordering::Acquire);
+        if state_of(w) != EVICTED {
+            return Err(StorageError::Io(std::io::Error::other(format!(
+                "backend allocated {id}, which is still cached"
+            ))));
+        }
+        self.region.commit(id.0)?;
+        self.bytes_mut(id).fill(0);
+        state.store(word(LOCKED, version_of(w)), Ordering::Release);
+        {
+            let mut inner = self.inner.borrow_mut();
+            inner.resident.push(id.0);
+            inner.dirty.insert(id.0);
+        }
+        hold(1);
+        Ok(PageWrite { bm: self, id })
+    }
+
+    /// Frees page `id`: drops it from the cache without writing it back and
+    /// frees it in the backend. The page must not be latched.
+    pub async fn free(&self, id: PageId) -> Result<()> {
+        let state = self.state(id)?;
+        let w = state.load(Ordering::Acquire);
+        match state_of(w) {
+            EVICTED => {}
+            UNLOCKED | MARKED => {
+                self.inner.borrow_mut().dirty.remove(&id.0);
+                self.evict(id, w)?;
+            }
+            _ => {
+                return Err(StorageError::Io(std::io::Error::other(format!(
+                    "{id} is latched or loading and cannot be freed"
+                ))));
+            }
+        }
+        self.backend.free_page(id).await
+    }
+
+    /// Writes every dirty page back (after flushing the log to its LSN) and
+    /// syncs the backend. With a checkpoint, call this before logging the
+    /// checkpoint record.
+    pub async fn flush_all(&self) -> Result<()> {
+        let dirty: Vec<u64> = self.inner.borrow().dirty.iter().copied().collect();
+        for id in dirty {
+            self.write_back(PageId(id)).await?;
+        }
+        self.backend.sync().await
+    }
+}
+
+/// Lets other tasks run once.
+async fn yield_once() {
+    let mut yielded = false;
+    poll_fn(|cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
+/// A shared latch on a cached page. Never hold it across an `.await`.
+pub struct PageRead<'a, B: StorageBackend, L: LogFlush> {
+    bm: &'a BufferManager<B, L>,
+    id: PageId,
+}
+
+impl<B: StorageBackend, L: LogFlush> std::fmt::Debug for PageRead<'_, B, L> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageRead").field("id", &self.id).finish()
+    }
+}
+
+impl<B: StorageBackend, L: LogFlush> PageRead<'_, B, L> {
+    /// The page's ID.
+    pub fn id(&self) -> PageId {
+        self.id
+    }
+
+    /// The page's bytes.
+    pub fn bytes(&self) -> &[u8; PAGE_SIZE] {
+        self.bm.bytes(self.id)
+    }
+}
+
+impl<B: StorageBackend, L: LogFlush> Drop for PageRead<'_, B, L> {
+    fn drop(&mut self) {
+        if let Ok(state) = self.bm.state(self.id) {
+            let mut w = state.load(Ordering::Acquire);
+            loop {
+                let s = state_of(w);
+                let next = if s == 2 { UNLOCKED } else { s - 1 };
+                match state.compare_exchange_weak(
+                    w,
+                    word(next, version_of(w)),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => break,
+                    Err(now) => w = now,
+                }
+            }
+        }
+        hold(-1);
+    }
+}
+
+/// An exclusive latch on a cached page. Never hold it across an `.await`.
+/// Releasing it bumps the page's version, so optimistic readers retry.
+pub struct PageWrite<'a, B: StorageBackend, L: LogFlush> {
+    bm: &'a BufferManager<B, L>,
+    id: PageId,
+}
+
+impl<B: StorageBackend, L: LogFlush> std::fmt::Debug for PageWrite<'_, B, L> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageWrite").field("id", &self.id).finish()
+    }
+}
+
+impl<B: StorageBackend, L: LogFlush> PageWrite<'_, B, L> {
+    /// The page's ID.
+    pub fn id(&self) -> PageId {
+        self.id
+    }
+
+    /// The page's bytes.
+    pub fn bytes(&self) -> &[u8; PAGE_SIZE] {
+        self.bm.bytes(self.id)
+    }
+
+    /// The page's bytes, for changing. Marks the page dirty. The caller
+    /// logs the change first and stores the record's LSN in the page header
+    /// (bytes 16..24), so the page is not written back before its log
+    /// record is durable.
+    pub fn bytes_mut(&mut self) -> &mut [u8; PAGE_SIZE] {
+        self.bm.inner.borrow_mut().dirty.insert(self.id.0);
+        self.bm.bytes_mut(self.id)
+    }
+
+    /// Sets the page LSN (the LSN of the last log record applied to it).
+    pub fn set_lsn(&mut self, lsn: Lsn) {
+        self.bytes_mut()[16..24].copy_from_slice(&lsn.0.to_le_bytes());
+    }
+}
+
+impl<B: StorageBackend, L: LogFlush> Drop for PageWrite<'_, B, L> {
+    fn drop(&mut self) {
+        if let Ok(state) = self.bm.state(self.id) {
+            let w = state.load(Ordering::Acquire);
+            state.store(word(UNLOCKED, version_of(w) + 1), Ordering::Release);
+        }
+        hold(-1);
+    }
+}
