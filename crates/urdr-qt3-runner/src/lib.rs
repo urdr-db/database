@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 pub mod catalog;
+pub mod holdout;
 pub mod report;
 pub mod run;
 pub mod spec;
@@ -24,7 +25,8 @@ pub use catalog::{
     Environment, EnvironmentRef, Expected, Link, Module, Namespace, Param, Query, Resource, Schema,
     Source, TestCase, TestSet,
 };
-pub use report::{Counts, RunInfo, write_reports};
+pub use holdout::{HOLDOUT_SEED_ENV, Selection, is_holdout, select};
+pub use report::{Counts, Detail, RunInfo, write_reports};
 pub use run::{
     CaseResult, Execution, Outcome, Processor, QueryValue, RunOptions, SetResult, StubProcessor,
     TestRequest, run_case, run_catalog,

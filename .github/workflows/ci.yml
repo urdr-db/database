@@ -79,14 +79,33 @@ jobs:
           key: qt3-${{ hashFiles('crates/urdr-qt3-runner/qt3-commit.txt') }}
       - name: Fetch QT3 suite
         run: bash scripts/fetch-testdata.sh
-      - name: Run QT3 (XQuery 3.1)
-        run: cargo run --release -p urdr-qt3-runner --bin urdr-qt3 -- --spec XQ31 --out target/qt3-report/XQ31
-      - name: Run QT3 (XPath 3.1)
-        run: cargo run --release -p urdr-qt3-runner --bin urdr-qt3 -- --spec XP31 --out target/qt3-report/XP31
+      # With the holdout seed (pushes and same-repository pull requests):
+      # visible set in full, holdout as counts only. Without it (forks):
+      # the whole suite.
+      - name: Run QT3
+        env:
+          URDR_QT3_HOLDOUT_SEED: ${{ secrets.QT3_HOLDOUT_SEED }}
+        run: |
+          set -euo pipefail
+          cargo build --release -p urdr-qt3-runner --bin urdr-qt3
+          for spec in XQ31 XP31; do
+            if [ -n "$URDR_QT3_HOLDOUT_SEED" ]; then
+              target/release/urdr-qt3 --spec "$spec" --select visible --out "target/qt3-report/$spec"
+              target/release/urdr-qt3 --spec "$spec" --select holdout --out "target/qt3-holdout/$spec"
+            else
+              echo "QT3_HOLDOUT_SEED not available; reporting on the whole suite"
+              target/release/urdr-qt3 --spec "$spec" --select all --out "target/qt3-report/$spec"
+            fi
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: qt3-report
           path: target/qt3-report
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qt3-holdout-totals
+          path: target/qt3-holdout
+          if-no-files-found: ignore
 
   msrv:
     name: Minimum supported Rust (1.85)

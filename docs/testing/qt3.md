@@ -45,6 +45,20 @@ The runner checks error codes (matched on local name, `*` matches any), `assert-
 
 `--out` receives `<test-set>.json` and `<test-set>.html` for every test set, plus `index.json` and `index.html` with totals and pass rates. CI's `QT3 report` job runs XQ31 and XP31 on every push and uploads both reports as the `qt3-report` artifact.
 
+## Holdout split
+
+A secret, deterministic 10% of test cases form the holdout. It measures whether fixes made against the visible set generalise. A test case is in the holdout when the first 8 bytes of `SHA-256(seed || 0x00 || name)` fall in the lowest tenth of their range. The seed is the repository secret `QT3_HOLDOUT_SEED` (at least 16 characters), passed to the runner as `URDR_QT3_HOLDOUT_SEED`; it is never in the repository, so the split cannot be computed from it. A test's membership does not change when other tests are added.
+
+```sh
+urdr-qt3 --select visible ...   # everything outside the holdout, full detail
+urdr-qt3 --select holdout ...   # the holdout, counts per test set only
+urdr-qt3 --select all ...       # default; needs no seed
+```
+
+Holdout reports never contain test names or failure reasons. Because the suite is public, the holdout's membership can still be worked out as the complement of the visible report; the maintainer accepted this. The protection is that holdout results are totals only, together with the rule in `CLAUDE.md` that agents must not work on holdout tests.
+
+In CI, the `QT3 report` job uploads `qt3-report` (visible set, full detail) and `qt3-holdout-totals` (counts only) when the secret is available. Pull requests from forks have no secrets, so they get a full-suite report instead.
+
 ## Updating the pinned commit
 
 1. Put the new commit in `crates/urdr-qt3-runner/qt3-commit.txt`.
