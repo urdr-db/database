@@ -13,6 +13,6 @@ GitHub Actions bills macOS minutes at 10x and Windows minutes at 2x the Linux ra
 
 - **Cancel superseded runs.** A new push to a pull request cancels that pull request's older run. Pushes to `main` are never cancelled.
 - **Skip documentation-only changes.** If a change touches only Markdown files, `docs/`, `changelog.d/` or licence files, the build and test jobs are skipped. Skipped jobs count as passed for required status checks. The changelog fragment check still runs on every pull request.
-- **Cross-check other platforms on Linux.** `cargo clippy --target x86_64-pc-windows-msvc` and `--target aarch64-apple-darwin` compile and lint platform-specific code (such as IOCP in `urdr-io`) without running it. A test failure that only shows up on macOS or Windows is caught at release time, not on the pull request.
+- **Cross-check other platforms on Linux.** `cargo clippy --target x86_64-pc-windows-msvc` and `--target aarch64-apple-darwin` compile and lint platform-specific code (such as IOCP in `urdr-io`) without running it. A test failure that only shows up on macOS or Windows is caught at release time, not on the pull request. Crates that link the `ring` TLS library (`urdr-server` so far) are left out of this job, because `ring` compiles C code that needs the target's system headers; `release.yml` builds and tests them on real macOS and Windows runners.
 
 To run the macOS and Windows tests before a release, for example after changing `urdr-io`, start **Release tests** by hand from the Actions tab (`workflow_dispatch`).
