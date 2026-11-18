@@ -13,7 +13,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_engine::{
-    CancelToken, Engine, EngineError, ErrorCode, ItemKind, QueryRequest, SerializedItem, StoreMode,
+    CancelToken, Engine, EngineError, ItemKind, QueryRequest, SerializedItem, StoreMode,
 };
 use urdr_protocol::v1;
 use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, Message};
@@ -515,24 +515,41 @@ async fn resource_errors_carry_codes() {
 }
 
 #[tokio::test]
-async fn queries_report_missing_evaluator() {
+async fn query_errors_carry_w3c_codes_and_spans() {
     let server = start().await;
     let mut c = Client::ready(&server, 0).await;
     let answer = c
         .request(
             1,
             Message::Execute(v1::Execute {
+                query: "1 +\n  ]".into(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    assert_eq!(error_code(&answer), "err:XPST0003");
+    let Message::Error(e) = answer else {
+        unreachable!()
+    };
+    assert!(!e.fatal);
+    assert_eq!(e.namespace_uri, "http://www.w3.org/2005/xqt-errors");
+    let span = e.span.expect("syntax errors have a span");
+    assert!(
+        span.start_line >= 1 && span.end_line >= span.start_line,
+        "{span:?}"
+    );
+
+    // `//` needs a context document.
+    let answer = c
+        .request(
+            2,
+            Message::Execute(v1::Execute {
                 query: "//lemma".into(),
                 ..Default::default()
             }),
         )
         .await;
-    assert_eq!(error_code(&answer), "urdr:IMPL0001");
-    let Message::Error(e) = answer else {
-        unreachable!()
-    };
-    assert!(!e.fatal);
-    let _ = ErrorCode::IMPL0001;
+    assert_eq!(error_code(&answer), "err:XPDY0002");
 }
 
 #[tokio::test]

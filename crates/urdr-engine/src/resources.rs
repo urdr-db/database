@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use urdr_xml_parse::Tree;
+
 use crate::error::{EngineError, ErrorCode};
 use crate::names;
 
@@ -20,10 +22,18 @@ pub enum StoreMode {
     Upsert,
 }
 
+/// A stored document: its bytes exactly as stored, and the parsed tree
+/// queries navigate.
+#[derive(Debug, Clone)]
+struct StoredDocument {
+    bytes: Arc<[u8]>,
+    tree: Arc<Tree>,
+}
+
 #[derive(Debug, Default)]
 struct Database {
     collections: BTreeSet<String>,
-    documents: BTreeMap<String, Arc<[u8]>>,
+    documents: BTreeMap<String, StoredDocument>,
 }
 
 #[derive(Debug, Default)]
@@ -133,7 +143,7 @@ impl Resources {
             )
         })?;
         // Parse outside the lock: a large document must not stall others.
-        check_well_formed(&data)?;
+        let tree = parse(&data)?;
         let mut dbs = self.write();
         let db = dbs
             .get_mut(database)
@@ -150,7 +160,13 @@ impl Resources {
             StoreMode::Replace if !present => return Err(not_found("document", path)),
             _ => {}
         }
-        db.documents.insert(path.to_owned(), data.into());
+        db.documents.insert(
+            path.to_owned(),
+            StoredDocument {
+                bytes: data.into(),
+                tree,
+            },
+        );
         Ok(())
     }
 
@@ -167,7 +183,21 @@ impl Resources {
             .ok_or_else(|| not_found("database", database))?;
         db.documents
             .get(path)
-            .cloned()
+            .map(|d| Arc::clone(&d.bytes))
+            .ok_or_else(|| not_found("document", path))
+    }
+
+    /// The parsed tree of a stored document.
+    pub(crate) fn tree(&self, database: &str, path: &str) -> Result<Arc<Tree>, EngineError> {
+        names::database(database)?;
+        names::path("document", path)?;
+        let dbs = self.read();
+        let db = dbs
+            .get(database)
+            .ok_or_else(|| not_found("database", database))?;
+        db.documents
+            .get(path)
+            .map(|d| Arc::clone(&d.tree))
             .ok_or_else(|| not_found("document", path))
     }
 
@@ -185,11 +215,8 @@ impl Resources {
     }
 }
 
-fn check_well_formed(data: &[u8]) -> Result<(), EngineError> {
-    let mut parser = urdr_xml_parse::Parser::new(data, urdr_xml_parse::ParseOptions::default())
-        .map_err(doc_error)?;
-    while parser.next_event().map_err(doc_error)?.is_some() {}
-    Ok(())
+fn parse(data: &[u8]) -> Result<Arc<Tree>, EngineError> {
+    urdr_xml_parse::parse_tree(data, urdr_xml_parse::ParseOptions::default()).map_err(doc_error)
 }
 
 fn doc_error(e: urdr_xml_parse::XmlError) -> EngineError {

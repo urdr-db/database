@@ -74,6 +74,18 @@ pub struct QueryRequest {
     pub output_parameters: Vec<(String, String)>,
     /// Time limit in milliseconds; 0 for the engine default.
     pub timeout_ms: u32,
+    /// The stored document that is the query's initial context item, if
+    /// any: `//lemma` then searches that document.
+    pub context: Option<DocumentRef>,
+}
+
+/// A stored document, named by its database and its path in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DocumentRef {
+    /// The database.
+    pub database: String,
+    /// The document's path, such as `haller/1.xml`.
+    pub path: String,
 }
 
 /// The kind of a result item.

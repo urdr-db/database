@@ -10,8 +10,9 @@
 //! [`Engine`] manages databases, collections and documents, and accepts
 //! queries. Until the node store, catalog and transaction manager land
 //! (P1-10, P1-12, P1-13), it keeps everything in memory: data does not
-//! survive a restart. Until the evaluator lands (P1-03), [`Session::execute`]
-//! fails with `urdr:IMPL0001`. Both switch over without changes to this API.
+//! survive a restart. [`Session::execute`] runs queries on the evaluator
+//! as far as it goes (P1-03); unsupported constructs fail with
+//! `urdr:NIMP0001`.
 //!
 //! # Example
 //!
@@ -32,10 +33,12 @@ mod error;
 mod names;
 mod query;
 mod resources;
+mod run;
 
 pub use error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
 pub use query::{
-    CancelToken, ItemKind, OutputMethod, QueryLanguage, QueryRequest, SerializedItem, Value,
+    CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryRequest, SerializedItem,
+    Value,
 };
 pub use resources::StoreMode;
 
@@ -129,19 +132,17 @@ impl Session {
     }
 
     /// Runs a query and returns its result items one at a time, each
-    /// serialized with the requested output method.
+    /// serialized on its own with the requested output method.
     ///
-    /// Not available until the evaluator lands: fails with `urdr:IMPL0001`.
+    /// The query sees the document named by [`QueryRequest::context`] as
+    /// its initial context item. Constructs the evaluator does not support
+    /// yet fail with `urdr:NIMP0001`.
     pub fn execute(
         &self,
         request: &QueryRequest,
         cancel: &CancelToken,
     ) -> Result<Box<dyn Iterator<Item = Result<SerializedItem, EngineError>> + Send>, EngineError>
     {
-        let _ = (request, cancel);
-        Err(EngineError::new(
-            ErrorCode::IMPL0001,
-            "query evaluation is not available in this build yet",
-        ))
+        run::execute(&self.engine.resources, request, cancel)
     }
 }

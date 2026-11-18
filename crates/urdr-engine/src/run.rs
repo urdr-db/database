@@ -1,0 +1,165 @@
+//! Running a query: analyze, plan, evaluate, serialize each item.
+
+use std::sync::Arc;
+
+use urdr_xdm::{Item, NodeKind, Sequence};
+use urdr_xml_serialize::{Method, Params, serialize};
+use urdr_xq_analyze::{NoModules, StaticContext, analyze_query};
+use urdr_xq_exec::{DynamicContext, evaluate_to_sequence};
+use urdr_xq_plan::lower;
+use urdr_xq_syntax::{Language, Version};
+
+use crate::error::{EngineError, ErrorCode};
+use crate::query::{
+    CancelToken, ItemKind, OutputMethod, QueryLanguage, QueryRequest, SerializedItem,
+};
+use crate::resources::Resources;
+
+/// Result items, serialized one at a time as the caller pulls them.
+pub(crate) type ItemIter = Box<dyn Iterator<Item = Result<SerializedItem, EngineError>> + Send>;
+
+pub(crate) fn execute(
+    resources: &Resources,
+    request: &QueryRequest,
+    cancel: &CancelToken,
+) -> Result<ItemIter, EngineError> {
+    if !request.variables.is_empty() {
+        return Err(not_implemented("external variables"));
+    }
+    if !(request.language_version.is_empty() || request.language_version == "3.1") {
+        return Err(not_implemented(&format!(
+            "language version {}",
+            request.language_version
+        )));
+    }
+    let language = match request.language {
+        QueryLanguage::XQuery => Language::XQuery,
+        QueryLanguage::XPath => Language::XPath,
+    };
+    let params = params(request)?;
+
+    let static_context = StaticContext::new(language, Version::V3_1);
+    let module = analyze_query(&request.query, &static_context, &NoModules).map_err(|e| {
+        EngineError::query(
+            crate::W3C_ERRORS,
+            e.code(),
+            e.message(),
+            (e.span().start, e.span().end),
+        )
+    })?;
+    let plan = lower(&module).map_err(|e| {
+        EngineError::query(e.namespace, e.code, e.message, (e.span.start, e.span.end))
+    })?;
+
+    let context_item = match &request.context {
+        Some(doc) => Some(Item::Node(
+            resources.tree(&doc.database, &doc.path)?.root_handle(),
+        )),
+        None => None,
+    };
+    let dynamic = DynamicContext {
+        context_item,
+        ..DynamicContext::default()
+    };
+    if cancel.is_cancelled() {
+        return Err(cancelled());
+    }
+    // The evaluator streams internally; collecting here keeps the plan's
+    // borrows inside this call. Items are still serialized lazily.
+    let sequence: Sequence = evaluate_to_sequence(&plan, &dynamic).map_err(|e| {
+        EngineError::query(e.namespace, e.code, e.message, (e.span.start, e.span.end))
+    })?;
+    let items: Vec<Item> = sequence.iter().cloned().collect();
+    let cancel = cancel.clone();
+    let params = Arc::new(params);
+    Ok(Box::new(items.into_iter().map(move |item| {
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        serialize_item(item, &params)
+    })))
+}
+
+fn serialize_item(item: Item, params: &Params) -> Result<SerializedItem, EngineError> {
+    let (kind, type_name) = match &item {
+        Item::Atomic(a) => (ItemKind::Atomic, Some(a.type_annotation().to_string())),
+        Item::Node(n) => (
+            match n.kind() {
+                NodeKind::Document => ItemKind::Document,
+                NodeKind::Element => ItemKind::Element,
+                NodeKind::Attribute => ItemKind::Attribute,
+                NodeKind::Text => ItemKind::Text,
+                NodeKind::Namespace => ItemKind::Namespace,
+                NodeKind::ProcessingInstruction => ItemKind::ProcessingInstruction,
+                NodeKind::Comment => ItemKind::Comment,
+            },
+            None,
+        ),
+        Item::Map(_) => (ItemKind::Map, None),
+        Item::Array(_) => (ItemKind::Array, None),
+        Item::Function(_) => (ItemKind::Function, None),
+    };
+    let text = serialize(&Sequence::one(item), params)
+        .map_err(|e| EngineError::query(crate::W3C_ERRORS, e.code(), e.message(), (0, 0)))?;
+    Ok(SerializedItem {
+        kind,
+        type_name,
+        data: text.into_bytes(),
+    })
+}
+
+fn params(request: &QueryRequest) -> Result<Params, EngineError> {
+    let method = match request.output_method {
+        OutputMethod::Xml => Method::Xml,
+        OutputMethod::Json => Method::Json,
+        OutputMethod::Adaptive => Method::Adaptive,
+        OutputMethod::Text => Method::Text,
+        OutputMethod::Html => Method::Html,
+        OutputMethod::Xhtml => Method::Xhtml,
+    };
+    let mut params = Params::for_method(method);
+    // Items are serialized one by one; an XML declaration on each would be
+    // noise, so it is off unless asked for.
+    params.omit_xml_declaration = true;
+    for (name, value) in &request.output_parameters {
+        let yes = match value.trim() {
+            "yes" | "true" | "1" => true,
+            "no" | "false" | "0" => false,
+            _ if name == "json-node-output-method" => false,
+            _ => return Err(bad_parameter(name, value)),
+        };
+        match name.as_str() {
+            "omit-xml-declaration" => params.omit_xml_declaration = yes,
+            "allow-duplicate-names" => params.allow_duplicate_names = yes,
+            "json-node-output-method" => {
+                params.json_node_output_method =
+                    Method::from_name(value.trim()).ok_or_else(|| bad_parameter(name, value))?;
+            }
+            _ => return Err(not_implemented(&format!("serialization parameter {name}"))),
+        }
+    }
+    Ok(params)
+}
+
+fn bad_parameter(name: &str, value: &str) -> EngineError {
+    EngineError {
+        code: ErrorCode {
+            namespace_uri: crate::W3C_ERRORS,
+            prefix: "err",
+            local_name: "SEPM0016",
+        },
+        message: format!("invalid value {value:?} for serialization parameter {name}"),
+        span: None,
+    }
+}
+
+fn not_implemented(what: &str) -> EngineError {
+    EngineError::new(
+        ErrorCode::NIMP0001,
+        format!("{what} is not implemented in this build yet"),
+    )
+}
+
+fn cancelled() -> EngineError {
+    EngineError::new(ErrorCode::CANC0001, "request cancelled by the client")
+}

@@ -107,14 +107,52 @@ fn auth_fatal(local_name: &str) -> Fatal {
 }
 
 fn engine_error(e: &EngineError) -> v1::Error {
+    query_error(e, None)
+}
+
+/// An engine error for a query, with its span turned into lines and
+/// columns of `query` (columns count code points, both start at 1).
+fn query_error(e: &EngineError, query: Option<&str>) -> v1::Error {
+    let span = match (e.span, query) {
+        (Some((start, end)), Some(q)) => {
+            let (start_line, start_column) = line_column(q, start as usize);
+            let (end_line, end_column) = line_column(q, end as usize);
+            Some(v1::SourceSpan {
+                module_uri: String::new(),
+                start_line,
+                start_column,
+                end_line,
+                end_column,
+            })
+        }
+        _ => None,
+    };
     v1::Error {
         namespace_uri: e.code.namespace_uri.into(),
         prefix: e.code.prefix.into(),
         local_name: e.code.local_name.into(),
         message: e.message.clone(),
-        span: None,
+        span,
         fatal: false,
     }
+}
+
+/// Line and column (from 1, columns in code points) of a byte offset.
+fn line_column(text: &str, offset: usize) -> (u32, u32) {
+    let mut line = 1u32;
+    let mut column = 1u32;
+    for (i, c) in text.char_indices() {
+        if i >= offset {
+            break;
+        }
+        if c == '\n' {
+            line += 1;
+            column = 1;
+        } else {
+            column += 1;
+        }
+    }
+    (line, column)
 }
 
 impl From<ProtocolError> for Fatal {
@@ -712,7 +750,7 @@ fn spawn_retrieve<B: Backend>(
 
 fn internal() -> EngineError {
     EngineError::new(
-        ErrorCode::IMPL0001,
+        ErrorCode::NIMP0001,
         "internal error: the request task failed",
     )
 }
@@ -737,7 +775,7 @@ fn query_request(exec: v1::Execute) -> Result<QueryRequest, EngineError> {
         v1::QueryLanguage::Xpath => QueryLanguage::XPath,
         v1::QueryLanguage::Xslt => {
             return Err(EngineError::new(
-                ErrorCode::IMPL0001,
+                ErrorCode::NIMP0001,
                 "XSLT is not available in this build",
             ));
         }
@@ -791,6 +829,7 @@ fn query_request(exec: v1::Execute) -> Result<QueryRequest, EngineError> {
             .map(|p| (p.name, p.value))
             .collect(),
         timeout_ms: exec.timeout_ms,
+        context: None,
     })
 }
 
@@ -824,6 +863,7 @@ fn spawn_query<B: Backend>(
     let ctx = ctx.detach();
     tokio::spawn(async move {
         let started = Instant::now();
+        let query = exec.query.clone();
         let result = tokio::task::spawn_blocking(move || {
             let request = query_request(exec)?;
             let items = backend.execute(&user, &request, &cancel)?;
@@ -839,7 +879,7 @@ fn spawn_query<B: Backend>(
             }),
             // The connection is gone.
             Ok(None) => return,
-            Err(e) => Message::Error(engine_error(&e)),
+            Err(e) => Message::Error(query_error(&e, Some(&query))),
         };
         ctx.out.send(rid, message).await;
     });
@@ -897,4 +937,19 @@ fn stream_items(
         return Ok(None);
     }
     Ok(Some(count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line_column;
+
+    #[test]
+    fn spans_become_lines_and_columns() {
+        let q = "for $x in 1\nreturn všemír[";
+        assert_eq!(line_column(q, 0), (1, 1));
+        assert_eq!(line_column(q, 4), (1, 5));
+        let bracket = q.find('[').unwrap_or_default();
+        // "všemír" has two two-byte characters; columns count characters.
+        assert_eq!(line_column(q, bracket), (2, 14));
+    }
 }

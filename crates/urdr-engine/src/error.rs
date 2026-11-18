@@ -40,7 +40,7 @@ impl ErrorCode {
     /// Request cancelled by the client.
     pub const CANC0001: ErrorCode = urdr("CANC0001");
     /// Feature not implemented in this build.
-    pub const IMPL0001: ErrorCode = urdr("IMPL0001");
+    pub const NIMP0001: ErrorCode = urdr("NIMP0001");
 }
 
 impl fmt::Display for ErrorCode {
@@ -56,6 +56,9 @@ pub struct EngineError {
     pub code: ErrorCode,
     /// What went wrong.
     pub message: String,
+    /// Where in the query text the error was raised, as byte offsets
+    /// (start inclusive, end exclusive), when known.
+    pub span: Option<(u32, u32)>,
 }
 
 impl EngineError {
@@ -64,6 +67,31 @@ impl EngineError {
         Self {
             code,
             message: message.into(),
+            span: None,
+        }
+    }
+
+    /// An error with a code from the query layer (W3C or Urdr namespace)
+    /// and the span of the offending source.
+    pub fn query(
+        namespace_uri: &str,
+        local_name: &'static str,
+        message: impl Into<String>,
+        span: (u32, u32),
+    ) -> Self {
+        let code = if namespace_uri == URDR_ERRORS {
+            urdr(local_name)
+        } else {
+            ErrorCode {
+                namespace_uri: W3C_ERRORS,
+                prefix: "err",
+                local_name,
+            }
+        };
+        Self {
+            code,
+            message: message.into(),
+            span: Some(span),
         }
     }
 }

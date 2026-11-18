@@ -2,7 +2,7 @@
 
 `urdr` is the server binary (crate `urdr-server`, work package P1-22). It speaks the Ratatoskr protocol (`spec/protocol`) over TCP with TLS 1.3, ALPN id `ratatoskr/1`, default port 7878.
 
-> Pre-alpha: this build keeps data in memory only, and queries answer `urdr:IMPL0001` until the evaluator lands. Both change without changes to the protocol.
+> Pre-alpha: this build keeps data in memory only, so it is lost when the server stops. Queries run on the evaluator as far as it goes; unsupported constructs answer `urdr:NIMP0001`.
 
 ## First start
 
