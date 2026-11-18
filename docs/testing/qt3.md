@@ -59,6 +59,17 @@ Holdout reports never contain test names or failure reasons. Because the suite i
 
 In CI, the `QT3 report` job uploads `qt3-report` (visible set, full detail) and `qt3-holdout-totals` (counts only) when the secret is available. Pull requests from forks have no secrets, so they get a full-suite report instead.
 
+## Live charts
+
+After each merge to `main`, the QT3 job sends its totals to the maintainer's chart notebook (`scripts/chartbook.sh qt3`), next to the uploaded reports. It sends one line per spec and selection (for example "XQ31 visible" and "XQ31 holdout"), with the commit time on the x axis:
+
+| Identifier | Value |
+| --- | --- |
+| `qt3-pass-rate` | Pass rate over applicable tests, in percent |
+| `qt3-passed` | Number of tests passed |
+
+Only totals are sent, so nothing about which tests are in the holdout leaves CI. Nothing is sent without the `CHARTBOOK_TOKEN` repository secret, and a failed send never fails CI.
+
 ## Updating the pinned commit
 
 1. Put the new commit in `crates/urdr-qt3-runner/qt3-commit.txt`.
