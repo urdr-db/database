@@ -1,0 +1,59 @@
+name: Benchmarks
+
+on:
+  schedule:
+    - cron: "17 2 * * *" # nightly, 02:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  bench:
+    name: Nightly benchmarks
+    runs-on: ubuntu-latest
+    permissions:
+      # Only this job may write, and only to the bench-results branch.
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run benchmarks
+        run: cargo bench -p urdr-bench --bench parse
+        env:
+          URDR_BENCH_SCALES: "0.01,0.1,1"
+      - name: Collect results
+        run: |
+          export URDR_BENCH_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          cargo run --release -p urdr-bench --bin urdr-bench-collect -- target/criterion "$RUNNER_TEMP/results.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-results
+          path: ${{ runner.temp }}/results.json
+      - name: Archive to the bench-results branch
+        run: |
+          set -euo pipefail
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          dest="$RUNNER_TEMP/archive"
+          if git ls-remote --exit-code --heads origin bench-results >/dev/null; then
+            git fetch --depth 1 origin bench-results
+            git worktree add --detach "$dest" FETCH_HEAD
+          else
+            git worktree add --detach "$dest"
+            git -C "$dest" checkout -q --orphan bench-results
+            git -C "$dest" rm -rfq .
+          fi
+          mkdir -p "$dest/results"
+          cp "$RUNNER_TEMP/results.json" "$dest/results/$(date -u +%Y-%m-%d)-${GITHUB_SHA::12}.json"
+          git -C "$dest" add results
+          git -C "$dest" commit -q -m "Benchmark results for ${GITHUB_SHA::12}"
+          git -C "$dest" push origin HEAD:refs/heads/bench-results
