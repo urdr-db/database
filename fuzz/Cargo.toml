@@ -1,0 +1,25 @@
+[package]
+name = "urdr-fuzz"
+description = "cargo-fuzz targets for Urdr parsers. Needs nightly Rust; not part of the workspace."
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+urdr-xq-syntax = { path = "../crates/urdr-xq-syntax" }
+
+# Keep the fuzz crate out of the main workspace.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "xq_lexer"
+path = "fuzz_targets/xq_lexer.rs"
+test = false
+doc = false
+bench = false

@@ -1,4 +1,22 @@
 //! XPath/XQuery lexer, parser and AST with source spans and version-aware grammar.
 //!
 //! Layer: 5. See `ARCHITECTURE.md` for what this crate may depend on.
+//!
+//! The lexer ([`lexer`]) is context-sensitive and driven by the parser, which
+//! names the lexical [`Mode`] for every token. Comments are kept as trivia so that
+//! tools such as the formatter can restore them.
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+mod chars;
+pub mod error;
+pub mod lexer;
+pub mod span;
+pub mod token;
+pub mod version;
+
+pub use error::SyntaxError;
+pub use lexer::{Language, Lexer, Mode, tokenize};
+pub use span::Span;
+pub use token::{Token, TokenKind};
+pub use version::Version;
