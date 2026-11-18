@@ -195,8 +195,8 @@ fn crash_workload(sim: &mut Sim) -> Result<(), String> {
 }
 
 /// Seeds per sweep: `URDR_SIM_RUNS`, or 1,000. The work package asks for
-/// 10,000 seeds per platform; CI runs that sweep in release mode, where it
-/// takes seconds instead of minutes.
+/// 10,000 seeds per platform; the nightly simulation workflow runs that
+/// sweep in release mode, where it takes seconds instead of minutes.
 fn runs() -> u64 {
     std::env::var(urdr_sim::runner::RUNS_ENV)
         .ok()

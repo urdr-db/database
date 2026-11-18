@@ -1,2 +1,2 @@
 - `urdr-wal`: write-ahead log with checksummed, self-locating records in preallocated segments, group commit, checkpoints, segment truncation and recovery that discards a torn tail but stops on mid-log damage (P0-16, part 1). See `docs/storage/wal.md`.
-- `urdr-wal`: crash simulation suite on the simulated disk: no acknowledged commit is lost across 10,000 seeded crash runs, also with failing syncs; CI runs it in release mode on every platform (P0-16, part 2).
+- `urdr-wal`: crash simulation suite on the simulated disk: no acknowledged commit is lost across 10,000 seeded crash runs, also with failing syncs; pull requests run 1,000 seeds and a nightly workflow runs 10,000 per platform (P0-16, part 2).
