@@ -658,3 +658,61 @@ async fn goodbye_closes_the_connection() {
     c.send(0, Message::Goodbye(v1::Goodbye::default())).await;
     assert!(c.recv().await.is_none());
 }
+
+#[tokio::test]
+async fn slice_1_query_over_the_wire() {
+    let server = start().await;
+    let mut c = Client::ready(&server, 0).await;
+    let fixture = std::fs::read(HALLER).unwrap();
+    for (rid, message) in [
+        (
+            1,
+            Message::CreateDatabase(v1::CreateDatabase {
+                name: "dict".into(),
+            }),
+        ),
+        (
+            2,
+            Message::CreateCollection(v1::CreateCollection {
+                database: "dict".into(),
+                path: "haller".into(),
+            }),
+        ),
+        (
+            3,
+            Message::StoreDocument(v1::StoreDocument {
+                database: "dict".into(),
+                path: "haller/haller1.xml".into(),
+                data: fixture,
+                ..Default::default()
+            }),
+        ),
+    ] {
+        let answer = c.request(rid, message).await;
+        assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
+    }
+    c.send(
+        4,
+        Message::Execute(v1::Execute {
+            query: "//lemma[. = 'všemír']/ancestor::entry/@num".into(),
+            output: Some(v1::OutputOptions {
+                method: v1::OutputMethod::Json as i32,
+                parameters: Vec::new(),
+            }),
+            context_database: "dict".into(),
+            context_path: "haller/haller1.xml".into(),
+            ..Default::default()
+        }),
+    )
+    .await;
+    let Message::ResultChunk(chunk) = c.recv().await.unwrap().message else {
+        panic!("expected a result chunk");
+    };
+    assert_eq!(chunk.items.len(), 1);
+    assert_eq!(chunk.items[0].kind(), v1::ItemKind::Attribute);
+    assert_eq!(chunk.items[0].data, br#""1""#);
+    let Message::ResultEnd(end) = c.recv().await.unwrap().message else {
+        panic!("expected ResultEnd");
+    };
+    assert_eq!(end.item_count, 1);
+}

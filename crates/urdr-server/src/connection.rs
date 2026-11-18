@@ -829,7 +829,12 @@ fn query_request(exec: v1::Execute) -> Result<QueryRequest, EngineError> {
             .map(|p| (p.name, p.value))
             .collect(),
         timeout_ms: exec.timeout_ms,
-        context: None,
+        context: (!exec.context_database.is_empty() || !exec.context_path.is_empty()).then_some({
+            urdr_engine::DocumentRef {
+                database: exec.context_database,
+                path: exec.context_path,
+            }
+        }),
     })
 }
 
