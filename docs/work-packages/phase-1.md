@@ -15,7 +15,7 @@ Packages can run in parallel unless a dependency is listed. Packages marked **re
 
 | ID | Question | Status |
 | --- | --- | --- |
-| D1-1 | How nodes are laid out in pages | Pending the maintainer's choice; recommended: one B+tree record per node, keyed by document and ORDPATH |
+| D1-1 | How nodes are laid out in pages | Decided (decision 25): documents stored as compact chunks of consecutive nodes in document order; every node keeps its ORDPATH ID, and a per-document chunk directory maps ID ranges to chunks |
 | D1-2 | Where old versions live for MVCC | Pending; recommended: newest version in place, older versions in an undo chain |
 | D1-3 | How the evaluator runs queries | Pending; recommended: lazy iterator interpreter over a logical plan |
 | D1-4 | Build order | Pending; recommended: a thin end-to-end slice first, then widen |
@@ -74,8 +74,8 @@ Every package here is **review** (`urdr-txn`, `urdr-nodestore`).
 
 ### P1-12 Node store
 - **Crate:** `urdr-nodestore`. **Depends on:** P1-10, P1-11, D1-1. **Review.**
-- **Do:** store documents parsed by `urdr-xml-parse` in B+trees on `urdr-bufmgr` in the layout chosen in D1-1; name and namespace dictionaries; whitespace, comments, processing instructions and namespace declarations kept exactly (invariant 21); a `TreeSource` implementation over a transaction snapshot; bulk load that writes pages in order.
-- **Done when:** both fixtures and the XML conformance suite's valid documents round-trip canonical-equal; navigation results match P1-01's in-memory tree on the same documents; a simulation suite of concurrent loads, reads and deletes passes 10,000 seeds; a bulk-load benchmark over the 1 GB dictionary is recorded.
+- **Do:** store documents parsed by `urdr-xml-parse` as chunks (decision 25): each chunk holds a run of consecutive nodes in document order in a compact encoding, sized to a few pages so one edit rewrites one chunk and a large document is many chunks; a per-document chunk directory (a B+tree on `urdr-bufmgr`) maps ORDPATH ranges to chunks, so any node ID resolves in one lookup and IDs never change when a chunk is rewritten or split (invariant 6); name and namespace dictionaries; whitespace, comments, processing instructions and namespace declarations kept exactly (invariant 21); a `TreeSource` implementation over a transaction snapshot; bulk load that writes pages in order.
+- **Done when:** both fixtures and the XML conformance suite's valid documents round-trip canonical-equal; a property test shows node IDs and document order survive random edits that rewrite, split and merge chunks; navigation results match P1-01's in-memory tree on the same documents; a simulation suite of concurrent loads, reads and deletes passes 10,000 seeds; a bulk-load benchmark over the 1 GB dictionary is recorded.
 - **Must not touch:** page file format or WAL record kinds without a format version bump (invariant 3).
 
 ### P1-13 Catalog
