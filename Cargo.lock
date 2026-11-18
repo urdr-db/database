@@ -824,6 +824,8 @@ name = "urdr-qt3-runner"
 version = "0.0.0"
 dependencies = [
  "quick-xml",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

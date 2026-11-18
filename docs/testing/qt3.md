@@ -18,6 +18,33 @@ Without the suite, tests that need it print `SKIPPED: QT3 suite not found …` a
 
 `Catalog::load(dir)` reads `catalog.xml` and every test-set file into plain Rust structs: test sets, test cases, environments (shared, per-set and inline), modules, dependencies and the full assertion tree of each expected result. Paths are resolved against the file that mentions them. The reader is strict: an unknown element is an error, so changes in the suite are noticed.
 
+## Running the suite
+
+```sh
+cargo run --release -p urdr-qt3-runner --bin urdr-qt3 -- --spec XQ31 --out target/qt3-report
+```
+
+Options: `--spec` (`XQ31` default, or `XP31`, `XQ30`, ...), `--out` (report directory), `--suite` (suite directory), `--set PREFIX` (only test sets whose name starts with the prefix; repeatable). Until the query engine exists the binary uses the stub processor, which fails every applicable test.
+
+Each test case gets one outcome:
+
+| Outcome | Meaning |
+| --- | --- |
+| pass | The result met the expected result. |
+| fail | It did not, or the processor could not run the query. |
+| error | The harness or processor broke: a panic, an unreadable query file, or a check that could not be evaluated. |
+| n/a | A `spec` or other dependency excludes the test. |
+
+A test applies when every `<dependency>` of its test set and test case is met. Space-separated values within one dependency are alternatives; `XQ30+` means XQuery 3.0 or later; `satisfied="false"` inverts the dependency. Non-`spec` dependencies are answered by `Processor::supports`.
+
+### Who checks expected results
+
+The runner checks error codes (matched on local name, `*` matches any), `assert-empty`, `assert-count`, `assert-true`, `assert-false`, `assert-string-value` and `assert-serialization-error` itself, and combines `all-of`, `any-of` and `not`. XPath-based checks (`assert`, `assert-eq`, `assert-deep-eq`, `assert-permutation`, `assert-type`), `assert-xml` and `serialization-matches` go to `Processor::check`, because they need an XPath engine, XML comparison or XSD regexes. About 20% of test cases (6,367) depend on such a check.
+
+### Reports
+
+`--out` receives `<test-set>.json` and `<test-set>.html` for every test set, plus `index.json` and `index.html` with totals and pass rates. CI's `QT3 report` job runs XQ31 and XP31 on every push and uploads both reports as the `qt3-report` artifact.
+
 ## Updating the pinned commit
 
 1. Put the new commit in `crates/urdr-qt3-runner/qt3-commit.txt`.

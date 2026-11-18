@@ -5,9 +5,16 @@
 //! The suite is not committed. `scripts/fetch-testdata.sh` downloads it at
 //! the commit pinned in [`QT3_COMMIT`] into `testdata/qt3/`, and
 //! [`Catalog::load`] reads it.
+//!
+//! [`run_catalog`] runs the selected test cases against a [`Processor`]
+//! and [`write_reports`] writes JSON and HTML reports per test set. The
+//! `urdr-qt3` binary does both from the command line.
 #![forbid(unsafe_code)]
 
 pub mod catalog;
+pub mod report;
+pub mod run;
+pub mod spec;
 mod xml;
 
 use std::path::PathBuf;
@@ -17,6 +24,12 @@ pub use catalog::{
     Environment, EnvironmentRef, Expected, Link, Module, Namespace, Param, Query, Resource, Schema,
     Source, TestCase, TestSet,
 };
+pub use report::{Counts, RunInfo, write_reports};
+pub use run::{
+    CaseResult, Execution, Outcome, Processor, QueryValue, RunOptions, SetResult, StubProcessor,
+    TestRequest, run_case, run_catalog,
+};
+pub use spec::{Spec, spec_matches};
 
 /// The `w3c/qt3tests` commit this runner is pinned to.
 pub const QT3_COMMIT: &str = include_str!("../qt3-commit.txt").trim_ascii();
