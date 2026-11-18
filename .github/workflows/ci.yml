@@ -179,13 +179,13 @@ jobs:
         run: bash scripts/chartbook.sh qt3 target/qt3-report target/qt3-holdout
 
   msrv:
-    name: Minimum supported Rust (1.85)
+    name: Minimum supported Rust (1.88)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.85
+      - uses: dtolnay/rust-toolchain@1.88
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace
 

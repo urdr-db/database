@@ -26,7 +26,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/ratatoskr/v1/ratatoskr.proto.
  */
 export const file_urdr_ratatoskr_v1_ratatoskr: GenFile = /*@__PURE__*/
-  fileDesc("CiF1cmRyL3JhdGF0b3Nrci92MS9yYXRhdG9za3IucHJvdG8SEXVyZHIucmF0YXRvc2tyLnYxIi8KD1Byb3RvY29sVmVyc2lvbhINCgVtYWpvchgBIAEoDRINCgVtaW5vchgCIAEoDSKCAQoFSGVsbG8SNAoIdmVyc2lvbnMYASADKAsyIi51cmRyLnJhdGF0b3Nrci52MS5Qcm90b2NvbFZlcnNpb24SEwoLY2xpZW50X25hbWUYAiABKAkSFgoOY2xpZW50X3ZlcnNpb24YAyABKAkSFgoObWF4X2ZyYW1lX3NpemUYBCABKA0iwQEKB1dlbGNvbWUSMwoHdmVyc2lvbhgBIAEoCzIiLnVyZHIucmF0YXRvc2tyLnYxLlByb3RvY29sVmVyc2lvbhITCgtzZXJ2ZXJfbmFtZRgCIAEoCRIWCg5zZXJ2ZXJfdmVyc2lvbhgDIAEoCRIRCglsYW5ndWFnZXMYBCADKAkSEAoIZmVhdHVyZXMYBSADKAkSFwoPYXV0aF9tZWNoYW5pc21zGAYgAygJEhYKDm1heF9mcmFtZV9zaXplGAcgASgNIjgKCUF1dGhTdGFydBIRCgltZWNoYW5pc20YASABKAkSGAoQaW5pdGlhbF9yZXNwb25zZRgCIAEoDCIdCg1BdXRoQ2hhbGxlbmdlEgwKBGRhdGEYASABKAwiHAoMQXV0aFJlc3BvbnNlEgwKBGRhdGEYASABKAwiPQoFUmVhZHkSEgoKZmluYWxfZGF0YRgBIAEoDBIMCgR1c2VyGAIgASgJEhIKCnNlc3Npb25faWQYAyABKAkiTAoHR29vZGJ5ZRIwCgZyZWFzb24YASABKA4yIC51cmRyLnJhdGF0b3Nrci52MS5Hb29kYnllUmVhc29uEg8KB21lc3NhZ2UYAiABKAkiNQoWU2VyaWFsaXphdGlvblBhcmFtZXRlchIMCgRuYW1lGAEgASgJEg0KBXZhbHVlGAIgASgJIn8KDU91dHB1dE9wdGlvbnMSLwoGbWV0aG9kGAEgASgOMh8udXJkci5yYXRhdG9za3IudjEuT3V0cHV0TWV0aG9kEj0KCnBhcmFtZXRlcnMYAiADKAsyKS51cmRyLnJhdGF0b3Nrci52MS5TZXJpYWxpemF0aW9uUGFyYW1ldGVyIjEKC1R5cGVkQXRvbWljEhEKCXR5cGVfbmFtZRgBIAEoCRIPCgdsZXhpY2FsGAIgASgJIq4BCglWYWx1ZUl0ZW0SEAoGc3RyaW5nGAEgASgJSAASEQoHaW50ZWdlchgCIAEoEkgAEhAKBmRvdWJsZRgDIAEoAUgAEhEKB2Jvb2xlYW4YBCABKAhIABIwCgZhdG9taWMYBSABKAsyHi51cmRyLnJhdGF0b3Nrci52MS5UeXBlZEF0b21pY0gAEg0KA3htbBgGIAEoCUgAEg4KBGpzb24YByABKAlIAEIGCgRraW5kIjQKBVZhbHVlEisKBWl0ZW1zGAEgAygLMhwudXJkci5yYXRhdG9za3IudjEuVmFsdWVJdGVtImYKEEV4dGVybmFsVmFyaWFibGUSFQoNbmFtZXNwYWNlX3VyaRgBIAEoCRISCgpsb2NhbF9uYW1lGAIgASgJEicKBXZhbHVlGAMgASgLMhgudXJkci5yYXRhdG9za3IudjEuVmFsdWUi5AEKB0V4ZWN1dGUSDQoFcXVlcnkYASABKAkSMgoIbGFuZ3VhZ2UYAiABKA4yIC51cmRyLnJhdGF0b3Nrci52MS5RdWVyeUxhbmd1YWdlEhgKEGxhbmd1YWdlX3ZlcnNpb24YAyABKAkSNgoJdmFyaWFibGVzGAQgAygLMiMudXJkci5yYXRhdG9za3IudjEuRXh0ZXJuYWxWYXJpYWJsZRIwCgZvdXRwdXQYBSABKAsyIC51cmRyLnJhdGF0b3Nrci52MS5PdXRwdXRPcHRpb25zEhIKCnRpbWVvdXRfbXMYBiABKA0iawoKUmVzdWx0SXRlbRIpCgRraW5kGAEgASgOMhsudXJkci5yYXRhdG9za3IudjEuSXRlbUtpbmQSEQoJdHlwZV9uYW1lGAIgASgJEgwKBGRhdGEYAyABKAwSEQoJY29udGludWVkGAQgASgIIjsKC1Jlc3VsdENodW5rEiwKBWl0ZW1zGAEgAygLMh0udXJkci5yYXRhdG9za3IudjEuUmVzdWx0SXRlbSI3CglSZXN1bHRFbmQSEgoKaXRlbV9jb3VudBgBIAEoBBIWCg5lbGFwc2VkX21pY3JvcxgCIAEoBCIICgZDYW5jZWwicAoKU291cmNlU3BhbhISCgptb2R1bGVfdXJpGAEgASgJEhIKCnN0YXJ0X2xpbmUYAiABKA0SFAoMc3RhcnRfY29sdW1uGAMgASgNEhAKCGVuZF9saW5lGAQgASgNEhIKCmVuZF9jb2x1bW4YBSABKA0ijwEKBUVycm9yEhUKDW5hbWVzcGFjZV91cmkYASABKAkSDgoGcHJlZml4GAIgASgJEhIKCmxvY2FsX25hbWUYAyABKAkSDwoHbWVzc2FnZRgEIAEoCRIrCgRzcGFuGAUgASgLMh0udXJkci5yYXRhdG9za3IudjEuU291cmNlU3BhbhINCgVmYXRhbBgGIAEoCCrYAgoJRnJhbWVUeXBlEhoKFkZSQU1FX1RZUEVfVU5TUEVDSUZJRUQQABIUChBGUkFNRV9UWVBFX0hFTExPEAESFgoSRlJBTUVfVFlQRV9XRUxDT01FEAISGQoVRlJBTUVfVFlQRV9BVVRIX1NUQVJUEAMSHQoZRlJBTUVfVFlQRV9BVVRIX0NIQUxMRU5HRRAEEhwKGEZSQU1FX1RZUEVfQVVUSF9SRVNQT05TRRAFEhQKEEZSQU1FX1RZUEVfUkVBRFkQBhIWChJGUkFNRV9UWVBFX0dPT0RCWUUQBxIWChJGUkFNRV9UWVBFX0VYRUNVVEUQEBIbChdGUkFNRV9UWVBFX1JFU1VMVF9DSFVOSxAREhkKFUZSQU1FX1RZUEVfUkVTVUxUX0VORBASEhUKEUZSQU1FX1RZUEVfQ0FOQ0VMEBMSFAoQRlJBTUVfVFlQRV9FUlJPUhB/KqsBCg1Hb29kYnllUmVhc29uEh4KGkdPT0RCWUVfUkVBU09OX1VOU1BFQ0lGSUVEEAASGQoVR09PREJZRV9SRUFTT05fTk9STUFMEAESGwoXR09PREJZRV9SRUFTT05fU0hVVERPV04QAhIfChtHT09EQllFX1JFQVNPTl9JRExFX1RJTUVPVVQQAxIhCh1HT09EQllFX1JFQVNPTl9QUk9UT0NPTF9FUlJPUhAEKn0KDVF1ZXJ5TGFuZ3VhZ2USHgoaUVVFUllfTEFOR1VBR0VfVU5TUEVDSUZJRUQQABIZChVRVUVSWV9MQU5HVUFHRV9YUVVFUlkQARIYChRRVUVSWV9MQU5HVUFHRV9YUEFUSBACEhcKE1FVRVJZX0xBTkdVQUdFX1hTTFQQAyrBAQoMT3V0cHV0TWV0aG9kEh0KGU9VVFBVVF9NRVRIT0RfVU5TUEVDSUZJRUQQABIVChFPVVRQVVRfTUVUSE9EX1hNTBABEhYKEk9VVFBVVF9NRVRIT0RfSlNPThACEhoKFk9VVFBVVF9NRVRIT0RfQURBUFRJVkUQAxIWChJPVVRQVVRfTUVUSE9EX1RFWFQQBBIWChJPVVRQVVRfTUVUSE9EX0hUTUwQBRIXChNPVVRQVVRfTUVUSE9EX1hIVE1MEAYqrQIKCEl0ZW1LaW5kEhkKFUlURU1fS0lORF9VTlNQRUNJRklFRBAAEhYKEklURU1fS0lORF9ET0NVTUVOVBABEhUKEUlURU1fS0lORF9FTEVNRU5UEAISFwoTSVRFTV9LSU5EX0FUVFJJQlVURRADEhIKDklURU1fS0lORF9URVhUEAQSFQoRSVRFTV9LSU5EX0NPTU1FTlQQBRIkCiBJVEVNX0tJTkRfUFJPQ0VTU0lOR19JTlNUUlVDVElPThAGEhcKE0lURU1fS0lORF9OQU1FU1BBQ0UQBxIUChBJVEVNX0tJTkRfQVRPTUlDEAgSEQoNSVRFTV9LSU5EX01BUBAJEhMKD0lURU1fS0lORF9BUlJBWRAKEhYKEklURU1fS0lORF9GVU5DVElPThALYgZwcm90bzM");
+  fileDesc("CiF1cmRyL3JhdGF0b3Nrci92MS9yYXRhdG9za3IucHJvdG8SEXVyZHIucmF0YXRvc2tyLnYxIi8KD1Byb3RvY29sVmVyc2lvbhINCgVtYWpvchgBIAEoDRINCgVtaW5vchgCIAEoDSKCAQoFSGVsbG8SNAoIdmVyc2lvbnMYASADKAsyIi51cmRyLnJhdGF0b3Nrci52MS5Qcm90b2NvbFZlcnNpb24SEwoLY2xpZW50X25hbWUYAiABKAkSFgoOY2xpZW50X3ZlcnNpb24YAyABKAkSFgoObWF4X2ZyYW1lX3NpemUYBCABKA0iwQEKB1dlbGNvbWUSMwoHdmVyc2lvbhgBIAEoCzIiLnVyZHIucmF0YXRvc2tyLnYxLlByb3RvY29sVmVyc2lvbhITCgtzZXJ2ZXJfbmFtZRgCIAEoCRIWCg5zZXJ2ZXJfdmVyc2lvbhgDIAEoCRIRCglsYW5ndWFnZXMYBCADKAkSEAoIZmVhdHVyZXMYBSADKAkSFwoPYXV0aF9tZWNoYW5pc21zGAYgAygJEhYKDm1heF9mcmFtZV9zaXplGAcgASgNIjgKCUF1dGhTdGFydBIRCgltZWNoYW5pc20YASABKAkSGAoQaW5pdGlhbF9yZXNwb25zZRgCIAEoDCIdCg1BdXRoQ2hhbGxlbmdlEgwKBGRhdGEYASABKAwiHAoMQXV0aFJlc3BvbnNlEgwKBGRhdGEYASABKAwiPQoFUmVhZHkSEgoKZmluYWxfZGF0YRgBIAEoDBIMCgR1c2VyGAIgASgJEhIKCnNlc3Npb25faWQYAyABKAkiTAoHR29vZGJ5ZRIwCgZyZWFzb24YASABKA4yIC51cmRyLnJhdGF0b3Nrci52MS5Hb29kYnllUmVhc29uEg8KB21lc3NhZ2UYAiABKAkiNQoWU2VyaWFsaXphdGlvblBhcmFtZXRlchIMCgRuYW1lGAEgASgJEg0KBXZhbHVlGAIgASgJIn8KDU91dHB1dE9wdGlvbnMSLwoGbWV0aG9kGAEgASgOMh8udXJkci5yYXRhdG9za3IudjEuT3V0cHV0TWV0aG9kEj0KCnBhcmFtZXRlcnMYAiADKAsyKS51cmRyLnJhdGF0b3Nrci52MS5TZXJpYWxpemF0aW9uUGFyYW1ldGVyIjEKC1R5cGVkQXRvbWljEhEKCXR5cGVfbmFtZRgBIAEoCRIPCgdsZXhpY2FsGAIgASgJIq4BCglWYWx1ZUl0ZW0SEAoGc3RyaW5nGAEgASgJSAASEQoHaW50ZWdlchgCIAEoEkgAEhAKBmRvdWJsZRgDIAEoAUgAEhEKB2Jvb2xlYW4YBCABKAhIABIwCgZhdG9taWMYBSABKAsyHi51cmRyLnJhdGF0b3Nrci52MS5UeXBlZEF0b21pY0gAEg0KA3htbBgGIAEoCUgAEg4KBGpzb24YByABKAlIAEIGCgRraW5kIjQKBVZhbHVlEisKBWl0ZW1zGAEgAygLMhwudXJkci5yYXRhdG9za3IudjEuVmFsdWVJdGVtImYKEEV4dGVybmFsVmFyaWFibGUSFQoNbmFtZXNwYWNlX3VyaRgBIAEoCRISCgpsb2NhbF9uYW1lGAIgASgJEicKBXZhbHVlGAMgASgLMhgudXJkci5yYXRhdG9za3IudjEuVmFsdWUilAIKB0V4ZWN1dGUSDQoFcXVlcnkYASABKAkSMgoIbGFuZ3VhZ2UYAiABKA4yIC51cmRyLnJhdGF0b3Nrci52MS5RdWVyeUxhbmd1YWdlEhgKEGxhbmd1YWdlX3ZlcnNpb24YAyABKAkSNgoJdmFyaWFibGVzGAQgAygLMiMudXJkci5yYXRhdG9za3IudjEuRXh0ZXJuYWxWYXJpYWJsZRIwCgZvdXRwdXQYBSABKAsyIC51cmRyLnJhdGF0b3Nrci52MS5PdXRwdXRPcHRpb25zEhIKCnRpbWVvdXRfbXMYBiABKA0SGAoQY29udGV4dF9kYXRhYmFzZRgHIAEoCRIUCgxjb250ZXh0X3BhdGgYCCABKAkiawoKUmVzdWx0SXRlbRIpCgRraW5kGAEgASgOMhsudXJkci5yYXRhdG9za3IudjEuSXRlbUtpbmQSEQoJdHlwZV9uYW1lGAIgASgJEgwKBGRhdGEYAyABKAwSEQoJY29udGludWVkGAQgASgIIjsKC1Jlc3VsdENodW5rEiwKBWl0ZW1zGAEgAygLMh0udXJkci5yYXRhdG9za3IudjEuUmVzdWx0SXRlbSI3CglSZXN1bHRFbmQSEgoKaXRlbV9jb3VudBgBIAEoBBIWCg5lbGFwc2VkX21pY3JvcxgCIAEoBCIICgZDYW5jZWwiHgoOQ3JlYXRlRGF0YWJhc2USDAoEbmFtZRgBIAEoCSIcCgxEcm9wRGF0YWJhc2USDAoEbmFtZRgBIAEoCSIyChBDcmVhdGVDb2xsZWN0aW9uEhAKCGRhdGFiYXNlGAEgASgJEgwKBHBhdGgYAiABKAkiMAoORHJvcENvbGxlY3Rpb24SEAoIZGF0YWJhc2UYASABKAkSDAoEcGF0aBgCIAEoCSJ8Cg1TdG9yZURvY3VtZW50EhAKCGRhdGFiYXNlGAEgASgJEgwKBHBhdGgYAiABKAkSKgoEbW9kZRgDIAEoDjIcLnVyZHIucmF0YXRvc2tyLnYxLlN0b3JlTW9kZRIMCgRkYXRhGAQgASgMEhEKCWNvbnRpbnVlZBgFIAEoCCIyChBSZXRyaWV2ZURvY3VtZW50EhAKCGRhdGFiYXNlGAEgASgJEgwKBHBhdGgYAiABKAkiMAoORGVsZXRlRG9jdW1lbnQSEAoIZGF0YWJhc2UYASABKAkSDAoEcGF0aBgCIAEoCSIvCgxEb2N1bWVudERhdGESDAoEZGF0YRgBIAEoDBIRCgljb250aW51ZWQYAiABKAgiJgoMUmVzb3VyY2VEb25lEhYKDmVsYXBzZWRfbWljcm9zGAEgASgEInAKClNvdXJjZVNwYW4SEgoKbW9kdWxlX3VyaRgBIAEoCRISCgpzdGFydF9saW5lGAIgASgNEhQKDHN0YXJ0X2NvbHVtbhgDIAEoDRIQCghlbmRfbGluZRgEIAEoDRISCgplbmRfY29sdW1uGAUgASgNIo8BCgVFcnJvchIVCg1uYW1lc3BhY2VfdXJpGAEgASgJEg4KBnByZWZpeBgCIAEoCRISCgpsb2NhbF9uYW1lGAMgASgJEg8KB21lc3NhZ2UYBCABKAkSKwoEc3BhbhgFIAEoCzIdLnVyZHIucmF0YXRvc2tyLnYxLlNvdXJjZVNwYW4SDQoFZmF0YWwYBiABKAgq9QQKCUZyYW1lVHlwZRIaChZGUkFNRV9UWVBFX1VOU1BFQ0lGSUVEEAASFAoQRlJBTUVfVFlQRV9IRUxMTxABEhYKEkZSQU1FX1RZUEVfV0VMQ09NRRACEhkKFUZSQU1FX1RZUEVfQVVUSF9TVEFSVBADEh0KGUZSQU1FX1RZUEVfQVVUSF9DSEFMTEVOR0UQBBIcChhGUkFNRV9UWVBFX0FVVEhfUkVTUE9OU0UQBRIUChBGUkFNRV9UWVBFX1JFQURZEAYSFgoSRlJBTUVfVFlQRV9HT09EQllFEAcSFgoSRlJBTUVfVFlQRV9FWEVDVVRFEBASGwoXRlJBTUVfVFlQRV9SRVNVTFRfQ0hVTksQERIZChVGUkFNRV9UWVBFX1JFU1VMVF9FTkQQEhIVChFGUkFNRV9UWVBFX0NBTkNFTBATEh4KGkZSQU1FX1RZUEVfQ1JFQVRFX0RBVEFCQVNFEDASHAoYRlJBTUVfVFlQRV9EUk9QX0RBVEFCQVNFEDESIAocRlJBTUVfVFlQRV9DUkVBVEVfQ09MTEVDVElPThAyEh4KGkZSQU1FX1RZUEVfRFJPUF9DT0xMRUNUSU9OEDMSHQoZRlJBTUVfVFlQRV9TVE9SRV9ET0NVTUVOVBA0EiAKHEZSQU1FX1RZUEVfUkVUUklFVkVfRE9DVU1FTlQQNRIeChpGUkFNRV9UWVBFX0RFTEVURV9ET0NVTUVOVBA2EhwKGEZSQU1FX1RZUEVfRE9DVU1FTlRfREFUQRA3EhwKGEZSQU1FX1RZUEVfUkVTT1VSQ0VfRE9ORRA4EhQKEEZSQU1FX1RZUEVfRVJST1IQfyqrAQoNR29vZGJ5ZVJlYXNvbhIeChpHT09EQllFX1JFQVNPTl9VTlNQRUNJRklFRBAAEhkKFUdPT0RCWUVfUkVBU09OX05PUk1BTBABEhsKF0dPT0RCWUVfUkVBU09OX1NIVVRET1dOEAISHwobR09PREJZRV9SRUFTT05fSURMRV9USU1FT1VUEAMSIQodR09PREJZRV9SRUFTT05fUFJPVE9DT0xfRVJST1IQBCp9Cg1RdWVyeUxhbmd1YWdlEh4KGlFVRVJZX0xBTkdVQUdFX1VOU1BFQ0lGSUVEEAASGQoVUVVFUllfTEFOR1VBR0VfWFFVRVJZEAESGAoUUVVFUllfTEFOR1VBR0VfWFBBVEgQAhIXChNRVUVSWV9MQU5HVUFHRV9YU0xUEAMqwQEKDE91dHB1dE1ldGhvZBIdChlPVVRQVVRfTUVUSE9EX1VOU1BFQ0lGSUVEEAASFQoRT1VUUFVUX01FVEhPRF9YTUwQARIWChJPVVRQVVRfTUVUSE9EX0pTT04QAhIaChZPVVRQVVRfTUVUSE9EX0FEQVBUSVZFEAMSFgoST1VUUFVUX01FVEhPRF9URVhUEAQSFgoST1VUUFVUX01FVEhPRF9IVE1MEAUSFwoTT1VUUFVUX01FVEhPRF9YSFRNTBAGKq0CCghJdGVtS2luZBIZChVJVEVNX0tJTkRfVU5TUEVDSUZJRUQQABIWChJJVEVNX0tJTkRfRE9DVU1FTlQQARIVChFJVEVNX0tJTkRfRUxFTUVOVBACEhcKE0lURU1fS0lORF9BVFRSSUJVVEUQAxISCg5JVEVNX0tJTkRfVEVYVBAEEhUKEUlURU1fS0lORF9DT01NRU5UEAUSJAogSVRFTV9LSU5EX1BST0NFU1NJTkdfSU5TVFJVQ1RJT04QBhIXChNJVEVNX0tJTkRfTkFNRVNQQUNFEAcSFAoQSVRFTV9LSU5EX0FUT01JQxAIEhEKDUlURU1fS0lORF9NQVAQCRITCg9JVEVNX0tJTkRfQVJSQVkQChIWChJJVEVNX0tJTkRfRlVOQ1RJT04QCyptCglTdG9yZU1vZGUSGgoWU1RPUkVfTU9ERV9VTlNQRUNJRklFRBAAEhUKEVNUT1JFX01PREVfQ1JFQVRFEAESFgoSU1RPUkVfTU9ERV9SRVBMQUNFEAISFQoRU1RPUkVfTU9ERV9VUFNFUlQQA2IGcHJvdG8z");
 
 /**
  * @generated from message urdr.ratatoskr.v1.ProtocolVersion
@@ -533,6 +533,21 @@ export type Execute = Message<"urdr.ratatoskr.v1.Execute"> & {
    * @generated from field: uint32 timeout_ms = 6;
    */
   timeoutMs: number;
+
+  /**
+   * The stored document that is the query's initial context item, so that
+   * `//lemma` searches it: its database and its path in that database (see
+   * Resources). Both empty means no context item (XPDY0002 if the query
+   * needs one).
+   *
+   * @generated from field: string context_database = 7;
+   */
+  contextDatabase: string;
+
+  /**
+   * @generated from field: string context_path = 8;
+   */
+  contextPath: string;
 };
 
 /**
@@ -651,6 +666,235 @@ export const CancelSchema: GenMessage<Cancel> = /*@__PURE__*/
   messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 18);
 
 /**
+ * Creates a database. Fails with urdr:RES0002 if it exists.
+ *
+ * @generated from message urdr.ratatoskr.v1.CreateDatabase
+ */
+export type CreateDatabase = Message<"urdr.ratatoskr.v1.CreateDatabase"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.CreateDatabase.
+ * Use `create(CreateDatabaseSchema)` to create a new message.
+ */
+export const CreateDatabaseSchema: GenMessage<CreateDatabase> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 19);
+
+/**
+ * Drops a database with everything in it. Fails with urdr:RES0001 if it
+ * does not exist.
+ *
+ * @generated from message urdr.ratatoskr.v1.DropDatabase
+ */
+export type DropDatabase = Message<"urdr.ratatoskr.v1.DropDatabase"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.DropDatabase.
+ * Use `create(DropDatabaseSchema)` to create a new message.
+ */
+export const DropDatabaseSchema: GenMessage<DropDatabase> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 20);
+
+/**
+ * Creates a collection. Its parent collection, if any, must exist.
+ *
+ * @generated from message urdr.ratatoskr.v1.CreateCollection
+ */
+export type CreateCollection = Message<"urdr.ratatoskr.v1.CreateCollection"> & {
+  /**
+   * @generated from field: string database = 1;
+   */
+  database: string;
+
+  /**
+   * @generated from field: string path = 2;
+   */
+  path: string;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.CreateCollection.
+ * Use `create(CreateCollectionSchema)` to create a new message.
+ */
+export const CreateCollectionSchema: GenMessage<CreateCollection> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 21);
+
+/**
+ * Drops a collection with everything in it.
+ *
+ * @generated from message urdr.ratatoskr.v1.DropCollection
+ */
+export type DropCollection = Message<"urdr.ratatoskr.v1.DropCollection"> & {
+  /**
+   * @generated from field: string database = 1;
+   */
+  database: string;
+
+  /**
+   * @generated from field: string path = 2;
+   */
+  path: string;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.DropCollection.
+ * Use `create(DropCollectionSchema)` to create a new message.
+ */
+export const DropCollectionSchema: GenMessage<DropCollection> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 22);
+
+/**
+ * Stores an XML document. `data` holds the document's bytes as they are to
+ * be stored (any encoding its XML declaration names). A document larger than
+ * the server's frame limit is sent in pieces: this frame carries the first
+ * piece with `continued = true`, and DocumentData frames with the same
+ * request id carry the rest, the last with `continued = false`.
+ *
+ * @generated from message urdr.ratatoskr.v1.StoreDocument
+ */
+export type StoreDocument = Message<"urdr.ratatoskr.v1.StoreDocument"> & {
+  /**
+   * @generated from field: string database = 1;
+   */
+  database: string;
+
+  /**
+   * @generated from field: string path = 2;
+   */
+  path: string;
+
+  /**
+   * @generated from field: urdr.ratatoskr.v1.StoreMode mode = 3;
+   */
+  mode: StoreMode;
+
+  /**
+   * @generated from field: bytes data = 4;
+   */
+  data: Uint8Array;
+
+  /**
+   * @generated from field: bool continued = 5;
+   */
+  continued: boolean;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.StoreDocument.
+ * Use `create(StoreDocumentSchema)` to create a new message.
+ */
+export const StoreDocumentSchema: GenMessage<StoreDocument> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 23);
+
+/**
+ * Fetches a stored document exactly as stored (architecture invariant 21).
+ * The server answers with one or more DocumentData frames, the last with
+ * `continued = false`, then ResourceDone.
+ *
+ * @generated from message urdr.ratatoskr.v1.RetrieveDocument
+ */
+export type RetrieveDocument = Message<"urdr.ratatoskr.v1.RetrieveDocument"> & {
+  /**
+   * @generated from field: string database = 1;
+   */
+  database: string;
+
+  /**
+   * @generated from field: string path = 2;
+   */
+  path: string;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.RetrieveDocument.
+ * Use `create(RetrieveDocumentSchema)` to create a new message.
+ */
+export const RetrieveDocumentSchema: GenMessage<RetrieveDocument> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 24);
+
+/**
+ * Deletes a document. Fails with urdr:RES0001 if it does not exist.
+ *
+ * @generated from message urdr.ratatoskr.v1.DeleteDocument
+ */
+export type DeleteDocument = Message<"urdr.ratatoskr.v1.DeleteDocument"> & {
+  /**
+   * @generated from field: string database = 1;
+   */
+  database: string;
+
+  /**
+   * @generated from field: string path = 2;
+   */
+  path: string;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.DeleteDocument.
+ * Use `create(DeleteDocumentSchema)` to create a new message.
+ */
+export const DeleteDocumentSchema: GenMessage<DeleteDocument> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 25);
+
+/**
+ * A piece of a document: client -> server after a StoreDocument with
+ * `continued = true`, server -> client in answer to RetrieveDocument.
+ *
+ * @generated from message urdr.ratatoskr.v1.DocumentData
+ */
+export type DocumentData = Message<"urdr.ratatoskr.v1.DocumentData"> & {
+  /**
+   * @generated from field: bytes data = 1;
+   */
+  data: Uint8Array;
+
+  /**
+   * True if more pieces of the same document follow.
+   *
+   * @generated from field: bool continued = 2;
+   */
+  continued: boolean;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.DocumentData.
+ * Use `create(DocumentDataSchema)` to create a new message.
+ */
+export const DocumentDataSchema: GenMessage<DocumentData> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 26);
+
+/**
+ * A resource request succeeded and its transaction is committed. Last frame
+ * for the request.
+ *
+ * @generated from message urdr.ratatoskr.v1.ResourceDone
+ */
+export type ResourceDone = Message<"urdr.ratatoskr.v1.ResourceDone"> & {
+  /**
+   * Server-side execution time in microseconds.
+   *
+   * @generated from field: uint64 elapsed_micros = 1;
+   */
+  elapsedMicros: bigint;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.ResourceDone.
+ * Use `create(ResourceDoneSchema)` to create a new message.
+ */
+export const ResourceDoneSchema: GenMessage<ResourceDone> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 27);
+
+/**
  * A position range in query source. Lines and columns start at 1; columns
  * count Unicode code points. An all-zero span means "unknown".
  *
@@ -690,7 +934,7 @@ export type SourceSpan = Message<"urdr.ratatoskr.v1.SourceSpan"> & {
  * Use `create(SourceSpanSchema)` to create a new message.
  */
 export const SourceSpanSchema: GenMessage<SourceSpan> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 19);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 28);
 
 /**
  * Ends a request (request id > 0) or reports a connection-level problem
@@ -749,7 +993,7 @@ export type Error = Message<"urdr.ratatoskr.v1.Error"> & {
  * Use `create(ErrorSchema)` to create a new message.
  */
 export const ErrorSchema: GenMessage<Error> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 20);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 29);
 
 /**
  * The value of the frame header's type byte. Values fit in a u8.
@@ -842,6 +1086,71 @@ export enum FrameType {
    * @generated from enum value: FRAME_TYPE_CANCEL = 19;
    */
   CANCEL = 19,
+
+  /**
+   * Resources (request id chosen by the client).
+   *
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_CREATE_DATABASE = 48;
+   */
+  CREATE_DATABASE = 48,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_DROP_DATABASE = 49;
+   */
+  DROP_DATABASE = 49,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_CREATE_COLLECTION = 50;
+   */
+  CREATE_COLLECTION = 50,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_DROP_COLLECTION = 51;
+   */
+  DROP_COLLECTION = 51,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_STORE_DOCUMENT = 52;
+   */
+  STORE_DOCUMENT = 52,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_RETRIEVE_DOCUMENT = 53;
+   */
+  RETRIEVE_DOCUMENT = 53,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_DELETE_DOCUMENT = 54;
+   */
+  DELETE_DOCUMENT = 54,
+
+  /**
+   * either direction
+   *
+   * @generated from enum value: FRAME_TYPE_DOCUMENT_DATA = 55;
+   */
+  DOCUMENT_DATA = 55,
+
+  /**
+   * server -> client
+   *
+   * @generated from enum value: FRAME_TYPE_RESOURCE_DONE = 56;
+   */
+  RESOURCE_DONE = 56,
 
   /**
    * server -> client
@@ -1054,4 +1363,43 @@ export enum ItemKind {
  */
 export const ItemKindSchema: GenEnum<ItemKind> = /*@__PURE__*/
   enumDesc(file_urdr_ratatoskr_v1_ratatoskr, 4);
+
+/**
+ * @generated from enum urdr.ratatoskr.v1.StoreMode
+ */
+export enum StoreMode {
+  /**
+   * Treated as STORE_MODE_UPSERT.
+   *
+   * @generated from enum value: STORE_MODE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * Fail with urdr:RES0002 if the document exists.
+   *
+   * @generated from enum value: STORE_MODE_CREATE = 1;
+   */
+  CREATE = 1,
+
+  /**
+   * Fail with urdr:RES0001 if the document does not exist.
+   *
+   * @generated from enum value: STORE_MODE_REPLACE = 2;
+   */
+  REPLACE = 2,
+
+  /**
+   * Create the document, or replace it if it exists.
+   *
+   * @generated from enum value: STORE_MODE_UPSERT = 3;
+   */
+  UPSERT = 3,
+}
+
+/**
+ * Describes the enum urdr.ratatoskr.v1.StoreMode.
+ */
+export const StoreModeSchema: GenEnum<StoreMode> = /*@__PURE__*/
+  enumDesc(file_urdr_ratatoskr_v1_ratatoskr, 5);
 

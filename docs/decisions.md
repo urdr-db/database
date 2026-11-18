@@ -33,9 +33,12 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 27 | Query evaluation | Lazy, pull-based iterator interpreter over a logical plan; compilation of hot paths only later, if benchmarks need it |
 | 28 | Phase 1 build order | A thin end-to-end slice first (store a fixture and query it from TypeScript, surviving a restart), then widen each package |
 | 29 | First administrator password | `URDR_ADMIN_PASSWORD` sets it when a database is initialized; without it the server generates a random password and writes it once to an owner-only file. Only the SCRAM credential is stored. See `docs/security/authentication.md` |
-| 30 | Node chunks larger than one B+tree entry | Stored as consecutive parts of about 1 KB in a B+tree, no chunk page type |
-| 31 | MVCC bookkeeping storage | Purpose-built undo pages and a transaction status array (new page types behind a feature flag) |
-| 32 | Reading stored documents in queries | `TreeSource` navigation stays synchronous; the node store opens a document asynchronously first |
-| 33 | Threads for queries | Queries run on the storage core's thread; `TreeSource` may drop `Send + Sync` when lazy loading needs it |
-| 34 | ORDPATH byte encoding | Byte-aligned, self-delimiting, order-preserving code per ordinal |
-| 35 | Databases | One directory per database, each with its own page file and log |
+| 30 | Storing and fetching over the wire | Dedicated resource messages in Ratatoskr (frame types 48-56: create and drop databases and collections, store, retrieve and delete documents), not XQuery functions over `Execute`; large documents travel in pieces. See `spec/protocol/README.md` §4a |
+| 31 | Minimum supported Rust version | Raised from 1.85 to 1.88 so that security fixes in dependencies (which began requiring 1.87 and 1.88) can be used |
+| 32 | Which documents a query searches | The client names one stored document per query (`Execute.context_database` and `context_path`), which becomes the initial context item with standard XPath meaning; multi-document search comes with `fn:collection` and `fn:doc` |
+| 33 | Node chunks larger than one B+tree entry | Stored as consecutive parts of about 1 KB in a B+tree, no chunk page type |
+| 34 | MVCC bookkeeping storage | Purpose-built undo pages and a transaction status array (new page types behind a feature flag) |
+| 35 | Reading stored documents in queries | `TreeSource` navigation stays synchronous; the node store opens a document asynchronously first |
+| 36 | Threads for queries | Queries run on the storage core's thread; `TreeSource` may drop `Send + Sync` when lazy loading needs it |
+| 37 | ORDPATH byte encoding | Byte-aligned, self-delimiting, order-preserving code per ordinal |
+| 38 | Databases | One directory per database, each with its own page file and log |
