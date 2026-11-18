@@ -29,7 +29,7 @@ All five must pass before you open a pull request. CI runs them on Linux, macOS 
 - **No `unsafe`** outside `urdr-storage-page`, `urdr-bufmgr` and `urdr-io`. Inside them, every `unsafe` block needs a `// SAFETY:` comment and test coverage.
 - **New dependencies** must be maintained, widely used, and have a license on the `deny.toml` allowlist. Prefer the crates listed in the plan (quick-xml, tantivy, tokio, rustls, icu4x, regex, serde_json, bumpalo, crossbeam, rayon, proptest, criterion).
 - **Errors, not panics**, in library code. Use W3C error codes for query errors.
-- **Docs move with code.** Update rustdoc, `docs/` and `CHANGELOG.md` in the same change.
+- **Docs move with code.** Update rustdoc and `docs/` in the same change, and add one changelog fragment in `changelog.d/` (see its README). Never edit `CHANGELOG.md` directly.
 - **Small pull requests.** One work package, or one coherent part of one, per pull request.
 
 ## Changes that need the maintainer's review

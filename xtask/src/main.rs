@@ -5,7 +5,13 @@
 //! 2. a crate depends only on `urdr-*` crates in its own or a lower layer
 //!    (crates in the `test` layer may depend on anything);
 //! 3. only crates marked `unsafe` may omit `#![forbid(unsafe_code)]`.
+//!
+//! `cargo xtask changelog-check <base-ref>` and
+//! `cargo xtask changelog-release <version>` manage changelog fragments; see
+//! `changelog.d/README.md`.
 #![forbid(unsafe_code)]
+
+mod changelog;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,22 +25,31 @@ struct Entry {
 }
 
 fn main() -> ExitCode {
-    let task = std::env::args().nth(1);
-    match task.as_deref() {
-        Some("check-layers") => match check_layers() {
-            Ok(()) => {
-                println!("layer check passed");
-                ExitCode::SUCCESS
-            }
-            Err(errors) => {
-                for e in errors {
-                    eprintln!("error: {e}");
-                }
-                ExitCode::FAILURE
-            }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some("check-layers") => check_layers().map(|()| "layer check passed".to_string()),
+        Some("changelog-check") => match args.get(1) {
+            Some(base) => changelog::check(&workspace_root(), base),
+            None => Err(vec!["usage: cargo xtask changelog-check <base-ref>".into()]),
         },
-        _ => {
-            eprintln!("usage: cargo xtask check-layers");
+        Some("changelog-release") => match args.get(1) {
+            Some(version) => changelog::release(&workspace_root(), version),
+            None => Err(vec!["usage: cargo xtask changelog-release <version>".into()]),
+        },
+        _ => Err(vec![
+            "usage: cargo xtask <check-layers | changelog-check <base-ref> | changelog-release <version>>"
+                .into(),
+        ]),
+    };
+    match result {
+        Ok(msg) => {
+            println!("{msg}");
+            ExitCode::SUCCESS
+        }
+        Err(errors) => {
+            for e in errors {
+                eprintln!("error: {e}");
+            }
             ExitCode::FAILURE
         }
     }
