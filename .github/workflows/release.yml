@@ -1,0 +1,43 @@
+name: Release tests
+
+# The only workflow that runs on macOS and Windows. macOS minutes cost 10x and
+# Windows 2x Linux minutes on private repositories, so they run when a release
+# is tagged (or on demand), not on pull requests, main or nightly. ci.yml
+# still compiles and lints both platforms on Linux for every pull request.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache QT3 suite
+        uses: actions/cache@v4
+        with:
+          path: testdata/qt3
+          key: qt3-${{ hashFiles('crates/urdr-qt3-runner/qt3-commit.txt') }}
+      - name: Fetch QT3 suite
+        shell: bash
+        run: bash scripts/fetch-testdata.sh
+      - run: cargo test --workspace
+        env:
+          # Tests that need fetched test data fail instead of skipping.
+          URDR_REQUIRE_TESTDATA: "1"

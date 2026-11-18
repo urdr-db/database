@@ -1,6 +1,6 @@
 # Crash-injection harness (`urdr-crashtest`)
 
-`urdr-crashtest` runs a workload in a child process, kills it, restarts it on the same data directory and checks an invariant after every kill. It runs on Linux, macOS and Windows, as part of the normal `cargo test` matrix in CI. It implements work package P0-05.
+`urdr-crashtest` runs a workload in a child process, kills it, restarts it on the same data directory and checks an invariant after every kill. It runs on Linux in CI for every pull request, and on macOS and Windows in the release workflow (see [CI](../ci.md)). It implements work package P0-05.
 
 ## How it works
 

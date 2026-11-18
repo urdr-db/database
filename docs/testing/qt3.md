@@ -43,7 +43,7 @@ The runner checks error codes (matched on local name, `*` matches any), `assert-
 
 ### Reports
 
-`--out` receives `<test-set>.json` and `<test-set>.html` for every test set, plus `index.json` and `index.html` with totals and pass rates. CI's `QT3 report` job runs XQ31 and XP31 on every push and uploads both reports as the `qt3-report` artifact.
+`--out` receives `<test-set>.json` and `<test-set>.html` for every test set, plus `index.json` and `index.html` with totals and pass rates. CI's `QT3 report` job runs XQ31 and XP31 on every pull request and push to main (except documentation-only changes) and uploads both reports as the `qt3-report` artifact.
 
 ## Holdout split
 
