@@ -216,6 +216,12 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # Live tests: the client against a real `urdr` server.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p urdr-server
+        working-directory: .
+      - run: npm run test:live
       - name: Generated code is up to date
         run: npm run generate && git diff --exit-code -- src/gen
 

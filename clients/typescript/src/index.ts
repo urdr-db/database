@@ -1,17 +1,35 @@
 /**
- * TypeScript client for the Urdr XML database.
+ * TypeScript client for the Urdr XML database (Node.js).
  *
- * Pre-alpha: only the Ratatoskr frame codec exists so far. Message types are
- * generated from `spec/protocol` (work package P0-19).
+ * ```ts
+ * import { connect } from "@urdr/client";
+ * const db = await connect({ host: "localhost", username: "admin", password, ca });
+ * await db.createDatabase("dict");
+ * await db.createCollection("dict", "haller");
+ * await db.storeDocument("dict", "haller/1.xml", xml);
+ * const values = await db.queryJson("//entry/@num/string()", {
+ *   context: { database: "dict", path: "haller/1.xml" },
+ * });
+ * db.close();
+ * ```
  */
-export const CLIENT_VERSION = "0.0.0";
-
 export * from "./frame.js";
-
-export interface ConnectOptions {
-  /** Server URL, for example `urdr://localhost:7878` or `wss://host/urdr`. */
-  url: string;
-  username?: string;
-  password?: string;
-  token?: string;
-}
+export * from "./errors.js";
+export { ScramClient, ScramError, SCRAM_SHA_256, SCRAM_SHA_256_PLUS } from "./scram.js";
+export {
+  Client,
+  CLIENT_NAME,
+  CLIENT_VERSION,
+  ResultItem,
+  type Credentials,
+  type DocumentRef,
+  type ItemKind,
+  type OutputMethod,
+  type QueryOptions,
+  type QueryResult,
+  type StoreMode,
+  type Transport,
+  type VariableItem,
+  type VariableValue,
+} from "./client.js";
+export { connect, ALPN, DEFAULT_PORT, type ConnectOptions } from "./node.js";

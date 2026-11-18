@@ -1,5 +1,46 @@
 # @urdr/client
 
-TypeScript client for Urdr. Pre-alpha; not published yet. Licensed under Apache-2.0.
+TypeScript client for Urdr, the only official driver (decision 13). Pre-alpha; not published yet. Licensed under Apache-2.0.
 
-So far it contains the Ratatoskr frame codec (`src/frame.ts`). The message types in `src/gen` are generated from `spec/protocol/proto`; after changing the schema, run `npm run generate` and commit the result. `npm test` runs the codec against the shared test vectors in `spec/protocol/test-vectors`.
+```ts
+import { readFileSync } from "node:fs";
+import { connect } from "@urdr/client";
+
+const db = await connect({
+  host: "localhost",
+  port: 7878,
+  username: "admin",
+  password: process.env.URDR_PASSWORD!,
+  // Only for a server with a self-signed certificate (`urdr init --self-signed`):
+  ca: readFileSync("urdr-data/tls/server.crt", "utf8"),
+});
+
+await db.createDatabase("dict");
+await db.createCollection("dict", "haller");
+await db.storeDocument("dict", "haller/1.xml", readFileSync("haller.xml"));
+
+// The context document is where `//` starts searching.
+const context = { database: "dict", path: "haller/1.xml" };
+console.log(await db.queryJson("//lemma[. = 'všemír']/ancestor::entry/@num", { context })); // ["1"]
+
+for await (const item of db.stream("//lemma", { context })) console.log(item.text());
+
+const bytes = await db.retrieveDocument("dict", "haller/1.xml"); // exactly as stored
+db.close();
+```
+
+## What it does
+
+- Connects over TLS 1.3 (`node:tls`, ALPN `ratatoskr/1`) and logs in with SCRAM-SHA-256-PLUS: the password never leaves the client, and channel binding ties the login to this TLS session so a man in the middle cannot relay it. The client also checks the server's SCRAM signature before it sends anything else.
+- Runs queries with `query` (all items), `queryJson` (items parsed as JSON) or `stream` (items as they arrive). Each item carries its kind and, for atomic values, its type. Options: language, output method and serialization parameters, external variables, time limit, context document, and an `AbortSignal` that cancels the query on the server.
+- Creates and drops databases and collections; stores, fetches and deletes documents. Large documents travel in pieces both ways.
+- Server errors are `UrdrError`s with the W3C or Urdr code (`err:XPST0003`, `urdr:RES0001`), the message and, for query errors, the source span.
+
+Still to come (P1-24): WebSocket transport and browser build, transactions, prepared queries.
+
+## Development
+
+The message types in `src/gen` are generated from `spec/protocol/proto`; after changing the schema, run `npm run generate` and commit the result.
+
+- `npm test`: codec against the shared test vectors in `spec/protocol/test-vectors`, and SCRAM against the RFC 7677 example.
+- `npm run test:live`: the client against a real server. Build it first with `cargo build -p urdr-server`, or point `URDR_BIN` at a binary.

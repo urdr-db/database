@@ -1,0 +1,603 @@
+/**
+ * The Urdr client, independent of how bytes travel. Node's TLS transport is
+ * in `node.ts`; a browser WebSocket transport comes later.
+ */
+import { create } from "@bufbuild/protobuf";
+import type { MessageInitShape } from "@bufbuild/protobuf";
+import {
+  DEFAULT_MAX_FRAME_SIZE,
+  HANDSHAKE_MAX_FRAME_SIZE,
+  MESSAGE_SCHEMAS,
+  PROTOCOL_VERSION,
+  ProtocolError,
+  decodeFrame,
+  encodeFrame,
+  v1,
+  type Frame,
+  type MessageFrameType,
+} from "./frame.js";
+import { ConnectionClosedError, UrdrError } from "./errors.js";
+import { SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramClient } from "./scram.js";
+
+export const CLIENT_NAME = "@urdr/client";
+export const CLIENT_VERSION = "0.0.0";
+
+/** A byte stream to the server. */
+export interface Transport {
+  /** The TLS `tls-exporter` value (32 bytes) for channel binding, if any. */
+  readonly channelBinding: Uint8Array | undefined;
+  write(bytes: Uint8Array): void;
+  close(): void;
+  /** Registers the receivers; called once, before any data flows. */
+  start(onData: (bytes: Uint8Array) => void, onClose: (error?: Error) => void): void;
+}
+
+export interface Credentials {
+  username: string;
+  password: string;
+}
+
+/** Output methods of Serialization 3.1. */
+export type OutputMethod = "xml" | "json" | "adaptive" | "text" | "html" | "xhtml";
+
+/** A value for an external variable: one item, or an array of items. */
+export type VariableItem =
+  | string
+  | number
+  | bigint
+  | boolean
+  | { xml: string }
+  | { json: string }
+  | { type: string; lexical: string };
+export type VariableValue = VariableItem | VariableItem[];
+
+/** A stored document, by database and path. */
+export interface DocumentRef {
+  database: string;
+  path: string;
+}
+
+export interface QueryOptions {
+  language?: "xquery" | "xpath";
+  /** Language version such as `"3.1"`; the server default if omitted. */
+  languageVersion?: string;
+  /** Output method; `xml` by default. */
+  output?: OutputMethod;
+  /** Further serialization parameters, such as `{ indent: "yes" }`. */
+  parameters?: Record<string, string>;
+  /** External variables by local name (no namespace). */
+  variables?: Record<string, VariableValue>;
+  /** Server-side time limit in milliseconds. */
+  timeoutMs?: number;
+  /** The stored document the query starts from (`//x` searches it). */
+  context?: DocumentRef;
+  /** Cancels the query on the server when aborted. */
+  signal?: AbortSignal;
+}
+
+export type ItemKind =
+  | "document"
+  | "element"
+  | "attribute"
+  | "text"
+  | "comment"
+  | "processing-instruction"
+  | "namespace"
+  | "atomic"
+  | "map"
+  | "array"
+  | "function";
+
+const KINDS: Record<number, ItemKind> = {
+  [v1.ItemKind.DOCUMENT]: "document",
+  [v1.ItemKind.ELEMENT]: "element",
+  [v1.ItemKind.ATTRIBUTE]: "attribute",
+  [v1.ItemKind.TEXT]: "text",
+  [v1.ItemKind.COMMENT]: "comment",
+  [v1.ItemKind.PROCESSING_INSTRUCTION]: "processing-instruction",
+  [v1.ItemKind.NAMESPACE]: "namespace",
+  [v1.ItemKind.ATOMIC]: "atomic",
+  [v1.ItemKind.MAP]: "map",
+  [v1.ItemKind.ARRAY]: "array",
+  [v1.ItemKind.FUNCTION]: "function",
+};
+
+const OUTPUT: Record<OutputMethod, v1.OutputMethod> = {
+  xml: v1.OutputMethod.XML,
+  json: v1.OutputMethod.JSON,
+  adaptive: v1.OutputMethod.ADAPTIVE,
+  text: v1.OutputMethod.TEXT,
+  html: v1.OutputMethod.HTML,
+  xhtml: v1.OutputMethod.XHTML,
+};
+
+const utf8 = new TextDecoder();
+
+/** One result item, serialized with the requested output method. */
+export class ResultItem {
+  constructor(
+    readonly kind: ItemKind | "unknown",
+    /** For atomic values, the type such as `xs:integer`. */
+    readonly typeName: string | undefined,
+    readonly data: Uint8Array,
+  ) {}
+
+  /** The serialized item as text (UTF-8). */
+  text(): string {
+    return utf8.decode(this.data);
+  }
+
+  /** The item parsed as JSON; use with the `json` output method. */
+  json(): unknown {
+    return JSON.parse(this.text());
+  }
+}
+
+export interface QueryResult {
+  items: ResultItem[];
+  itemCount: number;
+  /** Server execution time in microseconds. */
+  elapsedMicros: number;
+}
+
+export type StoreMode = "create" | "replace" | "upsert";
+
+const STORE_MODE: Record<StoreMode, v1.StoreMode> = {
+  create: v1.StoreMode.CREATE,
+  replace: v1.StoreMode.REPLACE,
+  upsert: v1.StoreMode.UPSERT,
+};
+
+/** Receives the frames of one request. Returns true when the request is over. */
+type Handler = { onFrame(frame: Frame): boolean; onError(error: Error): void };
+
+/** Room left in a frame for the fields around a document piece. */
+const PIECE_OVERHEAD = 1024;
+
+/** A logged-in connection. */
+export class Client {
+  private buf = new Uint8Array(0);
+  private waiting: Array<{ resolve: (f: Frame) => void; reject: (e: Error) => void }> = [];
+  private early: Frame[] = [];
+  private handlers = new Map<number, Handler>();
+  private nextId = 1;
+  private closedWith: Error | undefined;
+  private serverMaxFrame = HANDSHAKE_MAX_FRAME_SIZE;
+  private ready = false;
+  /** The authenticated user. */
+  user = "";
+  /** The server-assigned session id. */
+  sessionId = "";
+  /** The server's `Welcome`. */
+  welcome: v1.Welcome | undefined;
+
+  private constructor(
+    private readonly transport: Transport,
+    private readonly maxFrameSize: number,
+  ) {}
+
+  /** Runs the handshake and SCRAM login on an open transport. */
+  static async open(transport: Transport, credentials: Credentials, maxFrameSize = DEFAULT_MAX_FRAME_SIZE): Promise<Client> {
+    const client = new Client(transport, maxFrameSize);
+    transport.start(
+      (bytes) => client.receive(bytes),
+      (error) => client.fail(error ?? new ConnectionClosedError()),
+    );
+    try {
+      await client.handshake(credentials);
+    } catch (e) {
+      transport.close();
+      throw e;
+    }
+    return client;
+  }
+
+  private async handshake(credentials: Credentials): Promise<void> {
+    this.send(0, v1.FrameType.HELLO, {
+      versions: [{ major: PROTOCOL_VERSION.major, minor: PROTOCOL_VERSION.minor }],
+      clientName: CLIENT_NAME,
+      clientVersion: CLIENT_VERSION,
+      maxFrameSize: this.maxFrameSize,
+    });
+    const welcome = await this.expect(v1.FrameType.WELCOME);
+    this.welcome = welcome.message as v1.Welcome;
+    this.serverMaxFrame = this.welcome.maxFrameSize || DEFAULT_MAX_FRAME_SIZE;
+
+    const binding = this.transport.channelBinding;
+    const plus = binding !== undefined && this.welcome.authMechanisms.includes(SCRAM_SHA_256_PLUS);
+    if (!plus && !this.welcome.authMechanisms.includes(SCRAM_SHA_256)) {
+      throw new Error("the server offers no SCRAM mechanism this client supports");
+    }
+    const scram = new ScramClient(credentials.username, credentials.password, plus ? binding : undefined);
+    this.send(0, v1.FrameType.AUTH_START, { mechanism: scram.mechanism, initialResponse: scram.clientFirst() });
+    const challenge = await this.expect(v1.FrameType.AUTH_CHALLENGE);
+    const final = await scram.clientFinal((challenge.message as v1.AuthChallenge).data);
+    this.send(0, v1.FrameType.AUTH_RESPONSE, { data: final });
+    const ready = (await this.expect(v1.FrameType.READY)).message as v1.Ready;
+    scram.verifyServerFinal(ready.finalData);
+    this.user = ready.user;
+    this.sessionId = ready.sessionId;
+    this.ready = true;
+    for (const f of this.early.splice(0)) this.route(f);
+  }
+
+  /** Waits for the next session frame and checks its type. */
+  private async expect(type: MessageFrameType): Promise<Frame> {
+    const frame = await new Promise<Frame>((resolve, reject) => {
+      if (this.closedWith) return reject(this.closedWith);
+      this.waiting.push({ resolve, reject });
+    });
+    if (frame.type === v1.FrameType.ERROR) throw toError(frame.message as v1.Error);
+    if (frame.type !== type) {
+      throw new ProtocolError("PROT0003", `expected frame type ${type}, got ${frame.type}`);
+    }
+    return frame;
+  }
+
+  private receive(bytes: Uint8Array): void {
+    const joined = new Uint8Array(this.buf.length + bytes.length);
+    joined.set(this.buf);
+    joined.set(bytes, this.buf.length);
+    this.buf = joined;
+    try {
+      for (;;) {
+        const decoded = decodeFrame(this.buf, this.maxFrameSize);
+        if (!decoded) break;
+        this.buf = this.buf.subarray(decoded.used);
+        this.dispatch(decoded.frame);
+      }
+    } catch (e) {
+      this.fail(e as Error);
+      this.transport.close();
+    }
+  }
+
+  private dispatch(frame: Frame): void {
+    if (!this.ready) {
+      const w = this.waiting.shift();
+      if (w) w.resolve(frame);
+      else this.early.push(frame);
+      return;
+    }
+    this.route(frame);
+  }
+
+  private route(frame: Frame): void {
+    if (frame.requestId === 0) {
+      if (frame.type === v1.FrameType.ERROR) {
+        const error = toError(frame.message as v1.Error);
+        if (error.fatal) this.fail(error);
+      } else if (frame.type === v1.FrameType.GOODBYE) {
+        this.fail(new ConnectionClosedError(`server said goodbye: ${(frame.message as v1.Goodbye).message || "closing"}`));
+        this.transport.close();
+      }
+      return;
+    }
+    const handler = this.handlers.get(frame.requestId);
+    if (!handler) return;
+    if (frame.type === v1.FrameType.ERROR) {
+      this.handlers.delete(frame.requestId);
+      handler.onError(toError(frame.message as v1.Error));
+    } else if (handler.onFrame(frame)) {
+      this.handlers.delete(frame.requestId);
+    }
+  }
+
+  private fail(error: Error): void {
+    if (this.closedWith) return;
+    this.closedWith = error;
+    for (const w of this.waiting.splice(0)) w.reject(error);
+    for (const h of this.handlers.values()) h.onError(error);
+    this.handlers.clear();
+  }
+
+  private send<T extends MessageFrameType>(
+    requestId: number,
+    type: T,
+    init: MessageInitShape<(typeof MESSAGE_SCHEMAS)[T]>,
+  ): void {
+    if (this.closedWith) throw this.closedWith;
+    const message = create(MESSAGE_SCHEMAS[type], init as never);
+    this.transport.write(encodeFrame({ type, flags: 0, requestId, message } as Frame, this.serverMaxFrame));
+  }
+
+  private allocateId(): number {
+    for (;;) {
+      const id = this.nextId;
+      this.nextId = this.nextId >= 0xffff_ffff ? 1 : this.nextId + 1;
+      if (!this.handlers.has(id)) return id;
+    }
+  }
+
+  /**
+   * Starts a request: registers `handler`, then sends the first frame.
+   * Returns the request id.
+   */
+  private request<T extends MessageFrameType>(
+    type: T,
+    init: MessageInitShape<(typeof MESSAGE_SCHEMAS)[T]>,
+    handler: Handler,
+  ): number {
+    if (this.closedWith) throw this.closedWith;
+    const id = this.allocateId();
+    this.handlers.set(id, handler);
+    try {
+      this.send(id, type, init);
+    } catch (e) {
+      this.handlers.delete(id);
+      throw e;
+    }
+    return id;
+  }
+
+  /** A request answered by `ResourceDone`. */
+  private resource<T extends MessageFrameType>(
+    type: T,
+    init: MessageInitShape<(typeof MESSAGE_SCHEMAS)[T]>,
+  ): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.request(type, init, {
+        onFrame: (f) => {
+          if (f.type === v1.FrameType.RESOURCE_DONE) {
+            resolve();
+            return true;
+          }
+          return false;
+        },
+        onError: reject,
+      });
+    });
+  }
+
+  createDatabase(name: string): Promise<void> {
+    return this.resource(v1.FrameType.CREATE_DATABASE, { name });
+  }
+
+  dropDatabase(name: string): Promise<void> {
+    return this.resource(v1.FrameType.DROP_DATABASE, { name });
+  }
+
+  /** Creates a collection; `path` may be nested (`a/b`) if its parent exists. */
+  createCollection(database: string, path: string): Promise<void> {
+    return this.resource(v1.FrameType.CREATE_COLLECTION, { database, path });
+  }
+
+  dropCollection(database: string, path: string): Promise<void> {
+    return this.resource(v1.FrameType.DROP_COLLECTION, { database, path });
+  }
+
+  deleteDocument(database: string, path: string): Promise<void> {
+    return this.resource(v1.FrameType.DELETE_DOCUMENT, { database, path });
+  }
+
+  /**
+   * Stores an XML document. A string is sent as UTF-8; pass bytes to store
+   * a document exactly as it is in a file. Large documents are sent in
+   * pieces.
+   */
+  storeDocument(
+    database: string,
+    path: string,
+    content: string | Uint8Array,
+    options: { mode?: StoreMode } = {},
+  ): Promise<void> {
+    const data = typeof content === "string" ? new TextEncoder().encode(content) : content;
+    const piece = Math.max(1024, this.serverMaxFrame - PIECE_OVERHEAD);
+    return new Promise((resolve, reject) => {
+      const id = this.request(
+        v1.FrameType.STORE_DOCUMENT,
+        {
+          database,
+          path,
+          mode: STORE_MODE[options.mode ?? "upsert"],
+          data: data.subarray(0, piece),
+          continued: data.length > piece,
+        },
+        {
+          onFrame: (f) => {
+            if (f.type === v1.FrameType.RESOURCE_DONE) {
+              resolve();
+              return true;
+            }
+            return false;
+          },
+          onError: reject,
+        },
+      );
+      try {
+        for (let at = piece; at < data.length; at += piece) {
+          this.send(id, v1.FrameType.DOCUMENT_DATA, {
+            data: data.subarray(at, at + piece),
+            continued: at + piece < data.length,
+          });
+        }
+      } catch (e) {
+        reject(e as Error);
+      }
+    });
+  }
+
+  /** Fetches a document's bytes exactly as stored. */
+  retrieveDocument(database: string, path: string): Promise<Uint8Array> {
+    return new Promise((resolve, reject) => {
+      const pieces: Uint8Array[] = [];
+      this.request(
+        v1.FrameType.RETRIEVE_DOCUMENT,
+        { database, path },
+        {
+          onFrame: (f) => {
+            if (f.type === v1.FrameType.DOCUMENT_DATA) {
+              pieces.push((f.message as v1.DocumentData).data);
+              return false;
+            }
+            if (f.type === v1.FrameType.RESOURCE_DONE) {
+              resolve(concat(pieces));
+              return true;
+            }
+            return false;
+          },
+          onError: reject,
+        },
+      );
+    });
+  }
+
+  /** Fetches a document and decodes it as UTF-8. */
+  async retrieveDocumentText(database: string, path: string): Promise<string> {
+    return utf8.decode(await this.retrieveDocument(database, path));
+  }
+
+  /** Runs a query and collects all result items. */
+  async query(query: string, options: QueryOptions = {}): Promise<QueryResult> {
+    const items: ResultItem[] = [];
+    const end = await this.run(query, options, (item) => items.push(item));
+    return { items, ...end };
+  }
+
+  /** Runs a query with JSON output and returns each item parsed. */
+  async queryJson(query: string, options: Omit<QueryOptions, "output"> = {}): Promise<unknown[]> {
+    const result = await this.query(query, { ...options, output: "json" });
+    return result.items.map((i) => i.json());
+  }
+
+  /** Runs a query and yields result items as they arrive. */
+  async *stream(query: string, options: QueryOptions = {}): AsyncGenerator<ResultItem> {
+    const queue: ResultItem[] = [];
+    let wake: (() => void) | undefined;
+    let finished = false;
+    let failure: Error | undefined;
+    const done = this.run(query, options, (item) => {
+      queue.push(item);
+      wake?.();
+    }).then(
+      () => {
+        finished = true;
+        wake?.();
+      },
+      (e: Error) => {
+        failure = e;
+        wake?.();
+      },
+    );
+    for (;;) {
+      const item = queue.shift();
+      if (item) {
+        yield item;
+        continue;
+      }
+      if (failure) throw failure;
+      if (finished) break;
+      await new Promise<void>((r) => (wake = r));
+      wake = undefined;
+    }
+    await done;
+  }
+
+  private run(
+    query: string,
+    options: QueryOptions,
+    onItem: (item: ResultItem) => void,
+  ): Promise<{ itemCount: number; elapsedMicros: number }> {
+    return new Promise((resolve, reject) => {
+      if (options.signal?.aborted) return reject(options.signal.reason);
+      let pending: { kind: number; typeName: string; parts: Uint8Array[] } | undefined;
+      let onAbort: (() => void) | undefined;
+      const cleanup = () => {
+        if (onAbort) options.signal?.removeEventListener("abort", onAbort);
+      };
+      const id = this.request(v1.FrameType.EXECUTE, executeInit(query, options), {
+        onFrame: (f) => {
+          if (f.type === v1.FrameType.RESULT_CHUNK) {
+            for (const piece of (f.message as v1.ResultChunk).items) {
+              pending ??= { kind: piece.kind, typeName: piece.typeName, parts: [] };
+              pending.parts.push(piece.data);
+              if (!piece.continued) {
+                onItem(new ResultItem(KINDS[pending.kind] ?? "unknown", pending.typeName || undefined, concat(pending.parts)));
+                pending = undefined;
+              }
+            }
+            return false;
+          }
+          if (f.type === v1.FrameType.RESULT_END) {
+            cleanup();
+            const end = f.message as v1.ResultEnd;
+            resolve({ itemCount: Number(end.itemCount), elapsedMicros: Number(end.elapsedMicros) });
+            return true;
+          }
+          return false;
+        },
+        onError: (e) => {
+          cleanup();
+          reject(e);
+        },
+      });
+      if (options.signal) {
+        onAbort = () => {
+          if (this.handlers.has(id) && !this.closedWith) this.send(id, v1.FrameType.CANCEL, {});
+        };
+        options.signal.addEventListener("abort", onAbort, { once: true });
+      }
+    });
+  }
+
+  /** Says goodbye and closes the connection. */
+  close(): void {
+    if (!this.closedWith) {
+      try {
+        this.send(0, v1.FrameType.GOODBYE, { reason: v1.GoodbyeReason.NORMAL });
+      } catch {
+        // Already closing.
+      }
+    }
+    this.fail(new ConnectionClosedError());
+    this.transport.close();
+  }
+}
+
+function concat(parts: Uint8Array[]): Uint8Array {
+  if (parts.length === 1) return parts[0]!;
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+function toError(e: v1.Error): UrdrError {
+  return new UrdrError(e.namespaceUri, e.prefix, e.localName, e.message, e.span, e.fatal);
+}
+
+function valueItem(v: VariableItem): MessageInitShape<typeof v1.ValueItemSchema> {
+  if (typeof v === "string") return { kind: { case: "string", value: v } };
+  if (typeof v === "boolean") return { kind: { case: "boolean", value: v } };
+  if (typeof v === "bigint") return { kind: { case: "integer", value: v } };
+  if (typeof v === "number") {
+    return Number.isSafeInteger(v)
+      ? { kind: { case: "integer", value: BigInt(v) } }
+      : { kind: { case: "double", value: v } };
+  }
+  if ("xml" in v) return { kind: { case: "xml", value: v.xml } };
+  if ("json" in v) return { kind: { case: "json", value: v.json } };
+  return { kind: { case: "atomic", value: { typeName: v.type, lexical: v.lexical } } };
+}
+
+function executeInit(query: string, o: QueryOptions): MessageInitShape<typeof v1.ExecuteSchema> {
+  return {
+    query,
+    language: o.language === "xpath" ? v1.QueryLanguage.XPATH : v1.QueryLanguage.XQUERY,
+    languageVersion: o.languageVersion ?? "",
+    variables: Object.entries(o.variables ?? {}).map(([localName, value]) => ({
+      localName,
+      value: { items: (Array.isArray(value) ? value : [value]).map(valueItem) },
+    })),
+    output: {
+      method: OUTPUT[o.output ?? "xml"],
+      parameters: Object.entries(o.parameters ?? {}).map(([name, value]) => ({ name, value })),
+    },
+    timeoutMs: o.timeoutMs ?? 0,
+    contextDatabase: o.context?.database ?? "",
+    contextPath: o.context?.path ?? "",
+  };
+}
