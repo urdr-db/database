@@ -1117,6 +1117,16 @@ dependencies = [
 [[package]]
 name = "urdr-catalog"
 version = "0.0.0"
+dependencies = [
+ "urdr-bufmgr",
+ "urdr-io",
+ "urdr-nodestore",
+ "urdr-sim",
+ "urdr-storage-api",
+ "urdr-txn",
+ "urdr-wal",
+ "urdr-xml-parse",
+]
 
 [[package]]
 name = "urdr-collation"
@@ -1163,6 +1173,17 @@ dependencies = [
 [[package]]
 name = "urdr-nodestore"
 version = "0.0.0"
+dependencies = [
+ "proptest",
+ "urdr-bufmgr",
+ "urdr-io",
+ "urdr-sim",
+ "urdr-storage-api",
+ "urdr-txn",
+ "urdr-wal",
+ "urdr-xdm",
+ "urdr-xml-parse",
+]
 
 [[package]]
 name = "urdr-protocol"
@@ -1244,6 +1265,14 @@ dependencies = [
 [[package]]
 name = "urdr-txn"
 version = "0.0.0"
+dependencies = [
+ "urdr-bufmgr",
+ "urdr-io",
+ "urdr-sim",
+ "urdr-storage-api",
+ "urdr-storage-page",
+ "urdr-wal",
+]
 
 [[package]]
 name = "urdr-wal"

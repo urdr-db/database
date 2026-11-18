@@ -1,0 +1,258 @@
+//! Versioned B+trees: every record carries the transaction that wrote it
+//! and a pointer to the undo record of its older version.
+
+use urdr_bufmgr::btree::BTree;
+use urdr_io::Fs;
+use urdr_storage_page::node::MAX_ENTRY;
+
+use crate::db::Database;
+use crate::error::{Result, TxnError, corrupt};
+use crate::pages::{STATUS_ABORTED, STATUS_NONE, u64_at};
+use crate::txn::{Snapshot, Txn};
+use crate::undo::{FLAG_ABSENT, FLAG_TOMBSTONE, UndoRecord};
+
+/// Bytes of version header in front of every stored value.
+pub const VERSION_HEADER: usize = 17;
+
+/// The newest version of a record, as stored in place:
+/// flags (1), writer (8), undo pointer (8), value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Version {
+    pub(crate) tombstone: bool,
+    pub(crate) writer: u64,
+    pub(crate) undo: u64,
+    pub(crate) value: Vec<u8>,
+}
+
+impl Version {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(VERSION_HEADER + self.value.len());
+        out.push(if self.tombstone { FLAG_TOMBSTONE } else { 0 });
+        out.extend_from_slice(&self.writer.to_le_bytes());
+        out.extend_from_slice(&self.undo.to_le_bytes());
+        out.extend_from_slice(&self.value);
+        out
+    }
+
+    pub(crate) fn decode(b: &[u8]) -> Result<Self> {
+        if b.len() < VERSION_HEADER || b[0] & !FLAG_TOMBSTONE != 0 {
+            return Err(corrupt("record has no valid version header"));
+        }
+        Ok(Self {
+            tombstone: b[0] & FLAG_TOMBSTONE != 0,
+            writer: u64_at(b, 1),
+            undo: u64_at(b, 9),
+            value: b[VERSION_HEADER..].to_vec(),
+        })
+    }
+}
+
+/// A B+tree whose records are versioned for MVCC.
+///
+/// Reads take a [`Snapshot`] and see the newest version committed before
+/// it (plus the reader's own changes). Writes take a [`Txn`]; the older
+/// version moves to an undo record and the new one replaces it in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VTree {
+    tree: BTree,
+}
+
+impl VTree {
+    /// The versioned tree over `tree`.
+    pub fn new(tree: BTree) -> Self {
+        Self { tree }
+    }
+
+    /// The versioned tree stored under `name`, created on first use.
+    pub async fn named<F: Fs + Clone>(db: &Database<F>, name: &str) -> Result<Self> {
+        Ok(Self::new(db.named_tree(name).await?))
+    }
+
+    /// The underlying B+tree.
+    pub fn tree(&self) -> BTree {
+        self.tree
+    }
+
+    /// The largest value that fits with a key of `key_len` bytes.
+    pub fn max_value(key_len: usize) -> usize {
+        MAX_ENTRY.saturating_sub(key_len + VERSION_HEADER)
+    }
+
+    /// The value of `key` as `snapshot` sees it.
+    pub async fn get<F: Fs + Clone>(
+        &self,
+        db: &Database<F>,
+        snapshot: &Snapshot,
+        key: &[u8],
+    ) -> Result<Option<Vec<u8>>> {
+        let Some(raw) = self.tree.get(db.trees(), key).await? else {
+            return Ok(None);
+        };
+        resolve(db, snapshot, Version::decode(&raw)?).await
+    }
+
+    /// Every record with a key in `from..to` (to the end when `to` is
+    /// `None`) as `snapshot` sees it, in key order.
+    pub async fn range<F: Fs + Clone>(
+        &self,
+        db: &Database<F>,
+        snapshot: &Snapshot,
+        from: &[u8],
+        to: Option<&[u8]>,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let mut raw = Vec::new();
+        self.tree
+            .scan(db.trees(), from, |k, v| {
+                if to.is_some_and(|to| k >= to) {
+                    return false;
+                }
+                raw.push((k.to_vec(), v.to_vec()));
+                true
+            })
+            .await?;
+        let mut out = Vec::with_capacity(raw.len());
+        for (k, v) in raw {
+            if let Some(v) = resolve(db, snapshot, Version::decode(&v)?).await? {
+                out.push((k, v));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Every record whose key starts with `prefix`, in key order.
+    pub async fn prefix<F: Fs + Clone>(
+        &self,
+        db: &Database<F>,
+        snapshot: &Snapshot,
+        prefix: &[u8],
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let end = prefix_end(prefix);
+        self.range(db, snapshot, prefix, end.as_deref()).await
+    }
+
+    /// Stores `value` under `key` in `txn`.
+    pub async fn put<F: Fs + Clone>(&self, txn: &Txn<F>, key: &[u8], value: &[u8]) -> Result<()> {
+        if key.len() + VERSION_HEADER + value.len() > MAX_ENTRY {
+            return Err(TxnError::TooLarge {
+                len: key.len() + value.len(),
+                max: MAX_ENTRY - VERSION_HEADER,
+            });
+        }
+        self.write(txn, key, Some(value)).await.map(|_| ())
+    }
+
+    /// Deletes `key` in `txn`; returns whether the transaction saw it.
+    pub async fn delete<F: Fs + Clone>(&self, txn: &Txn<F>, key: &[u8]) -> Result<bool> {
+        self.write(txn, key, None).await
+    }
+
+    async fn write<F: Fs + Clone>(
+        &self,
+        txn: &Txn<F>,
+        key: &[u8],
+        value: Option<&[u8]>,
+    ) -> Result<bool> {
+        let db = txn.database();
+        let me = txn.id();
+        txn.lock(self.tree.root().0, key)?;
+        let trees = db.trees();
+        let current = match self.tree.get(trees, key).await? {
+            Some(raw) => Some(Version::decode(&raw)?),
+            None => None,
+        };
+        let existed = match &current {
+            Some(v) if v.writer == me => !v.tombstone,
+            Some(v) => {
+                let o = db.outcome(v.writer).await?;
+                if o == STATUS_NONE || o == STATUS_ABORTED || o > txn.snapshot().ts() {
+                    // Running elsewhere, left by a failed rollback, or
+                    // committed after this transaction's snapshot.
+                    return Err(TxnError::WriteConflict);
+                }
+                !v.tombstone
+            }
+            None => false,
+        };
+        if value.is_none() && !existed {
+            return Ok(false);
+        }
+        let undo = match &current {
+            Some(v) if v.writer == me => v.undo,
+            Some(v) => {
+                let rec = UndoRecord {
+                    by_txn: me,
+                    old_writer: v.writer,
+                    prev: v.undo,
+                    flags: if v.tombstone { FLAG_TOMBSTONE } else { 0 },
+                    tree: self.tree.root().0,
+                    key: key.to_vec(),
+                    value: v.value.clone(),
+                };
+                let ptr = db.append_undo(&rec).await?;
+                txn.record_undo(ptr);
+                ptr
+            }
+            None => {
+                let rec = UndoRecord {
+                    by_txn: me,
+                    old_writer: 0,
+                    prev: 0,
+                    flags: FLAG_ABSENT,
+                    tree: self.tree.root().0,
+                    key: key.to_vec(),
+                    value: Vec::new(),
+                };
+                let ptr = db.append_undo(&rec).await?;
+                txn.record_undo(ptr);
+                ptr
+            }
+        };
+        let next = Version {
+            tombstone: value.is_none(),
+            writer: me,
+            undo,
+            value: value.unwrap_or_default().to_vec(),
+        };
+        self.tree.put(trees, key, &next.encode()).await?;
+        Ok(existed)
+    }
+}
+
+/// The first key after every key that starts with `prefix`, or `None` if
+/// there is none.
+pub fn prefix_end(prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut end = prefix.to_vec();
+    while let Some(last) = end.pop() {
+        if last < 0xFF {
+            end.push(last + 1);
+            return Some(end);
+        }
+    }
+    None
+}
+
+/// Follows the version chain from `v` to the version `snapshot` sees.
+async fn resolve<F: Fs + Clone>(
+    db: &Database<F>,
+    snapshot: &Snapshot,
+    mut v: Version,
+) -> Result<Option<Vec<u8>>> {
+    loop {
+        if snapshot.sees(db, v.writer).await? {
+            return Ok((!v.tombstone).then_some(v.value));
+        }
+        if v.undo == 0 {
+            return Ok(None);
+        }
+        let rec = db.read_undo(v.undo).await?;
+        if rec.absent() {
+            return Ok(None);
+        }
+        v = Version {
+            tombstone: rec.tombstone(),
+            writer: rec.old_writer,
+            undo: rec.prev,
+            value: rec.value,
+        };
+    }
+}

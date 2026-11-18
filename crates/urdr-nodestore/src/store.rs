@@ -1,0 +1,254 @@
+//! Documents as chunks of records, with a chunk directory (decision 25).
+//!
+//! # Layout
+//!
+//! A document's records are cut into *chunks* of about [`CHUNK_TARGET`]
+//! bytes, always after a labeled record. A chunk is stored as consecutive
+//! parts of at most [`PART_SIZE`] bytes, because one B+tree entry holds
+//! about 1 KB (Martin's choice: split chunks into parts rather than add a
+//! chunk page type).
+//!
+//! | Tree | Key | Value |
+//! | --- | --- | --- |
+//! | `nodes.dir` | document ID (8, big-endian) + label of the chunk's last labeled record, or `0xFF` for the last chunk | chunk ID (4), parts (2), bytes (4) |
+//! | `nodes.chunks` | document ID (8) + chunk ID (4) + part (2), big-endian | part bytes |
+//!
+//! Both are versioned trees, so a document is stored, replaced and deleted
+//! inside a transaction. Because directory keys are the chunk's *last*
+//! label, the chunk holding any label is the first directory entry at or
+//! after it: one lookup. Rewriting or splitting a chunk changes directory
+//! entries and chunk IDs, never labels (invariant 6).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use urdr_io::Fs;
+use urdr_txn::{Database, Snapshot, Txn, VTree, prefix_end};
+use urdr_xml_parse::{Event, ParseOptions, parse_to_events};
+
+use crate::build::{build, names_in};
+use crate::doc::StoredDocument;
+use crate::error::{Result, corrupt};
+use crate::names::Names;
+use crate::ordpath::{AFTER_ALL, OrdPath};
+use crate::record::{Body, Reader, Record, encode};
+
+/// The size a chunk is cut at, in bytes.
+pub const CHUNK_TARGET: usize = 16 * 1024;
+
+/// Key length of a chunk part: document (8) + chunk (4) + part (2).
+const PART_KEY: usize = 14;
+
+/// The most bytes of a chunk one B+tree entry holds.
+pub const PART_SIZE: usize = 960;
+
+const _: () = assert!(PART_SIZE <= 1000 - PART_KEY - urdr_txn::VERSION_HEADER);
+
+/// What storing a document wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DocStats {
+    /// XDM nodes, attributes included.
+    pub nodes: usize,
+    /// Chunks.
+    pub chunks: usize,
+    /// Encoded bytes.
+    pub bytes: usize,
+}
+
+/// The node store of one database.
+pub struct NodeStore<F: Fs + Clone> {
+    db: Database<F>,
+    dir: VTree,
+    chunks: VTree,
+    names: Names<F>,
+}
+
+impl<F: Fs + Clone> std::fmt::Debug for NodeStore<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeStore").finish_non_exhaustive()
+    }
+}
+
+fn doc_key(doc: u64) -> [u8; 8] {
+    doc.to_be_bytes()
+}
+
+fn part_key(doc: u64, chunk: u32, part: u16) -> Vec<u8> {
+    let mut k = Vec::with_capacity(PART_KEY);
+    k.extend_from_slice(&doc.to_be_bytes());
+    k.extend_from_slice(&chunk.to_be_bytes());
+    k.extend_from_slice(&part.to_be_bytes());
+    k
+}
+
+impl<F: Fs + Clone> NodeStore<F> {
+    /// The node store of `db`, creating its trees on first use.
+    pub async fn open(db: &Database<F>) -> Result<Self> {
+        Ok(Self {
+            db: db.clone(),
+            dir: VTree::named(db, "nodes.dir").await?,
+            chunks: VTree::named(db, "nodes.chunks").await?,
+            names: Names::open(db).await?,
+        })
+    }
+
+    /// Parses `xml` (namespaces on, no external entities) and stores it as
+    /// document `doc`, replacing any document stored under that ID.
+    pub async fn store_xml(&self, txn: &Txn<F>, doc: u64, xml: &[u8]) -> Result<DocStats> {
+        let events = parse_to_events(xml, ParseOptions::default())?;
+        self.store_events(txn, doc, &events).await
+    }
+
+    /// Stores the document made of `events` as document `doc`, replacing
+    /// any document stored under that ID. Chunks are written in key order.
+    pub async fn store_events(&self, txn: &Txn<F>, doc: u64, events: &[Event]) -> Result<DocStats> {
+        self.delete(txn, doc).await?;
+        let mut ids = HashMap::new();
+        for n in names_in(events) {
+            let id = self.names.intern(&n).await?;
+            ids.insert(n, id);
+        }
+        let records = build(events, &ids)?;
+        let mut stats = DocStats {
+            nodes: records.iter().filter(|r| r.label.is_some()).count(),
+            ..DocStats::default()
+        };
+        let mut chunk = Vec::with_capacity(CHUNK_TARGET + 1024);
+        let mut prev: Option<OrdPath> = None;
+        let mut chunk_id = 0u32;
+        for (i, r) in records.iter().enumerate() {
+            encode(r, prev.as_ref(), &mut chunk);
+            if r.label.is_some() {
+                prev.clone_from(&r.label);
+            }
+            let last = i + 1 == records.len();
+            if last || (chunk.len() >= CHUNK_TARGET && r.label.is_some()) {
+                let end = if last { None } else { prev.clone() };
+                self.write_chunk(txn, doc, chunk_id, end.as_ref(), &chunk)
+                    .await?;
+                stats.chunks += 1;
+                stats.bytes += chunk.len();
+                chunk.clear();
+                prev = None;
+                chunk_id = chunk_id
+                    .checked_add(1)
+                    .ok_or_else(|| corrupt("too many chunks"))?;
+            }
+        }
+        Ok(stats)
+    }
+
+    async fn write_chunk(
+        &self,
+        txn: &Txn<F>,
+        doc: u64,
+        chunk: u32,
+        last: Option<&OrdPath>,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let parts = bytes.chunks(PART_SIZE).count();
+        let parts16 = u16::try_from(parts).map_err(|_| corrupt("chunk has too many parts"))?;
+        let mut dir_key = doc_key(doc).to_vec();
+        match last {
+            Some(l) => dir_key.extend_from_slice(l.as_bytes()),
+            None => dir_key.push(AFTER_ALL),
+        }
+        let mut v = Vec::with_capacity(10);
+        v.extend_from_slice(&chunk.to_le_bytes());
+        v.extend_from_slice(&parts16.to_le_bytes());
+        v.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        self.dir.put(txn, &dir_key, &v).await?;
+        for (i, part) in bytes.chunks(PART_SIZE).enumerate() {
+            self.chunks
+                .put(txn, &part_key(doc, chunk, i as u16), part)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Deletes document `doc`; returns whether `txn` saw it.
+    pub async fn delete(&self, txn: &Txn<F>, doc: u64) -> Result<bool> {
+        let snap = *txn.snapshot();
+        let prefix = doc_key(doc);
+        let dir = self.dir.prefix(&self.db, &snap, &prefix).await?;
+        for (k, _) in &dir {
+            self.dir.delete(txn, k).await?;
+        }
+        let parts = self.chunks.prefix(&self.db, &snap, &prefix).await?;
+        for (k, _) in &parts {
+            self.chunks.delete(txn, k).await?;
+        }
+        Ok(!dir.is_empty())
+    }
+
+    /// Whether document `doc` exists in `snapshot`.
+    pub async fn exists(&self, snapshot: &Snapshot, doc: u64) -> Result<bool> {
+        let prefix = doc_key(doc);
+        let end = prefix_end(&prefix);
+        let found = self
+            .dir
+            .range(&self.db, snapshot, &prefix, end.as_deref())
+            .await?;
+        Ok(!found.is_empty())
+    }
+
+    /// Reads document `doc` as `snapshot` sees it.
+    pub async fn read(&self, snapshot: &Snapshot, doc: u64) -> Result<Option<StoredDocument>> {
+        let prefix = doc_key(doc);
+        let dir = self.dir.prefix(&self.db, snapshot, &prefix).await?;
+        if dir.is_empty() {
+            return Ok(None);
+        }
+        let mut records: Vec<Record> = Vec::new();
+        for (_, v) in dir {
+            if v.len() != 10 {
+                return Err(corrupt("chunk directory entry is not 10 bytes"));
+            }
+            let chunk = u32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+            let parts = u16::from_le_bytes([v[4], v[5]]);
+            let len = u32::from_le_bytes([v[6], v[7], v[8], v[9]]) as usize;
+            let mut start = prefix.to_vec();
+            start.extend_from_slice(&chunk.to_be_bytes());
+            let end = prefix_end(&start);
+            let found = self
+                .chunks
+                .range(&self.db, snapshot, &start, end.as_deref())
+                .await?;
+            if found.len() != usize::from(parts) {
+                return Err(corrupt(format!(
+                    "chunk {chunk} of document {doc} has {} parts, not {parts}",
+                    found.len()
+                )));
+            }
+            let bytes: Vec<u8> = found.into_iter().flat_map(|(_, p)| p).collect();
+            if bytes.len() != len {
+                return Err(corrupt(format!(
+                    "chunk {chunk} of document {doc} has the wrong size"
+                )));
+            }
+            let mut reader = Reader::new(&bytes);
+            while let Some(r) = reader.next_record()? {
+                records.push(r);
+            }
+        }
+        let mut names = HashMap::new();
+        for r in &records {
+            if let Body::Element { name, .. } | Body::Attribute { name, .. } = &r.body {
+                if !names.contains_key(name) {
+                    names.insert(*name, self.names.get(*name).await?);
+                }
+            }
+        }
+        StoredDocument::new(doc, records, names).map(Some)
+    }
+
+    /// Reads document `doc` for the query engine: all chunks are loaded
+    /// here, so navigating the returned tree never waits for the disk.
+    pub async fn open_tree(
+        &self,
+        snapshot: &Snapshot,
+        doc: u64,
+    ) -> Result<Option<Arc<StoredDocument>>> {
+        Ok(self.read(snapshot, doc).await?.map(Arc::new))
+    }
+}

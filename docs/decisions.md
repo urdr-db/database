@@ -36,3 +36,9 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 30 | Storing and fetching over the wire | Dedicated resource messages in Ratatoskr (frame types 48-56: create and drop databases and collections, store, retrieve and delete documents), not XQuery functions over `Execute`; large documents travel in pieces. See `spec/protocol/README.md` §4a |
 | 31 | Minimum supported Rust version | Raised from 1.85 to 1.88 so that security fixes in dependencies (which began requiring 1.87 and 1.88) can be used |
 | 32 | Which documents a query searches | The client names one stored document per query (`Execute.context_database` and `context_path`), which becomes the initial context item with standard XPath meaning; multi-document search comes with `fn:collection` and `fn:doc` |
+| 33 | Node chunks larger than one B+tree entry | Stored as consecutive parts of about 1 KB in a B+tree, no chunk page type |
+| 34 | MVCC bookkeeping storage | Purpose-built undo pages and a transaction status array (new page types behind a feature flag) |
+| 35 | Reading stored documents in queries | `TreeSource` navigation stays synchronous; the node store opens a document asynchronously first |
+| 36 | Threads for queries | Queries run on the storage core's thread; `TreeSource` may drop `Send + Sync` when lazy loading needs it |
+| 37 | ORDPATH byte encoding | Byte-aligned, self-delimiting, order-preserving code per ordinal |
+| 38 | Databases | One directory per database, each with its own page file and log |

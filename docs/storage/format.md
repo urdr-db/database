@@ -46,6 +46,8 @@ mismatch before any of its fields is trusted.
 | 4 | B+tree inner page |
 | 5 | B+tree leaf page |
 | 6 | overflow page |
+| 7 | undo page (needs feature `INCOMPAT_MVCC_UNDO`) |
+| 8 | transaction status page (needs feature `INCOMPAT_MVCC_UNDO`) |
 
 A new page type needs a feature flag, so builds that do not know it refuse
 the file.
@@ -91,7 +93,11 @@ read. Additive changes use feature flags, in the style of ext4:
 - **Incompatible:** code that does not know the feature must refuse to open
   the file.
 
-Version 1 defines no features.
+Version 1 defines one feature:
+
+| Kind | Bit | Name | Meaning |
+| --- | --- | --- | --- |
+| Incompatible | 0 | `INCOMPAT_MVCC_UNDO` | The file holds undo pages and transaction status pages written by `urdr-txn` (see `docs/storage/mvcc.md`). Databases created by `urdr-txn` always set it. |
 
 ## Backend contract
 

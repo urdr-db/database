@@ -12,3 +12,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+urdr-bufmgr = { path = "../urdr-bufmgr" }
+urdr-io = { path = "../urdr-io" }
+urdr-storage-api = { path = "../urdr-storage-api" }
+urdr-txn = { path = "../urdr-txn" }
+urdr-xdm = { path = "../urdr-xdm" }
+urdr-xml-parse = { path = "../urdr-xml-parse" }
+
+[dev-dependencies]
+proptest = "1.11.0"
+urdr-sim = { path = "../urdr-sim" }
+urdr-wal = { path = "../urdr-wal" }

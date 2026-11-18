@@ -35,7 +35,7 @@ pub const FILE_HEADER_FIXED_SIZE: usize = 64;
 ///   write it.
 /// - An *incompatible* feature means older code must refuse to open the file.
 ///
-/// Format version 1 defines no features, so every known set is empty.
+/// Format version 1 defines one feature, [`Features::INCOMPAT_MVCC_UNDO`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Features {
     /// Compatible feature bits.
@@ -51,8 +51,12 @@ impl Features {
     pub const KNOWN_COMPAT: u64 = 0;
     /// Read-only-compatible features this build knows.
     pub const KNOWN_RO_COMPAT: u64 = 0;
+    /// Incompatible feature: the file holds undo pages and transaction
+    /// status pages ([`PageType::Undo`], [`PageType::TxnStatus`]) written
+    /// by `urdr-txn`.
+    pub const INCOMPAT_MVCC_UNDO: u64 = 1 << 0;
     /// Incompatible features this build knows.
-    pub const KNOWN_INCOMPAT: u64 = 0;
+    pub const KNOWN_INCOMPAT: u64 = Self::INCOMPAT_MVCC_UNDO;
 
     /// Checks whether this build may open a file with these features.
     ///

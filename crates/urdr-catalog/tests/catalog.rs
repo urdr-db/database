@@ -1,0 +1,214 @@
+//! P1-13 slice 1 tests: collections and documents are transactional; an
+//! abort or a crash leaves no half-made object.
+#![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+use std::cell::Cell;
+use std::path::Path;
+use std::rc::Rc;
+
+use urdr_bufmgr::BufferConfig;
+use urdr_catalog::{Catalog, CatalogError, CollectionSettings, DocumentKind};
+use urdr_sim::{Sim, SimFs};
+use urdr_txn::{Database, DbConfig, WallClock};
+use urdr_wal::WalConfig;
+use urdr_xml_parse::{ParseOptions, parse_to_events};
+
+const DIR: &str = "/db";
+const ID: [u8; 16] = *b"catalog-test!!!!";
+
+/// A clock that ticks one second per reading.
+#[derive(Default)]
+struct TestClock(Cell<i64>);
+
+impl WallClock for TestClock {
+    fn now_micros(&self) -> i64 {
+        self.0.set(self.0.get() + 1_000_000);
+        self.0.get()
+    }
+}
+
+fn config() -> DbConfig {
+    DbConfig {
+        buffer: BufferConfig {
+            capacity: 256,
+            max_pages: 1 << 16,
+        },
+        wal: WalConfig {
+            segment_size: 4 * 1024 * 1024,
+        },
+    }
+}
+
+fn haller() -> Vec<u8> {
+    std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/fixtures/haller1_0001-0017.xml"),
+    )
+    .unwrap()
+}
+
+async fn open(fs: &SimFs, create: bool) -> (Database<SimFs>, Catalog<SimFs>) {
+    let db = if create {
+        Database::create(fs, Path::new(DIR), ID, config())
+            .await
+            .unwrap()
+    } else {
+        Database::open(fs, Path::new(DIR), config()).await.unwrap()
+    };
+    let cat = Catalog::open(&db, Rc::new(TestClock::default()))
+        .await
+        .unwrap();
+    (db, cat)
+}
+
+#[test]
+fn collections_and_documents_are_transactional() {
+    let sim = Sim::new(11);
+    let fs = sim.fs();
+    let h = sim.handle();
+    let xml = haller();
+    let expected = parse_to_events(&xml, ParseOptions::default()).unwrap();
+    h.block_on(async {
+        let (db, cat) = open(&fs, true).await;
+        // An aborted transaction leaves nothing behind.
+        let t = db.begin().await.unwrap();
+        cat.create_collection(&t, "dict", CollectionSettings::default())
+            .await
+            .unwrap();
+        cat.store_xml(&t, "dict", "haller.xml", &xml).await.unwrap();
+        t.abort().await.unwrap();
+        let s = db.snapshot();
+        assert!(cat.collections(&s).await.unwrap().is_empty());
+
+        let t = db.begin().await.unwrap();
+        let c = cat
+            .create_collection(&t, "dict", CollectionSettings::default())
+            .await
+            .unwrap();
+        assert!(matches!(
+            cat.create_collection(&t, "dict", CollectionSettings::default())
+                .await,
+            Err(CatalogError::Exists(_))
+        ));
+        assert!(matches!(
+            cat.create_collection(&t, "", CollectionSettings::default())
+                .await,
+            Err(CatalogError::InvalidName(_))
+        ));
+        let d = cat.store_xml(&t, "dict", "haller.xml", &xml).await.unwrap();
+        assert_eq!(d.kind, DocumentKind::Xml);
+        assert!(d.size > 0);
+        cat.store_binary(&t, "dict", "logo.png", &[7u8; 5000])
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+
+        let s = db.snapshot();
+        assert_eq!(cat.collections(&s).await.unwrap(), vec![c.clone()]);
+        let docs = cat.documents(&s, "dict").await.unwrap();
+        assert_eq!(
+            docs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+            vec!["haller.xml", "logo.png"]
+        );
+        let doc = cat
+            .read_xml(&s, "dict", "haller.xml")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(doc.events(), expected);
+        assert_eq!(
+            cat.read_binary(&s, "dict", "logo.png")
+                .await
+                .unwrap()
+                .unwrap(),
+            vec![7u8; 5000]
+        );
+
+        // A transaction cut off by a crash leaves nothing behind either.
+        let t = db.begin().await.unwrap();
+        cat.create_collection(&t, "half", CollectionSettings::default())
+            .await
+            .unwrap();
+        cat.store_xml(&t, "half", "x.xml", b"<x/>").await.unwrap();
+        cat.rename_collection(&t, "dict", "dictionary")
+            .await
+            .unwrap();
+        db.trees().flush_log().await.unwrap();
+        std::mem::forget(t);
+    })
+    .unwrap();
+    sim.crash();
+    h.block_on(async {
+        let (db, cat) = open(&fs, false).await;
+        let s = db.snapshot();
+        let names: Vec<String> = cat
+            .collections(&s)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, vec!["dict".to_owned()]);
+        let doc = cat
+            .read_xml(&s, "dict", "haller.xml")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(doc.events(), expected);
+
+        // Renames and drops.
+        let t = db.begin().await.unwrap();
+        cat.rename_collection(&t, "dict", "dictionary")
+            .await
+            .unwrap();
+        cat.rename_document(&t, "dictionary", "haller.xml", "h1.xml")
+            .await
+            .unwrap();
+        assert!(
+            cat.delete_document(&t, "dictionary", "logo.png")
+                .await
+                .unwrap()
+        );
+        t.commit().await.unwrap();
+        let s2 = db.snapshot();
+        assert!(
+            cat.read_xml(&s2, "dictionary", "h1.xml")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            cat.read_binary(&s2, "dictionary", "logo.png")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // The snapshot from before still sees the old names.
+        assert!(
+            cat.read_binary(&s, "dict", "logo.png")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        let t = db.begin().await.unwrap();
+        cat.drop_collection(&t, "dictionary").await.unwrap();
+        t.commit().await.unwrap();
+        assert!(cat.collections(&db.snapshot()).await.unwrap().is_empty());
+        db.checkpoint().await.unwrap();
+    })
+    .unwrap();
+    sim.crash();
+    h.block_on(async {
+        let (db, cat) = open(&fs, false).await;
+        assert!(cat.collections(&db.snapshot()).await.unwrap().is_empty());
+        // IDs are never reused after a crash.
+        let t = db.begin().await.unwrap();
+        let c = cat
+            .create_collection(&t, "again", CollectionSettings::default())
+            .await
+            .unwrap();
+        assert!(c.id > 3);
+        t.commit().await.unwrap();
+    })
+    .unwrap();
+}

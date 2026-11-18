@@ -1,0 +1,312 @@
+//! P1-10 slice 1 tests: snapshot isolation, conflicts, abort, durability
+//! and rollback after a crash.
+#![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+use std::path::Path;
+
+use urdr_bufmgr::BufferConfig;
+use urdr_sim::{FaultConfig, Runner, Sim, SimFs};
+use urdr_txn::{Database, DbConfig, TxnError, VTree};
+use urdr_wal::WalConfig;
+
+const DIR: &str = "/db";
+const ID: [u8; 16] = *b"txn-test-db!!!!!";
+
+fn config(capacity: usize) -> DbConfig {
+    DbConfig {
+        buffer: BufferConfig {
+            capacity,
+            max_pages: 1 << 16,
+        },
+        wal: WalConfig {
+            segment_size: 1024 * 1024,
+        },
+    }
+}
+
+fn run<T>(sim: &Sim, f: impl std::future::Future<Output = T>) -> T {
+    sim.handle().block_on(f).unwrap()
+}
+
+async fn create(fs: &SimFs) -> Database<SimFs> {
+    Database::create(fs, Path::new(DIR), ID, config(64))
+        .await
+        .unwrap()
+}
+
+async fn open(fs: &SimFs) -> Database<SimFs> {
+    Database::open(fs, Path::new(DIR), config(64))
+        .await
+        .unwrap()
+}
+
+#[test]
+fn snapshots_see_only_earlier_commits() {
+    let sim = Sim::new(1);
+    let fs = sim.fs();
+    run(&sim, async {
+        let db = create(&fs).await;
+        let t = VTree::named(&db, "t").await.unwrap();
+        let w = db.begin().await.unwrap();
+        t.put(&w, b"a", b"1").await.unwrap();
+        // Own writes are visible; others' uncommitted writes are not.
+        assert_eq!(
+            t.get(&db, w.snapshot(), b"a").await.unwrap(),
+            Some(b"1".to_vec())
+        );
+        let before = db.snapshot();
+        assert_eq!(t.get(&db, &before, b"a").await.unwrap(), None);
+        w.commit().await.unwrap();
+        assert_eq!(t.get(&db, &before, b"a").await.unwrap(), None);
+        let after = db.snapshot();
+        assert_eq!(t.get(&db, &after, b"a").await.unwrap(), Some(b"1".to_vec()));
+
+        let w = db.begin().await.unwrap();
+        t.put(&w, b"a", b"2").await.unwrap();
+        t.put(&w, b"b", b"x").await.unwrap();
+        w.commit().await.unwrap();
+        let w = db.begin().await.unwrap();
+        assert!(t.delete(&w, b"a").await.unwrap());
+        assert!(!t.delete(&w, b"zz").await.unwrap());
+        w.commit().await.unwrap();
+        let last = db.snapshot();
+        assert_eq!(t.get(&db, &before, b"a").await.unwrap(), None);
+        assert_eq!(t.get(&db, &after, b"a").await.unwrap(), Some(b"1".to_vec()));
+        assert_eq!(t.get(&db, &after, b"b").await.unwrap(), None);
+        assert_eq!(t.get(&db, &last, b"a").await.unwrap(), None);
+        assert_eq!(
+            t.range(&db, &last, b"", None).await.unwrap(),
+            vec![(b"b".to_vec(), b"x".to_vec())]
+        );
+    });
+}
+
+#[test]
+fn concurrent_writers_conflict_instead_of_waiting() {
+    let sim = Sim::new(2);
+    let fs = sim.fs();
+    run(&sim, async {
+        let db = create(&fs).await;
+        let t = VTree::named(&db, "t").await.unwrap();
+        let a = db.begin().await.unwrap();
+        let b = db.begin().await.unwrap();
+        t.put(&a, b"k", b"a").await.unwrap();
+        assert!(matches!(
+            t.put(&b, b"k", b"b").await,
+            Err(TxnError::WriteConflict)
+        ));
+        a.commit().await.unwrap();
+        // b's snapshot predates a's commit: still a conflict.
+        assert!(matches!(
+            t.put(&b, b"k", b"b").await,
+            Err(TxnError::WriteConflict)
+        ));
+        b.abort().await.unwrap();
+        let c = db.begin().await.unwrap();
+        t.put(&c, b"k", b"c").await.unwrap();
+        c.commit().await.unwrap();
+        assert_eq!(
+            t.get(&db, &db.snapshot(), b"k").await.unwrap(),
+            Some(b"c".to_vec())
+        );
+    });
+}
+
+#[test]
+fn abort_and_drop_restore_older_versions() {
+    let sim = Sim::new(3);
+    let fs = sim.fs();
+    run(&sim, async {
+        let db = create(&fs).await;
+        let t = VTree::named(&db, "t").await.unwrap();
+        let w = db.begin().await.unwrap();
+        t.put(&w, b"keep", b"v1").await.unwrap();
+        w.commit().await.unwrap();
+
+        let w = db.begin().await.unwrap();
+        t.put(&w, b"keep", b"v2").await.unwrap();
+        t.put(&w, b"new", b"n").await.unwrap();
+        t.delete(&w, b"keep").await.unwrap();
+        w.abort().await.unwrap();
+        let s = db.snapshot();
+        assert_eq!(t.get(&db, &s, b"keep").await.unwrap(), Some(b"v1".to_vec()));
+        assert_eq!(t.get(&db, &s, b"new").await.unwrap(), None);
+        assert_eq!(t.tree().get(db.trees(), b"new").await.unwrap(), None);
+
+        {
+            let w = db.begin().await.unwrap();
+            t.put(&w, b"keep", b"v3").await.unwrap();
+        }
+        // The dropped transaction is rolled back at the next begin.
+        let w = db.begin().await.unwrap();
+        assert_eq!(
+            t.get(&db, w.snapshot(), b"keep").await.unwrap(),
+            Some(b"v1".to_vec())
+        );
+        t.put(&w, b"keep", b"v4").await.unwrap();
+        w.commit().await.unwrap();
+    });
+}
+
+#[test]
+fn values_too_large_are_refused() {
+    let sim = Sim::new(4);
+    let fs = sim.fs();
+    run(&sim, async {
+        let db = create(&fs).await;
+        let t = VTree::named(&db, "t").await.unwrap();
+        let w = db.begin().await.unwrap();
+        let max = VTree::max_value(3);
+        t.put(&w, b"key", &vec![7; max]).await.unwrap();
+        assert!(matches!(
+            t.put(&w, b"key", &vec![7; max + 1]).await,
+            Err(TxnError::TooLarge { .. })
+        ));
+        w.commit().await.unwrap();
+    });
+}
+
+#[test]
+fn reopen_keeps_commits_and_rolls_back_the_rest() {
+    let sim = Sim::new(5);
+    let fs = sim.fs();
+    run(&sim, async {
+        let db = create(&fs).await;
+        let t = VTree::named(&db, "t").await.unwrap();
+        for i in 0..200u32 {
+            let w = db.begin().await.unwrap();
+            t.put(&w, &i.to_be_bytes(), &[1; 300]).await.unwrap();
+            w.commit().await.unwrap();
+        }
+        let w = db.begin().await.unwrap();
+        t.put(&w, &5u32.to_be_bytes(), b"uncommitted")
+            .await
+            .unwrap();
+        t.put(&w, b"zzz", b"uncommitted").await.unwrap();
+        db.trees().flush_log().await.unwrap();
+        std::mem::forget(w);
+    });
+    // A crash: the pages were never written, only the log.
+    sim.crash();
+    run(&sim, async {
+        let db = open(&fs).await;
+        let t = VTree::named(&db, "t").await.unwrap();
+        let s = db.snapshot();
+        let all = t.range(&db, &s, b"", None).await.unwrap();
+        assert_eq!(all.len(), 200);
+        assert!(all.iter().all(|(_, v)| v == &vec![1; 300]));
+        assert_eq!(t.tree().get(db.trees(), b"zzz").await.unwrap(), None);
+        // New transaction IDs never repeat old ones.
+        let w = db.begin().await.unwrap();
+        t.put(&w, &5u32.to_be_bytes(), b"after").await.unwrap();
+        w.commit().await.unwrap();
+        db.checkpoint().await.unwrap();
+    });
+    sim.crash();
+    run(&sim, async {
+        let db = open(&fs).await;
+        let t = VTree::named(&db, "t").await.unwrap();
+        assert_eq!(
+            t.get(&db, &db.snapshot(), &5u32.to_be_bytes())
+                .await
+                .unwrap(),
+            Some(b"after".to_vec())
+        );
+    });
+}
+
+/// Crash suite: a worker commits transactions; a crash at a random moment
+/// drops, tears and reorders unsynced writes. After recovery the database
+/// must hold every acknowledged commit and nothing of any transaction that
+/// did not commit.
+#[test]
+fn crashes_keep_acknowledged_commits_only() {
+    Runner::new("txn-crash")
+        .faults(FaultConfig::default())
+        .run(|sim| {
+            let fs = sim.fs();
+            let h = sim.handle();
+            h.block_on(async {
+                create(&fs).await;
+            })
+            .map_err(|e| e.to_string())?;
+            let mut acked: std::collections::BTreeMap<u32, u32> = Default::default();
+            for round in 0..3u32 {
+                let acked_now = std::rc::Rc::new(std::cell::RefCell::new(acked.clone()));
+                let a2 = std::rc::Rc::clone(&acked_now);
+                let fs2 = fs.clone();
+                let h2 = h.clone();
+                let worker = h.spawn(async move {
+                    let Ok(db) = Database::open(&fs2, Path::new(DIR), config(16)).await else {
+                        return;
+                    };
+                    let Ok(t) = VTree::named(&db, "t").await else {
+                        return;
+                    };
+                    for i in 0..60u32 {
+                        let Ok(w) = db.begin().await else { return };
+                        let key = h2.random_below(40) as u32;
+                        let val = round * 1000 + i;
+                        if t.put(&w, &key.to_be_bytes(), &val.to_le_bytes())
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        if h2.random_chance(0.2) {
+                            if w.abort().await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        if w.commit().await.is_err() {
+                            return;
+                        }
+                        a2.borrow_mut().insert(key, val);
+                        if h2.random_chance(0.05) && db.checkpoint().await.is_err() {
+                            return;
+                        }
+                    }
+                });
+                let wait = h.random_below(15_000_000);
+                h.block_on(h.sleep(std::time::Duration::from_nanos(wait)))
+                    .map_err(|e| e.to_string())?;
+                drop(worker);
+                sim.crash();
+                let got = h
+                    .block_on(async {
+                        let db = Database::open(&fs, Path::new(DIR), config(16)).await?;
+                        let t = VTree::named(&db, "t").await?;
+                        t.range(&db, &db.snapshot(), b"", None).await
+                    })
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                let got: std::collections::BTreeMap<u32, u32> = got
+                    .into_iter()
+                    .map(|(k, v)| {
+                        (
+                            u32::from_be_bytes(k.try_into().unwrap()),
+                            u32::from_le_bytes(v.try_into().unwrap()),
+                        )
+                    })
+                    .collect();
+                let acked_map = acked_now.borrow().clone();
+                // Every acknowledged commit survives. A commit that was
+                // durable but not yet acknowledged may also survive, so a
+                // key may be newer than acknowledged, never older.
+                for (k, v) in &acked_map {
+                    let g = got.get(k).ok_or(format!("round {round}: key {k} lost"))?;
+                    if g < v {
+                        return Err(format!("round {round}: key {k} went back from {v} to {g}"));
+                    }
+                }
+                for (k, g) in &got {
+                    if g / 1000 > round || (!acked_map.contains_key(k) && g / 1000 != round) {
+                        return Err(format!("round {round}: key {k} holds unexpected {g}"));
+                    }
+                }
+                acked = got;
+            }
+            Ok(())
+        });
+}
