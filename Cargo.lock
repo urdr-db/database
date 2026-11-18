@@ -1115,6 +1115,12 @@ version = "0.0.0"
 [[package]]
 name = "urdr-wal"
 version = "0.0.0"
+dependencies = [
+ "proptest",
+ "urdr-io",
+ "urdr-sim",
+ "urdr-storage-api",
+]
 
 [[package]]
 name = "urdr-xdm"
