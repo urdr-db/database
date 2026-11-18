@@ -1084,6 +1084,9 @@ version = "0.0.0"
 [[package]]
 name = "urdr-sim"
 version = "0.0.0"
+dependencies = [
+ "urdr-io",
+]
 
 [[package]]
 name = "urdr-storage-api"
