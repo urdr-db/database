@@ -28,3 +28,7 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 22 | Lemmatization timing | Lemma search on dictionary headwords in Phase 2; lemmatized full-text search in Phase 3 |
 | 23 | Real test data | The Haller dictionary sample and the CC BY 4.0 *Sermo de die iudicii* edition are committed in `testdata/fixtures/` |
 | 24 | Indexing default | Every element and attribute path indexed automatically (exact and accent-folded values), opt-out per collection; declared indexes for typed, composite and computed keys; target is to match the current MySQL site on its real queries |
+| 25 | Node layout on disk | Documents stored as compact chunks of consecutive nodes in document order, with a per-document chunk directory; nodes keep stable ORDPATH IDs; one edit rewrites one chunk |
+| 26 | MVCC version storage | Newest version of each record in place, older versions in an undo chain behind it; garbage collection removes versions no snapshot can see |
+| 27 | Query evaluation | Lazy, pull-based iterator interpreter over a logical plan; compilation of hot paths only later, if benchmarks need it |
+| 28 | Phase 1 build order | A thin end-to-end slice first (store a fixture and query it from TypeScript, surviving a restart), then widen each package |
