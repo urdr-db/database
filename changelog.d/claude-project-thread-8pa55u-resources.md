@@ -1,0 +1,2 @@
+- `spec/protocol`: resource messages for creating and dropping databases and collections and for storing, retrieving and deleting documents, with the `urdr:RES0001`-`RES0003`, `DOC0001`, `PERM0001` and `IMPL0001` error codes (P1-22, slice 1).
+- `urdr-protocol`, `@urdr/client`: encode and decode the new resource messages; shared test vectors cover each one.

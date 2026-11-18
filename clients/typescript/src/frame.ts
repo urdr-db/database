@@ -33,6 +33,15 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.RESULT_CHUNK]: v1.ResultChunkSchema,
   [v1.FrameType.RESULT_END]: v1.ResultEndSchema,
   [v1.FrameType.CANCEL]: v1.CancelSchema,
+  [v1.FrameType.CREATE_DATABASE]: v1.CreateDatabaseSchema,
+  [v1.FrameType.DROP_DATABASE]: v1.DropDatabaseSchema,
+  [v1.FrameType.CREATE_COLLECTION]: v1.CreateCollectionSchema,
+  [v1.FrameType.DROP_COLLECTION]: v1.DropCollectionSchema,
+  [v1.FrameType.STORE_DOCUMENT]: v1.StoreDocumentSchema,
+  [v1.FrameType.RETRIEVE_DOCUMENT]: v1.RetrieveDocumentSchema,
+  [v1.FrameType.DELETE_DOCUMENT]: v1.DeleteDocumentSchema,
+  [v1.FrameType.DOCUMENT_DATA]: v1.DocumentDataSchema,
+  [v1.FrameType.RESOURCE_DONE]: v1.ResourceDoneSchema,
   [v1.FrameType.ERROR]: v1.ErrorSchema,
 } as const;
 

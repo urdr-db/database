@@ -301,6 +301,123 @@
       "frame": "0000000613000000002a"
     },
     {
+      "name": "create-database",
+      "requestId": 1,
+      "type": "FRAME_TYPE_CREATE_DATABASE",
+      "message": {
+        "name": "dictionaries"
+      },
+      "frame": "000000143000000000010a0c64696374696f6e6172696573"
+    },
+    {
+      "name": "drop-database",
+      "requestId": 2,
+      "type": "FRAME_TYPE_DROP_DATABASE",
+      "message": {
+        "name": "dictionaries"
+      },
+      "frame": "000000143100000000020a0c64696374696f6e6172696573"
+    },
+    {
+      "name": "create-collection",
+      "requestId": 3,
+      "type": "FRAME_TYPE_CREATE_COLLECTION",
+      "message": {
+        "database": "dictionaries",
+        "path": "haller"
+      },
+      "frame": "0000001c3200000000030a0c64696374696f6e6172696573120668616c6c6572"
+    },
+    {
+      "name": "drop-collection",
+      "requestId": 4,
+      "type": "FRAME_TYPE_DROP_COLLECTION",
+      "message": {
+        "database": "dictionaries",
+        "path": "haller"
+      },
+      "frame": "0000001c3300000000040a0c64696374696f6e6172696573120668616c6c6572"
+    },
+    {
+      "name": "store-document",
+      "requestId": 5,
+      "type": "FRAME_TYPE_STORE_DOCUMENT",
+      "message": {
+        "database": "dictionaries",
+        "path": "haller/0001.xml",
+        "mode": "STORE_MODE_CREATE",
+        "data": "PGVudHJ5IG51bT0iMSI+PGxlbW1hPnbFoWVtw61yPC9sZW1tYT48L2VudHJ5Pg=="
+      },
+      "frame": "000000573400000000050a0c64696374696f6e6172696573120f68616c6c65722f303030312e786d6c1801222e3c656e747279206e756d3d2231223e3c6c656d6d613e76c5a1656dc3ad723c2f6c656d6d613e3c2f656e7472793e"
+    },
+    {
+      "name": "store-document-first-piece",
+      "requestId": 6,
+      "type": "FRAME_TYPE_STORE_DOCUMENT",
+      "message": {
+        "database": "dictionaries",
+        "path": "haller/0002.xml",
+        "data": "PGVudHJ5",
+        "continued": true
+      },
+      "frame": "0000002f3400000000060a0c64696374696f6e6172696573120f68616c6c65722f303030322e786d6c22063c656e7472792801"
+    },
+    {
+      "name": "document-data-continued",
+      "requestId": 6,
+      "type": "FRAME_TYPE_DOCUMENT_DATA",
+      "message": {
+        "data": "IG51bT0iMiIv",
+        "continued": true
+      },
+      "frame": "000000133700000000060a09206e756d3d2232222f1001"
+    },
+    {
+      "name": "document-data-last",
+      "requestId": 6,
+      "type": "FRAME_TYPE_DOCUMENT_DATA",
+      "message": {
+        "data": "Pg=="
+      },
+      "frame": "000000093700000000060a013e"
+    },
+    {
+      "name": "retrieve-document",
+      "requestId": 7,
+      "type": "FRAME_TYPE_RETRIEVE_DOCUMENT",
+      "message": {
+        "database": "dictionaries",
+        "path": "haller/0001.xml"
+      },
+      "frame": "000000253500000000070a0c64696374696f6e6172696573120f68616c6c65722f303030312e786d6c"
+    },
+    {
+      "name": "delete-document",
+      "requestId": 8,
+      "type": "FRAME_TYPE_DELETE_DOCUMENT",
+      "message": {
+        "database": "dictionaries",
+        "path": "haller/0001.xml"
+      },
+      "frame": "000000253600000000080a0c64696374696f6e6172696573120f68616c6c65722f303030312e786d6c"
+    },
+    {
+      "name": "resource-done",
+      "requestId": 5,
+      "type": "FRAME_TYPE_RESOURCE_DONE",
+      "message": {
+        "elapsedMicros": "1250"
+      },
+      "frame": "0000000938000000000508e209"
+    },
+    {
+      "name": "resource-done-empty",
+      "requestId": 8,
+      "type": "FRAME_TYPE_RESOURCE_DONE",
+      "message": {},
+      "frame": "00000006380000000008"
+    },
+    {
       "name": "error-static",
       "requestId": 42,
       "type": "FRAME_TYPE_ERROR",

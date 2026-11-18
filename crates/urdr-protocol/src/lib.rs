@@ -68,6 +68,24 @@ pub enum Message {
     ResultEnd(v1::ResultEnd),
     /// `FRAME_TYPE_CANCEL`
     Cancel(v1::Cancel),
+    /// `FRAME_TYPE_CREATE_DATABASE`
+    CreateDatabase(v1::CreateDatabase),
+    /// `FRAME_TYPE_DROP_DATABASE`
+    DropDatabase(v1::DropDatabase),
+    /// `FRAME_TYPE_CREATE_COLLECTION`
+    CreateCollection(v1::CreateCollection),
+    /// `FRAME_TYPE_DROP_COLLECTION`
+    DropCollection(v1::DropCollection),
+    /// `FRAME_TYPE_STORE_DOCUMENT`
+    StoreDocument(v1::StoreDocument),
+    /// `FRAME_TYPE_RETRIEVE_DOCUMENT`
+    RetrieveDocument(v1::RetrieveDocument),
+    /// `FRAME_TYPE_DELETE_DOCUMENT`
+    DeleteDocument(v1::DeleteDocument),
+    /// `FRAME_TYPE_DOCUMENT_DATA`
+    DocumentData(v1::DocumentData),
+    /// `FRAME_TYPE_RESOURCE_DONE`
+    ResourceDone(v1::ResourceDone),
     /// `FRAME_TYPE_ERROR`
     Error(v1::Error),
 }
@@ -87,6 +105,15 @@ impl Message {
             Message::ResultChunk(_) => FrameType::ResultChunk,
             Message::ResultEnd(_) => FrameType::ResultEnd,
             Message::Cancel(_) => FrameType::Cancel,
+            Message::CreateDatabase(_) => FrameType::CreateDatabase,
+            Message::DropDatabase(_) => FrameType::DropDatabase,
+            Message::CreateCollection(_) => FrameType::CreateCollection,
+            Message::DropCollection(_) => FrameType::DropCollection,
+            Message::StoreDocument(_) => FrameType::StoreDocument,
+            Message::RetrieveDocument(_) => FrameType::RetrieveDocument,
+            Message::DeleteDocument(_) => FrameType::DeleteDocument,
+            Message::DocumentData(_) => FrameType::DocumentData,
+            Message::ResourceDone(_) => FrameType::ResourceDone,
             Message::Error(_) => FrameType::Error,
         }
     }
@@ -107,6 +134,15 @@ impl Message {
             Message::ResultChunk(m) => m.encode_raw(buf),
             Message::ResultEnd(m) => m.encode_raw(buf),
             Message::Cancel(m) => m.encode_raw(buf),
+            Message::CreateDatabase(m) => m.encode_raw(buf),
+            Message::DropDatabase(m) => m.encode_raw(buf),
+            Message::CreateCollection(m) => m.encode_raw(buf),
+            Message::DropCollection(m) => m.encode_raw(buf),
+            Message::StoreDocument(m) => m.encode_raw(buf),
+            Message::RetrieveDocument(m) => m.encode_raw(buf),
+            Message::DeleteDocument(m) => m.encode_raw(buf),
+            Message::DocumentData(m) => m.encode_raw(buf),
+            Message::ResourceDone(m) => m.encode_raw(buf),
             Message::Error(m) => m.encode_raw(buf),
         }
     }
@@ -125,6 +161,15 @@ impl Message {
             Message::ResultChunk(m) => m.encoded_len(),
             Message::ResultEnd(m) => m.encoded_len(),
             Message::Cancel(m) => m.encoded_len(),
+            Message::CreateDatabase(m) => m.encoded_len(),
+            Message::DropDatabase(m) => m.encoded_len(),
+            Message::CreateCollection(m) => m.encoded_len(),
+            Message::DropCollection(m) => m.encoded_len(),
+            Message::StoreDocument(m) => m.encoded_len(),
+            Message::RetrieveDocument(m) => m.encoded_len(),
+            Message::DeleteDocument(m) => m.encoded_len(),
+            Message::DocumentData(m) => m.encoded_len(),
+            Message::ResourceDone(m) => m.encoded_len(),
             Message::Error(m) => m.encoded_len(),
         }
     }
@@ -160,6 +205,33 @@ impl Message {
                 Message::ResultEnd(v1::ResultEnd::decode(payload).map_err(bad)?)
             }
             FrameType::Cancel => Message::Cancel(v1::Cancel::decode(payload).map_err(bad)?),
+            FrameType::CreateDatabase => {
+                Message::CreateDatabase(v1::CreateDatabase::decode(payload).map_err(bad)?)
+            }
+            FrameType::DropDatabase => {
+                Message::DropDatabase(v1::DropDatabase::decode(payload).map_err(bad)?)
+            }
+            FrameType::CreateCollection => {
+                Message::CreateCollection(v1::CreateCollection::decode(payload).map_err(bad)?)
+            }
+            FrameType::DropCollection => {
+                Message::DropCollection(v1::DropCollection::decode(payload).map_err(bad)?)
+            }
+            FrameType::StoreDocument => {
+                Message::StoreDocument(v1::StoreDocument::decode(payload).map_err(bad)?)
+            }
+            FrameType::RetrieveDocument => {
+                Message::RetrieveDocument(v1::RetrieveDocument::decode(payload).map_err(bad)?)
+            }
+            FrameType::DeleteDocument => {
+                Message::DeleteDocument(v1::DeleteDocument::decode(payload).map_err(bad)?)
+            }
+            FrameType::DocumentData => {
+                Message::DocumentData(v1::DocumentData::decode(payload).map_err(bad)?)
+            }
+            FrameType::ResourceDone => {
+                Message::ResourceDone(v1::ResourceDone::decode(payload).map_err(bad)?)
+            }
             FrameType::Error => Message::Error(v1::Error::decode(payload).map_err(bad)?),
         })
     }

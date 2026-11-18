@@ -33,4 +33,5 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 27 | Query evaluation | Lazy, pull-based iterator interpreter over a logical plan; compilation of hot paths only later, if benchmarks need it |
 | 28 | Phase 1 build order | A thin end-to-end slice first (store a fixture and query it from TypeScript, surviving a restart), then widen each package |
 | 29 | First administrator password | `URDR_ADMIN_PASSWORD` sets it when a database is initialized; without it the server generates a random password and writes it once to an owner-only file. Only the SCRAM credential is stored. See `docs/security/authentication.md` |
+| 30 | Storing and fetching over the wire | Dedicated resource messages in Ratatoskr (frame types 48-56: create and drop databases and collections, store, retrieve and delete documents), not XQuery functions over `Execute`; large documents travel in pieces. See `spec/protocol/README.md` §4a |
 | 31 | Minimum supported Rust version | Raised from 1.85 to 1.88 so that security fixes in dependencies (which began requiring 1.87 and 1.88) can be used |
