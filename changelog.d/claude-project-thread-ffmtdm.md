@@ -1,2 +1,1 @@
 - `urdr-qt3-runner`: QT3 catalog reader and `scripts/fetch-testdata.sh`, pinned to qt3tests commit `201a6e4` (428 test sets, 31,821 test cases); CI fetches the suite and requires it (P0-01).
-- `urdr-qt3-runner`: `Processor` trait, spec and dependency filtering, result grading, JSON and HTML reports per test set, the `urdr-qt3` binary with a stub processor, and a CI job that uploads the report (P0-02).
