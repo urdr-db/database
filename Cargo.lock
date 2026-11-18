@@ -1112,6 +1112,7 @@ dependencies = [
  "urdr-sim",
  "urdr-storage-api",
  "urdr-storage-mem",
+ "urdr-wal",
 ]
 
 [[package]]

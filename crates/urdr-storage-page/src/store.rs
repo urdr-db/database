@@ -1,16 +1,19 @@
 //! [`PageStore`]: the on-disk [`StorageBackend`].
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard};
 
 use urdr_io::{DirectIo, File, Fs, IoBuf, OpenOptions};
 use urdr_storage_api::{
-    ChecksumAlgorithm, FileHeader, PAGE_SIZE, PageBuf, PageHeader, PageId, Result, StorageBackend,
-    StorageError,
+    ChecksumAlgorithm, FileHeader, Lsn, PAGE_SIZE, PageBuf, PageHeader, PageId, Result,
+    StorageBackend, StorageError,
 };
+use urdr_wal::{RecordKind, Recovered, Wal, WalError};
 
-use crate::map::{GROUP_PAGES, Group, PageState, group_of, map_page};
+use crate::map::{GROUP_PAGES, Group, PageState, group_of, is_reserved, map_page};
 
 /// The file grows by at least this much at a time.
 const MIN_GROWTH: u64 = 1024 * 1024;
@@ -82,13 +85,17 @@ impl Inner {
 /// Allocation hands out the lowest free page, so freed space is reused
 /// before the file grows.
 ///
-/// The map is written by [`sync`](StorageBackend::sync). Crash safety of the
-/// map (replaying allocations from the write-ahead log) is part 2 of P0-17.
+/// The map is written by [`sync`](StorageBackend::sync). With a write-ahead
+/// log attached ([`create_with_wal`](Self::create_with_wal),
+/// [`open_with_wal`](Self::open_with_wal)), every allocate and free is
+/// logged, map pages are logged as full images before they are written,
+/// and opening replays the log, so the map is exact after any crash.
 pub struct PageStore<F: Fs> {
     path: PathBuf,
     file: F::File,
     header: FileHeader,
     inner: Mutex<Inner>,
+    wal: Option<Rc<Wal<F>>>,
 }
 
 impl<F: Fs> std::fmt::Debug for PageStore<F> {
@@ -126,6 +133,21 @@ async fn write_raw<Fl: File>(file: &Fl, id: PageId, buf: &PageBuf) -> Result<()>
     Ok(r?)
 }
 
+fn wal_err(e: WalError) -> StorageError {
+    match e {
+        WalError::Io(e) => StorageError::Io(e),
+        e => StorageError::Io(io::Error::other(format!("write-ahead log: {e}"))),
+    }
+}
+
+fn page_body(id: PageId) -> [u8; 8] {
+    id.0.to_le_bytes()
+}
+
+fn body_page(body: &[u8]) -> Option<PageId> {
+    Some(PageId(u64::from_le_bytes(body.get(..8)?.try_into().ok()?)))
+}
+
 fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
     // Every update completes before any point that could panic.
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -135,6 +157,25 @@ impl<F: Fs> PageStore<F> {
     /// Creates a new database file at `path`, which must not exist yet, and
     /// makes it durable.
     pub async fn create(fs: &F, path: &Path, database_id: [u8; 16]) -> Result<Self> {
+        Self::create_inner(fs, path, database_id, None).await
+    }
+
+    /// Like [`create`](Self::create), logging map changes in `wal`.
+    pub async fn create_with_wal(
+        fs: &F,
+        path: &Path,
+        database_id: [u8; 16],
+        wal: Rc<Wal<F>>,
+    ) -> Result<Self> {
+        Self::create_inner(fs, path, database_id, Some(wal)).await
+    }
+
+    async fn create_inner(
+        fs: &F,
+        path: &Path,
+        database_id: [u8; 16],
+        wal: Option<Rc<Wal<F>>>,
+    ) -> Result<Self> {
         let file = fs.open(path, opts(true)).await?;
         if file.size().await? != 0 {
             return Err(StorageError::Io(io::Error::new(
@@ -155,6 +196,7 @@ impl<F: Fs> PageStore<F> {
                 groups: vec![Group::new(0)],
                 file_len: MIN_GROWTH,
             }),
+            wal,
         };
         store.sync().await?;
         if let Some(dir) = path.parent() {
@@ -163,14 +205,11 @@ impl<F: Fs> PageStore<F> {
         Ok(store)
     }
 
-    /// Opens an existing database file.
+    /// Opens an existing database file without a write-ahead log. The map is
+    /// as of the last [`sync`](StorageBackend::sync).
     pub async fn open(fs: &F, path: &Path) -> Result<Self> {
-        let file = fs.open(path, opts(false)).await?;
-        let file_len = file.size().await?;
+        let (file, header, file_len) = Self::open_file(fs, path).await?;
         let mut page = PageBuf::zeroed();
-        read_raw(&file, PageId::FILE_HEADER, &mut page).await?;
-        let header = FileHeader::decode(&page)?;
-        header.features.check_open(true)?;
         let mut groups = Vec::new();
         loop {
             let id = map_page(groups.len() as u64);
@@ -188,7 +227,154 @@ impl<F: Fs> PageStore<F> {
             file,
             header,
             inner: Mutex::new(Inner { groups, file_len }),
+            wal: None,
         })
+    }
+
+    /// Opens an existing database file and brings its page map up to date
+    /// from `recovered`, what [`Wal::open`] returned for the database's log.
+    ///
+    /// Each map page starts from the newer of its copy on disk and its
+    /// latest full image in the log; a damaged copy on disk is replaced by
+    /// the image. Then every logged allocate and free newer than that copy
+    /// is applied in log order. Later map changes are logged in `wal`.
+    pub async fn open_with_wal(
+        fs: &F,
+        path: &Path,
+        wal: Rc<Wal<F>>,
+        recovered: &Recovered,
+    ) -> Result<Self> {
+        let (file, header, file_len) = Self::open_file(fs, path).await?;
+        let mut images: BTreeMap<u64, &[u8]> = BTreeMap::new();
+        let mut last_group = 0;
+        for r in &recovered.records {
+            if r.kind == RecordKind::PAGE_IMAGE {
+                if let Some(id) = body_page(&r.body) {
+                    if is_reserved(id) && id != PageId::FILE_HEADER {
+                        images.insert(group_of(id), &r.body[8..]);
+                    }
+                }
+            } else if r.kind == RecordKind::PAGE_ALLOC {
+                if let Some(id) = body_page(&r.body) {
+                    last_group = last_group.max(group_of(id));
+                }
+            }
+        }
+        if let Some((&g, _)) = images.last_key_value() {
+            last_group = last_group.max(g);
+        }
+        let mut groups = Vec::new();
+        let mut page = PageBuf::zeroed();
+        let mut g = 0u64;
+        loop {
+            let id = map_page(g);
+            let on_disk = if offset(id)? + PAGE_SIZE as u64 <= file_len {
+                read_raw(&file, id, &mut page).await?;
+                if page.as_bytes().iter().all(|&b| b == 0) {
+                    None
+                } else {
+                    match page.verify(id, header.checksum) {
+                        Ok(_) => {
+                            Some(Group::decode(&page).ok_or(StorageError::ReservedBitsSet(id))?)
+                        }
+                        // Torn while being written; the image repairs it.
+                        Err(_) if images.contains_key(&g) => None,
+                        Err(e) => return Err(e),
+                    }
+                }
+            } else {
+                None
+            };
+            let from_image = match images.get(&g) {
+                Some(bytes) if bytes.len() == PAGE_SIZE => {
+                    let mut img = PageBuf::zeroed();
+                    img.as_bytes_mut().copy_from_slice(bytes);
+                    img.verify(id, header.checksum)?;
+                    Some(Group::decode(&img).ok_or(StorageError::ReservedBitsSet(id))?)
+                }
+                Some(_) => return Err(StorageError::ReservedBitsSet(id)),
+                None => None,
+            };
+            let group = match (on_disk, from_image) {
+                (Some(d), Some(i)) => Some(if i.lsn > d.lsn { i } else { d }),
+                (d, i) => d.or(i),
+            };
+            match group {
+                Some(group) => groups.push(group),
+                None if g <= last_group || g == 0 => groups.push(Group::new(g)),
+                None => break,
+            }
+            if g >= last_group && groups[g as usize].high_water < GROUP_PAGES {
+                break;
+            }
+            g += 1;
+        }
+        let mut inner = Inner { groups, file_len };
+        for r in &recovered.records {
+            let state = match r.kind {
+                RecordKind::PAGE_ALLOC => PageState::Allocated,
+                RecordKind::PAGE_FREE => PageState::Free,
+                _ => continue,
+            };
+            let Some(id) = body_page(&r.body) else {
+                continue;
+            };
+            let gi = group_of(id);
+            while inner.groups.len() as u64 <= gi {
+                let n = inner.groups.len() as u64;
+                inner.groups.push(Group::new(n));
+            }
+            let group = &mut inner.groups[gi as usize];
+            if r.lsn <= group.lsn {
+                continue;
+            }
+            let index = id.0 % GROUP_PAGES;
+            if state == PageState::Allocated && group.get(index) == PageState::Written {
+                // Allocated before the map copy, already written since.
+            } else {
+                group.set(index, state);
+            }
+            group.high_water = group.high_water.max(index + 1);
+            group.lsn = r.lsn;
+            group.hint = 0;
+        }
+        for group in &mut inner.groups {
+            group.dirty = true;
+            group.hint = 0;
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            file,
+            header,
+            inner: Mutex::new(inner),
+            wal: Some(wal),
+        })
+    }
+
+    async fn open_file(fs: &F, path: &Path) -> Result<(F::File, FileHeader, u64)> {
+        let file = fs.open(path, opts(false)).await?;
+        let file_len = file.size().await?;
+        let mut page = PageBuf::zeroed();
+        read_raw(&file, PageId::FILE_HEADER, &mut page).await?;
+        let header = FileHeader::decode(&page)?;
+        header.features.check_open(true)?;
+        Ok((file, header, file_len))
+    }
+
+    /// What the page map records for `id`.
+    pub fn page_state(&self, id: PageId) -> Result<PageState> {
+        lock(&self.inner).state(id)
+    }
+
+    /// Logs a map change for `id` and records its LSN in the page's group.
+    fn log(&self, inner: &mut Inner, kind: RecordKind, id: PageId) -> Result<()> {
+        if let Some(wal) = &self.wal {
+            let lsn = wal
+                .append(kind, 0, Lsn::ZERO, &page_body(id))
+                .map_err(wal_err)?;
+            inner.groups[group_of(id) as usize].lsn = lsn;
+        }
+        Ok(())
     }
 
     /// The decoded file header.
@@ -233,7 +419,15 @@ impl<F: Fs> StorageBackend for PageStore<F> {
         if self.check_access(id)? == PageState::Allocated {
             return Err(StorageError::PageNotWritten(id));
         }
-        read_raw(&self.file, id, buf).await?;
+        let off = offset(id)?;
+        if off + PAGE_SIZE as u64 > lock(&self.inner).file_len {
+            // The file was extended for this page, but a crash undid the
+            // extension. The page reads as zeros, which fail the checksum
+            // like any other lost write.
+            buf.as_bytes_mut().fill(0);
+        } else {
+            read_raw(&self.file, id, buf).await?;
+        }
         buf.verify(id, self.checksum())
     }
 
@@ -252,34 +446,64 @@ impl<F: Fs> StorageBackend for PageStore<F> {
     }
 
     async fn allocate_page(&self) -> Result<PageId> {
-        Ok(lock(&self.inner).allocate())
+        let mut inner = lock(&self.inner);
+        let id = inner.allocate();
+        if let Err(e) = self.log(&mut inner, RecordKind::PAGE_ALLOC, id) {
+            inner.set_state(id, PageState::Free);
+            return Err(e);
+        }
+        Ok(id)
     }
 
     async fn free_page(&self, id: PageId) -> Result<()> {
-        self.check_access(id)?;
-        lock(&self.inner).set_state(id, PageState::Free);
+        let mut inner = lock(&self.inner);
+        match inner.state(id)? {
+            PageState::Reserved => return Err(StorageError::ReservedPage(id)),
+            PageState::Free => return Err(StorageError::PageNotAllocated(id)),
+            _ => {}
+        }
+        self.log(&mut inner, RecordKind::PAGE_FREE, id)?;
+        inner.set_state(id, PageState::Free);
         Ok(())
     }
 
     async fn sync(&self) -> Result<()> {
-        let mut dirty: Vec<(PageId, PageBuf)> = {
+        // Encode the changed map pages. With a log, each is logged as a full
+        // image first, under the same lock, so no allocate or free can slip
+        // between the copy and its image. A torn map write is then repaired
+        // from the image by recovery.
+        let (dirty, logged) = {
             let mut inner = lock(&self.inner);
-            inner
-                .groups
-                .iter_mut()
-                .enumerate()
-                .filter(|(_, g)| g.dirty)
-                .map(|(n, g)| {
-                    g.dirty = false;
-                    let mut page = PageBuf::zeroed();
-                    g.encode(&mut page);
-                    (map_page(n as u64), page)
-                })
-                .collect()
+            let mut dirty: Vec<(PageId, PageBuf)> = Vec::new();
+            let mut logged: Option<Lsn> = None;
+            for (n, g) in inner.groups.iter_mut().enumerate() {
+                if !g.dirty {
+                    continue;
+                }
+                let id = map_page(n as u64);
+                let mut page = PageBuf::zeroed();
+                g.encode(&mut page);
+                page.seal(id, self.checksum());
+                if let Some(wal) = &self.wal {
+                    let mut body = page_body(id).to_vec();
+                    body.extend_from_slice(page.as_bytes());
+                    let lsn = wal
+                        .append(RecordKind::PAGE_IMAGE, 0, Lsn::ZERO, &body)
+                        .map_err(wal_err)?;
+                    logged = Some(lsn);
+                }
+                g.dirty = false;
+                dirty.push((id, page));
+            }
+            (dirty, logged)
         };
         let result = async {
-            for (id, page) in &mut dirty {
-                page.seal(*id, self.checksum());
+            if let (Some(wal), Some(lsn)) = (&self.wal, logged) {
+                // Write-ahead: the images and every logged change they
+                // contain are durable before a map page is overwritten.
+                wal.flush(Lsn(lsn.0 + 1)).await.map_err(wal_err)?;
+            }
+            for (id, page) in &dirty {
                 self.ensure_len(*id).await?;
                 write_raw(&self.file, *id, page).await?;
             }

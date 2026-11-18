@@ -62,8 +62,9 @@ Records are 8-byte aligned. Each has a 48-byte header, then the body:
 | 40 | 8 | `durable_before`: the durable LSN when the record was appended |
 
 Kinds: 1 segment end, 2 commit, 3 abort, 4 checkpoint (body: the 8-byte
-redo LSN), 5 page image (body: the 8-byte page ID, then the page). Kinds
-from 64 belong to callers.
+redo LSN), 5 page image (body: the 8-byte page ID, then the page), 6 page
+allocated and 7 page freed (body: the 8-byte page ID; see
+`docs/storage/page-store.md`). Kinds from 64 belong to callers.
 
 A record is valid only at the LSN stored in it, so stale bytes from an
 earlier use of the same position are never mistaken for a record there.

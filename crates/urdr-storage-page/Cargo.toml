@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 urdr-io = { path = "../urdr-io" }
 urdr-storage-api = { path = "../urdr-storage-api" }
+urdr-wal = { path = "../urdr-wal" }
 
 [dev-dependencies]
 urdr-io = { path = "../urdr-io", features = ["testsuite"] }

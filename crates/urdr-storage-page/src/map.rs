@@ -8,7 +8,7 @@
 //! handed out, relative to the group's first page; page 0 counts, map pages
 //! do not) followed by the bits.
 
-use urdr_storage_api::{PAGE_PAYLOAD_SIZE, PageBuf, PageId, PageType};
+use urdr_storage_api::{Lsn, PAGE_PAYLOAD_SIZE, PageBuf, PageId, PageType};
 
 /// Bytes of the map payload before the bits.
 const GROUP_HEADER: usize = 16;
@@ -70,6 +70,9 @@ pub struct Group {
     pub dirty: bool,
     /// No free page lies below this index (in memory only).
     pub hint: u64,
+    /// LSN of the last logged allocate or free applied to this group. It is
+    /// stored as the map page's LSN, so recovery replays only later records.
+    pub lsn: Lsn,
 }
 
 impl Group {
@@ -80,6 +83,7 @@ impl Group {
             high_water: 0,
             dirty: true,
             hint: 0,
+            lsn: Lsn::ZERO,
         };
         let first = group * GROUP_PAGES;
         g.set(map_page(group).0 - first, PageState::Reserved);
@@ -121,6 +125,7 @@ impl Group {
     /// Encodes the group into a map page (not sealed).
     pub fn encode(&self, page: &mut PageBuf) {
         page.set_page_type(PageType::FreeList);
+        page.set_lsn(self.lsn);
         let p = page.payload_mut();
         p[..8].copy_from_slice(&self.high_water.to_le_bytes());
         p[8..GROUP_HEADER].fill(0);
@@ -141,6 +146,7 @@ impl Group {
             high_water,
             dirty: false,
             hint: 0,
+            lsn: page.raw_lsn(),
         })
     }
 }

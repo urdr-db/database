@@ -18,7 +18,7 @@ env:
 
 jobs:
   wal-crash:
-    name: WAL crash simulation, 10,000 seeds (${{ matrix.os }})
+    name: Storage crash simulation, 10,000 seeds (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -30,5 +30,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # A failure prints the seed and the command that replays it.
       - run: cargo test --release -p urdr-wal --test crash
+        env:
+          URDR_SIM_RUNS: "10000"
+      - name: Page map crash simulation, 10,000 seeds
+        run: cargo test --release -p urdr-storage-page --test crash
         env:
           URDR_SIM_RUNS: "10000"

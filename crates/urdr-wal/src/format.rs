@@ -59,6 +59,10 @@ impl RecordKind {
     /// A full image of a page, written on its first change after a
     /// checkpoint. Body is the 8-byte page ID then the page bytes.
     pub const PAGE_IMAGE: RecordKind = RecordKind(5);
+    /// The page store allocated a page. Body is the 8-byte page ID.
+    pub const PAGE_ALLOC: RecordKind = RecordKind(6);
+    /// The page store freed a page. Body is the 8-byte page ID.
+    pub const PAGE_FREE: RecordKind = RecordKind(7);
     /// The first kind available to callers.
     pub const FIRST_USER: RecordKind = RecordKind(64);
 }
