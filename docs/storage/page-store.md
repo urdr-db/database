@@ -15,7 +15,9 @@ simulated disk.
 | How B+tree pages store keys | The shared prefix of a page's keys is stored once | Proposed |
 
 Parts 1 and 2 cover the file layout and the page map, including its crash
-safety. The B+tree page format follows.
+safety. Part 3 adds the B+tree node page format. The tree itself (search,
+split propagation, redo records for node changes) comes with the buffer
+manager.
 
 ## File layout
 
@@ -97,16 +99,58 @@ written since the last `sync` may read as `PageNotWritten` or fail its
 checksum; redo restores its contents from the log. A page whose file
 extension a crash undid reads as zeros and fails its checksum the same way.
 
+## B+tree node pages
+
+`node.rs` defines the layout of B+tree pages (page types 4, inner, and 5,
+leaf): a slotted page whose entries are sorted by key.
+
+**Fence keys and the shared prefix.** Each node covers the keys
+`lower < key <= upper`; its two *fence keys* are stored on the page (empty
+means unbounded). Every key between two fences starts with the fences'
+common prefix, so that prefix is stored once and each entry keeps only the
+rest of its key. Node IDs such as `1.3.7.2` and `1.3.7.3` share long
+prefixes, so most of each key disappears. The fences also let a reader
+check that it landed on the right page.
+
+**Layout.** The payload starts with a 32-byte node header (slot count, heap
+start, dead bytes, prefix length, level, link, and the offsets of the two
+fences). Then come 12-byte slots in key order, then free space, then the
+heap, which grows down from the end of the page and holds the fences, key
+suffixes and values. A slot records where its entry lives and the first
+four bytes of its key suffix, big-endian, so a binary search compares
+plain integers and reads the heap only on a tie.
+
+**Leaves and inner pages.** A leaf's value is the stored data and its link
+is the right sibling, for range scans. An inner page's value is the 8-byte
+ID of the child that holds keys up to the slot's key; the link is the child
+for keys above the last slot.
+
+**Limits.** A key plus value may take at most `MAX_ENTRY` bytes (1,004), so
+any page holds at least four entries next to two long fences; larger
+values go to overflow pages.
+
+**Splitting.** `split` moves the upper entries to a new page and returns
+the separator key for the parent. For leaves the separator is shortened to
+the shortest key between the two halves (suffix truncation), so inner pages
+hold short keys and the tree stays shallow.
+
+**Deletion** leaves dead space in the heap, which `compact` reclaims when
+an insert needs contiguous room.
+
 ## Tests
 
 - `tests/conformance.rs` runs the shared backend conformance suite on the
   simulated disk and on the real file system.
 - `tests/store.rs` covers allocation across groups, map pages, file growth,
   and opening damaged or foreign files.
+- `node.rs` unit and property tests: random inserts and removes, with and
+  without a shared prefix, match a sorted map, survive compaction, and a
+  split leaves every key on the correct side of the separator.
 - `tests/crash.rs` crashes a worker that allocates, writes, frees, flushes
   and checkpoints, at random moments on the simulated disk, three times
   per seed. After each recovery the allocated pages must equal the state
   after some prefix of the operations that includes every acknowledged
   one, and no page may read back data it never held. A second sweep also
   fails 2% of syncs. Plain `cargo test` runs 500 seeds; the nightly
-  simulation workflow runs 10,000 per platform.
+  simulation workflow runs 10,000 on Linux, and the release workflow runs
+  10,000 on Linux, macOS and Windows.

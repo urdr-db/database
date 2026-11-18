@@ -18,5 +18,6 @@ urdr-wal = { path = "../urdr-wal" }
 
 [dev-dependencies]
 urdr-io = { path = "../urdr-io", features = ["testsuite"] }
+proptest = "1.11.0"
 urdr-sim = { path = "../urdr-sim" }
 urdr-storage-mem = { path = "../urdr-storage-mem", features = ["conformance"] }
