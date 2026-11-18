@@ -11,6 +11,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+urdr-xq-analyze = { path = "../crates/urdr-xq-analyze" }
 urdr-xq-syntax = { path = "../crates/urdr-xq-syntax" }
 
 # Keep the fuzz crate out of the main workspace.

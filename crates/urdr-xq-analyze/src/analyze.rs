@@ -1,0 +1,1743 @@
+//! The analysis walk: builds the static context from the prolog and imports,
+//! resolves names in place and raises static errors.
+
+use std::collections::{HashMap, HashSet};
+
+use urdr_xq_syntax::ast::*;
+use urdr_xq_syntax::{Language, ParseOptions, Span, parse};
+
+use crate::context::{BUILTIN_COLLATIONS, ModuleResolver, StaticContext, UCA_COLLATION};
+use crate::error::StaticError;
+use crate::names::{ExpandedName, collapse, ns};
+use crate::types::{TypeKind, ZERO_DIGITS, xs_type};
+
+type R<T = ()> = Result<T, StaticError>;
+
+fn err<T>(code: &'static str, span: Span, message: impl Into<String>) -> R<T> {
+    Err(StaticError::new(code, message, span))
+}
+
+/// Parses and analyzes a query.
+///
+/// # Errors
+/// The first syntax or static error found.
+pub fn analyze_query(
+    src: &str,
+    ctx: &StaticContext,
+    resolver: &dyn ModuleResolver,
+) -> Result<Module, StaticError> {
+    let mut module = parse(
+        src,
+        ParseOptions {
+            language: ctx.language,
+            version: ctx.version,
+        },
+    )?;
+    analyze(&mut module, ctx, resolver)?;
+    Ok(module)
+}
+
+/// Analyzes a parsed main module in `ctx`, resolving names in place.
+///
+/// After success every [`Name`] in the tree has its `uri` set (the empty
+/// string for no namespace). Library modules named by `import module` are
+/// loaded through `resolver` and analyzed as well.
+///
+/// # Errors
+/// The first static error found. Errors in an imported module carry that
+/// module's namespace ([`StaticError::module`]).
+pub fn analyze(
+    module: &mut Module,
+    ctx: &StaticContext,
+    resolver: &dyn ModuleResolver,
+) -> Result<(), StaticError> {
+    let mut global = Global {
+        ctx,
+        resolver,
+        modules: HashMap::new(),
+        files: 0,
+    };
+    ModuleAnalyzer::new(&mut global, None, 0).run(module)
+}
+
+/// What a library module makes visible to modules that import it.
+#[derive(Debug, Clone, Default)]
+struct Exports {
+    /// Name, arity, declaration span and the file it is declared in.
+    functions: Vec<(ExpandedName, usize, Span, usize)>,
+    /// Name, declaration span and file.
+    variables: Vec<(ExpandedName, Span, usize)>,
+}
+
+/// State shared by all modules of one query.
+struct Global<'c> {
+    ctx: &'c StaticContext,
+    resolver: &'c dyn ModuleResolver,
+    /// Library modules by target namespace. A module is entered here as soon
+    /// as its declarations are known, before its imports are followed, so
+    /// that modules may import each other.
+    modules: HashMap<String, Exports>,
+    /// Number of library module files loaded so far, to tell them apart.
+    files: usize,
+}
+
+/// The namespace prefixes no declaration may bind.
+fn reserved_prefix(prefix: &str) -> bool {
+    prefix == "xml" || prefix == "xmlns"
+}
+
+/// Namespaces in which a query may not declare functions (`XQST0045`).
+const RESERVED_NAMESPACES: &[&str] = &[
+    ns::XML,
+    ns::XS,
+    ns::XSI,
+    ns::FN,
+    ns::MATH,
+    ns::MAP,
+    ns::ARRAY,
+];
+
+/// Valid serialization parameter names for `declare option output:*`.
+const OUTPUT_PARAMETERS: &[&str] = &[
+    "allow-duplicate-names",
+    "byte-order-mark",
+    "cdata-section-elements",
+    "doctype-public",
+    "doctype-system",
+    "encoding",
+    "escape-uri-attributes",
+    "html-version",
+    "include-content-type",
+    "indent",
+    "item-separator",
+    "json-node-output-method",
+    "media-type",
+    "method",
+    "normalization-form",
+    "omit-xml-declaration",
+    "standalone",
+    "suppress-indentation",
+    "undeclare-prefixes",
+    "version",
+    "parameter-document",
+];
+
+/// Whether `uri` is a valid `xs:anyURI` literal for a namespace or module
+/// URI: percent signs must start an escape (`XQST0046`).
+fn valid_uri(uri: &str) -> bool {
+    let b = uri.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let ok = b.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit);
+            if !ok {
+                return false;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    true
+}
+
+struct ModuleAnalyzer<'g, 'c> {
+    g: &'g mut Global<'c>,
+    xquery: bool,
+    /// Target namespace when analyzing a library module.
+    library: Option<String>,
+    /// Statically known namespaces, innermost frame last.
+    ns_frames: Vec<Vec<(String, String)>>,
+    /// Default element namespace, innermost last.
+    default_element: Vec<String>,
+    default_function: String,
+    base_uri: Option<String>,
+    /// Declared and imported functions: name to accepted arities.
+    functions: HashMap<ExpandedName, Vec<usize>>,
+    /// Prolog, imported and host variables.
+    globals: HashSet<ExpandedName>,
+    /// Local variables in scope, innermost last.
+    locals: Vec<ExpandedName>,
+    /// Variables bound by the clauses of the enclosing FLWOR expressions.
+    flwor_vars: Vec<Vec<ExpandedName>>,
+    /// Variable being initialized, which is not in scope in its own initializer.
+    initializing: Option<ExpandedName>,
+    decimal_formats: HashSet<Option<ExpandedName>>,
+    /// Which module file this is (see [`Global::files`]).
+    file: usize,
+}
+
+impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
+    fn new(g: &'g mut Global<'c>, library: Option<String>, file: usize) -> Self {
+        let ctx = g.ctx;
+        let mut globals: HashSet<ExpandedName> = HashSet::new();
+        if library.is_none() {
+            globals.extend(ctx.variables.iter().cloned());
+        }
+        let mut decimal_formats = HashSet::new();
+        decimal_formats.extend(ctx.decimal_formats.iter().cloned().map(Some));
+        Self {
+            g,
+            xquery: ctx.language == Language::XQuery,
+            library,
+            ns_frames: vec![ctx.namespaces.clone()],
+            default_element: vec![ctx.default_element_namespace.clone()],
+            default_function: ctx.default_function_namespace.clone(),
+            base_uri: ctx.base_uri.clone(),
+            functions: HashMap::new(),
+            globals,
+            locals: Vec::new(),
+            flwor_vars: Vec::new(),
+            initializing: None,
+            decimal_formats,
+            file,
+        }
+    }
+
+    fn ctx(&self) -> &'c StaticContext {
+        self.g.ctx
+    }
+
+    // ---- namespaces and names ----
+
+    fn lookup_prefix(&self, prefix: &str) -> Option<&str> {
+        self.ns_frames
+            .iter()
+            .rev()
+            .flat_map(|f| f.iter().rev())
+            .find(|(p, _)| p == prefix)
+            .map(|(_, u)| u.as_str())
+    }
+
+    /// Resolves `name` in place. `default` is the namespace of an unprefixed
+    /// lexical QName.
+    fn resolve(&self, name: &mut Name, default: &str) -> R<ExpandedName> {
+        let uri = if let Some(uri) = &name.uri {
+            if name.prefix.is_none() {
+                let uri = collapse(uri);
+                if uri == ns::XMLNS {
+                    return err(
+                        "XQST0070",
+                        name.span,
+                        "no name can be in the namespace reserved for namespace declarations",
+                    );
+                }
+                uri
+            } else {
+                uri.clone()
+            }
+        } else if let Some(prefix) = &name.prefix {
+            match self.lookup_prefix(prefix) {
+                Some(u) if !u.is_empty() => u.to_owned(),
+                _ => {
+                    return err(
+                        "XPST0081",
+                        name.span,
+                        format!("namespace prefix '{prefix}' is not declared"),
+                    );
+                }
+            }
+        } else {
+            default.to_owned()
+        };
+        name.uri = Some(uri.clone());
+        Ok(ExpandedName::new(uri, name.local.clone()))
+    }
+
+    fn element_name(&self, name: &mut Name) -> R<ExpandedName> {
+        let d = self.default_element.last().cloned().unwrap_or_default();
+        self.resolve(name, &d)
+    }
+
+    fn plain_name(&self, name: &mut Name) -> R<ExpandedName> {
+        self.resolve(name, "")
+    }
+
+    fn function_name(&self, name: &mut Name) -> R<ExpandedName> {
+        let d = self.default_function.clone();
+        self.resolve(name, &d)
+    }
+
+    // ---- modules ----
+
+    fn run(mut self, module: &mut Module) -> R {
+        self.declare(module)?;
+        self.finish(module)
+    }
+
+    /// Builds the module's own static context and collects its declarations.
+    fn declare(&mut self, module: &mut Module) -> R<Exports> {
+        if let Some(decl) = &mut module.module_decl {
+            decl.uri = collapse(&decl.uri);
+            if decl.uri.is_empty() {
+                return err(
+                    "XQST0088",
+                    decl.span,
+                    "a module namespace must not be empty",
+                );
+            }
+            self.check_binding(&decl.prefix, &decl.uri, decl.span)?;
+            self.ns_frames
+                .push(vec![(decl.prefix.clone(), decl.uri.clone())]);
+        } else {
+            self.ns_frames.push(Vec::new());
+        }
+        self.namespace_declarations(module)?;
+        self.settings(module)?;
+        self.declarations(module)
+    }
+
+    /// Follows the imports and analyzes every expression.
+    fn finish(mut self, module: &mut Module) -> R {
+        self.imports(module)?;
+        self.bodies(module)
+    }
+
+    fn check_binding(&self, prefix: &str, uri: &str, span: Span) -> R {
+        if reserved_prefix(prefix) {
+            return err(
+                "XQST0070",
+                span,
+                format!("the prefix '{prefix}' cannot be declared"),
+            );
+        }
+        if uri == ns::XML || uri == ns::XMLNS {
+            return err(
+                "XQST0070",
+                span,
+                format!("the namespace '{uri}' cannot be bound to a prefix"),
+            );
+        }
+        Ok(())
+    }
+
+    /// Namespace declarations, default namespaces and the prefixes of
+    /// imports, which are in scope for the whole module.
+    fn namespace_declarations(&mut self, module: &Module) -> R {
+        let mut declared: HashSet<String> = HashSet::new();
+        if let Some(decl) = &module.module_decl {
+            declared.insert(decl.prefix.clone());
+        }
+        let mut default_element = false;
+        let mut default_function = false;
+        for d in &module.prolog {
+            let (prefix, uri, span) = match d {
+                PrologDecl::Namespace { prefix, uri, span } => (Some(prefix), uri, *span),
+                PrologDecl::ModuleImport {
+                    prefix, uri, span, ..
+                } => (prefix.as_ref(), uri, *span),
+                PrologDecl::SchemaImport {
+                    prefix, uri, span, ..
+                } => (prefix.as_ref(), uri, *span),
+                PrologDecl::DefaultNamespace { element, uri, span } => {
+                    let uri = &collapse(uri);
+                    let seen = if *element {
+                        &mut default_element
+                    } else {
+                        &mut default_function
+                    };
+                    if std::mem::replace(seen, true) {
+                        return err(
+                            "XQST0066",
+                            *span,
+                            "the default namespace is declared more than once",
+                        );
+                    }
+                    if uri == ns::XML || uri == ns::XMLNS {
+                        return err(
+                            "XQST0070",
+                            *span,
+                            format!("'{uri}' cannot be a default namespace"),
+                        );
+                    }
+                    if *element {
+                        if let Some(last) = self.default_element.last_mut() {
+                            last.clone_from(uri);
+                        }
+                    } else {
+                        self.default_function.clone_from(uri);
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            let uri = &collapse(uri);
+            if !valid_uri(uri) {
+                return err("XQST0046", span, format!("'{uri}' is not a valid URI"));
+            }
+            if let PrologDecl::ModuleImport { locations, .. }
+            | PrologDecl::SchemaImport { locations, .. } = d
+            {
+                if let Some(bad) = locations.iter().find(|l| !valid_uri(l)) {
+                    return err("XQST0046", span, format!("'{bad}' is not a valid URI"));
+                }
+            }
+            if matches!(
+                d,
+                PrologDecl::SchemaImport {
+                    prefix: Some(_),
+                    ..
+                }
+            ) && uri.is_empty()
+            {
+                return err(
+                    "XQST0057",
+                    span,
+                    "a schema import with a prefix needs a target namespace",
+                );
+            }
+            let Some(prefix) = prefix else { continue };
+            if matches!(d, PrologDecl::Namespace { .. }) || !uri.is_empty() {
+                self.check_binding(prefix, uri, span)?;
+            }
+            // A module may import its own namespace under its own prefix.
+            let own = module
+                .module_decl
+                .as_ref()
+                .is_some_and(|m| &m.prefix == prefix && &collapse(&m.uri) == uri);
+            if !declared.insert(prefix.clone()) && !own {
+                return err(
+                    "XQST0033",
+                    span,
+                    format!("the prefix '{prefix}' is declared more than once"),
+                );
+            }
+            if let Some(frame) = self.ns_frames.last_mut() {
+                frame.push((prefix.clone(), uri.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    fn known_collation(&self, uri: &str) -> bool {
+        let resolved = self.resolve_uri(uri);
+        let check = |u: &str| {
+            BUILTIN_COLLATIONS.contains(&u)
+                || u == UCA_COLLATION
+                || u.strip_prefix(UCA_COLLATION)
+                    .is_some_and(|rest| rest.starts_with('?'))
+                || self.ctx().collations.iter().any(|c| c == u)
+        };
+        check(uri) || check(&resolved)
+    }
+
+    /// Resolves a relative URI against the static base URI.
+    fn resolve_uri(&self, uri: &str) -> String {
+        let has_scheme = uri
+            .split_once(':')
+            .is_some_and(|(s, _)| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric()));
+        match &self.base_uri {
+            Some(base) if !has_scheme => match base.rfind('/') {
+                Some(i) => format!("{}{}", &base[..=i], uri),
+                None => uri.to_owned(),
+            },
+            _ => uri.to_owned(),
+        }
+    }
+
+    /// Prolog setters, decimal formats, options, schema imports and the
+    /// context item declaration.
+    fn settings(&mut self, module: &mut Module) -> R {
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        let mut once = |key: &'static str, code: &'static str, span: Span| -> R {
+            if seen.insert(key) {
+                Ok(())
+            } else {
+                err(code, span, format!("{key} is declared more than once"))
+            }
+        };
+        let mut outputs: HashSet<String> = HashSet::new();
+        let library = self.library.is_some();
+        // The base URI first: collations are resolved against it.
+        for d in &module.prolog {
+            if let PrologDecl::BaseUri { uri, span } = d {
+                once("base-uri", "XQST0032", *span)?;
+                self.base_uri = Some(match &self.base_uri {
+                    Some(_) => self.resolve_uri(uri),
+                    None => uri.clone(),
+                });
+            }
+        }
+        for d in &mut module.prolog {
+            match d {
+                PrologDecl::BoundarySpace { span, .. } => {
+                    once("boundary-space", "XQST0068", *span)?;
+                }
+                PrologDecl::DefaultCollation { uri, span } => {
+                    once("default collation", "XQST0038", *span)?;
+                    if !self.known_collation(uri) {
+                        return err("XQST0038", *span, format!("unknown collation '{uri}'"));
+                    }
+                }
+                PrologDecl::Construction { span, .. } => {
+                    once("construction", "XQST0067", *span)?;
+                }
+                PrologDecl::OrderingMode { span, .. } => {
+                    once("ordering", "XQST0065", *span)?;
+                }
+                PrologDecl::EmptyOrder { span, .. } => {
+                    once("default order empty", "XQST0069", *span)?;
+                }
+                PrologDecl::CopyNamespaces { span, .. } => {
+                    once("copy-namespaces", "XQST0055", *span)?;
+                }
+                PrologDecl::ContextItem {
+                    ty, value, span, ..
+                } => {
+                    once("context item", "XQST0099", *span)?;
+                    if library && value.is_some() {
+                        return err(
+                            "XQST0113",
+                            *span,
+                            "a library module cannot give the context item a value",
+                        );
+                    }
+                    if let Some(t) = ty {
+                        self.item_type(t)?;
+                    }
+                }
+                PrologDecl::DecimalFormat {
+                    name,
+                    properties,
+                    span,
+                } => {
+                    let key = match name {
+                        Some(n) => Some(self.element_name_for_format(n)?),
+                        None => None,
+                    };
+                    if !self.decimal_formats.insert(key) {
+                        return err(
+                            "XQST0111",
+                            *span,
+                            "the decimal format is declared more than once",
+                        );
+                    }
+                    check_decimal_format(properties, *span)?;
+                }
+                PrologDecl::Option { name, span, .. } => {
+                    let n = self.resolve(name, ns::XQUERY)?;
+                    if n.ns == ns::OUTPUT {
+                        if library {
+                            return err(
+                                "XQST0108",
+                                *span,
+                                "a library module cannot declare output options",
+                            );
+                        }
+                        if !OUTPUT_PARAMETERS.contains(&n.local.as_str()) {
+                            return err(
+                                "XQST0109",
+                                *span,
+                                format!("'{}' is not a serialization parameter", n.local),
+                            );
+                        }
+                        if !outputs.insert(n.local.clone()) {
+                            return err(
+                                "XQST0110",
+                                *span,
+                                format!("the output option '{}' is declared twice", n.local),
+                            );
+                        }
+                    }
+                }
+                PrologDecl::SchemaImport { span, .. } => {
+                    return err("XQST0009", *span, "schema import is not supported");
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn element_name_for_format(&self, name: &mut Name) -> R<ExpandedName> {
+        self.plain_name(name)
+    }
+
+    fn annotations(&self, annotations: &mut [Annotation], on: Annotated) -> R {
+        let mut visibility = 0;
+        for a in annotations {
+            let n = self.resolve(&mut a.name, ns::XQUERY)?;
+            if RESERVED_NAMESPACES.contains(&n.ns.as_str()) {
+                return err(
+                    "XQST0045",
+                    a.name.span,
+                    format!("the annotation {n} is in a reserved namespace"),
+                );
+            }
+            if n.ns == ns::XQUERY {
+                match n.local.as_str() {
+                    // Annotation assertions in function tests may mix them.
+                    "public" | "private" if on == Annotated::FunctionTest => {}
+                    "public" | "private" => {
+                        if on == Annotated::InlineFunction {
+                            return err(
+                                "XQST0125",
+                                a.name.span,
+                                "an inline function cannot be %public or %private",
+                            );
+                        }
+                        visibility += 1;
+                    }
+                    _ => {
+                        return err(
+                            "XQST0045",
+                            a.name.span,
+                            format!("unknown annotation %{}", n.local),
+                        );
+                    }
+                }
+            }
+        }
+        if visibility > 1 {
+            let code = match on {
+                Annotated::Variable => "XQST0116",
+                _ => "XQST0106",
+            };
+            return err(
+                code,
+                Span::default(),
+                "more than one %public or %private annotation",
+            );
+        }
+        Ok(())
+    }
+
+    /// Collects the function and variable declarations of the module.
+    fn declarations(&mut self, module: &mut Module) -> R<Exports> {
+        let mut exports = Exports::default();
+        for d in &mut module.prolog {
+            match d {
+                PrologDecl::Function {
+                    annotations,
+                    name,
+                    params,
+                    span,
+                    ..
+                } => {
+                    self.annotations(annotations, Annotated::Function)?;
+                    let n = self.function_name(name)?;
+                    if n.ns.is_empty() {
+                        return err(
+                            "XQST0060",
+                            name.span,
+                            format!("the function {} has no namespace", n.local),
+                        );
+                    }
+                    if RESERVED_NAMESPACES.contains(&n.ns.as_str()) {
+                        return err(
+                            "XQST0045",
+                            name.span,
+                            format!("the function {n} is in a reserved namespace"),
+                        );
+                    }
+                    if self.library.as_ref().is_some_and(|lib| &n.ns != lib) {
+                        return err(
+                            "XQST0048",
+                            name.span,
+                            format!("the function {n} is not in the module namespace"),
+                        );
+                    }
+                    let mut seen = HashSet::new();
+                    for p in params.iter_mut() {
+                        let pn = self.plain_name(&mut p.name)?;
+                        if !seen.insert(pn.clone()) {
+                            return err(
+                                "XQST0039",
+                                p.name.span,
+                                format!("the parameter ${} is declared twice", pn.local),
+                            );
+                        }
+                        if let Some(t) = &mut p.ty {
+                            self.sequence_type(t)?;
+                        }
+                    }
+                    let arities = self.functions.entry(n.clone()).or_default();
+                    if arities.contains(&params.len()) {
+                        return err(
+                            "XQST0034",
+                            name.span,
+                            format!("the function {n}#{} is declared twice", params.len()),
+                        );
+                    }
+                    arities.push(params.len());
+                    if !is_private(annotations) {
+                        exports.functions.push((n, params.len(), *span, self.file));
+                    }
+                }
+                PrologDecl::Variable {
+                    annotations,
+                    name,
+                    span,
+                    ..
+                } => {
+                    self.annotations(annotations, Annotated::Variable)?;
+                    let n = self.plain_name(name)?;
+                    if self.library.as_ref().is_some_and(|lib| &n.ns != lib) {
+                        return err(
+                            "XQST0048",
+                            name.span,
+                            format!("the variable ${} is not in the module namespace", n.local),
+                        );
+                    }
+                    if !self.globals.insert(n.clone()) {
+                        return err(
+                            "XQST0049",
+                            name.span,
+                            format!("the variable ${} is declared twice", n.local),
+                        );
+                    }
+                    if !is_private(annotations) {
+                        exports.variables.push((n, *span, self.file));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(exports)
+    }
+
+    fn imports(&mut self, module: &mut Module) -> R {
+        let mut imported: HashSet<String> = HashSet::new();
+        for d in &module.prolog {
+            let PrologDecl::ModuleImport {
+                uri,
+                locations,
+                span,
+                ..
+            } = d
+            else {
+                continue;
+            };
+            let uri = &collapse(uri);
+            if uri.is_empty() {
+                return err("XQST0088", *span, "a module namespace must not be empty");
+            }
+            if !imported.insert(uri.clone()) {
+                return err(
+                    "XQST0047",
+                    *span,
+                    format!("the module '{uri}' is imported twice"),
+                );
+            }
+            let exports = load_library(self.g, uri, locations, *span)?;
+            // A module may import its own namespace; its own declarations
+            // are already known.
+            for (n, arity, s, _) in exports.functions.into_iter().filter(|f| f.3 != self.file) {
+                let arities = self.functions.entry(n.clone()).or_default();
+                if arities.contains(&arity) {
+                    return err(
+                        "XQST0034",
+                        s,
+                        format!("the function {n}#{arity} is declared twice"),
+                    );
+                }
+                arities.push(arity);
+            }
+            for (n, s, _) in exports.variables.into_iter().filter(|v| v.2 != self.file) {
+                if !self.globals.insert(n.clone()) {
+                    return err(
+                        "XQST0049",
+                        s,
+                        format!("the variable ${} is declared twice", n.local),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn bodies(&mut self, module: &mut Module) -> R {
+        for d in &mut module.prolog {
+            match d {
+                PrologDecl::Variable {
+                    name, ty, value, ..
+                } => {
+                    if let Some(t) = ty {
+                        self.sequence_type(t)?;
+                    }
+                    if let Some(v) = value {
+                        self.initializing = Some(ExpandedName::new(
+                            name.uri.clone().unwrap_or_default(),
+                            name.local.clone(),
+                        ));
+                        let r = self.expr(v);
+                        self.initializing = None;
+                        r?;
+                    }
+                }
+                PrologDecl::ContextItem { value: Some(v), .. } => self.expr(v)?,
+                PrologDecl::Function {
+                    params, ret, body, ..
+                } => {
+                    if let Some(t) = ret {
+                        self.sequence_type(t)?;
+                    }
+                    if let Some(b) = body {
+                        let mark = self.locals.len();
+                        for p in params.iter() {
+                            self.locals.push(name_of(&p.name));
+                        }
+                        let r = self.expr(b);
+                        self.locals.truncate(mark);
+                        r?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(body) = &mut module.body {
+            self.expr(body)?;
+        }
+        Ok(())
+    }
+
+    // ---- types ----
+
+    fn sequence_type(&mut self, t: &mut SequenceType) -> R {
+        match t {
+            SequenceType::Empty => Ok(()),
+            SequenceType::Item(it, _) => self.item_type(it),
+        }
+    }
+
+    fn atomic_type(&self, name: &mut Name) -> R {
+        let n = self.element_name(name)?;
+        let ok = n.ns == ns::XS
+            && matches!(
+                xs_type(&n.local),
+                Some(TypeKind::Atomic | TypeKind::AbstractAtomic)
+            );
+        if ok {
+            Ok(())
+        } else {
+            err(
+                "XPST0051",
+                name.span,
+                format!("{n} is not a known atomic type"),
+            )
+        }
+    }
+
+    fn item_type(&mut self, t: &mut ItemType) -> R {
+        match t {
+            ItemType::Kind(k) => self.kind_test(k),
+            ItemType::AnyItem | ItemType::AnyMap | ItemType::AnyArray => Ok(()),
+            ItemType::Atomic(n) => self.atomic_type(n),
+            ItemType::AnyFunction(annotations) => {
+                self.annotations(annotations, Annotated::FunctionTest)
+            }
+            ItemType::Function {
+                annotations,
+                params,
+                ret,
+            } => {
+                self.annotations(annotations, Annotated::FunctionTest)?;
+                for p in params {
+                    self.sequence_type(p)?;
+                }
+                self.sequence_type(ret)
+            }
+            ItemType::Map(k, v) => {
+                self.atomic_type(k)?;
+                self.sequence_type(v)
+            }
+            ItemType::Array(m) => self.sequence_type(m),
+        }
+    }
+
+    fn type_name(&self, name: &mut Name) -> R {
+        let n = self.element_name(name)?;
+        if n.ns == ns::XS && xs_type(&n.local).is_some() {
+            Ok(())
+        } else {
+            err("XPST0008", name.span, format!("{n} is not a known type"))
+        }
+    }
+
+    fn name_test(&self, test: &mut NameTest, element: bool) -> R {
+        match test {
+            NameTest::Name(n) => {
+                if element {
+                    self.element_name(n)?;
+                } else {
+                    self.plain_name(n)?;
+                }
+            }
+            NameTest::Prefix(p) => {
+                if self.lookup_prefix(p).is_none_or(str::is_empty) {
+                    return err(
+                        "XPST0081",
+                        Span::default(),
+                        format!("namespace prefix '{p}' is not declared"),
+                    );
+                }
+            }
+            NameTest::Any | NameTest::Local(_) | NameTest::Uri(_) => {}
+        }
+        Ok(())
+    }
+
+    fn kind_test(&mut self, k: &mut KindTest) -> R {
+        match k {
+            KindTest::Document(Some(inner)) => self.kind_test(inner),
+            KindTest::Element { name, ty } => {
+                if let Some(n) = name {
+                    self.name_test(n, true)?;
+                }
+                if let Some((t, _)) = ty {
+                    self.type_name(t)?;
+                }
+                Ok(())
+            }
+            KindTest::Attribute { name, ty } => {
+                if let Some(n) = name {
+                    self.name_test(n, false)?;
+                }
+                if let Some(t) = ty {
+                    self.type_name(t)?;
+                }
+                Ok(())
+            }
+            KindTest::SchemaElement(n) => {
+                let e = self.element_name(n)?;
+                err(
+                    "XPST0008",
+                    n.span,
+                    format!("no element declaration for {e} is in scope"),
+                )
+            }
+            KindTest::SchemaAttribute(n) => {
+                let e = self.plain_name(n)?;
+                err(
+                    "XPST0008",
+                    n.span,
+                    format!("no attribute declaration for {e} is in scope"),
+                )
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn cast_target(&self, t: &mut SingleType) -> R {
+        let n = self.element_name(&mut t.name)?;
+        let kind = if n.ns == ns::XS {
+            xs_type(&n.local)
+        } else {
+            None
+        };
+        match kind {
+            Some(TypeKind::Atomic | TypeKind::List) => Ok(()),
+            Some(TypeKind::AbstractAtomic | TypeKind::AnySimple) => err(
+                "XPST0080",
+                t.name.span,
+                format!("cannot cast to the abstract type {n}"),
+            ),
+            Some(TypeKind::Complex) | None => err(
+                if self.xquery { "XQST0052" } else { "XPST0051" },
+                t.name.span,
+                format!("{n} is not a known simple type"),
+            ),
+        }
+    }
+
+    // ---- functions and variables ----
+
+    fn check_function(&self, n: &ExpandedName, arity: usize, span: Span) -> R {
+        if n.ns == ns::XS {
+            let constructor = matches!(xs_type(&n.local), Some(TypeKind::Atomic | TypeKind::List));
+            if constructor && arity == 1 {
+                return Ok(());
+            }
+        } else if let Some(arities) = self.functions.get(n) {
+            if arities.contains(&arity) {
+                return Ok(());
+            }
+        } else if urdr_xq_functions::lookup(&n.ns, &n.local, self.ctx().version)
+            .is_some_and(|f| f.accepts(arity))
+        {
+            return Ok(());
+        }
+        err(
+            "XPST0017",
+            span,
+            format!("no function {n} with {arity} argument(s)"),
+        )
+    }
+
+    fn check_variable(&self, name: &mut Name) -> R {
+        let n = self.plain_name(name)?;
+        let ok = self.locals.iter().rev().any(|v| *v == n)
+            || (self.globals.contains(&n) && self.initializing.as_ref() != Some(&n));
+        if ok {
+            Ok(())
+        } else {
+            err(
+                "XPST0008",
+                name.span,
+                format!("the variable ${} is not declared", n.local),
+            )
+        }
+    }
+
+    fn bind(&mut self, name: &mut Name) -> R<ExpandedName> {
+        let n = self.plain_name(name)?;
+        self.locals.push(n.clone());
+        if let Some(f) = self.flwor_vars.last_mut() {
+            f.push(n.clone());
+        }
+        Ok(n)
+    }
+
+    fn collation(&self, uri: &str, span: Span) -> R {
+        if self.known_collation(uri) {
+            Ok(())
+        } else {
+            err("XQST0076", span, format!("unknown collation '{uri}'"))
+        }
+    }
+
+    // ---- expressions ----
+
+    fn exprs(&mut self, es: &mut [Expr]) -> R {
+        for e in es {
+            self.expr(e)?;
+        }
+        Ok(())
+    }
+
+    fn opt(&mut self, e: &mut Option<Box<Expr>>) -> R {
+        match e {
+            Some(e) => self.expr(e),
+            None => Ok(()),
+        }
+    }
+
+    fn args(&mut self, args: &mut [Argument]) -> R {
+        for a in args {
+            if let Argument::Expr(e) = a {
+                self.expr(e)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn scoped<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let mark = self.locals.len();
+        let r = f(self);
+        self.locals.truncate(mark);
+        r
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn expr(&mut self, e: &mut Expr) -> R {
+        let span = e.span;
+        match &mut e.kind {
+            ExprKind::Sequence(items) | ExprKind::SquareArray(items) => self.exprs(items),
+            ExprKind::Literal(_) | ExprKind::ContextItem | ExprKind::DirComment(_) => Ok(()),
+            ExprKind::DirPi { .. } => Ok(()),
+            ExprKind::VarRef(name) => self.check_variable(name),
+            ExprKind::FunctionCall { name, args } => {
+                let n = self.function_name(name)?;
+                self.check_function(&n, args.len(), name.span)?;
+                self.args(args)
+            }
+            ExprKind::NamedFunctionRef { name, arity } => {
+                let n = self.function_name(name)?;
+                let arity = arity.parse::<usize>().unwrap_or(usize::MAX);
+                self.check_function(&n, arity, name.span)
+            }
+            ExprKind::InlineFunction {
+                annotations,
+                params,
+                ret,
+                body,
+            } => {
+                self.annotations(annotations, Annotated::InlineFunction)?;
+                let mut seen = HashSet::new();
+                for p in params.iter_mut() {
+                    let pn = self.plain_name(&mut p.name)?;
+                    if !seen.insert(pn.clone()) {
+                        return err(
+                            "XQST0039",
+                            p.name.span,
+                            format!("the parameter ${} is declared twice", pn.local),
+                        );
+                    }
+                    if let Some(t) = &mut p.ty {
+                        self.sequence_type(t)?;
+                    }
+                }
+                if let Some(t) = ret {
+                    self.sequence_type(t)?;
+                }
+                let names: Vec<ExpandedName> = params.iter().map(|p| name_of(&p.name)).collect();
+                self.scoped(|a| {
+                    a.locals.extend(names);
+                    let saved = std::mem::take(&mut a.flwor_vars);
+                    let r = a.opt(body);
+                    a.flwor_vars = saved;
+                    r
+                })
+            }
+            ExprKind::Map(entries) => {
+                for (k, v) in entries {
+                    self.expr(k)?;
+                    self.expr(v)?;
+                }
+                Ok(())
+            }
+            ExprKind::CurlyArray(body)
+            | ExprKind::Ordered(body)
+            | ExprKind::Unordered(body)
+            | ExprKind::CompDocument(body)
+            | ExprKind::CompText(body)
+            | ExprKind::CompComment(body) => self.opt(body),
+            ExprKind::UnaryLookup(k) => self.key(k),
+            ExprKind::Lookup { base, key } => {
+                self.expr(base)?;
+                self.key(key)
+            }
+            ExprKind::Filter { base, predicate } => {
+                self.expr(base)?;
+                self.expr(predicate)
+            }
+            ExprKind::DynamicCall { base, args } => {
+                self.expr(base)?;
+                self.args(args)
+            }
+            ExprKind::Path { steps, .. } => {
+                for s in steps {
+                    match &mut s.kind {
+                        StepKind::Axis {
+                            axis,
+                            test,
+                            predicates,
+                        } => {
+                            match test {
+                                NodeTest::Name(t) => self.name_test(
+                                    t,
+                                    !matches!(axis, Axis::Attribute | Axis::Namespace),
+                                )?,
+                                NodeTest::Kind(k) => self.kind_test(k)?,
+                            }
+                            self.exprs(predicates)?;
+                        }
+                        StepKind::Expr(e) => self.expr(e)?,
+                    }
+                }
+                Ok(())
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.expr(lhs)?;
+                self.expr(rhs)
+            }
+            ExprKind::Unary { expr, .. } => self.expr(expr),
+            ExprKind::Arrow { base, target, args } => {
+                self.expr(base)?;
+                match target {
+                    ArrowTarget::Name(name) => {
+                        let n = self.function_name(name)?;
+                        self.check_function(&n, args.len() + 1, name.span)?;
+                    }
+                    ArrowTarget::Expr(e) => self.expr(e)?,
+                }
+                self.args(args)
+            }
+            ExprKind::InstanceOf(x, t) | ExprKind::TreatAs(x, t) => {
+                self.expr(x)?;
+                self.sequence_type(t)
+            }
+            ExprKind::CastableAs(x, t) | ExprKind::CastAs(x, t) => {
+                self.expr(x)?;
+                self.cast_target(t)
+            }
+            ExprKind::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                self.expr(cond)?;
+                self.expr(then)?;
+                self.expr(otherwise)
+            }
+            ExprKind::Switch {
+                operand,
+                cases,
+                default,
+            } => {
+                self.expr(operand)?;
+                for c in cases {
+                    self.exprs(&mut c.operands)?;
+                    self.expr(&mut c.ret)?;
+                }
+                self.expr(default)
+            }
+            ExprKind::Typeswitch {
+                operand,
+                cases,
+                default_var,
+                default,
+            } => {
+                self.expr(operand)?;
+                for c in cases {
+                    for t in &mut c.types {
+                        self.sequence_type(t)?;
+                    }
+                    let var = &mut c.var;
+                    let ret = &mut c.ret;
+                    self.scoped(|a| {
+                        if let Some(v) = var {
+                            let n = a.plain_name(v)?;
+                            a.locals.push(n);
+                        }
+                        a.expr(ret)
+                    })?;
+                }
+                self.scoped(|a| {
+                    if let Some(v) = default_var {
+                        let n = a.plain_name(v)?;
+                        a.locals.push(n);
+                    }
+                    a.expr(default)
+                })
+            }
+            ExprKind::Quantified {
+                bindings,
+                satisfies,
+                ..
+            } => self.scoped(|a| {
+                for (v, t, x) in bindings.iter_mut() {
+                    if let Some(t) = t {
+                        a.sequence_type(t)?;
+                    }
+                    a.expr(x)?;
+                    let n = a.plain_name(v)?;
+                    a.locals.push(n);
+                }
+                a.expr(satisfies)
+            }),
+            ExprKind::Flwor { clauses, ret } => self.scoped(|a| {
+                a.flwor_vars.push(Vec::new());
+                let r = a.flwor(clauses, ret);
+                a.flwor_vars.pop();
+                r
+            }),
+            ExprKind::TryCatch { body, catches } => {
+                self.opt(body)?;
+                for c in catches {
+                    for t in &mut c.tests {
+                        self.name_test(t, false)?;
+                    }
+                    let b = &mut c.body;
+                    self.scoped(|a| {
+                        for local in [
+                            "code",
+                            "description",
+                            "value",
+                            "module",
+                            "line-number",
+                            "column-number",
+                            "additional",
+                        ] {
+                            a.locals.push(ExpandedName::new(ns::ERR, local));
+                        }
+                        a.expr(b)
+                    })?;
+                }
+                Ok(())
+            }
+            ExprKind::Extension { pragmas, body } => {
+                for p in pragmas.iter_mut() {
+                    self.plain_name(&mut p.name)?;
+                }
+                match body {
+                    Some(b) => self.expr(b),
+                    None => err(
+                        "XQST0079",
+                        span,
+                        "no pragma is recognized and the extension expression has no body",
+                    ),
+                }
+            }
+            ExprKind::Validate { mode, body } => {
+                if let ValidationMode::Type(n) = mode {
+                    self.element_name(n)?;
+                }
+                self.expr(body)
+            }
+            ExprKind::StringConstructor(parts) => {
+                for p in parts {
+                    if let StringPart::Interpolation(e) = p {
+                        self.opt(e)?;
+                    }
+                }
+                Ok(())
+            }
+            ExprKind::DirElement {
+                name,
+                attributes,
+                content,
+            } => self.dir_element(name, attributes, content),
+            ExprKind::CompElement(name, body) => {
+                match name {
+                    CompName::Name(n) => {
+                        self.element_name(n)?;
+                    }
+                    CompName::Expr(e) => self.expr(e)?,
+                }
+                self.opt(body)
+            }
+            ExprKind::CompAttribute(name, body) => {
+                match name {
+                    CompName::Name(n) => {
+                        self.plain_name(n)?;
+                    }
+                    CompName::Expr(e) => self.expr(e)?,
+                }
+                self.opt(body)
+            }
+            ExprKind::CompNamespace(name, body) | ExprKind::CompPi(name, body) => {
+                match name {
+                    CompName::Name(n) => {
+                        // An NCName: there is nothing to resolve.
+                        n.uri.get_or_insert_with(String::new);
+                    }
+                    CompName::Expr(e) => self.expr(e)?,
+                }
+                self.opt(body)
+            }
+        }
+    }
+
+    fn key(&mut self, k: &mut KeySpecifier) -> R {
+        match k {
+            KeySpecifier::Expr(e) => self.expr(e),
+            _ => Ok(()),
+        }
+    }
+
+    fn flwor(&mut self, clauses: &mut [Clause], ret: &mut Expr) -> R {
+        for c in clauses {
+            match c {
+                Clause::For(bindings) => {
+                    for b in bindings {
+                        if let Some(t) = &mut b.ty {
+                            self.sequence_type(t)?;
+                        }
+                        self.expr(&mut b.expr)?;
+                        let v = self.bind(&mut b.var)?;
+                        if let Some(p) = &mut b.position {
+                            let pn = self.bind(p)?;
+                            if pn == v {
+                                return err(
+                                    "XQST0089",
+                                    p.span,
+                                    format!(
+                                        "the positional variable has the same name as ${}",
+                                        v.local
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+                Clause::Let(bindings) => {
+                    for b in bindings {
+                        if let Some(t) = &mut b.ty {
+                            self.sequence_type(t)?;
+                        }
+                        self.expr(&mut b.expr)?;
+                        self.bind(&mut b.var)?;
+                    }
+                }
+                Clause::Window(w) => self.window(w)?,
+                Clause::Where(e) => self.expr(e)?,
+                Clause::GroupBy(specs) => {
+                    for s in specs {
+                        if let Some(t) = &mut s.ty {
+                            self.sequence_type(t)?;
+                        }
+                        if let Some(c) = &s.collation {
+                            self.collation(c, s.var.span)?;
+                        }
+                        match &mut s.expr {
+                            Some(e) => {
+                                self.expr(e)?;
+                                self.bind(&mut s.var)?;
+                            }
+                            None => {
+                                let n = self.plain_name(&mut s.var)?;
+                                let bound = self.flwor_vars.last().is_some_and(|f| f.contains(&n));
+                                if !bound {
+                                    return err(
+                                        "XQST0094",
+                                        s.var.span,
+                                        format!(
+                                            "${} is not bound by this FLWOR expression",
+                                            n.local
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                Clause::OrderBy { specs, .. } => {
+                    for s in specs {
+                        self.expr(&mut s.expr)?;
+                        if let Some(c) = &s.collation {
+                            self.collation(c, s.expr.span)?;
+                        }
+                    }
+                }
+                Clause::Count(v) => {
+                    self.bind(v)?;
+                }
+            }
+        }
+        self.expr(ret)
+    }
+
+    fn window(&mut self, w: &mut WindowClause) -> R {
+        if let Some(t) = &mut w.ty {
+            self.sequence_type(t)?;
+        }
+        self.expr(&mut w.expr)?;
+        let mut names: Vec<(ExpandedName, Span)> = Vec::new();
+        let mut cond_names = |a: &Self, c: &mut WindowCondition| -> R<Vec<ExpandedName>> {
+            let mut out = Vec::new();
+            for v in [
+                &mut c.current,
+                &mut c.position,
+                &mut c.previous,
+                &mut c.next,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let n = a.plain_name(v)?;
+                if names.iter().any(|(m, _)| *m == n) {
+                    return err(
+                        "XQST0103",
+                        v.span,
+                        format!("the window variable ${} is bound twice", n.local),
+                    );
+                }
+                names.push((n.clone(), v.span));
+                out.push(n);
+            }
+            Ok(out)
+        };
+        let window_var = self.plain_name(&mut w.var)?;
+        let start_vars = cond_names(self, &mut w.start)?;
+        let end_vars = match &mut w.end {
+            Some((_, c)) => cond_names(self, c)?,
+            None => Vec::new(),
+        };
+        if names.iter().any(|(n, _)| *n == window_var) {
+            return err(
+                "XQST0103",
+                w.var.span,
+                format!("the window variable ${} is bound twice", window_var.local),
+            );
+        }
+        let mark = self.locals.len();
+        self.locals.extend(start_vars.iter().cloned());
+        let r = self.expr(&mut w.start.when);
+        if r.is_ok() {
+            if let Some((_, c)) = &mut w.end {
+                self.locals.extend(end_vars.iter().cloned());
+                let r2 = self.expr(&mut c.when);
+                self.locals.truncate(mark);
+                r2?;
+            }
+        }
+        self.locals.truncate(mark);
+        r?;
+        for n in start_vars.into_iter().chain(end_vars) {
+            self.locals.push(n.clone());
+            if let Some(f) = self.flwor_vars.last_mut() {
+                f.push(n);
+            }
+        }
+        self.bind(&mut w.var)?;
+        Ok(())
+    }
+
+    fn dir_element(
+        &mut self,
+        name: &mut Name,
+        attributes: &mut [DirAttribute],
+        content: &mut [DirContent],
+    ) -> R {
+        let mut frame: Vec<(String, String)> = Vec::new();
+        let mut default: Option<String> = None;
+        let mut declared_prefixes: HashSet<String> = HashSet::new();
+        let mut default_declared = false;
+        for a in attributes.iter() {
+            let n = &a.name;
+            let is_default = n.prefix.is_none() && n.uri.is_none() && n.local == "xmlns";
+            let is_prefixed = n.prefix.as_deref() == Some("xmlns");
+            if !is_default && !is_prefixed {
+                continue;
+            }
+            let mut value = String::new();
+            for p in &a.value {
+                match p {
+                    DirAttrPart::Text(t) | DirAttrPart::Ref(t) => value.push_str(t),
+                    DirAttrPart::Enclosed(_) => {
+                        return err(
+                            "XQST0022",
+                            n.span,
+                            "a namespace declaration attribute must be a literal",
+                        );
+                    }
+                }
+            }
+            let uri = collapse(&value);
+            if is_default {
+                if std::mem::replace(&mut default_declared, true) {
+                    return err(
+                        "XQST0071",
+                        n.span,
+                        "the default namespace is declared twice",
+                    );
+                }
+                if uri == ns::XML || uri == ns::XMLNS {
+                    return err(
+                        "XQST0070",
+                        n.span,
+                        format!("'{uri}' cannot be a default namespace"),
+                    );
+                }
+                default = Some(uri);
+            } else {
+                let prefix = n.local.clone();
+                if !declared_prefixes.insert(prefix.clone()) {
+                    return err(
+                        "XQST0071",
+                        n.span,
+                        format!("the prefix '{prefix}' is declared twice"),
+                    );
+                }
+                if prefix == "xmlns" || (prefix == "xml") != (uri == ns::XML) || uri == ns::XMLNS {
+                    return err(
+                        "XQST0070",
+                        n.span,
+                        format!("the prefix '{prefix}' cannot be bound to '{uri}'"),
+                    );
+                }
+                if uri.is_empty() {
+                    return err(
+                        "XQST0085",
+                        n.span,
+                        format!("the prefix '{prefix}' cannot be undeclared"),
+                    );
+                }
+                frame.push((prefix, uri));
+            }
+        }
+        self.ns_frames.push(frame);
+        if let Some(d) = &default {
+            self.default_element.push(d.clone());
+        }
+        let r = self.dir_element_inner(name, attributes, content);
+        if default.is_some() {
+            self.default_element.pop();
+        }
+        self.ns_frames.pop();
+        r
+    }
+
+    fn dir_element_inner(
+        &mut self,
+        name: &mut Name,
+        attributes: &mut [DirAttribute],
+        content: &mut [DirContent],
+    ) -> R {
+        self.element_name(name)?;
+        let mut seen: HashSet<ExpandedName> = HashSet::new();
+        for a in attributes.iter_mut() {
+            let n = &mut a.name;
+            if (n.prefix.is_none() && n.uri.is_none() && n.local == "xmlns")
+                || n.prefix.as_deref() == Some("xmlns")
+            {
+                n.uri = Some(ns::XMLNS.into());
+                continue;
+            }
+            let en = self.plain_name(n)?;
+            if !seen.insert(en.clone()) {
+                return err(
+                    "XQST0040",
+                    a.name.span,
+                    format!("the attribute {en} appears twice"),
+                );
+            }
+            for p in &mut a.value {
+                if let DirAttrPart::Enclosed(e) = p {
+                    self.opt(e)?;
+                }
+            }
+        }
+        for c in content {
+            match c {
+                DirContent::Enclosed(e) => self.opt(e)?,
+                DirContent::Constructor(e) => self.expr(e)?,
+                DirContent::Text(_) | DirContent::Ref(_) | DirContent::CData(_) => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Annotated {
+    Function,
+    Variable,
+    InlineFunction,
+    FunctionTest,
+}
+
+fn is_private(annotations: &[Annotation]) -> bool {
+    annotations
+        .iter()
+        .any(|a| a.name.uri.as_deref() == Some(ns::XQUERY) && a.name.local == "private")
+}
+
+/// The expanded name of an already resolved name.
+fn name_of(name: &Name) -> ExpandedName {
+    ExpandedName::new(name.uri.clone().unwrap_or_default(), name.local.clone())
+}
+
+/// Loads, parses and analyzes the library modules for `namespace`.
+fn load_library(
+    g: &mut Global<'_>,
+    namespace: &str,
+    locations: &[String],
+    span: Span,
+) -> R<Exports> {
+    if let Some(e) = g.modules.get(namespace) {
+        return Ok(e.clone());
+    }
+    let sources = g.resolver.resolve(namespace, locations);
+    if sources.is_empty() {
+        return err(
+            "XQST0059",
+            span,
+            format!("no module with namespace '{namespace}' was found"),
+        );
+    }
+    g.modules.insert(namespace.to_owned(), Exports::default());
+    // All files for the namespace are declared before any is analyzed
+    // further, since they may refer to each other.
+    let mut modules = Vec::new();
+    for src in sources {
+        let options = ParseOptions {
+            language: Language::XQuery,
+            version: g.ctx.version,
+        };
+        let module = parse(&src, options).map_err(|e| StaticError::from(e).in_module(namespace))?;
+        let Some(decl) = &module.module_decl else {
+            return err(
+                "XQST0059",
+                span,
+                format!("the module found for '{namespace}' is not a library module"),
+            );
+        };
+        let declared = collapse(&decl.uri);
+        if declared.is_empty() {
+            return Err(StaticError::new(
+                "XQST0088",
+                "a module namespace must not be empty",
+                decl.span,
+            )
+            .in_module(namespace));
+        }
+        if !valid_uri(&declared) {
+            return err("XQST0046", span, format!("'{declared}' is not a valid URI"));
+        }
+        g.files += 1;
+        modules.push((module, declared, g.files));
+    }
+    for (module, declared, file) in &mut modules {
+        let exports = ModuleAnalyzer::new(g, Some(declared.clone()), *file)
+            .declare(module)
+            .map_err(|e| e.in_module(declared))?;
+        let entry = g.modules.entry(declared.clone()).or_default();
+        entry.functions.extend(exports.functions);
+        entry.variables.extend(exports.variables);
+    }
+    for (module, declared, file) in &mut modules {
+        let mut a = ModuleAnalyzer::new(g, Some(declared.clone()), *file);
+        a.declare(module).map_err(|e| e.in_module(declared))?;
+        a.finish(module).map_err(|e| e.in_module(declared))?;
+    }
+    // Errors inside a module are reported before a namespace mismatch.
+    if let Some((_, declared, _)) = modules.iter().find(|(_, d, _)| d != namespace) {
+        return err(
+            "XQST0059",
+            span,
+            format!("the module found for '{namespace}' has namespace '{declared}'"),
+        );
+    }
+    Ok(g.modules.get(namespace).cloned().unwrap_or_default())
+}
+
+/// Checks the properties of one decimal-format declaration.
+fn check_decimal_format(properties: &[(String, String)], span: Span) -> R {
+    let mut seen = HashSet::new();
+    let mut values: HashMap<&str, &str> = HashMap::new();
+    for (k, v) in properties {
+        if !seen.insert(k.as_str()) {
+            return err("XQST0114", span, format!("the property {k} is given twice"));
+        }
+        values.insert(k.as_str(), v.as_str());
+    }
+    let single = |key: &str, default: char| -> R<char> {
+        match values.get(key) {
+            None => Ok(default),
+            Some(v) => {
+                let mut cs = v.chars();
+                match (cs.next(), cs.next()) {
+                    (Some(c), None) => Ok(c),
+                    _ => err(
+                        "XQST0097",
+                        span,
+                        format!("{key} must be a single character, not '{v}'"),
+                    ),
+                }
+            }
+        }
+    };
+    let zero = single("zero-digit", '0')?;
+    if !ZERO_DIGITS.contains(&u32::from(zero)) {
+        return err(
+            "XQST0097",
+            span,
+            format!("'{zero}' is not a digit with value zero"),
+        );
+    }
+    single("minus-sign", '-')?;
+    let mut picture = vec![
+        single("decimal-separator", '.')?,
+        single("grouping-separator", ',')?,
+        single("percent", '%')?,
+        single("per-mille", '\u{2030}')?,
+        single("digit", '#')?,
+        single("pattern-separator", ';')?,
+        single("exponent-separator", 'e')?,
+    ];
+    picture.extend((0..10).filter_map(|i| char::from_u32(u32::from(zero) + i)));
+    let mut distinct = HashSet::new();
+    for c in picture {
+        if !distinct.insert(c) {
+            return err(
+                "XQST0098",
+                span,
+                format!("'{c}' is used for more than one decimal-format property"),
+            );
+        }
+    }
+    Ok(())
+}

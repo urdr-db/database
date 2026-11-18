@@ -1,0 +1,353 @@
+//! Signatures of the built-in functions.
+//!
+//! The table lists every function of *XPath and XQuery Functions and
+//! Operators 3.1* in the `fn`, `math`, `map` and `array` namespaces, with
+//! the arities it accepts. It was generated from the specification's
+//! `function-catalog.xml` (W3C `qtspecs` repository); `op:` operators are
+//! not callable and are left out. Constructor functions for atomic types
+//! (`xs:integer(...)`) depend on the in-scope schema types and are resolved
+//! by static analysis, not here.
+//!
+//! Each entry records the language version it first appears in, so a query
+//! only sees functions of its own version.
+
+use urdr_xq_syntax::Version;
+
+/// The namespaces built-in functions live in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Namespace {
+    /// `http://www.w3.org/2005/xpath-functions`
+    Fn,
+    /// `http://www.w3.org/2005/xpath-functions/math`
+    Math,
+    /// `http://www.w3.org/2005/xpath-functions/map`
+    Map,
+    /// `http://www.w3.org/2005/xpath-functions/array`
+    Array,
+}
+
+impl Namespace {
+    /// The namespace URI.
+    #[must_use]
+    pub fn uri(self) -> &'static str {
+        match self {
+            Namespace::Fn => "http://www.w3.org/2005/xpath-functions",
+            Namespace::Math => "http://www.w3.org/2005/xpath-functions/math",
+            Namespace::Map => "http://www.w3.org/2005/xpath-functions/map",
+            Namespace::Array => "http://www.w3.org/2005/xpath-functions/array",
+        }
+    }
+
+    /// The namespace with this URI, if built-in functions live there.
+    #[must_use]
+    pub fn from_uri(uri: &str) -> Option<Namespace> {
+        [
+            Namespace::Fn,
+            Namespace::Math,
+            Namespace::Map,
+            Namespace::Array,
+        ]
+        .into_iter()
+        .find(|ns| ns.uri() == uri)
+    }
+}
+
+/// One built-in function: a name and the arities it accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltinFunction {
+    /// Namespace of the function name.
+    pub namespace: Namespace,
+    /// Local part of the function name.
+    pub local: &'static str,
+    /// Bit `n` is set when the function accepts exactly `n` arguments.
+    arities: u32,
+    /// Accepts this many arguments or more (`fn:concat`).
+    variadic_from: Option<u8>,
+    /// The language version the function first appears in.
+    pub since: Version,
+}
+
+impl BuiltinFunction {
+    /// Whether the function accepts `arity` arguments.
+    #[must_use]
+    pub fn accepts(&self, arity: usize) -> bool {
+        self.variadic_from
+            .is_some_and(|min| arity >= usize::from(min))
+            || (arity < 32 && self.arities & (1 << arity) != 0)
+    }
+
+    /// Whether the function exists in `version`.
+    #[must_use]
+    pub fn available_in(&self, version: Version) -> bool {
+        version >= self.since
+    }
+}
+
+const fn sig(
+    namespace: Namespace,
+    local: &'static str,
+    arities: u32,
+    variadic_from: Option<u8>,
+) -> BuiltinFunction {
+    BuiltinFunction {
+        namespace,
+        local,
+        arities,
+        variadic_from,
+        since: Version::V3_1,
+    }
+}
+
+/// Looks up a built-in function by expanded name, in the given language
+/// version. Returns it whatever its arity; check [`BuiltinFunction::accepts`].
+#[must_use]
+pub fn lookup(
+    namespace_uri: &str,
+    local: &str,
+    version: Version,
+) -> Option<&'static BuiltinFunction> {
+    let ns = Namespace::from_uri(namespace_uri)?;
+    FUNCTIONS
+        .binary_search_by(|f| (f.namespace, f.local).cmp(&(ns, local)))
+        .ok()
+        .map(|i| &FUNCTIONS[i])
+        .filter(|f| f.available_in(version))
+}
+
+/// Every built-in function, sorted by namespace and local name.
+pub static FUNCTIONS: &[BuiltinFunction] = &[
+    sig(Namespace::Fn, "QName", 0b100, None),
+    sig(Namespace::Fn, "abs", 0b10, None),
+    sig(Namespace::Fn, "adjust-date-to-timezone", 0b110, None),
+    sig(Namespace::Fn, "adjust-dateTime-to-timezone", 0b110, None),
+    sig(Namespace::Fn, "adjust-time-to-timezone", 0b110, None),
+    sig(Namespace::Fn, "analyze-string", 0b1100, None),
+    sig(Namespace::Fn, "apply", 0b100, None),
+    sig(Namespace::Fn, "available-environment-variables", 0b1, None),
+    sig(Namespace::Fn, "avg", 0b10, None),
+    sig(Namespace::Fn, "base-uri", 0b11, None),
+    sig(Namespace::Fn, "boolean", 0b10, None),
+    sig(Namespace::Fn, "ceiling", 0b10, None),
+    sig(Namespace::Fn, "codepoint-equal", 0b100, None),
+    sig(Namespace::Fn, "codepoints-to-string", 0b10, None),
+    sig(Namespace::Fn, "collation-key", 0b110, None),
+    sig(Namespace::Fn, "collection", 0b11, None),
+    sig(Namespace::Fn, "compare", 0b1100, None),
+    sig(Namespace::Fn, "concat", 0b100, Some(2)),
+    sig(Namespace::Fn, "contains", 0b1100, None),
+    sig(Namespace::Fn, "contains-token", 0b1100, None),
+    sig(Namespace::Fn, "count", 0b10, None),
+    sig(Namespace::Fn, "current-date", 0b1, None),
+    sig(Namespace::Fn, "current-dateTime", 0b1, None),
+    sig(Namespace::Fn, "current-time", 0b1, None),
+    sig(Namespace::Fn, "data", 0b11, None),
+    sig(Namespace::Fn, "dateTime", 0b100, None),
+    sig(Namespace::Fn, "day-from-date", 0b10, None),
+    sig(Namespace::Fn, "day-from-dateTime", 0b10, None),
+    sig(Namespace::Fn, "days-from-duration", 0b10, None),
+    sig(Namespace::Fn, "deep-equal", 0b1100, None),
+    sig(Namespace::Fn, "default-collation", 0b1, None),
+    sig(Namespace::Fn, "default-language", 0b1, None),
+    sig(Namespace::Fn, "distinct-values", 0b110, None),
+    sig(Namespace::Fn, "doc", 0b10, None),
+    sig(Namespace::Fn, "doc-available", 0b10, None),
+    sig(Namespace::Fn, "document-uri", 0b11, None),
+    sig(Namespace::Fn, "element-with-id", 0b110, None),
+    sig(Namespace::Fn, "empty", 0b10, None),
+    sig(Namespace::Fn, "encode-for-uri", 0b10, None),
+    sig(Namespace::Fn, "ends-with", 0b1100, None),
+    sig(Namespace::Fn, "environment-variable", 0b10, None),
+    sig(Namespace::Fn, "error", 0b1111, None),
+    sig(Namespace::Fn, "escape-html-uri", 0b10, None),
+    sig(Namespace::Fn, "exactly-one", 0b10, None),
+    sig(Namespace::Fn, "exists", 0b10, None),
+    sig(Namespace::Fn, "false", 0b1, None),
+    sig(Namespace::Fn, "filter", 0b100, None),
+    sig(Namespace::Fn, "floor", 0b10, None),
+    sig(Namespace::Fn, "fold-left", 0b1000, None),
+    sig(Namespace::Fn, "fold-right", 0b1000, None),
+    sig(Namespace::Fn, "for-each", 0b100, None),
+    sig(Namespace::Fn, "for-each-pair", 0b1000, None),
+    sig(Namespace::Fn, "format-date", 0b100100, None),
+    sig(Namespace::Fn, "format-dateTime", 0b100100, None),
+    sig(Namespace::Fn, "format-integer", 0b1100, None),
+    sig(Namespace::Fn, "format-number", 0b1100, None),
+    sig(Namespace::Fn, "format-time", 0b100100, None),
+    sig(Namespace::Fn, "function-arity", 0b10, None),
+    sig(Namespace::Fn, "function-lookup", 0b100, None),
+    sig(Namespace::Fn, "function-name", 0b10, None),
+    sig(Namespace::Fn, "generate-id", 0b11, None),
+    sig(Namespace::Fn, "has-children", 0b11, None),
+    sig(Namespace::Fn, "head", 0b10, None),
+    sig(Namespace::Fn, "hours-from-dateTime", 0b10, None),
+    sig(Namespace::Fn, "hours-from-duration", 0b10, None),
+    sig(Namespace::Fn, "hours-from-time", 0b10, None),
+    sig(Namespace::Fn, "id", 0b110, None),
+    sig(Namespace::Fn, "idref", 0b110, None),
+    sig(Namespace::Fn, "implicit-timezone", 0b1, None),
+    sig(Namespace::Fn, "in-scope-prefixes", 0b10, None),
+    sig(Namespace::Fn, "index-of", 0b1100, None),
+    sig(Namespace::Fn, "innermost", 0b10, None),
+    sig(Namespace::Fn, "insert-before", 0b1000, None),
+    sig(Namespace::Fn, "iri-to-uri", 0b10, None),
+    sig(Namespace::Fn, "json-doc", 0b110, None),
+    sig(Namespace::Fn, "json-to-xml", 0b110, None),
+    sig(Namespace::Fn, "lang", 0b110, None),
+    sig(Namespace::Fn, "last", 0b1, None),
+    sig(Namespace::Fn, "load-xquery-module", 0b110, None),
+    sig(Namespace::Fn, "local-name", 0b11, None),
+    sig(Namespace::Fn, "local-name-from-QName", 0b10, None),
+    sig(Namespace::Fn, "lower-case", 0b10, None),
+    sig(Namespace::Fn, "matches", 0b1100, None),
+    sig(Namespace::Fn, "max", 0b110, None),
+    sig(Namespace::Fn, "min", 0b110, None),
+    sig(Namespace::Fn, "minutes-from-dateTime", 0b10, None),
+    sig(Namespace::Fn, "minutes-from-duration", 0b10, None),
+    sig(Namespace::Fn, "minutes-from-time", 0b10, None),
+    sig(Namespace::Fn, "month-from-date", 0b10, None),
+    sig(Namespace::Fn, "month-from-dateTime", 0b10, None),
+    sig(Namespace::Fn, "months-from-duration", 0b10, None),
+    sig(Namespace::Fn, "name", 0b11, None),
+    sig(Namespace::Fn, "namespace-uri", 0b11, None),
+    sig(Namespace::Fn, "namespace-uri-for-prefix", 0b100, None),
+    sig(Namespace::Fn, "namespace-uri-from-QName", 0b10, None),
+    sig(Namespace::Fn, "nilled", 0b11, None),
+    sig(Namespace::Fn, "node-name", 0b11, None),
+    sig(Namespace::Fn, "normalize-space", 0b11, None),
+    sig(Namespace::Fn, "normalize-unicode", 0b110, None),
+    sig(Namespace::Fn, "not", 0b10, None),
+    sig(Namespace::Fn, "number", 0b11, None),
+    sig(Namespace::Fn, "one-or-more", 0b10, None),
+    sig(Namespace::Fn, "outermost", 0b10, None),
+    sig(Namespace::Fn, "parse-ietf-date", 0b10, None),
+    sig(Namespace::Fn, "parse-json", 0b110, None),
+    sig(Namespace::Fn, "parse-xml", 0b10, None),
+    sig(Namespace::Fn, "parse-xml-fragment", 0b10, None),
+    sig(Namespace::Fn, "path", 0b11, None),
+    sig(Namespace::Fn, "position", 0b1, None),
+    sig(Namespace::Fn, "prefix-from-QName", 0b10, None),
+    sig(Namespace::Fn, "random-number-generator", 0b11, None),
+    sig(Namespace::Fn, "remove", 0b100, None),
+    sig(Namespace::Fn, "replace", 0b11000, None),
+    sig(Namespace::Fn, "resolve-QName", 0b100, None),
+    sig(Namespace::Fn, "resolve-uri", 0b110, None),
+    sig(Namespace::Fn, "reverse", 0b10, None),
+    sig(Namespace::Fn, "root", 0b11, None),
+    sig(Namespace::Fn, "round", 0b110, None),
+    sig(Namespace::Fn, "round-half-to-even", 0b110, None),
+    sig(Namespace::Fn, "seconds-from-dateTime", 0b10, None),
+    sig(Namespace::Fn, "seconds-from-duration", 0b10, None),
+    sig(Namespace::Fn, "seconds-from-time", 0b10, None),
+    sig(Namespace::Fn, "serialize", 0b110, None),
+    sig(Namespace::Fn, "sort", 0b1110, None),
+    sig(Namespace::Fn, "starts-with", 0b1100, None),
+    sig(Namespace::Fn, "static-base-uri", 0b1, None),
+    sig(Namespace::Fn, "string", 0b11, None),
+    sig(Namespace::Fn, "string-join", 0b110, None),
+    sig(Namespace::Fn, "string-length", 0b11, None),
+    sig(Namespace::Fn, "string-to-codepoints", 0b10, None),
+    sig(Namespace::Fn, "subsequence", 0b1100, None),
+    sig(Namespace::Fn, "substring", 0b1100, None),
+    sig(Namespace::Fn, "substring-after", 0b1100, None),
+    sig(Namespace::Fn, "substring-before", 0b1100, None),
+    sig(Namespace::Fn, "sum", 0b110, None),
+    sig(Namespace::Fn, "tail", 0b10, None),
+    sig(Namespace::Fn, "timezone-from-date", 0b10, None),
+    sig(Namespace::Fn, "timezone-from-dateTime", 0b10, None),
+    sig(Namespace::Fn, "timezone-from-time", 0b10, None),
+    sig(Namespace::Fn, "tokenize", 0b1110, None),
+    sig(Namespace::Fn, "trace", 0b110, None),
+    sig(Namespace::Fn, "transform", 0b10, None),
+    sig(Namespace::Fn, "translate", 0b1000, None),
+    sig(Namespace::Fn, "true", 0b1, None),
+    sig(Namespace::Fn, "unordered", 0b10, None),
+    sig(Namespace::Fn, "unparsed-text", 0b110, None),
+    sig(Namespace::Fn, "unparsed-text-available", 0b110, None),
+    sig(Namespace::Fn, "unparsed-text-lines", 0b110, None),
+    sig(Namespace::Fn, "upper-case", 0b10, None),
+    sig(Namespace::Fn, "uri-collection", 0b11, None),
+    sig(Namespace::Fn, "xml-to-json", 0b110, None),
+    sig(Namespace::Fn, "year-from-date", 0b10, None),
+    sig(Namespace::Fn, "year-from-dateTime", 0b10, None),
+    sig(Namespace::Fn, "years-from-duration", 0b10, None),
+    sig(Namespace::Fn, "zero-or-one", 0b10, None),
+    sig(Namespace::Math, "acos", 0b10, None),
+    sig(Namespace::Math, "asin", 0b10, None),
+    sig(Namespace::Math, "atan", 0b10, None),
+    sig(Namespace::Math, "atan2", 0b100, None),
+    sig(Namespace::Math, "cos", 0b10, None),
+    sig(Namespace::Math, "exp", 0b10, None),
+    sig(Namespace::Math, "exp10", 0b10, None),
+    sig(Namespace::Math, "log", 0b10, None),
+    sig(Namespace::Math, "log10", 0b10, None),
+    sig(Namespace::Math, "pi", 0b1, None),
+    sig(Namespace::Math, "pow", 0b100, None),
+    sig(Namespace::Math, "sin", 0b10, None),
+    sig(Namespace::Math, "sqrt", 0b10, None),
+    sig(Namespace::Math, "tan", 0b10, None),
+    sig(Namespace::Map, "contains", 0b100, None),
+    sig(Namespace::Map, "entry", 0b100, None),
+    sig(Namespace::Map, "find", 0b100, None),
+    sig(Namespace::Map, "for-each", 0b100, None),
+    sig(Namespace::Map, "get", 0b100, None),
+    sig(Namespace::Map, "keys", 0b10, None),
+    sig(Namespace::Map, "merge", 0b110, None),
+    sig(Namespace::Map, "put", 0b1000, None),
+    sig(Namespace::Map, "remove", 0b100, None),
+    sig(Namespace::Map, "size", 0b10, None),
+    sig(Namespace::Array, "append", 0b100, None),
+    sig(Namespace::Array, "filter", 0b100, None),
+    sig(Namespace::Array, "flatten", 0b10, None),
+    sig(Namespace::Array, "fold-left", 0b1000, None),
+    sig(Namespace::Array, "fold-right", 0b1000, None),
+    sig(Namespace::Array, "for-each", 0b100, None),
+    sig(Namespace::Array, "for-each-pair", 0b1000, None),
+    sig(Namespace::Array, "get", 0b100, None),
+    sig(Namespace::Array, "head", 0b10, None),
+    sig(Namespace::Array, "insert-before", 0b1000, None),
+    sig(Namespace::Array, "join", 0b10, None),
+    sig(Namespace::Array, "put", 0b1000, None),
+    sig(Namespace::Array, "remove", 0b100, None),
+    sig(Namespace::Array, "reverse", 0b10, None),
+    sig(Namespace::Array, "size", 0b10, None),
+    sig(Namespace::Array, "sort", 0b1110, None),
+    sig(Namespace::Array, "subarray", 0b1100, None),
+    sig(Namespace::Array, "tail", 0b10, None),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_is_sorted() {
+        for w in FUNCTIONS.windows(2) {
+            assert!(
+                (w[0].namespace, w[0].local) < (w[1].namespace, w[1].local),
+                "{:?} before {:?}",
+                w[0].local,
+                w[1].local
+            );
+        }
+    }
+
+    #[test]
+    fn lookups() {
+        let fn_ns = Namespace::Fn.uri();
+        let concat = lookup(fn_ns, "concat", Version::V3_1).expect("built in");
+        assert!(!concat.accepts(1));
+        assert!(concat.accepts(2) && concat.accepts(40));
+        let substring = lookup(fn_ns, "substring", Version::V3_1).expect("built in");
+        assert!(substring.accepts(2) && substring.accepts(3) && !substring.accepts(4));
+        assert!(
+            lookup(Namespace::Math.uri(), "pi", Version::V3_1)
+                .expect("built in")
+                .accepts(0)
+        );
+        assert!(lookup(Namespace::Map.uri(), "merge", Version::V3_1).is_some());
+        assert!(lookup(Namespace::Array.uri(), "fold-left", Version::V3_1).is_some());
+        assert!(lookup(fn_ns, "no-such-function", Version::V3_1).is_none());
+        assert!(lookup("http://example.com", "concat", Version::V3_1).is_none());
+        assert_eq!(FUNCTIONS.len(), 197);
+    }
+}

@@ -12,3 +12,4 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+urdr-xq-syntax = { path = "../urdr-xq-syntax" }
