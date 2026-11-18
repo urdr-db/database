@@ -797,6 +797,10 @@ version = "0.0.0"
 [[package]]
 name = "urdr-io"
 version = "0.0.0"
+dependencies = [
+ "libc",
+ "urdr-io",
+]
 
 [[package]]
 name = "urdr-nodestore"
