@@ -57,3 +57,13 @@ jobs:
           git -C "$dest" add results
           git -C "$dest" commit -q -m "Benchmark results for ${GITHUB_SHA::12}"
           git -C "$dest" push origin HEAD:refs/heads/bench-results
+      # A live view for the maintainer's chart notebook. Optional: skipped
+      # without the CHARTBOOK_TOKEN secret, and never fails the job.
+      - name: Send to chart notebook
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CHARTBOOK_URL: https://workspaces.rocek.dev/api/data/6afe07a3daab77a0829f9d83
+          CHARTBOOK_TOKEN: ${{ secrets.CHARTBOOK_TOKEN }}
+        run: bash scripts/chartbook.sh bench "$RUNNER_TEMP/results.json"

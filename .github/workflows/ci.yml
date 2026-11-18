@@ -106,6 +106,16 @@ jobs:
           name: qt3-holdout-totals
           path: target/qt3-holdout
           if-no-files-found: ignore
+      # Totals only, for the maintainer's chart notebook, after merges to
+      # main. Skipped without the CHARTBOOK_TOKEN secret; never fails CI.
+      - name: Send to chart notebook
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CHARTBOOK_URL: https://workspaces.rocek.dev/api/data/6afe07a3daab77a0829f9d83
+          CHARTBOOK_TOKEN: ${{ secrets.CHARTBOOK_TOKEN }}
+        run: bash scripts/chartbook.sh qt3 target/qt3-report target/qt3-holdout
 
   msrv:
     name: Minimum supported Rust (1.85)
