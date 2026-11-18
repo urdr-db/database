@@ -1,6 +1,6 @@
 [package]
 name = "urdr-bench"
-description = "Benchmarks (XMark and workload suites)."
+description = "Benchmarks and benchmark data generators (XMark, dictionary, TEI)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

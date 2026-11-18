@@ -1,0 +1,1 @@
+- `urdr-bench`: seeded dictionary and TEI corpus generators shaped like the Haller and Sermo fixtures, with made-up words, 1 MB to 1 GB, and the `urdr-datagen` command to generate corpora and check their ratios (P1-30).
