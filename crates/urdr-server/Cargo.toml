@@ -1,0 +1,18 @@
+[package]
+name = "urdr-server"
+description = "The urdr server binary: TLS listeners, sessions, wire protocol and HTTP front ends."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[[bin]]
+name = "urdr"
+path = "src/main.rs"

@@ -1,0 +1,68 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/urdr-xdm",
+    "crates/urdr-xsd-types",
+    "crates/urdr-xsd-regex",
+    "crates/urdr-collation",
+    "crates/urdr-xml-parse",
+    "crates/urdr-xml-serialize",
+    "crates/urdr-xml-validate",
+    "crates/urdr-storage-api",
+    "crates/urdr-storage-mem",
+    "crates/urdr-storage-page",
+    "crates/urdr-wal",
+    "crates/urdr-bufmgr",
+    "crates/urdr-io",
+    "crates/urdr-txn",
+    "crates/urdr-nodestore",
+    "crates/urdr-index",
+    "crates/urdr-index-vector",
+    "crates/urdr-fulltext",
+    "crates/urdr-catalog",
+    "crates/urdr-xq-syntax",
+    "crates/urdr-xq-analyze",
+    "crates/urdr-xq-plan",
+    "crates/urdr-xq-exec",
+    "crates/urdr-xq-functions",
+    "crates/urdr-xq-update",
+    "crates/urdr-xslt",
+    "crates/urdr-engine",
+    "crates/urdr-security",
+    "crates/urdr-protocol",
+    "crates/urdr-server",
+    "crates/urdr-http-api",
+    "crates/urdr-shell",
+    "crates/urdr-xq-lsp",
+    "crates/urdr-xq-fmt",
+    "crates/urdr-xq-test",
+    "crates/urdr-qt3-runner",
+    "crates/urdr-sim",
+    "crates/urdr-crashtest",
+    "crates/urdr-bench",
+    "crates/urdr-difftest",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MPL-2.0"
+repository = "https://github.com/silencesys/dh--urdr"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
