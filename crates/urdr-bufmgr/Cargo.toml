@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 urdr-io = { path = "../urdr-io" }
 urdr-storage-api = { path = "../urdr-storage-api" }
+urdr-storage-page = { path = "../urdr-storage-page" }
 urdr-wal = { path = "../urdr-wal" }
 
 [target.'cfg(unix)'.dependencies]
@@ -25,4 +26,3 @@ windows-sys = { version = "0.61", features = ["Win32_System_Memory"] }
 [dev-dependencies]
 urdr-sim = { path = "../urdr-sim" }
 urdr-storage-mem = { path = "../urdr-storage-mem" }
-urdr-storage-page = { path = "../urdr-storage-page" }

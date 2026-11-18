@@ -1,0 +1,919 @@
+//! A B+tree on top of the buffer manager, over the node page format of
+//! `urdr_storage_page::node`.
+//!
+//! # Concurrency: optimistic walks that restart
+//!
+//! A walk from the root to a leaf takes no latches: each step reads a page
+//! with [`BufferManager::read`] and checks that the page still covers the
+//! key and sits at the expected level. Between two steps the walk may wait
+//! for a page to be read from disk, and meanwhile another task may split or
+//! free the next page. The fence-key check notices that, and the walk starts
+//! again from the root.
+//!
+//! A change latches only the pages it changes, and only after the walk:
+//! a put latches its leaf; a split pins the page, its parent and the new
+//! page (which may wait), then latches them all without waiting. No latch is
+//! held across an `.await`.
+//!
+//! # Logging
+//!
+//! Every change is logged before it is made (the write-ahead rule):
+//!
+//! - a put or delete is a short [`RecordKind::BTREE_PUT`] or
+//!   [`RecordKind::BTREE_DEL`] note;
+//! - the first time a page changes after a checkpoint, a full image of the
+//!   page is logged first ([`RecordKind::PAGE_IMAGE`]), so a page torn by a
+//!   crash is rebuilt from its image and the notes after it;
+//! - a split or the removal of an empty leaf logs the next state of every
+//!   page it changes in one [`RecordKind::BTREE_PAGES`] record, so recovery
+//!   never sees half of it.
+//!
+//! [`recover`] replays the log into the page store after a crash.
+//!
+//! # Deletes
+//!
+//! Pages are never merged. A leaf that becomes empty is unlinked and freed
+//! when its left neighbour has the same parent and can take over its key
+//! range; otherwise it stays, empty, until inserts reuse it.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use urdr_io::Fs;
+use urdr_storage_api::{
+    Lsn, PAGE_SIZE, PageBuf, PageId, PageType, Result, StorageBackend, StorageError,
+};
+use urdr_storage_page::node::{Node, NodeError, NodeRef};
+use urdr_wal::{RecordKind, Recovered, Wal};
+
+use crate::manager::{BufferManager, PageWrite};
+
+/// Walks that restart more often than this report an error: the tree is
+/// damaged, or a task changes it faster than another can read it.
+const MAX_RESTARTS: u32 = 10_000;
+
+/// Marks a page that was unlinked from its tree; no walk accepts it.
+const DEAD_LEVEL: u8 = 0xff;
+
+const LSN_AT: usize = 16;
+
+fn corrupt(what: impl std::fmt::Display) -> StorageError {
+    StorageError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("B+tree: {what}"),
+    ))
+}
+
+fn node_error(e: NodeError) -> StorageError {
+    match e {
+        NodeError::TooLarge => StorageError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "B+tree: key and value exceed the largest entry a page holds",
+        )),
+        e => corrupt(format!("{e:?}")),
+    }
+}
+
+fn wal_error(e: urdr_wal::WalError) -> StorageError {
+    StorageError::Io(std::io::Error::other(format!("write-ahead log: {e}")))
+}
+
+/// Whether an error means the page was freed (and maybe reused) under a
+/// walk, so the walk should start again.
+fn is_stale(e: &StorageError) -> bool {
+    matches!(
+        e,
+        StorageError::PageNotAllocated(_) | StorageError::PageNotWritten(_)
+    )
+}
+
+fn page_lsn(bytes: &[u8; PAGE_SIZE]) -> Lsn {
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&bytes[LSN_AT..LSN_AT + 8]);
+    Lsn(u64::from_le_bytes(b))
+}
+
+fn is_tree_page(bytes: &[u8]) -> bool {
+    bytes.len() == PAGE_SIZE
+        && (bytes[6] == PageType::BTreeLeaf as u8 || bytes[6] == PageType::BTreeInner as u8)
+}
+
+/// The buffer manager, the log and the checkpoint state shared by every
+/// tree of a database.
+pub struct Trees<B: StorageBackend, F: Fs> {
+    bm: BufferManager<B, Rc<Wal<F>>>,
+    wal: Rc<Wal<F>>,
+    /// Pages last changed before this LSN log a full image on their next
+    /// change. It moves when a checkpoint starts.
+    redo_start: Cell<Lsn>,
+    restarts: Cell<u64>,
+}
+
+impl<B: StorageBackend, F: Fs> std::fmt::Debug for Trees<B, F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Trees")
+            .field("bm", &self.bm)
+            .field("redo_start", &self.redo_start.get())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<B: StorageBackend, F: Fs> Trees<B, F> {
+    /// Trees over `bm`, logging to `wal`. `redo_start` is where recovery
+    /// would start now: [`Recovered::redo_start`] after a reopen, or the
+    /// log's end LSN for a new database.
+    pub fn new(bm: BufferManager<B, Rc<Wal<F>>>, wal: Rc<Wal<F>>, redo_start: Lsn) -> Self {
+        Self {
+            bm,
+            wal,
+            redo_start: Cell::new(redo_start),
+            restarts: Cell::new(0),
+        }
+    }
+
+    /// The buffer manager.
+    pub fn buffers(&self) -> &BufferManager<B, Rc<Wal<F>>> {
+        &self.bm
+    }
+
+    /// Walks that started again because the tree changed under them.
+    pub fn restarts(&self) -> u64 {
+        self.restarts.get()
+    }
+
+    /// Takes a checkpoint: writes every changed page, logs the checkpoint
+    /// and drops the log before it. Pages changed from here on log a full
+    /// image on their first change.
+    pub async fn checkpoint(&self) -> Result<()> {
+        let redo = self.wal.end_lsn();
+        // Before the pages are written: a page changed while they are
+        // written must log its image, or a crash after the checkpoint record
+        // could find it torn with no image to repair it.
+        self.redo_start.set(redo);
+        self.bm.flush_all().await?;
+        self.wal.checkpoint(redo).await.map_err(wal_error)?;
+        self.wal.truncate_before(redo).await.map_err(wal_error)
+    }
+
+    /// Makes every logged change durable.
+    pub async fn flush_log(&self) -> Result<()> {
+        self.wal.flush_all().await.map_err(wal_error)
+    }
+
+    fn append(&self, kind: RecordKind, body: &[u8]) -> Result<Lsn> {
+        self.wal.append(kind, 0, Lsn::ZERO, body).map_err(wal_error)
+    }
+
+    /// Logs a full image of `bytes` as page `id`.
+    fn log_image(&self, id: PageId, bytes: &[u8; PAGE_SIZE]) -> Result<Lsn> {
+        let mut body = Vec::with_capacity(8 + PAGE_SIZE);
+        body.extend_from_slice(&id.0.to_le_bytes());
+        body.extend_from_slice(bytes);
+        self.append(RecordKind::PAGE_IMAGE, &body)
+    }
+
+    /// Logs a note about a change to `page`, preceded by the page's image if
+    /// this is its first change since the checkpoint. Sets the page LSN.
+    fn log_change(
+        &self,
+        page: &mut PageWrite<'_, B, Rc<Wal<F>>>,
+        kind: RecordKind,
+        body: &[u8],
+    ) -> Result<()> {
+        if page_lsn(page.bytes()) < self.redo_start.get() {
+            self.log_image(page.id(), page.bytes())?;
+        }
+        let lsn = self.append(kind, body)?;
+        page.set_lsn(lsn);
+        Ok(())
+    }
+
+    /// Logs the next state of several pages as one record, so recovery
+    /// applies all of them or none, then installs them.
+    fn install(&self, pages: &mut [(&mut Latched<'_, B, F>, &[u8; PAGE_SIZE])]) -> Result<()> {
+        let mut body = Vec::with_capacity(pages.len() * (8 + PAGE_SIZE));
+        for (page, bytes) in pages.iter() {
+            body.extend_from_slice(&page.id().0.to_le_bytes());
+            body.extend_from_slice(&bytes[..]);
+        }
+        let lsn = self.append(RecordKind::BTREE_PAGES, &body)?;
+        for (page, bytes) in pages.iter_mut() {
+            page.bytes_mut().copy_from_slice(&bytes[..]);
+            page.set_lsn(lsn);
+        }
+        Ok(())
+    }
+
+    fn restart(&self, count: &mut u32) -> Result<()> {
+        self.restarts.set(self.restarts.get() + 1);
+        *count += 1;
+        if *count > MAX_RESTARTS {
+            return Err(corrupt("too many restarts; the tree may be damaged"));
+        }
+        Ok(())
+    }
+}
+
+/// A latched page of a tree.
+type Latched<'t, B, F> = PageWrite<'t, B, Rc<Wal<F>>>;
+
+/// Three latched pages that change together.
+type Three<'a, 't, B, F> = (
+    &'a mut Latched<'t, B, F>,
+    &'a mut Latched<'t, B, F>,
+    &'a mut Latched<'t, B, F>,
+);
+
+/// What one step of a walk found.
+enum Step<T> {
+    Down(PageId, u8),
+    Here(T),
+    Restart,
+}
+
+/// Where a walk ended.
+struct Found<T> {
+    /// Pages from the root to the target, inclusive.
+    path: Vec<PageId>,
+    value: T,
+}
+
+/// A B+tree, named by its root page, which never moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BTree {
+    root: PageId,
+}
+
+/// A copy of a page's bytes, for building a page's next state.
+fn copy_of(bytes: &[u8; PAGE_SIZE]) -> Box<[u8; PAGE_SIZE]> {
+    Box::new(*bytes)
+}
+
+fn zero_page() -> Box<[u8; PAGE_SIZE]> {
+    Box::new([0u8; PAGE_SIZE])
+}
+
+impl BTree {
+    /// Creates an empty tree.
+    pub async fn create<B: StorageBackend, F: Fs>(t: &Trees<B, F>) -> Result<Self> {
+        let mut page = t.bm.allocate().await?;
+        let mut bytes = zero_page();
+        Node::init_bytes(&mut bytes, 0, &[], &[], None).map_err(node_error)?;
+        let id = page.id();
+        t.install(&mut [(&mut page, &*bytes)])?;
+        Ok(Self { root: id })
+    }
+
+    /// The tree whose root is `root`.
+    pub fn open(root: PageId) -> Self {
+        Self { root }
+    }
+
+    /// The root page.
+    pub fn root(&self) -> PageId {
+        self.root
+    }
+
+    /// Walks to the page at `level` that covers `key` and runs `at` on it.
+    async fn walk<B: StorageBackend, F: Fs, T>(
+        &self,
+        t: &Trees<B, F>,
+        key: &[u8],
+        level: u8,
+        mut at: impl FnMut(&NodeRef<'_>) -> T,
+    ) -> Result<Found<T>> {
+        let mut restarts = 0;
+        'restart: loop {
+            let mut path = vec![self.root];
+            let mut id = self.root;
+            let mut expect: Option<u8> = None;
+            loop {
+                let step =
+                    t.bm.read(id, |b| {
+                        let Ok(n) = NodeRef::from_bytes(b) else {
+                            return Step::Restart;
+                        };
+                        if !n.covers(key)
+                            || expect.is_some_and(|l| n.level() != l)
+                            || n.level() == DEAD_LEVEL
+                        {
+                            return Step::Restart;
+                        }
+                        if n.level() <= level {
+                            return Step::Here(at(&n));
+                        }
+                        match n.child_for(key) {
+                            Some(c) => Step::Down(c, n.level() - 1),
+                            None => Step::Restart,
+                        }
+                    })
+                    .await;
+                let step = match step {
+                    Ok(s) => s,
+                    Err(e) if is_stale(&e) && id != self.root => Step::Restart,
+                    Err(e) => return Err(e),
+                };
+                match step {
+                    Step::Here(value) => return Ok(Found { path, value }),
+                    Step::Down(child, child_level) => {
+                        expect = Some(child_level);
+                        id = child;
+                        path.push(id);
+                    }
+                    Step::Restart => {
+                        t.restart(&mut restarts)?;
+                        continue 'restart;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The value stored under `key`.
+    pub async fn get<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        key: &[u8],
+    ) -> Result<Option<Vec<u8>>> {
+        let found = self
+            .walk(t, key, 0, |n| n.get(key).map(<[u8]>::to_vec))
+            .await?;
+        Ok(found.value)
+    }
+
+    /// Fixes leaf `id` for writing if it still covers `key`.
+    async fn fix_leaf<'t, B: StorageBackend, F: Fs>(
+        t: &'t Trees<B, F>,
+        id: PageId,
+        key: &[u8],
+    ) -> Result<Option<PageWrite<'t, B, Rc<Wal<F>>>>> {
+        let page = match t.bm.fix_exclusive(id).await {
+            Ok(p) => p,
+            Err(e) if is_stale(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let ok = NodeRef::from_bytes(page.bytes()).is_ok_and(|n| n.level() == 0 && n.covers(key));
+        Ok(ok.then_some(page))
+    }
+
+    /// Stores `value` under `key`, replacing any value there.
+    pub async fn put<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<()> {
+        let mut restarts = 0;
+        loop {
+            let leaf = *self
+                .walk(t, key, 0, |_| ())
+                .await?
+                .path
+                .last()
+                .unwrap_or(&self.root);
+            let Some(mut page) = Self::fix_leaf(t, leaf, key).await? else {
+                t.restart(&mut restarts)?;
+                continue;
+            };
+            let fits = NodeRef::from_bytes(page.bytes())
+                .map_err(node_error)?
+                .fits(key, value);
+            match fits {
+                Ok(()) => {
+                    let mut body = Vec::with_capacity(10 + key.len() + value.len());
+                    body.extend_from_slice(&leaf.0.to_le_bytes());
+                    body.extend_from_slice(&(key.len() as u16).to_le_bytes());
+                    body.extend_from_slice(key);
+                    body.extend_from_slice(value);
+                    t.log_change(&mut page, RecordKind::BTREE_PUT, &body)?;
+                    Node::open_bytes(page.bytes_mut())
+                        .and_then(|mut n| n.insert(key, value))
+                        .map_err(node_error)?;
+                    return Ok(());
+                }
+                Err(NodeError::Full) => {
+                    drop(page);
+                    self.split(t, key, 0).await?;
+                }
+                Err(e) => return Err(node_error(e)),
+            }
+        }
+    }
+
+    /// Removes `key`; returns whether it was there.
+    pub async fn delete<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        key: &[u8],
+    ) -> Result<bool> {
+        let mut restarts = 0;
+        loop {
+            let leaf = *self
+                .walk(t, key, 0, |_| ())
+                .await?
+                .path
+                .last()
+                .unwrap_or(&self.root);
+            let Some(mut page) = Self::fix_leaf(t, leaf, key).await? else {
+                t.restart(&mut restarts)?;
+                continue;
+            };
+            let n = NodeRef::from_bytes(page.bytes()).map_err(node_error)?;
+            if n.search(key).is_err() {
+                return Ok(false);
+            }
+            let mut body = Vec::with_capacity(8 + key.len());
+            body.extend_from_slice(&leaf.0.to_le_bytes());
+            body.extend_from_slice(key);
+            t.log_change(&mut page, RecordKind::BTREE_DEL, &body)?;
+            let mut node = Node::open_bytes(page.bytes_mut()).map_err(node_error)?;
+            node.remove(key);
+            let empty = node.as_ref().is_empty();
+            drop(page);
+            if empty && leaf != self.root {
+                self.free_empty_leaf(t, key).await?;
+            }
+            return Ok(true);
+        }
+    }
+
+    /// Calls `f` on every entry with a key at or after `from`, in key order,
+    /// until it returns `false`.
+    pub async fn scan<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        from: &[u8],
+        mut f: impl FnMut(&[u8], &[u8]) -> bool,
+    ) -> Result<()> {
+        // Entries of one leaf, its upper fence and its right sibling.
+        type Batch = (Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>, Option<PageId>);
+        let collect = |n: &NodeRef<'_>, cursor: &[u8]| -> Batch {
+            let start = match n.search(cursor) {
+                Ok(i) | Err(i) => i,
+            };
+            let entries = (start..n.len())
+                .map(|i| (n.key(i), n.value(i).to_vec()))
+                .collect();
+            (entries, n.upper().to_vec(), n.link())
+        };
+        let mut cursor = from.to_vec();
+        let mut next: Option<PageId> = None;
+        loop {
+            // Follow the right sibling if it still continues where the last
+            // leaf ended; otherwise walk down from the root.
+            let mut batch: Option<Batch> = None;
+            if let Some(id) = next {
+                let r =
+                    t.bm.read(id, |b| {
+                        NodeRef::from_bytes(b)
+                            .ok()
+                            .filter(|n| n.level() == 0 && n.covers(&cursor))
+                            .map(|n| collect(&n, &cursor))
+                    })
+                    .await;
+                match r {
+                    Ok(b) => batch = b,
+                    Err(e) if is_stale(&e) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            let (entries, upper, link) = match batch {
+                Some(b) => b,
+                None => {
+                    self.walk(t, &cursor, 0, |n| collect(n, &cursor))
+                        .await?
+                        .value
+                }
+            };
+            for (k, v) in &entries {
+                if !f(k, v) {
+                    return Ok(());
+                }
+            }
+            if upper.is_empty() {
+                return Ok(());
+            }
+            // The smallest key above the upper fence.
+            cursor = upper;
+            cursor.push(0);
+            next = link;
+        }
+    }
+
+    /// Splits the page at `level` that covers `key`, splitting its parent
+    /// first if the parent has no room for the separator.
+    async fn split<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        key: &[u8],
+        level: u8,
+    ) -> Result<()> {
+        let mut level = level;
+        let mut restarts = 0;
+        // Levels whose split waits for its parent's split.
+        let mut pending = Vec::new();
+        loop {
+            let outcome = self.split_once(t, key, level).await?;
+            match outcome {
+                Split::Done => match pending.pop() {
+                    Some(l) => level = l,
+                    None => return Ok(()),
+                },
+                Split::ParentFull => {
+                    pending.push(level);
+                    level += 1;
+                }
+                Split::Retry => t.restart(&mut restarts)?,
+            }
+        }
+    }
+
+    async fn split_once<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        key: &[u8],
+        level: u8,
+    ) -> Result<Split> {
+        let found = self.walk(t, key, level, |n| n.level()).await?;
+        if found.value != level {
+            // The tree is lower than `level`: nothing to split.
+            return Ok(Split::Done);
+        }
+        let p = *found.path.last().unwrap_or(&self.root);
+        if p == self.root {
+            return self.split_root(t, key, level).await;
+        }
+        let q = found.path[found.path.len() - 2];
+        let new_id = t.bm.allocate().await?.id();
+        let pins = async {
+            Ok::<_, StorageError>((
+                t.bm.pin(new_id).await?,
+                t.bm.pin(q).await?,
+                t.bm.pin(p).await?,
+            ))
+        }
+        .await;
+        let _pins = match pins {
+            Ok(pins) => pins,
+            Err(e) if is_stale(&e) => {
+                t.bm.free(new_id).await?;
+                return Ok(Split::Retry);
+            }
+            Err(e) => return Err(e),
+        };
+        // From here on nothing waits until every latch is released.
+        let outcome = match (
+            t.bm.try_fix_exclusive(new_id),
+            t.bm.try_fix_exclusive(q),
+            t.bm.try_fix_exclusive(p),
+        ) {
+            (Some(mut gn), Some(mut gq), Some(mut gp)) => {
+                Self::split_child(t, key, level, (&mut gq, &mut gp, &mut gn))?
+            }
+            _ => Split::Retry,
+        };
+        drop(_pins);
+        if !matches!(outcome, Split::Done) {
+            t.bm.free(new_id).await?;
+        }
+        Ok(outcome)
+    }
+
+    /// Splits `p` into `p` and `n` and adds the separator to parent `q`,
+    /// if the three still fit together. Waits for nothing.
+    fn split_child<'g, B: StorageBackend, F: Fs>(
+        t: &Trees<B, F>,
+        key: &[u8],
+        level: u8,
+        (gq, gp, gn): Three<'_, 'g, B, F>,
+    ) -> Result<Split> {
+        let (p, n) = (gp.id(), gn.id());
+        let (Ok(qn), Ok(pn)) = (
+            NodeRef::from_bytes(gq.bytes()),
+            NodeRef::from_bytes(gp.bytes()),
+        ) else {
+            return Ok(Split::Retry);
+        };
+        if qn.level() != level + 1 || !qn.covers(key) || qn.child_for(key) != Some(p) {
+            return Ok(Split::Retry);
+        }
+        if pn.level() != level || !pn.covers(key) {
+            return Ok(Split::Retry);
+        }
+        if pn.len() < 2 {
+            return Err(corrupt(format!("{p} is full with fewer than two entries")));
+        }
+        // Build the next state of all three pages on copies.
+        let mut left = copy_of(gp.bytes());
+        let mut right = zero_page();
+        let at = pn.len() / 2;
+        let separator = Node::open_bytes(&mut left)
+            .and_then(|mut l| l.split_bytes(&mut right, n, at))
+            .map_err(node_error)?;
+        let p_value = p.0.to_le_bytes();
+        if qn.fits(&separator, &p_value).is_err() {
+            return Ok(Split::ParentFull);
+        }
+        let entry = match qn.search(key) {
+            Ok(i) | Err(i) => (i < qn.len()).then(|| qn.key(i)),
+        };
+        let mut parent = copy_of(gq.bytes());
+        {
+            let mut qm = Node::open_bytes(&mut parent).map_err(node_error)?;
+            qm.insert(&separator, &p_value).map_err(node_error)?;
+            if let Some(k) = &entry {
+                // The entry that pointed to `p` now points to the new right
+                // half; the separator entry points to `p`.
+                qm.insert(k, &n.0.to_le_bytes()).map_err(node_error)?;
+            } else {
+                qm.set_link(Some(n));
+            }
+        }
+        t.install(&mut [(gp, &*left), (gn, &*right), (gq, &*parent)])?;
+        Ok(Split::Done)
+    }
+
+    /// Splits the root: its entries move into two new pages and the root
+    /// becomes their parent, one level higher. The root keeps its page ID.
+    async fn split_root<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        key: &[u8],
+        level: u8,
+    ) -> Result<Split> {
+        let l_id = t.bm.allocate().await?.id();
+        let pin_l = t.bm.pin(l_id).await?;
+        let r_id = t.bm.allocate().await?.id();
+        let pins = (pin_l, t.bm.pin(r_id).await?, t.bm.pin(self.root).await?);
+        // From here on nothing waits until every latch is released.
+        let outcome = match (
+            t.bm.try_fix_exclusive(l_id),
+            t.bm.try_fix_exclusive(r_id),
+            t.bm.try_fix_exclusive(self.root),
+        ) {
+            (Some(mut gl), Some(mut gr), Some(mut root)) => {
+                Self::split_root_pages(t, key, level, (&mut gl, &mut gr, &mut root))?
+            }
+            _ => Split::Retry,
+        };
+        drop(pins);
+        if !matches!(outcome, Split::Done) {
+            t.bm.free(l_id).await?;
+            t.bm.free(r_id).await?;
+        }
+        Ok(outcome)
+    }
+
+    fn split_root_pages<'g, B: StorageBackend, F: Fs>(
+        t: &Trees<B, F>,
+        key: &[u8],
+        level: u8,
+        (gl, gr, root): Three<'_, 'g, B, F>,
+    ) -> Result<Split> {
+        let (l_id, r_id) = (gl.id(), gr.id());
+        let Ok(rn) = NodeRef::from_bytes(root.bytes()) else {
+            return Ok(Split::Retry);
+        };
+        if rn.level() != level || !rn.covers(key) {
+            return Ok(Split::Retry);
+        }
+        if rn.len() < 2 {
+            return Err(corrupt("the root is full with fewer than two entries"));
+        }
+        let at = rn.len() / 2;
+        let mut left = copy_of(root.bytes());
+        let mut right = zero_page();
+        let separator = Node::open_bytes(&mut left)
+            .and_then(|mut l| l.split_bytes(&mut right, r_id, at))
+            .map_err(node_error)?;
+        let mut top = zero_page();
+        {
+            let mut tn =
+                Node::init_bytes(&mut top, level + 1, &[], &[], Some(r_id)).map_err(node_error)?;
+            tn.insert(&separator, &l_id.0.to_le_bytes())
+                .map_err(node_error)?;
+        }
+        t.install(&mut [(gl, &*left), (gr, &*right), (root, &*top)])?;
+        Ok(Split::Done)
+    }
+
+    /// Unlinks the empty leaf that covers `key` and frees it, if its left
+    /// neighbour has the same parent and can take over its key range.
+    async fn free_empty_leaf<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        key: &[u8],
+    ) -> Result<()> {
+        let found = self.walk(t, key, 0, |n| n.is_empty()).await?;
+        if !found.value || found.path.len() < 2 {
+            return Ok(());
+        }
+        let p = found.path[found.path.len() - 1];
+        let q = found.path[found.path.len() - 2];
+        // The left neighbour under the same parent, and the parent's entry
+        // index for `p`.
+        let pos =
+            t.bm.read(q, |b| {
+                let n = NodeRef::from_bytes(b).ok()?;
+                let i = match n.search(key) {
+                    Ok(i) | Err(i) => i,
+                };
+                if i == 0 || n.child_for(key) != Some(p) {
+                    return None;
+                }
+                let v = n.value(i - 1);
+                Some(PageId(u64::from_le_bytes(v.try_into().ok()?)))
+            })
+            .await;
+        let l = match pos {
+            Ok(Some(l)) => l,
+            Ok(None) => return Ok(()),
+            Err(e) if is_stale(&e) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let pins = async {
+            Ok::<_, StorageError>((t.bm.pin(q).await?, t.bm.pin(l).await?, t.bm.pin(p).await?))
+        }
+        .await;
+        let _pins = match pins {
+            Ok(pins) => pins,
+            Err(e) if is_stale(&e) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let freed = {
+            let (Some(mut gq), Some(mut gl), Some(mut gp)) = (
+                t.bm.try_fix_exclusive(q),
+                t.bm.try_fix_exclusive(l),
+                t.bm.try_fix_exclusive(p),
+            ) else {
+                return Ok(());
+            };
+            Self::unlink(t, key, (&mut gq, &mut gl, &mut gp))?
+        };
+        drop(_pins);
+        if freed {
+            t.bm.free(p).await?;
+        }
+        Ok(())
+    }
+
+    /// Moves empty leaf `p`'s key range to its left neighbour `l` and drops
+    /// `p` from parent `q`. Waits for nothing. Returns whether `p` was
+    /// unlinked.
+    fn unlink<'g, B: StorageBackend, F: Fs>(
+        t: &Trees<B, F>,
+        key: &[u8],
+        (gq, gl, gp): Three<'_, 'g, B, F>,
+    ) -> Result<bool> {
+        let (p, l) = (gp.id(), gl.id());
+        let (Ok(qn), Ok(ln), Ok(pn)) = (
+            NodeRef::from_bytes(gq.bytes()),
+            NodeRef::from_bytes(gl.bytes()),
+            NodeRef::from_bytes(gp.bytes()),
+        ) else {
+            return Ok(false);
+        };
+        if qn.level() != 1 || !qn.covers(key) || qn.child_for(key) != Some(p) {
+            return Ok(false);
+        }
+        if pn.level() != 0 || !pn.is_empty() || !pn.covers(key) {
+            return Ok(false);
+        }
+        let i = match qn.search(key) {
+            Ok(i) | Err(i) => i,
+        };
+        if i == 0 || qn.value(i - 1) != &l.0.to_le_bytes()[..] {
+            return Ok(false);
+        }
+        if ln.level() != 0 || ln.upper() != pn.lower() || ln.link() != Some(p) {
+            return Ok(false);
+        }
+        // `l` takes over `p`'s range: its upper fence becomes `p`'s, and its
+        // right sibling `p`'s. The shared prefix may shrink, so the entries
+        // may no longer fit; then `p` stays.
+        let mut left = zero_page();
+        left[LSN_AT..LSN_AT + 8].copy_from_slice(&gl.bytes()[LSN_AT..LSN_AT + 8]);
+        {
+            let Ok(mut nl) = Node::init_bytes(&mut left, 0, ln.lower(), pn.upper(), pn.link())
+            else {
+                return Ok(false);
+            };
+            for j in 0..ln.len() {
+                if nl.insert(&ln.key(j), ln.value(j)).is_err() {
+                    return Ok(false);
+                }
+            }
+        }
+        let l_key = qn.key(i - 1);
+        let mut parent = copy_of(gq.bytes());
+        {
+            let mut qm = Node::open_bytes(&mut parent).map_err(node_error)?;
+            qm.remove(&l_key);
+            if i < qn.len() {
+                qm.insert(&qn.key(i), &l.0.to_le_bytes())
+                    .map_err(node_error)?;
+            } else {
+                qm.set_link(Some(l));
+            }
+        }
+        t.install(&mut [(gl, &*left), (gq, &*parent)])?;
+        // Nobody may use `p` again; it is freed next and not written back.
+        gp.bytes_mut()[PAGE_HEADER_LEVEL_AT] = DEAD_LEVEL;
+        Ok(true)
+    }
+}
+
+/// Offset of a node's level byte within the page (payload offset 8).
+const PAGE_HEADER_LEVEL_AT: usize = urdr_storage_api::PAGE_HEADER_SIZE + 8;
+
+enum Split {
+    Done,
+    ParentFull,
+    Retry,
+}
+
+/// Replays the tree changes in `recovered` into `backend` after a crash,
+/// before a buffer manager is started on it.
+///
+/// Each page starts from its latest full image in the log, or from its copy
+/// on disk if it has none, and every note newer than the page is applied in
+/// log order. Pages freed later in the log are skipped.
+pub async fn recover<B: StorageBackend>(backend: &B, recovered: &Recovered) -> Result<()> {
+    let mut pages: BTreeMap<u64, Box<[u8; PAGE_SIZE]>> = BTreeMap::new();
+    for r in &recovered.records {
+        let Some(id) = r.body.get(..8).map(|b| {
+            let mut a = [0u8; 8];
+            a.copy_from_slice(b);
+            u64::from_le_bytes(a)
+        }) else {
+            continue;
+        };
+        match r.kind {
+            RecordKind::BTREE_PAGES => {
+                for chunk in r.body.chunks(8 + PAGE_SIZE) {
+                    let (id, bytes) = chunk
+                        .split_at_checked(8)
+                        .ok_or_else(|| corrupt("short pages record"))?;
+                    if bytes.len() != PAGE_SIZE {
+                        return Err(corrupt("short pages record"));
+                    }
+                    let mut a = [0u8; 8];
+                    a.copy_from_slice(id);
+                    let mut page = zero_page();
+                    page.copy_from_slice(bytes);
+                    page[LSN_AT..LSN_AT + 8].copy_from_slice(&r.lsn.0.to_le_bytes());
+                    pages.insert(u64::from_le_bytes(a), page);
+                }
+            }
+            RecordKind::PAGE_IMAGE if is_tree_page(&r.body[8..]) => {
+                let mut page = zero_page();
+                page.copy_from_slice(&r.body[8..]);
+                page[LSN_AT..LSN_AT + 8].copy_from_slice(&r.lsn.0.to_le_bytes());
+                pages.insert(id, page);
+            }
+            RecordKind::BTREE_PUT | RecordKind::BTREE_DEL => {
+                if let std::collections::btree_map::Entry::Vacant(slot) = pages.entry(id) {
+                    let mut buf = PageBuf::zeroed();
+                    backend.read_page(PageId(id), &mut buf).await.map_err(|e| {
+                        corrupt(format!("page {id} has a logged change but no image: {e}"))
+                    })?;
+                    slot.insert(copy_of(buf.as_bytes()));
+                }
+                let Some(page) = pages.get_mut(&id) else {
+                    continue;
+                };
+                if page_lsn(page) >= r.lsn {
+                    continue;
+                }
+                let mut node = Node::open_bytes(page).map_err(node_error)?;
+                let body = &r.body[8..];
+                if r.kind == RecordKind::BTREE_PUT {
+                    let len = body
+                        .get(..2)
+                        .map(|b| u16::from_le_bytes([b[0], b[1]]) as usize)
+                        .ok_or_else(|| corrupt("short put record"))?;
+                    let (key, value) = body[2..]
+                        .split_at_checked(len)
+                        .ok_or_else(|| corrupt("short put record"))?;
+                    node.insert(key, value).map_err(node_error)?;
+                } else {
+                    node.remove(body);
+                }
+                page[LSN_AT..LSN_AT + 8].copy_from_slice(&r.lsn.0.to_le_bytes());
+            }
+            _ => {}
+        }
+    }
+    for (id, page) in pages {
+        let mut buf = PageBuf::zeroed();
+        buf.as_bytes_mut().copy_from_slice(&page[..]);
+        match backend.write_page(PageId(id), &mut buf).await {
+            Ok(()) => {}
+            // Freed later in the log.
+            Err(StorageError::PageNotAllocated(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    backend.sync().await
+}

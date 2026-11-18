@@ -113,6 +113,12 @@ Packages can run in parallel unless a dependency is listed. Each package lists t
 - **Do:** page cache in the LeanStore or vmcache style with eviction and dirty-page tracking, integrated with the WAL.
 - **Done when:** simulation suite passes with cache sizes from 8 pages to the full data set; a benchmark shows hit-path latency.
 
+### P0-18b B+tree
+- **Crate:** `urdr-bufmgr` (module `btree`). **Depends on:** P0-17, P0-18. Added by the maintainer after P0-18.
+- **Do:** a B+tree on the buffer manager over the node page format of P0-17: lookup, range scans along the leaf chain, insert with splits that move up the tree, delete. Optimistic walks that restart when a page changed underneath; empty leaves are freed, pages are never merged. Every change is logged: a short note per put or delete, a full page image on a page's first change after a checkpoint, and one record for all pages a split rewrites. Recovery replays the log into the page store.
+- **Done when:** a simulation suite of random inserts, deletes and scans matches a sorted map with caches from 8 pages to the whole tree, and a crash suite shows that after recovery the tree holds exactly the changes of a log prefix that includes every acknowledged one, over 10,000 seeds nightly.
+- **Must not touch:** the page file format, apart from new WAL record kinds for tree changes.
+
 ## Interfaces lane
 
 ### P0-19 Protocol message schema

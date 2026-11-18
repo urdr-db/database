@@ -112,6 +112,8 @@ struct Inner {
     /// Pages being written back. One write per page at a time: two writes
     /// of different versions could reach the disk in either order.
     writing: BTreeSet<u64>,
+    /// Pages kept resident by [`PagePin`]s, with their pin counts.
+    pins: BTreeMap<u64, u32>,
     /// Tasks waiting for a page to finish loading or being written.
     waiters: BTreeMap<u64, Vec<Waker>>,
 }
@@ -324,6 +326,7 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
                     // clears the mark and saves the page.
                     state.store(word(MARKED, version_of(w)), Ordering::Release);
                 }
+                MARKED if self.inner.borrow().pins.contains_key(&id.0) => {}
                 MARKED => {
                     if self.inner.borrow().dirty.contains(&id.0) {
                         self.write_back(id).await?;
@@ -525,6 +528,38 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
         }
     }
 
+    /// Fixes page `id` for writing if that needs no waiting: the page is
+    /// resident and nobody holds a latch on it. A task that needs several
+    /// pages at once pins them first (which may wait), then fixes them all
+    /// with this, so it never waits while holding a latch.
+    pub fn try_fix_exclusive(&self, id: PageId) -> Option<PageWrite<'_, B, L>> {
+        let state = self.state(id).ok()?;
+        let w = state.load(Ordering::Acquire);
+        if !matches!(state_of(w), UNLOCKED | MARKED) {
+            return None;
+        }
+        state
+            .compare_exchange(
+                w,
+                word(LOCKED, version_of(w)),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .ok()?;
+        hold(1);
+        Some(PageWrite { bm: self, id })
+    }
+
+    /// Keeps page `id` in memory until the pin is dropped, reading it first
+    /// if needed. A pin is not a latch: other tasks still read and change
+    /// the page, and it may be held across `.await`. Only eviction skips a
+    /// pinned page; [`free`](Self::free) still drops it.
+    pub async fn pin(&self, id: PageId) -> Result<PagePin<'_, B, L>> {
+        self.ensure_resident(id).await?;
+        *self.inner.borrow_mut().pins.entry(id.0).or_default() += 1;
+        Ok(PagePin { bm: self, id })
+    }
+
     /// Allocates a new page in the backend and fixes it for writing. Its
     /// bytes start zeroed; the caller sets the page type and LSN.
     pub async fn allocate(&self) -> Result<PageWrite<'_, B, L>> {
@@ -594,6 +629,30 @@ async fn yield_once() {
         }
     })
     .await;
+}
+
+/// Keeps a page in memory; see [`BufferManager::pin`].
+pub struct PagePin<'a, B: StorageBackend, L: LogFlush> {
+    bm: &'a BufferManager<B, L>,
+    id: PageId,
+}
+
+impl<B: StorageBackend, L: LogFlush> std::fmt::Debug for PagePin<'_, B, L> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PagePin").field("id", &self.id).finish()
+    }
+}
+
+impl<B: StorageBackend, L: LogFlush> Drop for PagePin<'_, B, L> {
+    fn drop(&mut self) {
+        let mut inner = self.bm.inner.borrow_mut();
+        if let Some(n) = inner.pins.get_mut(&self.id.0) {
+            *n -= 1;
+            if *n == 0 {
+                inner.pins.remove(&self.id.0);
+            }
+        }
+    }
 }
 
 /// A shared latch on a cached page. Never hold it across an `.await`.

@@ -34,7 +34,7 @@
 
 use std::cmp::Ordering;
 
-use urdr_storage_api::{PAGE_PAYLOAD_SIZE, PageBuf, PageId, PageType};
+use urdr_storage_api::{PAGE_HEADER_SIZE, PAGE_PAYLOAD_SIZE, PAGE_SIZE, PageBuf, PageId, PageType};
 
 const HEADER: usize = 32;
 const SLOT: usize = 12;
@@ -77,7 +77,25 @@ fn head_of(suffix: &[u8]) -> u32 {
 /// A view of a B+tree node page.
 #[derive(Debug)]
 pub struct Node<'a> {
-    page: &'a mut PageBuf,
+    page: &'a mut [u8; PAGE_SIZE],
+}
+
+const LSN_AT: usize = 16;
+const TYPE_AT: usize = 6;
+
+fn payload(page: &[u8; PAGE_SIZE]) -> &[u8] {
+    &page[PAGE_HEADER_SIZE..]
+}
+
+fn payload_mut(page: &mut [u8; PAGE_SIZE]) -> &mut [u8] {
+    &mut page[PAGE_HEADER_SIZE..]
+}
+
+/// A zeroed page that keeps `lsn` (the page LSN is not part of the node).
+fn fresh_page(lsn: &[u8]) -> Box<[u8; PAGE_SIZE]> {
+    let mut p = Box::new([0u8; PAGE_SIZE]);
+    p[LSN_AT..LSN_AT + 8].copy_from_slice(lsn);
+    p
 }
 
 /// A read-only view of a B+tree node page.
@@ -89,7 +107,13 @@ pub struct NodeRef<'a> {
 impl<'a> NodeRef<'a> {
     /// Views `page`, checking that its header is consistent.
     pub fn new(page: &'a PageBuf) -> Result<Self, NodeError> {
-        let r = Self { p: page.payload() };
+        Self::from_bytes(page.as_bytes())
+    }
+
+    /// Views the raw bytes of a whole page (as the buffer manager holds
+    /// them), checking that its header is consistent.
+    pub fn from_bytes(page: &'a [u8; PAGE_SIZE]) -> Result<Self, NodeError> {
+        let r = Self { p: payload(page) };
         r.check()?;
         Ok(r)
     }
@@ -249,6 +273,29 @@ impl<'a> NodeRef<'a> {
         }
     }
 
+    /// Whether [`Node::insert`] of `key` and `value` would succeed, without
+    /// changing anything. Returns the error the insert would return.
+    pub fn fits(&self, key: &[u8], value: &[u8]) -> Result<(), NodeError> {
+        if key.len() + value.len() > MAX_ENTRY {
+            return Err(NodeError::TooLarge);
+        }
+        if !self.covers(key) {
+            return Err(NodeError::OutOfRange);
+        }
+        let suffix = key.len() - self.prefix_len().min(key.len());
+        let (need, reclaim) = match self.search(key) {
+            Ok(i) => (
+                suffix + value.len(),
+                self.suffix(i).len() + self.value(i).len(),
+            ),
+            Err(_) => (suffix + value.len() + SLOT, 0),
+        };
+        if need > self.free_space() + reclaim {
+            return Err(NodeError::Full);
+        }
+        Ok(())
+    }
+
     /// Free bytes, counting dead space a compaction would reclaim.
     pub fn free_space(&self) -> usize {
         u16_at(self.p, 2) - HEADER - self.len() * SLOT + u16_at(self.p, 4)
@@ -273,18 +320,29 @@ impl<'a> Node<'a> {
         upper: &[u8],
         link: Option<PageId>,
     ) -> Result<Self, NodeError> {
+        Self::init_bytes(page.as_bytes_mut(), level, lower, upper, link)
+    }
+
+    /// Like [`init`](Self::init), on the raw bytes of a whole page.
+    pub fn init_bytes(
+        page: &'a mut [u8; PAGE_SIZE],
+        level: u8,
+        lower: &[u8],
+        upper: &[u8],
+        link: Option<PageId>,
+    ) -> Result<Self, NodeError> {
         if lower.len() > MAX_ENTRY || upper.len() > MAX_ENTRY {
             return Err(NodeError::TooLarge);
         }
         if !lower.is_empty() && !upper.is_empty() && lower >= upper {
             return Err(NodeError::OutOfRange);
         }
-        page.set_page_type(if level == 0 {
+        page[TYPE_AT] = if level == 0 {
             PageType::BTreeLeaf
         } else {
             PageType::BTreeInner
-        });
-        let p = page.payload_mut();
+        } as u8;
+        let p = payload_mut(page);
         p.fill(0);
         let mut heap = PAYLOAD;
         heap -= upper.len();
@@ -309,20 +367,25 @@ impl<'a> Node<'a> {
 
     /// Views an existing node page for changes.
     pub fn open(page: &'a mut PageBuf) -> Result<Self, NodeError> {
-        NodeRef::new(page)?;
+        Self::open_bytes(page.as_bytes_mut())
+    }
+
+    /// Like [`open`](Self::open), on the raw bytes of a whole page.
+    pub fn open_bytes(page: &'a mut [u8; PAGE_SIZE]) -> Result<Self, NodeError> {
+        NodeRef::from_bytes(page)?;
         Ok(Self { page })
     }
 
     /// A read-only view.
     pub fn as_ref(&self) -> NodeRef<'_> {
         NodeRef {
-            p: self.page.payload(),
+            p: payload(self.page),
         }
     }
 
     /// Sets the link (right sibling or rightmost child).
     pub fn set_link(&mut self, link: Option<PageId>) {
-        self.page.payload_mut()[16..24].copy_from_slice(&link.map_or(0, |l| l.0).to_le_bytes());
+        payload_mut(self.page)[16..24].copy_from_slice(&link.map_or(0, |l| l.0).to_le_bytes());
     }
 
     /// Inserts `key` with `value`, replacing an existing value.
@@ -354,11 +417,11 @@ impl<'a> Node<'a> {
             self.remove_at(index);
             return self.insert(key, value);
         }
-        let contiguous = u16_at(self.page.payload(), 2) - HEADER - n * SLOT;
+        let contiguous = u16_at(payload(self.page), 2) - HEADER - n * SLOT;
         if contiguous < need {
             self.compact();
         }
-        let p = self.page.payload_mut();
+        let p = payload_mut(self.page);
         let heap = u16_at(p, 2) - suffix.len() - value.len();
         p[heap..heap + suffix.len()].copy_from_slice(suffix);
         p[heap + suffix.len()..heap + suffix.len() + value.len()].copy_from_slice(value);
@@ -391,7 +454,7 @@ impl<'a> Node<'a> {
 
     fn remove_at(&mut self, i: usize) {
         let (_, kl, vl, _) = self.as_ref().slot(i);
-        let p = self.page.payload_mut();
+        let p = payload_mut(self.page);
         let n = u16_at(p, 0);
         let at = HEADER + i * SLOT;
         p.copy_within(at + SLOT..HEADER + n * SLOT, at);
@@ -409,16 +472,14 @@ impl<'a> Node<'a> {
         let entries: Vec<(Vec<u8>, Vec<u8>)> = (0..r.len())
             .map(|i| (r.key(i), r.value(i).to_vec()))
             .collect();
-        let lsn = self.page.raw_lsn();
-        let mut fresh = PageBuf::zeroed();
-        fresh.set_lsn(lsn);
+        let mut fresh = fresh_page(&self.page[LSN_AT..LSN_AT + 8]);
         // Re-inserting entries that fit before always fits again.
-        if let Ok(mut node) = Node::init(&mut fresh, level, &lower, &upper, link) {
+        if let Ok(mut node) = Node::init_bytes(&mut fresh, level, &lower, &upper, link) {
             for (k, v) in &entries {
                 let _ = node.insert(k, v);
             }
         }
-        self.page.copy_from(&fresh);
+        self.page.copy_from_slice(&fresh[..]);
     }
 
     /// Splits the page: entries from `at` on move into `right`, which is
@@ -432,6 +493,16 @@ impl<'a> Node<'a> {
     pub fn split(
         &mut self,
         right: &mut PageBuf,
+        right_id: PageId,
+        at: usize,
+    ) -> Result<Vec<u8>, NodeError> {
+        self.split_bytes(right.as_bytes_mut(), right_id, at)
+    }
+
+    /// Like [`split`](Self::split), into the raw bytes of a whole page.
+    pub fn split_bytes(
+        &mut self,
+        right: &mut [u8; PAGE_SIZE],
         right_id: PageId,
         at: usize,
     ) -> Result<Vec<u8>, NodeError> {
@@ -479,22 +550,20 @@ impl<'a> Node<'a> {
         } else {
             &entries[..at - 1]
         };
-        let lsn = self.page.raw_lsn();
         {
-            let mut rn = Node::init(right, level, &separator, &upper, right_link)?;
+            let mut rn = Node::init_bytes(right, level, &separator, &upper, right_link)?;
             for (k, v) in &entries[at..] {
                 rn.insert(k, v)?;
             }
         }
-        let mut fresh = PageBuf::zeroed();
-        fresh.set_lsn(lsn);
+        let mut fresh = fresh_page(&self.page[LSN_AT..LSN_AT + 8]);
         {
-            let mut ln = Node::init(&mut fresh, level, &lower, &separator, left_link)?;
+            let mut ln = Node::init_bytes(&mut fresh, level, &lower, &separator, left_link)?;
             for (k, v) in left_entries {
                 ln.insert(k, v)?;
             }
         }
-        self.page.copy_from(&fresh);
+        self.page.copy_from_slice(&fresh[..]);
         Ok(separator)
     }
 }
