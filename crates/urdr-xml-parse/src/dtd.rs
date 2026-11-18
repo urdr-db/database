@@ -1,0 +1,1008 @@
+//! The document type declaration: parsing the internal and external
+//! subsets, and the entity and attribute-list declarations the parser needs
+//! (XML 1.0 sections 2.8, 3.2, 3.3, 3.4, 4.1 to 4.7).
+//!
+//! The parser does not validate. It reads element declarations only to
+//! check their syntax, and keeps entities, attribute types and defaults.
+
+use std::collections::HashMap;
+
+use crate::chars::{is_char, is_name, is_name_char, is_name_start, is_pubid_char, is_space};
+use crate::error::{Result, limit, wf};
+use crate::{Budget, EntityResolver, Limits};
+
+/// A declared entity.
+#[derive(Debug, Clone)]
+pub(crate) struct Entity {
+    pub(crate) kind: EntityKind,
+    /// Declared in the external subset or in an external parameter entity.
+    pub(crate) external_decl: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum EntityKind {
+    /// Replacement text, with character references and parameter-entity
+    /// references already expanded.
+    Internal(String),
+    External {
+        public_id: Option<String>,
+        system_id: String,
+        base: Option<String>,
+    },
+    Unparsed,
+}
+
+/// An attribute declared in an attribute-list declaration.
+#[derive(Debug, Clone)]
+pub(crate) struct AttDef {
+    pub(crate) name: String,
+    /// Not `CDATA`: the value is trimmed and its spaces collapsed.
+    pub(crate) tokenized: bool,
+    /// The normalized default value, unless `#REQUIRED` or `#IMPLIED`.
+    pub(crate) default: Option<String>,
+}
+
+/// What the parser keeps from the DTD.
+#[derive(Debug, Default)]
+pub(crate) struct Dtd {
+    pub(crate) general: HashMap<String, Entity>,
+    pub(crate) parameter: HashMap<String, Entity>,
+    pub(crate) attlists: HashMap<String, Vec<AttDef>>,
+    /// The DTD has an external subset or a parameter-entity reference, so
+    /// an undeclared entity is not a well-formedness error (unless the
+    /// document is standalone).
+    pub(crate) has_external_or_pe: bool,
+    /// An external parameter entity was not read; later entity and
+    /// attribute-list declarations are not processed (section 5.1).
+    pub(crate) skipping: bool,
+}
+
+/// How a general entity reference resolves.
+pub(crate) enum Lookup<'d> {
+    Predefined(char),
+    Internal(&'d str),
+    External {
+        public_id: Option<&'d str>,
+        system_id: &'d str,
+        base: Option<&'d str>,
+    },
+    Unparsed,
+    /// Not declared, and the DTD may not have been read in full.
+    Skipped,
+}
+
+impl Dtd {
+    /// Resolves a general entity reference, raising the well-formedness
+    /// errors "Entity Declared" and "Parsed Entity".
+    pub(crate) fn lookup(&self, name: &str, standalone: bool) -> Result<Lookup<'_>> {
+        let predefined = match name {
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "amp" => Some('&'),
+            "apos" => Some('\''),
+            "quot" => Some('"'),
+            _ => None,
+        };
+        if let Some(c) = predefined {
+            return Ok(Lookup::Predefined(c));
+        }
+        let wfc_applies = !self.has_external_or_pe || standalone;
+        match self.general.get(name) {
+            Some(e) if e.external_decl && standalone => Err(wf(format!(
+                "the standalone document refers to '{name}', which is declared in an external entity"
+            ))),
+            Some(e) => Ok(match &e.kind {
+                EntityKind::Internal(s) => Lookup::Internal(s),
+                EntityKind::External {
+                    public_id,
+                    system_id,
+                    base,
+                } => Lookup::External {
+                    public_id: public_id.as_deref(),
+                    system_id,
+                    base: base.as_deref(),
+                },
+                EntityKind::Unparsed => Lookup::Unparsed,
+            }),
+            None if wfc_applies => Err(wf(format!("the entity '{name}' is not declared"))),
+            None => Ok(Lookup::Skipped),
+        }
+    }
+
+    /// Normalizes an attribute value (section 3.3.3) and appends it to
+    /// `out`. `raw` is the literal between the quotes, with line ends
+    /// already normalized.
+    pub(crate) fn att_value(
+        &self,
+        raw: &str,
+        standalone: bool,
+        budget: &mut Budget,
+        open: &mut Vec<String>,
+        out: &mut String,
+    ) -> Result<()> {
+        let mut rest = raw;
+        while let Some(c) = rest.chars().next() {
+            match c {
+                '<' => return Err(wf("'<' is not allowed in an attribute value")),
+                '&' => {
+                    let (reference, after) = split_reference(rest)?;
+                    rest = after;
+                    match reference {
+                        Reference::Char(c) => out.push(c),
+                        Reference::Entity(name) => match self.lookup(name, standalone)? {
+                            Lookup::Predefined(c) => out.push(c),
+                            Lookup::Internal(text) => {
+                                if open.iter().any(|n| n == name) {
+                                    return Err(wf(format!(
+                                        "the entity '{name}' refers to itself"
+                                    )));
+                                }
+                                budget.expand(text.len(), open.len() + 1, !open.is_empty())?;
+                                open.push(name.to_owned());
+                                self.att_value(text, standalone, budget, open, out)?;
+                                open.pop();
+                            }
+                            Lookup::External { .. } | Lookup::Unparsed => {
+                                return Err(wf(format!(
+                                    "the attribute value refers to the external entity '{name}'"
+                                )));
+                            }
+                            Lookup::Skipped => {}
+                        },
+                    }
+                    continue;
+                }
+                '\t' | '\n' | '\r' => out.push(' '),
+                c => out.push(c),
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+        Ok(())
+    }
+}
+
+/// A character or entity reference.
+pub(crate) enum Reference<'a> {
+    Char(char),
+    Entity(&'a str),
+}
+
+/// Splits `&...;` off the start of `s`.
+pub(crate) fn split_reference(s: &str) -> Result<(Reference<'_>, &str)> {
+    let body = &s[1..];
+    let Some(end) = body.find(';') else {
+        return Err(wf("a reference must end with ';'"));
+    };
+    let name = &body[..end];
+    let rest = &body[end + 1..];
+    if let Some(num) = name.strip_prefix('#') {
+        return Ok((Reference::Char(char_reference(num)?), rest));
+    }
+    if !is_name(name) {
+        return Err(wf(format!("'&{name};' is not a valid reference")));
+    }
+    Ok((Reference::Entity(name), rest))
+}
+
+/// The character of a character reference, without `&#` and `;`.
+pub(crate) fn char_reference(num: &str) -> Result<char> {
+    let value = if let Some(hex) = num.strip_prefix('x') {
+        if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            None
+        } else {
+            u32::from_str_radix(hex, 16).ok()
+        }
+    } else if num.is_empty() || !num.chars().all(|c| c.is_ascii_digit()) {
+        None
+    } else {
+        num.parse().ok()
+    };
+    match value.and_then(char::from_u32) {
+        Some(c) if is_char(c) => Ok(c),
+        _ => Err(wf(format!("'&#{num};' is not a valid character reference"))),
+    }
+}
+
+/// The parsed `<!DOCTYPE ...>`.
+#[derive(Debug, Clone)]
+pub(crate) struct Doctype {
+    pub(crate) name: String,
+    pub(crate) public_id: Option<String>,
+    pub(crate) system_id: Option<String>,
+    pub(crate) internal_subset: Option<String>,
+}
+
+/// Reads DTD text: the doctype declaration, its internal subset, the
+/// external subset and external parameter entities.
+pub(crate) struct DtdReader<'p> {
+    pub(crate) dtd: &'p mut Dtd,
+    pub(crate) resolver: Option<&'p dyn EntityResolver>,
+    pub(crate) limits: &'p Limits,
+    pub(crate) budget: &'p mut Budget,
+    pub(crate) standalone: bool,
+    namespaces: bool,
+    /// Parameter entities being read, to detect recursion.
+    open: Vec<String>,
+}
+
+/// A piece of DTD text being scanned. In external text, parameter-entity
+/// references inside declarations are replaced in place.
+struct Src {
+    chars: Vec<char>,
+    pos: usize,
+    external: bool,
+    base: Option<String>,
+}
+
+impl Src {
+    fn new(text: &str, external: bool, base: Option<String>) -> Self {
+        Self {
+            chars: text.chars().collect(),
+            pos: 0,
+            external,
+            base,
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn at(&self, s: &str) -> bool {
+        (self.pos..)
+            .zip(s.chars())
+            .all(|(i, c)| self.chars.get(i) == Some(&c))
+    }
+
+    fn eat(&mut self, s: &str) -> bool {
+        if self.at(s) {
+            self.pos += s.chars().count();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn eof(&self) -> bool {
+        self.pos >= self.chars.len()
+    }
+
+    fn skip_space(&mut self) -> bool {
+        let start = self.pos;
+        while self.peek().is_some_and(is_space) {
+            self.pos += 1;
+        }
+        self.pos > start
+    }
+
+    fn name(&mut self) -> Result<String> {
+        let start = self.pos;
+        if !self.peek().is_some_and(is_name_start) {
+            return Err(wf("a name is expected in the DTD"));
+        }
+        while self.peek().is_some_and(is_name_char) {
+            self.pos += 1;
+        }
+        Ok(self.chars[start..self.pos].iter().collect())
+    }
+
+    fn nmtoken(&mut self) -> Result<String> {
+        let start = self.pos;
+        while self.peek().is_some_and(is_name_char) {
+            self.pos += 1;
+        }
+        if start == self.pos {
+            return Err(wf("a name token is expected in the DTD"));
+        }
+        Ok(self.chars[start..self.pos].iter().collect())
+    }
+
+    /// A quoted literal, returned without its quotes.
+    fn quoted(&mut self) -> Result<String> {
+        let Some(q @ ('"' | '\'')) = self.peek() else {
+            return Err(wf("a quoted literal is expected in the DTD"));
+        };
+        self.pos += 1;
+        let start = self.pos;
+        while self.peek().is_some_and(|c| c != q) {
+            self.pos += 1;
+        }
+        if self.eof() {
+            return Err(wf("a literal in the DTD is not closed"));
+        }
+        let s = self.chars[start..self.pos].iter().collect();
+        self.pos += 1;
+        Ok(s)
+    }
+
+    /// Text up to `end`, consuming `end`.
+    fn until(&mut self, end: &str) -> Result<String> {
+        let start = self.pos;
+        while !self.at(end) {
+            if self.eof() {
+                return Err(wf(format!("'{end}' is missing in the DTD")));
+            }
+            self.pos += 1;
+        }
+        let s = self.chars[start..self.pos].iter().collect();
+        self.pos += end.chars().count();
+        Ok(s)
+    }
+}
+
+impl<'p> DtdReader<'p> {
+    pub(crate) fn new(
+        dtd: &'p mut Dtd,
+        resolver: Option<&'p dyn EntityResolver>,
+        limits: &'p Limits,
+        budget: &'p mut Budget,
+        standalone: bool,
+        namespaces: bool,
+    ) -> Self {
+        Self {
+            dtd,
+            resolver,
+            limits,
+            budget,
+            standalone,
+            namespaces,
+            open: Vec::new(),
+        }
+    }
+
+    /// Parses `<!DOCTYPE ...>` including the internal subset.
+    pub(crate) fn doctype(&mut self, text: &str, base: Option<&str>) -> Result<Doctype> {
+        if let Some(c) = text.chars().find(|c| !is_char(*c)) {
+            return Err(wf(format!(
+                "character U+{:04X} is not allowed",
+                u32::from(c)
+            )));
+        }
+        let mut s = Src::new(text, false, base.map(str::to_owned));
+        if !s.eat("<!DOCTYPE") {
+            return Err(wf("expected '<!DOCTYPE'"));
+        }
+        if !s.skip_space() {
+            return Err(wf("whitespace is required after '<!DOCTYPE'"));
+        }
+        let name = s.name()?;
+        let had_space = s.skip_space();
+        let (public_id, system_id) = if s.at("SYSTEM") || s.at("PUBLIC") {
+            if !had_space {
+                return Err(wf("whitespace is required before the external ID"));
+            }
+            let (p, sys) = external_id(&mut s, false)?;
+            s.skip_space();
+            (p, sys)
+        } else {
+            (None, None)
+        };
+        let mut internal_subset = None;
+        if s.eat("[") {
+            let start = s.pos;
+            self.subset(&mut s, 0)?;
+            if !s.at("]") {
+                return Err(wf("the internal subset must end with ']'"));
+            }
+            internal_subset = Some(s.chars[start..s.pos].iter().collect());
+            s.pos += 1;
+            s.skip_space();
+        }
+        if !s.eat(">") || !s.eof() {
+            return Err(wf("the document type declaration must end with '>'"));
+        }
+        Ok(Doctype {
+            name,
+            public_id,
+            system_id,
+            internal_subset,
+        })
+    }
+
+    /// Reads the external subset, after the internal subset.
+    pub(crate) fn external_subset(&mut self, text: &str, base: Option<String>) -> Result<()> {
+        let mut s = Src::new(text, true, base);
+        self.subset(&mut s, 0)?;
+        if !s.eof() {
+            return Err(wf("unexpected content in the external subset"));
+        }
+        Ok(())
+    }
+
+    /// `intSubset` or `extSubsetDecl`: declarations until the end of the
+    /// text, a `]` (internal subset) or `]]>` (an included section).
+    fn subset(&mut self, s: &mut Src, sections: usize) -> Result<()> {
+        loop {
+            s.skip_space();
+            if s.eof() {
+                return Ok(());
+            }
+            if sections > 0 && s.at("]]>") {
+                return Ok(());
+            }
+            if !s.external && s.at("]") {
+                return Ok(());
+            }
+            if s.at("%") {
+                self.decl_sep_reference(s)?;
+            } else if s.eat("<!--") {
+                comment(s)?;
+            } else if s.eat("<?") {
+                pi(s)?;
+            } else if s.eat("<!ELEMENT") {
+                self.element_decl(s)?;
+            } else if s.eat("<!ATTLIST") {
+                self.attlist_decl(s)?;
+            } else if s.eat("<!ENTITY") {
+                self.entity_decl(s)?;
+            } else if s.eat("<!NOTATION") {
+                self.notation_decl(s)?;
+            } else if s.at("<![") {
+                if !s.external {
+                    return Err(wf(
+                        "conditional sections are only allowed in the external subset",
+                    ));
+                }
+                s.pos += 3;
+                self.conditional(s, sections)?;
+            } else {
+                return Err(wf("a markup declaration is expected in the DTD"));
+            }
+        }
+    }
+
+    /// `%name;` between declarations.
+    fn decl_sep_reference(&mut self, s: &mut Src) -> Result<()> {
+        let name = pe_name(s)?;
+        self.dtd.has_external_or_pe = true;
+        // The replacement text must hold whole declarations
+        // (WFC: PE Between Declarations), so it is read on its own.
+        let entity = self.dtd.parameter.get(&name).cloned();
+        match entity.map(|e| e.kind) {
+            Some(EntityKind::Internal(text)) => {
+                self.enter(&name, text.len())?;
+                let mut inner = Src::new(&text, s.external, s.base.clone());
+                self.subset(&mut inner, 0)?;
+                if !inner.eof() {
+                    return Err(wf(format!(
+                        "the parameter entity '{name}' does not contain complete declarations"
+                    )));
+                }
+                self.open.pop();
+            }
+            Some(EntityKind::External {
+                public_id,
+                system_id,
+                base,
+            }) => match self.load(public_id.as_deref(), &system_id, base.as_deref())? {
+                Some((text, new_base)) => {
+                    self.enter(&name, text.len())?;
+                    let mut inner = Src::new(&text, true, Some(new_base));
+                    self.subset(&mut inner, 0)?;
+                    if !inner.eof() {
+                        return Err(wf(format!(
+                            "the parameter entity '{name}' does not contain complete declarations"
+                        )));
+                    }
+                    self.open.pop();
+                }
+                None => self.dtd.skipping |= !self.standalone,
+            },
+            Some(EntityKind::Unparsed) => unreachable_unparsed()?,
+            None => self.dtd.skipping |= !self.standalone,
+        }
+        Ok(())
+    }
+
+    fn enter(&mut self, name: &str, len: usize) -> Result<()> {
+        if self.open.iter().any(|n| n == name) {
+            return Err(wf(format!(
+                "the parameter entity '{name}' refers to itself"
+            )));
+        }
+        self.budget.expand(len, self.open.len() + 1, true)?;
+        self.open.push(name.to_owned());
+        Ok(())
+    }
+
+    /// Replaces the parameter-entity reference just read in external text
+    /// by its replacement text, padded with spaces (section 4.4.8).
+    fn splice(&mut self, s: &mut Src, name: &str) -> Result<()> {
+        let end = s.pos;
+        let start = end - name.chars().count() - 2;
+        let text = match self.dtd.parameter.get(name).map(|e| e.kind.clone()) {
+            Some(EntityKind::Internal(text)) => text,
+            Some(EntityKind::External {
+                public_id,
+                system_id,
+                base,
+            }) => match self.load(public_id.as_deref(), &system_id, base.as_deref())? {
+                Some((text, _)) => text,
+                None => {
+                    self.dtd.skipping |= !self.standalone;
+                    String::new()
+                }
+            },
+            Some(EntityKind::Unparsed) => String::new(),
+            None => {
+                self.dtd.skipping |= !self.standalone;
+                String::new()
+            }
+        };
+        self.budget.expand(text.len(), 1, true)?;
+        let mut replacement = vec![' '];
+        replacement.extend(text.chars());
+        replacement.push(' ');
+        s.chars.splice(start..end, replacement);
+        s.pos = start;
+        Ok(())
+    }
+
+    /// Skips whitespace; in external text also expands parameter-entity
+    /// references. Returns whether anything was skipped.
+    fn space(&mut self, s: &mut Src) -> Result<bool> {
+        let mut any = false;
+        loop {
+            any |= s.skip_space();
+            if s.external && s.at("%") && s.chars.get(s.pos + 1).copied().is_some_and(is_name_start)
+            {
+                let name = pe_name(s)?;
+                self.splice(s, &name)?;
+                continue;
+            }
+            return Ok(any);
+        }
+    }
+
+    fn require_space(&mut self, s: &mut Src, after: &str) -> Result<()> {
+        if self.space(s)? {
+            Ok(())
+        } else {
+            Err(wf(format!("whitespace is required after {after}")))
+        }
+    }
+
+    fn end_decl(&mut self, s: &mut Src, what: &str) -> Result<()> {
+        self.space(s)?;
+        if s.eat(">") {
+            Ok(())
+        } else {
+            Err(wf(format!("the {what} declaration must end with '>'")))
+        }
+    }
+
+    fn element_decl(&mut self, s: &mut Src) -> Result<()> {
+        self.require_space(s, "'<!ELEMENT'")?;
+        s.name()?;
+        self.require_space(s, "the element name")?;
+        if !(s.eat("EMPTY") || s.eat("ANY")) {
+            if !s.eat("(") {
+                return Err(wf("a content model is expected"));
+            }
+            self.space(s)?;
+            if s.eat("#PCDATA") {
+                self.space(s)?;
+                let mut names = false;
+                while s.eat("|") {
+                    self.space(s)?;
+                    s.name()?;
+                    self.space(s)?;
+                    names = true;
+                }
+                if !s.eat(")") {
+                    return Err(wf("a mixed content model must end with ')'"));
+                }
+                if names {
+                    if !s.eat("*") {
+                        return Err(wf("a mixed content model with names must end with ')*'"));
+                    }
+                } else {
+                    s.eat("*");
+                }
+            } else {
+                self.content_group(s)?;
+            }
+        }
+        self.end_decl(s, "element")
+    }
+
+    /// The rest of a `choice` or `seq` after `(` and whitespace.
+    fn content_group(&mut self, s: &mut Src) -> Result<()> {
+        let mut separator = None;
+        loop {
+            self.content_particle(s)?;
+            self.space(s)?;
+            match s.peek() {
+                Some(')') => {
+                    s.pos += 1;
+                    break;
+                }
+                Some(c @ ('|' | ',')) => {
+                    if separator.is_some_and(|x| x != c) {
+                        return Err(wf("a content model group mixes '|' and ','"));
+                    }
+                    separator = Some(c);
+                    s.pos += 1;
+                    self.space(s)?;
+                }
+                _ => return Err(wf("'|', ',' or ')' is expected in a content model")),
+            }
+        }
+        if matches!(s.peek(), Some('?' | '*' | '+')) {
+            s.pos += 1;
+        }
+        Ok(())
+    }
+
+    fn content_particle(&mut self, s: &mut Src) -> Result<()> {
+        if s.eat("(") {
+            self.space(s)?;
+            self.content_group(s)
+        } else {
+            s.name()?;
+            if matches!(s.peek(), Some('?' | '*' | '+')) {
+                s.pos += 1;
+            }
+            Ok(())
+        }
+    }
+
+    fn attlist_decl(&mut self, s: &mut Src) -> Result<()> {
+        self.require_space(s, "'<!ATTLIST'")?;
+        let element = s.name()?;
+        loop {
+            let had_space = self.space(s)?;
+            if s.eat(">") {
+                return Ok(());
+            }
+            if !had_space {
+                return Err(wf("whitespace is required between attribute definitions"));
+            }
+            let name = s.name()?;
+            self.require_space(s, "the attribute name")?;
+            let tokenized = if s.eat("CDATA") {
+                false
+            } else if s.eat("NOTATION") {
+                self.require_space(s, "NOTATION")?;
+                self.enumeration(s, true)?;
+                true
+            } else if s.at("(") {
+                self.enumeration(s, false)?;
+                true
+            } else {
+                let types = [
+                    "IDREFS", "IDREF", "ID", "ENTITY", "ENTITIES", "NMTOKENS", "NMTOKEN",
+                ];
+                if !types.iter().any(|t| s.eat(t)) {
+                    return Err(wf("an attribute type is expected"));
+                }
+                true
+            };
+            self.require_space(s, "the attribute type")?;
+            let default = if s.eat("#REQUIRED") || s.eat("#IMPLIED") {
+                None
+            } else {
+                if s.eat("#FIXED") {
+                    self.require_space(s, "#FIXED")?;
+                }
+                let raw = s.quoted()?;
+                let mut value = String::new();
+                let mut open = Vec::new();
+                self.dtd
+                    .att_value(&raw, self.standalone, self.budget, &mut open, &mut value)?;
+                if tokenized {
+                    value = collapse(&value);
+                }
+                Some(value)
+            };
+            if self.dtd.skipping {
+                continue;
+            }
+            let defs = self.dtd.attlists.entry(element.clone()).or_default();
+            if !defs.iter().any(|d| d.name == name) {
+                if defs.len() >= self.limits.max_attributes {
+                    return Err(limit("too many attribute declarations"));
+                }
+                defs.push(AttDef {
+                    name,
+                    tokenized,
+                    default,
+                });
+            }
+        }
+    }
+
+    /// `(a|b|c)` after `NOTATION S` or at `(`.
+    fn enumeration(&mut self, s: &mut Src, names: bool) -> Result<()> {
+        if !s.eat("(") {
+            return Err(wf("'(' is expected"));
+        }
+        loop {
+            self.space(s)?;
+            if names {
+                s.name()?;
+            } else {
+                s.nmtoken()?;
+            }
+            self.space(s)?;
+            if s.eat(")") {
+                return Ok(());
+            }
+            if !s.eat("|") {
+                return Err(wf("'|' or ')' is expected in an enumeration"));
+            }
+        }
+    }
+
+    fn entity_decl(&mut self, s: &mut Src) -> Result<()> {
+        let external = s.external;
+        self.require_space(s, "'<!ENTITY'")?;
+        let parameter = if s.at("%") {
+            s.pos += 1;
+            if !s.skip_space() {
+                return Err(wf("whitespace is required after '%'"));
+            }
+            true
+        } else {
+            false
+        };
+        let name = s.name()?;
+        if self.namespaces && name.contains(':') {
+            // Namespaces in XML: entity names must not contain a colon.
+            return Err(crate::error::ns(format!(
+                "the entity name '{name}' contains ':'"
+            )));
+        }
+        self.require_space(s, "the entity name")?;
+        let kind = if matches!(s.peek(), Some('"' | '\'')) {
+            EntityKind::Internal(self.entity_value(s)?)
+        } else {
+            let (public_id, system_id) = external_id(s, false)?;
+            let Some(system_id) = system_id else {
+                return Err(wf("an external entity needs a system identifier"));
+            };
+            let had_space = self.space(s)?;
+            if s.at("NDATA") {
+                if parameter {
+                    return Err(wf("a parameter entity cannot be unparsed"));
+                }
+                if !had_space {
+                    return Err(wf("whitespace is required before NDATA"));
+                }
+                s.pos += 5;
+                self.require_space(s, "NDATA")?;
+                s.name()?;
+                EntityKind::Unparsed
+            } else {
+                EntityKind::External {
+                    public_id,
+                    system_id,
+                    base: s.base.clone(),
+                }
+            }
+        };
+        self.end_decl(s, "entity")?;
+        if self.dtd.skipping {
+            return Ok(());
+        }
+        let map = if parameter {
+            &mut self.dtd.parameter
+        } else {
+            &mut self.dtd.general
+        };
+        map.entry(name).or_insert(Entity {
+            kind,
+            external_decl: external,
+        });
+        Ok(())
+    }
+
+    /// An `EntityValue` literal: character references and parameter
+    /// entities are expanded, general entity references are kept.
+    fn entity_value(&mut self, s: &mut Src) -> Result<String> {
+        let Some(q) = s.peek() else {
+            return Err(wf("an entity value is expected"));
+        };
+        s.pos += 1;
+        let mut out = String::new();
+        loop {
+            let Some(c) = s.peek() else {
+                return Err(wf("an entity value is not closed"));
+            };
+            if c == q {
+                s.pos += 1;
+                break;
+            }
+            match c {
+                '%' => {
+                    if !s.external {
+                        return Err(wf(
+                            "a parameter-entity reference cannot appear inside a declaration in the internal subset",
+                        ));
+                    }
+                    let name = pe_name(s)?;
+                    let text = match self.dtd.parameter.get(&name).map(|e| e.kind.clone()) {
+                        Some(EntityKind::Internal(t)) => t,
+                        Some(EntityKind::External {
+                            public_id,
+                            system_id,
+                            base,
+                        }) => self
+                            .load(public_id.as_deref(), &system_id, base.as_deref())?
+                            .map(|(t, _)| t)
+                            .unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    if self.open.contains(&name) {
+                        return Err(wf(format!(
+                            "the parameter entity '{name}' refers to itself"
+                        )));
+                    }
+                    self.budget.expand(text.len(), 1, true)?;
+                    out.push_str(&text);
+                }
+                '&' => {
+                    let rest: String = s.chars[s.pos..].iter().take_while(|c| **c != q).collect();
+                    let end = rest
+                        .find(';')
+                        .ok_or_else(|| wf("a reference must end with ';'"))?;
+                    let reference = &rest[..=end];
+                    match split_reference(reference)? {
+                        (Reference::Char(c), _) => out.push(c),
+                        (Reference::Entity(_), _) => out.push_str(reference),
+                    }
+                    s.pos += reference.chars().count();
+                    continue;
+                }
+                c => out.push(c),
+            }
+            if c != '%' {
+                s.pos += 1;
+            }
+        }
+        if out.len() > self.limits.max_expanded_bytes {
+            return Err(limit("an entity value is too long"));
+        }
+        Ok(out)
+    }
+
+    fn notation_decl(&mut self, s: &mut Src) -> Result<()> {
+        self.require_space(s, "'<!NOTATION'")?;
+        let name = s.name()?;
+        if self.namespaces && name.contains(':') {
+            return Err(crate::error::ns(format!(
+                "the notation name '{name}' contains ':'"
+            )));
+        }
+        self.require_space(s, "the notation name")?;
+        let (_, _) = external_id(s, true)?;
+        self.end_decl(s, "notation")
+    }
+
+    /// After `<![`.
+    fn conditional(&mut self, s: &mut Src, sections: usize) -> Result<()> {
+        self.space(s)?;
+        if s.eat("INCLUDE") {
+            self.space(s)?;
+            if !s.eat("[") {
+                return Err(wf("'[' is expected after INCLUDE"));
+            }
+            self.subset(s, sections + 1)?;
+            if !s.eat("]]>") {
+                return Err(wf("an INCLUDE section is not closed"));
+            }
+        } else if s.eat("IGNORE") {
+            self.space(s)?;
+            if !s.eat("[") {
+                return Err(wf("'[' is expected after IGNORE"));
+            }
+            let mut depth = 1;
+            while depth > 0 {
+                if s.eof() {
+                    return Err(wf("an IGNORE section is not closed"));
+                }
+                if s.eat("<![") {
+                    depth += 1;
+                } else if s.eat("]]>") {
+                    depth -= 1;
+                } else {
+                    s.pos += 1;
+                }
+            }
+        } else {
+            return Err(wf("INCLUDE or IGNORE is expected"));
+        }
+        Ok(())
+    }
+
+    /// Loads an external entity's text, or `None` without a resolver.
+    fn load(
+        &mut self,
+        public_id: Option<&str>,
+        system_id: &str,
+        base: Option<&str>,
+    ) -> Result<Option<(String, String)>> {
+        let Some(resolver) = self.resolver else {
+            return Ok(None);
+        };
+        let (text, base) = crate::load_external(resolver, public_id, system_id, base)?;
+        if text.len() > self.limits.max_expanded_bytes {
+            return Err(limit("an external entity is too large"));
+        }
+        Ok(Some((text, base)))
+    }
+}
+
+fn unreachable_unparsed() -> Result<()> {
+    Err(wf("a parameter entity cannot be unparsed"))
+}
+
+/// `%name;`, at the `%`.
+fn pe_name(s: &mut Src) -> Result<String> {
+    s.pos += 1;
+    let name = s.name()?;
+    if !s.eat(";") {
+        return Err(wf("a parameter-entity reference must end with ';'"));
+    }
+    Ok(name)
+}
+
+/// After `<!--`.
+fn comment(s: &mut Src) -> Result<()> {
+    let body = s.until("-->")?;
+    if body.contains("--") || body.ends_with('-') {
+        return Err(wf("'--' is not allowed in a comment"));
+    }
+    Ok(())
+}
+
+/// After `<?`.
+fn pi(s: &mut Src) -> Result<()> {
+    let body = s.until("?>")?;
+    crate::check_pi(&body)?;
+    Ok(())
+}
+
+/// `ExternalID`, or with `public_only` also `PublicID` (for notations).
+fn external_id(s: &mut Src, public_only: bool) -> Result<(Option<String>, Option<String>)> {
+    if s.eat("SYSTEM") {
+        if !s.skip_space() {
+            return Err(wf("whitespace is required after SYSTEM"));
+        }
+        Ok((None, Some(s.quoted()?)))
+    } else if s.eat("PUBLIC") {
+        if !s.skip_space() {
+            return Err(wf("whitespace is required after PUBLIC"));
+        }
+        let public = s.quoted()?;
+        if let Some(c) = public.chars().find(|c| !is_pubid_char(*c)) {
+            return Err(wf(format!("'{c}' is not allowed in a public identifier")));
+        }
+        let save = s.pos;
+        let had_space = s.skip_space();
+        if matches!(s.peek(), Some('"' | '\'')) {
+            if !had_space {
+                return Err(wf("whitespace is required before the system literal"));
+            }
+            Ok((Some(public), Some(s.quoted()?)))
+        } else if public_only {
+            s.pos = save;
+            Ok((Some(public), None))
+        } else {
+            Err(wf(
+                "a system literal is required after the public identifier",
+            ))
+        }
+    } else {
+        Err(wf("SYSTEM or PUBLIC is expected"))
+    }
+}
+
+/// Trims and collapses spaces, for attributes that are not `CDATA`.
+pub(crate) fn collapse(value: &str) -> String {
+    value
+        .split(' ')
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}

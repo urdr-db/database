@@ -53,6 +53,7 @@ Packages can run in parallel unless a dependency is listed. Each package lists t
 - **Crate:** `urdr-xsd-types`. **Depends on:** P0-07.
 - **Do:** all XSD 1.1 built-in primitive and derived types used by XPath 3.1, lexical parsing, canonical output, casting table.
 - **Done when:** QT3 test sets `prod-CastExpr` and `op-*` comparison sets that need no other features pass at 90%+ (run through a temporary evaluator or unit-level harness).
+- **Notes:** XML Schema 1.1 rules apply where 1.0 differs (decision D15). The harness is `crates/urdr-xsd-types/tests/qt3_cast.rs`; see `docs/query/xsd-types.md`.
 
 ### P0-09 XPath/XQuery lexer
 - **Crate:** `urdr-xq-syntax`
@@ -72,13 +73,14 @@ Packages can run in parallel unless a dependency is listed. Each package lists t
 
 ### P0-11 XSD regex translator
 - **Crate:** `urdr-xsd-regex`
-- **Do:** translate XSD/XPath regex syntax and flags (`s`, `m`, `i`, `x`, `q`) to `regex`, reporting `FORX0002` for invalid patterns.
+- **Do:** translate XSD/XPath regex syntax and flags (`s`, `m`, `i`, `x`, `q`) to `regex`, with `fancy-regex` and a step limit for back-references (decision D10), reporting `FORX0002` for invalid patterns.
 - **Done when:** QT3 `fn-matches`, `fn-replace`, `fn-tokenize` regex-syntax cases pass at the unit level.
 
 ### P0-12 XML parser layer
 - **Crate:** `urdr-xml-parse`
 - **Do:** streaming parser on `quick-xml` with namespace resolution, well-formedness errors, DTD handling with expansion and depth limits, no external entity resolution by default.
 - **Done when:** the W3C XML conformance suite's well-formedness cases pass at 95%+; XXE and billion-laughs corpus is rejected.
+- **Notes:** events keep entity references, CDATA sections and the DOCTYPE (decision D16, invariant 21). The suite comes from `scripts/fetch-xmlconf.sh`.
 
 ## Storage lane
 

@@ -12,3 +12,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+urdr-xdm = { path = "../urdr-xdm" }
+num-bigint = "0.4"
+num-traits = "0.2"
+
+[dev-dependencies]
+urdr-qt3-runner = { path = "../urdr-qt3-runner" }
+urdr-xq-analyze = { path = "../urdr-xq-analyze" }
+urdr-xq-syntax = { path = "../urdr-xq-syntax" }

@@ -1,0 +1,94 @@
+# XML parser (`urdr-xml-parse`)
+
+Every document Urdr stores goes through this parser first. It reads bytes,
+checks that they are well-formed XML 1.0, and hands on a stream of events
+(start tag, text, end tag, comment, ...) that the storage layer turns into
+nodes.
+
+## What it does
+
+- **Tokenizing** is done by `quick-xml` (decision D11). It is fast but
+  lenient, so this crate re-checks everything `quick-xml` lets through:
+  names, characters, attribute syntax, comments, processing instructions,
+  the XML declaration, where text may appear, and so on.
+- **Encodings**: UTF-8, UTF-16 (with byte order mark), ISO-8859-1,
+  US-ASCII and the other encodings of the WHATWG standard, such as
+  Shift_JIS or windows-1250. The declared encoding must agree with the
+  bytes.
+- **Namespaces**: every element and attribute name is resolved to a
+  namespace URI, and the rules of Namespaces in XML 1.0 are enforced. It
+  can be turned off (`ParseOptions::namespaces`).
+- **DTD**: the internal subset is read for entity declarations and for
+  attribute types and defaults. Element declarations are only checked for
+  syntax: the parser does not validate (validation comes in Phase 2,
+  decision 20 in `docs/decisions.md`).
+- **Entities**: references are expanded, and the parser reports where each
+  expansion starts and ends.
+
+## Lossless events (invariant 21, decision D16)
+
+The XML standard tells every parser to tidy some things on the way in:
+Windows line ends become `\n`, tabs and newlines in attribute values become
+spaces, `&eacute;` becomes `é`. The tidied content is what queries see,
+but Urdr also keeps the markup an editor wrote by hand, so a document can
+be written back the way it came in:
+
+| Written | Event |
+|---|---|
+| `&eacute;` in text | `StartEntity("eacute")`, `Text("é")`, `EndEntity("eacute")` |
+| `x&eacute;y` in an attribute | `Attribute { value: "xéy", raw: Some("x&eacute;y") }` |
+| `<![CDATA[a<b]]>` | `CData("a<b")`, not `Text` |
+| `<!DOCTYPE r [ ... ]>` | `Doctype { name, public_id, system_id, internal_subset }` with the subset's text |
+| `<a/>` | `StartElement { empty: true }`, then `EndElement` |
+| an attribute from a DTD default | `Attribute { specified: false }` |
+
+Processing instructions, comments, namespace declarations with their
+prefixes and all whitespace inside the root element are reported as well.
+Character references (`&#233;`) and the predefined entities (`&amp;`) are
+not kept: they are ordinary escaping that any writer redoes.
+
+## Hostile input
+
+A database parses documents from people it may not trust, so the defaults
+are safe:
+
+- **External entities are never loaded** unless the caller passes an
+  `EntityResolver`. A reference such as `<!ENTITY x SYSTEM
+  "file:///etc/passwd">` ("XXE") then gives a `SkippedEntity("x")` event
+  and reads nothing. The external DTD subset is not fetched either.
+  `FileResolver` loads only relative paths inside one directory.
+- **Entity bombs**: "billion laughs" nests entities so that a few hundred
+  bytes expand to gigabytes. `Limits` caps expansions inside entities
+  (100,000), the nesting of entities (40), and the total text expansion
+  produces (64 MiB, or 10 times the document size if that is more).
+  References written directly in the document are not counted, because
+  each one costs input bytes; a TEI file full of `&eacute;` is fine.
+- **Depth and size**: element nesting (1,024), attributes per element
+  (10,000) and name length (64 KiB) are capped.
+
+Each limit can be changed in `ParseOptions::limits`.
+
+## Not supported
+
+- XML 1.1 (decision D12).
+- Validation against the DTD.
+- UCS-4 and EBCDIC encodings.
+
+## Tests
+
+- `tests/xmlconf.rs` runs the W3C XML conformance suite (xmlts20130923):
+  every XML 1.0 fifth-edition test, 1,974 in all. Not-well-formed
+  documents must be rejected, the others accepted, and where the suite
+  gives the expected output in canonical form it must match. All pass.
+  `scripts/fetch-xmlconf.sh` downloads the suite (from the npm package
+  `xml-conformance-suite`, pinned by checksum, because w3.org refuses many
+  automated clients) into `testdata/xmlconf/`; `scripts/fetch-testdata.sh`
+  runs it too. `URDR_XMLCONF_DIR` and `URDR_REQUIRE_TESTDATA` work as for
+  QT3 (`docs/testing/qt3.md`).
+- `tests/security.rs`: billion laughs in content and attributes,
+  quadratic blowup, recursive entities, XXE, resolver escapes, depth and
+  attribute limits.
+- `tests/roundtrip.rs`: the two real fixtures in `testdata/fixtures/` and
+  a document with hand-made markup are parsed, written back from the
+  events and parsed again with identical events.
+- Fuzz target `xml_parser` (`fuzz/`), run for 10 minutes in the nightly workflow.

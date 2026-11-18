@@ -12,3 +12,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+regex = "1"
+fancy-regex = "0.20"
+regex-syntax = "0.8"
+
+[dev-dependencies]
+urdr-qt3-runner = { path = "../urdr-qt3-runner" }
+urdr-xq-syntax = { path = "../urdr-xq-syntax" }
