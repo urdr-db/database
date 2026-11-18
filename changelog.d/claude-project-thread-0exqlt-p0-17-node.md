@@ -1,0 +1,1 @@
+- `urdr-storage-page`: B+tree node page format: slotted pages with fence keys, the keys' shared prefix stored once, four-byte key heads for fast search, compaction and splitting with suffix-truncated separators (P0-17, part 3). See `docs/storage/page-store.md`.

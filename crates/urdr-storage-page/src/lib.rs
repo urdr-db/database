@@ -12,6 +12,7 @@
 // needs a `// SAFETY:` comment and must be covered by fuzz or simulation tests.
 
 pub mod map;
+pub mod node;
 mod store;
 
 pub use store::PageStore;
