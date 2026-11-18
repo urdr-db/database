@@ -1,0 +1,94 @@
+//! The static context a query is analyzed in.
+
+use urdr_xq_syntax::{Language, Version};
+
+use crate::names::{ExpandedName, ns};
+
+/// The parts of the static context supplied from outside the query: by the
+/// host application, or by a test environment.
+#[derive(Debug, Clone)]
+pub struct StaticContext {
+    /// XPath or XQuery.
+    pub language: Language,
+    /// Language version.
+    pub version: Version,
+    /// Statically known namespaces as (prefix, URI) pairs. Later entries
+    /// override earlier ones.
+    pub namespaces: Vec<(String, String)>,
+    /// Default namespace for element and type names (empty for none).
+    pub default_element_namespace: String,
+    /// Default namespace for function names.
+    pub default_function_namespace: String,
+    /// Variables bound by the host (external parameters not declared in the
+    /// query).
+    pub variables: Vec<ExpandedName>,
+    /// Static base URI.
+    pub base_uri: Option<String>,
+    /// Collation URIs the host provides besides the built-in ones.
+    pub collations: Vec<String>,
+    /// Named decimal formats the host provides.
+    pub decimal_formats: Vec<ExpandedName>,
+}
+
+/// URIs of the collations every query can use.
+pub(crate) const BUILTIN_COLLATIONS: &[&str] = &[
+    "http://www.w3.org/2005/xpath-functions/collation/codepoint",
+    "http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive",
+];
+
+/// Collation URIs that take query parameters (`?lang=de;strength=primary`).
+pub(crate) const UCA_COLLATION: &str = "http://www.w3.org/2013/collation/UCA";
+
+impl StaticContext {
+    /// The default static context: the predeclared namespace prefixes, `fn`
+    /// as default function namespace and no default element namespace.
+    #[must_use]
+    pub fn new(language: Language, version: Version) -> Self {
+        let mut namespaces: Vec<(String, String)> = [
+            ("xml", ns::XML),
+            ("xs", ns::XS),
+            ("xsi", ns::XSI),
+            ("fn", ns::FN),
+            ("math", ns::MATH),
+            ("map", ns::MAP),
+            ("array", ns::ARRAY),
+            ("err", ns::ERR),
+        ]
+        .iter()
+        .map(|(p, u)| ((*p).to_owned(), (*u).to_owned()))
+        .collect();
+        if language == Language::XQuery {
+            namespaces.push(("local".into(), ns::LOCAL.into()));
+        }
+        Self {
+            language,
+            version,
+            namespaces,
+            default_element_namespace: String::new(),
+            default_function_namespace: ns::FN.into(),
+            variables: Vec::new(),
+            base_uri: None,
+            collations: Vec::new(),
+            decimal_formats: Vec::new(),
+        }
+    }
+}
+
+/// Finds the source text of library modules for `import module`.
+pub trait ModuleResolver {
+    /// Returns the source text of every library module with target
+    /// namespace `namespace`, using `locations` (the `at` hints, resolved
+    /// against nothing) where they help. An empty result means no module was
+    /// found (`XQST0059`).
+    fn resolve(&self, namespace: &str, locations: &[String]) -> Vec<String>;
+}
+
+/// A resolver that finds no modules.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoModules;
+
+impl ModuleResolver for NoModules {
+    fn resolve(&self, _namespace: &str, _locations: &[String]) -> Vec<String> {
+        Vec::new()
+    }
+}

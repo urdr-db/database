@@ -12,3 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+urdr-xq-functions = { path = "../urdr-xq-functions" }
+urdr-xq-syntax = { path = "../urdr-xq-syntax" }
+
+[dev-dependencies]
+urdr-qt3-runner = { path = "../urdr-qt3-runner" }

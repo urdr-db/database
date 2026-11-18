@@ -1,0 +1,3 @@
+- `urdr-xq-analyze`: static analysis (P0-10b). Builds the static context from the host, the prolog and imported library modules, resolves every name in the AST in place, and raises the static errors of XQuery 3.1 and XPath 3.1 that need no static typing (`XPST0008`, `XPST0017`, `XPST0081`, `XPST0051`, `XQST0045` and about 50 more). Every applicable QT3 test that expects only static errors fails with an expected code, and no other test gets a static error. See `docs/query/static-analysis.md`.
+- `urdr-xq-functions`: signature table of the 197 built-in functions of Functions and Operators 3.1, tagged by language version.
+- `urdr-xq-syntax`: a `namespace-node()` step without an axis selects namespace nodes in XPath and raises `XQST0134` in XQuery.

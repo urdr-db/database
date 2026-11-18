@@ -64,6 +64,12 @@ Packages can run in parallel unless a dependency is listed. Each package lists t
 - **Do:** recursive-descent parser for the full XQuery 3.1 grammar (XPath as a subset), AST with spans, version tag on each grammar rule, standard static errors.
 - **Done when:** gate criterion: every QT3 query parses or fails with the expected static error code; parse-print-parse round trip holds for all parsable queries.
 
+### P0-10b Static analysis errors
+- **Crate:** `urdr-xq-analyze`, with built-in function signatures in `urdr-xq-functions`. **Depends on:** P0-10.
+- **Do:** static context (namespaces, in-scope variables, known functions, collations, decimal formats, base URI) built from the prolog, module imports and an external context; name resolution for variables, functions, types and QNames; every remaining static error of XQuery 3.1 and XPath 3.1 that needs no static typing (for example `XPST0008`, `XPST0017`, `XPST0081`, `XPST0051`, `XPST0080`, `XQST0045`, `XQST0049`, `XQST0070`). Built-in function signatures carry the language version they first appear in.
+- **Done when:** completes the Phase 0 gate. Every applicable QT3 test whose expected result is only static errors fails analysis with one of the expected codes, and analysis raises no static error on any test that expects a value or only dynamic errors. Static error codes that a query raises at run time through `fn:error` are dynamic and out of scope. Features Urdr does not offer yet (schema import and validation, static typing) are reported as unsupported dependencies.
+- **Must not:** evaluate queries, or add static typing beyond what the listed errors need.
+
 ### P0-11 XSD regex translator
 - **Crate:** `urdr-xsd-regex`
 - **Do:** translate XSD/XPath regex syntax and flags (`s`, `m`, `i`, `x`, `q`) to `regex`, reporting `FORX0002` for invalid patterns.

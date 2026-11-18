@@ -1,0 +1,64 @@
+//! Expanded names and well-known namespaces.
+
+use std::fmt;
+
+/// Well-known namespace URIs.
+pub mod ns {
+    /// `xml`
+    pub const XML: &str = "http://www.w3.org/XML/1998/namespace";
+    /// Reserved for namespace declarations (`xmlns`).
+    pub const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
+    /// `xs`
+    pub const XS: &str = "http://www.w3.org/2001/XMLSchema";
+    /// `xsi`
+    pub const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+    /// `fn`
+    pub const FN: &str = "http://www.w3.org/2005/xpath-functions";
+    /// `math`
+    pub const MATH: &str = "http://www.w3.org/2005/xpath-functions/math";
+    /// `map`
+    pub const MAP: &str = "http://www.w3.org/2005/xpath-functions/map";
+    /// `array`
+    pub const ARRAY: &str = "http://www.w3.org/2005/xpath-functions/array";
+    /// `err`
+    pub const ERR: &str = "http://www.w3.org/2005/xqt-errors";
+    /// `local`
+    pub const LOCAL: &str = "http://www.w3.org/2005/xquery-local-functions";
+    /// Annotations and options without a prefix.
+    pub const XQUERY: &str = "http://www.w3.org/2012/xquery";
+    /// Serialization parameters (`declare option output:...`).
+    pub const OUTPUT: &str = "http://www.w3.org/2010/xslt-xquery-serialization";
+}
+
+/// A name with its namespace resolved. The empty namespace means "no namespace".
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ExpandedName {
+    /// Namespace URI, empty for no namespace.
+    pub ns: String,
+    /// Local part.
+    pub local: String,
+}
+
+impl ExpandedName {
+    /// Creates a name.
+    pub fn new(ns: impl Into<String>, local: impl Into<String>) -> Self {
+        Self {
+            ns: ns.into(),
+            local: local.into(),
+        }
+    }
+}
+
+impl fmt::Display for ExpandedName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Q{{{}}}{}", self.ns, self.local)
+    }
+}
+
+/// Collapses whitespace in a URI literal the way `xs:anyURI` does.
+pub(crate) fn collapse(uri: &str) -> String {
+    uri.split([' ', '\t', '\n', '\r'])
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}

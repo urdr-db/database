@@ -1141,6 +1141,11 @@ version = "0.0.0"
 [[package]]
 name = "urdr-xq-analyze"
 version = "0.0.0"
+dependencies = [
+ "urdr-qt3-runner",
+ "urdr-xq-functions",
+ "urdr-xq-syntax",
+]
 
 [[package]]
 name = "urdr-xq-exec"
@@ -1153,6 +1158,9 @@ version = "0.0.0"
 [[package]]
 name = "urdr-xq-functions"
 version = "0.0.0"
+dependencies = [
+ "urdr-xq-syntax",
+]
 
 [[package]]
 name = "urdr-xq-lsp"

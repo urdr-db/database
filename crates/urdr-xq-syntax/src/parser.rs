@@ -1746,6 +1746,16 @@ impl<'s> Parser<'s> {
                         KindTest::Attribute { .. } | KindTest::SchemaAttribute(_) => {
                             Axis::Attribute
                         }
+                        // The default axis for a namespace node test is the
+                        // namespace axis, which XQuery does not support.
+                        KindTest::NamespaceNode if self.xquery => {
+                            return Err(SyntaxError::new(
+                                "XQST0134",
+                                "XQuery does not support the namespace axis",
+                                a.span,
+                            ));
+                        }
+                        KindTest::NamespaceNode => Axis::Namespace,
                         _ => Axis::Child,
                     };
                     return axis_step(axis, NodeTest::Kind(kind), self);
