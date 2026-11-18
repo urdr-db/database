@@ -45,6 +45,13 @@ pub enum PageType {
     BTreeLeaf = 5,
     /// A page holding part of a value too large to store inline.
     Overflow = 6,
+    /// A page of an undo segment: older versions of records (MVCC).
+    /// Needs [`Features::INCOMPAT_MVCC_UNDO`](crate::Features::INCOMPAT_MVCC_UNDO).
+    Undo = 7,
+    /// A page of the transaction status array: commit times by
+    /// transaction ID. Needs
+    /// [`Features::INCOMPAT_MVCC_UNDO`](crate::Features::INCOMPAT_MVCC_UNDO).
+    TxnStatus = 8,
 }
 
 impl PageType {
@@ -57,6 +64,8 @@ impl PageType {
             4 => Self::BTreeInner,
             5 => Self::BTreeLeaf,
             6 => Self::Overflow,
+            7 => Self::Undo,
+            8 => Self::TxnStatus,
             other => return Err(StorageError::UnknownPageType(other)),
         })
     }

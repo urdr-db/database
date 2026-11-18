@@ -1,4 +1,658 @@
-//! Databases, collections, documents, users, roles and index definitions metadata.
+//! Catalog of databases, collections, documents, binary resources and index definitions.
 //!
 //! Layer: 4. See `ARCHITECTURE.md` for what this crate may depend on.
+//!
+//! The catalog of one database: its collections and the XML documents and
+//! binary resources in them, as transactional metadata (P1-13). Every
+//! change happens inside a [`Txn`], so an aborted or crashed transaction
+//! leaves no half-made collection or document. XML content lives in the
+//! node store; binary content is stored here in parts.
+//!
+//! A database itself is a directory with its own log (Martin's choice), so
+//! the list of databases belongs to the server instance, not to this
+//! catalog. Slice 1 scope: collections and documents; index definitions
+//! arrive with P1-14.
 #![forbid(unsafe_code)]
+
+use std::cell::Cell;
+use std::fmt;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use urdr_bufmgr::btree::BTree;
+use urdr_io::Fs;
+use urdr_nodestore::{NodeStore, NodeStoreError, StoredDocument};
+use urdr_txn::{Database, Snapshot, Txn, TxnError, VTree, WallClock};
+
+/// What went wrong in the catalog.
+#[derive(Debug)]
+pub enum CatalogError {
+    /// The transaction layer or storage failed.
+    Txn(TxnError),
+    /// The node store failed, or the XML is not well-formed.
+    Store(NodeStoreError),
+    /// No such collection or document.
+    NotFound(String),
+    /// A collection or document with that name exists.
+    Exists(String),
+    /// A name that is empty, too long, or holds forbidden characters.
+    InvalidName(String),
+    /// Stored metadata does not have the expected shape.
+    Corrupt(String),
+}
+
+impl fmt::Display for CatalogError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Txn(e) => write!(f, "{e}"),
+            Self::Store(e) => write!(f, "{e}"),
+            Self::NotFound(what) => write!(f, "{what} not found"),
+            Self::Exists(what) => write!(f, "{what} already exists"),
+            Self::InvalidName(n) => write!(f, "invalid name {n:?}"),
+            Self::Corrupt(what) => write!(f, "corrupt catalog: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for CatalogError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Txn(e) => Some(e),
+            Self::Store(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<TxnError> for CatalogError {
+    fn from(e: TxnError) -> Self {
+        Self::Txn(e)
+    }
+}
+
+impl From<NodeStoreError> for CatalogError {
+    fn from(e: NodeStoreError) -> Self {
+        Self::Store(e)
+    }
+}
+
+impl From<urdr_storage_api::StorageError> for CatalogError {
+    fn from(e: urdr_storage_api::StorageError) -> Self {
+        Self::Txn(TxnError::Storage(e))
+    }
+}
+
+/// Results of the catalog.
+pub type Result<T> = std::result::Result<T, CatalogError>;
+
+fn corrupt(what: impl Into<String>) -> CatalogError {
+    CatalogError::Corrupt(what.into())
+}
+
+/// Longest collection or document name, in bytes.
+pub const MAX_NAME: usize = 255;
+
+/// Per-collection settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectionSettings {
+    /// Index every element and attribute path automatically (decision 24).
+    pub path_index: bool,
+    /// Default collation URI for the collection's indexes, if not codepoint.
+    pub collation: Option<String>,
+}
+
+impl Default for CollectionSettings {
+    fn default() -> Self {
+        Self {
+            path_index: true,
+            collation: None,
+        }
+    }
+}
+
+/// A collection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectionInfo {
+    /// Its name.
+    pub name: String,
+    /// Its ID, which survives renames.
+    pub id: u64,
+    /// Creation time, microseconds since the Unix epoch.
+    pub created: i64,
+    /// Last change of the collection's own metadata.
+    pub changed: i64,
+    /// Settings.
+    pub settings: CollectionSettings,
+}
+
+/// What a document holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentKind {
+    /// An XML document in the node store.
+    Xml,
+    /// An opaque binary resource (invariant 7).
+    Binary,
+}
+
+/// A document or binary resource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentInfo {
+    /// The collection's ID.
+    pub collection: u64,
+    /// Its name within the collection.
+    pub name: String,
+    /// Its ID: the document ID in the node store for XML.
+    pub id: u64,
+    /// XML or binary.
+    pub kind: DocumentKind,
+    /// Size in bytes: the stored encoding for XML, the content for binary.
+    pub size: u64,
+    /// Creation time, microseconds since the Unix epoch.
+    pub created: i64,
+    /// Last change of the content or name.
+    pub changed: i64,
+}
+
+const COLL: u8 = b'C';
+const DOC: u8 = b'D';
+const BLOB_PART: usize = 960;
+const ID_STEP: u64 = 1024;
+
+fn check_name(name: &str, slash_ok: bool) -> Result<()> {
+    let bad = name.is_empty()
+        || name.len() > MAX_NAME
+        || name.chars().any(char::is_control)
+        || (!slash_ok && name.contains('/'))
+        || name.starts_with('/')
+        || name.ends_with('/');
+    if bad {
+        return Err(CatalogError::InvalidName(name.to_owned()));
+    }
+    Ok(())
+}
+
+fn coll_key(name: &str) -> Vec<u8> {
+    let mut k = vec![COLL];
+    k.extend_from_slice(name.as_bytes());
+    k
+}
+
+fn doc_prefix(coll: u64) -> Vec<u8> {
+    let mut k = vec![DOC];
+    k.extend_from_slice(&coll.to_be_bytes());
+    k
+}
+
+fn doc_key(coll: u64, name: &str) -> Vec<u8> {
+    let mut k = doc_prefix(coll);
+    k.extend_from_slice(name.as_bytes());
+    k
+}
+
+struct Bytes<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+impl Bytes<'_> {
+    fn take(&mut self, n: usize) -> Result<&[u8]> {
+        let s = self
+            .b
+            .get(self.at..self.at + n)
+            .ok_or_else(|| corrupt("record ends early"))?;
+        self.at += n;
+        Ok(s)
+    }
+    fn u64(&mut self) -> Result<u64> {
+        let mut a = [0u8; 8];
+        a.copy_from_slice(self.take(8)?);
+        Ok(u64::from_le_bytes(a))
+    }
+    fn i64(&mut self) -> Result<i64> {
+        Ok(self.u64()? as i64)
+    }
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+}
+
+impl CollectionInfo {
+    fn encode(&self) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&self.id.to_le_bytes());
+        v.extend_from_slice(&self.created.to_le_bytes());
+        v.extend_from_slice(&self.changed.to_le_bytes());
+        v.push(u8::from(self.settings.path_index));
+        if let Some(c) = &self.settings.collation {
+            v.extend_from_slice(c.as_bytes());
+        }
+        v
+    }
+
+    fn decode(name: String, b: &[u8]) -> Result<Self> {
+        let mut r = Bytes { b, at: 0 };
+        let id = r.u64()?;
+        let created = r.i64()?;
+        let changed = r.i64()?;
+        let path_index = r.u8()? != 0;
+        let rest = &b[r.at..];
+        let collation = if rest.is_empty() {
+            None
+        } else {
+            Some(String::from_utf8(rest.to_vec()).map_err(|_| corrupt("collation is not UTF-8"))?)
+        };
+        Ok(Self {
+            name,
+            id,
+            created,
+            changed,
+            settings: CollectionSettings {
+                path_index,
+                collation,
+            },
+        })
+    }
+}
+
+impl DocumentInfo {
+    fn encode(&self) -> Vec<u8> {
+        let mut v = Vec::with_capacity(33);
+        v.extend_from_slice(&self.id.to_le_bytes());
+        v.push(match self.kind {
+            DocumentKind::Xml => 0,
+            DocumentKind::Binary => 1,
+        });
+        v.extend_from_slice(&self.size.to_le_bytes());
+        v.extend_from_slice(&self.created.to_le_bytes());
+        v.extend_from_slice(&self.changed.to_le_bytes());
+        v
+    }
+
+    fn decode(collection: u64, name: String, b: &[u8]) -> Result<Self> {
+        let mut r = Bytes { b, at: 0 };
+        Ok(Self {
+            collection,
+            name,
+            id: r.u64()?,
+            kind: match r.u8()? {
+                0 => DocumentKind::Xml,
+                1 => DocumentKind::Binary,
+                k => return Err(corrupt(format!("unknown document kind {k}"))),
+            },
+            size: r.u64()?,
+            created: r.i64()?,
+            changed: r.i64()?,
+        })
+    }
+}
+
+/// The catalog of one database.
+pub struct Catalog<F: Fs + Clone> {
+    db: Database<F>,
+    meta: VTree,
+    blobs: VTree,
+    nodes: NodeStore<F>,
+    clock: Rc<dyn WallClock>,
+    ids: BTree,
+    next_id: Cell<u64>,
+    id_bound: Cell<u64>,
+    id_extending: Cell<bool>,
+}
+
+impl<F: Fs + Clone> fmt::Debug for Catalog<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Catalog").finish_non_exhaustive()
+    }
+}
+
+impl<F: Fs + Clone> Catalog<F> {
+    /// The catalog of `db`, creating its trees on first use. `clock` gives
+    /// creation and change times.
+    pub async fn open(db: &Database<F>, clock: Rc<dyn WallClock>) -> Result<Self> {
+        let ids = db.named_tree("catalog.ids").await?;
+        let bound = match ids.get(db.trees(), b"next").await? {
+            Some(v) => u64::from_le_bytes(
+                v.try_into()
+                    .map_err(|_| corrupt("ID bound is not 8 bytes"))?,
+            ),
+            None => 1,
+        };
+        Ok(Self {
+            db: db.clone(),
+            meta: VTree::named(db, "catalog").await?,
+            blobs: VTree::named(db, "catalog.blobs").await?,
+            nodes: NodeStore::open(db).await?,
+            clock,
+            ids,
+            // IDs below the logged bound may have been used before a crash.
+            next_id: Cell::new(bound),
+            id_bound: Cell::new(bound),
+            id_extending: Cell::new(false),
+        })
+    }
+
+    /// The node store holding the XML documents.
+    pub fn nodes(&self) -> &NodeStore<F> {
+        &self.nodes
+    }
+
+    /// A new collection or document ID, never handed out before, even
+    /// across crashes and aborted transactions.
+    async fn new_id(&self) -> Result<u64> {
+        loop {
+            let id = self.next_id.get();
+            if id < self.id_bound.get() {
+                self.next_id.set(id + 1);
+                return Ok(id);
+            }
+            if self.id_extending.replace(true) {
+                urdr_txn::yield_now().await;
+                continue;
+            }
+            let bound = self.id_bound.get() + ID_STEP;
+            let r = self
+                .ids
+                .put(self.db.trees(), b"next", &bound.to_le_bytes())
+                .await;
+            self.id_extending.set(false);
+            r?;
+            self.id_bound.set(bound);
+        }
+    }
+
+    /// Creates a collection.
+    pub async fn create_collection(
+        &self,
+        txn: &Txn<F>,
+        name: &str,
+        settings: CollectionSettings,
+    ) -> Result<CollectionInfo> {
+        check_name(name, true)?;
+        if self.collection(txn.snapshot(), name).await?.is_some() {
+            return Err(CatalogError::Exists(format!("collection {name}")));
+        }
+        let now = self.clock.now_micros();
+        let info = CollectionInfo {
+            name: name.to_owned(),
+            id: self.new_id().await?,
+            created: now,
+            changed: now,
+            settings,
+        };
+        self.meta.put(txn, &coll_key(name), &info.encode()).await?;
+        Ok(info)
+    }
+
+    /// The collection called `name`.
+    pub async fn collection(
+        &self,
+        snapshot: &Snapshot,
+        name: &str,
+    ) -> Result<Option<CollectionInfo>> {
+        match self.meta.get(&self.db, snapshot, &coll_key(name)).await? {
+            Some(v) => Ok(Some(CollectionInfo::decode(name.to_owned(), &v)?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn need_collection(&self, snapshot: &Snapshot, name: &str) -> Result<CollectionInfo> {
+        self.collection(snapshot, name)
+            .await?
+            .ok_or_else(|| CatalogError::NotFound(format!("collection {name}")))
+    }
+
+    /// Every collection, by name.
+    pub async fn collections(&self, snapshot: &Snapshot) -> Result<Vec<CollectionInfo>> {
+        let mut out = Vec::new();
+        for (k, v) in self.meta.prefix(&self.db, snapshot, &[COLL]).await? {
+            let name =
+                String::from_utf8(k[1..].to_vec()).map_err(|_| corrupt("name is not UTF-8"))?;
+            out.push(CollectionInfo::decode(name, &v)?);
+        }
+        Ok(out)
+    }
+
+    /// Renames a collection; its documents stay in it.
+    pub async fn rename_collection(&self, txn: &Txn<F>, from: &str, to: &str) -> Result<()> {
+        check_name(to, true)?;
+        let mut info = self.need_collection(txn.snapshot(), from).await?;
+        if self.collection(txn.snapshot(), to).await?.is_some() {
+            return Err(CatalogError::Exists(format!("collection {to}")));
+        }
+        self.meta.delete(txn, &coll_key(from)).await?;
+        info.name = to.to_owned();
+        info.changed = self.clock.now_micros();
+        self.meta.put(txn, &coll_key(to), &info.encode()).await?;
+        Ok(())
+    }
+
+    /// Drops a collection and every document in it.
+    pub async fn drop_collection(&self, txn: &Txn<F>, name: &str) -> Result<()> {
+        let info = self.need_collection(txn.snapshot(), name).await?;
+        for d in self.documents(txn.snapshot(), name).await? {
+            self.remove_content(txn, &d).await?;
+            self.meta.delete(txn, &doc_key(info.id, &d.name)).await?;
+        }
+        self.meta.delete(txn, &coll_key(name)).await?;
+        Ok(())
+    }
+
+    /// The document `name` in collection `collection`.
+    pub async fn document(
+        &self,
+        snapshot: &Snapshot,
+        collection: &str,
+        name: &str,
+    ) -> Result<Option<DocumentInfo>> {
+        let Some(c) = self.collection(snapshot, collection).await? else {
+            return Ok(None);
+        };
+        match self
+            .meta
+            .get(&self.db, snapshot, &doc_key(c.id, name))
+            .await?
+        {
+            Some(v) => Ok(Some(DocumentInfo::decode(c.id, name.to_owned(), &v)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Every document in `collection`, by name.
+    pub async fn documents(
+        &self,
+        snapshot: &Snapshot,
+        collection: &str,
+    ) -> Result<Vec<DocumentInfo>> {
+        let c = self.need_collection(snapshot, collection).await?;
+        let prefix = doc_prefix(c.id);
+        let mut out = Vec::new();
+        for (k, v) in self.meta.prefix(&self.db, snapshot, &prefix).await? {
+            let name = String::from_utf8(k[prefix.len()..].to_vec())
+                .map_err(|_| corrupt("name is not UTF-8"))?;
+            out.push(DocumentInfo::decode(c.id, name, &v)?);
+        }
+        Ok(out)
+    }
+
+    async fn remove_content(&self, txn: &Txn<F>, d: &DocumentInfo) -> Result<()> {
+        match d.kind {
+            DocumentKind::Xml => {
+                self.nodes.delete(txn, d.id).await?;
+            }
+            DocumentKind::Binary => {
+                let prefix = d.id.to_be_bytes();
+                for (k, _) in self.blobs.prefix(&self.db, txn.snapshot(), &prefix).await? {
+                    self.blobs.delete(txn, &k).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the entry for a new or replaced document; returns it.
+    async fn put_entry(
+        &self,
+        txn: &Txn<F>,
+        coll: &CollectionInfo,
+        name: &str,
+        kind: DocumentKind,
+    ) -> Result<DocumentInfo> {
+        check_name(name, false)?;
+        let now = self.clock.now_micros();
+        let old = self.document(txn.snapshot(), &coll.name, name).await?;
+        let created = match &old {
+            Some(d) => {
+                self.remove_content(txn, d).await?;
+                d.created
+            }
+            None => now,
+        };
+        Ok(DocumentInfo {
+            collection: coll.id,
+            name: name.to_owned(),
+            id: self.new_id().await?,
+            kind,
+            size: 0,
+            created,
+            changed: now,
+        })
+    }
+
+    /// Stores an XML document, replacing any document of that name.
+    pub async fn store_xml(
+        &self,
+        txn: &Txn<F>,
+        collection: &str,
+        name: &str,
+        xml: &[u8],
+    ) -> Result<DocumentInfo> {
+        let coll = self.need_collection(txn.snapshot(), collection).await?;
+        let mut info = self.put_entry(txn, &coll, name, DocumentKind::Xml).await?;
+        let stats = self.nodes.store_xml(txn, info.id, xml).await?;
+        info.size = stats.bytes as u64;
+        self.meta
+            .put(txn, &doc_key(coll.id, name), &info.encode())
+            .await?;
+        Ok(info)
+    }
+
+    /// Stores a binary resource, replacing any document of that name.
+    pub async fn store_binary(
+        &self,
+        txn: &Txn<F>,
+        collection: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<DocumentInfo> {
+        let coll = self.need_collection(txn.snapshot(), collection).await?;
+        let mut info = self
+            .put_entry(txn, &coll, name, DocumentKind::Binary)
+            .await?;
+        for (i, part) in bytes.chunks(BLOB_PART).enumerate() {
+            let mut k = info.id.to_be_bytes().to_vec();
+            k.extend_from_slice(&(i as u64).to_be_bytes());
+            self.blobs.put(txn, &k, part).await?;
+        }
+        info.size = bytes.len() as u64;
+        self.meta
+            .put(txn, &doc_key(coll.id, name), &info.encode())
+            .await?;
+        Ok(info)
+    }
+
+    /// Reads an XML document for queries. Its document URI is
+    /// `/collection/name`.
+    pub async fn read_xml(
+        &self,
+        snapshot: &Snapshot,
+        collection: &str,
+        name: &str,
+    ) -> Result<Option<Arc<StoredDocument>>> {
+        let Some(d) = self.document(snapshot, collection, name).await? else {
+            return Ok(None);
+        };
+        if d.kind != DocumentKind::Xml {
+            return Ok(None);
+        }
+        let doc = self
+            .nodes
+            .read(snapshot, d.id)
+            .await?
+            .ok_or_else(|| corrupt(format!("document {collection}/{name} has no content")))?;
+        Ok(Some(Arc::new(
+            doc.with_document_uri(format!("/{collection}/{name}")),
+        )))
+    }
+
+    /// Reads a binary resource.
+    pub async fn read_binary(
+        &self,
+        snapshot: &Snapshot,
+        collection: &str,
+        name: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        let Some(d) = self.document(snapshot, collection, name).await? else {
+            return Ok(None);
+        };
+        if d.kind != DocumentKind::Binary {
+            return Ok(None);
+        }
+        let parts = self
+            .blobs
+            .prefix(&self.db, snapshot, &d.id.to_be_bytes())
+            .await?;
+        let bytes: Vec<u8> = parts.into_iter().flat_map(|(_, p)| p).collect();
+        if bytes.len() as u64 != d.size {
+            return Err(corrupt(format!(
+                "binary {collection}/{name} has the wrong size"
+            )));
+        }
+        Ok(Some(bytes))
+    }
+
+    /// Renames a document within its collection.
+    pub async fn rename_document(
+        &self,
+        txn: &Txn<F>,
+        collection: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<()> {
+        check_name(to, false)?;
+        let coll = self.need_collection(txn.snapshot(), collection).await?;
+        let mut d = self
+            .document(txn.snapshot(), collection, from)
+            .await?
+            .ok_or_else(|| CatalogError::NotFound(format!("document {collection}/{from}")))?;
+        if self
+            .document(txn.snapshot(), collection, to)
+            .await?
+            .is_some()
+        {
+            return Err(CatalogError::Exists(format!("document {collection}/{to}")));
+        }
+        self.meta.delete(txn, &doc_key(coll.id, from)).await?;
+        d.name = to.to_owned();
+        d.changed = self.clock.now_micros();
+        self.meta
+            .put(txn, &doc_key(coll.id, to), &d.encode())
+            .await?;
+        Ok(())
+    }
+
+    /// Deletes a document; returns whether it existed.
+    pub async fn delete_document(
+        &self,
+        txn: &Txn<F>,
+        collection: &str,
+        name: &str,
+    ) -> Result<bool> {
+        let coll = self.need_collection(txn.snapshot(), collection).await?;
+        let Some(d) = self.document(txn.snapshot(), collection, name).await? else {
+            return Ok(false);
+        };
+        self.remove_content(txn, &d).await?;
+        self.meta.delete(txn, &doc_key(coll.id, name)).await?;
+        Ok(true)
+    }
+}

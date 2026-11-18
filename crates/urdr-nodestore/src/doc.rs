@@ -1,0 +1,415 @@
+//! A stored document read into memory for one snapshot: navigation for the
+//! query engine ([`TreeSource`]) and the exact event stream it was stored
+//! from.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use urdr_xdm::{NodeKey, NodeKind, QName as XQName, TreeId, TreeSource};
+use urdr_xml_parse::{Attribute, Event, NamespaceDecl, QName, StartElement};
+
+use crate::error::{Result, corrupt};
+use crate::names::Name;
+use crate::ordpath::OrdPath;
+use crate::record::{Body, Record, Segment};
+
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+
+#[derive(Debug, Clone, Default)]
+struct Links {
+    rec: usize,
+    parent: Option<u32>,
+    first_child: Option<u32>,
+    next_sibling: Option<u32>,
+    first_attr: Option<u32>,
+    next_attr: Option<u32>,
+}
+
+/// A stored document, decoded. Node keys are positions in document order.
+#[derive(Debug)]
+pub struct StoredDocument {
+    tree_id: TreeId,
+    doc: u64,
+    records: Vec<Record>,
+    names: HashMap<u32, Arc<Name>>,
+    nodes: Vec<Links>,
+    document_uri: Option<Arc<str>>,
+}
+
+impl StoredDocument {
+    pub(crate) fn new(
+        doc: u64,
+        records: Vec<Record>,
+        names: HashMap<u32, Arc<Name>>,
+    ) -> Result<Self> {
+        let mut nodes: Vec<Links> = Vec::new();
+        // Open ancestors: (label, node index, last child, last attribute).
+        let mut stack: Vec<(OrdPath, u32, Option<u32>, Option<u32>)> = Vec::new();
+        for (i, r) in records.iter().enumerate() {
+            let Some(label) = &r.label else { continue };
+            let idx = u32::try_from(nodes.len()).map_err(|_| corrupt("too many nodes"))?;
+            if let Some(last) = nodes.last() {
+                let prev = records[last.rec].label.as_ref();
+                if prev.is_some_and(|p| p >= label) {
+                    return Err(corrupt("labels out of document order"));
+                }
+            }
+            let parent_label = label.parent();
+            while stack
+                .last()
+                .is_some_and(|(l, ..)| Some(l) != parent_label.as_ref())
+            {
+                stack.pop();
+            }
+            let mut links = Links {
+                rec: i,
+                ..Links::default()
+            };
+            match stack.last_mut() {
+                None if nodes.is_empty() && matches!(r.body, Body::Document) => {}
+                None => return Err(corrupt(format!("node {label} has no parent"))),
+                Some((_, p, last_child, last_attr)) => {
+                    links.parent = Some(*p);
+                    if matches!(r.body, Body::Attribute { .. }) {
+                        match *last_attr {
+                            Some(a) => nodes[a as usize].next_attr = Some(idx),
+                            None => nodes[*p as usize].first_attr = Some(idx),
+                        }
+                        *last_attr = Some(idx);
+                    } else {
+                        match *last_child {
+                            Some(c) => nodes[c as usize].next_sibling = Some(idx),
+                            None => nodes[*p as usize].first_child = Some(idx),
+                        }
+                        *last_child = Some(idx);
+                    }
+                }
+            }
+            nodes.push(links);
+            if matches!(r.body, Body::Document | Body::Element { .. }) {
+                stack.push((label.clone(), idx, None, None));
+            }
+        }
+        if nodes.is_empty() {
+            return Err(corrupt("document has no document node"));
+        }
+        Ok(Self {
+            tree_id: TreeId::fresh(),
+            doc,
+            records,
+            names,
+            nodes,
+            document_uri: None,
+        })
+    }
+
+    /// Sets the document URI reported for the document node.
+    #[must_use]
+    pub fn with_document_uri(mut self, uri: impl Into<Arc<str>>) -> Self {
+        self.document_uri = Some(uri.into());
+        self
+    }
+
+    /// The document ID in the node store.
+    pub fn doc_id(&self) -> u64 {
+        self.doc
+    }
+
+    /// Number of XDM nodes (attributes included).
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// The records the document is made of, in document order.
+    pub fn records(&self) -> &[Record] {
+        &self.records
+    }
+
+    /// The ORDPATH label of a node.
+    pub fn label(&self, node: NodeKey) -> Option<&OrdPath> {
+        let l = self.nodes.get(usize::try_from(node.0).ok()?)?;
+        self.records[l.rec].label.as_ref()
+    }
+
+    /// The node with label `label`.
+    pub fn find(&self, label: &OrdPath) -> Option<NodeKey> {
+        self.nodes
+            .binary_search_by(|n| {
+                self.records[n.rec]
+                    .label
+                    .as_ref()
+                    .map_or(Ordering::Less, |l| l.cmp(label))
+            })
+            .ok()
+            .map(|i| NodeKey(i as u64))
+    }
+
+    fn links(&self, node: NodeKey) -> Option<&Links> {
+        self.nodes.get(usize::try_from(node.0).ok()?)
+    }
+
+    fn body(&self, node: NodeKey) -> Option<&Body> {
+        self.links(node).map(|l| &self.records[l.rec].body)
+    }
+
+    fn name_parts(&self, id: u32) -> Option<&Name> {
+        self.names.get(&id).map(|n| &**n)
+    }
+
+    fn parse_qname(&self, id: u32) -> QName {
+        match self.name_parts(id) {
+            Some(n) => QName {
+                prefix: n.prefix.clone(),
+                local: n.local.clone(),
+                uri: n.uri.clone(),
+            },
+            None => QName {
+                prefix: None,
+                local: String::new(),
+                uri: None,
+            },
+        }
+    }
+
+    /// The parser events the document was stored from, exactly: what
+    /// serializing it needs to give back the same markup (invariant 21).
+    pub fn events(&self) -> Vec<Event> {
+        let mut out = Vec::new();
+        let mut open: Vec<(OrdPath, u32)> = Vec::new();
+        let mut i = 0;
+        while i < self.records.len() {
+            let r = &self.records[i];
+            i += 1;
+            match (&r.label, &r.body) {
+                (_, Body::Marker { depth, segments }) => {
+                    while open.len() > *depth as usize {
+                        if let Some((_, n)) = open.pop() {
+                            out.push(Event::EndElement(self.parse_qname(n)));
+                        }
+                    }
+                    push_segments(segments, &mut out);
+                    continue;
+                }
+                (_, Body::Document | Body::Attribute { .. }) => continue,
+                (Some(label), _) => {
+                    let parent = label.parent();
+                    while open.last().is_some_and(|(l, _)| Some(l) != parent.as_ref()) {
+                        if let Some((_, n)) = open.pop() {
+                            out.push(Event::EndElement(self.parse_qname(n)));
+                        }
+                    }
+                }
+                (None, _) => continue,
+            }
+            match &r.body {
+                Body::Element {
+                    name,
+                    namespaces,
+                    empty,
+                } => {
+                    let mut attributes = Vec::new();
+                    while let Some(Record {
+                        body:
+                            Body::Attribute {
+                                name,
+                                value,
+                                raw,
+                                specified,
+                            },
+                        ..
+                    }) = self.records.get(i)
+                    {
+                        attributes.push(Attribute {
+                            name: self.parse_qname(*name),
+                            value: value.clone(),
+                            raw: raw.clone(),
+                            specified: *specified,
+                        });
+                        i += 1;
+                    }
+                    out.push(Event::StartElement(StartElement {
+                        name: self.parse_qname(*name),
+                        attributes,
+                        namespaces: namespaces
+                            .iter()
+                            .map(|(p, u)| NamespaceDecl {
+                                prefix: p.clone(),
+                                uri: u.clone(),
+                            })
+                            .collect(),
+                        empty: *empty,
+                    }));
+                    if let Some(l) = &r.label {
+                        open.push((l.clone(), *name));
+                    }
+                }
+                Body::Text(segments) => push_segments(segments, &mut out),
+                Body::Comment(c) => out.push(Event::Comment(c.clone())),
+                Body::Pi { target, data } => out.push(Event::ProcessingInstruction {
+                    target: target.clone(),
+                    data: data.clone(),
+                }),
+                Body::Document | Body::Attribute { .. } | Body::Marker { .. } => {}
+            }
+        }
+        while let Some((_, n)) = open.pop() {
+            out.push(Event::EndElement(self.parse_qname(n)));
+        }
+        out
+    }
+}
+
+fn push_segments(segments: &[Segment], out: &mut Vec<Event>) {
+    for s in segments {
+        out.push(match s {
+            Segment::Text(t) => Event::Text(t.clone()),
+            Segment::CData(t) => Event::CData(t.clone()),
+            Segment::StartEntity(n) => Event::StartEntity(n.clone()),
+            Segment::EndEntity(n) => Event::EndEntity(n.clone()),
+            Segment::SkippedEntity(n) => Event::SkippedEntity(n.clone()),
+            Segment::XmlDeclaration {
+                version,
+                encoding,
+                standalone,
+            } => Event::XmlDeclaration {
+                version: version.clone(),
+                encoding: encoding.clone(),
+                standalone: *standalone,
+            },
+            Segment::Doctype {
+                name,
+                public_id,
+                system_id,
+                internal_subset,
+            } => Event::Doctype {
+                name: name.clone(),
+                public_id: public_id.clone(),
+                system_id: system_id.clone(),
+                internal_subset: internal_subset.clone(),
+            },
+        });
+    }
+}
+
+impl TreeSource for StoredDocument {
+    fn tree_id(&self) -> TreeId {
+        self.tree_id
+    }
+
+    fn root(&self) -> NodeKey {
+        NodeKey(0)
+    }
+
+    fn kind(&self, node: NodeKey) -> NodeKind {
+        match self.body(node) {
+            Some(Body::Element { .. }) => NodeKind::Element,
+            Some(Body::Attribute { .. }) => NodeKind::Attribute,
+            Some(Body::Text(_)) => NodeKind::Text,
+            Some(Body::Comment(_)) => NodeKind::Comment,
+            Some(Body::Pi { .. }) => NodeKind::ProcessingInstruction,
+            Some(Body::Document | Body::Marker { .. }) | None => NodeKind::Document,
+        }
+    }
+
+    fn name(&self, node: NodeKey) -> Option<XQName> {
+        match self.body(node)? {
+            Body::Element { name, .. } | Body::Attribute { name, .. } => {
+                let n = self.name_parts(*name)?;
+                Some(XQName::new(n.uri.as_deref(), n.prefix.as_deref(), &n.local))
+            }
+            Body::Pi { target, .. } => Some(XQName::local(target)),
+            _ => None,
+        }
+    }
+
+    fn parent(&self, node: NodeKey) -> Option<NodeKey> {
+        self.links(node)?.parent.map(|p| NodeKey(u64::from(p)))
+    }
+
+    fn first_child(&self, node: NodeKey) -> Option<NodeKey> {
+        self.links(node)?.first_child.map(|p| NodeKey(u64::from(p)))
+    }
+
+    fn next_sibling(&self, node: NodeKey) -> Option<NodeKey> {
+        self.links(node)?
+            .next_sibling
+            .map(|p| NodeKey(u64::from(p)))
+    }
+
+    fn first_attribute(&self, node: NodeKey) -> Option<NodeKey> {
+        self.links(node)?.first_attr.map(|p| NodeKey(u64::from(p)))
+    }
+
+    fn next_attribute(&self, node: NodeKey) -> Option<NodeKey> {
+        self.links(node)?.next_attr.map(|p| NodeKey(u64::from(p)))
+    }
+
+    fn in_scope_namespaces(&self, node: NodeKey) -> Vec<(Arc<str>, Arc<str>)> {
+        if !matches!(self.body(node), Some(Body::Element { .. })) {
+            return Vec::new();
+        }
+        // Nearest declaration wins: walk up, keep the first seen per prefix.
+        let mut seen: Vec<(String, String)> = Vec::new();
+        let mut at = Some(node);
+        while let Some(n) = at {
+            if let Some(Body::Element { namespaces, .. }) = self.body(n) {
+                for (p, u) in namespaces {
+                    let p = p.clone().unwrap_or_default();
+                    if !seen.iter().any(|(sp, _)| *sp == p) {
+                        seen.push((p, u.clone()));
+                    }
+                }
+            }
+            at = self.parent(n);
+        }
+        let mut out: Vec<(Arc<str>, Arc<str>)> = vec![(Arc::from("xml"), Arc::from(XML_NS))];
+        for (p, u) in seen {
+            if p == "xml" || u.is_empty() {
+                continue;
+            }
+            out.push((Arc::from(p.as_str()), Arc::from(u.as_str())));
+        }
+        out
+    }
+
+    fn string_value(&self, node: NodeKey) -> String {
+        match self.body(node) {
+            Some(Body::Attribute { value, .. }) => value.clone(),
+            Some(Body::Text(segs)) => segs.iter().map(Segment::chars).collect(),
+            Some(Body::Comment(c)) => c.clone(),
+            Some(Body::Pi { data, .. }) => data.clone(),
+            Some(Body::Document | Body::Element { .. }) => {
+                let Some(label) = self.label(node) else {
+                    return String::new();
+                };
+                let mut out = String::new();
+                for l in &self.nodes[node.0 as usize + 1..] {
+                    let r = &self.records[l.rec];
+                    if !r.label.as_ref().is_some_and(|x| label.is_ancestor_of(x)) {
+                        break;
+                    }
+                    if let Body::Text(segs) = &r.body {
+                        for s in segs {
+                            out.push_str(s.chars());
+                        }
+                    }
+                }
+                out
+            }
+            Some(Body::Marker { .. }) | None => String::new(),
+        }
+    }
+
+    fn base_uri(&self, _node: NodeKey) -> Option<Arc<str>> {
+        self.document_uri.clone()
+    }
+
+    fn document_uri(&self, node: NodeKey) -> Option<Arc<str>> {
+        (node.0 == 0).then(|| self.document_uri.clone()).flatten()
+    }
+
+    fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
+        a.0.cmp(&b.0)
+    }
+}

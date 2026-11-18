@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use urdr_io::{DirectIo, File, Fs, IoBuf, OpenOptions};
 use urdr_storage_api::{
-    ChecksumAlgorithm, FileHeader, Lsn, PAGE_SIZE, PageBuf, PageHeader, PageId, Result,
+    ChecksumAlgorithm, Features, FileHeader, Lsn, PAGE_SIZE, PageBuf, PageHeader, PageId, Result,
     StorageBackend, StorageError,
 };
 use urdr_wal::{RecordKind, Recovered, Wal, WalError};
@@ -157,7 +157,7 @@ impl<F: Fs> PageStore<F> {
     /// Creates a new database file at `path`, which must not exist yet, and
     /// makes it durable.
     pub async fn create(fs: &F, path: &Path, database_id: [u8; 16]) -> Result<Self> {
-        Self::create_inner(fs, path, database_id, None).await
+        Self::create_inner(fs, path, database_id, None, Features::default()).await
     }
 
     /// Like [`create`](Self::create), logging map changes in `wal`.
@@ -167,7 +167,21 @@ impl<F: Fs> PageStore<F> {
         database_id: [u8; 16],
         wal: Rc<Wal<F>>,
     ) -> Result<Self> {
-        Self::create_inner(fs, path, database_id, Some(wal)).await
+        Self::create_inner(fs, path, database_id, Some(wal), Features::default()).await
+    }
+
+    /// Like [`create_with_wal`](Self::create_with_wal), recording `features`
+    /// in the file header. A layer that writes page types guarded by a
+    /// feature flag (such as the undo pages of `urdr-txn`) creates its files
+    /// this way, so builds that do not know the feature refuse them.
+    pub async fn create_with_features(
+        fs: &F,
+        path: &Path,
+        database_id: [u8; 16],
+        wal: Rc<Wal<F>>,
+        features: Features,
+    ) -> Result<Self> {
+        Self::create_inner(fs, path, database_id, Some(wal), features).await
     }
 
     async fn create_inner(
@@ -175,6 +189,7 @@ impl<F: Fs> PageStore<F> {
         path: &Path,
         database_id: [u8; 16],
         wal: Option<Rc<Wal<F>>>,
+        features: Features,
     ) -> Result<Self> {
         let file = fs.open(path, opts(true)).await?;
         if file.size().await? != 0 {
@@ -183,7 +198,9 @@ impl<F: Fs> PageStore<F> {
                 format!("{} already holds data", path.display()),
             )));
         }
-        let header = FileHeader::new(database_id);
+        let mut header = FileHeader::new(database_id);
+        header.features = features;
+        header.features.check_open(true)?;
         let mut page = PageBuf::zeroed();
         header.encode_into(&mut page);
         file.set_len(MIN_GROWTH).await?;
