@@ -1,0 +1,10 @@
+# Generates src/gen from the Ratatoskr schema: npm run generate
+version: v2
+inputs:
+  - directory: ../../spec/protocol/proto
+plugins:
+  - local: protoc-gen-es
+    out: src/gen
+    opt:
+      - target=ts
+      - import_extension=js
