@@ -106,7 +106,6 @@ pub struct DynamicContext {
 pub type Items<'a> = Box<dyn Iterator<Item = Result<Item, DynamicError>> + 'a>;
 
 /// Runs a plan. Nothing is evaluated until the first item is pulled.
-#[must_use]
 pub fn evaluate<'a>(plan: &'a Op, context: &'a DynamicContext) -> Items<'a> {
     eval::run(plan, context)
 }
