@@ -1,0 +1,14 @@
+[package]
+name = "urdr-xq-update"
+description = "XQuery Update Facility 3.0: pending update lists and copy-modify."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

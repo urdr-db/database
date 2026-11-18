@@ -1,0 +1,43 @@
+# crate layer safety
+# A crate may depend only on crates in its own or a lower layer. 'test' crates may depend on anything.
+# 'unsafe' marks the only crates allowed to contain unsafe code.
+urdr-xdm 1 safe
+urdr-xsd-types 1 safe
+urdr-xsd-regex 1 safe
+urdr-collation 1 safe
+urdr-xml-parse 2 safe
+urdr-xml-serialize 2 safe
+urdr-xml-validate 2 safe
+urdr-storage-api 3 safe
+urdr-storage-mem 3 safe
+urdr-storage-page 3 unsafe
+urdr-wal 3 safe
+urdr-bufmgr 3 unsafe
+urdr-io 3 unsafe
+urdr-txn 4 safe
+urdr-nodestore 4 safe
+urdr-index 4 safe
+urdr-index-vector 4 safe
+urdr-fulltext 4 safe
+urdr-catalog 4 safe
+urdr-xq-syntax 5 safe
+urdr-xq-analyze 5 safe
+urdr-xq-plan 5 safe
+urdr-xq-exec 5 safe
+urdr-xq-functions 5 safe
+urdr-xq-update 5 safe
+urdr-xslt 5 safe
+urdr-engine 6 safe
+urdr-security 6 safe
+urdr-protocol 7 safe
+urdr-server 7 safe
+urdr-http-api 7 safe
+urdr-shell 7 safe
+urdr-xq-lsp 8 safe
+urdr-xq-fmt 8 safe
+urdr-xq-test 8 safe
+urdr-qt3-runner test safe
+urdr-sim test safe
+urdr-crashtest test safe
+urdr-bench test safe
+urdr-difftest test safe

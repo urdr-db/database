@@ -1,0 +1,4 @@
+//! Validation: XSD 1.1, RELAX NG, Schematron and DTD.
+//!
+//! Layer: 2. See `ARCHITECTURE.md` for what this crate may depend on.
+#![forbid(unsafe_code)]

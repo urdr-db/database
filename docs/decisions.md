@@ -1,0 +1,23 @@
+# Decision log
+
+Decisions taken during planning on 18 Nov 2026. The development plan document holds the options and pitfalls weighed for each.
+
+| # | Decision | Choice |
+| --- | --- | --- |
+| 1 | Deployment | Single-node only; no sharding, replication or consensus |
+| 2 | License | Server MPL-2.0; client libraries and protocol spec Apache-2.0 |
+| 3 | Who builds it | AI coding agents, planned as test-gated work packages |
+| 4 | Storage engine | Custom page store from day one; in-memory backend for tests |
+| 5 | Product model | Modern database model (like MongoDB or MySQL), focused on XML; no eXist-db interface compatibility |
+| 6 | Node identifiers | Stable ORDPATH-style IDs |
+| 7 | Isolation | Snapshot by default, serializable opt-in |
+| 8 | JSON | XML-only storage; JSON as output and in-memory values |
+| 9 | XSLT 3.0 | Native, built from Phase 2 |
+| 10 | Wire protocol | Custom binary framing over TLS, WebSocket for browsers |
+| 11 | Embedding | Embeddable library, API unstable until 1.0 |
+| 12 | XQuery version | 3.1 first, 4.0 from Phase 2 |
+| 13 | Drivers | TypeScript only; other languages use the HTTP API |
+| 14 | Developer tooling | Language server, formatter, XQuery test runner; no step debugger |
+| 15 | AI features | Vector index in Phase 3; no MCP server |
+| 16 | Platforms | Linux, macOS and Windows supported equally at 1.0 |
+| 17 | Name | Urdr; wire protocol "Ratatoskr", security layer "Heimdall" |

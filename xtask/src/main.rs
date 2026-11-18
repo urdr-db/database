@@ -1,0 +1,178 @@
+//! Repository maintenance tasks.
+//!
+//! `cargo xtask check-layers` enforces the rules in `layers.txt`:
+//! 1. every `urdr-*` crate is listed with a layer;
+//! 2. a crate depends only on `urdr-*` crates in its own or a lower layer
+//!    (crates in the `test` layer may depend on anything);
+//! 3. only crates marked `unsafe` may omit `#![forbid(unsafe_code)]`.
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+const TEST_LAYER: u32 = u32::MAX;
+
+struct Entry {
+    layer: u32,
+    allow_unsafe: bool,
+}
+
+fn main() -> ExitCode {
+    let task = std::env::args().nth(1);
+    match task.as_deref() {
+        Some("check-layers") => match check_layers() {
+            Ok(()) => {
+                println!("layer check passed");
+                ExitCode::SUCCESS
+            }
+            Err(errors) => {
+                for e in errors {
+                    eprintln!("error: {e}");
+                }
+                ExitCode::FAILURE
+            }
+        },
+        _ => {
+            eprintln!("usage: cargo xtask check-layers");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn read_layers(root: &Path) -> Result<BTreeMap<String, Entry>, Vec<String>> {
+    let text = std::fs::read_to_string(root.join("layers.txt"))
+        .map_err(|e| vec![format!("cannot read layers.txt: {e}")])?;
+    let mut map = BTreeMap::new();
+    let mut errors = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let [name, layer, safety] = parts.as_slice() else {
+            errors.push(format!(
+                "layers.txt:{}: expected `crate layer safety`",
+                n + 1
+            ));
+            continue;
+        };
+        let layer = if *layer == "test" {
+            TEST_LAYER
+        } else {
+            match layer.parse() {
+                Ok(l) => l,
+                Err(_) => {
+                    errors.push(format!("layers.txt:{}: bad layer `{layer}`", n + 1));
+                    continue;
+                }
+            }
+        };
+        let allow_unsafe = match *safety {
+            "safe" => false,
+            "unsafe" => true,
+            other => {
+                errors.push(format!("layers.txt:{}: bad safety `{other}`", n + 1));
+                continue;
+            }
+        };
+        map.insert(
+            (*name).to_string(),
+            Entry {
+                layer,
+                allow_unsafe,
+            },
+        );
+    }
+    if errors.is_empty() {
+        Ok(map)
+    } else {
+        Err(errors)
+    }
+}
+
+fn check_layers() -> Result<(), Vec<String>> {
+    let root = workspace_root();
+    let layers = read_layers(&root)?;
+    let output = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .current_dir(&root)
+        .output()
+        .map_err(|e| vec![format!("cannot run cargo metadata: {e}")])?;
+    if !output.status.success() {
+        return Err(vec![String::from_utf8_lossy(&output.stderr).into_owned()]);
+    }
+    let meta: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| vec![format!("cannot parse cargo metadata: {e}")])?;
+    let packages = meta["packages"].as_array().cloned().unwrap_or_default();
+
+    let mut errors = Vec::new();
+    for pkg in &packages {
+        let name = pkg["name"].as_str().unwrap_or_default();
+        if !name.starts_with("urdr-") {
+            continue;
+        }
+        let Some(entry) = layers.get(name) else {
+            errors.push(format!("{name} is not listed in layers.txt"));
+            continue;
+        };
+        for dep in pkg["dependencies"].as_array().into_iter().flatten() {
+            let dep_name = dep["name"].as_str().unwrap_or_default();
+            if !dep_name.starts_with("urdr-") || dep["kind"].as_str() == Some("dev") {
+                continue;
+            }
+            match layers.get(dep_name) {
+                None => errors.push(format!("{name} depends on unlisted crate {dep_name}")),
+                Some(d) if d.layer > entry.layer => errors.push(format!(
+                    "{name} (layer {}) must not depend on {dep_name} (layer {})",
+                    show(entry.layer),
+                    show(d.layer)
+                )),
+                Some(_) => {}
+            }
+        }
+        if !entry.allow_unsafe {
+            let manifest = pkg["manifest_path"].as_str().unwrap_or_default();
+            let dir = Path::new(manifest).parent().unwrap_or(Path::new("."));
+            for file in ["src/lib.rs", "src/main.rs"] {
+                let path = dir.join(file);
+                if let Ok(src) = std::fs::read_to_string(&path) {
+                    if !src.contains("#![forbid(unsafe_code)]") {
+                        errors.push(format!(
+                            "{} must contain #![forbid(unsafe_code)] ({name} is not on the unsafe allowlist)",
+                            path.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    for name in layers.keys() {
+        if !packages.iter().any(|p| p["name"].as_str() == Some(name)) {
+            errors.push(format!(
+                "layers.txt lists {name}, which is not a workspace member"
+            ));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+fn show(layer: u32) -> String {
+    if layer == TEST_LAYER {
+        "test".into()
+    } else {
+        layer.to_string()
+    }
+}
