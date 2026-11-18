@@ -72,7 +72,7 @@ Packages can run in parallel unless a dependency is listed. Each package lists t
 
 ### P0-11 XSD regex translator
 - **Crate:** `urdr-xsd-regex`
-- **Do:** translate XSD/XPath regex syntax and flags (`s`, `m`, `i`, `x`, `q`) to `regex`, reporting `FORX0002` for invalid patterns.
+- **Do:** translate XSD/XPath regex syntax and flags (`s`, `m`, `i`, `x`, `q`) to `regex`, with `fancy-regex` and a step limit for back-references (decision D10), reporting `FORX0002` for invalid patterns.
 - **Done when:** QT3 `fn-matches`, `fn-replace`, `fn-tokenize` regex-syntax cases pass at the unit level.
 
 ### P0-12 XML parser layer

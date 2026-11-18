@@ -245,6 +245,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fancy-regex"
+version = "0.20.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a2e16b9a584b602f1e0e5e22c30ca0906786088c27500653e432d086def8b53"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1203,6 +1214,13 @@ version = "0.0.0"
 [[package]]
 name = "urdr-xsd-regex"
 version = "0.0.0"
+dependencies = [
+ "fancy-regex",
+ "regex",
+ "regex-syntax",
+ "urdr-qt3-runner",
+ "urdr-xq-syntax",
+]
 
 [[package]]
 name = "urdr-xsd-types"
