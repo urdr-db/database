@@ -22,3 +22,8 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 16 | Platforms | Linux, macOS and Windows supported equally at 1.0 |
 | 17 | Name | Urdr; wire protocol "Ratatoskr", security layer "Heimdall" |
 | 18 | Protocol schema format | Protocol Buffers for Ratatoskr message bodies (prost + protox in Rust, protobuf-es in TypeScript); see `spec/protocol/schema-format.md` |
+| 19 | Changelog | One fragment file per pull request in `changelog.d/`; `CHANGELOG.md` is assembled at release |
+| 20 | Validation (XSD, RELAX NG, Schematron, DTD) | Phase 2, together with Update and XSLT |
+| 21 | Lemmatization engine | Lemmatizer written in Rust with pluggable word lists (Czech and Latin first); no C++ dependency; dictionary data licenses checked per list |
+| 22 | Lemmatization timing | Lemma search on dictionary headwords in Phase 2; lemmatized full-text search in Phase 3 |
+| 23 | Real test data | The Haller dictionary sample and the CC BY 4.0 *Sermo de die iudicii* edition are committed in `testdata/fixtures/` |

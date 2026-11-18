@@ -1,0 +1,5938 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet type="text/xsl" href="http://api.najdislovo.cz/static/preview.xsl"?>
+<TEI xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+ xsi:noNamespaceSchemaLocation="haller.xsd">
+	<text>
+		<body>
+			<section>A. VESMÍR. SVĚT KOLEM NÁS</section>
+			<section>I. OBLOHA A ZEMSKÉ OVZDUŠÍ</section>
+			<section>a) Obloha a nebeská tělesa</section>
+			<entry num="1" search="vesmir">
+				<num>1.</num>
+				<subEntry num="1" search="vesmir" page="1">
+					<num>1.</num>
+					<division>
+						<form>
+							<lemma>VESMÍR</lemma>
+							<pc>,</pc>
+							<lemma><usg>zř.</usg> všehomír</lemma>
+							<pc>,</pc>
+							<lemma>všemír</lemma>
+							<example>(člověk je částí všehomíra, všemíru; splynutí se v-em, zast.
+								všímmírem)</example>
+						</form>
+						<form>
+							<lemma><usg>kniž. </usg>kosmos</lemma>
+							<pc>,</pc>
+							<lemma><usg>filos.</usg> makrokosmos</lemma>
+						</form>
+						<form>
+							<lemma>nebe a země</lemma>
+						</form>
+						<form>
+							<lemma><usg>řidč.</usg> svět <example> (celý, veškerý, velký, nesmírný,
+									vesmírný, zř. všehomírný, -mírový, všemírný, nekonečný, hvězdný,
+									nad(e)hvězdný, kniž. astrální s.; s. kolem nás a nad
+									námi)</example></lemma>
+							<pc>,</pc>
+							<lemma><usg>zř.</usg> všesvět</lemma>
+						</form>
+						<form>
+							<lemma>záhvězdí</lemma>
+						</form>
+						<form>
+							<lemma>vesmírno</lemma>
+						</form>
+						<form>
+							<lemma><usg>kniž.</usg> veškerenstvo<variant> (zř.
+									veškerenství)</variant></lemma>
+						</form>
+						<form>
+							<lemma>universum</lemma>
+							<pc>,</pc>
+							<lemma>univerzum</lemma>
+							<example>(dobrodružná exkurze do universa)</example>
+						</form>
+						<form>
+							<lemma>nekonečno</lemma>
+							<pc>,</pc>
+							<lemma>nekonečnost</lemma>
+							<example>(svět n-a; n-a kraje; hvězdy zářící v n-i)</example>
+						</form>
+						<form>
+							<lemma>prostor</lemma>
+							<pc>,</pc>
+							<lemma><usg>zast.</usg> prostora</lemma>
+							<example>(hvězdy zasvitly v p-u; p. bez konce, bez hranic, nad hvězdami,
+								mezi hvězdami; světový, vesmírný, kosmický, interkosmický,
+								nekonečný, neohraničený, neomezený, neobsáhlý, hvězdný, mezihvězdný,
+								kniž. astrální p., bás. světa p.; pl. světové, vesmírné atd.
+								p-y)</example>
+						</form>
+						<form>
+							<lemma>světová<variant> (vesmírná, hvězdná)</variant> soustava <variant>
+									(systém, stavba, koule)</variant></lemma>
+						</form>
+						<form>
+							<lemma><usg>kniž.</usg> říše<variant> (svět)</variant> hvězd<variant>
+									(stálic, sluncí)</variant></lemma>
+						</form>
+						<form>
+							<lemma><usg>přen. bás.</usg> éter</lemma>
+							<pc>,</pc>
+							<lemma>ether</lemma>
+							<example>(na vlnách é-u)</example>
+							<pc>,</pc>
+							<lemma>éterno</lemma>
+							<pc>,</pc>
+							<lemma>etherno</lemma>
+							<example>(vznášet se v é-u)</example>
+						</form>
+						<form>
+							<lemma><usg>kniž.</usg> vesmírná<variant> (kosmická, nadzemská, nebeská,
+									nedozírná, nekonečná, věčná, éterická, éterná, hvězdná,
+									nadhvězdná, mezihvězdná)</variant> výše <variant> (výška,
+									výšina, dálka, dálava, končina, oblast,
+								rozloha)</variant></lemma>
+						</form>
+						<form>
+							<lemma><gramGrp>pl.</gramGrp> vesmírné<variant> (kosmické, nadzemské
+									atd.)</variant> výše<variant> (výšky, výšiny, dálky, dálavy,
+									končiny, oblasti, rozlohy, kraje, světy)</variant></lemma>
+						</form>
+						<form>
+							<lemma>bezedná hlubina<variant> (bezedné hlubiny)</variant>
+									nebes<example> (hvězdy se noří z b-é h-y n.)</example></lemma>
+						</form>
+						<form>
+							<lemma><usg>přen. kniž.</usg> hvězdná<variant> (nadhvězdná, zř.
+									záhvězdná)</variant> říše</lemma>
+							<pc>,</pc>
+							<lemma>říše hvězd</lemma>
+						</form>
+						<form>
+							<lemma>hvězdné moře</lemma>
+							<pc>,</pc>
+							<lemma>hvězdný oceán</lemma>
+							<pc>,</pc>
+							<lemma>oceán hvězd<variant> (světů)</variant></lemma>
+							<pc>,</pc>
+							<lemma>nebes oceán</lemma>
+							<pc>,</pc>
+							<lemma>zlatý oceán vesmíru</lemma>
+						</form>
+						<form>
+							<lemma><variant>(vesmírné, nadzemské, hvězdné)</variant> sféry<example>
+									(hudba sfér)</example></lemma>
+							<pc>,</pc>
+							<lemma>sféry hvězd</lemma>
+						</form>
+						<form>
+							<lemma><usg>zast.</usg> hvězdný obor<variant> (okrsek)</variant></lemma>
+						</form>
+						<form>
+							<lemma>mír<example> (ticho věčného m-u)</example></lemma>
+							<pc>,</pc>
+							<lemma><usg>zř.</usg> světamír<example> (nekonečný s.)</example></lemma>
+						</form>
+						<form>
+							<lemma><usg>zast. bás.</usg>hvězdný<variant> (nadhvězdný)</variant> stan</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="2" search="vesmirny" page="1">
+					<num>2.</num>
+					<division>
+						<form>
+							<lemma><gramGrp>(adj.)</gramGrp> VESMÍRNÝ</lemma>
+							<pc>,</pc>
+							<lemma>vesmírový</lemma>
+							<pc>,</pc>
+							<usg>zř.</usg>
+							<lemma>vesměrný</lemma>
+							<pc>,</pc>
+							<lemma>všehomírný</lemma>
+							<pc>,</pc>
+							<lemma>všemírový</lemma>
+							<pc>,</pc>
+							<lemma>všemírný</lemma>
+							
+							<example>(svět, prostor)</example>
+						</form>
+						<form>
+							<lemma>kosmický</lemma>
+							<example>(prach, záření, let)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>filos.</usg> makrokosmický</lemma>
+							<example>(svět)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> interkosmický</lemma>
+							<example>(vědomí)</example>
+						</form>
+						<form>
+							<lemma>světový</lemma>
+							<example>(soustava, osa)</example>
+							<pc>,</pc>
+							<lemma>všesvětový</lemma>
+							<example>(záření, prostory)</example>
+						</form>
+						<form>
+							<lemma>nadzemský</lemma>
+						</form>
+						<form>
+							<lemma>nebeský</lemma>
+							<example>(výšiny)</example>
+						</form>
+						<form>
+							
+							<lemma> <usg>kniž,</usg> sférický</lemma>
+							<example>(hudba, harmonie)</example>
+						</form>
+						<form>
+							<lemma>éterický</lemma>
+							<pc>,</pc>
+							<variant>etherický</variant>
+							<pc>,</pc>
+							
+							<variant><usg>bás.</usg> éterný</variant>
+							<pc>,</pc>
+							<variant>etherný</variant>
+							<example>(svět)</example>
+						</form>
+						<form>
+							<lemma>nekonečný</lemma>
+							<pc>,</pc>
+							<lemma>hvězdný</lemma>
+							<pc>,</pc>
+							<lemma>nad(e)hvězdný</lemma>
+							<pc>,</pc>
+							<lemma>mezihvězdný</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> záhvězdný</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> astrální</lemma>
+							<example>(dálky)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg> všesvětský</lemma>
+							<example>(soustava)</example>
+						</form>
+					</division>
+				</subEntry>
+			</entry>
+			
+			<entry num="2" search="obloha">
+				<num>2.</num>
+				<subEntry num="1" search="obloha" page="1">
+					<num>1.</num>
+					<division>
+						<form>
+							<lemma>OBLOHA</lemma>
+							<example>(širá, denní, noční, hvězdnatá, kniž. hvězdná o.)</example>
+						</form>
+						<form>
+							<lemma>nebe</lemma>
+							<example>(vysoké x nízké n.)</example>
+						
+							<variant>nebesa</variant>
+						</form>
+						<form>
+							<lemma>nebeská
+							<variant>(zř. oblohová, světová, hvězdná)</variant>
+							báň</lemma>
+							<variant>(klenba)</variant>
+						</form>
+						<form>
+							<lemma>hvězdná</lemma>
+							<variant>(nebeská)</variant>
+							<lemma>polokoule</lemma>
+							<variant>(hemisféra, koule, sféra)</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg>
+								<pc> a</pc>
+								<usg> bás.</usg> nebesko</lemma>
+							<example>(hvězdy na n-u)</example>
+						</form>
+						<form>
+							<lemma>podnebesí</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> podnebesa</lemma>
+							<pc>,</pc>
+							<lemma>podnebí</lemma>
+							<pc>,</pc>
+							<lemma>podnebesko</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zast.</usg> ponebí</lemma>
+							<example>(dívat se vzhůru k p.)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> zánebí</lemma>
+							<example>(hvězdy planou z-ím)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> závzduší</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg>
+								<usg>bás.</usg> podoblačno</lemma>
+							<example>(dálné hory s p-em vjedno splývají)</example>
+							<pc>,</pc>
+							<lemma>podoblak</lemma>
+							<pc>, též</pc>
+							<lemma><gramGrp>pl.</gramGrp>podoblaka</lemma>
+							<example>(duha se klene na p-u; zlatý třpyt plál z p-ak)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zast.</usg>
+								<usg>bás.</usg> podoblačí</lemma>
+							<example>(z výšného p. se sokol spouští)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> firmament</lemma>
+							<example>(nad námi jasný f.)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> nebesklon</lemma>
+						</form>
+						<form>
+							<lemma>nebeská modř</lemma>
+							<variant>(modrává)</variant>
+							<pc>,</pc>
+							<lemma>nebeské modro</lemma>
+							<variant>(modravo, modrojasno)</variant>
+							<example>(skřivan jásá v m-u)</example>
+							<pc>,</pc>
+							<lemma>modrojas</lemma>
+							<variant>(nebeský)</variant>
+						</form>
+						<form>
+							<lemma>blankyt</lemma>
+						</form>
+						<form>
+							<lemma>azur</lemma>
+							<variant>(nebeský)</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> výše</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> výš</lemma>
+							<example>(oblačná, podoblačná, hvězdnatá, modravá, blankytná ap. v., též
+								pl.)</example>
+							<pc>,</pc>
+							<lemma>výšina</lemma>
+							<pc>,</pc>
+							<lemma>výška</lemma>
+							<pc>, též</pc>
+							<gramGrp>pl.</gramGrp>
+							<example>(v modré v-e, v modrých v-ách plul obláček)</example>
+						</form>
+						<form>
+							<lemma>vysoko</lemma>
+							<variant>(nebes)</variant>
+							<example>(ve v-u mezi hvězdami svítil měsíc; hledět do nebes
+								v-a)</example>
+						</form>
+						<form>
+							<variant>(hvězdná)</variant>
+							<lemma>vysokost</lemma>
+							<example>(příval světla z hvězdné v-i)</example>
+							<pc>,</pc>
+							<lemma>výsost</lemma>
+							<pc>,</pc>
+							
+							<lemma><gramGrp>pl.</gramGrp> výsosti</lemma>
+							<example>(zadíván do blankytné v-i, do modrých v-í</example>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> hvězdno</lemma>
+							<example>(zářivé h.)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>přen.</usg>
+								<usg> kniž.</usg>
+								<pc> a</pc>
+								<usg> bás.</usg> podoblačná říše</lemma>
+							<variant>(končina, končiny)</variant>
+						</form>
+						<form>
+							<lemma>modrá nebes louka</lemma>
+							<pc>,</pc>
+							<lemma>oblohové louky</lemma>
+							<pc>,</pc>
+							<lemma>hvězdný luh</lemma>
+							<pc>,</pc>
+							
+							<lemma><gramGrp>pl.</gramGrp> hvězdné luhy</lemma>
+							<pc>;</pc>
+							<lemma>éter</lemma>
+							<pc>,</pc>
+							<lemma>ether</lemma>
+							<example>(skřivan se vznáší é-em)</example>
+							<pc>,</pc>
+							<lemma>éterný</lemma>
+							<variant>(etherný)</variant>
+							<lemma>prostor</lemma>
+							<pc>;</pc>
+							<lemma>plotna oblohy</lemma>
+							<example>(hvězdy se jiskřily na tmavé p-ě oblohy)</example>
+							
+							<lemma>nebes oceán</lemma>
+							<example>(tříšť mraků se n. oceánem nesla)</example>
+						</form>
+						<form>
+							<lemma>hvězdný</lemma>
+							<variant>(hvězdnatý)</variant>
+							<lemma>plášť</lemma>
+							<variant>(šat)</variant>
+							<pc>,</pc>
+							<lemma>hvězdné</lemma>
+							<variant>(zř. hvězdovaté, hvězdošaté)</variant>
+							<lemma>roucho noci</lemma>
+							<pc>,</pc>
+							<lemma>hvězdozářný baldachýn</lemma>
+						</form>
+						<form>
+							<lemma>skráň nebes</lemma>
+							<variant>(nebeská)</variant>
+							<pc>,</pc>
+							<lemma>nebe líc</lemma>
+							<example>(klečím a hledím v n. l. Ner.)</example>
+						</form>
+						<form>
+							<lemma>nebe kryt</lemma>
+							<example>(hvězdy na n. k-u)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zast.</usg>
+								<usg> bás.</usg> nebes týn</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="2" search="nadhlavnik" page="1">
+					<num>2.</num>
+					<division>
+						<form>
+							<lemma>NADHLAVNÍK</lemma>
+							<def>(= nejvyšší bod na obloze, přímo nad hlavou pozorovatele)</def>
+						</form>
+						<form>
+							<lemma>zenit</lemma>
+						</form>
+						<form ant="1">
+							<lemma>PODNOŽNÍK</lemma>
+							<def>( = bod na spodní klenbě nebeské, k němuž míří směr tíže v bodě
+								pozorovacím)</def>
+						</form>
+						<form>
+							<lemma>nadir</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="3" search="nebesky" page="1">
+					<num>3.</num>
+					
+					<division>
+						<form><gramGrp>(adj.)</gramGrp>
+							<lemma>NEBESKÝ</lemma>
+							<example>(blankyt, báň)</example>
+						</form>
+						<form>
+							<lemma>podnebeský</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> ponebeský</lemma>
+							<example>(výšiny)</example>
+						</form>
+						<form>
+							<lemma>oblohový</lemma>
+							<example>(klenba, modř)</example>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="4" search="pod_sirym_nebem" page="1">
+					<num>4.</num>
+					
+					<division>
+						<form><gramGrp>(adv.)</gramGrp>
+							<lemma>POD ŠIRÝM NEBEM</lemma>
+							<pc>,</pc>
+							<lemma>pod širou
+							<variant>(modrou)</variant>
+							oblohou</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> pod zářícím hvězdnem</lemma>
+						</form>
+					</division>
+					<xr>viz <xr href="24.5">v přírodě 24. 5</xr></xr>
+
+				</subEntry>
+				<xr>viz též <xr href="70.1">ovzduší</xr>, <xr href="">obzor</xr>, <xr href=""
+						>oblak</xr>, <xr href="">mrak</xr></xr>
+			</entry>
+			<entry num="3" search="hvezda">
+				<num>1</num>
+				<subEntry num="1" search="hvezda" page="2">
+					<num>3</num>
+				
+					<division>
+						<form>
+							<lemma>HVĚZDA</lemma>
+							<pc>,</pc>
+							<lemma>nebeské těleso</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>zdrob.</usg> hvězdička</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>expr.</usg> hvězdinka</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> hvězdice</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> hvězdka</lemma>
+							<example>(h. malá nad námi</example>
+							<pc>;</pc>
+							
+							<lemma><usg>zast.</usg>
+								<usg>expr.</usg> bludička</lemma>
+							<example>(b-y na klenbě oblohy)</example>
+						</form>
+					</division>
+				
+					<division>
+						<form>
+							<lemma>	<gramGrp>pl.</gramGrp> hvězdy</lemma>
+							<pc>,</pc>
+							<variant>mnoho hvězd</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> nebeská</lemma>
+							<lemma>světla</lemma>
+							<example>(na nebi tisíce jasných s-el)</example>
+						</form>
+						<form>
+							<lemma>hvězdné</lemma>
+							<variant>(zářící)</variant>
+							<lemma>světy</lemma>
+						</form>
+						<form>
+							<lemma>zářící body</lemma>
+							<example>(na obloze)</example>
+							<pc>,</pc>
+							<lemma>zlaté světla zdroje</lemma>
+							<example>(na nebi)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>přen.</usg>
+								<usg> bás.</usg> hvězdná rosa</lemma>
+							<example>(na nebi plno h-é r-y)</example>
+						</form>
+						<form>
+							<lemma>zlaté včely</lemma>
+						</form>
+						<form>
+							<lemma>roj</lemma>
+							<variant>(roje)</variant>
+							<lemma>hvězd</lemma>
+							<pc>,</pc>
+							<lemma>hvězdný roj</lemma>
+							<pc>,</pc>
+							<lemma>hvězdné roje</lemma>
+						</form>
+						<form>
+							<lemma>hvězdné kvítí</lemma>
+						</form>
+						<form>
+							<lemma>hvězdný luh</lemma>
+							<pc>,</pc>
+							<lemma>hvězdné luhy</lemma>
+						</form>
+						<form>
+							<lemma>hvězdné voje</lemma>
+							<pc>,</pc>
+							<lemma>hvězdná houšť</lemma>
+							<example>(rozsypaná po obloze)</example>
+							<pc>,</pc>
+							<pc>ap.</pc>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="2" search="jitrni_hvezda" page="2">
+					<num>2.</num>
+					<division>
+						<form>
+							<lemma>JITRNÍ
+							<variant>(denní) </variant> HVĚZDA </lemma>
+							<example>Venuše, řidč. Merkur</example>
+						</form>
+						<form>
+							<lemma>jitřenka</lemma>
+						</form>
+						<form>
+							<lemma>denice</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zdrob.</usg> denička</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg>
+								<variant> (ranní)</variant> zora</lemma>
+							<pc>,</pc>
+							<lemma>zoře</lemma>
+							<pc>,</pc>
+							<usg>ob.</usg>
+							<lemma>zornice</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zdrob.</usg> zornička</lemma>
+							<pc>,</pc>
+							<variant>zořička</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg>
+								<usg> kniž.</usg> aurora</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>dial.</usg> smetánka</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg> jitřena</lemma>
+						</form>
+						<form>
+							<lemma>zvířetnice</lemma>
+							<example>(z. za hory se sklání <source>Mácha</source>)</example>
+						</form>
+						<form>
+							<lemma>lucifer</lemma>
+							<pc>,</pc>
+							<lemma>luciper</lemma>
+							<example>(na nebi l. se dávno skví)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>při zosobnění:</usg> bohyně jitra</lemma>
+						</form>
+						<form>
+							<lemma>Jitřenka</lemma>
+							<variant>(zast. Jitřena)</variant>
+						</form>
+						<form>
+							<lemma>Zora</lemma>
+						</form>
+						<form>
+							<lemma>Aurora</lemma>
+						</form>
+						<form>
+							<lemma>Eós</lemma>
+							<example>(růžoprstá E.)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg> Zvířetnice</lemma>
+						</form>
+						<form>
+							<lemma>VEČERNÍ HVÉZDA</lemma>
+							<variant>(Venuše)</variant>
+						</form>
+						<form>
+							<lemma>večernice</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zdrob.</usg> večernička</lemma>
+							<example>(na západě vzplála v.)</example>
+						</form>
+						<form>
+						
+							<lemma>	<usg>bás.</usg> Hesper</lemma>
+							<pc>,</pc>
+							<lemma>Hesperus</lemma>
+							<example>(nade mnou H. se míhá v Stříbrolesku)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>dial.</usg> Smetánka</lemma>
+							<example>(s. už na nebi, a my ještě na poli)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg> zvířetnice</lemma>
+							<example>(při zosobnění Z-)</example>
+						</form>
+					</division>
+				</subEntry>
+				
+				<subEntry num="3" search="postavení_hvezda" page="2">
+					<num>3.</num>
+					<division>
+						<form>
+							<lemma>POSTAVENÍ HVÉZD</lemma>
+							<example>(p. h. býval přičítán vliv na lidské osudy)</example>
+						</form>
+						<form>
+							<lemma>seskupení</lemma>
+							<variant>(vzájemná poloha)</variant>
+							<lemma>hvězd</lemma>
+							<variant>(nebeských těles)</variant>
+						</form>
+						<form>
+							<lemma>konstelace</lemma>
+							<example>(příznivá hvězdná k.)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>astr.</usg> hvězdná konfigurace</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg> shvězdění</lemma>
+							<example>(nepříznivé s.)</example>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="4" search="hvezdny" page="2">
+					<num>4.</num>
+					
+					
+					<division>
+						<form><gramGrp>(adj)</gramGrp>
+							<lemma>HVĚZDNÝ</lemma>
+							<example>(svit, světy, oběh, soustava, velikost)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> hvězdnatý</lemma>
+							<example>(h-é světlo, tj. vysílané hvězdami)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg> hvězdový</lemma>
+							<example>(záře)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> astrální</lemma>
+							<example>(svit, dálky)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>astr.</usg> stelární</lemma>
+							<example>(s. astronomie, jednající o stálicích)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>astr.</usg>
+								<pc> a</pc>
+								<usg> bás.</usg> siderický</lemma>
+							<example>(prach; s. oběh planety, tj. jednou kolem Slunce)</example>
+						</form>
+						<form>
+						
+							<lemma>	<usg>zř.</usg> siderální</lemma>
+							<example>(světlo)</example>
+						</form>
+					</division>
+					<division>
+						<form>
+							<lemma>hvězdnatý</lemma>
+						</form>
+						<form>
+							<usg>kniž.</usg>
+							<lemma>hvězdný</lemma>
+							<example>(obloha, noc)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> hvězdovatý</lemma>
+							<example>(noci h. plášť)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg>
+								<usg> bás.</usg> hvězditý</lemma>
+							<example>(nebe, noc)</example>
+						</form>
+						<form>
+							<lemma>zářící</lemma>
+							<variant>(svítící, lesknoucí se, třpytící se, skvějící se)</variant>
+							<lemma>hvězdami</lemma>
+						</form>
+						<form>
+							<lemma>pokrytý</lemma>
+							<variant>(posetý, postříkaný, posypaný, ob-, zř. o-)</variant>
+							<lemma>hvězdami</lemma>
+						</form>
+						<form>
+							<lemma>ohvězděný</lemma>
+							<pc>,</pc>
+							<usg>zř.</usg>
+							<lemma>ohvězdněný</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> rozhvězděný</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> rozhvězdělý</lemma>
+							<pc>,</pc>
+							<lemma>rozhvězdnatělý</lemma>
+							<example>(r-á báň nebes)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> zahvězděný</lemma>
+							<pc>,</pc>
+							<lemma>vyhvězděný</lemma>
+							<example>(noc, vesmír)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> hvězdojasný</lemma>
+							<pc>,</pc>
+							<lemma>hvězdozářný</lemma>
+							<pc>,</pc>
+							<lemma>hvězdotřpytný</lemma>
+							<pc>,</pc>
+							<lemma>hvězdoskvoucí</lemma>
+							<pc>,</pc>
+							<lemma>hvězdozraký</lemma>
+							<example>(noc)</example>
+						</form>
+						<form>
+							<lemma>hvězdosetý</lemma>
+							<pc>,</pc>
+							<lemma>hvězdokrytý</lemma>
+							<example>(výšiny)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> zlatohvězdný</lemma>
+							<example>(nebe)</example>
+						</form>
+						<form>
+							<lemma>beze hvězd</lemma>
+							<pc>,</pc>
+							<lemma>bezhvězdný</lemma>
+						</form>
+						<form>
+							<lemma>tmavý</lemma>
+							<pc>,</pc>
+							<lemma>temný</lemma>
+							<pc>,</pc>
+							<lemma>černý ap.</lemma>
+							<example>(obloha, noc)</example>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="5" search="pokryvat_se" page="2">
+					<num>5.</num>
+					<gramGrp>(slov.)</gramGrp>
+					<division>
+						<form>
+							<lemma>POKRÝVAT SE</lemma>
+							<pc>||</pc>
+							<variant>pokrýt se</variant>
+							<lemma>HVĚZDAMI</lemma>
+						</form>
+						<form>
+							<lemma>zazářit</lemma>
+							<variant>(zatřpytit se, zalesknout se ap.)</variant>
+							<lemma>hvězdami</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg>
+								<usg>bás.</usg>ohvězďovat se</lemma>
+							<pc>||</pc>
+							<variant>ohvězdit se</variant>
+							<pc>,</pc>
+							<lemma>ohvězdnit se</lemma>
+							<pc>,</pc>
+							<lemma>rozhvězdnit se</lemma>
+							<pc>,</pc>
+							<lemma>zahvězdnit se</lemma>
+							<example>(obloha se ohvězdnila, roz-; nebe bylo rozhvězděno,
+								rozhvězdněno; obloha se zahvězdnila)</example>
+						</form>
+						<form>
+							<lemma>vycházejí</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> vzcházejí</lemma>
+							<pc>||</pc>
+							<variant>vyšly</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> vzešly</lemma>
+						</form>
+						<form>
+							<lemma>objevují se</lemma>
+							<pc>||</pc>
+							<variant>objevily se</variant>
+						</form>
+						<form>
+							<lemma>ukazují se</lemma>
+							<pc>||</pc>
+							<variant>ukázaly se</variant>
+							<pc>,</pc>
+							<lemma>noří se</lemma>
+							<pc>,</pc>
+							<lemma>vynořují se</lemma>
+							<pc>||</pc>
+							<variant>vynořily se</variant>
+						</form>
+						<form>
+							<lemma>vyrojily se</lemma>
+						</form>
+						<form>
+							<lemma>vysvitly</lemma>
+							<pc>,</pc>
+							<lemma>vysvítily</lemma>
+							<pc>,</pc>
+							<lemma>zasvítily</lemma>
+						</form>
+						<form>
+							<lemma>rozsvěcují se</lemma>
+							<pc>||</pc>
+							<variant>rozsvítily se</variant>
+						</form>
+						<form>
+							<lemma>zazářily</lemma>
+							<pc>,</pc>
+							<lemma>zaleskly se</lemma>
+							<pc>,</pc>
+							<lemma>zatřpytily se</lemma>
+							<pc>,</pc>
+							<lemma>zajiskřily (se)</lemma>
+							<pc>,</pc>
+							<lemma>rozjiskřily se</lemma>
+							<pc>,</pc>
+							<lemma>zaskvěly se</lemma>
+							<pc>ap.</pc>
+							<example>(první, četné)</example>
+							<lemma>hvězdy</lemma>
+						</form>
+					</division>
+					<division>
+						<form>
+							<lemma>hvězdy svítí</lemma>
+							<pc>,</pc>
+							<lemma>září</lemma>
+							<pc>,</pc>
+							<lemma>lesknou se</lemma>
+							<pc>,</pc>
+							<lemma>třpytí se</lemma>
+							<pc>,</pc>
+							<lemma>jiskří</lemma>
+							<variant>(se)</variant>
+							<pc>,</pc>
+							<lemma>planou; kmitají</lemma>
+							<variant>(se)</variant>
+							<pc>,</pc>
+							<lemma>míhají se</lemma>
+							<pc>,</pc>
+							<lemma>mihotají</lemma>
+							<variant>(se)</variant>
+						</form>
+						<form>
+							<lemma>rojí se</lemma>
+							<pc>;</pc>
+							<lemma>hemží se</lemma>
+						</form>
+						<form>
+							<lemma>třepetají se</lemma>
+							<pc>,</pc>
+							<lemma>chvějí se</lemma>
+						</form>
+						<form>
+							<variant>(slabě)</variant>
+							<lemma>blikají</lemma>
+							<pc>,</pc>
+							<lemma>mrkají</lemma>
+							<example>(na nebi)</example>
+							<pc>;</pc>
+							<lemma>hvězdy jsou na nebi</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> je hvězdno</lemma>
+							<pc>,</pc>
+							<lemma>hvězdnato</lemma>
+						</form>
+						<form>
+							<lemma>obloha je pokryta</lemma>
+							<variant>(poseta, posypána, obsypána, zř. osypána)</variant>
+							<lemma>hvězdami</lemma>
+						</form>
+						<form>
+							<lemma>je plná hvězd</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> hvězdné rosy</lemma>
+						</form>
+						<form>
+							<lemma>po nebi se rojí</lemma>
+							<variant>(míhá)</variant>
+							<lemma>plno hvězd</lemma>
+							<pc>;</pc>
+							
+							<lemma><usg>bás.</usg> po nebi hvězdic je rozseto lesem jak zvonců vřesných
+							<source>(Ner.)</source></lemma>
+							<pc>,</pc>
+							<lemma>na nebi na sta hvězdiček
+							<source>(Hál.)</source></lemma>
+						</form>
+					</division>
+					<xr> viz též <xr href="4">stálice</xr></xr>
+					<xr> viz též <xr href="8.1">slunce</xr></xr>
+					<xr> viz též <xr href="16.1">oběžnice</xr></xr>
+					<xr> viz též <xr href="17.1">měsíc</xr></xr>
+					<xr> viz též <xr href="18.1">kometa</xr></xr>
+					<xr> viz též <xr href="19.1">meteor</xr></xr>
+					<xr>viz též stálice, slunce, oběžnice, měsíc, kometa, meteor</xr>
+				</subEntry>
+			</entry>
+			<entry num="4" search="stalice">
+				<num>4.</num>
+				<subEntry num="1" search="stalice" page="2">
+					<division>
+						<form>
+							<lemma><usg>astr.</usg> STÁLICE <def>(= hvězda neměnící svou polohu
+									vzhledem k okolí)</def></lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>obyč.</usg>
+								<usg> krátce</usg> hvězda</lemma>
+							<example>(h-y obtočnové, cirkumpolární; h-y severní a jižní
+								polokoule)</example>
+						</form>
+					</division>
+					<division>
+						<form>
+							<lemma>Severní
+						
+								<variant>Polární</variant> hvězda</lemma>
+							<pc>,</pc>
+							<variant>Severka</variant>
+							<pc>,</pc>
+							<variant>Polárka</variant>
+							<pc>,</pc>
+							
+							<variant><usg>zř.</usg> severnice</variant>
+							<pc>;</pc>
+							
+							<lemma><usg>astr.</usg> Polaris</lemma>
+							<pc>,</pc>
+							<lemma>Alfa Ursae minoris</lemma>
+							<def>(= nejjasnější hvězda Malého vozu</def>
+							<pc>;</pc>
+							
+							<lemma><usg>bás.</usg> zářivá hvězda severu</lemma>
+							<pc>,</pc>
+							<lemma>hvězda pólů</lemma>
+						</form>
+					</division>
+					<division>
+						<form>
+							<lemma>Sirius</lemma>
+							<pc>,</pc>
+							<lemma>"psí hvězda"</lemma>
+							<def>(= nejjasnější hvězda Velkého psa)</def>
+							<pc>,</pc>
+							
+							<lemma><usg>astr.</usg> Alfa Canis maioris</lemma>
+						</form>
+						<form>
+							<lemma>Aldebaran</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>astr.</usg> Alfa Tauri</lemma>
+						</form>
+						<form>
+							<lemma>Arcturus</lemma>
+							<pc>,</pc>
+							<usg>astr.</usg>
+							<lemma>
+								<usg>astr.</usg> Alfa Bootis</lemma>
+							<pc>,</pc>
+							<pc>atd.</pc>
+						</form>
+					</division>
+					<division>
+						<form>
+							
+							<lemma><usg>astr.</usg> hvězdy trpasličí</lemma>
+							<pc>,</pc>
+							<lemma>trpaslíci</lemma>
+							<example>(bílí, modří)</example>
+						</form>
+						<form>
+							<lemma ant="4">hvězdy obří</lemma>
+							<pc>,</pc>
+							<lemma>obři</lemma>
+							<pc>,</pc>
+							<lemma>giganti</lemma>
+						</form>
+						<form>
+							<lemma>veleobři</lemma>
+							<pc>,</pc>
+							<lemma>hypergiganti</lemma>
+							<pc>,</pc>
+							<lemma>supergiganti</lemma>
+						</form>
+					</division>
+					<division>
+						<form>
+							
+							<lemma><usg>astr.</usg> nová hvězda</lemma>
+							<pc>,</pc>
+							<lemma>nova</lemma>
+							<pc>;</pc>
+							<lemma>supernova</lemma>
+						</form>
+						<form>
+							<lemma>hvězda proměnná</lemma>
+							<variant>(zř. proměnlivá)</variant>
+							<pc>,</pc>
+							<lemma>cefeida</lemma>
+							<variant>(podle proměnné hvězdy Alfa Cephei</variant>
+						</form>
+						<form>
+							<lemma>zákrytová proměnná</lemma>
+							<pc>,</pc>
+							<lemma>zákrytová dvojhvězda</lemma>
+						</form>
+						<form>
+							<lemma>dvojhvězda</lemma>
+							<pc>,</pc>
+							<lemma>dvojice hvězd</lemma>
+							<example>(vzájemně na sobě závislých)</example>
+						</form>
+						<form>
+							<lemma>hvězdná dvojice</lemma>
+						</form>
+						<form>
+							<lemma>mnohonásobné</lemma>
+							<variant>(vícenásobné)</variant>
+							<lemma>hvězdy</lemma>
+						</form>
+					</division>
+					<xr> viz též <xr href="8.1"> slunce </xr></xr>
+					<xr> viz též <xr href="3.1"> hvězda </xr></xr>
+					<xr>viz též slunce, hvězda</xr>
+				</subEntry>
+			</entry>
+			<entry num="5" search="souhvezdi">
+				<num>5.</num>
+				<subEntry num="1" search="souhvezdi" page="2">
+					<num>1.</num>
+					<division>
+						<form>
+							<lemma>SOUHVĚZDÍ</lemma>
+						</form>
+						<form>
+							<lemma>skupina
+							<pc>n.</pc>
+							<variant>(stálé)</variant>
+						
+							seskupení hvězd</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>přen.</usg> archipel(ag) hvězd</lemma>
+							<variant>(hvězdný)</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> konstelace</lemma>
+							<example>(k. zářící na obloze)</example>
+						</form>
+						<form>
+							<variant>(hvězdná)</variant>
+							<lemma>konfigurace</lemma>
+						</form>
+						<form>
+							<lemma>hvězdné</lemma>
+							<variant>(světelné)</variant>
+							<lemma>záhony</lemma>
+							<example>(kupí se světův milión s-ých do z-ů</example>
+							<source>(Ner.)</source>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg>
+								<pc> a</pc>
+								<usg> zast.</usg> shvězdění</lemma>
+							<example>(s. kruhu zvířetního)</example>
+						</form>
+						<form>
+							<lemma>hvězdnatost</lemma>
+							<example>(magická h. Hadovce)</example>
+						</form>
+					</division>
+					<division>
+						<form>
+							<lemma>Velký vůz</lemma>
+							<pc>,</pc>
+							<lemma>Velký medvěd</lemma>
+							<pc>,</pc>
+							<lemma>souhvězdí Vozu, Medvěda</lemma>
+							<example>(třetí hvězda v s. V-u)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>astr.</usg> Ursa maior</lemma>
+						</form>
+						<form>
+							<lemma>Malý vůz</lemma>
+							<pc>,</pc>
+							<lemma>Malý medvěd</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>astr.</usg> Ursa minor</lemma>
+						</form>
+						<form>
+							<lemma>Orion</lemma>
+							<pc>,</pc>
+							<lemma>Lovec</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>dial.</usg> Kosa</lemma>
+							<pc>,</pc>
+							<lemma>Kosy</lemma>
+						</form>
+						<form>
+							<lemma>Labuť</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>astr.</usg> Cygnus</lemma>
+						</form>
+						<form>
+							<lemma>Váhy</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>astr.</usg> Libra</lemma>
+						</form>
+						<form>
+							<lemma>Kříž</lemma>
+							<pc>,</pc>
+							<lemma>Jižní kříž</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>astr.</usg> Crux</lemma>
+						</form>
+						<form>
+							<lemma>Plejády</lemma>
+							<pc>,</pc>
+							<lemma>Kuřátka</lemma>
+							<pc>,</pc>
+							<lemma>souhvězdí Alkyony</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>ob.</usg> báby</lemma>
+							<pc>,</pc>
+							<lemma>kvočna s kuřátky</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="2" search="zverokruh" page="2">
+					<num>2.</num>
+					<division>
+						<form>
+							<lemma>ZVĚROKRUH</lemma>
+						</form>
+						<form>
+							<lemma>zvířetník</lemma>
+						</form>
+						<form>
+							<lemma>souhvězdí</lemma>
+						</form>
+						<form>
+							<lemma>zvířetníková</lemma>
+							<pc>,</pc>
+							<lemma>zodiakální</lemma>
+							<example>(je jich dvanáct: Beran n. Skopec, Býk, Blíženci, Rak, Lev,
+								Panna, Váhy, Štír, Střelec, Kozoroh n. -rožec, Vodnář, Ryby;
+								latinsky ve verši: Šunt Aries, Taurus, Gemini, Cancer, Leo, Virgo
+								Libraque, Scorpius, Arcitenens, Caper, Amphora, Pisces</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg>
+								<pc> a</pc>
+								<usg> odb.</usg> zodiak</lemma>
+							<variant>zodiakus</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg> zvířetní kruh</lemma>
+						</form>
+						<form>
+							<lemma>dvanáctero znamení nebeských</lemma>
+							<example>(narodil se ve z. Střelce)</example>
+						</form>
+					</division>
+					
+					<division>
+						<form>
+							<lemma><gramGrp>(adj.)</gramGrp> zvěrokruhový</lemma>
+							<variant>(znamení)</variant>
+						</form>
+						<form>
+							<lemma>zvířetníkový</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> zodiakální</lemma>
+							<example>(světlo)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg> zvířetní</lemma>
+							<example>(kruh)</example>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="3" search="hvezdokupa" page="3">
+					<num>3.</num>
+					<division>
+						<form>
+							
+							<lemma><usg>astr.</usg> HVĚZDOKUPA</lemma>
+							<example>(h-y jsou kulovité masy, shluky, husté nahloučení hvězd v okruhu
+								Mléčné dráhy, samostatné skupiny stálic v Mléčné dráze; h-y kulové
+								X rozptýlené, otevřené, galaktické)</example>
+						</form>
+						<form>
+							<lemma>hvězdná kupa</lemma>
+							<variant>(skupina)</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>přen.</usg> hvězdné město</lemma>
+						</form>
+					</division>
+				</subEntry>
+			</entry>
+			<entry num="6" search="mlecna_draha">
+				<num>6.</num>
+				<subEntry num="1" search="mlecna_draha" page="3">
+					<division>
+						<form>
+							<lemma>MLÉČNÁ DRÁHA</lemma>
+							<variant>(zř. cesta)</variant>
+						</form>
+						<form>
+							<lemma>Galaxie</lemma>
+							<pc>,</pc>
+							<lemma>naše galaktická soustava</lemma>
+							<pc>,</pc>
+							<lemma>naše galaxie</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> říše Mléková</lemma>
+							<source>(Ner.)</source>
+						</form>
+						<form>
+							<lemma>bílá sestra duhy</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg>
+								<usg> ob.</usg> Cesta do Říma</lemma>
+						</form>
+					</division>
+				</subEntry>
+			</entry>
+			<entry num="7" search="mlhovina">
+				<num>7.</num>
+				<subEntry num="1" search="mlhovina" page="3">
+					<division> </division>
+					<division>
+						<form>
+							<lemma>MLHOVINA</lemma>
+							<def>(astr. = jeden z mlhovinných útvarů v oblasti Mléčné dráhy, složených
+								z mezihvězdné hmoty: m-y galaktické, ležící v Galaxii; m-y
+								rozptýlené, difúzní; m-y planetární; m-y svítící x temné)</def>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> mlhovice</lemma>
+							<example>(dohlédnout až za hranice m-ic)</example>
+						</form>
+						<form>
+							<lemma>kosmické mračno</lemma>
+							<example>(k. m. svítící x temné)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>astr.</usg> nebula</lemma>
+						</form>
+						<form>
+							<lemma>mlhoviny vnější</lemma>
+							<variant>(mimogalaktické, extra-, ana-)</variant>
+						</form>
+						<form>
+							<lemma>vnější galaxie</lemma>
+							<def>( = ležící vně Galaxie)</def>
+						</form>
+						<form>
+							<lemma>mračna hvězd</lemma>
+							<example>(např. m-a Magalhaesova)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg> hvězdné mraky</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="2" search="mlhovinny" page="3">
+					<num>2.</num>
+					
+					<division>
+						<form>
+							<lemma><gramGrp>(adj.)</gramGrp> MLHOVINNÝ</lemma>
+							<pc>,</pc>
+							<lemma>mlhovínový</lemma>
+						</form>
+						<form>
+							<lemma>nebulární</lemma>
+							<example>(útvar)</example>
+						</form>
+						<form>
+							<lemma>galaktický</lemma>
+							<example>(rotace)</example>
+						</form>
+					</division>
+				</subEntry>
+			</entry>
+			<entry num="8" search="slunce">
+				<num>8.</num>
+				<subEntry num="1" search="slunce" page="3">
+					<num>1.</num>
+					<division>
+						<form>
+							<lemma>SLUNCE</lemma>
+							<example>(jasné, zářící, zářivé, oslnivé, zlaté, horké, plné, sálající,
+								sálavé, palčivé, planoucí, plamenné, žhavé, žhoucí, rozžhavené, 
+								řeřavé, vroucí, roztavené, tropické, mocné X bledé, zakalené, utopené
+								v mlhách, slabé, mdlé, chabé, chladné, studené, podzimní,
+								listopadové ap. s.; s. jde, kráčí, šine se, putuje po obloze, stoupá
+								k zenitu, k poledni, je, září vysoko, vrcholí, kulminuje, je v
+								zenitu, v nadhlavníku; s. vychází 12, zapadá 13)</example>
+						</form>
+						<form>
+						
+							<lemma>	<usg>expr.</usg>
+								<usg> zdrob.</usg> slunko</lemma>
+							<pc>,</pc>
+							<lemma>sluníčko</lemma>
+							<pc>,</pc>
+							<lemma>slunečko</lemma>
+							<pc>,</pc>
+							<lemma>slunéčko</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>astr.</usg> Slunce</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg>
+								<pc> a</pc>
+								<usg> bás.</usg> sluneční koule</lemma>
+							<variant>(kotouč, disk, terč)</variant>
+						</form>
+						<form>
+							<variant>(žhavá)</variant>
+							<lemma>hvězda denní</lemma>
+						</form>
+						<form>
+							<lemma>oko nebes</lemma>
+							<variant>(nebeské)</variant>
+						</form>
+						<form>
+							<lemma>nebeský zdroj světla a tepla</lemma>
+						</form>
+						<form>
+							<lemma>nebeský světlonoš</lemma>
+						</form>
+						<form>
+							<lemma>nebeský poutník</lemma>
+						</form>
+						<form>
+							<lemma>Hélios</lemma>
+							<pc>,</pc>
+							<lemma>Foibos</lemma>
+							<variant>(Apollo)</variant>
+							<pc>,</pc>
+							<lemma>Foebus</lemma>
+						</form>
+						<form>
+							<lemma>Héliův
+							<pc>n.</pc>
+							<variant> Poibův</variant>
+							oř</lemma>
+							<variant>(kůň, vůz)</variant>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="2" search="slunecni" page="3">
+					<num>2.</num>
+					
+					<division>
+						<form>
+							<lemma><gramGrp>(adj.)</gramGrp> SLUNEČNÍ</lemma>
+							<example>(záře, koróna)</example>
+						</form>
+						<form>
+							<lemma>solární</lemma>
+							<example>(teorie)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg>
+								<usg> zast.</usg> sluncový</lemma>
+							<pc>,</pc>
+							<lemma>slunkový</lemma>
+							<example>(vůz)</example>
+						</form>
+					</division>
+					<division>
+						<form>
+							<lemma>ozařovaný</lemma>
+							<pc>n.</pc>
+							<variant>ozářený sluncem</variant>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="3" search="halo" page="3">
+					<num>3.</num>
+					<division>
+						<form>
+							<variant>(sluneční)</variant>
+							<lemma>HALO</lemma>
+						</form>
+						<form>
+							<lemma>kolo</lemma>
+							<example>(velké, malé k.)</example>
+						</form>
+						<form>
+							<variant>(světelný)</variant>
+							<lemma>kruh kolem slunce</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="4" search="ekliptika" page="3">
+					<num>4.</num>
+					<division>
+						<form>
+							
+							<lemma><usg>astr.</usg> EKLIPTIKA</lemma>
+							<pc>,</pc>
+							<lemma>zdánlivá roční dráha Slunce</lemma>
+							<example>(na obloze zhruba vyznačená zvířet níkem)</example>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="5" search="slunovrat" page="3">
+					<num>5.</num>
+					<division>
+						<form>
+							<lemma>SLUNOVRAT</lemma>
+							<example>(letní X zimní)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg>
+								<usg> zast.</usg> slunostání</lemma>
+							<pc>,</pc>
+							<lemma>stání slunce</lemma>
+						</form>
+						<form>
+							<lemma>solstitinum</lemma>
+						</form>
+					</division>
+					<division>
+						<form>
+							<lemma>rovnodennost</lemma>
+							<example>(jarní X podzimní)</example>
+							<pc>,</pc>
+							<lemma>rovnodění</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>odb.</usg> ekvinokce</lemma>
+						</form>
+					</division>
+					
+					<division>
+						<form><gramGrp>(adj.)</gramGrp>
+							<lemma>rovnodenní</lemma>
+							<example>(podzimní větry r.)</example>
+							<pc>,</pc>
+							<lemma>rovnodennostní</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> ekvinokční</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> ekvinokciální</lemma>
+							<example>(období, bouře)</example>
+						</form>
+					</division>
+					<xr> viz též <xr href="4"> stálice </xr></xr>
+					<xr> viz též den</xr>
+					<xr> viz též noc</xr>
+					<xr> viz též <xr href="12.1"> východ slunce</xr></xr>
+					<xr> viz též <xr href="13.1"> západ slunce</xr> </xr>
+					<xr> viz též <xr href="35"> výslunní</xr></xr>
+					
+				</subEntry>
+			</entry>
+			<entry num="9" search="paprsek">
+				<num>9.</num>
+				<subEntry num="1" search="paprsek" page="3">
+					<num>1.</num>
+					<division>
+						<form>
+							<lemma>PAPRSEK</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zast.</usg> paprslek</lemma>
+							<pc>,</pc>
+							<lemma>papršlek</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>
+								<usg>bás.</usg> paprsk</lemma>
+							<example>(sluneční, měsíční, hvězdné p-y; fyz. p-y světelné,
+								ultrafialové, infračervené, rentgenové ap.)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> svit</lemma>
+							<example>(s-y sluneční sotva mraky prokmitávaly)</example>
+						</form>
+						<form>
+							<lemma>zásvit</lemma>
+							<pc>,</pc>
+							<lemma>průsvit</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>řidč.</usg> prosvit</lemma>
+							<example>(slunce, hvězdy)</example>
+						</form>
+						<form>
+							<variant>(světelný)</variant>
+							<lemma>kmit</lemma>
+							<pc>,</pc>
+							<lemma>zákmit</lemma>
+							<pc>,</pc>
+							<lemma>prokmit</lemma>
+						</form>
+						<form>
+							<lemma>záblesk</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> šleh</lemma>
+							<example>(světelné š-y, š-y světla; východ byl samá jiskra, samý žhavý
+								š.)</example>
+							<pc>,</pc>
+							<lemma>zášleh</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>
+								<usg> kniž.</usg> prošleh</lemma>
+							<example>(slunce se rozzářilo p-y světla; v z-ích slunečních bylo vidět
+								vznášející se prach)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>přen.</usg>
+								<pc>,</pc>
+								<usg> kniž.</usg> pramen</lemma>
+							<variant>(pramínek)</variant>
+							<lemma>světla</lemma>
+							<example>(jasný p. světla pronikl průlomem v mracích; stromy bleskne
+								světla p-ínek)</example>
+						</form>
+						<form>
+							<variant>(světelný, sluneční, ohnivý)</variant>
+							<lemma>šíp</lemma>
+							<example>(slunce metá ohnivé š-y po kraji)</example>
+						</form>
+						<form>
+							<variant>(ohnivá)</variant>
+							<lemma>střela</lemma>
+							<example>(uchýlili se před s-ami slunce do stínu)</example>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="2" search="paprskovy" page="3">
+					<num>2.</num>
+					
+					<division>
+						<form><gramGrp>(adj.)</gramGrp>
+							<lemma>PAPRSKOVÝ</lemma>
+							<example>(svazek, záře)</example>
+						</form>
+						<form>
+							<lemma>paprskovitý</lemma>
+							<example>(šlehy)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> paprsčitý</lemma>
+							<example>(výšiny)</example>
+						</form>
+					</division>
+					<xr>viz též záření, záblesk, odraz (světla)</xr>
+				</subEntry>
+			</entry>
+			<entry num="10" search="zariti">
+				<num>10.</num>
+				<subEntry num="1" search="zariti" page="3">
+					<num>1.</num>
+					<division>
+						<form>
+							<lemma>ZÁŘITI</lemma>
+							<variant><usg> zast.</usg> zářiti se</variant>
+							<pc>,</pc>
+							<lemma>rozzařovat se</lemma>
+							<pc>,</pc>
+							<lemma>rozzářívat se</lemma>
+							<pc>,</pc>
+							<lemma>rozzářívat</lemma>
+							<gramGrp>co</gramGrp>
+							<pc>,</pc>
+							<lemma>prozařovat</lemma>
+							<gramGrp>čím</gramGrp>
+							<pc>,</pc>
+							<gramGrp>co</gramGrp>
+							<pc>,</pc>
+							<lemma>ozařovat</lemma>
+							<pc>,</pc>
+							<lemma>vyzařovat</lemma>
+							<gramGrp>co</gramGrp>
+							<pc>,</pc>
+							<gramGrp>odkud</gramGrp>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> přezařovat</lemma>
+							
+							<gramGrp>co</gramGrp>
+							<pc>||</pc>
+							<variant>zazářit</variant>
+							<pc>,</pc>
+							<lemma>rozzářit se</lemma>
+							<pc>,</pc>
+							<lemma>rozzářit</lemma>
+							<gramGrp>co</gramGrp>
+							<pc>,</pc>
+							<lemma>ozářit</lemma>
+							<pc>,</pc>
+							<lemma>prozářit</lemma>
+							<gramGrp>co</gramGrp>
+							<pc>,</pc>
+							<lemma>vyzářit</lemma>
+							<gramGrp>co</gramGrp>
+							<pc>,</pc>
+						
+							<lemma>	<usg>zř.</usg> přezářit</lemma>
+							
+							<gramGrp>co</gramGrp>
+							<example>(hvězdy se rozzařují; měsíc září, prozařuje řídkými mraky;
+								slunce prozařuje veškerou krajinu; slunce zapadlo, ale dlouho ještě
+								vyzařovalo brunátnými plameny; zř. měsíc vyzařoval celou svět nici
+								; měsíc přezařoval hvězdy; slunce rozzářilo celý kraj; slunce
+								krásně vyzářilo poslední listopadovou neděli)</example>
+						</form>
+						<form>
+							<lemma>vysílati</lemma>
+							<pc>||</pc>
+							<variant>vyslat</variant>
+							<lemma>paprsky</lemma>
+							<example>(záření, světlo, světelnou energii, světelné aj.
+								vlny)</example>
+						</form>
+						<form>
+							<lemma>vydávat</lemma>
+							<pc>||</pc>
+							<variant>vydat</variant>
+							<lemma>záři</lemma>
+						</form>
+						<form>
+							<lemma>šířit světlo</lemma>
+							<example>(letní slunce plnou náručí vydává své světlo zemi; měsíc šířil
+								kolem sebe bledou záři)</example>
+						</form>
+						<form>
+							<lemma>vrhat</lemma>
+							<pc>||</pc>
+							<variant>vrhnout</variant>
+							<lemma>(své) světlo</lemma>
+							<variant>(záři, paprsky)</variant>
+							<gramGrp>kam</gramGrp>
+							<pc>,</pc>
+							<gramGrp>nač</gramGrp>
+							<example>(slunce vrhá proud paprsků v hustý les; měsíc plné světlo na
+								průčelí domů vrhal; slunce vrhlo žhavý paprsek na mou
+								tvář)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> paprskovat</lemma>
+							<example>(večerní slunce paprskovalo své poslední červánky na
+								kraj</example>
+						</form>
+						<form>
+							<lemma>svítit</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> svítat</lemma>
+							<pc>,</pc>
+							<lemma>vysvitovat</lemma>
+						
+							<lemma>vysvítat</lemma>
+							<pc>,</pc>
+							<lemma>zasvítat</lemma>
+							<pc>,</pc>
+							<lemma>prosvítat</lemma>
+							<pc>,</pc>
+							<lemma>prosvítávat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> prosvitovat</lemma>
+							<gramGrp>čím</gramGrp>
+							<pc>,</pc>
+							
+							<lemma>prosvěcovat</lemma>
+							<gramGrp>co</gramGrp>
+							<pc>,</pc>
+							<usg>zř.</usg>
+							<gramGrp>čím</gramGrp>
+							<pc>||</pc>
+							<variant>svitnout</variant>
+							<pc>,</pc>
+							<lemma>zasvitnout</lemma>
+							<pc>,</pc>
+							<lemma>vysvitnout</lemma>
+							<pc>,</pc>
+							<lemma>prosvitnout</lemma>
+							<pc>,</pc>
+							<lemma>zasvítit</lemma>
+							<pc>,</pc>
+							<variant><usg>zř. </usg> zasvítit se</variant>
+							<pc>,</pc>
+							<lemma>vysvítit</lemma>
+							<pc>,</pc>
+							<lemma>rozsvítit</lemma>
+							<dictScrap>1</dictScrap>
+							<lemma>zasvítat</lemma>
+							<pc>,</pc>
+							<lemma>prosvítit</lemma>
+							<gramGrp>co</gramGrp>
+							<example>(hluboká noc, sem tam jen hvězda svítá; slunce vysvítalo nad
+								krajem; slunce skrze mříže okna zasvítá; na nebi prosvítaly hvězdy;
+								slunce prosvěcuje vodu v rybníce až na dno; zř. protrhanými
+								mračny prosvěcoval srpek měsíce; v říjnu Zasvítila vla- satice; na
+								nebi zasvitly, zř. se zasvitly první hvězdy; měsíc prosvitl mezi
+								mraky)</example>
+						</form>
+						<form>
+							<lemma>prosvětlovat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>
+								<usg> kniž.</usg> rozsvětlovat</lemma>
+							<dictScrap>1</dictScrap>
+							<pc>||</pc>
+							<variant>prosvětlit</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> rozsvětlit</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> vysvětlit</lemma>
+							
+							<gramGrp>co</gramGrp>
+							<example>(odpolední slunce rozsvětlovalo kotlinu; slunce prosvětlilo
+								vodu v rybníce)</example>
+						</form>
+						<form>
+							<lemma>jasnit</lemma>
+							<pc>,</pc>
+							<lemma>rozjasňovat</lemma>
+							<pc>,</pc>
+							<lemma>vyjasňovat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> projasňovat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> objasňovat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zast.</usg> ojasňovat</lemma>
+							
+							<pc>||</pc>
+							<variant>ojasnit</variant>
+							<gramGrp>co</gramGrp>
+							<example>(světlo měsíce jasní, projasňuje krajinu)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg>osluňovat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> oslňovat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zast.</usg> osloňovat</lemma>
+							
+							<pc>||</pc>
+							
+							<lemma><usg>kniž.</usg> oslunit</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> oslnit</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zast.</usg> oslonit</lemma>
+							<gramGrp>co</gramGrp>
+							<example>(země je osluněna jasnými paprsky; sluneční záře oslnila
+								krajinu)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> jásat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zast.</usg> jásat se</lemma>
+							<example>(sluníčko se jásá)</example>
+						</form>
+						<form>
+							<lemma>lesknout se</lemma>
+							<pc>||</pc>
+							<variant>zalesknout se</variant>
+						</form>
+						<form>
+							<lemma>třpytit se</lemma>
+							<pc>||</pc>
+							<variant>zatřypit se</variant>
+							<pc>,</pc>
+							<lemma>skvít se</lemma>
+							<pc>||</pc>
+							<variant>zaskvít se</variant>
+						</form>
+						<form>
+							<lemma>blýskat se</lemma>
+							<pc>,</pc>
+							<lemma>probleskovat</lemma>
+							<variant>(se)</variant>
+							<pc>,</pc>
+							<lemma>probleskávat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> problyskovat</lemma>
+							<pc>,</pc>
+							<lemma>problýskat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zast.</usg> problýskat se
+						 </lemma>
+							<pc>||</pc>
+							<variant>problesknout (se)</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> problýsknout</lemma>
+							<pc>,</pc>
+							
+							<lemma>zablýsknout</lemma>
+							<pc>,</pc>
+							<lemma>zablýsknout se</lemma>
+							<pc>,</pc>
+							<lemma>rozblýsknout se</lemma>
+							<example>(slunce probleskovalo za mraky; na nebi problesklo, za-, za-se
+								mnoho hvězd)</example>
+							<pc>,</pc>
+							<xr>viz též <xr href="49.6"> 49. 6</xr></xr>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg>břesknout</lemma>
+							<pc>||</pc>
+							<variant>zabřesknout</variant>
+							<example>(paprsky sluneční břeskly na rybníky; sotva slunce po bouři
+								zabřesklo)</example>
+						</form>
+						<form>
+							<lemma>kmitat</lemma>
+							<variant>(se)</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> prokmitat</lemma>
+							<variant>(se)</variant>
+							<pc>,</pc>
+							<lemma>prokmitávat</lemma>
+							<variant>(se)</variant>
+							<pc>,</pc>
+							<lemma>prokmitovat</lemma>
+							<example>(sep || kmitnout (se), kniž. pro-(se) čím, mezi čím (měsíček
+								prokmitává mezi mraky; šero, jímž kmitly, pro-hvězdy)</example>
+						</form>
+						<form>
+							<lemma>prorážet</lemma>
+							<pc>||</pc>
+							<variant>prorazit</variant>
+							<gramGrp>čím</gramGrp>
+							<pc>,</pc>
+							<gramGrp>co</gramGrp>
+							<example>(stříbrný paprsek měsíční prorážel koru nami stromů; ranní
+								slunce prorazilo šedivými oblaky)</example>
+						</form>
+						<form>
+							<lemma>šlehat</lemma>
+							<pc>,</pc>
+							<lemma>prošlehávat</lemma>
+							<pc>,</pc>
+							<lemma>prošlehovat</lemma>
+							<pc>,</pc>
+							<lemma>prošlehat</lemma>
+							<pc>||</pc>
+							<variant>šlehnout</variant>
+							<pc>,</pc>
+							<lemma>prošlehnout</lemma>
+							<gramGrp>čím</gramGrp>
+							<pc>,</pc>
+							<lemma>zašlehávat</lemma>
+							<pc>,</pc>
+							<lemma>zašlehovat</lemma>
+							<pc>||</pc>
+							<lemma>uašlehnout</lemma>
+							<pc>,</pc>
+							<lemma>vyšlehávat</lemma>
+							<pc>,</pc>
+							<lemma>vyšlehovat</lemma>
+							<pc>||</pc>
+							<variant>-šlehnout</variant>
+							<gramGrp>odkud</gramGrp>
+							<example>(zelenými řásněmi lesa prošlehovalo slunečno; slunce prošlehá
+								mezi mraky; do širé prostory prošlehly paprsky časného rána; na
+								průčelí domu zašlehl červenavý pruh světelný; slunce vyšlehlo zpod
+								mraků)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg> (o hvězdách)</lemma>
+							<lemma>vyskakovat</lemma>
+							<pc>,</pc>
+							<lemma>proskakovat</lemma>
+							<pc>||</pc>
+							<variant>-proskočit</variant>
+							<pc>,</pc>
+							<lemma>vyskákat</lemma>
+							<example>(na tmavo modrém nebi proskakovaly, vy-hvězdy; nad horami
+								vyskočily, pro-bílé tečky hvězd)</example>
+							<pc>,</pc>
+							
+							<xr>viz též <xr href="3.5">  objevit se 3. 5 </xr></xr>
+						</form>
+						<form>
+							<variant>(slabě)</variant>
+							<lemma>blikat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> problikávat</lemma>
+							
+							<pc>||</pc>
+							<lemma>bliknout</lemma>
+							<pc>,</pc>
+							<lemma>zabliknout</lemma>
+							<example>(na tmavé obloze pro blikávalo, zabliklo několik
+								hvězd)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg>mrákat</lemma>
+							<pc>,</pc>
+							<lemma>mrákat se</lemma>
+							<example>(mlhou mrákaly hvězdy)</example>
+						</form>
+						<form>
+							<lemma>doutnat</lemma>
+							<example>(hvězdy doutnaly slabě)</example>
+						</form>
+						<form>
+							<lemma>pýřit</lemma>
+							<example>(plavé ráno pýřilo do ulic</example>
+						</form>
+						<form>
+							
+							<lemma><usg>přen.</usg>
+								<usg> bás.</usg> zlatit</lemma>
+							<pc>,</pc>
+							<lemma>pozlacovat</lemma>
+							<pc>,</pc>
+							<lemma>ozlacovat</lemma>
+							<pc>,</pc>
+							<lemma>vyzlacovat</lemma>
+							<pc>||</pc>
+							<variant>vyzlatit</variant>
+						</form>
+						<form>
+							<lemma>stříbřit</lemma>
+							<pc>,</pc>
+							<lemma>ostříbřovat</lemma>
+							<pc>,</pc>
+							<lemma>postříbřovat</lemma>
+							<pc>||</pc>
+							<lemma>ostříbřit</lemma>
+							<pc>,</pc>
+							<lemma>postříbřit</lemma>
+							<gramGrp>co</gramGrp>
+							<pc>,</pc>
+							<lemma>zastříbřit se</lemma>
+							<example>(jasný svit měsíce zlatil, stříbřil, o-, po-vrcholky stromů;
+								luna postříbřuje hladinu jezera; na večerním nebi se zastříbřily
+								první hvězdy</example>
+						</form>
+						<form>
+							<lemma>prostupovat</lemma>
+							<pc>||</pc>
+							<variant>prostoupit</variant>
+							<lemma>světlem</lemma>
+							<variant>(září, jasem)</variant>
+							<gramGrp>co</gramGrp>
+							<example>(slunce prostoupilo celý kraj)</example>
+						</form>
+						<form>
+							<lemma>padat</lemma>
+							<pc>,</pc>
+							<lemma>dopadat </lemma>
+							<pc>,</pc>
+							<lemma>vpadat</lemma>
+							<pc>||</pc>
+							<lemma>padnout</lemma>
+							<pc>,</pc>
+							<lemma>dopadnout</lemma>
+							<pc>,</pc>
+							<lemma>vpadnout</lemma>
+						</form>
+						<form>
+							<lemma>vnikat</lemma>
+							<pc>,</pc>
+							<lemma>pronikat</lemma>
+							<pc>||</pc>
+							<variant>proniknout</variant>
+							<gramGrp>kudy</gramGrp>
+							<gramGrp>kam</gramGrp>
+							<example>(slunko padá okny do pokoje; paprsky dopadají na zem; stříbrné
+								paprsky měsíce vnikají, pro-okny do pokoje; slunce proniká, -niklo
+								mraky, haluzemi starého buku)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg> vklouznout</lemma>
+							<gramGrp>kam</gramGrp>
+							<example>(měsíční svit vklouzl otevřeným oknem k lůžku dítěte)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg>řinout</lemma>
+							<variant>(se)</variant>
+							<pc>,</pc>
+							<lemma>linout se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> linout</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> linout světlo</lemma>
+							<gramGrp>nač</gramGrp>
+							<example>(světlo měsíce se řine lipou na srub; okny linul pruh sluneční
+								záře; měsíc line své bledé světlo v temnou noc)</example>
+						</form>
+						<form>
+							<example>(o paprscích ap.)</example>
+							<lemma>letět</lemma>
+							<pc>,</pc>
+							<lemma>proletovat</lemma>
+							<pc>,</pc>
+							<lemma>rozletovat se</lemma>
+							<pc>||</pc>
+							<lemma>zaletět</lemma>
+							<pc>,</pc>
+							<lemma>proletět</lemma>
+							<pc>,</pc>
+							<lemma>rozletět se</lemma>
+							<example>(sluneční záře letí prostorem; paprsky měsíce se rozletí noční
+								tmou, zaletí do lesní tišiny)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg> házet</lemma>
+							<pc>,</pc>
+							<lemma>rozhazovat</lemma>
+							<pc>||</pc>
+							<variant>rozhodit</variant>
+							<pc>,</pc>
+							<lemma>sypat</lemma>
+							<pc>||</pc>
+							<variant>rozsypat</variant>
+							<pc>,</pc>
+							<lemma>sít</lemma>
+							<pc>,</pc>
+							<lemma>rozsévat</lemma>
+							<pc>,</pc>
+							<lemma>rozsívat</lemma>
+							<pc>||</pc>
+							<variant>rozsít</variant>
+							<lemma>světlo</lemma>
+							<variant>(záři, jas, paprsky)</variant>
+							<gramGrp>nač</gramGrp>
+							<lemma>(slunce hází své svity na kraj; slunce hřbitovem rozhazovalo celé
+								proudy světla, rozhodilo, rozselo plno záře po kraji; plný, stříbrný
+								měsíc sypal oknem bílou záři svoji; měsíc rozsévá své bílé
+								světlo)</lemma>
+						</form>
+						<form>
+							<lemma>lít</lemma>
+							<pc>,</pc>
+							<lemma>rozlévat</lemma>
+							<pc>||</pc>
+							<variant>rozlít</variant>
+							<lemma>světlo</lemma>
+							<variant>(záři, jas)</variant>
+							<gramGrp>kam</gramGrp>
+							<pc>,</pc>
+							<gramGrp>nač</gramGrp>
+							<pc>,</pc>
+							<gramGrp>po čem</gramGrp>
+							<example>(měsíc leje své bledé světlo v tichou jizbu moji; luna rozlila
+								zlatý svit po okrajích mraků)</example>
+						</form>
+						<form>
+							<lemma>zalévat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> zalívat</lemma>
+							<pc>||</pc>
+							<variant>zalít</variant>
+						</form>
+						<form>
+							<lemma>zatápět</lemma>
+							<pc>,</pc>
+							<lemma>zatopovat</lemma>
+							<pc>||</pc>
+							<variant>zatopit</variant>
+						</form>
+						<form>
+							<lemma>zaplavovat</lemma>
+							<pc>||</pc>
+							<variant>zaplavit</variant>
+							<lemma>světlem</lemma>
+							<variant>(září, jasem, paprsky)</variant>
+							<gramGrp>co</gramGrp>
+							<example>(zlatý proud zapadajícího slunce zaléval alej; záře kraj zlatem
+								zalila; zlaté jarní slunce zatopovalo, -topilo ulice mořem svět
+								la)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> dštít světlo</lemma>
+							<variant>(záři, jas, paprsky)</variant>
+							<gramGrp>nač</gramGrp>
+							<example>(slunce dštilo zátopy záře na probuzenou zem)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg> střílet</lemma>
+							<pc>,</pc>
+							<lemma>vystřelovat</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> metat paprsky</lemma>
+							<example>(světelné šípy ap.)</example>
+							<gramGrp>nač</gramGrp>
+							<example>(slunce metá ohnivé šípy svoje na lány pollí;</example>
+							<usg>vesměs bás.</usg>
+						</form>
+						<form>
+							<lemma>hořet</lemma>
+							<pc>,</pc>
+							<lemma>zahořívat</lemma>
+							<pc>,</pc>
+							<lemma>rozhořívat se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> rozhořovat se</lemma>
+							<pc>||</pc>
+							<variant>zahořet</variant>
+							<pc>,</pc>
+							<lemma>rozhořet se</lemma>
+							<pc>,</pc>
+							<lemma>vzhořet </lemma>
+							<example>(jasně hořely hvězdy; slunce hoří nad obzorem; na nebi se
+								rozhoří valy hvězdičky; slunce zahořívá na východě, rozhořelo se
+								nad lesem; slunce zahoří plnou svou nádherou; večernice vzhořela na
+								obloze)</example>
+						</form>
+						<form>
+							<lemma>rozžíhat se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> rozžehovat se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>
+								<usg>zast.</usg> rozžehávat se</lemma>
+							<pc>||</pc>
+							<variant>rozžehnout se</variant>
+							<example>(hvězdy se už rozžíhají)</example>
+						</form>
+						<form>
+							<lemma>planout</lemma>
+							<pc>,</pc>
+							<lemma>plát</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> zaplával</lemma>
+							<pc>||</pc>
+							<variant>zaplanout</variant>
+							<pc>,</pc>
+							<lemma>zaplát</lemma>
+							<pc>,</pc>
+							<lemma>vzplát</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>řidč.</usg>
+								<usg> kniž.</usg> rozplanout se</lemma>
+							<pc>,</pc>
+							<lemma>rozeplát se</lemma>
+							<example>(roztrhanými mraky občas slunce plane, za-; zapadající slunce
+								zaplává rudoskvěle; na nebi zaplanou, vz-, roz-se hvězdy; náhle
+								vzplál veliký měsíc s hvězdami)</example>
+						</form>
+						<form>
+							<lemma>plápolat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>
+								<usg> kniž.</usg> rozplápolávat co1</lemma>
+							<pc>||</pc>
+							<variant>zaplápolat</variant>
+							<pc>,</pc>
+							<lemma>vzplápolat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>
+								<usg>kniž.</usg> rozplápolat se</lemma>
+							<pc>,</pc>
+							<lemma>rozplápolat </lemma>
+							<gramGrp>co</gramGrp>
+							<example>(na nebi plápolaly, za-, vz-, roz-se hvězdy; slunce ohněm
+								plápolá; hořící sluneční kotouč rozplápolal svou zlatou tříšť na
+								kraji oblohy)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>řidč.</usg> rozplameňovat se</lemma>
+							<pc>||</pc>
+							<variant>rozplamenit se</variant>
+							<example>(slunce se rozplamenilo na oblozee</example>
+						</form>
+						<form>
+							<lemma>slunce posílá své úsměvy</lemma>
+							<variant>(svůj pozdrav)</variant>
+							<lemma>zemi</lemma>
+							<pc>;</pc>
+							<lemma>slunce</lemma>
+							<variant>(měsíc)</variant>
+							<lemma>hraje po kraji</lemma>
+							<variant>(po štítech do mů, po lesní půdě, po vodní hladině
+								ap.)</variant>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="2" search="byt_ozarovan_sluncem" page="4">
+					<num>2.</num>
+					<division>
+						<form>
+							<lemma>BÝT OZAŘOVÁN
+							<pc>||</pc>
+							<variant>ozářen</variant>
+							SLUNCEM</lemma>
+							<variant>(slunečním jasem, měsícem, měsíčním světlem ap.)</variant>
+						</form>
+						<form>
+							<lemma>zářit</lemma>
+							<pc>||</pc>
+							<variant>zazářit</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg>vyzářit</lemma>
+							
+							<example>(jarní krajina zářila v plném slunci; okna zazářila v 
+								zapadajícím slunci; z mlhy vyzářil kraj)</example>
+						</form>
+						<form>
+							<lemma>svítit (se)</lemma>
+							<pc>,</pc>
+							<lemma>zasvítat</lemma>
+							<pc>,</pc>
+							<lemma>zasvítávat</lemma>
+							<pc>,</pc>
+							<lemma>prosvítávat</lemma>
+							<pc>,</pc>
+							<lemma>vysvítávat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> prosvitovat</lemma>
+							<pc>,</pc>
+							<lemma>vysvitovat</lemma>
+						
+							<pc>||</pc>
+							<variant>zasvítit</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> zasvítit se</lemma>
+							<pc>,</pc>
+							
+							<lemma>rozsvítit se</lemma>
+							<pc>,</pc>
+							<lemma>zasvitnout</lemma>
+							<pc>,</pc>
+							<lemma>vysvitnout</lemma>
+							<pc>,</pc>
+							<lemma>prosvitnout</lemma>
+							<example>(sníh oslnivě svítil v paprscích ranního slunce; údolí
+								zasvítalo bledým přísvitem; kraj zlatém zasvítává; les prosvítal od
+								měsíční záře; po bouři vysvitla sluneční krajina; silnice zasvítila
+								před námi v prudkém slunci; neosob. od měsíce vysvitlo pod lipou;
+								vtom kolem nich jasně prosvitlo)</example>
+						</form>
+						<form>
+							<lemma>prosvětlovat se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> rozsvětlovat se</lemma>
+							<pc>||</pc>
+							<variant>prosvětlit se</variant>
+							<pc>,</pc>
+							
+					
+							<lemma><usg>kniž.</usg> rozsvětlit se</lemma>
+							<pc>,</pc>
+							<lemma>zasvětlit se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> zasvětlit</lemma>
+							<pc>,</pc>
+							<lemma>vysvětlit se</lemma>
+							<pc>,</pc>
+							<lemma>zasvětlat</lemma>
+							<pc>,</pc>
+							<lemma>zasvětlat se</lemma>
+							<example>(krajina se rozsvětlovala od plného měsíce; nad strání se
+								začalo prosvětlovat od vycházejícího měsíce; noc se prosvětlila
+								měsícem; slunce vyšlo, v lese se vysvětlilo, za-; bělošedou zelení
+								se zasvětlaly paseky)</example>
+						</form>
+						<form>
+							<lemma>jasnit se</lemma>
+							<pc>,</pc>
+							<lemma>jasnět</lemma>
+							<pc>,</pc>
+							<lemma>rozjasňovat se</lemma>
+							<pc>,</pc>
+							<lemma>vyjasňovat se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> projasňovat se</lemma>
+							<pc>||</pc>
+							<variant>projasnit se</variant>
+							<example>(den se dávno rozjasnil sluncem; noční krajina se v záři luny
+								všecka vyjasnila)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>řidč.</usg>
+								<usg> kniž.</usg> rozslunit se</lemma>
+							<example>(vesmír se rozslunil a rozteplil)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg>
+								<usg> bás.</usg> stříbřit se</lemma>
+							<pc>,</pc>
+							<lemma>být stříbřen</lemma>
+							<pc>||</pc>
+							<variant>vystříbřen</variant>
+							<example>(v slunci se stříbřilo listí stromů; jizba vystříbřena měsíčními
+								jasy)</example>
+						</form>
+						<form>
+							<lemma>zalévat se</lemma>
+							<pc>,</pc>
+							<lemma>být zaléván</lemma>
+							<pc>||</pc>
+							<variant>zalit</variant>
+							<lemma>světlem</lemma>
+							<variant>(září, jasem, paprsky)</variant>
+							<example>(nebe se zalévalo světlem; celý kraj byl Sluncem
+								zalit)</example>
+						</form>
+						<form>
+							<lemma>topit Se</lemma>
+							<pc>,</pc>
+							<lemma>tonout ve světle</lemma>
+							<example>(v záři, v jasu, v paprscích, v moři světla)</example>
+						</form>
+						<form>
+							<lemma>být zatápěn</lemma>
+							<pc>||</pc>
+							<variant>zatopen</variant>
+						</form>
+						<form>
+							<lemma>zaplavován</lemma>
+							<pc>||</pc>
+							<variant>zaplaven</variant>
+							<lemma>světlem</lemma>
+							<variant>(září ap.)</variant>
+							<pc>;</pc>
+							<example>po doubravě se rozléval stříbrný svit měsíce; širou krajinou se
+								rozlil zářný proud</example>
+						</form>
+						<form>
+							<lemma>hořet</lemma>
+							<pc>,</pc>
+							<lemma>zahořívat</lemma>
+							<pc>||</pc>
+							<variant>zahořet</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> vzhořet</lemma>
+						</form>
+						<form>
+							<lemma>planout</lemma>
+							<pc>||</pc>
+							<variant>zaplanout</variant>
+							<pc>,</pc>
+							<lemma>vz-na slunci</lemma>
+							<variant>(v slunci, v sluneční záři, v jasu slunce, v červáncích, v
+								zátopě světla, světlem, září, jasem, zla- tem, nachem, purpurem
+								červánků ap.)</variant>
+						</form>
+						<form>
+							<lemma>lesknout se</lemma>
+							<pc>||</pc>
+							<variant>za-se</variant>
+						</form>
+						<form>
+							<lemma>třpytit se</lemma>
+							<pc>||</pc>
+							<variant>za-se</variant>
+						</form>
+						<form>
+							<lemma>blýskat se</lemma>
+							<pc>,</pc>
+							<lemma>blyštět se</lemma>
+							<pc>||</pc>
+							<variant>za-se</variant>
+						</form>
+						<form>
+							<lemma>skvít se</lemma>
+							<pc>||</pc>
+							<variant>za-se</variant>
+							<lemma>na slunci</lemma>
+							<example>(v sluneční záři, v zátopě světla ap.)</example>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="3" search="zareni" page="4">
+					<num>3.</num>
+					<division>
+						<form>
+							<lemma>ZÁŘENÍ</lemma>
+							<example>(slunce, měsíce, hvězd, sluneční, měsíční; fyz. z. viditelné,
+								optické, světelné X neviditelné, např. infračervené, ultra-; ultra-
+								fialové; radioaktivní, rentgenové n. Roentgenovo, ap.)</example>
+						</form>
+						<form>
+							<lemma>zazáření</lemma>
+							<example>(z. večernice na nebi)</example>
+						</form>
+						<form>
+							<lemma>rozzáření</lemma>
+							<example>(r. hvězd na obloze)</example>
+						</form>
+						<form>
+							<lemma>zářivost</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> zářnost</lemma>
+							<example>(slunce, hvězd)</example>
+						</form>
+						<form>
+							<lemma>záře</lemma>
+							<pc>,</pc>
+							<lemma>zář</lemma>
+							<example>(letní obloha byla zalita plnou z-í sluneční; z. hvězd zanikala
+								v plném měsíci)</example>
+						</form>
+						<form>
+							<lemma>vysílání
+							<variant>(šíření)</variant>
+							světla</lemma>
+							<variant>(paprsků, vln světelných n. jiných)</variant>
+						</form>
+						<form>
+							<lemma>vyzařování</lemma>
+							<example>(světelné n. jiné energie)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>odb.</usg> radiace</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> paprskování</lemma>
+							<example>(těšit se z p. jarního slunce)</example>
+						</form>
+						<form>
+							<lemma>světlo</lemma>
+							<example>(sluneční, měsíční, hvězd)</example>
+						</form>
+						<form>
+							<lemma> svit</lemma>
+							<pc>,</pc>
+							<lemma>zásvit</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg>výsvit</lemma>
+							
+							<example>slunce, měsíce, hvězdy; hvězda šlehala modravými z-y; první
+								březnový v. sluneční)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> vysvícení</lemma>
+							<example>(zlaté v. slunce)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg>břesk</lemma>
+							<pc>,</pc>
+							<lemma>zábřesk</lemma>
+							<example>(při b-u hvězd; poslední z-y zapadajícího slunce)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> prokmit</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> průkmit</lemma>
+							<example>(hvězdy, slunce, slunečních paprsků)</example>
+						</form>
+						<form>
+							<lemma>plápol</lemma>
+							<example>(slunce, hvězdy)</example>
+						</form>
+						<form>
+							<lemma>jas</lemma>
+							<example>(sluneční; bledý j. měsíce)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> stříbrojas</lemma>
+							<pc>,</pc>
+							<lemma>stříbrolesk</lemma>
+							<pc>,</pc>
+							<lemma>stříbrosvit</lemma>
+							<example>(plné luny)</example>
+						</form>
+						<form>
+							<lemma>luno jas</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>přen.</usg> zlato</lemma>
+							<example>(slunce, měsíce; měsíc probleskoval bledým svým
+								zlatem)</example>
+						</form>
+						<form>
+							<lemma>stříbro</lemma>
+							<example>(měsíce)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg> světelná</lemma>
+							<variant>(paprsková, zářící)</variant>
+							<lemma>záplava</lemma>
+							<variant>(tříšť)</variant>
+						</form>
+						<form>
+							<lemma>moře světel</lemma>
+						</form>
+						<form>
+							<lemma>liják</lemma>
+							<variant>(lijavec, <usg>dial.</usg> lijavice)</variant>
+							<lemma>světla</lemma>
+							<pc>,</pc>
+							<lemma>paprsků</lemma>
+							<example>(nebe mrskalo vzduch nejprudčími l-emi paprsků)</example>
+						</form>
+						<form>
+							
+							<lemma>záření slunečního světla</lemma>
+							<variant>(jasu)</variant>
+						</form>
+						<form>
+							<lemma>slunce</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>expr.</usg>
+								<usg> zdrob.</usg> sluníčko</lemma>
+							<pc>,</pc>
+							<lemma>slunečko</lemma>
+							<pc>,</pc>
+							<lemma>slunéčko</lemma>
+							<pc>,</pc>
+							<lemma>slunko</lemma>
+							<example>(hladina se na s-i, v s-i blyštěla; vešla do s-čka z chladu
+								besídky)</example>
+						</form>
+						<form>
+							<lemma>výsluní</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> výsluň</lemma>
+							<pc>,</pc>
+							<lemma>osluní</lemma>
+							<example>(v. se opírá do štítu domů; kraj zatopený v jasné v-i; voda se
+								jiskří v o.)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> slunečno</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> slunno</lemma>
+							<pc>,</pc>
+							<lemma>slunečnost</lemma>
+							<pc>(</pc>
+							<example>s. se rozlilo po celém kraji)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg>
+								<usg> bás.</usg> slunojas</lemma>
+						</form>
+						<form>
+							<lemma>sluň</lemma>
+							<pc>,</pc>
+							<lemma>sluní</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>odb.</usg> oslunění</lemma>
+							<pc>,</pc>
+							<lemma>insolace</lemma>
+							<example>(i. za dne a vyzařování v noci)</example>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="4" search="zarici" page="4">
+					<num>4.</num>
+					<division>
+						<form>
+							<lemma>ZÁŘÍCÍ</lemma>
+						</form>
+						<form>
+							<lemma>zářivý</lemma>
+							<example>(slunce, hvězdy, měsíc; z-á energie sluneční)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg>zářný</lemma>
+							<example>(slunce, hvězdy)</example>
+						</form>
+						<form>
+							<lemma>vydávající</lemma>
+							<variant>(šířící)</variant>
+							<lemma>světlo</lemma>
+							<variant>(záři, jas, světelné n. jiné záření, paprsky)</variant>
+						</form>
+						<form>
+							<lemma>vyzařující</lemma>
+							<example>(slunce v. ohnivé paprsky na celý svět, ohromnou
+								energii)</example>
+						</form>
+						<form>
+							<lemma>rozzářený</lemma>
+							<example>(slunce, hvězdy)</example>
+						</form>
+						<form>
+							<lemma>svíticí</lemma>
+							<pc>,</pc>
+							<lemma>svítivý</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> zásvitný</lemma>
+							<pc>,</pc>
+							<lemma>zasvítavý</lemma>
+							<example>(hvězdy)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> vysvitlý</lemma>
+							<example>(v-é slunko svým úsměvem blaží svět)</example>
+						</form>
+						<form>
+							<lemma>jasný</lemma>
+							<example>(slunce, měsíc, hvězdy)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> jásající</lemma>
+							<pc>,</pc>
+							<lemma>jásavý</lemma>
+							<example>(luny j. svit; j-é slunce)</example>
+						</form>
+						<form>
+							<lemma>kmitající</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>
+								<usg> kniž.</usg> prokmitající</lemma>
+							<pc>,</pc>
+							<lemma>prokmitavý</lemma>
+							<example>(paprsek, hvězdy)</example>
+						</form>
+						<form>
+							<lemma>bleskotavý</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> bleskotný</lemma>
+							<example>(hvězdy)</example>
+						</form>
+						<form>
+							<lemma>břeskný</lemma>
+							<example>(b-é jarní slunce)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg> hořící</lemma>
+							<pc>,</pc>
+							<lemma>rozhořelý</lemma>
+							<pc>,</pc>
+							<lemma>zahořelý </lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>
+								<usg> kniž.</usg> vzhořelý</lemma>
+							<example>(slunce, západ, hvězdy)</example>
+						</form>
+						<form>
+							<lemma>planoucí</lemma>
+							<pc>,</pc>
+							<lemma>plamenný</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zast.</usg> plamenitý</lemma>
+							<example>(slunce, hvězdy)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg>vzplálý</lemma>
+							<example>(slunce v-é na vysokém nebi)</example>
+						</form>
+						<form>
+							<lemma>rozsálaný</lemma>
+						</form>
+						<form>
+							<lemma>rozžhavený</lemma>
+						</form>
+						<form>
+							<lemma>roztavený</lemma>
+							<example>(slunce)</example>
+							<pc>,</pc>
+							
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg>stříbrojasný</lemma>
+							<example>(slunce, hvězdy)</example>
+						</form>
+						<form>
+							<lemma>stříbrolesklý</lemma>
+							<pc>,</pc>
+							<lemma>stříbroskvělý</lemma>
+							<pc>,</pc>
+							<lemma>stříbroskvoucí</lemma>
+							<pc>,</pc>
+							<lemma>stříbrotřpytný</lemma>
+							<pc>,</pc>
+							<lemma>stříbrozářný</lemma>
+							<pc>,</pc>
+							<lemma>stříbrolící</lemma>
+							<example>(luna)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> stříbrosvitný</lemma>
+							<pc>,</pc>
+							<example>(večernice)</example>
+						</form>
+						<form>
+							<lemma>zlatolesklý</lemma>
+							<pc>,</pc>
+							<lemma>zlatotřpytný</lemma>
+							<pc>,</pc>
+							
+							<lemma> <usg>zř.</usg> zlatozářivý</lemma>
+							<pc>,</pc>
+							<lemma>zlatozářný</lemma>
+							<pc>,</pc>
+							<lemma>-zlatosmavý</lemma>
+							<example>(slunce, zora)</example>
+						</form>
+						<form>
+							<lemma>zlatolící</lemma>
+							<example>(slunce)</example>
+						</form>
+					</division>
+					<division>
+						<form>
+							<lemma>ozařovaný</lemma>
+							<pc>n.</pc>
+							<variant>ozářený</variant>
+							<example>(sluncem, měsícem)</example>
+						</form>
+						<form>
+							<lemma>zářící</lemma>
+							<pc>,</pc>
+							<lemma>zářivý</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> zářný</lemma>
+							<variant>(den, poledne, kraj; noc z-á hvězdami)</variant>
+						</form>
+						<form>
+							<lemma>rozzářený</lemma>
+							<pc>,</pc>
+							<lemma>prozářený</lemma>
+							<pc>,</pc>
+							<lemma>vyzářený</lemma>
+							<example>(pohled do krajiny r-é sluncem; noc p-á, v-á mě-
+								sícem)</example>
+						</form>
+						<form>
+							<lemma>svíticí</lemma>
+							<pc>,</pc>
+							<lemma>svítivý</lemma>
+							<example>(vrcholy hor)</example>
+						</form>
+						<form>
+							<lemma>prosvětlený</lemma>
+							<pc>,</pc>
+							<lemma>rozsvěltený</lemma>
+							<example>(šero p-é září měsíce; r-á země)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> prosvitlý</lemma>
+							<example>(doubrava měsícem p-á)</example>
+						</form>
+						<form>
+							<lemma>jasný</lemma>
+							<pc>,</pc>
+							<lemma>rozjasněný</lemma>
+							<pc>,</pc>
+							<lemma>rozjasnělý</lemma>
+							<pc>,</pc>
+							<lemma>vyjasnělý</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> projasnělý</lemma>
+							<example>(sluncem, měsícem)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg> hořící</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> zahořelý</lemma>
+							<example>(věže z-é v zapadajícím slunci)</example>
+						</form>
+						<form>
+							<lemma>lesknoucí se</lemma>
+							<pc>,</pc>
+							<lemma>lesklý</lemma>
+						</form>
+						<form>
+							<lemma>třpytící se</lemma>
+							<pc>,</pc>
+							<lemma>třpytivý</lemma>
+							<pc>,</pc>
+							<lemma>třpytný</lemma>
+						</form>
+						<form>
+							<lemma>blýskající se</lemma>
+							<pc>,</pc>
+							<lemma>blyštivý</lemma>
+							<pc>,</pc>
+							<lemma>blyštící Se</lemma>
+							<pc>,</pc>
+							<lemma>blýskavý</lemma>
+							<pc>,</pc>
+							<lemma>bleskotavý</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> bleskotný</lemma>
+							<example>(od slunce, od měsíce, od paprsků ap.)</example>
+							<pc>,</pc>
+							
+						</form>
+						<form>
+							<lemma>ozařovaný sluncem</lemma>
+						</form>
+						<form>
+							<lemma>slunečný</lemma>
+							<pc>,</pc>
+							<lemma>slunný</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> slunitý</lemma>
+							<pc>,</pc>
+							<lemma>slunivý</lemma>
+							<example>(den, místo, strana)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg>
+								<usg> bás.</usg> slunojasný</lemma>
+							<example>(nebe)</example>
+						</form>
+						<form>
+							<lemma>výslunný</lemma>
+							<pc>,</pc>
+							<lemma>vysluněný</lemma>
+							<example>(krásné v-é dni; v. květnový kraj)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>řidč.</usg>
+								<usg> kniž.</usg> rozsluněný</lemma>
+							<example>(silnice)</example>
+						</form>
+						<form>
+							<lemma>osluněný</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> oslněný</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zast.</usg> osloněný</lemma>
+							<example>(lány, strana ulice)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> oslunečněný</lemma>
+							<example>(hladina)</example>
+						</form>
+						<form>
+							<lemma>ůslunní</lemma>
+							<example>(strana stavení)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> stříbrojasný</lemma>
+							<example>(noc)</example>
+						</form>
+						<form>
+							<lemma>stříbrolesklý</lemma>
+							<example>(jezero)</example>
+						</form>
+						<form>
+							<lemma>stříbroskvělý</lemma>
+							<example>(obloha)</example>
+						</form>
+						<form>
+							<lemma>stříbrolunný</lemma>
+							<example>(noc)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>pod.</usg> zlatolesklý</lemma>
+							<pc>,</pc>
+							<lemma>zlatoskvoucí atd</lemma>
+						</form>
+						<form>
+							
+							
+							<lemma><usg>přen.</usg> zlatý</lemma>
+							<pc>,</pc>
+							<lemma>pozlacený</lemma>
+							<pc>,</pc>
+							<lemma>ozlacený</lemma>
+							<pc>,</pc>
+							<lemma>vyzlaceý</lemma>
+							<example>(sluncem, měsícem)</example>
+						</form>
+						<form>
+							<lemma>stříbrný</lemma>
+							<pc>,</pc>
+							<lemma>postříbřený</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> ostříbřený</lemma>
+							<pc>,</pc>
+							<lemma>vystříbřený</lemma>
+							<example>(jizba v-á měsícem)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg> zaplavovaný</lemma>
+							<variant>(zaplavený, zatopený)</variant>
+							<lemma>světlem</lemma>
+							<variant>(září, jasem, sluncem, slunečními paprsky)</variant>
+						</form>
+					</division>
+					<xr>viz též svítit, zářit, lesknout se, odrážet se (o světle), pálit, paprsek,
+						světlo, lesk, odlesk, jasný</xr>
+				</subEntry>
+			</entry>
+			<entry num="11" search="svitani">
+				<num>11.</num>
+				<subEntry num="1" search="svitani" page="5">
+					<num>1.</num>
+					<division>
+						<form>
+							<lemma>SVÍTÁNÍ</lemma>
+							<example>(za prvního s. se probudil; od samého s. je na nohou)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg>
+								<usg> zdrob.</usg> svítáníčko</lemma>
+							<example>(vstal, sotva se mu s. okny prodralo)</example>
+						</form>
+						<form>
+							<lemma>přechod noci v den</lemma>
+							<pc>,</pc>
+							<lemma>noc na odchodu</lemma>
+							<pc>,</pc>
+							<lemma>počátek
+							<variant>(zast. blízké příští)</variant>
+							dne</lemma>
+							<pc>,</pc>
+							<lemma>svítající
+							<variant>(začínající, rozbřeskující se, bás. vzcházející, probouzející
+								se, rodící se, vstávající ap.)</variant>
+							den</lemma>
+							<variant>(ráno, jitro)</variant>
+							<pc>,</pc>
+							<lemma>předjitřní doba</lemma>
+							<variant>(hodina)</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> předjitří</lemma>
+							<example>(v p. vstali, bylo ještě šero)</example>
+						</form>
+						<form>
+							<lemma>ráno</lemma>
+							<pc>,</pc>
+							<lemma>když hvězdy blednou</lemma>
+							<variant>(denice bledne)</variant>
+						</form>
+						<form>
+							<lemma>ranní</lemma>
+							<variant>(jitřní, předjitřní)</variant>
+							<lemma>šero</lemma>
+							<variant>(soumrak, přítmí, příšeří</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> 
+							příšero</lemma>
+							<pc>,</pc>
+							<lemma>pološero</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> pološeří</lemma>
+							<pc>,</pc>
+							<lemma>pološeř</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> pološer</lemma>
+							<pc>, 1</pc>
+							<variant>polotma, polotemno)</variant>
+						</form>
+						<form>
+							<lemma>šeřící se den</lemma>
+							<variant>(ráno, jitro)</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> šeřivá hodina ranní</lemma>
+						</form>
+						<form>
+							<lemma>první zašeření dne</lemma>
+							<pc>,</pc>
+							<lemma>první zášeří denní</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> šeření</lemma>
+							<example>(dvůr leží v prvním jitřním š. pustý)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> rozšeřívání</lemma>
+							<pc>,</pc>
+							<lemma>rozšeřování</lemma>
+							<pc>,</pc>
+							<lemma>rozšeření</lemma>
+							<example>(v prvním r-ování, hned po r-ení se vydali na cestu)</example>
+						</form>
+						<form>
+							<lemma>zášeř</lemma>
+							<example>(jitro vstalo v plné kráse po dlouhém z-u)</example>
+							
+							<lemma>ranní</lemma>
+							<variant>(jitřní)</variant>
+							<lemma>polosvit</lemma>
+							<variant>(polosvětlo)</variant>
+						</form>
+						<form>
+							<lemma>úsvit</lemma>
+							<example>(lopotila se od ú-u do šírání)</example>
+							<pc>,</pc>
+							<lemma>rozednívání</lemma>
+							<pc>,</pc>
+							<lemma>rozednění</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> rozednívka</lemma>
+							<example>(záhy zrána při r-e všichni vstali)</example>
+						</form>
+						<form>
+							<lemma>rozbřesknutí</lemma>
+							<example>(dne)</example>
+							<pc>,</pc>
+							<lemma>rozbřesk</lemma>
+							<pc>,</pc>
+							<lemma>zábřesk</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> břesk</lemma>
+							<example>(od r-tí až do večera stál na nohou; domů se vrátil až za r-u;
+								slabý z. budoucího dne; od večera do z-u; jitra břesk)</example>
+						</form>
+						<form>
+							
+							<variant>(první, ranní, jitřní)</variant>
+							<lemma><usg>kniž.</usg> prosvítání</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> prosvítání</lemma>
+							<pc>,</pc>
+							<lemma>průsvítání</lemma>
+							
+							<pc>,</pc>
+							<lemma>prosvitnutí</lemma>
+							<pc>,</pc>
+							<lemma>projasňování</lemma>
+							<pc>,</pc>
+							<lemma>projasnění</lemma>
+							<example>(v prvním p., za prvního ranního p. už seděl zas u
+								práce)</example>
+						</form>
+						<form>
+							
+							<variant><usg>zř.</usg> (první, ranní)</variant>
+							<lemma>svít</lemma>
+							<example>(za prvního ranního s-u byla už zase na nohou; dial. od s-u do
+								mraku)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> zásvit dne</lemma>
+							<example>(bitva trvala až do z-u dne)</example>
+							<pc>,</pc>
+							<lemma>první výsvit slunce</lemma>
+							<example>(za prvního v-u sluneč ního)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg>
+								<pc> a</pc>
+								<usg> bás.</usg> předsvit</lemma>
+							<example>(dne, jitra, nové zoře)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> rozsvit</lemma>
+							<example>(domů se vrátil až před r-em)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> přísvit</lemma>
+							<example>(první kalný p. rodícího se dne)</example>
+							<pc>,</pc>
+							<lemma>přísvětlí</lemma>
+							<example>(jitřní p.)</example>
+						</form>
+						<form>
+							<lemma>první záblesk</lemma>
+							<pc>(</pc>
+							
+							<lemma> <usg>zř.</usg>
+								<usg> bás.</usg> rozblesk</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zast.</usg> problesk</lemma>
+							<pc>,</pc>
+							
+							<variant><usg>zř.</usg> průblesk</variant>
+							<lemma>světla</lemma>
+							<pc>,</pc>
+							<lemma>dne</lemma>
+							<pc>,</pc>
+							<lemma>jitra</lemma>
+							<example>(vrcholy hor zahořely v prvním jitra rozblesku)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> první prokmit</lemma>
+							<pc>,</pc>
+							<lemma>prokmitnutí</lemma>
+							<variant>(denního)</variant>
+							<lemma>světla</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> zora</lemma>
+							<pc>,</pc>
+							<lemma>zoře</lemma>
+							<example>(z. blízko, na odchodu sen; za první zoře vstala)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg>
+								<pc> a</pc>
+								<usg> bás.</usg> kuropění</lemma>
+							<pc>,</pc>
+							<lemma>čas kuropění</lemma>
+							<example>(od k. do pozdní noci; na východě se vyjasnívalo, byl čas
+								k.)</example>
+							<pc>,</pc>
+							<lemma>čas ranního zpěvu</lemma>
+							<variant>(kokrhání)</variant>
+							<lemma>kohoutů</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>dial.</usg>šírání</lemma>
+							<example>(za š. už táhli na pole)</example>
+						</form>
+						<form>
+							<lemma>rozbrejždění</lemma>
+							<example>(vstávalo se před r-im)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg> zorní</lemma>
+							<pc>,</pc>
+							<lemma>zorné jitro</lemma>
+							<example>(z-é j. příštího dne nás opět spatřilo na cestě)</example>
+							<pc>X</pc>
+							<lemma ant="1">večerní soumrak</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="2" search="noc_prechazi_v_den" page="6">
+					<num>2.</num>
+					
+					<division>
+						<form><gramGrp>(slov.)</gramGrp>
+							<lemma>NOC PŘECHÁZÍ V DEN</lemma>
+							<pc>,</pc>
+							<lemma>noc odchází</lemma>
+							<variant>(je na odchodu)</variant>
+							<pc>,</pc>
+							<lemma>už je
+							<variant>(<usg>kniž.</usg> naklonilo se už)</variant>
+						k ránu</lemma>
+							<pc>,</pc>
+							<lemma>brzo bude
+							<variant>(nastane, <usg>bás.</usg> vstane, vzejde)</variant>
+							den</lemma>
+							<pc>,</pc>
+							<lemma>už nastává
+							<variant>(<usg>bás.</usg> vstává, vzchází)</variant>
+							den</lemma>
+							<variant>(nový n. mladý den, ráno, jitro)</variant>
+						</form>
+						<form>
+							<lemma>den</lemma>
+							<variant>(ráno, jitro)</variant>
+							<lemma>je nablízku</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> den</lemma>
+							<variant>(ráno, jitro)</variant>
+							<lemma>se budí</lemma>
+							<variant>(probouzí, rodí, vstává, hlásí se, hlásí svůj
+								příchod)</variant>
+						</form>
+						<form>
+							<lemma>kraj je,
+							leží ještě ve stínu ranního šera</lemma>
+							
+							<lemma>je chvíle časného jitra</lemma>
+							<variant>(časná ranní chvíle)</variant>
+						</form>
+						<form>
+							<lemma>šeřit se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> šetřit</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>řidč.</usg> rozšeřívat se</lemma>
+							<pc>,</pc>
+							<lemma>rozšeřovat se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> vyšeřovat </lemma>
+							<pc>||</pc>
+							<variant>rozšeřit se</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> vyšeřit se</lemma>
+							<example>(už se šeří, rozšeřívá, vyšeřuje; už se počínalo jitro šeřit,
+								rozšeřovat, vy-; k ránu, ještě se ani nerozšeřívalo; zrána, hned
+								jak se rozšeří, vydáme se spolu na cestu; rychle se vyšeřilo,
+								nastalo ráno)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> den se zašeřil</lemma>
+							<pc>,</pc>
+							<lemma>první záblesk jitra zašeřil oknem</lemma>
+							<pc>;</pc>
+							<lemma>pomalu začalo šednout</lemma>
+							<variant>(šedivět)</variant>
+							<lemma>ráno</lemma>
+							<pc>;</pc>
+							<lemma>šedivělo se ráno</lemma>
+							<pc>,</pc>
+							<lemma>studeně se probouzel den</lemma>
+							<pc>;</pc>
+							<lemma>jitro popelavě šedivělo</lemma>
+							<pc>,</pc>
+							<lemma>pak se ponenáhlu světlilo</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg> šedý den se rozblikal</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>
+								<usg> expr.</usg> den se začal k svitu promrkávat</lemma>
+						</form>
+						<form>
+							<lemma>rozbřeskovat</lemma>
+							<variant>(se)</variant>
+							<pc>,</pc>
+							<lemma>rozbřeskávat</lemma>
+							<variant>(se)</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> rozbřeskat</lemma>
+							<variant>(se)</variant>
+							<pc>,</pc>
+							<lemma>zabřeskovat</lemma>
+							<variant>(se)</variant>
+						
+							<variant>rozbřesknout (se)</variant>
+							<pc>,</pc>
+							<lemma>zabřesknout</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> zabřesknout se</lemma>
+							<example>(zimní don se počínal rozbřeskovat; počalo se rozbřeskávat; už
+								se rozbřesklo, když odcházel; nový den zasvítával, zabřeskoval;
+								sotva se rozbřesklo, tiše vstala; zabřeskl den; první ranní šero se
+								zabřesklo nad městem)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> rozbleskovat se i</lemma>
+							<pc>||</pc>
+							<variant>rozblesknout se</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> rozblyštit se</lemma>
+							<example>(už se rozbleskuje k ránu; den se rozbleskl; jitro se blíží, co
+								nejdřív se rozbleskne; jak se trochu rozblyštilo, vyšla žena
+								ven)</example>
+						</form>
+						<form>
+							<lemma>svítat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>svítat se</lemma>
+							<pc>,i</pc>
+							<lemma>zasvítávat</lemma>
+							<pc>,</pc>
+							<lemma>zasvítat</lemma>
+							<pc>,</pc>
+							<lemma>prosvítat</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> prosvitovat</lemma>
+							<pc>, i</pc>
+							<lemma>rozsvěcovat se</lemma>
+							<pc>||</pc>
+							<variant>svitnout</variant>
+							<pc>,</pc>
+							<lemma>zasvitnout</lemma>
+							<pc>,</pc>
+							<lemma>prosvitnout</lemma>
+							<pc>,</pc>
+							<lemma>rozsvitnout</lemma>
+							<variant>(se)</variant>
+							<pc>,</pc>
+							<lemma>zasvítat</lemma>
+							<pc>,</pc>
+							<lemma>zasvítit</lemma>
+							<pc>,</pc>
+							<lemma>rozsvítít se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> zasvítit se</lemma>
+							<example>(než jitro bude svítat, musíme být na cestě; konečně začalo
+								svítat; svítalo se nad horami; ráno jak zasvítávalo, k lovišti je
+								hnali; už za svítalo, když se vraceli domů; pozvolna zasvítalo
+								oblohou, nový den nastával; venku už oranžově prosvítalo; nad horami
+								už prosvituje; na východě se už rozsvěcuje; nebe, kraj se už
+								rozsvěcuje; jak svitne den, už se děti čáchají ve vodě; sotva
+								svitlo, vyšla na trávu; zasvitlo do nového dne; jakmile se
+								rozsvitlo, vydali jsme se na cestu; jak se jitro rozsvitne, už
+								spěchají za prací; za svitl první den jarní; nad krajem už
+								prosvitlo; až jitro zasvítá, půjdem domů; jak jen maličko zasvítá,
+								vyrazíme; zasvítil, rozsvítil se den nový)</example>
+						</form>
+						<form>
+							<lemma>světlit se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> světlit </lemma>
+							<pc>,</pc>
+							<lemma>světlat se</lemma>
+							<pc>,</pc>
+							<lemma>prosvětlovat se</lemma>
+							<pc>,</pc>
+							<lemma>rozsvětlovat se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> rozsvětlívat se</lemma>
+							<pc>||</pc>
+							<variant>prosvětlit se</variant>
+							<pc>,</pc>
+							<lemma>rozsvětlit se</lemma>
+							<example>(světlí se, na nebi hvězdy blednou; pa východě ještě ani
+								nesvětlilo; nepatrně se světlalo; nad lesy se už prosvětluje, co
+								chvíli začne východ doutnat; pomalu se rozsvětlovalo, a táta ještě
+								dospával; začíná se ; nad krajem se prosvětlilo; den se rozsvětlil;
+								rozsvětlilo se, už je vidět na čtení)</example>
+						</form>
+						<form>
+							<lemma>přibývá</lemma>
+							<pc>||</pc>
+							<variant>přibylo</variant>
+							<lemma>světla</lemma>
+							<pc>,</pc>
+							<lemma>dne</lemma>
+							<pc>;</pc>
+							<lemma>jasnit se</lemma>
+							<pc>,</pc>
+							<lemma>jasnět</lemma>
+							<pc>,</pc>
+							<lemma>vyjasňovat se</lemma>
+							<pc>,</pc>
+							<lemma>projasňovat se</lemma>
+							<pc>,</pc>
+							<lemma>rozjasňovat se</lemma>
+							<pc>,</pc>
+							
+							<lemma> <usg>zř.</usg> jasnívat se</lemma>
+							<pc>||</pc>
+							<variant>rozjasnit se</variant>
+							<example>(už se jasní, brzy bude den; nebe už začalo jasnět; na východě
+								se vyjasnívalo, byl už čas kuropění; šedý východ se projasňoval; už
+								se projasňuje; rozjasnívalo se, nový den nastával; den se zářivě
+								rozjasňoval; sotva se ráno vyjasnilo, pro-, roz-, pustil se znova do
+								práce; den se už dávno rozjasnil)</example>
+						</form>
+						<form>
+							<lemma>rozednívat se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg> dnít se</lemma>
+							<pc>,</pc>
+						
+							<lemma>	<usg>bás.</usg> denit sel</lemma>
+							<pc>||</pc>
+							<variant>rozednít se</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> zazednít se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>
+								<usg> bás.</usg> rozdenit se</lemma>
+							<example>(nebe bledlo, pak se dnilo; dobrá hospodyně vstává, než se
+								dění; po dlouhé noci se konečně zadnilo; už se rozdemlo)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg>
+								<pc> a</pc>
+								<usg> bás.</usg>úsvit se šíří nebem</lemma>
+							<pc>;</pc>
+							<lemma>na východě se začíná rozlévat první vlna světelná</lemma>
+							<pc>;</pc>
+							<lemma>na východě zazářil</lemma>
+							<pc>,</pc>
+							<lemma>se rozzářil první purpur</lemma>
+							<pc>;</pc>
+							<lemma>noc ještě cítíš</lemma>
+							<pc>,</pc>
+							<lemma>a východ se už rdí</lemma>
+							<pc>;</pc>
+							<lemma>nebe bledne do perleťová</lemma>
+							<pc>,</pc>
+							<lemma>rozzařuje se</lemma>
+							<pc>;</pc>
+							<lemma>ráno se blíží</lemma>
+							<pc>,</pc>
+							<lemma>tmou prosakuje úsvit</lemma>
+							<pc>;</pc>
+							<lemma>den neochotně prosakoval osvětlenou tmou</lemma>
+							<pc>;</pc>
+							<gramGrp>co</gramGrp>
+							<lemma>nevidět slunce</lemma>
+							<variant>(ráno, jitro, den)</variant>
+							<lemma>zabřeskne</lemma>
+							<pc>;</pc>
+							<lemma>už začíná východ doutnat</lemma>
+							<pc>;</pc>
+							<lemma>na východě vyplynul již první předsvit zory</lemma>
+							<pc>;</pc>
+							
+							<lemma><usg>zř.</usg> plavé ráno pýřilo do ulic</lemma>
+							
+							<lemma>ráno</lemma>
+							<pc>,</pc>
+							<lemma>dříve než zořička vyšla</lemma>
+							<pc>;</pc>
+							<lemma>jitřenka</lemma>
+							<variant>(denice)</variant>
+							<lemma>počíná blednout</lemma>
+							<pc>,</pc>
+							<lemma>bledne</lemma>
+							<pc>,</pc>
+							<lemma>zbledla</lemma>
+							<pc>;</pc>
+							<lemma>už svitne zoře</lemma>
+							<variant>(den)</variant>
+							<pc>;</pc>
+							<lemma>sotvaže se zory zapalovat počínaly</lemma>
+							<pc>;</pc>
+							<lemma>v červáncích jasné zory měsíc povybledl</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg> Jitřena brány otvírá</lemma>
+							<pc>,</pc>
+							<lemma>už je den</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>přen.</usg> bledé jitro vycházelo nad krajem</lemma>
+							<pc>;</pc>
+							
+							<lemma><usg>bás.</usg> sotva jitro zahořelo</lemma>
+							<pc>,</pc>
+							<lemma>se rozhořelo</lemma>
+							<pc>,</pc>
+							<lemma>vzhořelo(den zahořel</lemma> <example>(den zahořel)</example>
+							<pc>,</pc>
+							<lemma>rozhořelo se</lemma>
+							<pc>,</pc>
+							<lemma>vzhořelo</lemma>
+							<pc>;</pc>
+							<lemma>letní jitro se rozhořívá</lemma>
+							<pc>;</pc>
+							<lemma>už východ vzplál</lemma>
+							<pc>;</pc>
+							<lemma>výšina zahořela v jasu vycházejícího slunce</lemma>
+							<pc>;</pc>
+							<lemma>širou krajinou se rozlil zářný proud</lemma>
+							<pc>;</pc>
+							<lemma>vyšlo slunce</lemma>
+							<pc>,</pc>
+							<lemma>nový zaplanul</lemma>
+							<pc>,</pc>
+							<lemma>vzplanul den</lemma>
+						</form>
+						<form>
+							<lemma>vzplálo jitro novoroční</lemma>
+							<pc>;</pc>
+							<lemma>den modravý vzplál</lemma>
+							<pc>;</pc>
+							<lemma>den žhavý náhle vzplápolal</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>ob.</usg> už se zašklebuje</lemma>
+							<pc>;</pc>
+							
+							<lemma><usg>dial.</usg> šírat</lemma>
+							<pc>,</pc>
+							<lemma>šírat se</lemma>
+							<example>(když se probudil, teprve šíralo; když se šíralo, otevřel
+								vrata)</example>
+						</form>
+						<form>
+							<lemma>bryjdit</lemma>
+							<pc>,</pc>
+							<lemma>bryjdit se</lemma>
+							<pc>,</pc>
+							<lemma>rozbrejžďovat se</lemma>
+							<pc>,</pc>
+							<lemma>rozbrejždívat se</lemma>
+							<pc>,</pc>
+							<lemma>rozbrežďovat se</lemma>
+							<pc>||</pc>
+							<variant>rozbrejždit se</variant>
+							<example>(venku už bryjdí; pomalu se rozbrejžďuje; jak se ráno
+								rozbrejždí, už mě to žene ven)</example>
+						</form>
+						<form>
+							<lemma>smrákat se</lemma>
+						</form>
+					</division>
+					<xr> viz též <xr href="12.1"> východ slunce </xr></xr>
+					<xr> viz též <xr href="13.1"> západ slunce </xr></xr>
+					<xr></xr>
+					<xr>viz též východ, západ slunce,</xr>
+					<division>
+						<form>
+							<lemma>červánky</lemma>
+						</form>
+					</division>
+					<xr>,</xr>
+					<division>
+						<form>
+							<lemma>ráno</lemma>
+						</form>
+					</division>
+				</subEntry>
+			</entry>
+			<entry num="12" search="vychod_slunce">
+				<num>12.</num>
+				<subEntry num="1" search="vychod_slunce" page="7">
+					<num>1.</num>
+					<division>
+						<form>
+							<lemma>VÝCHOD SLUNCE</lemma>
+							<variant>(měsíce, hvězdy)</variant>
+						</form>
+						<form>
+							<lemma>vyjití</lemma>
+							<variant>(vystoupení, <usg>expr.</usg> vyplutí ap.)</variant>
+							<lemma>nad obzor</lemma>
+							<pc>,</pc>
+							<lemma>objevení se na obloze</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>přen.</usg>
+								<usg> bás.</usg> ranní zrození slunce</lemma>
+							<example>(r. z. s. se stalo symbolem vzniku všech věcí)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg>
+								<pc> a</pc>
+								<usg> zast.</usg> vzchod slunce</lemma>
+							<variant>(měsíce, hvězdy)</variant>
+						</form>
+						<form>
+							<lemma>západ slunce</lemma>
+							<variant>(měsíce, hvězdy)</variant>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="2" search="slunce_vychazi" page="7">
+					<num>2.</num>
+					<division>
+						<form>
+							<lemma>SLUNCE
+							<variant>(měsíc, hvězda)</variant>
+							VYCHÁZÍ 
+							<variant>vyjde</variant>
+							<pc>,</pc></lemma> <lemma>
+							<usg>kniž.</usg>
+						 vzcházet</lemma>
+							<pc>||</pc>
+							<variant>vzejít</variant>
+							<example>(hvězdiček vzchází, jak by nasel; bledý měsíc
+								vzešel</example>
+						</form>
+						<form>
+							<lemma>vysvítat</lemma>
+							<pc>,</pc>
+							<lemma>zasvítat</lemma>
+							<pc>||</pc>
+							<variant>zasvitnout</variant>
+							<pc>,</pc>
+							<lemma>zasvítit</lemma>
+							<pc>,</pc>
+							<lemma>rozsvítit se</lemma>
+							<example>(slunce už vysvítá, za- za horami; na obloze zasvitl, se 
+								rozsvítil srpek měsíce)</example>
+						</form>
+						<form>
+							<lemma>ukazovat se</lemma>
+							<pc>||</pc>
+							<variant>ukázat se</variant>
+						</form>
+						<form>
+							<lemma>objevovat se</lemma>
+							<pc>||</pc>
+							<variant>objevit se nad obzorem</variant>
+						</form>
+						<form>
+							<lemma>vystupovat</lemma>
+							<pc>||</pc>
+							<variant>vystoupit</variant>
+							<pc>,</pc>
+							<lemma>vystoupnout</lemma>
+							<pc>,</pc>
+							<lemma>zdvíhat se</lemma>
+							<pc>,</pc>
+							<lemma>zdvihat se</lemma>
+							<pc>,</pc>
+							<lemma>zvedat se</lemma>
+							<pc>,</pc>
+							<lemma>pozvedávat se</lemma>
+							<pc>||</pc>
+							<variant>zdvihnout se</variant>
+							<pc>,</pc>
+							<lemma>zvednout se</lemma>
+							<pc>,</pc>
+							<lemma>pozvednout se nad obzor</lemma>
+							<example>(nad lesy, nad hory ap.; bás. již slunce pozve dává okraj
+								krverudý)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg>
+								<usg> bás.</usg> vynášet se</lemma>
+							<pc>||</pc>
+							<variant>vynést se</variant>
+							<example>(kruh slunce zrána vynášel se; měsíc se vynesl nad střechy
+								domů)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg> vstávat</lemma>
+							<pc>||</pc>
+							<variant>vstát</variant>
+							<example>(sluníčko už vstává; sotva ráno slunce vstalo)</example>
+						</form>
+						<form>
+							<lemma>vyplouvat</lemma>
+							<pc>||</pc>
+							<variant>vyplout</variant>
+							<pc>,</pc>
+							<lemma>vyplývat</lemma>
+							<pc>(|</pc>
+							<lemma>vyplynout</lemma>
+							<example>(slunce vyplouvá, vyplynulo nad obzor; v tu chvíli začal
+								vyplouvat měsíc; několik nej větších hvězd vyplynulo z hlubin
+								věčnosti)</example>
+						</form>
+						<form>
+							<lemma>vyskakovat</lemma>
+							<pc>||</pc>
+							<variant>vyskočit</variant>
+							<example>(první hvězdičky na nebi vyskakují; nedávno teprve slunko
+								vyskočilo, a přece je vzduch už horký)</example>
+						</form>
+						<form>
+							<lemma>vykupovat se</lemma>
+							<pc>||</pc>
+							<variant>vyhoupnout se</variant>
+							<example>(měsíc se právě vyhupoval nad lesem; slunce se vyhouplo nad
+								hřebeny hor)</example>
+						</form>
+						<form>
+							<lemma>vyhrabávat se</lemma>
+							<pc>||</pc>
+							<variant>vyhrabat se</variant>
+							<example>(jarní ráno, kdy se slunce vyhrabává zpoza obzoru)</example>
+						</form>
+						<form>
+							<lemma>lézt</lemma>
+							<pc>,</pc>
+							<lemma>vylézat</lemma>
+							<pc>||</pc>
+							<variant>vylézt</variant>
+							<example>(sluníčko už leze ven, nad obzor; měsíc vylezl nad
+								kopcem)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> zahořívat</lemma>
+							<pc>,</pc>
+							<lemma>rozhořívat se</lemma>
+							<pc>||</pc>
+							<variant>zahořet</variant>
+							<pc>,</pc>
+							<lemma>rozhořet se</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> vzhořet</lemma>
+						</form>
+						<form>
+							<lemma>vzplanout</lemma>
+							<pc>,</pc>
+							<lemma>zaplanou</lemma>
+							<pc>,</pc>
+							<lemma>zaplát</lemma>
+							<example>(slunce zahořelo, vzplanulo na východě)</example>
+							<pc>;</pc>
+							<lemma>krajinou se už rozlévá zlatozářivé světlo vycházejícího
+								slunce</lemma>
+							<pc>;</pc>
+							
+							<lemma><usg>dial.</usg>
+								<variant> (a sloven.)</variant> vychodit</lemma>
+							<example>(slunečko, zornička vychodí</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg> vzchodit</lemma>
+							<example>(zpívá slavík, když slunečko vzchodí; noc, kdy měsíc vzchodí;
+								než slunce vzchodí, budeme na cestě)</example>
+							<pc>,</pc>
+							<lemma>vstoupat</lemma>
+							<example>(plavá luna vstoupá na obzor)</example>
+						</form>
+						<form>
+							<lemma>vynikat</lemma>
+							<pc>||</pc>
+							<variant>vyniknout</variant>
+							<example>(slunce vyniklo nad obzor)</example>
+						</form>
+						<form>
+							<lemma>slunce</lemma>
+							<variant>(měsíc, hvězda)</variant>
+							<lemma>zapadá</lemma>
+						</form>
+					</division>
+				</subEntry>
+			</entry>
+			<entry num="13" search="zapad_slunce">
+				<num>13.</num>
+				<subEntry num="1" search="zapad_slunce" page="7">
+					<num>1 ,</num>
+					<division>
+						<form>
+							<lemma>ZÁPAD SLUNCE</lemma>
+							<variant>(měsíce, hvězdy)</variant>
+						</form>
+						<form>
+							<variant>zapadání n. zapadnutí</variant>
+							<variant>(zacházení, zajití, klesání, klesnutí ap.)</variant>
+							<lemma>pod obzor</lemma>
+							<pc>,</pc>
+							<lemma>mizení</lemma>
+							<pc>,</pc>
+							<variant>(zmizení, zanikání, zaniknutí)</variant>
+							<lemma>pod obzorem</lemma>
+							<example>(za obzorem, za horami, za kopcem, za lesem ap.)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>dial.</usg>
+								<pc> a</pc>
+								<usg> zast.</usg> záchod</lemma>
+							<example>(od slunce východu do slunce z-u)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>
+								<usg> zast.</usg> zával</lemma>
+							<example>(od poledne až do slunce z-u)</example>
+							<pc>x</pc>
+							<lemma>východ slunce</lemma>
+							<variant>(měsíce, hvězdy)</variant>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="2" search="slunce" page="7">
+					<num>2.</num>
+					
+					<division>
+						<form><gramGrp>(slov.)</gramGrp>
+							<lemma>SLUNCE
+							<variant>(měsíc, hvězda)</variant>
+						ZAPADÁ</lemma>
+							<pc>||</pc>
+							<variant>zapadne</variant>
+						</form>
+						<form>
+							<lemma>zachází</lemma>
+							<pc>||</pc>
+							<variant>zajde</variant>
+							<example>(za obzor, pod obzor, za hory ap.)</example>
+							<pc>,</pc>
+							<lemma>brzo bude</lemma>
+							<pc>n.</pc>
+							<lemma>je už za obzorem</lemma>
+							<variant>(pod obzorem)</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> zastupuje za hory</lemma>
+							<example>(za obzor)</example>
+						</form>
+						<form>
+							<lemma>mizet</lemma>
+							
+							<variant>zmizet</variant>
+							<pc>,</pc>
+							<lemma>ztrácet se</lemma>
+							<pc>||</pc>
+							<variant>ztratit se</variant>
+						</form>
+						<form>
+							<lemma>zanikat</lemma>
+							<pc>||</pc>
+							<variant>zaniknout</variant>
+							<lemma>za obzorem</lemma>
+							<example>(pod obzorem, za kopcem, za lesem, v červáncích ap.)</example>
+						</form>
+						<form>
+							<lemma>klesat</lemma>
+							<pc>||</pc>
+							<variant>klesnout</variant>
+							<pc>,</pc>
+							<lemma>padat</lemma>
+							<pc>||</pc>
+							<variant>padnout za obzor</variant>
+							<pc>,</pc>
+							<lemma>chýlit se</lemma>
+							<pc>,</pc>
+							<lemma>schylovat se</lemma>
+							<pc>,</pc>
+							<lemma>nachylovat se</lemma>
+							<pc>,</pc>
+							<lemma>přechylovat se</lemma>
+							<pc>||</pc>
+							<variant>přechýlit se</variant>
+							<lemma>k západu</lemma>
+							<example>(k obzoru; slunce se už schýlilo za chalupy; zimní slunce
+								dávno se už přechýlilo)</example>
+							<pc>,</pc>
+							<lemma>sklánět se</lemma>
+							<pc>,</pc>
+						
+							<lemma>	<usg>zř.</usg> naklánět se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> klonit se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zast.</usg> skloňovat se</lemma>
+							<pc>|||</pc>
+							<lemma>sklonit se</lemma>
+							<pc>,</pc>
+							<lemma>naklonit se</lemma>
+							<gramGrp>k západu</gramGrp>
+							<example>(k obzoru, k horám, za lesy ap.)</example>
+						</form>
+						<form>
+							<lemma>sunout se</lemma>
+							<pc>,</pc>
+							<lemma>posunovat se</lemma>
+							<pc>,</pc>
+							<lemma>přesunovat se</lemma>
+							<pc>||</pc>
+							<lemma>přesunout se k obzoru</lemma>
+							<variant>(k západu)</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> nížit se</lemma>
+							<pc>||</pc>
+							<variant>snížit svůj</variant>
+							<lemma>běh</lemma>
+							<example>(slunce se níží, snížilo svůj běh k západu)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg> klouzat</lemma>
+							<pc>||</pc>
+							<variant>klouznout</variant>
+							<pc>,</pc>
+							<lemma>ssklouznout</lemma>
+							<pc>,</pc>
+							<lemma>vklouznout pod obzor</lemma>
+							<example>(za obzor ap.; sluníčko klouže za hory; zatím už slunce
+								sklouzlo za les; měsíc vklouzl za kopec)</example>
+						</form>
+						<form>
+							<lemma>ukládat se</lemma>
+							<pc>||</pc>
+							<variant>uložit se</variant>
+						</form>
+						<form>
+							<lemma>stěhovat se</lemma>
+							<pc>||</pc>
+							<variant>odstěhovat se</variant>
+							<pc>,</pc>
+							<lemma>vkrádat se, vkrást se za obzor</lemma>
+							<pc>,</pc>
+							<lemma>koulet se</lemma>
+							<pc>,</pc>
+							<lemma>kutálet se</lemma>
+							<pc>||</pc>
+							<variant>skoulet se</variant>
+							<pc>,</pc>
+							<lemma>dokoulet se</lemma>
+							<pc>,</pc>
+							<lemma>skulit se</lemma>
+							<pc>,</pc>
+							<lemma>překulit se</lemma>
+							<pc>,</pc>
+							<lemma>převalit se k západu</lemma>
+							<example>(k obzoru, za obzor, přes obzor, za les ap.)</example>
+							<pc>,</pc>
+							<lemma>skrývat se</lemma>
+							<pc>,</pc>
+							<lemma>ukrývat se</lemma>
+							<pc>||</pc>
+							<variant>ukrýt se</variant>
+						</form>
+						<form>
+							<lemma>schovávat se</lemma>
+							<pc>||</pc>
+							<variant>schovat se</variant>
+							<lemma>za obzor</lemma>
+							<example>(za ozorem, za horami, za kopec, za lesem ap.)</example>
+							<pc>,</pc>
+							<lemma>slun ce skrylo svou tvář za obzor</lemma>
+							<example>(za obzorem</example>
+						</form>
+						<form>
+							
+							<lemma><usg>žert.</usg> lézt</lemma>
+							<pc>,</pc>
+							<lemma>zalézat</lemma>
+							<pc>||</pc>
+							<variant>zalézt</variant>
+							<lemma>za obzor</lemma>
+							<example>(za les, za horu)</example>
+							<pc>,</pc>
+							<lemma>sluníčko jde</lemma>
+							<pc>n.</pc>
+							<lemma>šlo spát</lemma>
+							<example>(na kutě)</example>
+						</form>
+						<form>
+							<lemma>ukládá se</lemma>
+							<pc>||</pc>
+							<variant>uložilo se</variant>
+							<lemma>ke spánku</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> slunce zavřelo své zlaté oko</lemma>
+							<variant>(hvězdy zavřely své zlaté oči)</variant>
+							<pc>,</pc>
+							<lemma>slunce uhasíná</lemma>
+							<pc>,</pc>
+							<lemma>zhasíná</lemma>
+							<pc>,</pc>
+							<lemma>pohasíná</lemma>
+							
+							<pc>||</pc>
+							<variant>pohaslo</variant>
+							<example>(za obzorem)</example>
+						</form>
+						<form>
+							<lemma>umírá v červáncích</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>dial.</usg> sedat</lemma>
+							<pc>||</pc>
+							<variant>sednout</variant>
+							<example>(slunečko už sedá, temnota se šíří; když sluníčko
+								sedne)</example>
+						</form>
+						<form>
+						
+							<lemma>	<usg>dial.</usg>
+								<pc> a</pc>
+								<usg> zast.</usg> zachodit</lemma>
+							<example>(slunečko zachodí červeně, bude čas;</example>
+							
+							<lemma><usg>zř.</usg>
+								<usg> zast.</usg> zavalovat se</lemma>
+							<pc>||</pc>
+							<variant>zavalit se</variant>
+							<example>(slunečko se zavaluje, zavalilo)</example>
+						</form>
+						<form>
+							<lemma>slunce</lemma>
+							<variant>(měsíc, hvězda)</variant>
+							<lemma>vychází</lemma>
+						</form>
+					</division>
+				</subEntry>
+			</entry>
+			<entry num="14" search="soumrak">
+				<num>14.</num>
+				<subEntry num="1" search="soumrak" page="8">
+					<num>1.</num>
+					<division>
+						<form>
+							<lemma>SOUMRAK</lemma>
+							<example>(od svítání do s-u)</example>
+							<pc>,</pc>
+							<lemma>rozhraní dne a noci</lemma>
+							<variant>(mezi dnem a nocí)</variant>
+							<pc>,</pc>
+							<lemma>přechod dne v noc</lemma>
+							<pc>,</pc>
+							<lemma>počátek večera</lemma>
+							<variant>(noci)</variant>
+							<pc>,</pc>
+							<lemma>chvíle</lemma>
+							<variant>(hodina, doba, čas)</variant>
+							<lemma>soumraku</lemma>
+							<variant>(stmívání)</variant>
+						</form>
+						<form>
+							<lemma>podvečerní</lemma>
+							<variant>(kniž. soumračná, řidč. soumraková, smrákavá)</variant>
+							<lemma>hodina</lemma>
+							<variant>(chvíle)</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> soumračné hodiny večerní</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> šeřivá chvíle</lemma>
+							<variant>(hodina)</variant>
+							<lemma>večera</lemma>
+							<variant>(večerný; i <usg>zř.</usg>svečeření</variant>
+							<example>(v tichém s. tonul kraj)</example>
+							<pc>,</pc>
+							<lemma>svečeřívající se obloha</lemma>
+							<example>(nebe)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>ob.</usg> černá</lemma>
+							<variant>(zř. šerá)</variant>
+							<lemma>ho dinka</lemma>
+							<pc>;</pc>
+							<lemma>smrákání</lemma>
+							<example>(se s-ím večera se vracel domů; při s. se rozlétaly
+								světlušky)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> soumračno</lemma>
+							<example>(večerní s. padá do podsíní)</example>
+							<pc>,</pc>
+							<lemma>soumračnost</lemma>
+							<example>(v s-i večera ztrácely věci svou po dobu)</example>
+							<pc>,</pc>
+							<lemma>soumračení</lemma>
+							<example>(kraj halí s. rouška sivá)</example>
+							<pc>,</pc>
+							<lemma>smrak</lemma>
+							<example>(na s-u chýši dobře zavřely)</example>
+							<pc>,</pc>
+							<lemma>smrákavo</lemma>
+							<example>(večerní s.)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> soumračný stín</lemma>
+							<pc>, též</pc>
+							<gramGrp>pl.</gramGrp>
+							<example>(s-é s-y lehají na kraj)</example>
+						</form>
+						<form>
+							<variant>(večerní)</variant>
+							<lemma>mrákota</lemma>
+							<pc>,</pc>
+							<lemma>mrákavo</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž.</usg>
+								<pc> a</pc>
+								<usg> dial.</usg> mrákava</lemma>
+							<example>(večerní m-y padají na město)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>
+								<usg> kniž.</usg> přímrak</lemma>
+							<example>(z p-u hvězdička proráží)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> smrákoty</lemma>
+							<example>(první s. se hlásily)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>ob.</usg>smrknutí</lemma>
+							<example>(s prvním s-ím jdou spáát</example>
+						</form>
+						<form>
+							<lemma>večerní polosvit</lemma>
+							<pc>,</pc>
+							<lemma>přísit</lemma>
+							<example>(slabý p. ve čera)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> dosvit</lemma>
+							<example>(den je na d-u)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> temnosvit</lemma>
+							<example>(v t-u podvečera.)</example>
+						</form>
+						<form>
+							<lemma>šerosvit</lemma>
+							<example>(jemný š. letního večera halil kraj)</example>
+						</form>
+						<form>
+							<variant>(večerní)</variant>
+							<lemma>pološero</lemma>
+							<pc>,</pc>
+							<variant><usg>zř.</usg> půlšero</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> pološeří</lemma>
+							<pc>,</pc>
+							<lemma>pološeř</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> pološer</lemma>
+							<pc>,i</pc>
+							<lemma>polotma</lemma>
+							<pc>,</pc>
+							<lemma>polotemno</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> poloutemno</lemma>
+							<pc>; i</pc>
+							<example>(večerní, pod-)</example>
+						</form>
+					</division>
+					<division>
+						<form>
+							<lemma>šero</lemma>
+							<example>(až za houstnoucího š-a jde na procházku; bylo už pozdě k
+								š-u)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> šeření</lemma>
+							<example>(v podvečerním š. věci splývaly)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> šeřina</lemma>
+							<pc>,</pc>
+							<gramGrp>pl.</gramGrp>
+							<lemma>šeřiny</lemma>
+							<example>(první š-y večera)</example>
+						</form>
+						<form>
+							<lemma>zešeřívání</lemma>
+							<pc>,</pc>
+							<lemma>zašeření</lemma>
+							<pc>,</pc>
+							<lemma>zašeření</lemma>
+							<pc>,</pc>
+							<lemma>zšeření</lemma>
+							<example>(pozoruje ze-ání mezi stromy; kraj ve večer ním za-ení; z-ením
+								teprve začíná život na ulici)</example>
+						</form>
+						<form>
+							<lemma>zášeří</lemma>
+							<example>(večerní z.)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> zášeř</lemma>
+							<pc>,</pc>
+							<lemma>zášer</lemma>
+							<example>(v z-i ve čera; od rána do z-u)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> šeř</lemma>
+							<example>(ve stříbrné š-i večera)</example>
+						</form>
+						<form>
+							<lemma>stmívání</lemma>
+							<example>(od úsvitu rána až do chvíle s.)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>řidč.</usg> přitmívání</lemma>
+							<pc>,</pc>
+							<lemma>zatmívuní</lemma>
+							<example>(večerní)</example>
+							<pc>,</pc>
+						
+							<lemma>	<usg>zř.</usg> přitemňování</lemma>
+							<example>(dne, kraje, obzoru)</example>
+							
+							<lemma>setmění</lemma>
+							<example>(ještě před s-ím musily být děti domaa</example>
+						</form>
+						<form>
+							<lemma>(pod večerní přítmí</lemma>
+							<pc>,</pc>
+						
+							<lemma>	<usg>dial.</usg>setmívka</lemma>
+							<example>(venku už na stávala s.)</example>
+						</form>
+						<form>
+							<lemma>zatemnění</lemma>
+							<example>(hvězdy se objevily v hustém večerním z.)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>
+								<usg> kniž.</usg> setmělost</lemma>
+							<example>(večera, dne)</example>
+						
+							<lemma>tma</lemma>
+							<example>(chtěl být ještě přede tmou doma)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>dial.</usg>šírání</lemma>
+							<example>(od úsvitu do š.)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>dial.</usg>
+								<pc> a</pc>
+								<usg> zast.</usg> mrak</lemma>
+							<example>(od svitu do m-u jsou na poli; za m-u vyběhla na z</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg> soumračí</lemma>
+							<example>(v s. se vykradl z domu)</example>
+						</form>
+						<form ant="1">
+							<lemma>svítání</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="2" search="nastava_soumrak" page="8">
+					<num>2.</num>
+					
+					<division>
+						<form><gramGrp>(slov.)</gramGrp>
+							<lemma>NASTÁVÁ
+							<pc>||</pc>
+							<variant>nastal</variant>
+						SOUMRAK</lemma>
+							<variant>(<usg>dial.</usg> setmívka)</variant>
+						</form>
+						<form>
+							<lemma>začíná se</lemma>
+							<pc>||</pc>
+							<variant>začalo se</variant>
+							<lemma>šeřit</lemma>
+							<variant>(smrákat, stmívat)</variant>
+						</form>
+						<form>
+							<lemma>šíří se</lemma>
+							<pc>||</pc>
+							<variant>rozšířil se</variant>
+						</form>
+						<form>
+							<lemma>houstne</lemma>
+							<pc>||</pc>
+							<variant>zhoustl</variant>
+							<lemma>soumrak</lemma>
+							<variant>(tma, temnota)</variant>
+						</form>
+						<form>
+							<lemma>je soumrak</lemma>
+							<variant>(šero)</variant>
+							<pc>,</pc>
+							<lemma>soumrak</lemma>
+							<variant>(šero, přítmí, tma)</variant>
+							<lemma>padá</lemma>
+							<pc>||</pc>
+							<variant>padl</variant>
+							<pc>,</pc>
+							<lemma>snáší se</lemma>
+							<pc>||</pc>
+							<variant>snesl se</variant>
+						</form>
+						<form>
+							<lemma>spouští se</lemma>
+							<pc>||</pc>
+							<variant>spustil se</variant>
+							<pc>,</pc>
+							<lemma>lehá</lemma>
+							<pc>,</pc>
+							<lemma>uléhá</lemma>
+							<pc>||</pc>
+							<lemma>lehl</lemma>
+							<pc>,</pc>
+							<lemma>ulehá</lemma>
+							<pc>,</pc>
+							<lemma>klesá</lemma>
+							<pc>||</pc>
+							<variant>klesl</variant>
+							<lemma>na zem</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> kloní se</lemma>
+							<pc>,</pc>
+							<lemma>sklání se</lemma>
+							<pc>,</pc>
+							<lemma>naklání se </lemma>
+							<lemma>naklonil se na zem <variant> nad zem </variant></lemma>
+							<pc>,</pc>
+							<lemma>soumrak se rozhošťuje</lemma>
+							<pc>||</pc>
+							<variant>rozhostil</variant>
+							<lemma>po kraji</lemma>
+							<pc>,</pc>
+							<lemma>halí</lemma>
+							<pc>,</pc>
+							<lemma>zahaluje</lemma>
+							<pc>||</pc>
+							<variant>zahalil krajinu</variant>
+							<variant>(zem)</variant>
+							<pc>,</pc>
+							<lemma>soumrak</lemma>
+							<variant>(šero)</variant>
+							<lemma>se sune po kraji</lemma>
+							<pc>,</pc>
+							<lemma>soumrak z dolů vzcházel j. kouř</lemma>
+							<pc>;;!</pc>
+							<lemma>šeřit se</lemma>
+							<pc>,</pc>
+							<lemma>zešeřívat se</lemma>
+							<pc>,</pc>
+							<lemma>přišeřit se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>
+								<usg> kniž.</usg> zašeřit se</lemma>
+							
+							<lemma>přišeřovat se</lemma>
+							<pc>,</pc>
+							<lemma>zašeřovat se</lemma>
+							<pc>||</pc>
+							<variant>zašeřit se</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>kniž. </usg> zešeřet</lemma>
+							<example>(večer se šeřil; noc se už šeří; už se šeří</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> už šeří</lemma>
+						
+							<def>když se zešeřívalo, měl se k odchodu; v úzkých ulicích se už silně
+								přišeřívá; denní světlo se k večeru zašeřme; kraj se zašeříval,
+								jak den zhasínal; zešeřil se den; večer se modravě zešeřil; když se
+								zešeřilo, rozžehli pochodně; už se hodně přišeřilo, nečti už!; už
+								co den se zašeřil, pořádem pracuju; jen se zašeřilo, vyletěl na
+								obhlídku; den zešeřel; zř. už bylo zšeřeno, když se vrátil; smutný
+								večer zašeří; zř. bylo už pozdě k šeru</def>
+						</form>
+						<form>
+							<lemma>smrákat se</lemma>
+							<pc>,</pc>
+							<usg>zř.</usg>
+							<lemma>smrkat se</lemma>
+							<pc>,</pc>
+							<lemma>mrákat</lemma>
+							<variant>(se)</variant>
+							<pc>||</pc>
+							<variant>smráknout se</variant>
+							<pc>,</pc>
+							<lemma>smrknout se</lemma>
+							<example>(už se smráká, a děti nejdou; den se smrákal k večeru; měl
+								ještě daleko, a už se smrkalo; sotva se smrákne, už jde spát; jak se
+								smrkne, musí děti do peřin</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> než se večer smrkne</lemma>
+							<pc>;</pc>
+							<lemma>smrkla se noc temná</lemma>
+						
+							<lemma>na podzim se brzo mráká)</lemma>
+						</form>
+						<form>
+							<lemma>stmívat se</lemma>
+							<pc>,</pc>
+							<lemma>tmít se</lemma>
+							<variant><usg>zř.</usg> tmít</variant>
+							<pc>,</pc>
+							<lemma>zatmívat se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>řidč.</usg> přitmívat se</lemma>
+							<pc>||</pc>
+							<variant>setmít se</variant>
+							<pc>,</pc>
+							<lemma>zatmít se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>řidč.</usg> přitmít se</lemma>
+							<example>(válem se tmělo; kraj, den se rychle tmí; stmívá se kvapem; už
+								se hodně přitmělo, když vycházel z domova; zvolna se zatmívalo;
+								slunce zapadlo, obzorem se už zatmívalo; jak se setmělo, uléhal ke
+								spánku, bás.
+						
+							
+							den stměl se k soumraku; rozsvítím, až se přítmí; už se hodně
+								zatmělo, musím rosvítit)</example>
+							<pc>,</pc>
+							<lemma>zatemňovat se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>řidč.</usg> přise</lemma>
+							<pc>||</pc>
+							<variant>přitemnit se</variant>
+							<example>(venku se už přitemňuje, -temnilo; počalo se vůkol už
+								zatemňovat; kra jina se večerem zatemňovala; čekal, až se ještě víc
+								zatemní)</example>
+							<pc>,</pc>
+							<lemma>přibývá</lemma>
+							<pc>||</pc>
+							<variant>přibylo</variant>
+							<lemma>šera</lemma>
+							<variant>(tmy)</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> přitmavit se</lemma>
+							<example>(když se přitmaví, musí děti na kutě)</example>
+						</form>
+						<form>
+							<lemma>připozdívá se</lemma>
+							<pc>||</pc>
+							<variant>přizdilo se</variant>
+							<example>(zůstal v zahradě, až se připozdilo; bás. po stínech po znáš
+								hned, že den se připozdívá)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>řidč.</usg> svečeřívat se</lemma>
+							<pc>||</pc>
+							<variant>svečeřet se</variant>
+							<pc>,</pc>
+							<lemma>sveřit se</lemma>
+							<example>(když se svečeřívá, umlkne i poslední zvuk ve vsi; svečeřilo
+								se, vyšly hvězdy; kniž. den se už svečeříval)</example>
+						</form>
+						<form>
+							<lemma>chýlit se</lemma>
+							<pc>,</pc>
+							<lemma>schylovat se</lemma>
+							<pc>,</pc>
+							<lemma>nachylovat se</lemma>
+							<pc>||</pc>
+							<variant>nachýlit se</variant>
+							<pc>,</pc>
+							<lemma>klonit se</lemma>
+							<pc>,</pc>
+							<lemma>sklánět se</lemma>
+							<pc>,</pc>
+							<lemma>naklánětse</lemma>
+							<pc>||</pc>
+							<variant>naklonit se</variant>
+							<lemma>k večeru</lemma>
+							<example>(den se schyloval, skláněl se k večeru; chýlilo se, schylovalo
+								se, na-se, sklánělo se, na-se k večeru; den se už nachýlil,
+								naklonil; bás. den, večer se sklání, na-, -klonil na město, noc se
+								sklonila nad zchladlou zem, v tiché údolí;</example>
+							
+							<lemma><usg>bás.</usg> noc sklání černou peruť na ztichlou zem</lemma>
+						</form>
+						<form>
+							<lemma>tma rozprostírá</lemma>
+							<pc>||</pc>
+							<variant>rozstřela</variant>
+							<lemma>svá křídla nad krajem</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> den je na dosvitu</lemma>
+							<pc>;</pc>
+							
+							<lemma><usg>přen.</usg>
+								<usg> kniž.</usg> den se níží</lemma>
+							<pc>;</pc>
+							<lemma>den se snižuje večerem</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> tma splývá</lemma>
+							<pc>,</pc>
+							<lemma>vplývá</lemma>
+							<pc>||</pc>
+							<variant>vplynula</variant>
+							<lemma>v krajinu</lemma>
+							<pc>;</pc>
+							<lemma>soumrak letního večera halí</lemma>
+							<pc>,</pc>
+							<lemma>zahaluje</lemma>
+							<pc>||</pc>
+							<variant>zahalil</variant>
+						</form>
+						<form>
+							<lemma>zastírá</lemma>
+							<pc>||</pc>
+							<variant>zastřel</variant>
+							<lemma>zem</lemma>
+							<variant>(krajinu)</variant>
+							<pc>;</pc>
+							<lemma>kraj halí soumračení rouška sivá</lemma>
+							<pc>;</pc>
+							<lemma>šerý soumrak se klade</lemma>
+							<pc>,</pc>
+							<lemma>pokládá, položil nad planinu</lemma>
+							<pc>;</pc>
+							<lemma>soumrak se sypal</lemma>
+							<pc>||</pc>
+							<variant>vysypal</variant>
+							<lemma>na krajinu</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> šeřivým stříbrem tekl nad potoky večer</lemma>
+							<source>(Sova)</source>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg>
+								<pc> a</pc>
+								<usg> bás.</usg> večerní zoře hasne</lemma>
+							<pc>||</pc>
+							<variant>zhasla</variant>
+							<pc>;</pc>
+							<lemma>den zhasíná</lemma>
+							<pc>,</pc>
+							<lemma>uhasíná</lemma>
+							<pc>,</pc>
+							<lemma>dohasíná</lemma>
+							<pc>||</pc>
+							<variant>dohasl</variant>
+							<pc>;</pc>
+							<lemma>den umírá</lemma>
+							<pc>,</pc>
+							<lemma>zmírý ve tmách</lemma>
+							<pc>;</pc>
+							<lemma>tma sedla na dolinu</lemma>
+							<pc>;</pc>
+							<lemma>z úvalu se plíží podvečerní šero</lemma>
+							<pc>;</pc>
+							<lemma>temno se počalo vkrádat do údolí</lemma>
+							<pc>;</pc>
+							<lemma>první šeřiny ve čera opřádaly zem</lemma>
+							<pc>;</pc>
+							<lemma>soumrak už ovíjel strá ně</lemma>
+							<pc>;</pc>
+							<lemma>tichými mrákotami se ovíjely stráně</lemma>
+							<pc>;</pc>
+							<lemma>shůry krajinu zaplavuje</lemma>
+							<pc>||</pc>
+							<variant>zaplavil</variant>
+							<lemma>soumrak</lemma>
+							<pc>;</pc>
+							<lemma>kraj se noří</lemma>
+							<pc>||</pc>
+							<variant>vnořil</variant>
+							<pc>,</pc>
+							<lemma>ponořil v soumrak</lemma>
+							<example>(v šero, ve tmě)</example>
+						</form>
+						<form>
+							<lemma>kraj tone</lemma>
+							<pc>||</pc>
+							<variant>utonul</variant>
+							<pc>,</pc>
+							<lemma>topí se</lemma>
+							<pc>||</pc>
+							<variant>utopil</variant>
+							<lemma>se v soumraku</lemma>
+							<variant>(v šeru)</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg> soumračit se</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> smračit se</lemma>
+							<example>(byl pozdní večer, silně a nakvap se soumračilo; valně už
+								soumračilo, když se domů vracel)</example>
+						</form>
+						<form>
+							<lemma>noc přechází v den</lemma>
+							<pc>,</pc>
+							<lemma>svítá</lemma>
+						</form>
+					</division>
+					<xr>viz též večer, podvečer, noc, tma, šero</xr>
+				
+				</subEntry>
+			</entry>
+			<entry num="15" search="cervanky">
+				<num>15.</num>
+				<subEntry num="1" search="cervanky" page="9">
+					<num>1.</num>
+					<division>
+						<form>
+							<lemma>ČERVÁNKY</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> červánek</lemma>
+							<example>(ranní, jitřní, východní X večerní, západní č-y; č-y úsvitu X
+								večera)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg>
+								<usg> kniž.</usg> červan</lemma>
+							<example>(ranní č.)</example>
+						</form>
+						<form>
+							<lemma>červánková záře</lemma>
+							<variant>(obloha, nebe, oblaka)</variant>
+						</form>
+						<form>
+							<lemma>rudá</lemma>
+							<variant>(plamenná, ohnivá, zlatá, zlatorudá, -žhavá, žhavorudá
+								ap.)</variant>
+							<lemma>záře červánků</lemma>
+							<pc>;</pc>
+							<lemma>rudá záře od vycházejícího</lemma>
+							<pc>n.</pc>
+							<lemma>zapadajícího slunce</lemma>
+							<variant>(nad východem, nad západem)</variant>
+						</form>
+						<form>
+							<lemma>žhavě rudé nebe</lemma>
+							<variant>(obloha, východ, západ, oblaka)</variant>
+						</form>
+						<form>
+							<lemma>rudý</lemma>
+							<variant>(červený, ohnivý, plamenný, žhavý)</variant>
+							<pc>,</pc>
+							<lemma>rudožlutý</lemma>
+							<pc>,</pc>
+							<lemma>rudozlatý</lemma>
+							<pc>,</pc>
+							<lemma>rudožhavý</lemma>
+							<pc>,</pc>
+							<lemma>žhavorudý</lemma>
+							<pc>,</pc>
+							<lemma>oranžový</lemma>
+							<pc>,</pc>
+							<lemma>rudězlatý</lemma>
+							<pc>,</pc>
+							<lemma>rudě</lemma>
+							<pc>,</pc>
+							<lemma>ohnivě</lemma>
+							<pc>,</pc>
+							<lemma>zlatě svítící</lemma>
+							<pc>,</pc>
+							<lemma>rozhořelý</lemma>
+							<pc>,</pc>
+							<lemma>zahořelý</lemma>
+							<pc>,</pc>
+							<lemma>vzhořelý</lemma>
+							<pc>,</pc>
+							<lemma>ap. východ</lemma>
+							<pc>n.</pc>
+							<variant>západ</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>zř.</usg> zápal</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>ob.</usg>zápala</lemma>
+							<example>(vyšel v z. západový; tmavorudá z. při západu za
+								hořela)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> rudý zážeh</lemma>
+							<variant>(rudé zážehy, požáry)</variant>
+							<lemma>východu</lemma>
+							<pc>,</pc>
+							<lemma>západu slunce</lemma>
+							<example>(kraj se rozsvěcoval v prvním rudém zážehu slunce)</example>
+						</form>
+						<form>
+							<lemma>rudé zažehnutí východu</lemma>
+							<pc>,</pc>
+							<lemma>západu</lemma>
+							<variant>(východního, západního nebe)</variant>
+							<pc>;</pc>
+							<lemma>zlatá červeň východu</lemma>
+							<pc>,</pc>
+							<lemma>západu</lemma>
+							<pc>;</pc>
+							<lemma>jitřní</lemma>
+							<pc>n.</pc>
+							<variant>večerní nach oblohy</variant>
+							<example>(v jitřním nachu vzchází nový den; slunce zanechalo po sobě
+								krvavý nach)</example>
+						</form>
+						<form>
+							<lemma>purpur východu</lemma>
+							<pc>,</pc>
+							<lemma>západu</lemma>
+							<variant>(východního, západního nebe)</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> purpurový háv</lemma>
+							<variant>(závoj)</variant>
+							<lemma>oblohy</lemma>
+							<example>(v p-ém h-u vychází, zapadá slunce</example>
+						</form>
+						<form>
+							<lemma>zora</lemma>
+							<pc>,</pc>
+							<lemma>zoře</lemma>
+							<pc>,</pc>
+							<lemma>pl. zory</lemma>
+							<example>(časná z. se o celé průčelí opírala; ráno, sotva se zory
+								zapalovat počínaly; nad lesy se rdělo ranní zoře</example>
+							<pc>;</pc>
+							<lemma>zlatý</lemma>
+							<variant>(růžový, zlatorudý ap.)</variant>
+							<lemma>dosvit zapadlého slunce</lemma>
+							<pc>;</pc>
+							<lemma>rudé</lemma>
+							<pc>,</pc>
+							<lemma>purpurové zášlehy vycházejícího</lemma>
+							<pc>n.</pc>
+							<variant>zapadajícího slunce</variant>
+						</form>
+						<form>
+							<lemma>oheň</lemma>
+							<pc>,</pc>
+							<lemma>výheň</lemma>
+							<pc>,</pc>
+							<lemma>plamen(y) červánků</lemma>
+							<pc>;</pc>
+							<lemma>červánků plam</lemma>
+							<pc>;</pc>
+							<lemma>ohnivá výheň</lemma>
+							<variant><usg>řidč.</usg>usg> ohnivé žíhy</variant>
+							<lemma>na východě</lemma>
+							<pc>,</pc>
+							<lemma>na západě</lemma>
+							<pc>;</pc>
+							<lemma>rudé</lemma>
+							<variant>(růžové, zlaté, oranžové ap.)</variant>
+							<lemma>závoje oblaků</lemma>
+							<pc>;</pc>
+							<lemma>žhavorudá tříšť světel na západě</lemma>
+							<pc>;</pc>
+							<lemma>žhavě zlaté vlny východu</lemma>
+							<pc>,</pc>
+							<lemma>západu</lemma>
+							<pc>;</pc>
+							<lemma>rudá</lemma>
+							<variant>(zlatá, oranžová, zlatorudá, rudozlatá, -žlu tá, -žhavá,
+								-žhoucí ap.)</variant>
+							<lemma>záplava</lemma>
+							<variant>(na východě, na západě)</variant>
+						</form>
+						<form>
+							<lemma>rudé</lemma>
+							<pc>,</pc>
+							<lemma>ohnivé moře</lemma>
+							<pc>;</pc>
+							<lemma>moře plamenů na východním</lemma>
+							<pc>,</pc>
+							<lemma>západním nebi</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>dial.</usg> červinka</lemma>
+							<example>(ráno byla na východě ta č.)</example>
+							<pc>,</pc>
+							<lemma>požehy</lemma>
+							<pc>,</pc>
+							<lemma>požahy</lemma>
+							<example>(rudé p-y se šířily oblo hou při západu slunce)</example>
+						</form>
+						<form>
+							<lemma>zárnice</lemma>
+							<example>(z. osvětluje prostory západu)</example>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="2" search="cervanky_se_delaji" page="9">
+					<num>2.</num>
+					<division>
+						<form><gramGrp>slov.</gramGrp>
+							<lemma>ČERVÁNKY SE DĚLAJÍ</lemma>
+							<pc>||</pc>
+							<variant>udělaly</variant>
+							<pc>,</pc>
+							<lemma>vzcházejí</lemma>
+							<pc>||</pc>
+							<variant>vzešly</variant>
+							<example>(na obzoru)</example>
+						</form>
+						<form>
+							<lemma>ukazují se</lemma>
+							<pc>||</pc>
+							<variant>ukázaly se</variant>
+						</form>
+						<form>
+							<lemma>rozzařují se</lemma>
+							<pc>||</pc>
+							<variant>rozzářily se</variant>
+							<pc>,</pc>
+							<lemma>zazářily</lemma>
+						</form>
+						<form>
+							<lemma>zapalují se</lemma>
+							<pc>||</pc>
+							<variant>zapálily se</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg>rozhořívají se</lemma>
+							<variant><usg>zř.</usg> hořují se)</variant>
+							<pc>,</pc>
+							<lemma>zahořují</lemma>
+							<pc>,</pc>
+							<lemma>vzhořují</lemma>
+							<pc>||</pc>
+							<variant>vzhořely</variant>
+							<pc>,</pc>
+							<lemma>planou</lemma>
+							<pc>||</pc>
+							<variant>zaplanuly</variant>
+							<pc>,</pc>
+							<lemma>zaplály</lemma>
+							<pc>,</pc>
+							<lemma>rdějí se</lemma>
+							<pc>||</pc>
+							<variant>zarděly se</variant>
+							<pc>,</pc>
+							<lemma>žhavějí</lemma>
+							<pc>||</pc>
+							<variant>zažhavěly</variant>
+						</form>
+						<form>
+							<lemma>na nebi jsou</lemma>
+							<variant>(svítí, září, hoří)</variant>
+							<lemma>červánky</lemma>
+							<pc>;</pc>
+							<lemma>je červánkově rudo</lemma>
+							<pc>;</pc>
+							<lemma>nebe</lemma>
+							<variant>(východ, západ)</variant>
+							<lemma>rudě září</lemma>
+							<variant>(svítí, hoří)</variant>
+						</form>
+						<form>
+							<lemma>obloha rudne</lemma>
+							<pc>||</pc>
+							<variant>zrudla</variant>
+							<variant>(rozžhavila se)</variant>
+							<lemma>červánky</lemma>
+							<variant>(od červánků)</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> zory se zapalují</lemma>
+							<example>(začaly se zapalovat)</example>
+						</form>
+						<form>
+							<lemma>den se probouzí</lemma>
+							<pc>,</pc>
+							<lemma>vstává</lemma>
+							<pc>n.</pc>
+							<lemma>končí</lemma>
+							<pc>,</pc>
+							<lemma>zhasíná v červáncích</lemma>
+							<variant>(v ohnivém moři)</variant>
+							<pc>;</pc>
+							<lemma>zapadlé slunce rudým dosvitem ozařuje vrcholy střech</lemma>
+							<pc>;</pc>
+							<lemma>červánky barví oblohu rudozlatou záplavou</lemma>
+							<pc>;</pc>
+							<lemma>nad lesem se rděla večerních červánků rudozlatá záplava</lemma>
+							<pc>;</pc>
+							<lemma>rudou září</lemma>
+							<variant>(nachem, purpurem)</variant>
+							<lemma>se polévá obloha</lemma>
+							<pc>;</pc>
+							<lemma>slunce zaplavilo svou zla tou slávou západ</lemma>
+							<pc>;</pc>
+							<lemma>východ</lemma>
+							<variant>(západ)</variant>
+							<lemma>stál v plném ohni</lemma>
+							<pc>,</pc>
+							<lemma>zasvítil rudým žhavém</lemma>
+							<pc>;</pc>
+							<lemma>východ</lemma>
+							<variant>(západ)</variant>
+							<lemma>zažehá</lemma>
+							<pc>,</pc>
+							<lemma>zažíhá</lemma>
+							<pc>,</pc>
+							<lemma>zažehuje celý svět</lemma>
+							<pc>;</pc>
+							<lemma>slunce na západu zažehlo</lemma>
+							<pc>,</pc>
+							<lemma>rozřehlo nebe</lemma>
+							<variant>(obzor)</variant>
+							<pc>;</pc>
+							<lemma>posledním plamenem zažehá slunce vzeplálé dálky</lemma>
+							<pc>;</pc>
+							<lemma>zapadající slunce za žehlo oblaky do krvava</lemma>
+							<pc>;</pc>
+							<lemma>západ slunce zapálil veliký požár</lemma>
+						</form>
+						<form>
+							<lemma>vycházející slunce zapálilo oblohu</lemma>
+							<pc>,</pc>
+							<lemma>oblaka na východě se zapálila</lemma>
+							<pc>,</pc>
+							<lemma>do zlata se žhaví zoře</lemma>
+							<pc>,</pc>
+							<lemma>západ hoří zlatém</lemma>
+							<pc>,</pc>
+							<lemma>hořely už poslední červánky</lemma>
+							<pc>,</pc>
+							<lemma>nebe na západě bylo klidně rozhořelé</lemma>
+							<pc>,</pc>
+							<lemma>východ vzhořel rudými červánky</lemma>
+							<pc>,</pc>
+							<lemma>večer zlatě za hořel nad lesy</lemma>
+							<pc>,</pc>
+							<lemma>nad lesy rudě zahořel den</lemma>
+							<pc>,</pc>
+							<lemma>slunce večer zahořelo plnou svou nádherou</lemma>
+							<pc>,</pc>
+							<lemma>zlatem</lemma>
+							<variant>(nachem, purpurem, zlatě, rudě, oranžově)</variant>
+							<lemma>zahořely mraky</lemma>
+							<pc>,</pc>
+							<lemma>vrcholky hor zahořívají červánky</lemma>
+							<variant>(od červánků)</variant>
+							<pc>,</pc>
+							<lemma>nebe j. by požárem zahořívalo</lemma>
+							<pc>,</pc>
+							<lemma>obzor plál j. moře žhavozlatých vln</lemma>
+							<pc>,</pc>
+							<lemma>západ plane</lemma>
+							<pc>||</pc>
+							<variant>zaplanul</variant>
+							<pc>,</pc>
+							<lemma>zsplál</lemma>
+							<pc>,</pc>
+							<lemma>vzplálrudými zážehy</lemma>
+							<pc>,</pc>
+							<lemma>obzor se zbarvil jitra nachem</lemma>
+							<pc>,</pc>
+							<lemma>v nachu vzplálo nebe k jitru</lemma>
+							<pc>;</pc>
+							<lemma>v obzoru konci plápolá krev</lemma>
+							<pc>,</pc>
+							<lemma>ohni vé žíhy rdějí se</lemma>
+							<pc>,</pc>
+							<lemma>lesknou</lemma>
+							<source>(Stas.)</source>
+							<pc>x</pc>
+							<lemma>ČERVÁNKY SE ZTRÁCEJÍ</lemma>
+							<pc>,</pc>
+							<lemma>vytrácejí</lemma>
+							<pc>||</pc>
+							<variant>vytratily</variant>
+						</form>
+						<form>
+							<lemma>mizejí</lemma>
+							<pc>||</pc>
+							<variant>zmizely</variant>
+						</form>
+						<form>
+							<lemma>zanikají</lemma>
+							<pc>||</pc>
+							<variant>zanikly</variant>
+							<pc>,</pc>
+							<lemma>hasnou</lemma>
+							<pc>,</pc>
+							<lemma>pohasínají</lemma>
+							<pc>,</pc>
+							<lemma>dohasínají</lemma>
+							<pc>,</pc>
+							<lemma>uhasínají</lemma>
+							<pc>,</pc>
+							<lemma>zhasínají</lemma>
+							<pc>||</pc>
+							<variant>zhasly</variant>
+						</form>
+						<form>
+							<lemma>blednou</lemma>
+							<pc>||</pc>
+							<lemma>zbledly</lemma>
+							<pc>,</pc>
+							<lemma>pobledly</lemma>
+							<pc>,</pc>
+							<lemma>vybledly</lemma>
+						</form>
+						<form>
+							<lemma>tmavnou</lemma>
+							<pc>||</pc>
+							<variant>ztmavěly</variant>
+						</form>
+					</division>
+				</subEntry>
+			</entry>
+			<entry num="16" search="obeznice">
+				<num>16.</num>
+				<subEntry num="1" search="obeznice" page="9">
+					<num>1.</num>
+					<division>
+						<form>
+							<usg>astr.</usg>
+							<lemma>OBĚŽNICE</lemma>
+							<pc>,</pc>
+							<lemma>planeta</lemma>
+							<example>(o., p. se pohybuje, obíhá, otáčí se, točí se, krouží, koluje,
+								cirkuluje, přen. putuje kolem slunce, obchází, bás. obletuje
+								slunce)</example>
+							<pc>,</pc>
+							<lemma>nebeské těleso obíhající kolem slunce</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>ob.</usg> hvězda</lemma>
+							<example>(jsme na jedné h-ě; h-y naší sluneční soustavy)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg>bludice</lemma>
+							<pc>,</pc>
+							<lemma>bludička</lemma>
+							<example>(oběh b-ic neboli planet; mezi b-ami skví se denice)</example>
+							
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="2" search="" page="10">
+					<num>2.</num>
+					<division>
+						<form>
+							<lemma>PLANETOIDA</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zdrob. </usg>planetoidka,</lemma>
+						
+							<lemma>asteroid</lemma>
+							<pc>,</pc>
+							<lemma>asteroida</lemma>
+							<example>(a-y obíhají kolem Slunce hlavně po drahách mezi Marsem a
+								Jupiterem)</example>
+							<pc>,</pc>
+							<lemma>malá</lemma>
+							<pc>,</pc>
+							<lemma>drobná planeta</lemma>
+						</form>
+					</division>
+					<xr>,</xr>
+					<division>
+						<form>
+							<lemma>planetka</lemma>
+							<pc>,</pc>
+							<lemma>oběžnička</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="3" search="otaceni" page="10">
+					<num>3.</num>
+					<division>
+						<form>
+							<lemma>OTÁČENÍ</lemma>
+							<pc>,</pc>
+							<lemma>rotace</lemma>
+							<example>(oběžnice, planety)</example>
+							<pc>,</pc>
+							<lemma>otáčivý pohyb planety kolem vlastní osy oběh planety</lemma>
+							<pc>,</pc>
+							<lemma>oběžný pohyb</lemma>
+							<pc>,</pc>
+							<lemma>běh</lemma>
+							<pc>,</pc>
+							<lemma>kolo běh</lemma>
+							<pc>,</pc>
+							<lemma>obíhání</lemma>
+							<pc>,</pc>
+							<lemma>otáčení</lemma>
+							<pc>,</pc>
+							<lemma>kroužení</lemma>
+							<pc>,</pc>
+							<lemma>kolování</lemma>
+							<pc>,</pc>
+							<lemma><usg>zř</usg> cirkulace</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>přen.</usg> putování</lemma>
+							<variant>(pouť)</variant>
+							<lemma>planety</lemma>
+							<example>(kolem Slunce)</example>
+						</form>
+					</division>
+					<division>
+						<form>
+							<lemma>dráha oběžnice</lemma>
+							<pc>,</pc>
+							<lemma>oběžní</lemma>
+							<pc>,</pc>
+							<lemma>oběžná dráha</lemma>
+							<example>(kružnice, elipsa)</example>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="4" search="perihelium" page="10">
+					<num>4.</num>
+					<division>
+						<form>
+							<lemma>PERIHÉLIUM</lemma>
+							<pc>,</pc>
+							<lemma>perihel</lemma>
+							<pc>,</pc>
+							<lemma>přísluní</lemma>
+							<def>(= bod dráhy, v kterém je oběžnice nejblíž k Slunci)</def>
+						</form>
+						<form>
+							<lemma>AFÉLIUM</lemma>
+							<pc>,</pc>
+							<lemma>afel</lemma>
+							<pc>,</pc>
+							<lemma>odsluní</lemma>
+							<def>(= bod dráhy, v kterém je oběžnice od Slunce nejdále)</def>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="5" search="prstenec" page="10">
+					<num>5.</num>
+					<division>
+						<form>
+							<lemma>PRSTENEC</lemma>
+							<example>(p-e Saturnovy)</example>
+						</form>
+						<form>
+							<lemma>pás</lemma>
+							<pc>,</pc>
+							<lemma>kruh kolem planety</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="6" search="obyvatel_planety" page="10">
+					<num>6.</num>
+					<division>
+						<form>
+							<lemma>OBYVATEL PLANETY</lemma>
+							<pc>,</pc>
+							<lemma>planeťan</lemma>
+							<example>(dohady o podobě jiných p-ú)</example>
+							<pc>;</pc>
+							<lemma>Marťan</lemma>
+							<pc>,</pc>
+							<lemma>Venušan ap.</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="7" search="planetarni" page="10">
+					<num>7.</num>
+					
+					<division>
+						<form><gramGrp>(adj.)</gramGrp>
+							
+						</form>
+					</division>
+					<gramGrp>.</gramGrp>
+					<division>
+						<form>
+							
+							<lemma>PLANETÁRNÍ</lemma>
+							<example>(soustava, jednotka)</example>
+						</form>
+						<form>
+							<lemma>planetový</lemma>
+							<pc>,</pc>
+							<lemma>oběžnicový</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> planetní</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> planetný</lemma>
+							<example>(soustava, dráhy)</example>
+						</form>
+					</division>
+					<division>
+						<form>
+							<lemma>interplanetární</lemma>
+							<pc>,</pc>
+							<lemma>meziplanetární</lemma>
+							<example>(prostor, raketa, let)</example>
+						</form>
+						<form>
+							<example>(jsoucí n. konaný)</example>
+							<lemma>mezi planetami</lemma>
+						</form>
+					</division>
+					<xr>viz též země, člověk</xr>
+				</subEntry>
+			</entry>
+			<entry num="17" search="mesic">
+				<num>17.</num>
+				<subEntry num="1" search="měsic" page="10">
+					<num>1.</num>
+					<division>
+						<form>
+							<lemma>MĚSÍC</lemma>
+							<example>(náš m., astr, Měsíc; m-e Maršový, Jupiterovy, Saturnovy,
+								Uranový, m. Neptunův)</example>
+							<pc>,</pc>
+							
+							<lemma><gramGrp>zdrob.</gramGrp> měsíc</lemma>
+							<pc>'1</pc>
+							<lemma>družice</lemma>
+							<pc>,</pc>
+							<lemma>satelit</lemma>
+							<pc>,</pc>
+							<lemma>trabant</lemma>
+							<pc>,</pc>
+						
+							<lemma>	<usg>řidč.</usg> souputník</lemma>
+							
+							<lemma>průvodce planety</lemma>
+							<pc>;</pc>
+							
+							<lemma><usg>bás.</usg> luna</lemma>
+							<pc>,</pc>
+							<lemma>stříbrný</lemma>
+							<pc>n.</pc>
+							<lemma>zlatý kotouč</lemma>
+							<pc>,</pc>
+							<lemma>terč</lemma>
+							<pc>,</pc>
+							<lemma>disk</lemma>
+							<example>(měsíce, měsíční)</example>
+							<pc>,</pc>
+							<lemma>noční</lemma>
+							<variant>(mrtvý)</variant>
+							<lemma>poutník po nebi</lemma>
+							<variant>(nebeský)</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> Selené</lemma>
+							<pc>,</pc>
+							<lemma>Seléna</lemma>
+							<pc>,</pc>
+							<lemma>Artemis</lemma>
+							<pc>,</pc>
+							<lemma>Diana</lemma>
+							<example>(teď zhasla zraku drahá D.)</example>
+							<pc>;</pc>
+							
+							<lemma><usg>zast.</usg>
+								<usg> bás.</usg> seléna</lemma>
+						</form>
+						<form>
+							<lemma>umělá družice</lemma>
+							<pc>,</pc>
+							<lemma>umělý měsíc</lemma>
+							<variant>(satelit ap.)</variant>
+						</form>
+						<form>
+							<usg>(z rus.)</usg>
+							<lemma>sputník</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="2" search="mesicni_ctvrti" page="10">
+					<num>2.</num>
+					<division>
+						<form>
+							<lemma>MĚSÍČNÍ ČTVRTI</lemma>
+							<pc>,</pc>
+							<lemma>fáze</lemma>
+							<pc>,</pc>
+							<usg>astr.</usg>
+							<lemma><usg>astr.</usg> lunace</lemma>
+							<example>(l. je souborný název pro veškeré fáze měsíční;</example>
+							<lemma>nový měsíc</lemma>
+							<pc>,</pc>
+							<lemma>nov</lemma>
+							<example>(měsíc v novu, na nově; v n. měsíce)</example>
+							<pc>,</pc>
+							<lemma>novměsíc</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg>novolum</lemma>
+							<pc>;</pc>
+							<lemma>l. narůstající</lemma>
+							<example>(do-, přibývající)</example>
+							<lemma>měsíc</lemma>
+							<pc>,</pc>
+							<lemma>první</lemma>
+							<pc>,</pc>
+							<lemma>druhá</lemma>
+							<pc>,</pc>
+							<lemma>třetí</lemma>
+							<pc>,</pc>
+							<lemma>čtvrtá</lemma>
+							<pc>n.</pc>
+							<lemma>poslední čtvrt</lemma>
+							<example>(fáze)</example>
+						</form>
+						<form>
+							<lemma>čtvrtměsíc</lemma>
+							<pc>,</pc>
+							<lemma>půlměsíc</lemma>
+							<pc>,</pc>
+							<example>(měsíční)</example>
+							<lemma>srpek</lemma>
+							<pc>,</pc>
+							<lemma>srpeček</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> srp</lemma>
+							<example>(přibývajícího n. ubývajícího měsíce; nad černým hájem stál
+								srpek; srp měsíce se zaskvěl v mracích; stříbrný s.
+								měsíční)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg>Dianin</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg> skrojek měsíce</lemma>
+							<example>(na nebi svítil s. narůstajícího měsíce)</example>
+						</form>
+						<form>
+							<lemma>vykrojený</lemma>
+							<pc>,</pc>
+							<lemma>ukrojený</lemma>
+							<pc>,</pc>
+							<usg>žert</usg>
+							<lemma>nakousnutý</lemma>
+							<pc>,</pc>
+							<lemma>ukousnutý</lemma>
+							<pc>,</pc>
+							<lemma>vykousnutý měsíc</lemma>
+							<pc>,</pc>
+							<lemma>zlatý</lemma>
+							<variant>(stříbrný)</variant>
+							<lemma>rohlíček</lemma>
+							<variant>(růžek)</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>dial.</usg> rožek</lemma>
+							<example>(na nebi)</example>
+							
+							<lemma>měsíc v úplňku</lemma>
+							<pc>,</pc>
+							<lemma>úplněk</lemma>
+							<pc>,</pc>
+							<lemma>plný</lemma>
+							<variant>(celý)</variant>
+							<lemma>měsíc</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>expr.</usg> plná tvář měsíce</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>zast.</usg> plnoluní</lemma>
+							<example>(noc v p.)</example>
+							<pc>;</pc>
+							<lemma>plnoubývající</lemma>
+							<variant>(ustupující, couvající)</variant>
+							<lemma>měsíc</lemma>
+							<pc>,</pc>
+							<lemma>měsíc na ústupu</lemma>
+						</form>
+						<form>
+							
+							<lemma><usg>dial.</usg> starý měsíc</lemma>
+							<pc>,</pc>
+							<lemma>měsíc na stáře</lemma>
+							<example>(děti na s-ém m-i narozené nebývají prý krásné</example>
+							<source>Něm.</source>
+							<lemma>nechť nikdy husy neškubají</lemma>
+							<pc>,</pc>
+							<example>,na stáře", tj. když měsíce ubývá, vždy ,,na nově"
+								Svět.)</example>
+						</form>
+					</division>
+					
+					
+					<division>
+						<form><gramGrp>slov.</gramGrp>
+							<lemma>je nový měsíc</lemma>
+							<variant>(nov, novměsíc, novoluní)</variant>
+							<pc>,</pc>
+							<lemma>měsíc je v novu</lemma>
+							<variant>(na nově)</variant>
+							<pc>;</pc>
+							<lemma>- měsíc je v první</lemma>
+							<variant>(druhé atd.)</variant>
+							<lemma>čtvrti</lemma>
+							<variant>(fázi)</variant>
+						</form>
+						<form>
+							<lemma>měsíce přibývá</lemma>
+							<pc>,</pc>
+							<lemma>měsíc roste</lemma>
+							<pc>,</pc>
+							<lemma>narůstá</lemma>
+							<pc>,</pc>
+							<lemma>dorůstá</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>dial.</usg> jde nahoru</lemma>
+							<pc>x</pc>
+							<lemma>měsíce ubývá</lemma>
+							<pc>,</pc>
+							<lemma>měsíc couvá</lemma>
+							<pc>,</pc>
+							<lemma>ustupuje</lemma>
+							<pc>,</pc>
+							<lemma>je na ústupu</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>dial.</usg> jde dolů</lemma>
+							<pc>;</pc>
+							<lemma>měsíc má</lemma>
+							<variant>(expr. vystrkuje)</variant>
+							<lemma>růžky</lemma>
+							<pc>,</pc>
+							<lemma>je j. rohlík</lemma>
+							<pc>,</pc>
+							<lemma>rohlíček</lemma>
+							<pc>,</pc>
+							<lemma>z měsíce je</lemma>
+							<pc>,</pc>
+							<lemma>zbyl jen tenký srpek</lemma>
+							<variant>(rohlíček)</variant>
+							<pc>;</pc>
+							<lemma>je úplněk</lemma>
+							<pc>,</pc>
+							<lemma>měsíc je v úplňku</lemma>
+							<pc>,</pc>
+							<lemma>svítí naplno</lemma>
+						</form>
+						<form>
+							
+							<usg>expr.</usg><lemma>měsíc k nám obrací plnou tvář</lemma>
+							<pc>,</pc>
+							<lemma>na nás hledí n. se k nám obrací plnou tváří</lemma>
+							<pc>,</pc>
+							<lemma>měsíc shodil svoje rohy</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="3" search="povrch_mesice" page="10">
+					<num>3.</num>
+					<division>
+						<form>
+							<lemma>POVRCH MĚSÍCE</lemma>
+							<variant>(měsíční)</variant>
+							<pc>,</pc>
+							<lemma>plocha</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>přen.</usg> tvář měsíce skvrny na měsíci</lemma>
+							<variant>(měsíční)</variant>
+							<pc>,</pc>
+							<lemma>tmavá místa na měsíci</lemma>
+							<example>(v prostonár. představách lidský obličej, David hrající na
+								harfu, muž s otepí, žena čtoucí knihu, skákající zajíc
+								ap.)</example>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="4" search="měsicni_halo" page="10">
+					<num>4.</num>
+					<division>
+						<form>
+							<variant>(MĚSÍČNÍ)</variant>
+							<lemma>HALO</lemma>
+							<pc>,</pc>
+							<example>(velké, malé)</example>
+						</form>
+						<form>
+							<lemma>kolo</lemma>
+							<example>(měsíc má k.)</example>
+							<pc>,</pc>
+							<lemma>vodní kolo</lemma>
+							<example>(na nebi bílý měsíc, kolem něho v. k.)</example>
+							<pc>,</pc>
+							<lemma>kruh kolem měsíce</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>dial.</usg> studánka</lemma>
+							<example>(měsíc má s-u)</example>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="5" search="perigeum" page="10">
+					<num>5.</num>
+					<division>
+						<form>
+							
+							<lemma><usg>astr.</usg> PERIGEUM</lemma>
+							<pc>,</pc>
+							<lemma>přízemí</lemma>
+							<example>(p. je bod, kde je Měsíc na své dráze nejblíže k
+								Zemi)</example>
+						</form>
+						<form>
+							<lemma>APOGEUM</lemma>
+							<pc>,</pc>
+							<lemma>odzemí</lemma>
+							<example>(bod největší vzdálenosti Měsíce od Země)</example>
+						</form>
+						<form>
+							<lemma>souluní</lemma>
+							<pc>,</pc>
+							<lemma>konjunkce Měsíce se Sluncem</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="6" search="obyvatel_mesice" page="10">
+					<num>6.</num>
+					<division>
+						<form>
+							<lemma>OBYVATEL MĚSÍCE</lemma>
+							<example>(fiktivní)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> měsíčňan</lemma>
+							<pc>,</pc>
+							<lemma>měsíčan</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>bás.</usg> luňan</lemma>
+							<pc>,</pc>
+							<lemma>selénita</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="7" search="mesicni" page="10">
+					<num>7.</num>
+					
+					<division>
+						<form><gramGrp>(adj.)</gramGrp>
+							<lemma>MĚSÍČNÍ</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> měsíčný</lemma>
+							<example>(světlo, povrch, kráter, čtvrt)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> měsícový</lemma>
+							<example>(světlo)</example>
+						</form>
+						<form>
+							
+							<lemma><usg>kniž.</usg> lunární</lemma>
+							<example>(záře; astr. l. den, rok)</example>
+						</form>
+					</division>
+					<division>
+						<form>
+							<lemma>měsíčný</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> měsíční</lemma>
+							<pc>,</pc>
+							
+							<lemma>ozařovaný</lemma>
+							<variant>(ozářený)</variant>
+							<lemma>měsícem</lemma>
+							<variant>(noc, krajina)</variant>
+						</form>
+						<form>
+							
+							<lemma><usg>bás.</usg> lunný</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> lunní</lemma>
+							<example>(noc)</example>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> selénový</lemma>
+							<example>(v nocích s-ých)</example>
+							<pc>,</pc>
+							<lemma>lunojasný</lemma>
+							<pc>,</pc>
+							<lemma>lunoskvělý</lemma>
+							<example>(noc)</example>
+						</form>
+						<form>
+							<example>(jsoucí, konaný)</example>
+							<lemma>za měsíčku</lemma>
+							<variant>(v měsíční noci)</variant>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> podměsíční</lemma>
+							<example>(jsoucí, trvající)</example>
+							<lemma>v novu</lemma>
+							<pc>,</pc>
+							<lemma>v novoluní</lemma>
+							<pc>,</pc>
+							
+							<lemma><usg>zř.</usg> novolunní</lemma>
+							<example>(noc)</example>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="8" search="za_mesciniho_svetla" page="10">
+					<num>8.</num>
+					
+					<division>
+						<form><gramGrp>(adv.)</gramGrp>
+							<lemma>ZA MĚSÍČNÍHO SVĚTLA</lemma>
+							<variant>(svitu)</variant>
+							<pc>,</pc>
+							<lemma>za měsíční záře</lemma>
+							<variant>(noci)</variant>
+							<pc>,</pc>
+							<lemma>při svitu</lemma>
+							<pc>,</pc>
+							<lemma>v záři měsíce</lemma>
+							<variant>(bás. luny)</variant>
+							<pc>,</pc>
+							<lemma>při měsíci</lemma>
+							<pc>,</pc>
+							<lemma>při měsíčku</lemma>
+							<pc>,</pc>
+							<lemma>za měsíčku</lemma>
+							<pc>,</pc>
+							<lemma>na měsíčku</lemma>
+							<pc>,</pc>
+							<lemma>když svítí měsíc</lemma>
+							<pc>;</pc>
+							<lemma>za úplňku</lemma>
+							<pc>,</pc>
+							<lemma>při úplňku</lemma>
+							<pc>x</pc>
+							<variant>za no vého měsíce, při novém měsíci, v novu, za novu, na novu,
+								na nově, v nov měsíce, v nov měsíc, za novoluní</variant>
+							<pc>,</pc>
+							<lemma>v novoluní</lemma>
+						</form>
+					</division>
+				</subEntry>
+				<subEntry num="9" search="mesic_sviti" page="10">
+					<num>9.</num>
+					
+					<division>
+						<form><gramGrp>(slov.)</gramGrp>
+							<lemma>MĚSÍC SVÍTÍ</lemma>
+							<example>(v úplňku, na plno, j. rybí oko)</example>
+						</form>
+						<form>
+							<lemma>září ap.</lemma>
+							<xr>(viz 10. 1.)</xr>
+						</form>
+						<form>
+							
+							<lemma><usg>žert.</usg> směje se</lemma>
+							<pc>,</pc>
+							<lemma>usmívá se</lemma>
+							<pc>;</pc>
+							<lemma>měsíček jak mazaneček špoulil svou hubičku</lemma>
+							<source>(Havl.)</source>
+						</form>
+						<form>
+							<lemma>je měsíčná noc</lemma>
+							<pc>,</pc>
+							<lemma>je měsíc</lemma>
+							<variant>(měsíček, úplněk)</variant>
+							<pc>,</pc>
+							<lemma>je měsíčno</lemma>
+						</form>
+					</division>
+				</subEntry>
+			</entry>
+		</body>
+	</text>
+</TEI>

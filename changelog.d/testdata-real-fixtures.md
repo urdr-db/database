@@ -1,0 +1,1 @@
+- Test data: real dictionary and TEI fixtures in `testdata/fixtures/` for round-trip, mixed-namespace and benchmark tests; decision log entries 19 to 23.

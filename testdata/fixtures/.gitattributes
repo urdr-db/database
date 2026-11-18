@@ -1,0 +1,2 @@
+# Keep fixtures byte for byte on every platform (no line-ending conversion).
+*.xml -text
