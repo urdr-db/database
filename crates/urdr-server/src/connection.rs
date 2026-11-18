@@ -76,8 +76,11 @@ const SERVER_NAME: &str = "urdr";
 const LANGUAGES: &[&str] = &["XQ31", "XP31"];
 
 /// A fatal problem that ends the connection.
+///
+/// Boxed: it travels in every `Result` of the read loop, and the error
+/// message is large compared with the `Ok` values.
 struct Fatal {
-    error: v1::Error,
+    error: Box<v1::Error>,
     reason: v1::GoodbyeReason,
 }
 
@@ -94,14 +97,14 @@ fn urdr_error(local_name: &str, message: impl Into<String>, fatal: bool) -> v1::
 
 fn protocol_fatal(local_name: &str, message: impl Into<String>) -> Fatal {
     Fatal {
-        error: urdr_error(local_name, message, true),
+        error: Box::new(urdr_error(local_name, message, true)),
         reason: v1::GoodbyeReason::ProtocolError,
     }
 }
 
 fn auth_fatal(local_name: &str) -> Fatal {
     Fatal {
-        error: urdr_error(local_name, "authentication failed", true),
+        error: Box::new(urdr_error(local_name, "authentication failed", true)),
         reason: v1::GoodbyeReason::Normal,
     }
 }
@@ -285,7 +288,7 @@ where
 
     let result = run(&mut reader, &out, &binding, &shared, &peer_max, &requests).await;
     if let Err(fatal) = result {
-        out.send(0, Message::Error(fatal.error)).await;
+        out.send(0, Message::Error(*fatal.error)).await;
         out.send(
             0,
             Message::Goodbye(v1::Goodbye {
@@ -317,7 +320,7 @@ async fn run<R: AsyncRead + Unpin, B: Backend>(
         Ok(Err(fatal)) => return Err(fatal),
         Err(_) => {
             return Err(Fatal {
-                error: urdr_error("TIME0001", "handshake took too long", true),
+                error: Box::new(urdr_error("TIME0001", "handshake took too long", true)),
                 reason: v1::GoodbyeReason::IdleTimeout,
             });
         }
