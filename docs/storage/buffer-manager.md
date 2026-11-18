@@ -57,6 +57,13 @@ page is evicted. That is what makes optimistic reads work.
   zeroed. `free(id)` drops the page from the cache without writing it back
   and frees it in the backend.
 
+**Pins.** `pin(id)` keeps a page in memory until the pin is dropped. A pin
+is not a latch: it blocks nobody, so it may be held across an `.await`;
+only the clock skips a pinned page. `try_fix_exclusive(id)` latches a
+resident, unlatched page without waiting, or returns `None`. Together they
+let a change that needs several pages (a B+tree split) fetch them all
+first, then latch them all without waiting in between.
+
 **The async rule.** Fixing a page is async, because the page may have to be
 read from disk, but a latch guard is a plain value and must never be held
 across an `.await`. Tests register `held_latches` with the simulator's

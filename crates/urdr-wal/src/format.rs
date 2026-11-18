@@ -63,6 +63,16 @@ impl RecordKind {
     pub const PAGE_ALLOC: RecordKind = RecordKind(6);
     /// The page store freed a page. Body is the 8-byte page ID.
     pub const PAGE_FREE: RecordKind = RecordKind(7);
+    /// A B+tree put a key into a page. Body: the 8-byte page ID, the
+    /// 2-byte key length, the key, then the value.
+    pub const BTREE_PUT: RecordKind = RecordKind(8);
+    /// A B+tree removed a key from a page. Body: the 8-byte page ID, then
+    /// the key.
+    pub const BTREE_DEL: RecordKind = RecordKind(9);
+    /// A B+tree change that rewrote several pages at once (a split, or the
+    /// removal of an empty leaf). Recovery applies it whole or not at all.
+    /// Body: for each page, the 8-byte page ID then the page bytes.
+    pub const BTREE_PAGES: RecordKind = RecordKind(10);
     /// The first kind available to callers.
     pub const FIRST_USER: RecordKind = RecordKind(64);
 }

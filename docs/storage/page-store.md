@@ -9,15 +9,15 @@ simulated disk.
 
 | Question | Choice | Status |
 | --- | --- | --- |
-| How page changes are logged | A short redo note per change, plus a full page image the first time a page changes after a checkpoint | Proposed |
-| How free pages are tracked | A bitmap page map, so pages can be placed near related pages | Proposed |
+| How page changes are logged | A short redo note per change, plus a full page image the first time a page changes after a checkpoint | Decided by Martin |
+| How free pages are tracked | A bitmap page map, so pages can be placed near related pages | Decided by Martin |
 | How the page map survives a crash | Every allocate and free is logged in the WAL and replayed by recovery | Decided by Martin |
-| How B+tree pages store keys | The shared prefix of a page's keys is stored once | Proposed |
+| How B+tree pages store keys | The shared prefix of a page's keys is stored once | Decided by Martin |
 
 Parts 1 and 2 cover the file layout and the page map, including its crash
 safety. Part 3 adds the B+tree node page format. The tree itself (search,
-split propagation, redo records for node changes) comes with the buffer
-manager.
+splits, deletes and their redo records) is built on the buffer manager; see
+`docs/storage/btree.md`.
 
 ## File layout
 

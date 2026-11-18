@@ -12,9 +12,11 @@
 // This crate is on the unsafe allowlist in `layers.txt`. Every `unsafe` block
 // needs a `// SAFETY:` comment and must be covered by fuzz or simulation tests.
 
+pub mod btree;
 mod manager;
 mod vm;
 
 pub use manager::{
-    BufferConfig, BufferManager, BufferStats, LogFlush, NoLog, PageRead, PageWrite, held_latches,
+    BufferConfig, BufferManager, BufferStats, LogFlush, NoLog, PagePin, PageRead, PageWrite,
+    held_latches,
 };

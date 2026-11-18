@@ -1,0 +1,117 @@
+# B+tree (`urdr-bufmgr::btree`, P0-18b)
+
+The B+tree stores sorted key–value pairs in pages of the page store,
+reached through the buffer manager. Node IDs, indexes and the catalog will
+be built on it.
+
+## Decisions
+
+| Question | Choice | Status |
+| --- | --- | --- |
+| How walks stay correct while pages change | Optimistic: no latches on the way down, restart from the root if a page changed | Decided by Martin |
+| What happens to pages emptied by deletes | Free empty leaves; never merge half-empty pages | Decided by Martin |
+| How page changes are logged | A short note per change, plus a full page image on a page's first change after a checkpoint | Decided by Martin |
+
+## Shape
+
+Each page is a node in the format of `docs/storage/page-store.md`: a sorted
+slotted page with two fence keys, covering keys `lower < key <= upper`.
+Leaves hold the values and link to their right neighbour; inner pages hold
+`separator → child` entries plus a link to the child for keys above the
+last separator. A tree is named by its root page, which never moves: when
+the root splits, its entries move into two new pages and the root becomes
+their parent.
+
+## Walking down: optimistic, with restarts
+
+A lookup reads the root, picks the child for the key, reads the child, and
+so on down to a leaf. It takes no latches: each page is read with the
+buffer manager's optimistic `read`. Reading a page that is not cached means
+waiting for the disk, and meanwhile another task may split or free the page
+the walk is heading to. So at every step the walk checks that the page
+still covers the key (its fences) and sits at the expected level. If not,
+it starts again from the root. A walk that restarts 10,000 times reports
+an error rather than spin forever.
+
+## Changing the tree without waiting under a latch
+
+The async rule says no latch may be held across an `.await`. A put walks
+to its leaf, latches it, checks the leaf still covers the key, and changes
+it; nothing in between waits.
+
+A split changes three pages: the full page, a new page, and the parent.
+Fetching them may wait, so the split first *pins* them (a pin keeps a page
+in memory but blocks nobody, so it may be held while waiting), then
+latches all three with `try_fix_exclusive`, which never waits, re-checks
+that the parent still points to the page, and changes them. If the parent
+has no room for the separator, the parent is split first and the split is
+tried again. A split that finds the tree changed frees its new page and
+retries.
+
+## Deletes
+
+A delete removes the key from its leaf. If the leaf becomes empty and its
+left neighbour has the same parent, the neighbour takes over the empty
+leaf's key range (its upper fence and right link), the parent drops the
+empty leaf's entry, and the page is freed. Otherwise the empty leaf stays
+and later inserts reuse it. Pages are never merged, so a tree that shrank
+may hold half-empty pages; a rebuild compacts it.
+
+## Logging and recovery
+
+Every change is logged before it is made, and the page LSN records the
+last change, so the buffer manager writes a page only after its records are
+durable.
+
+| Record | When | Body |
+| --- | --- | --- |
+| `BTREE_PUT` (8) | a put | page ID, key length, key, value |
+| `BTREE_DEL` (9) | a delete | page ID, key |
+| `PAGE_IMAGE` (5) | first change of a page after a checkpoint, before its note | page ID, page bytes |
+| `BTREE_PAGES` (10) | a split, a root split, unlinking an empty leaf, a new tree | for each page: page ID, page bytes |
+
+**Why full images.** A crash can tear a page that was being written: half
+old, half new. A short note cannot be applied to a torn page. The image
+logged on a page's first change after a checkpoint gives recovery a whole
+page to start from; the notes after it bring it up to date. Pages not
+changed since the checkpoint were written whole by the checkpoint and not
+since, so they cannot be torn.
+
+**Why one record for a split.** A split rewrites several pages that must
+agree: the parent routes keys to the pages whose fences cover them. With
+one image per page, a crash could keep the new child but not the new
+parent, and walks would restart forever. One record is kept whole or not
+at all. (The crash suite found this.)
+
+**The checkpoint** (`Trees::checkpoint`): note the log's end LSN as the
+new redo start, *then* write every changed page and sync, log the
+checkpoint, and drop the log before it. The redo start moves first so a
+page changed while pages are being written still logs an image.
+
+**Recovery** (`btree::recover`, after `PageStore::open_with_wal` and before
+the buffer manager starts): each page starts from its latest image in the
+log, or from its copy on disk; every note newer than the page's LSN is
+applied in log order; the result is written and synced. Pages freed later
+in the log are skipped. Running it twice gives the same result.
+
+A page allocated for a split whose record did not survive a crash stays
+allocated but unused; a later space check can reclaim it.
+
+## Tests
+
+`crates/urdr-bufmgr/tests/btree.rs`:
+
+- **Simulation:** three tasks put, delete, get and scan keys that
+  interleave in the same leaves, with caches of 8 and 64 pages and one that
+  holds the whole tree. Each task's keys must match its own sorted map at
+  every step; the tree must survive a checkpoint and a reopen. The
+  simulator fails a run if a task awaits while it holds a latch.
+- **Depth:** 20,000 keys build a three-level tree; deleting 90% of them
+  frees leaves and keeps the rest.
+- **Crashes:** a worker puts and deletes, sometimes flushes the log and
+  sometimes checkpoints; a crash at a random moment drops, tears and
+  reorders unsynced writes, three times per seed. After each recovery the
+  tree must equal the state after some prefix of the operations that
+  includes every acknowledged one. A second sweep also fails 2% of syncs.
+  Plain `cargo test` runs 300 seeds; the nightly and release workflows run
+  10,000.

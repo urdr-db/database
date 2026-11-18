@@ -46,5 +46,6 @@ jobs:
         run: |
           cargo test --release -p urdr-wal --test crash
           cargo test --release -p urdr-storage-page --test crash
+          cargo test --release -p urdr-bufmgr --test btree crash
         env:
           URDR_SIM_RUNS: "10000"

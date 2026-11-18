@@ -1,0 +1,561 @@
+//! P0-18b B+tree tests.
+//!
+//! - A simulation suite: several tasks put, delete, get and scan keys that
+//!   interleave in one tree, over a page store on the simulated disk, with
+//!   caches from 8 pages to the whole tree. Each task's keys must match its
+//!   own sorted map at every step.
+//! - A crash suite: a worker changes the tree, sometimes makes the log
+//!   durable and sometimes checkpoints; a crash at a random moment drops,
+//!   tears and reorders unsynced writes. After recovery the tree must hold
+//!   exactly the changes of some prefix of the operations that includes
+//!   every one made durable before the crash.
+#![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
+
+use urdr_bufmgr::btree::{BTree, Trees, recover};
+use urdr_bufmgr::{BufferConfig, BufferManager, held_latches};
+use urdr_sim::{FaultConfig, Runner, Sim, SimFs, SimHandle};
+use urdr_storage_api::StorageError;
+use urdr_storage_page::PageStore;
+use urdr_wal::{Wal, WalConfig, WalError};
+
+const ROOT: &str = "/db";
+const DB: [u8; 16] = *b"btree-test-db!!!";
+
+type T = Trees<PageStore<SimFs>, SimFs>;
+
+async fn create(fs: &SimFs, root: &str, capacity: usize) -> Result<(T, BTree), String> {
+    let config = WalConfig {
+        segment_size: 1024 * 1024,
+    };
+    let wal = Rc::new(
+        Wal::create(fs.clone(), Path::new(&format!("{root}/wal")), DB, config)
+            .await
+            .map_err(|e| io_or(&e, matches!(e, WalError::Io(_))))?,
+    );
+    let store = PageStore::create_with_wal(
+        fs,
+        Path::new(&format!("{root}/data.urdr")),
+        DB,
+        Rc::clone(&wal),
+    )
+    .await
+    .map_err(|e| io_or(&e, matches!(e, StorageError::Io(_))))?;
+    let bm = BufferManager::new(
+        store,
+        Rc::clone(&wal),
+        BufferConfig {
+            capacity,
+            max_pages: 1 << 16,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let redo = wal.end_lsn();
+    let t = Trees::new(bm, wal, redo);
+    let tree = BTree::create(&t)
+        .await
+        .map_err(|e| io_or(&e, matches!(e, StorageError::Io(_))))?;
+    t.checkpoint()
+        .await
+        .map_err(|e| io_or(&e, matches!(e, StorageError::Io(_))))?;
+    Ok((t, tree))
+}
+
+async fn reopen(fs: &SimFs, root: &str, capacity: usize) -> Result<T, String> {
+    let (wal, rec) = Wal::open(fs.clone(), Path::new(&format!("{root}/wal")), DB)
+        .await
+        .map_err(|e| io_or(&e, matches!(e, WalError::Io(_))))?;
+    let wal = Rc::new(wal);
+    let store = PageStore::open_with_wal(
+        fs,
+        Path::new(&format!("{root}/data.urdr")),
+        Rc::clone(&wal),
+        &rec,
+    )
+    .await
+    .map_err(|e| io_or(&e, matches!(e, StorageError::Io(_))))?;
+    recover(&store, &rec)
+        .await
+        .map_err(|e| io_or(&e, is_io(&e)))?;
+    let bm = BufferManager::new(
+        store,
+        Rc::clone(&wal),
+        BufferConfig {
+            capacity,
+            max_pages: 1 << 16,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(Trees::new(bm, wal, rec.redo_start))
+}
+
+/// I/O errors from the simulated disk, as opposed to wrong data.
+fn is_io(e: &StorageError) -> bool {
+    match e {
+        StorageError::Io(io) => io.kind() != std::io::ErrorKind::InvalidData,
+        _ => false,
+    }
+}
+
+fn io_or(e: impl std::fmt::Display, io: bool) -> String {
+    if io {
+        format!("io: {e}")
+    } else {
+        e.to_string()
+    }
+}
+
+fn key_of(n: u64, task: u8) -> Vec<u8> {
+    // Node-ID-like keys with long shared prefixes; the task byte last, so
+    // the tasks' keys interleave across the same leaves.
+    let mut k = vec![1, 3, 7];
+    k.extend_from_slice(&n.to_be_bytes());
+    k.push(task);
+    k
+}
+
+fn value_of(n: u64, version: u64, len: usize) -> Vec<u8> {
+    let mut v = version.to_le_bytes().to_vec();
+    v.extend((0..len).map(|i| (i as u64 ^ n ^ version) as u8));
+    v
+}
+
+async fn contents(t: &T, tree: &BTree) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, StorageError> {
+    let mut all = BTreeMap::new();
+    let mut last: Option<Vec<u8>> = None;
+    let mut ordered = true;
+    tree.scan(t, &[], |k, v| {
+        if last.as_deref().is_some_and(|l| l >= k) {
+            ordered = false;
+        }
+        last = Some(k.to_vec());
+        all.insert(k.to_vec(), v.to_vec());
+        true
+    })
+    .await?;
+    if !ordered {
+        return Err(StorageError::Io(std::io::Error::other("scan out of order")));
+    }
+    Ok(all)
+}
+
+// ---------------------------------------------------------------------------
+// Simulation suite.
+
+const TASKS: u8 = 3;
+const OPS: u32 = 500;
+
+async fn worker(t: Rc<T>, tree: BTree, task: u8, h: SimHandle) -> Result<(), String> {
+    let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+    let mut version = 0u64;
+    let space = 400 + h.random_below(2000);
+    for _ in 0..OPS {
+        let n = h.random_below(space);
+        let k = key_of(n, task);
+        let roll = h.random_below(100);
+        if roll < 50 {
+            version += 1;
+            let v = value_of(n, version, h.random_below(300) as usize);
+            tree.put(&t, &k, &v)
+                .await
+                .map_err(|e| format!("put: {e}"))?;
+            model.insert(k, v);
+        } else if roll < 70 {
+            let was = tree
+                .delete(&t, &k)
+                .await
+                .map_err(|e| format!("delete: {e}"))?;
+            if was != model.remove(&k).is_some() {
+                return Err(format!("delete {k:?} returned {was}"));
+            }
+        } else if roll < 92 {
+            let got = tree.get(&t, &k).await.map_err(|e| format!("get: {e}"))?;
+            if got.as_ref() != model.get(&k) {
+                return Err(format!("get {k:?}: wrong value"));
+            }
+        } else {
+            let from = key_of(h.random_below(space), task);
+            let mut mine = Vec::new();
+            let limit = 1 + h.random_below(100) as usize;
+            tree.scan(&t, &from, |k, v| {
+                if k.last() == Some(&task) {
+                    mine.push((k.to_vec(), v.to_vec()));
+                }
+                mine.len() < limit
+            })
+            .await
+            .map_err(|e| format!("scan: {e}"))?;
+            let want: Vec<_> = model
+                .range(from.clone()..)
+                .take(limit)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            if mine != want {
+                return Err(format!(
+                    "scan from {from:?}: {} entries, want {}",
+                    mine.len(),
+                    want.len()
+                ));
+            }
+        }
+        if h.random_below(8) == 0 {
+            h.sleep(Duration::from_micros(h.random_below(30))).await;
+        }
+    }
+    // Everything the task wrote is still there.
+    for (k, v) in &model {
+        if tree.get(&t, k).await.map_err(|e| e.to_string())?.as_ref() != Some(v) {
+            return Err(format!("{k:?} lost"));
+        }
+    }
+    Ok(())
+}
+
+fn sim_workload(sim: &mut Sim, capacity: usize) -> Result<(), String> {
+    let h = sim.handle();
+    h.set_no_await_check(held_latches);
+    let fs = sim.fs();
+    let (t, tree) = h
+        .block_on(create(&fs, ROOT, capacity))
+        .map_err(|e| e.to_string())??;
+    let t = Rc::new(t);
+    let tasks: Vec<_> = (0..TASKS)
+        .map(|task| h.spawn(worker(Rc::clone(&t), tree, task, h.clone())))
+        .collect();
+    for task in tasks {
+        h.block_on(task).map_err(|e| e.to_string())??;
+    }
+    let all = h
+        .block_on(contents(&t, &tree))
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    if held_latches() != 0 {
+        return Err("latches still held".into());
+    }
+    // The tree survives a checkpoint, a clean reopen and recovery.
+    h.block_on(t.checkpoint())
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    drop(t);
+    let t = h
+        .block_on(reopen(&fs, ROOT, capacity))
+        .map_err(|e| e.to_string())??;
+    let again = h
+        .block_on(contents(&t, &tree))
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    if again != all {
+        return Err("contents changed across a reopen".into());
+    }
+    Ok(())
+}
+
+fn runs(default: u64) -> u64 {
+    std::env::var(urdr_sim::runner::RUNS_ENV)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+#[test]
+fn simulation_with_8_page_cache() {
+    Runner::new("btree_sim_8")
+        .runs(runs(40))
+        .run(|sim| sim_workload(sim, 8));
+}
+
+#[test]
+fn simulation_with_64_page_cache() {
+    Runner::new("btree_sim_64")
+        .runs(runs(40))
+        .run(|sim| sim_workload(sim, 64));
+}
+
+#[test]
+fn simulation_with_whole_tree_cached() {
+    Runner::new("btree_sim_all")
+        .runs(runs(40))
+        .run(|sim| sim_workload(sim, 1 << 16));
+}
+
+#[test]
+fn simulation_runs_are_deterministic() {
+    Runner::new("btree_sim_determinism")
+        .runs(10)
+        .check_determinism(true)
+        .run(|sim| sim_workload(sim, 8));
+}
+
+#[test]
+fn large_tree_grows_several_levels() {
+    let sim = Sim::new(3);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let (t, tree) = create(&fs, ROOT, 32).await.unwrap();
+            let mut model = BTreeMap::new();
+            for n in 0..20_000u64 {
+                let k = key_of(n.wrapping_mul(7919) % 20_000, 0);
+                let v = value_of(n, 1, 200);
+                tree.put(&t, &k, &v).await.unwrap();
+                model.insert(k, v);
+            }
+            assert_eq!(contents(&t, &tree).await.unwrap(), model);
+            // Inner pages split too: the root is two levels above the leaves.
+            let level = t.buffers().read(tree.root(), |b| b[40]).await.unwrap();
+            assert!(level >= 2, "root level {level}");
+            // Delete most keys: emptied leaves are freed and the rest stay.
+            let keys: Vec<_> = model.keys().cloned().collect();
+            for k in keys.iter().filter(|k| k[10] % 10 != 0) {
+                assert!(tree.delete(&t, k).await.unwrap());
+                model.remove(k);
+            }
+            assert_eq!(contents(&t, &tree).await.unwrap(), model);
+            for (k, v) in &model {
+                assert_eq!(tree.get(&t, k).await.unwrap().as_ref(), Some(v));
+            }
+            assert!(t.buffers().stats().evictions > 0);
+        })
+        .unwrap();
+}
+
+#[test]
+fn oversized_entry_is_an_error() {
+    let sim = Sim::new(4);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let (t, tree) = create(&fs, ROOT, 16).await.unwrap();
+            let err = tree.put(&t, b"k", &vec![0u8; 2000]).await.unwrap_err();
+            assert!(matches!(err, StorageError::Io(ref e) if e.kind() == std::io::ErrorKind::InvalidInput));
+            assert_eq!(tree.get(&t, b"k").await.unwrap(), None);
+        })
+        .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Crash suite.
+
+#[derive(Debug, Clone)]
+enum Op {
+    Put(Vec<u8>, Vec<u8>),
+    Del(Vec<u8>),
+}
+
+#[derive(Default)]
+struct Model {
+    base: BTreeMap<Vec<u8>, Vec<u8>>,
+    ops: Vec<Op>,
+    acked: usize,
+}
+
+fn apply(state: &mut BTreeMap<Vec<u8>, Vec<u8>>, op: &Op) {
+    match op {
+        Op::Put(k, v) => {
+            state.insert(k.clone(), v.clone());
+        }
+        Op::Del(k) => {
+            state.remove(k);
+        }
+    }
+}
+
+const CRASH_CAPACITY: usize = 16;
+const CYCLES: u32 = 3;
+
+fn crash_cycle(sim: &Sim, t: T, tree: BTree, model: &Rc<RefCell<Model>>) -> Result<(), String> {
+    let h = sim.handle();
+    let t = Rc::new(t);
+    {
+        let (t, model, h2) = (Rc::clone(&t), Rc::clone(model), h.clone());
+        h.spawn(async move {
+            let mut version = 0u64;
+            loop {
+                let roll = h2.random_below(100);
+                let n = h2.random_below(600);
+                let k = key_of(n, 0);
+                if roll < 60 {
+                    version += 1;
+                    let v = value_of(n, version, h2.random_below(200) as usize);
+                    if tree.put(&t, &k, &v).await.is_err() {
+                        return;
+                    }
+                    model.borrow_mut().ops.push(Op::Put(k, v));
+                } else if roll < 85 {
+                    if tree.delete(&t, &k).await.is_err() {
+                        return;
+                    }
+                    model.borrow_mut().ops.push(Op::Del(k));
+                } else if roll < 97 {
+                    let n = model.borrow().ops.len();
+                    if t.flush_log().await.is_err() {
+                        return;
+                    }
+                    model.borrow_mut().acked = n;
+                } else {
+                    let n = model.borrow().ops.len();
+                    if t.checkpoint().await.is_err() {
+                        return;
+                    }
+                    model.borrow_mut().acked = n;
+                }
+                if h2.random_below(4) == 0 {
+                    h2.sleep(Duration::from_micros(h2.random_below(100))).await;
+                }
+            }
+        });
+    }
+    let run = Duration::from_micros(h.random_below(40_000));
+    h.run_for(run).map_err(|e| e.to_string())?;
+    drop(t);
+    sim.crash();
+    Ok(())
+}
+
+fn retry<V, Fut>(sim: &Sim, op: impl Fn() -> Fut) -> Result<V, String>
+where
+    Fut: std::future::Future<Output = Result<V, String>>,
+{
+    let h = sim.handle();
+    for _ in 0..20 {
+        match h.block_on(op()).map_err(|e| e.to_string())? {
+            Ok(v) => return Ok(v),
+            Err(e) if e.starts_with("io:") => sim.crash(),
+            Err(e) => return Err(e),
+        }
+    }
+    Err("too many I/O failures".into())
+}
+
+fn crash_workload(sim: &mut Sim) -> Result<(), String> {
+    sim.handle().set_no_await_check(held_latches);
+    let fs = sim.fs();
+    // A database whose creation failed was never acknowledged: start again
+    // in a fresh directory.
+    let mut created = None;
+    for attempt in 0..20 {
+        let root = format!("{ROOT}{attempt}");
+        match sim
+            .handle()
+            .block_on(create(&fs, &root, CRASH_CAPACITY))
+            .map_err(|e| e.to_string())?
+        {
+            Ok(db) => {
+                created = Some((root, db));
+                break;
+            }
+            Err(e) if e.starts_with("io:") => sim.crash(),
+            Err(e) => return Err(e),
+        }
+    }
+    let (root, (t, tree)) = created.ok_or("too many I/O failures creating the database")?;
+    let model = Rc::new(RefCell::new(Model::default()));
+    crash_cycle(sim, t, tree, &model)?;
+    for cycle in 0..CYCLES {
+        let t = retry(sim, || {
+            let (fs, root) = (fs.clone(), root.clone());
+            async move { reopen(&fs, &root, CRASH_CAPACITY).await }
+        })
+        .map_err(|e| format!("cycle {cycle}: recovery failed: {e}"))?;
+        let found = sim
+            .handle()
+            .block_on(contents(&t, &tree))
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("cycle {cycle}: scan after recovery: {e}"))?;
+        {
+            let m = model.borrow();
+            let mut state = m.base.clone();
+            let mut ok = false;
+            for (n, op) in m.ops.iter().enumerate() {
+                if n >= m.acked && state == found {
+                    ok = true;
+                    break;
+                }
+                apply(&mut state, op);
+            }
+            if !ok && state != found {
+                return Err(format!(
+                    "cycle {cycle}: recovered tree matches no prefix of the {} operations that includes the {} acknowledged",
+                    m.ops.len(),
+                    m.acked
+                ));
+            }
+        }
+        for (k, v) in &found {
+            let got = sim
+                .handle()
+                .block_on(tree.get(&t, k))
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            if got.as_ref() != Some(v) {
+                return Err(format!("cycle {cycle}: get disagrees with scan for {k:?}"));
+            }
+        }
+        {
+            let mut m = model.borrow_mut();
+            m.base = found;
+            m.ops.clear();
+            m.acked = 0;
+        }
+        crash_cycle(sim, t, tree, &model)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn tree_survives_crashes() {
+    Runner::new("btree_survives_crashes")
+        .runs(runs(300))
+        .faults(FaultConfig::default())
+        .run(crash_workload);
+}
+
+#[test]
+fn tree_survives_failed_syncs() {
+    Runner::new("btree_survives_failed_syncs")
+        .runs(runs(300) / 5)
+        .faults(FaultConfig {
+            sync_error: 0.02,
+            ..FaultConfig::default()
+        })
+        .run(crash_workload);
+}
+
+#[test]
+fn tree_crash_runs_are_deterministic() {
+    Runner::new("btree_crash_runs_are_deterministic")
+        .runs(10)
+        .check_determinism(true)
+        .run(crash_workload);
+}
+
+#[test]
+fn changes_on_both_sides_of_a_checkpoint_survive_a_crash() {
+    let sim = Sim::new(5);
+    let fs = sim.fs();
+    let tree = sim
+        .handle()
+        .block_on(async {
+            let (t, tree) = create(&fs, ROOT, 16).await.unwrap();
+            tree.put(&t, b"a", b"1").await.unwrap();
+            t.checkpoint().await.unwrap();
+            tree.put(&t, b"b", b"2").await.unwrap();
+            t.flush_log().await.unwrap();
+            tree
+        })
+        .unwrap();
+    sim.crash();
+    let t = sim
+        .handle()
+        .block_on(reopen(&fs, ROOT, 16))
+        .unwrap()
+        .unwrap();
+    let all = sim.handle().block_on(contents(&t, &tree)).unwrap().unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(BTree::open(tree.root()), tree);
+}
