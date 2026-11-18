@@ -24,7 +24,7 @@ mod txn;
 mod undo;
 mod vtree;
 
-pub use db::{DATA_FILE, Database, DbConfig, META_ROOT, Store};
+pub use db::{DATA_FILE, Database, DbConfig, META_ROOT, Store, yield_now};
 pub use error::{Result, TxnError};
 pub use txn::{Snapshot, Txn};
 pub use vtree::{VERSION_HEADER, VTree, prefix_end};

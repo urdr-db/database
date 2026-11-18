@@ -1,8 +1,27 @@
 //! XML node encoding with stable ORDPATH-style node IDs, name pool and document storage.
 //!
 //! Layer: 4. See `ARCHITECTURE.md` for what this crate may depend on.
+//!
+//! - [`ordpath`]: node labels whose byte order is document order (P1-11).
+//! - [`NodeStore`]: documents stored as chunks of records in versioned
+//!   B+trees, with a chunk directory keyed by label (P1-12, decision 25).
+//! - [`StoredDocument`]: a document read for one snapshot; implements
+//!   [`urdr_xdm::TreeSource`] and gives back the exact parser events it was
+//!   stored from (invariant 21).
+//!
+//! `docs/storage/nodestore.md` describes the layout.
 #![forbid(unsafe_code)]
 
+mod build;
+mod doc;
+mod error;
+mod names;
 pub mod ordpath;
+pub mod record;
+mod store;
 
+pub use doc::StoredDocument;
+pub use error::{NodeStoreError, Result};
+pub use names::Name;
 pub use ordpath::{OrdPath, OrdPathError};
+pub use store::{CHUNK_TARGET, DocStats, NodeStore, PART_SIZE};

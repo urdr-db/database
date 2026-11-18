@@ -1080,6 +1080,14 @@ name = "urdr-nodestore"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "urdr-bufmgr",
+ "urdr-io",
+ "urdr-sim",
+ "urdr-storage-api",
+ "urdr-txn",
+ "urdr-wal",
+ "urdr-xdm",
+ "urdr-xml-parse",
 ]
 
 [[package]]

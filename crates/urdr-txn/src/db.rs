@@ -135,7 +135,9 @@ impl Future for YieldNow {
     }
 }
 
-pub(crate) fn yield_now() -> impl Future<Output = ()> {
+/// Lets other tasks on the executor run once. Used to wait for another
+/// task to finish a step without a lock that would be held across awaits.
+pub fn yield_now() -> impl Future<Output = ()> {
     YieldNow(false)
 }
 

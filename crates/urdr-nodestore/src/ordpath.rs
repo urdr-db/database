@@ -223,7 +223,8 @@ impl OrdPath {
     #[must_use]
     pub fn is_parent_of(&self, other: &Self) -> bool {
         self.is_ancestor_of(other)
-            && decode_ordinal(&other.0[self.0.len()..]).is_ok_and(|(_, l)| self.0.len() + l == other.0.len())
+            && decode_ordinal(&other.0[self.0.len()..])
+                .is_ok_and(|(_, l)| self.0.len() + l == other.0.len())
     }
 
     /// Compares in document order (the same as [`Ord`]).
@@ -302,8 +303,14 @@ mod tests {
 
     #[test]
     fn bad_bytes_are_rejected() {
-        assert_eq!(OrdPath::from_bytes(&[0xFF]), Err(OrdPathError::BadTag(0xFF)));
-        assert_eq!(OrdPath::from_bytes(&[0xC1, 0]), Err(OrdPathError::Truncated));
+        assert_eq!(
+            OrdPath::from_bytes(&[0xFF]),
+            Err(OrdPathError::BadTag(0xFF))
+        );
+        assert_eq!(
+            OrdPath::from_bytes(&[0xC1, 0]),
+            Err(OrdPathError::Truncated)
+        );
         assert!(OrdPath::from_bytes(&[0x81, 0x3F, 0xFF]).is_ok());
     }
 
