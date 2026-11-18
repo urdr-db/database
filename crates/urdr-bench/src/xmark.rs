@@ -16,6 +16,8 @@
 
 use std::io::{self, Write};
 
+use crate::rng::Rng;
+
 /// Element counts at scale factor 1.0, as in `xmlgen`.
 const REGIONS: [(&str, u64); 6] = [
     ("africa", 550),
@@ -353,38 +355,6 @@ const SHIPPING: &[&str] = &[
     "Buyer pays fixed shipping charges",
     "See description for charges",
 ];
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, n: u64) -> u64 {
-        if n == 0 {
-            0
-        } else {
-            ((u128::from(self.next()) * u128::from(n)) >> 64) as u64
-        }
-    }
-
-    fn range(&mut self, lo: u64, hi: u64) -> u64 {
-        lo + self.below(hi - lo + 1)
-    }
-
-    fn chance(&mut self, percent: u64) -> bool {
-        self.below(100) < percent
-    }
-
-    fn pick<'a>(&mut self, list: &[&'a str]) -> &'a str {
-        list[self.below(list.len() as u64) as usize]
-    }
-}
 
 fn scaled(base: u64, scale: f64) -> u64 {
     ((base as f64 * scale).round() as u64).max(1)

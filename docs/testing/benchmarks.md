@@ -1,6 +1,6 @@
 # Benchmarks (`urdr-bench`)
 
-`urdr-bench` holds the XMark document generator and the criterion benchmarks. It implements work package P0-06.
+`urdr-bench` holds the benchmark data generators and the criterion benchmarks. It implements work packages P0-06 (XMark) and P1-30 (dictionary and TEI data).
 
 ## XMark documents
 
@@ -11,6 +11,32 @@ cargo run --release -p urdr-bench --bin urdr-xmark -- 0.1 xmark-0.1.xml
 ```
 
 Benchmarks generate their documents on first use under `target/tmp/xmark/`.
+
+## Dictionary and TEI corpora
+
+`urdr_bench::dict::generate` and `urdr_bench::tei::generate` write the data sets for the dictionary and TEI workloads in `docs/benchmarks.md`, at any size from 1 MB to 1 GB. Both use a fixture from `testdata/fixtures/` as a template:
+
+- **Markup comes from the fixture.** The dictionary copies the markup of the Haller fixture's 55 sub-entries (`form`, `lemma`, `usg`, `example`, `variant` and the rest, with their nesting and indentation). The TEI corpus copies the Sermo edition: its `teiHeader`, the Latin `div` with `pb` milestones and `quote`s inside paragraphs, and the parallel Czech `div`.
+- **Every word is made up.** Words are built from Czech-, Latin- or English-like syllables, chosen by the `xml:lang` in effect, with about the same length and letter case as the word they replace. No fixture text ends up in generated data. Labels and punctuation (`usg`, `gramGrp`, `pc`, `source`) are copied, as they are a small closed set in the real data too.
+- **Ratios match the fixtures.** Templates are drawn in rounds that use each one once, so element and text ratios stay close to the fixture's even at 1 MB. At 1 GB every checked ratio is within 0.1%.
+- **Files are split like the real data.** The dictionary is written as files of 17 entries (`dict-000001.xml`, …), each with the fixture's prolog, with entries numbered across the corpus. The TEI corpus is one edition per file (`tei-000001.xml`, …).
+- **Headwords are unique.** The first lemma of each sub-entry is a headword whose accent-free form is unique in the corpus and is stored in the `search` attributes, so an accent-insensitive lookup finds exactly one sub-entry, as on the real site. `pb` milestones are renumbered as folios (`12v`, `13r`, …).
+- **Output depends only on the seed.** A smaller corpus is the start of a larger one with the same seed; only its last file may be cut short.
+
+| Corpus | 1 GB | Generated in |
+| --- | --- | --- |
+| Dictionary | 5,827 files, 99,000 entries, 29.1 million elements (9.5 million `lemma`), 329 MB of text | about 7 s |
+| TEI | 24,924 editions, 4.2 million elements, 869 MB of text | about 12 s |
+
+```sh
+cargo run --release -p urdr-bench --bin urdr-datagen -- dict 1GB target/data/dict-1g
+cargo run --release -p urdr-bench --bin urdr-datagen -- tei 100MB target/data/tei-100m --seed 7
+cargo run --release -p urdr-bench --bin urdr-datagen -- stats dict target/data/dict-1g
+```
+
+Sizes use decimal units (1 MB is 10^6 bytes). `stats` parses every file and prints each ratio next to the fixture's: elements per KB, text share, attributes per element, and the share of every element name that makes up at least 1% of the fixture. It exits with an error if any ratio is more than 5% off. Benchmarks get a corpus with `urdr_bench::corpus_dir`, which generates it on first use.
+
+The tests in `crates/urdr-bench/tests/corpora.rs` check both corpora at 1 MB and 10 MB: every file parses, all ratios are within 5%, output is deterministic and prefix-stable, headword keys are unique, and the TEI `div`s and folios are in order.
 
 ## Running benchmarks
 
