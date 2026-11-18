@@ -41,3 +41,10 @@ jobs:
         env:
           # Tests that need fetched test data fail instead of skipping.
           URDR_REQUIRE_TESTDATA: "1"
+      # The storage crash sweeps from simulation.yml, on every platform.
+      - name: Storage crash simulation, 10,000 seeds
+        run: |
+          cargo test --release -p urdr-wal --test crash
+          cargo test --release -p urdr-storage-page --test crash
+        env:
+          URDR_SIM_RUNS: "10000"

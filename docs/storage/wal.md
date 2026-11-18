@@ -150,7 +150,8 @@ failed sync is fatal, so the process "dies" and recovers.
 
 Plain `cargo test`, and so every pull request, runs 1,000 seeds
 (`URDR_SIM_RUNS` overrides it). The nightly simulation workflow
-(`.github/workflows/simulation.yml`) runs 10,000 seeds per platform in
+(`.github/workflows/simulation.yml`) runs 10,000 seeds on Linux, and the
+release workflow (`release.yml`) runs them on Linux, macOS and Windows, in
 release mode:
 `URDR_SIM_RUNS=10000 cargo test --release -p urdr-wal --test crash`.
 A failure prints its seed; `URDR_SIM_SEED=<seed>` replays it exactly.

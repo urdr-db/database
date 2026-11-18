@@ -152,4 +152,5 @@ an insert needs contiguous room.
   after some prefix of the operations that includes every acknowledged
   one, and no page may read back data it never held. A second sweep also
   fails 2% of syncs. Plain `cargo test` runs 500 seeds; the nightly
-  simulation workflow runs 10,000 per platform.
+  simulation workflow runs 10,000 on Linux, and the release workflow runs
+  10,000 on Linux, macOS and Windows.
