@@ -882,6 +882,7 @@ dependencies = [
  "io-uring",
  "libc",
  "urdr-io",
+ "windows-sys",
 ]
 
 [[package]]
