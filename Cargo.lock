@@ -1010,6 +1010,9 @@ dependencies = [
  "criterion",
  "quick-xml",
  "serde_json",
+ "urdr-bufmgr",
+ "urdr-storage-api",
+ "urdr-storage-mem",
 ]
 
 [[package]]

@@ -16,8 +16,15 @@ quick-xml = "0.41.0"
 serde_json = "1.0.154"
 
 [dev-dependencies]
+urdr-bufmgr = { path = "../urdr-bufmgr" }
+urdr-storage-api = { path = "../urdr-storage-api" }
+urdr-storage-mem = { path = "../urdr-storage-mem" }
 criterion = { version = "0.7.0", default-features = false, features = ["cargo_bench_support"] }
 
 [[bench]]
 name = "parse"
+harness = false
+
+[[bench]]
+name = "bufmgr"
 harness = false

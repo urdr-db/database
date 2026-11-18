@@ -30,6 +30,8 @@ jobs:
         run: cargo bench -p urdr-bench --bench parse
         env:
           URDR_BENCH_SCALES: "0.01,0.1,1"
+      - name: Run buffer manager benchmark
+        run: cargo bench -p urdr-bench --bench bufmgr
       - name: Collect results
         run: |
           export URDR_BENCH_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
