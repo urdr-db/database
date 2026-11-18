@@ -16,7 +16,7 @@ Packages can run in parallel unless a dependency is listed. Packages marked **re
 | ID | Question | Status |
 | --- | --- | --- |
 | D1-1 | How nodes are laid out in pages | Decided (decision 25): documents stored as compact chunks of consecutive nodes in document order; every node keeps its ORDPATH ID, and a per-document chunk directory maps ID ranges to chunks |
-| D1-2 | Where old versions live for MVCC | Pending; recommended: newest version in place, older versions in an undo chain |
+| D1-2 | Where old versions live for MVCC | Decided (decision 26): the newest version of each record (a node chunk, a directory entry, an index entry) stays in place; older versions sit in an undo chain behind it, removed by garbage collection once no snapshot needs them |
 | D1-3 | How the evaluator runs queries | Pending; recommended: lazy iterator interpreter over a logical plan |
 | D1-4 | Build order | Pending; recommended: a thin end-to-end slice first, then widen |
 
@@ -63,8 +63,8 @@ These packages need no storage: the evaluator runs on in-memory trees first, so 
 Every package here is **review** (`urdr-txn`, `urdr-nodestore`).
 
 ### P1-10 Transaction manager
-- **Crate:** `urdr-txn`. **Depends on:** D1-2. **Review.**
-- **Do:** begin, commit and abort with snapshot isolation by default and serializable (SSI) opt-in; commit timestamps through the WAL with group commit; version visibility; write-write conflict detection; garbage collection of versions no snapshot can see; time, randomness and scheduling from `urdr-sim` sources.
+- **Crate:** `urdr-txn`. **Review.**
+- **Do:** begin, commit and abort with snapshot isolation by default and serializable (SSI) opt-in; commit timestamps through the WAL with group commit; undo chains (decision 26) with version visibility per snapshot; write-write conflict detection; garbage collection of versions no snapshot can see; time, randomness and scheduling from `urdr-sim` sources.
 - **Done when:** an isolation checker (Elle-style history analysis) run under `urdr-sim` finds no snapshot-isolation anomalies in 10,000 seeds, and no serializability anomalies for SSI transactions; a crash suite shows committed transactions survive and uncommitted ones vanish; readers never wait for writers in a concurrency test.
 
 ### P1-11 ORDPATH node IDs
