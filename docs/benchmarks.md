@@ -19,8 +19,20 @@ Reference machine: 8 cores, NVMe SSD, 16 GB RAM. Targets are p99 with a warm cac
 | Fetch one entry and serialize to JSON or XML | under 10 ms |
 | Text of one folio between two `pb` milestones | under 20 ms |
 | Latin passage plus its Czech translation (parallel `div`) | under 20 ms |
+| Lookup on any element or attribute path never declared as an index (automatic path index) | under 50 ms at p95 |
 | Same lookups with a cold cache | under 100 ms |
 | Server resident memory with the 1 GB data set loaded | under 2 GB |
 | Any query above | no full collection scan (checked with `EXPLAIN`) |
+
+## Comparison with the current MySQL site (from Phase 1)
+
+najdislovo.cz today stores values extracted from the XML at import time in MySQL columns with B-tree indexes. Urdr must match that on the site's real searches.
+
+- **Workload:** each SQL query the site sends, paired with an equivalent XQuery. Each pair must return the same entries; the pairs are the `najdislovo` workload in `urdr-bench`.
+- **Setup:** MySQL 8 with the site's real schema and import script, and Urdr with default settings (automatic path index on), both on the reference machine with the same 1 GB dictionary.
+- **Measured:** median, p95 and p99 per query; warm and cold cache; one user and 50 concurrent users; disk size; import time.
+- **Target:** for every paired query, Urdr's median and p95 are no worse than MySQL's in every mode.
+
+The job runs nightly and publishes its results next to the other benchmarks.
 
 A regression of more than 5% on any row blocks merge once the row is green.

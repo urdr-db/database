@@ -27,3 +27,4 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 21 | Lemmatization engine | Lemmatizer written in Rust with pluggable word lists (Czech and Latin first); no C++ dependency; dictionary data licenses checked per list |
 | 22 | Lemmatization timing | Lemma search on dictionary headwords in Phase 2; lemmatized full-text search in Phase 3 |
 | 23 | Real test data | The Haller dictionary sample and the CC BY 4.0 *Sermo de die iudicii* edition are committed in `testdata/fixtures/` |
+| 24 | Indexing default | Every element and attribute path indexed automatically (exact and accent-folded values), opt-out per collection; declared indexes for typed, composite and computed keys; target is to match the current MySQL site on its real queries |
