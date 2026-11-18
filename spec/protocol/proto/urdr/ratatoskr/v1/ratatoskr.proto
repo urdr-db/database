@@ -1,0 +1,319 @@
+// Ratatoskr wire protocol, major version 1: message bodies.
+//
+// Licensed under Apache-2.0 (see spec/LICENSE).
+//
+// Each frame carries exactly one of the messages below; the frame's type byte
+// (see FrameType) says which one. The frame header itself is not protobuf and
+// is described in spec/protocol/README.md.
+//
+// Rules for evolving this file within major version 1 (additive only):
+// - never renumber, retype or reuse a field number or enum value; use `reserved`;
+// - new fields, messages, enum values and frame types are allowed in a minor version;
+// - every message's fields are declared in field-number order, and a oneof is
+//   always the last member of its message, so that every conforming encoder
+//   produces the same bytes (the shared test vectors rely on this);
+// - `map<>` fields are not used: their wire order is unspecified.
+
+syntax = "proto3";
+
+package urdr.ratatoskr.v1;
+
+// The value of the frame header's type byte. Values fit in a u8.
+enum FrameType {
+  FRAME_TYPE_UNSPECIFIED = 0;
+
+  // Session (request id 0).
+  FRAME_TYPE_HELLO = 1;           // client -> server
+  FRAME_TYPE_WELCOME = 2;         // server -> client
+  FRAME_TYPE_AUTH_START = 3;      // client -> server
+  FRAME_TYPE_AUTH_CHALLENGE = 4;  // server -> client
+  FRAME_TYPE_AUTH_RESPONSE = 5;   // client -> server
+  FRAME_TYPE_READY = 6;           // server -> client
+  FRAME_TYPE_GOODBYE = 7;         // either direction
+
+  // Query (request id chosen by the client).
+  FRAME_TYPE_EXECUTE = 16;        // client -> server
+  FRAME_TYPE_RESULT_CHUNK = 17;   // server -> client
+  FRAME_TYPE_RESULT_END = 18;     // server -> client
+  FRAME_TYPE_CANCEL = 19;         // client -> server
+
+  // 20-31 reserved for Prepare, Cursor and other query messages.
+  // 32-47 reserved for transactions (Begin, Commit, Rollback).
+  // 48-63 reserved for resources (Store, Retrieve, Delete, List).
+  // 64-95 reserved for admin commands.
+  // 96-111 reserved for change streams (Subscribe, Event).
+
+  FRAME_TYPE_ERROR = 127;         // server -> client
+}
+
+// ---------------------------------------------------------------------------
+// Session
+// ---------------------------------------------------------------------------
+
+message ProtocolVersion {
+  uint32 major = 1;
+  uint32 minor = 2;
+}
+
+// First frame on every connection, sent by the client with request id 0.
+message Hello {
+  // One entry per supported major version, carrying the highest minor version
+  // supported for that major.
+  repeated ProtocolVersion versions = 1;
+  // Client library name, for example "@urdr/client".
+  string client_name = 2;
+  // Client library version, for example "0.1.0".
+  string client_version = 3;
+  // Largest frame payload, in bytes, the client accepts. 0 means the default
+  // (16 MiB).
+  uint32 max_frame_size = 4;
+}
+
+// The server's answer to Hello, with request id 0.
+message Welcome {
+  // The version chosen for this connection.
+  ProtocolVersion version = 1;
+  // Server product name, "urdr".
+  string server_name = 2;
+  // Server version, for example "0.1.0".
+  string server_version = 3;
+  // Query languages and versions the server accepts, named as in QT3 spec
+  // dependencies, for example "XP31", "XQ31".
+  repeated string languages = 4;
+  // Optional features the server supports, named as in QT3 feature
+  // dependencies, for example "higherOrderFunctions", "schemaAware".
+  repeated string features = 5;
+  // Authentication mechanisms the client may use, in server preference
+  // order, for example "SCRAM-SHA-256-PLUS", "SCRAM-SHA-256", "TOKEN".
+  repeated string auth_mechanisms = 6;
+  // Largest frame payload, in bytes, the server accepts. 0 means the default
+  // (16 MiB).
+  uint32 max_frame_size = 7;
+}
+
+// Starts authentication (SASL-style exchange).
+message AuthStart {
+  // One of Welcome.auth_mechanisms.
+  string mechanism = 1;
+  // Mechanism-specific first message: the SCRAM client-first-message, or the
+  // token for TOKEN.
+  bytes initial_response = 2;
+}
+
+// A server challenge in a multi-step mechanism (SCRAM server-first-message).
+message AuthChallenge {
+  bytes data = 1;
+}
+
+// The client's answer to AuthChallenge (SCRAM client-final-message).
+message AuthResponse {
+  bytes data = 1;
+}
+
+// Authentication succeeded; the connection accepts query messages.
+message Ready {
+  // Mechanism-specific final data (SCRAM server-final-message), which the
+  // client must verify. Empty for TOKEN.
+  bytes final_data = 1;
+  // The authenticated user name.
+  string user = 2;
+  // Opaque server-assigned id for logs and support.
+  string session_id = 3;
+}
+
+enum GoodbyeReason {
+  GOODBYE_REASON_UNSPECIFIED = 0;
+  // The sender is closing normally.
+  GOODBYE_REASON_NORMAL = 1;
+  // The server is shutting down.
+  GOODBYE_REASON_SHUTDOWN = 2;
+  // The connection was idle for too long.
+  GOODBYE_REASON_IDLE_TIMEOUT = 3;
+  // The peer violated the protocol; an Error frame precedes this one.
+  GOODBYE_REASON_PROTOCOL_ERROR = 4;
+}
+
+// Announces that the sender will close the connection. Either side may send
+// it, with request id 0.
+message Goodbye {
+  GoodbyeReason reason = 1;
+  string message = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Query
+// ---------------------------------------------------------------------------
+
+enum QueryLanguage {
+  // Treated as QUERY_LANGUAGE_XQUERY.
+  QUERY_LANGUAGE_UNSPECIFIED = 0;
+  QUERY_LANGUAGE_XQUERY = 1;
+  QUERY_LANGUAGE_XPATH = 2;
+  // Reserved for XSLT 3.0 (Phase 2).
+  QUERY_LANGUAGE_XSLT = 3;
+}
+
+enum OutputMethod {
+  // Treated as OUTPUT_METHOD_XML.
+  OUTPUT_METHOD_UNSPECIFIED = 0;
+  OUTPUT_METHOD_XML = 1;
+  OUTPUT_METHOD_JSON = 2;
+  OUTPUT_METHOD_ADAPTIVE = 3;
+  OUTPUT_METHOD_TEXT = 4;
+  OUTPUT_METHOD_HTML = 5;
+  OUTPUT_METHOD_XHTML = 6;
+}
+
+// A parameter from XSLT and XQuery Serialization 3.1, for example
+// name "indent", value "yes".
+message SerializationParameter {
+  string name = 1;
+  string value = 2;
+}
+
+message OutputOptions {
+  OutputMethod method = 1;
+  // Applied in order; a later parameter overrides an earlier one with the
+  // same name. Parameters set in the query prolog take precedence.
+  repeated SerializationParameter parameters = 2;
+}
+
+// An atomic value given by its type and lexical form, for types without a
+// dedicated ValueItem case, for example type_name "xs:date",
+// lexical "2026-11-18".
+message TypedAtomic {
+  // An xs: or user-defined atomic type as an EQName or prefixed name.
+  string type_name = 1;
+  string lexical = 2;
+}
+
+// One item of a value bound to an external variable.
+message ValueItem {
+  oneof kind {
+    // xs:string
+    string string = 1;
+    // xs:integer within the signed 64-bit range; larger values use atomic.
+    sint64 integer = 2;
+    // xs:double
+    double double = 3;
+    // xs:boolean
+    bool boolean = 4;
+    // Any other atomic type.
+    TypedAtomic atomic = 5;
+    // A well-formed XML document, bound as a document node. Parsed under the
+    // same security limits as stored documents.
+    string xml = 6;
+    // A JSON text, bound as by fn:parse-json (map, array or atomic).
+    string json = 7;
+  }
+}
+
+// A sequence of items; an empty list is the empty sequence.
+message Value {
+  repeated ValueItem items = 1;
+}
+
+message ExternalVariable {
+  // Namespace URI of the variable name; empty for no namespace.
+  string namespace_uri = 1;
+  string local_name = 2;
+  Value value = 3;
+}
+
+// Runs a query. The frame's request id identifies this request; the server
+// answers with zero or more ResultChunk frames followed by exactly one
+// ResultEnd or Error frame with the same request id.
+message Execute {
+  string query = 1;
+  QueryLanguage language = 2;
+  // Language version, for example "3.1". Empty means the server default. A
+  // version declaration in the query prolog takes precedence.
+  string language_version = 3;
+  repeated ExternalVariable variables = 4;
+  OutputOptions output = 5;
+  // Server-side time limit in milliseconds; 0 means the server default.
+  uint32 timeout_ms = 6;
+}
+
+enum ItemKind {
+  ITEM_KIND_UNSPECIFIED = 0;
+  ITEM_KIND_DOCUMENT = 1;
+  ITEM_KIND_ELEMENT = 2;
+  ITEM_KIND_ATTRIBUTE = 3;
+  ITEM_KIND_TEXT = 4;
+  ITEM_KIND_COMMENT = 5;
+  ITEM_KIND_PROCESSING_INSTRUCTION = 6;
+  ITEM_KIND_NAMESPACE = 7;
+  ITEM_KIND_ATOMIC = 8;
+  ITEM_KIND_MAP = 9;
+  ITEM_KIND_ARRAY = 10;
+  ITEM_KIND_FUNCTION = 11;
+}
+
+// One result item, or a piece of one.
+message ResultItem {
+  ItemKind kind = 1;
+  // For atomic values, the type as a prefixed name, for example "xs:integer".
+  // Empty for other kinds.
+  string type_name = 2;
+  // The item serialized with the requested output method, UTF-8 encoded
+  // unless the encoding parameter says otherwise.
+  bytes data = 3;
+  // True if this is not the last piece of the item: the next ResultItem
+  // (in this chunk or the next one for the same request) continues it. Lets
+  // items larger than the frame size limit be streamed.
+  bool continued = 4;
+}
+
+// A batch of result items, in result order.
+message ResultChunk {
+  repeated ResultItem items = 1;
+}
+
+// The query finished successfully. Last frame for the request.
+message ResultEnd {
+  // Number of items in the result.
+  uint64 item_count = 1;
+  // Server-side execution time in microseconds.
+  uint64 elapsed_micros = 2;
+}
+
+// Asks the server to stop the request whose id is in this frame's header.
+// The server ends that request with an Error frame (urdr:CANC0001), or does
+// nothing if the request already finished. Cancel itself gets no answer.
+message Cancel {
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+// A position range in query source. Lines and columns start at 1; columns
+// count Unicode code points. An all-zero span means "unknown".
+message SourceSpan {
+  // URI of the module the span is in; empty for the main module.
+  string module_uri = 1;
+  uint32 start_line = 2;
+  uint32 start_column = 3;
+  uint32 end_line = 4;
+  uint32 end_column = 5;
+}
+
+// Ends a request (request id > 0) or reports a connection-level problem
+// (request id 0). Connection-level errors are followed by Goodbye when fatal.
+message Error {
+  // Namespace URI of the error code, for example
+  // "http://www.w3.org/2005/xqt-errors" for W3C errors or
+  // "urn:urdr:errors" for Urdr's own.
+  string namespace_uri = 1;
+  // Conventional prefix for display: "err" or "urdr".
+  string prefix = 2;
+  // Local part of the code, for example "XPST0003".
+  string local_name = 3;
+  // Human-readable description.
+  string message = 4;
+  // Where in the query the error was raised, when known.
+  SourceSpan span = 5;
+  // True if the server will close the connection after this frame.
+  bool fatal = 6;
+}
