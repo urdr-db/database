@@ -13,6 +13,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 urdr-xq-analyze = { path = "../crates/urdr-xq-analyze" }
 urdr-xq-syntax = { path = "../crates/urdr-xq-syntax" }
+urdr-xml-parse = { path = "../crates/urdr-xml-parse" }
 
 # Keep the fuzz crate out of the main workspace.
 [workspace]
@@ -28,6 +29,13 @@ bench = false
 [[bin]]
 name = "xq_parser"
 path = "fuzz_targets/xq_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xml_parser"
+path = "fuzz_targets/xml_parser.rs"
 test = false
 doc = false
 bench = false

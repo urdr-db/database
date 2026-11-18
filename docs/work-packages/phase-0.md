@@ -79,6 +79,7 @@ Packages can run in parallel unless a dependency is listed. Each package lists t
 - **Crate:** `urdr-xml-parse`
 - **Do:** streaming parser on `quick-xml` with namespace resolution, well-formedness errors, DTD handling with expansion and depth limits, no external entity resolution by default.
 - **Done when:** the W3C XML conformance suite's well-formedness cases pass at 95%+; XXE and billion-laughs corpus is rejected.
+- **Notes:** events keep entity references, CDATA sections and the DOCTYPE (decision D16, invariant 21). The suite comes from `scripts/fetch-xmlconf.sh`.
 
 ## Storage lane
 
