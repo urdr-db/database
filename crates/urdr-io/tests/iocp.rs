@@ -11,7 +11,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::Thread;
 
 use urdr_io::testsuite::Harness;
-use urdr_io::{DirectIo, File, Fs, IoBuf, OpenOptions, IocpFs};
+use urdr_io::{DirectIo, File, Fs, IoBuf, IocpFs, OpenOptions};
 
 struct ThreadWaker(Thread);
 
