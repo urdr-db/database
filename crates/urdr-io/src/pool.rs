@@ -17,7 +17,7 @@ use crate::{IoBuf, oneshot, platform};
 
 type Job = Box<dyn FnOnce() + Send>;
 
-struct Pool {
+pub(crate) struct Pool {
     sender: Mutex<Option<mpsc::Sender<Job>>>,
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -52,7 +52,7 @@ impl Pool {
     }
 
     /// Runs `f` on a worker and returns its result.
-    async fn run<T: Send + 'static>(
+    pub(crate) async fn run<T: Send + 'static>(
         &self,
         f: impl FnOnce() -> T + Send + 'static,
     ) -> io::Result<T> {
@@ -91,7 +91,7 @@ impl Drop for Pool {
 /// A file system whose calls run on a pool of worker threads.
 #[derive(Clone)]
 pub struct PoolFs {
-    pool: Arc<Pool>,
+    pub(crate) pool: Arc<Pool>,
 }
 
 impl std::fmt::Debug for PoolFs {

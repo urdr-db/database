@@ -24,7 +24,11 @@ mod platform;
 mod pool;
 #[cfg(feature = "testsuite")]
 pub mod testsuite;
+#[cfg(target_os = "linux")]
+mod uring;
 
 pub use buf::{IO_ALIGN, IoBuf};
 pub use file::{BufResult, DirectIo, File, Fs, OpenOptions, check_aligned, poisoned_error};
 pub use pool::{PoolFile, PoolFs};
+#[cfg(target_os = "linux")]
+pub use uring::{UringFile, UringFs};

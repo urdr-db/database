@@ -35,7 +35,7 @@ simulator in `urdr-sim` implements the same traits with a simulated disk.
 | Backend | Platforms | Status |
 | --- | --- | --- |
 | Thread pool (`PoolFs`) | All; fallback where io_uring is unavailable | Done |
-| io_uring | Linux | Planned (separate PR) |
+| io_uring (`UringFs`) | Linux | Done: one ring per `UringFs`, driven by a ring thread woken through an eventfd; metadata calls use a small thread pool |
 | IOCP | Windows | Planned (separate PR) |
 | Simulated disk | `urdr-sim` | Harness lane |
 
