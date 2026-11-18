@@ -12,3 +12,19 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+prost = "0.14"
+pbjson = "0.9"
+serde = "1"
+
+[build-dependencies]
+prost = "0.14"
+pbjson-build = "0.9"
+prost-build = "0.14"
+protox = "0.10"
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[[example]]
+name = "gen-vectors"
+path = "examples/gen-vectors.rs"

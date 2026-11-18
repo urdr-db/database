@@ -1,0 +1,52 @@
+//! Reads `spec/protocol/test-vectors/v1.json`. Shared by the vector test and
+//! the `gen-vectors` example.
+#![allow(dead_code)]
+
+use std::path::PathBuf;
+
+use serde_json::Value;
+use urdr_protocol::{Message, v1};
+
+pub fn vectors_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/protocol/test-vectors/v1.json")
+}
+
+pub fn load() -> Value {
+    let text = std::fs::read_to_string(vectors_path()).expect("read test vectors");
+    serde_json::from_str(&text).expect("test vectors are JSON")
+}
+
+/// Builds the message a vector describes from its proto3 JSON form.
+pub fn message_from_json(type_name: &str, json: &Value) -> Message {
+    fn de<T: serde::de::DeserializeOwned>(json: &Value) -> T {
+        serde_json::from_value(json.clone()).expect("message matches the schema")
+    }
+    let ty = v1::FrameType::from_str_name(type_name).expect("known frame type name");
+    match ty {
+        v1::FrameType::Hello => Message::Hello(de(json)),
+        v1::FrameType::Welcome => Message::Welcome(de(json)),
+        v1::FrameType::AuthStart => Message::AuthStart(de(json)),
+        v1::FrameType::AuthChallenge => Message::AuthChallenge(de(json)),
+        v1::FrameType::AuthResponse => Message::AuthResponse(de(json)),
+        v1::FrameType::Ready => Message::Ready(de(json)),
+        v1::FrameType::Goodbye => Message::Goodbye(de(json)),
+        v1::FrameType::Execute => Message::Execute(de(json)),
+        v1::FrameType::ResultChunk => Message::ResultChunk(de(json)),
+        v1::FrameType::ResultEnd => Message::ResultEnd(de(json)),
+        v1::FrameType::Cancel => Message::Cancel(de(json)),
+        v1::FrameType::Error => Message::Error(de(json)),
+        v1::FrameType::Unspecified => panic!("vector uses FRAME_TYPE_UNSPECIFIED"),
+    }
+}
+
+pub fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn from_hex(hex: &str) -> Vec<u8> {
+    assert!(hex.len() % 2 == 0, "odd-length hex");
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex digit"))
+        .collect()
+}
