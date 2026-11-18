@@ -1,0 +1,126 @@
+//! Query requests and serialized results.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The language a query is written in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum QueryLanguage {
+    /// XQuery (the default).
+    #[default]
+    XQuery,
+    /// XPath.
+    XPath,
+}
+
+/// The Serialization 3.1 output method for result items.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OutputMethod {
+    /// `xml` (the default).
+    #[default]
+    Xml,
+    /// `json`.
+    Json,
+    /// `adaptive`.
+    Adaptive,
+    /// `text`.
+    Text,
+    /// `html`.
+    Html,
+    /// `xhtml`.
+    Xhtml,
+}
+
+/// One item of a value bound to an external variable.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    /// `xs:string`.
+    String(String),
+    /// `xs:integer` in the signed 64-bit range.
+    Integer(i64),
+    /// `xs:double`.
+    Double(f64),
+    /// `xs:boolean`.
+    Boolean(bool),
+    /// Any other atomic type: type name and lexical form.
+    Atomic {
+        /// The type as an EQName or prefixed name.
+        type_name: String,
+        /// The lexical form.
+        lexical: String,
+    },
+    /// A well-formed XML document, bound as a document node.
+    Xml(String),
+    /// A JSON text, bound as by `fn:parse-json`.
+    Json(String),
+}
+
+/// A query and how to run it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QueryRequest {
+    /// The query text.
+    pub query: String,
+    /// Its language.
+    pub language: QueryLanguage,
+    /// Language version such as `"3.1"`; empty for the default. A version
+    /// declaration in the prolog takes precedence.
+    pub language_version: String,
+    /// External variables: namespace URI (empty for none), local name and
+    /// value (a sequence of items).
+    pub variables: Vec<(String, String, Vec<Value>)>,
+    /// Output method for result items.
+    pub output_method: OutputMethod,
+    /// Further serialization parameters, in order; later ones win.
+    pub output_parameters: Vec<(String, String)>,
+    /// Time limit in milliseconds; 0 for the engine default.
+    pub timeout_ms: u32,
+}
+
+/// The kind of a result item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum ItemKind {
+    Document,
+    Element,
+    Attribute,
+    Text,
+    Comment,
+    ProcessingInstruction,
+    Namespace,
+    Atomic,
+    Map,
+    Array,
+    Function,
+}
+
+/// One result item, serialized on its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SerializedItem {
+    /// What kind of item it is.
+    pub kind: ItemKind,
+    /// For atomic values, the type as a prefixed name such as `xs:integer`.
+    pub type_name: Option<String>,
+    /// The serialized item.
+    pub data: Vec<u8>,
+}
+
+/// Lets another thread stop a running request.
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    /// A token that is not cancelled.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Asks the request to stop.
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`CancelToken::cancel`] was called.
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}

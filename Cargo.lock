@@ -1133,6 +1133,9 @@ version = "0.0.0"
 [[package]]
 name = "urdr-engine"
 version = "0.0.0"
+dependencies = [
+ "urdr-xml-parse",
+]
 
 [[package]]
 name = "urdr-fulltext"

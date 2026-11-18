@@ -1,0 +1,1 @@
+- `urdr-engine`: first engine API (unstable): sessions, databases, collections and documents with exact round trip and well-formedness checks, kept in memory until the catalog and node store land; queries report `urdr:IMPL0001` until the evaluator lands (P1-20, slice 1).
