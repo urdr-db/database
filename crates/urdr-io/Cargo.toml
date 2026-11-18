@@ -12,3 +12,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+libc = "0.2"
+
+[features]
+# Exposes the shared I/O test suite so other `Fs` implementations
+# (the simulated disk in urdr-sim) can run it.
+testsuite = []
+
+[dev-dependencies]
+urdr-io = { path = ".", features = ["testsuite"] }
