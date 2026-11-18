@@ -35,35 +35,74 @@ struct Printer {
     xquery: bool,
 }
 
-fn is_primary(e: &Expr) -> bool {
+/// Precedence levels of the XQuery 3.1 grammar, loosest first. An operand
+/// is parenthesized only when its own level is looser than its slot needs, so
+/// the printed query is never nested deeper than the source had to be.
+mod level {
+    pub const EXPR_SINGLE: u8 = 1;
+    pub const OR: u8 = 2;
+    pub const AND: u8 = 3;
+    pub const COMPARISON: u8 = 4;
+    pub const CONCAT: u8 = 5;
+    pub const RANGE: u8 = 6;
+    pub const ADDITIVE: u8 = 7;
+    pub const MULTIPLICATIVE: u8 = 8;
+    pub const UNION: u8 = 9;
+    pub const INTERSECT: u8 = 10;
+    pub const INSTANCE_OF: u8 = 11;
+    pub const TREAT: u8 = 12;
+    pub const CASTABLE: u8 = 13;
+    pub const CAST: u8 = 14;
+    pub const ARROW: u8 = 15;
+    pub const UNARY: u8 = 16;
+    pub const VALUE: u8 = 17;
+    pub const PATH: u8 = 18;
+    pub const POSTFIX: u8 = 19;
+    pub const PRIMARY: u8 = 20;
+}
+
+fn binary_level(op: BinaryOp) -> u8 {
+    use BinaryOp::*;
+    match op {
+        Or => level::OR,
+        And => level::AND,
+        GenEq | GenNe | GenLt | GenLe | GenGt | GenGe | ValEq | ValNe | ValLt | ValLe | ValGt
+        | ValGe | Is | Precedes | Follows => level::COMPARISON,
+        Concat => level::CONCAT,
+        Range => level::RANGE,
+        Add | Sub => level::ADDITIVE,
+        Mul | Div | IDiv | Mod => level::MULTIPLICATIVE,
+        Union => level::UNION,
+        Intersect | Except => level::INTERSECT,
+        SimpleMap => level::VALUE,
+    }
+}
+
+/// The grammar level of an expression as the printer writes it.
+fn expr_level(e: &Expr) -> u8 {
     use ExprKind::*;
-    matches!(
-        e.kind,
-        Sequence(_)
-            | Literal(_)
-            | VarRef(_)
-            | ContextItem
-            | FunctionCall { .. }
-            | NamedFunctionRef { .. }
-            | InlineFunction { .. }
-            | Map(_)
-            | SquareArray(_)
-            | CurlyArray(_)
-            | UnaryLookup(_)
-            | StringConstructor(_)
-            | DirElement { .. }
-            | DirComment(_)
-            | DirPi { .. }
-            | CompDocument(_)
-            | CompElement(..)
-            | CompAttribute(..)
-            | CompNamespace(..)
-            | CompText(_)
-            | CompComment(_)
-            | CompPi(..)
-            | Ordered(_)
-            | Unordered(_)
-    )
+    match &e.kind {
+        Flwor { .. }
+        | Quantified { .. }
+        | Switch { .. }
+        | Typeswitch { .. }
+        | If { .. }
+        | TryCatch { .. } => level::EXPR_SINGLE,
+        Binary { op, .. } => binary_level(*op),
+        InstanceOf(..) => level::INSTANCE_OF,
+        TreatAs(..) => level::TREAT,
+        CastableAs(..) => level::CASTABLE,
+        CastAs(..) => level::CAST,
+        Arrow { .. } => level::ARROW,
+        Unary { .. } => level::UNARY,
+        Validate { .. } | Extension { .. } => level::VALUE,
+        // A lone `/` followed by a name would read as a path step
+        // (`/ return`), so it is always parenthesized as an operand.
+        Path { root, steps } if steps.is_empty() && *root != PathRoot::Relative => 0,
+        Path { .. } => level::PATH,
+        Filter { .. } | Lookup { .. } | DynamicCall { .. } => level::POSTFIX,
+        _ => level::PRIMARY,
+    }
 }
 
 impl Printer {
@@ -368,9 +407,14 @@ impl Printer {
 
     // ---- expressions ----
 
-    /// An operand: parenthesized unless it is a primary expression.
+    /// An `ExprSingle` operand.
     fn child(&mut self, e: &Expr) {
-        if is_primary(e) {
+        self.operand(e, level::EXPR_SINGLE);
+    }
+
+    /// An operand in a slot that needs grammar level `min` or tighter.
+    fn operand(&mut self, e: &Expr, min: u8) {
+        if expr_level(e) >= min {
             self.expr(e);
         } else {
             self.w("(");
@@ -482,18 +526,18 @@ impl Printer {
                 self.key(k);
             }
             Lookup { base, key } => {
-                self.child(base);
+                self.operand(base, level::POSTFIX);
                 self.w("?");
                 self.key(key);
             }
             Filter { base, predicate } => {
-                self.child(base);
+                self.operand(base, level::POSTFIX);
                 self.w("[");
                 self.expr(predicate);
                 self.w("]");
             }
             DynamicCall { base, args } => {
-                self.child(base);
+                self.operand(base, level::POSTFIX);
                 self.args(args);
             }
             Path { root, steps } => {
@@ -510,18 +554,39 @@ impl Printer {
                 }
             }
             Binary { op, lhs, rhs } => {
-                self.child(lhs);
+                let lvl = binary_level(*op);
+                // Comparisons and ranges do not chain; the others associate
+                // to the left. The operands of `!` are path expressions.
+                let (l, r) = match lvl {
+                    level::COMPARISON | level::RANGE => (lvl + 1, lvl + 1),
+                    level::VALUE => (level::VALUE, level::PATH),
+                    _ => (lvl, lvl + 1),
+                };
+                // A sequence type would take a following `+` or `*` as its
+                // occurrence indicator.
+                let l = match lhs.kind {
+                    InstanceOf(..) | TreatAs(..) => level::PRIMARY,
+                    _ => l,
+                };
+                self.operand(lhs, l);
                 self.w(" ");
                 self.w(op.symbol());
                 self.w(" ");
-                self.child(rhs);
+                self.operand(rhs, r);
             }
             Unary { negate, expr } => {
                 self.w(if *negate { "-" } else { "+" });
-                self.child(expr);
+                // A unary operand of a unary operator needs no parentheses,
+                // which keep the printed form as shallow as the source.
+                if matches!(expr.kind, Unary { .. }) {
+                    self.w(" ");
+                    self.expr(expr);
+                } else {
+                    self.operand(expr, level::VALUE);
+                }
             }
             Arrow { base, target, args } => {
-                self.child(base);
+                self.operand(base, level::ARROW);
                 self.w(" => ");
                 match target {
                     ArrowTarget::Name(n) => self.name(n),
@@ -537,22 +602,22 @@ impl Printer {
                 self.args(args);
             }
             InstanceOf(x, t) => {
-                self.child(x);
+                self.operand(x, level::TREAT);
                 self.w(" instance of ");
                 self.sequence_type(t);
             }
             TreatAs(x, t) => {
-                self.child(x);
+                self.operand(x, level::CASTABLE);
                 self.w(" treat as ");
                 self.sequence_type(t);
             }
             CastableAs(x, t) => {
-                self.child(x);
+                self.operand(x, level::CAST);
                 self.w(" castable as ");
                 self.single_type(t);
             }
             CastAs(x, t) => {
-                self.child(x);
+                self.operand(x, level::ARROW);
                 self.w(" cast as ");
                 self.single_type(t);
             }
@@ -847,7 +912,7 @@ impl Printer {
                     self.w("]");
                 }
             }
-            StepKind::Expr(e) => self.child(e),
+            StepKind::Expr(e) => self.operand(e, level::POSTFIX),
         }
     }
 

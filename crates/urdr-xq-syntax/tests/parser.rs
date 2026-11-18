@@ -29,23 +29,20 @@ fn err(src: &str) -> &'static str {
 
 #[test]
 fn precedence() {
-    assert_eq!(xq("1 + 2 * 3"), "1 + (2 * 3)");
-    assert_eq!(xq("1 - 2 - 3"), "(1 - 2) - 3");
-    assert_eq!(
-        xq("a or b and c"),
-        "(child::a) or ((child::b) and (child::c))"
-    );
-    assert_eq!(xq("1 to 2 || 3"), "(1 to 2) || 3");
-    assert_eq!(xq("-1 => abs()"), "(-1) => abs()");
-    assert_eq!(xq("$a ! $b / c"), "$a ! ($b/child::c)");
+    assert_eq!(xq("1 + 2 * 3"), "1 + 2 * 3");
+    assert_eq!(xq("1 - 2 - 3"), "1 - 2 - 3");
+    assert_eq!(xq("a or b and c"), "child::a or child::b and child::c");
+    assert_eq!(xq("1 to 2 || 3"), "1 to 2 || 3");
+    assert_eq!(xq("-1 => abs()"), "-1 => abs()");
+    assert_eq!(xq("$a ! $b / c"), "$a ! $b/child::c");
     assert_eq!(xq("1 instance of xs:integer+"), "1 instance of xs:integer+");
     assert_eq!(
         xq("$x cast as xs:int? castable as xs:int"),
-        "($x cast as xs:int?) castable as xs:int"
+        "$x cast as xs:int? castable as xs:int"
     );
     assert_eq!(
         xq("a | b intersect c"),
-        "(child::a) union ((child::b) intersect (child::c))"
+        "child::a union child::b intersect child::c"
     );
 }
 
@@ -55,12 +52,12 @@ fn paths() {
     assert_eq!(xq("//a/@b/.."), "//child::a/attribute::b/parent::node()");
     assert_eq!(xq("a//text()[1]"), "child::a//child::text()[1]");
     assert_eq!(xq("(/) * 2"), "(/) * 2");
-    assert_eq!(xq("$x/(a, b)[2]"), "$x/(((child::a), (child::b))[2])");
+    assert_eq!(xq("$x/(a, b)[2]"), "$x/(child::a, child::b)[2]");
     assert_eq!(xq("attribute(id)"), "attribute::attribute(id)");
     assert_eq!(xq("Q{u}a/*:b/p:*"), "child::Q{u}a/child::*:b/child::p:*");
     assert_eq!(err("/ < a"), "XPST0003");
     assert_eq!(xq("/<a/>"), "/<a/>");
-    assert_eq!(xp("/ < a"), "(/) < (child::a)");
+    assert_eq!(xp("/ < a"), "(/) < child::a");
 }
 
 #[test]
@@ -79,13 +76,13 @@ fn flwor() {
         xq(
             "for $x at $i in 1 to 3 let $y := $x where $y > 1 order by $y descending empty least count $c return $y"
         ),
-        "for $x at $i in (1 to 3) let $y := $x where ($y > 1) order by $y descending empty least count $c return $y"
+        "for $x at $i in 1 to 3 let $y := $x where $y > 1 order by $y descending empty least count $c return $y"
     );
     assert_eq!(
         xq(
             "for tumbling window $w in 1 to 5 start $s when true() only end $e when $e - $s = 2 return $w"
         ),
-        "for tumbling window $w in (1 to 5) start $s when true() only end $e when (($e - $s) = 2) return $w"
+        "for tumbling window $w in 1 to 5 start $s when true() only end $e when $e - $s = 2 return $w"
     );
     assert_eq!(xp("for $x in 1 return $x"), "for $x in 1 return $x");
     let xpath_where = parse(
@@ -123,7 +120,7 @@ fn functions() {
         xq("%private function($a as xs:int) as xs:int* {$a}"),
         "%private function($a as xs:int) as xs:int* {$a}"
     );
-    assert_eq!(xq("$f($x)(1)"), "($f($x))(1)");
+    assert_eq!(xq("$f($x)(1)"), "$f($x)(1)");
     assert_eq!(
         xq("1 instance of (function() as item())?"),
         "1 instance of (function() as item())?"

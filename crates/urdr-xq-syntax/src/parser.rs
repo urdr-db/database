@@ -1253,8 +1253,26 @@ impl<'s> Parser<'s> {
         )
     }
 
+    /// Runs `f`, which may [`enter`](Self::enter) any number of times
+    /// without leaving: each node a loop wraps around the previous one makes
+    /// the tree one level deeper, so loops count toward [`MAX_DEPTH`] too.
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        let depth = self.depth;
+        let r = f(self);
+        self.depth = depth;
+        r
+    }
+
     /// A left-associative chain of binary operators.
     fn chain(
+        &mut self,
+        next: fn(&mut Self) -> PResult<Expr>,
+        op_of: fn(&Self, Token) -> Option<BinaryOp>,
+    ) -> PResult<Expr> {
+        self.nested(|p| p.chain_inner(next, op_of))
+    }
+
+    fn chain_inner(
         &mut self,
         next: fn(&mut Self) -> PResult<Expr>,
         op_of: fn(&Self, Token) -> Option<BinaryOp>,
@@ -1265,6 +1283,7 @@ impl<'s> Parser<'s> {
             let Some(op) = op_of(self, t) else {
                 return Ok(lhs);
             };
+            self.enter(t.span)?;
             self.bump_in(Mode::Operator)?;
             let rhs = next(self)?;
             lhs = self.binary(op, lhs, rhs);
@@ -1436,8 +1455,13 @@ impl<'s> Parser<'s> {
     }
 
     fn arrow(&mut self) -> PResult<Expr> {
+        self.nested(Self::arrow_inner)
+    }
+
+    fn arrow_inner(&mut self) -> PResult<Expr> {
         let mut e = self.unary()?;
-        while self.eat(K::Arrow)?.is_some() {
+        while let Some(arrow) = self.eat(K::Arrow)? {
+            self.enter(arrow.span)?;
             let t = self.peek()?;
             let target = match t.kind {
                 K::Name | K::UriQualifiedName => ArrowTarget::Name(self.eqname()?),
@@ -1819,9 +1843,16 @@ impl<'s> Parser<'s> {
     // ---- postfix and primary expressions ----
 
     fn postfix(&mut self) -> PResult<Expr> {
+        self.nested(Self::postfix_inner)
+    }
+
+    fn postfix_inner(&mut self) -> PResult<Expr> {
         let mut e = self.primary()?;
         loop {
             let t = self.peek_op()?;
+            if matches!(t.kind, K::LBracket | K::LParen | K::Question) {
+                self.enter(t.span)?;
+            }
             match t.kind {
                 K::LBracket => {
                     self.bump_in(Mode::Operator)?;
