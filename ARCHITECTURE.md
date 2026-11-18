@@ -59,7 +59,7 @@ These hold at all times. A change that would break one is out of scope for a wor
 20. Public APIs of layer 6 and below are documented. `urdr-engine` is marked unstable until 1.0.
 
 ### Data fidelity
-21. A stored document round-trips exactly: processing instructions (`xml-model`, `xml-stylesheet`), comments, `xsi:` attributes, namespace declarations and prefixes, and all whitespace in mixed content come back as stored. Tests compare canonical XML. Normalization (accent folding, whitespace collapsing, case) happens only in index keys and query functions, never in stored data.
+21. A stored document round-trips exactly: processing instructions (`xml-model`, `xml-stylesheet`), comments, `xsi:` attributes, namespace declarations and prefixes, and all whitespace in mixed content come back as stored. So do the markup choices made by hand: entity references stay named (`&eacute;` is not replaced by `é`), CDATA sections stay CDATA sections, and the document type declaration keeps its text (decision D16). Tests compare canonical XML, plus these three. Normalization (accent folding, whitespace collapsing, case) happens only in index keys and query functions, never in stored data.
 22. Documents in different namespaces, including root elements in no namespace that reuse TEI element names, coexist in one database. Index rules match on namespace URI and local name.
 
 ## Versioned surfaces

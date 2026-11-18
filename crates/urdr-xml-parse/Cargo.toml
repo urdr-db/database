@@ -12,3 +12,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+quick-xml = "0.41"
+encoding_rs = "0.8"
