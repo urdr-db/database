@@ -32,3 +32,9 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 26 | MVCC version storage | Newest version of each record in place, older versions in an undo chain behind it; garbage collection removes versions no snapshot can see |
 | 27 | Query evaluation | Lazy, pull-based iterator interpreter over a logical plan; compilation of hot paths only later, if benchmarks need it |
 | 28 | Phase 1 build order | A thin end-to-end slice first (store a fixture and query it from TypeScript, surviving a restart), then widen each package |
+| 29 | Node chunks larger than one B+tree entry | Stored as consecutive parts of about 1 KB in a B+tree, no chunk page type |
+| 30 | MVCC bookkeeping storage | Purpose-built undo pages and a transaction status array (new page types behind a feature flag) |
+| 31 | Reading stored documents in queries | `TreeSource` navigation stays synchronous; the node store opens a document asynchronously first |
+| 32 | Threads for queries | Queries run on the storage core's thread; `TreeSource` may drop `Send + Sync` when lazy loading needs it |
+| 33 | ORDPATH byte encoding | Byte-aligned, self-delimiting, order-preserving code per ordinal |
+| 34 | Databases | One directory per database, each with its own page file and log |
