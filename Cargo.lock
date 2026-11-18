@@ -818,6 +818,10 @@ dependencies = [
 [[package]]
 name = "urdr-storage-mem"
 version = "0.0.0"
+dependencies = [
+ "urdr-storage-api",
+ "urdr-storage-mem",
+]
 
 [[package]]
 name = "urdr-storage-page"

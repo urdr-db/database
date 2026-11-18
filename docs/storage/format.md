@@ -104,6 +104,12 @@ A write is durable only after a later `sync` completes. Torn writes are
 repaired by full-page images in the write-ahead log (P0-16), not by the
 backend.
 
+Every backend must pass the shared conformance suite in
+`urdr-storage-mem` (feature `conformance`). A backend's test crate
+implements `conformance::Harness` (create, clean reopen, corrupt a stored
+page) and calls `backend_conformance_tests!` to get one test per case.
+`MemBackend` in the same crate is the reference implementation.
+
 ## Decisions
 
 These choices are proposed in P0-13 and wait for the maintainer's review:

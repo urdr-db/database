@@ -12,3 +12,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+urdr-storage-api = { path = "../urdr-storage-api" }
+
+[features]
+# Exposes the shared backend conformance suite so other backends
+# (urdr-storage-page) can run it from their tests.
+conformance = []
+
+[dev-dependencies]
+urdr-storage-mem = { path = ".", features = ["conformance"] }
