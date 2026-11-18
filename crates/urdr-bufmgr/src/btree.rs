@@ -137,6 +137,19 @@ impl<B: StorageBackend, F: Fs> Trees<B, F> {
         &self.bm
     }
 
+    /// The log the trees write to. Other page kinds that share the buffer
+    /// manager (the undo pages of `urdr-txn`) log their changes here too.
+    pub fn wal(&self) -> &Rc<Wal<F>> {
+        &self.wal
+    }
+
+    /// Pages whose LSN is below this must log a full image before their
+    /// next change: it is where recovery would start. It moves when a
+    /// [`checkpoint`](Self::checkpoint) starts.
+    pub fn redo_start(&self) -> Lsn {
+        self.redo_start.get()
+    }
+
     /// Walks that started again because the tree changed under them.
     pub fn restarts(&self) -> u64 {
         self.restarts.get()

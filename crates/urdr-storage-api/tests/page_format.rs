@@ -17,6 +17,8 @@ fn page_types() -> impl Strategy<Value = PageType> {
         Just(PageType::BTreeInner),
         Just(PageType::BTreeLeaf),
         Just(PageType::Overflow),
+        Just(PageType::Undo),
+        Just(PageType::TxnStatus),
     ]
 }
 
@@ -148,7 +150,7 @@ fn reserved_bits_are_refused() {
 
 #[test]
 fn unknown_page_type_is_refused() {
-    for ty in [0u8, 7, 255] {
+    for ty in [0u8, 9, 255] {
         let mut page = sealed(3, PageType::Overflow, 0, 1);
         page.as_bytes_mut()[6] = ty;
         reseal_raw(&mut page);
@@ -346,6 +348,15 @@ fn feature_rules() {
         ro.check_open(true),
         Err(StorageError::ReadOnlyFeatures(8))
     ));
+
+    let mvcc = Features {
+        incompat: Features::INCOMPAT_MVCC_UNDO,
+        ..Features::default()
+    };
+    assert!(
+        mvcc.check_open(true).is_ok(),
+        "this build knows MVCC undo pages"
+    );
 
     let incompat = Features {
         incompat: 1 << 1,
