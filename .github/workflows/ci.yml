@@ -1,5 +1,9 @@
 name: CI
 
+# Pull requests and pushes to main run on Linux only, to save Actions
+# minutes (macOS minutes cost 10x and Windows 2x on private repositories).
+# macOS and Windows tests run in release.yml; fuzzing runs in nightly.yml.
+
 on:
   push:
     branches: [main]
@@ -8,17 +12,51 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older, still-running CI.
+# Pushes to main are never cancelled, so every main commit gets a result.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
 
 jobs:
+  # Decides whether anything besides documentation changed. Jobs that build
+  # or test code are skipped for documentation-only changes. A skipped job
+  # counts as passed for branch protection, so required checks still clear.
+  changes:
+    name: Detect code changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          # Markdown anywhere, docs/, changelog.d/ and licence files are docs.
+          docs='^(docs/|changelog\.d/)|\.md$|(^|/)LICENSE[^/]*$'
+          if ! files="$(git diff --name-only "$BASE" "$HEAD" 2>/dev/null)"; then
+            echo "Could not diff $BASE..$HEAD; running everything"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          elif echo "$files" | grep -Evq "$docs"; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Documentation-only change; skipping build and test jobs"
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   lint:
     name: Format, clippy, layers
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,13 +80,34 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask changelog-check origin/${{ github.base_ref }}
 
-  test:
-    name: Test (${{ matrix.os }})
+  # Compiles and lints the Windows- and macOS-only code paths (for example
+  # IOCP in urdr-io) on a Linux runner, without running them. Catches most
+  # platform breakage at Linux prices; release.yml runs the real tests.
+  cross-check:
+    name: Clippy (${{ matrix.target }}, cross)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+        target: [x86_64-pc-windows-msvc, aarch64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
+
+  test:
+    name: Test (ubuntu-latest)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -67,6 +126,8 @@ jobs:
 
   qt3-report:
     name: QT3 report
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -119,6 +180,8 @@ jobs:
 
   msrv:
     name: Minimum supported Rust (1.85)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -128,6 +191,8 @@ jobs:
 
   deny:
     name: Licenses and advisories
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -135,6 +200,8 @@ jobs:
 
   typescript:
     name: TypeScript client
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -150,28 +217,3 @@ jobs:
       - name: Generated code is up to date
         run: npm run generate && git diff --exit-code -- src/gen
 
-  fuzz:
-    name: Fuzz (${{ matrix.target }}, 10 min)
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [xq_lexer, xq_parser]
-    env:
-      RUSTFLAGS: ""
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: fuzz
-      - run: cargo install cargo-fuzz --locked
-      - name: Fuzz for 10 minutes
-        working-directory: fuzz
-        run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=600 -timeout=10
-      - name: Upload crash artifacts
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: fuzz-artifacts-${{ matrix.target }}
-          path: fuzz/artifacts
