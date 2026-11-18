@@ -109,3 +109,21 @@ record.
     caches of 8, 16 and 64 pages and one that holds every page. Each read
     must return the page's latest contents, and after `flush_all` the store
     must hold them too. Plain `cargo test` runs 100 seeds per cache size.
+
+## Hit-path benchmark
+
+`crates/urdr-bench/benches/bufmgr.rs` measures one access to a cached page
+for each access kind, and a miss for scale (the miss reads from the
+in-memory backend, so it is the manager's own work plus a page copy, not
+disk latency). The nightly benchmark workflow runs it. On a Linux
+development container:
+
+| Access | Time |
+| --- | --- |
+| `read` (optimistic) | 13 ns |
+| `fix_exclusive` | 26 ns |
+| `fix_shared` | 33 ns |
+| miss, with an eviction | 4.7 µs |
+
+An optimistic read is cheapest because it writes nothing: it loads the
+state word, reads the page and loads the word again.
