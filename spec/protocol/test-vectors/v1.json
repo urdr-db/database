@@ -1,0 +1,335 @@
+{
+  "description": "Ratatoskr v1 shared test vectors. Each vector is one whole frame: 'message' is the body in the proto3 JSON mapping, 'frame' the exact bytes (hex) every conforming encoder must produce. Regenerate 'frame' with: cargo run -p urdr-protocol --example gen-vectors",
+  "vectors": [
+    {
+      "name": "hello",
+      "requestId": 0,
+      "type": "FRAME_TYPE_HELLO",
+      "message": {
+        "versions": [
+          {
+            "major": 1,
+            "minor": 0
+          }
+        ],
+        "clientName": "@urdr/client",
+        "clientVersion": "0.1.0",
+        "maxFrameSize": 1048576
+      },
+      "frame": "000000230100000000000a020801120c40757264722f636c69656e741a05302e312e3020808040"
+    },
+    {
+      "name": "hello-multiple-majors",
+      "requestId": 0,
+      "type": "FRAME_TYPE_HELLO",
+      "message": {
+        "versions": [
+          {
+            "major": 1,
+            "minor": 3
+          },
+          {
+            "major": 2
+          }
+        ],
+        "clientName": "test"
+      },
+      "frame": "000000160100000000000a04080110030a020802120474657374"
+    },
+    {
+      "name": "hello-empty",
+      "requestId": 0,
+      "type": "FRAME_TYPE_HELLO",
+      "message": {},
+      "frame": "00000006010000000000"
+    },
+    {
+      "name": "welcome",
+      "requestId": 0,
+      "type": "FRAME_TYPE_WELCOME",
+      "message": {
+        "version": {
+          "major": 1
+        },
+        "serverName": "urdr",
+        "serverVersion": "0.1.0",
+        "languages": [
+          "XP31",
+          "XQ31"
+        ],
+        "features": [
+          "higherOrderFunctions",
+          "serialization"
+        ],
+        "authMechanisms": [
+          "SCRAM-SHA-256-PLUS",
+          "SCRAM-SHA-256",
+          "TOKEN"
+        ],
+        "maxFrameSize": 16777216
+      },
+      "frame": "000000770200000000000a0208011204757264721a05302e312e302204585033312204585133312a146869676865724f7264657246756e6374696f6e732a0d73657269616c697a6174696f6e3212534352414d2d5348412d3235362d504c5553320d534352414d2d5348412d3235363205544f4b454e3880808008"
+    },
+    {
+      "name": "auth-start-scram",
+      "requestId": 0,
+      "type": "FRAME_TYPE_AUTH_START",
+      "message": {
+        "mechanism": "SCRAM-SHA-256",
+        "initialResponse": "biwsbj11c2VyLHI9ck9wck5HZndFYmVSV2diTkVrcU8="
+      },
+      "frame": "000000370300000000000a0d534352414d2d5348412d32353612206e2c2c6e3d757365722c723d724f70724e476677456265525767624e456b714f"
+    },
+    {
+      "name": "auth-challenge",
+      "requestId": 0,
+      "type": "FRAME_TYPE_AUTH_CHALLENGE",
+      "message": {
+        "data": "cj1yT3ByTkdmd0ViZVJXZ2JORWtxTyVodllEcFdVYTJSYVRDQWZ1eEZJbGopaE5sRiRrMCxzPVcyMlphSjBTTlk3c29Fc1VFamI2Z1E9PSxpPTQwOTY="
+      },
+      "frame": "0000005e0400000000000a56723d724f70724e476677456265525767624e456b714f25687659447057556132526154434166757846496c6a29684e6c46246b302c733d5732325a614a30534e5937736f457355456a623667513d3d2c693d34303936"
+    },
+    {
+      "name": "auth-response",
+      "requestId": 0,
+      "type": "FRAME_TYPE_AUTH_RESPONSE",
+      "message": {
+        "data": "Yz1iaXdzLHI9ck9wck5HZndFYmVSV2diTkVrcU8laHZZRHBXVWEyUmFUQ0FmdXhGSWxqKWhObEYkazAscD1kSHpiWmFwV0lrNGpVaE4rVXRlOXl0YWc5empmTUhnc3FtbWl6N0FuZFZRPQ=="
+      },
+      "frame": "000000720500000000000a6a633d626977732c723d724f70724e476677456265525767624e456b714f25687659447057556132526154434166757846496c6a29684e6c46246b302c703d64487a625a617057496b346a55684e2b5574653979746167397a6a664d486773716d6d697a37416e6456513d"
+    },
+    {
+      "name": "ready",
+      "requestId": 0,
+      "type": "FRAME_TYPE_READY",
+      "message": {
+        "finalData": "dj02cnJpVFJCaTIzV3BSUi93dHVwK21NaFVaVW4vZEI1bkxUSlJzamw5NUc0PQ==",
+        "user": "admin",
+        "sessionId": "s-0001"
+      },
+      "frame": "000000450600000000000a2e763d36727269545242693233577052522f777475702b6d4d68555a556e2f6442356e4c544a52736a6c393547343d120561646d696e1a06732d30303031"
+    },
+    {
+      "name": "goodbye",
+      "requestId": 0,
+      "type": "FRAME_TYPE_GOODBYE",
+      "message": {
+        "reason": "GOODBYE_REASON_SHUTDOWN",
+        "message": "server is shutting down"
+      },
+      "frame": "0000002107000000000008021217736572766572206973207368757474696e6720646f776e"
+    },
+    {
+      "name": "execute-minimal",
+      "requestId": 1,
+      "type": "FRAME_TYPE_EXECUTE",
+      "message": {
+        "query": "1 + 1"
+      },
+      "frame": "0000000d1000000000010a0531202b2031"
+    },
+    {
+      "name": "execute-full",
+      "requestId": 42,
+      "type": "FRAME_TYPE_EXECUTE",
+      "message": {
+        "query": "declare variable $n external; declare variable $p:doc external; $p:doc//item[position() le $n]",
+        "language": "QUERY_LANGUAGE_XQUERY",
+        "languageVersion": "3.1",
+        "variables": [
+          {
+            "localName": "n",
+            "value": {
+              "items": [
+                {
+                  "integer": "-5"
+                }
+              ]
+            }
+          },
+          {
+            "namespaceUri": "urn:example:p",
+            "localName": "doc",
+            "value": {
+              "items": [
+                {
+                  "xml": "<items><item>Ü</item></items>"
+                }
+              ]
+            }
+          }
+        ],
+        "output": {
+          "method": "OUTPUT_METHOD_JSON",
+          "parameters": [
+            {
+              "name": "indent",
+              "value": "yes"
+            },
+            {
+              "name": "json-node-output-method",
+              "value": "xml"
+            }
+          ]
+        },
+        "timeoutMs": 30000
+      },
+      "frame": "000000e910000000002a0a5e6465636c617265207661726961626c6520246e2065787465726e616c3b206465636c617265207661726961626c652024703a646f632065787465726e616c3b2024703a646f632f2f6974656d5b706f736974696f6e2829206c6520246e5d10011a03332e31220912016e1a040a02100922380a0d75726e3a6578616d706c653a701203646f631a220a20321e3c6974656d733e3c6974656d3ec39c3c2f6974656d3e3c2f6974656d733e2a310802120d0a06696e64656e741203796573121e0a176a736f6e2d6e6f64652d6f75747075742d6d6574686f641203786d6c30b0ea01"
+    },
+    {
+      "name": "execute-every-value-kind",
+      "requestId": 4294967295,
+      "type": "FRAME_TYPE_EXECUTE",
+      "message": {
+        "query": "$v",
+        "language": "QUERY_LANGUAGE_XPATH",
+        "variables": [
+          {
+            "localName": "v",
+            "value": {
+              "items": [
+                {
+                  "string": ""
+                },
+                {
+                  "string": "a\u0000b"
+                },
+                {
+                  "integer": "0"
+                },
+                {
+                  "integer": "9223372036854775807"
+                },
+                {
+                  "integer": "-9223372036854775808"
+                },
+                {
+                  "double": 1.5
+                },
+                {
+                  "double": 0
+                },
+                {
+                  "boolean": false
+                },
+                {
+                  "boolean": true
+                },
+                {
+                  "atomic": {
+                    "typeName": "xs:date",
+                    "lexical": "2026-11-18"
+                  }
+                },
+                {
+                  "xml": "<a/>"
+                },
+                {
+                  "json": "{\"k\": [1, null]}"
+                }
+              ]
+            }
+          },
+          {
+            "localName": "empty",
+            "value": {}
+          }
+        ]
+      },
+      "frame": "0000009b1000ffffffff0a02247610022281011201761a7c0a020a000a050a036100620a0210000a0b10feffffffffffffffff010a0b10ffffffffffffffffff010a0919000000000000f83f0a091900000000000000000a0220000a0220010a172a150a0778733a64617465120a323032362d31312d31380a0632043c612f3e0a123a107b226b223a205b312c206e756c6c5d7d22091205656d7074791a00"
+    },
+    {
+      "name": "result-chunk",
+      "requestId": 42,
+      "type": "FRAME_TYPE_RESULT_CHUNK",
+      "message": {
+        "items": [
+          {
+            "kind": "ITEM_KIND_ELEMENT",
+            "data": "PGl0ZW0+w5w8L2l0ZW0+"
+          },
+          {
+            "kind": "ITEM_KIND_ATOMIC",
+            "typeName": "xs:integer",
+            "data": "Mg=="
+          },
+          {
+            "kind": "ITEM_KIND_DOCUMENT",
+            "data": "PGJpZz4=",
+            "continued": true
+          }
+        ]
+      },
+      "frame": "0000003b11000000002a0a1308021a0f3c6974656d3ec39c3c2f6974656d3e0a110808120a78733a696e74656765721a01320a0b08011a053c6269673e2001"
+    },
+    {
+      "name": "result-chunk-continuation",
+      "requestId": 42,
+      "type": "FRAME_TYPE_RESULT_CHUNK",
+      "message": {
+        "items": [
+          {
+            "kind": "ITEM_KIND_DOCUMENT",
+            "data": "PC9iaWc+"
+          }
+        ]
+      },
+      "frame": "0000001211000000002a0a0a08011a063c2f6269673e"
+    },
+    {
+      "name": "result-chunk-empty",
+      "requestId": 3,
+      "type": "FRAME_TYPE_RESULT_CHUNK",
+      "message": {},
+      "frame": "00000006110000000003"
+    },
+    {
+      "name": "result-end",
+      "requestId": 42,
+      "type": "FRAME_TYPE_RESULT_END",
+      "message": {
+        "itemCount": "3",
+        "elapsedMicros": "18446744073709551615"
+      },
+      "frame": "0000001312000000002a080310ffffffffffffffffff01"
+    },
+    {
+      "name": "cancel",
+      "requestId": 42,
+      "type": "FRAME_TYPE_CANCEL",
+      "message": {},
+      "frame": "0000000613000000002a"
+    },
+    {
+      "name": "error-static",
+      "requestId": 42,
+      "type": "FRAME_TYPE_ERROR",
+      "message": {
+        "namespaceUri": "http://www.w3.org/2005/xqt-errors",
+        "prefix": "err",
+        "localName": "XPST0003",
+        "message": "unexpected token ']'",
+        "span": {
+          "startLine": 1,
+          "startColumn": 12,
+          "endLine": 1,
+          "endColumn": 13
+        }
+      },
+      "frame": "000000587f000000002a0a21687474703a2f2f7777772e77332e6f72672f323030352f7871742d6572726f727312036572721a0858505354303030332214756e657870656374656420746f6b656e20275d272a081001180c2001280d"
+    },
+    {
+      "name": "error-fatal-connection",
+      "requestId": 0,
+      "type": "FRAME_TYPE_ERROR",
+      "message": {
+        "namespaceUri": "urn:urdr:errors",
+        "prefix": "urdr",
+        "localName": "PROT0001",
+        "message": "no common protocol version",
+        "fatal": true
+      },
+      "frame": "000000457f00000000000a0f75726e3a757264723a6572726f72731204757264721a0850524f5430303031221a6e6f20636f6d6d6f6e2070726f746f636f6c2076657273696f6e3001"
+    }
+  ]
+}

@@ -72,3 +72,6 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run typecheck
+      - run: npm test
+      - name: Generated code is up to date
+        run: npm run generate && git diff --exit-code -- src/gen
