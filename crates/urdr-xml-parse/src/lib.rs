@@ -28,12 +28,14 @@ mod dtd;
 mod encoding;
 mod error;
 mod parser;
+pub mod tree;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub use error::{ErrorKind, XmlError};
 pub use parser::Parser;
+pub use tree::{Tree, TreeBuilder, parse_tree};
 
 use error::{Result, limit, wf};
 

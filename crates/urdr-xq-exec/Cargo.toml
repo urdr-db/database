@@ -12,3 +12,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+urdr-xdm = { path = "../urdr-xdm" }
+urdr-xsd-types = { path = "../urdr-xsd-types" }
+urdr-xq-plan = { path = "../urdr-xq-plan" }
+
+[dev-dependencies]
+urdr-xml-parse = { path = "../urdr-xml-parse" }
+urdr-xml-serialize = { path = "../urdr-xml-serialize" }
+urdr-xq-analyze = { path = "../urdr-xq-analyze" }
+urdr-xq-syntax = { path = "../urdr-xq-syntax" }
+proptest = "1"
