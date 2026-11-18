@@ -8,15 +8,20 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod ast;
 mod chars;
 pub mod error;
 pub mod lexer;
+pub mod parser;
+pub mod printer;
 pub mod span;
 pub mod token;
 pub mod version;
 
 pub use error::SyntaxError;
 pub use lexer::{Language, Lexer, Mode, tokenize};
+pub use parser::{ParseOptions, parse};
+pub use printer::{print_expr, print_module};
 pub use span::Span;
 pub use token::{Token, TokenKind};
 pub use version::Version;

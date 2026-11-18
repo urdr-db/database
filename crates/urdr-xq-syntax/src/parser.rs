@@ -1,0 +1,2665 @@
+//! The recursive-descent parser for XQuery 3.1 and XPath 3.1.
+//!
+//! The parser drives the [`Lexer`], naming the lexical mode for every token. It
+//! reports grammar-level static errors: `XPST0003` for syntax errors, `XQST0031`
+//! for unsupported versions, `XQST0087` for malformed encodings, `XQST0090` for
+//! invalid character references and `XQST0118` for mismatched end tags. Static
+//! errors that need the static context (unknown names, duplicate declarations)
+//! are the analyzer's job.
+
+use crate::ast::*;
+use crate::error::SyntaxError;
+use crate::lexer::{Language, Lexer, Mode};
+use crate::span::Span;
+use crate::token::{Token, TokenKind as K};
+use crate::version::Version;
+
+/// How to parse a query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParseOptions {
+    /// XPath or XQuery.
+    pub language: Language,
+    /// The language version to accept when the query does not declare one.
+    pub version: Version,
+}
+
+impl Default for ParseOptions {
+    fn default() -> Self {
+        Self {
+            language: Language::XQuery,
+            version: Version::V3_1,
+        }
+    }
+}
+
+/// The deepest expression nesting the parser accepts.
+pub const MAX_DEPTH: u32 = 400;
+
+/// Parses a whole XQuery module, or an XPath expression wrapped in a module with no prolog.
+pub fn parse(src: &str, options: ParseOptions) -> Result<Module, SyntaxError> {
+    let mut p = Parser {
+        lx: Lexer::new(src, options.language),
+        src,
+        xquery: options.language == Language::XQuery,
+        depth: 0,
+    };
+    p.module()
+}
+
+/// Names that cannot be used unprefixed as function names in a function call.
+const RESERVED_FUNCTION_NAMES: &[&str] = &[
+    "array",
+    "attribute",
+    "comment",
+    "document-node",
+    "element",
+    "empty-sequence",
+    "function",
+    "if",
+    "item",
+    "map",
+    "namespace-node",
+    "node",
+    "processing-instruction",
+    "schema-attribute",
+    "schema-element",
+    "switch",
+    "text",
+    "typeswitch",
+];
+
+const KIND_TEST_NAMES: &[&str] = &[
+    "attribute",
+    "comment",
+    "document-node",
+    "element",
+    "namespace-node",
+    "node",
+    "processing-instruction",
+    "schema-attribute",
+    "schema-element",
+    "text",
+];
+
+type PResult<T> = Result<T, SyntaxError>;
+
+struct Parser<'s> {
+    lx: Lexer<'s>,
+    src: &'s str,
+    xquery: bool,
+    depth: u32,
+}
+
+fn syntax(span: Span, message: impl Into<String>) -> SyntaxError {
+    SyntaxError::new("XPST0003", message, span)
+}
+
+impl<'s> Parser<'s> {
+    // ---- token helpers ----
+
+    fn text(&self, t: Token) -> &'s str {
+        t.span.text(self.src)
+    }
+
+    fn peek_in(&mut self, mode: Mode) -> PResult<Token> {
+        let pos = self.lx.position();
+        let t = self.lx.next_token(mode);
+        self.lx.reset(pos);
+        t
+    }
+
+    fn peek(&mut self) -> PResult<Token> {
+        self.peek_in(Mode::Operand)
+    }
+
+    fn peek_op(&mut self) -> PResult<Token> {
+        self.peek_in(Mode::Operator)
+    }
+
+    /// The next `n` tokens: the first in operand mode, the rest in operator mode.
+    fn peek_n<const N: usize>(&mut self) -> PResult<[Token; N]> {
+        let pos = self.lx.position();
+        let mut out = [Token {
+            kind: K::Eof,
+            span: Span::default(),
+        }; N];
+        let mut result = Ok(());
+        for (i, slot) in out.iter_mut().enumerate() {
+            let mode = if i == 0 {
+                Mode::Operand
+            } else {
+                Mode::Operator
+            };
+            match self.lx.next_token(mode) {
+                Ok(t) => *slot = t,
+                Err(e) => {
+                    // Errors further ahead belong to later parsing steps.
+                    if i == 0 {
+                        result = Err(e);
+                    }
+                    break;
+                }
+            }
+        }
+        self.lx.reset(pos);
+        result.map(|()| out)
+    }
+
+    fn bump_in(&mut self, mode: Mode) -> PResult<Token> {
+        self.lx.next_token(mode)
+    }
+
+    fn bump(&mut self) -> PResult<Token> {
+        self.bump_in(Mode::Operand)
+    }
+
+    fn is_kw(&self, t: Token, kw: &str) -> bool {
+        t.kind == K::Name && self.text(t) == kw
+    }
+
+    fn at_kw(&mut self, kw: &str) -> PResult<bool> {
+        let t = self.peek_op()?;
+        Ok(self.is_kw(t, kw))
+    }
+
+    fn eat_kw(&mut self, kw: &str) -> PResult<bool> {
+        if self.at_kw(kw)? {
+            self.bump_in(Mode::Operator)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn expect_kw(&mut self, kw: &str) -> PResult<Token> {
+        let t = self.bump_in(Mode::Operator)?;
+        if self.is_kw(t, kw) {
+            Ok(t)
+        } else {
+            Err(self.unexpected(t, &format!("'{kw}'")))
+        }
+    }
+
+    fn eat(&mut self, kind: K) -> PResult<Option<Token>> {
+        let t = self.peek_op()?;
+        if t.kind == kind {
+            self.bump_in(Mode::Operator).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn expect_in(&mut self, kind: K, mode: Mode, what: &str) -> PResult<Token> {
+        let t = self.bump_in(mode)?;
+        if t.kind == kind {
+            Ok(t)
+        } else {
+            Err(self.unexpected(t, what))
+        }
+    }
+
+    fn expect(&mut self, kind: K, what: &str) -> PResult<Token> {
+        self.expect_in(kind, Mode::Operator, what)
+    }
+
+    /// `}`; also splits a `` }` `` token, which can only close an interpolation.
+    fn expect_rbrace(&mut self) -> PResult<Token> {
+        let t = self.peek_op()?;
+        match t.kind {
+            K::RBrace => self.bump_in(Mode::Operator),
+            K::InterpolationClose => {
+                self.lx.reset(t.span.start as usize + 1);
+                Ok(Token {
+                    kind: K::RBrace,
+                    span: Span::new(t.span.start as usize, t.span.start as usize + 1),
+                })
+            }
+            _ => Err(self.unexpected(t, "'}'")),
+        }
+    }
+
+    fn unexpected(&self, t: Token, expected: &str) -> SyntaxError {
+        if t.kind == K::Eof {
+            syntax(t.span, format!("expected {expected}, found end of query"))
+        } else {
+            syntax(
+                t.span,
+                format!("expected {expected}, found '{}'", self.text(t)),
+            )
+        }
+    }
+
+    fn span_from(&self, start: Span) -> Span {
+        Span::new(
+            start.start as usize,
+            self.lx.position().max(start.start as usize),
+        )
+    }
+
+    fn enter(&mut self, at: Span) -> PResult<()> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(syntax(at, "expression is nested too deeply"));
+        }
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.depth -= 1;
+    }
+
+    // ---- names and literals ----
+
+    fn name_from(&self, t: Token) -> PResult<Name> {
+        let text = self.text(t);
+        match t.kind {
+            K::Name => Ok(match text.split_once(':') {
+                Some((p, l)) => Name {
+                    prefix: Some(p.to_string()),
+                    uri: None,
+                    local: l.to_string(),
+                    span: t.span,
+                },
+                None => Name {
+                    prefix: None,
+                    uri: None,
+                    local: text.to_string(),
+                    span: t.span,
+                },
+            }),
+            K::UriQualifiedName => {
+                let close = text.find('}').unwrap_or(text.len());
+                let raw = text.get(2..close).unwrap_or("");
+                let uri = if self.xquery {
+                    resolve_refs(raw, t.span)?
+                } else {
+                    raw.to_string()
+                };
+                Ok(Name {
+                    prefix: None,
+                    uri: Some(uri),
+                    local: text.get(close + 1..).unwrap_or("").to_string(),
+                    span: t.span,
+                })
+            }
+            _ => Err(self.unexpected(t, "a name")),
+        }
+    }
+
+    /// An EQName (lexical QName or `Q{uri}local`).
+    fn eqname(&mut self) -> PResult<Name> {
+        let t = self.bump()?;
+        self.name_from(t)
+    }
+
+    fn ncname(&mut self) -> PResult<(String, Span)> {
+        let t = self.bump()?;
+        if t.kind == K::Name && !self.text(t).contains(':') {
+            Ok((self.text(t).to_string(), t.span))
+        } else {
+            Err(self.unexpected(t, "an NCName"))
+        }
+    }
+
+    fn var_name(&mut self) -> PResult<Name> {
+        self.expect_in(K::Dollar, Mode::Operand, "'$'")?;
+        self.eqname()
+    }
+
+    fn string_value(&self, t: Token) -> PResult<String> {
+        let text = self.text(t);
+        let quote = text.chars().next().unwrap_or('"');
+        let inner = text.get(1..text.len().saturating_sub(1)).unwrap_or("");
+        let doubled: String = inner.replace(&format!("{quote}{quote}"), &quote.to_string());
+        if self.xquery {
+            resolve_refs(&doubled, t.span)
+        } else {
+            Ok(doubled)
+        }
+    }
+
+    fn string_literal(&mut self) -> PResult<String> {
+        let t = self.expect_in(K::StringLiteral, Mode::Operand, "a string literal")?;
+        self.string_value(t)
+    }
+
+    // ---- modules and prologs ----
+
+    fn module(&mut self) -> PResult<Module> {
+        let start = self.peek()?.span;
+        let mut version = None;
+        let mut module_decl = None;
+        let mut prolog = Vec::new();
+        if self.xquery {
+            let [a, b] = self.peek_n::<2>()?;
+            if self.is_kw(a, "xquery") && (self.is_kw(b, "version") || self.is_kw(b, "encoding")) {
+                version = Some(self.version_decl()?);
+            }
+            let [a, b] = self.peek_n::<2>()?;
+            if self.is_kw(a, "module") && self.is_kw(b, "namespace") {
+                let s = self.bump()?.span;
+                self.bump_in(Mode::Operator)?;
+                let (prefix, _) = self.ncname()?;
+                self.expect(K::Eq, "'='")?;
+                let uri = self.string_literal()?;
+                self.expect(K::Semicolon, "';'")?;
+                module_decl = Some(ModuleDecl {
+                    prefix,
+                    uri,
+                    span: self.span_from(s),
+                });
+            }
+            prolog = self.prolog()?;
+        }
+        let body = if module_decl.is_some() {
+            None
+        } else {
+            Some(self.expr()?)
+        };
+        let end = self.bump_in(Mode::Operator)?;
+        if end.kind != K::Eof {
+            return Err(self.unexpected(end, "end of query"));
+        }
+        Ok(Module {
+            version,
+            module_decl,
+            prolog,
+            body,
+            span: Span::new(start.start as usize, self.src.len()),
+        })
+    }
+
+    fn version_decl(&mut self) -> PResult<VersionDecl> {
+        let s = self.bump()?.span;
+        let mut decl = VersionDecl {
+            version: None,
+            encoding: None,
+            span: s,
+        };
+        if self.eat_kw("version")? {
+            let t = self.expect_in(K::StringLiteral, Mode::Operand, "a version string")?;
+            let v = self.string_value(t)?;
+            if !matches!(v.as_str(), "1.0" | "3.0" | "3.1") {
+                return Err(SyntaxError::new(
+                    "XQST0031",
+                    format!("XQuery version \"{v}\" is not supported"),
+                    t.span,
+                ));
+            }
+            decl.version = Some(v);
+            if self.eat_kw("encoding")? {
+                decl.encoding = Some(self.encoding()?);
+            }
+        } else {
+            self.expect_kw("encoding")?;
+            decl.encoding = Some(self.encoding()?);
+        }
+        self.expect(K::Semicolon, "';'")?;
+        decl.span = self.span_from(s);
+        Ok(decl)
+    }
+
+    fn encoding(&mut self) -> PResult<String> {
+        let t = self.expect_in(K::StringLiteral, Mode::Operand, "an encoding name")?;
+        let e = self.string_value(t)?;
+        let mut chars = e.chars();
+        let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        if !valid {
+            return Err(SyntaxError::new(
+                "XQST0087",
+                format!("\"{e}\" is not a valid encoding name"),
+                t.span,
+            ));
+        }
+        Ok(e)
+    }
+
+    fn prolog(&mut self) -> PResult<Vec<PrologDecl>> {
+        let mut decls = Vec::new();
+        // Setters, namespace declarations and imports must precede variable,
+        // function, context item and option declarations.
+        let mut seen_second_part = false;
+        loop {
+            let [a, b, c] = self.peek_n::<3>()?;
+            let first_part = if self.is_kw(a, "import") {
+                if !(self.is_kw(b, "schema") || self.is_kw(b, "module")) {
+                    break;
+                }
+                true
+            } else if self.is_kw(a, "declare") {
+                let kw = if b.kind == K::Name { self.text(b) } else { "" };
+                match kw {
+                    "default" => {
+                        let c = if c.kind == K::Name { self.text(c) } else { "" };
+                        if !matches!(
+                            c,
+                            "element" | "function" | "collation" | "order" | "decimal-format"
+                        ) {
+                            break;
+                        }
+                        true
+                    }
+                    "boundary-space" | "base-uri" | "construction" | "ordering"
+                    | "copy-namespaces" | "decimal-format" | "namespace" => true,
+                    "variable" | "function" | "context" | "option" => false,
+                    _ if b.kind == K::Percent => false,
+                    _ => break,
+                }
+            } else {
+                break;
+            };
+            if first_part && seen_second_part {
+                return Err(syntax(
+                    a.span,
+                    "setters, namespace declarations and imports must come before variable, function and option declarations",
+                ));
+            }
+            seen_second_part |= !first_part;
+            let decl = self.prolog_decl()?;
+            self.expect(K::Semicolon, "';'")?;
+            decls.push(decl);
+        }
+        Ok(decls)
+    }
+
+    fn prolog_decl(&mut self) -> PResult<PrologDecl> {
+        let first = self.bump()?;
+        let s = first.span;
+        if self.text(first) == "import" {
+            return self.import(s);
+        }
+        // `declare`
+        let t = self.peek_op()?;
+        if t.kind == K::Percent {
+            let annotations = self.annotations()?;
+            return self.annotated_decl(s, annotations);
+        }
+        let kw_tok = self.bump_in(Mode::Operator)?;
+        let kw = self.text(kw_tok);
+        match kw {
+            "default" => {
+                let what = self.bump_in(Mode::Operator)?;
+                match self.text(what) {
+                    "element" | "function" => {
+                        let element = self.text(what) == "element";
+                        self.expect_kw("namespace")?;
+                        let uri = self.string_literal()?;
+                        Ok(PrologDecl::DefaultNamespace {
+                            element,
+                            uri,
+                            span: self.span_from(s),
+                        })
+                    }
+                    "collation" => {
+                        let uri = self.string_literal()?;
+                        Ok(PrologDecl::DefaultCollation {
+                            uri,
+                            span: self.span_from(s),
+                        })
+                    }
+                    "order" => {
+                        self.expect_kw("empty")?;
+                        let greatest = self.one_of(&["greatest", "least"])? == "greatest";
+                        Ok(PrologDecl::EmptyOrder {
+                            greatest,
+                            span: self.span_from(s),
+                        })
+                    }
+                    "decimal-format" => self.decimal_format(s, None),
+                    _ => Err(self.unexpected(what, "a default declaration")),
+                }
+            }
+            "boundary-space" => {
+                let preserve = self.one_of(&["preserve", "strip"])? == "preserve";
+                Ok(PrologDecl::BoundarySpace {
+                    preserve,
+                    span: self.span_from(s),
+                })
+            }
+            "base-uri" => {
+                let uri = self.string_literal()?;
+                Ok(PrologDecl::BaseUri {
+                    uri,
+                    span: self.span_from(s),
+                })
+            }
+            "construction" => {
+                let preserve = self.one_of(&["preserve", "strip"])? == "preserve";
+                Ok(PrologDecl::Construction {
+                    preserve,
+                    span: self.span_from(s),
+                })
+            }
+            "ordering" => {
+                let ordered = self.one_of(&["ordered", "unordered"])? == "ordered";
+                Ok(PrologDecl::OrderingMode {
+                    ordered,
+                    span: self.span_from(s),
+                })
+            }
+            "copy-namespaces" => {
+                let preserve = self.one_of(&["preserve", "no-preserve"])? == "preserve";
+                self.expect(K::Comma, "','")?;
+                let inherit = self.one_of(&["inherit", "no-inherit"])? == "inherit";
+                Ok(PrologDecl::CopyNamespaces {
+                    preserve,
+                    inherit,
+                    span: self.span_from(s),
+                })
+            }
+            "decimal-format" => {
+                let name = self.eqname()?;
+                self.decimal_format(s, Some(name))
+            }
+            "namespace" => {
+                let (prefix, _) = self.ncname()?;
+                self.expect(K::Eq, "'='")?;
+                let uri = self.string_literal()?;
+                Ok(PrologDecl::Namespace {
+                    prefix,
+                    uri,
+                    span: self.span_from(s),
+                })
+            }
+            "context" => {
+                self.expect_kw("item")?;
+                let ty = if self.eat_kw("as")? {
+                    Some(self.item_type()?)
+                } else {
+                    None
+                };
+                let (external, value) = self.decl_value()?;
+                Ok(PrologDecl::ContextItem {
+                    ty,
+                    external,
+                    value,
+                    span: self.span_from(s),
+                })
+            }
+            "variable" | "function" => {
+                self.lx.reset(self.lx.position() - kw.len());
+                self.annotated_decl(s, Vec::new())
+            }
+            "option" => {
+                let name = self.eqname()?;
+                let value = self.string_literal()?;
+                Ok(PrologDecl::Option {
+                    name,
+                    value,
+                    span: self.span_from(s),
+                })
+            }
+            _ => Err(syntax(first.span, "unknown declaration")),
+        }
+    }
+
+    fn one_of(&mut self, options: &[&str]) -> PResult<&'s str> {
+        let t = self.bump_in(Mode::Operator)?;
+        let text = self.text(t);
+        if t.kind == K::Name && options.contains(&text) {
+            Ok(text)
+        } else {
+            Err(self.unexpected(t, &options.join(" or ")))
+        }
+    }
+
+    /// `:= value` or `external (:= default)?`.
+    fn decl_value(&mut self) -> PResult<(bool, Option<Expr>)> {
+        if self.eat_kw("external")? {
+            if self.eat(K::Assign)?.is_some() {
+                return Ok((true, Some(self.expr_single()?)));
+            }
+            return Ok((true, None));
+        }
+        self.expect(K::Assign, "':=' or 'external'")?;
+        Ok((false, Some(self.expr_single()?)))
+    }
+
+    fn decimal_format(&mut self, s: Span, name: Option<Name>) -> PResult<PrologDecl> {
+        let mut properties = Vec::new();
+        loop {
+            let t = self.peek_op()?;
+            if t.kind != K::Name {
+                break;
+            }
+            const PROPERTIES: &[&str] = &[
+                "decimal-separator",
+                "grouping-separator",
+                "infinity",
+                "minus-sign",
+                "NaN",
+                "percent",
+                "per-mille",
+                "zero-digit",
+                "digit",
+                "pattern-separator",
+                "exponent-separator",
+            ];
+            if !PROPERTIES.contains(&self.text(t)) {
+                return Err(syntax(
+                    t.span,
+                    format!("'{}' is not a decimal-format property", self.text(t)),
+                ));
+            }
+            self.bump_in(Mode::Operator)?;
+            self.expect(K::Eq, "'='")?;
+            let value = self.string_literal()?;
+            properties.push((self.text(t).to_string(), value));
+        }
+        Ok(PrologDecl::DecimalFormat {
+            name,
+            properties,
+            span: self.span_from(s),
+        })
+    }
+
+    fn import(&mut self, s: Span) -> PResult<PrologDecl> {
+        let kind = self.one_of(&["schema", "module"])?;
+        let mut prefix = None;
+        let mut default_element = false;
+        if self.eat_kw("namespace")? {
+            prefix = Some(self.ncname()?.0);
+            self.expect(K::Eq, "'='")?;
+        } else if kind == "schema" && self.at_kw("default")? {
+            self.bump_in(Mode::Operator)?;
+            self.expect_kw("element")?;
+            self.expect_kw("namespace")?;
+            default_element = true;
+        }
+        let uri = self.string_literal()?;
+        let mut locations = Vec::new();
+        if self.eat_kw("at")? {
+            locations.push(self.string_literal()?);
+            while self.eat(K::Comma)?.is_some() {
+                locations.push(self.string_literal()?);
+            }
+        }
+        let span = self.span_from(s);
+        Ok(if kind == "schema" {
+            PrologDecl::SchemaImport {
+                prefix,
+                default_element,
+                uri,
+                locations,
+                span,
+            }
+        } else {
+            PrologDecl::ModuleImport {
+                prefix,
+                uri,
+                locations,
+                span,
+            }
+        })
+    }
+
+    fn annotations(&mut self) -> PResult<Vec<Annotation>> {
+        let mut out = Vec::new();
+        while self.peek()?.kind == K::Percent {
+            self.bump()?;
+            let name = self.eqname()?;
+            let mut values = Vec::new();
+            if self.eat(K::LParen)?.is_some() {
+                loop {
+                    values.push(self.literal_for_annotation()?);
+                    if self.eat(K::Comma)?.is_none() {
+                        break;
+                    }
+                }
+                self.expect(K::RParen, "')'")?;
+            }
+            out.push(Annotation { name, values });
+        }
+        Ok(out)
+    }
+
+    fn literal_for_annotation(&mut self) -> PResult<Literal> {
+        let t = self.bump()?;
+        let text = self.text(t).to_string();
+        Ok(match t.kind {
+            K::StringLiteral => Literal::String(self.string_value(t)?),
+            K::IntegerLiteral => Literal::Integer(text),
+            K::DecimalLiteral => Literal::Decimal(text),
+            K::DoubleLiteral => Literal::Double(text),
+            _ => return Err(self.unexpected(t, "a literal")),
+        })
+    }
+
+    fn annotated_decl(&mut self, s: Span, annotations: Vec<Annotation>) -> PResult<PrologDecl> {
+        let kw = self.one_of(&["variable", "function"])?;
+        if kw == "variable" {
+            let name = self.var_name()?;
+            let ty = self.type_declaration()?;
+            let (external, value) = self.decl_value()?;
+            return Ok(PrologDecl::Variable {
+                annotations,
+                name,
+                ty,
+                external,
+                value,
+                span: self.span_from(s),
+            });
+        }
+        let name = self.eqname()?;
+        check_function_name(&name)?;
+        let params = self.param_list()?;
+        let ret = self.type_declaration()?;
+        let (external, body) = if self.eat_kw("external")? {
+            (true, None)
+        } else {
+            (false, self.enclosed()?.map(|b| *b))
+        };
+        Ok(PrologDecl::Function {
+            annotations,
+            name,
+            params,
+            ret,
+            external,
+            body,
+            span: self.span_from(s),
+        })
+    }
+
+    fn param_list(&mut self) -> PResult<Vec<Param>> {
+        self.expect(K::LParen, "'('")?;
+        let mut params = Vec::new();
+        if self.eat(K::RParen)?.is_some() {
+            return Ok(params);
+        }
+        loop {
+            let name = self.var_name()?;
+            let ty = self.type_declaration()?;
+            params.push(Param { name, ty });
+            if self.eat(K::Comma)?.is_none() {
+                break;
+            }
+        }
+        self.expect(K::RParen, "')'")?;
+        Ok(params)
+    }
+
+    fn type_declaration(&mut self) -> PResult<Option<SequenceType>> {
+        if self.eat_kw("as")? {
+            Ok(Some(self.sequence_type()?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// `{ Expr? }`
+    fn enclosed(&mut self) -> PResult<Option<Box<Expr>>> {
+        self.expect_in(K::LBrace, Mode::Operator, "'{'")?;
+        self.enclosed_rest()
+    }
+
+    /// The rest of an enclosed expression after `{`.
+    fn enclosed_rest(&mut self) -> PResult<Option<Box<Expr>>> {
+        if self.peek()?.kind == K::RBrace {
+            self.bump()?;
+            return Ok(None);
+        }
+        let e = self.expr()?;
+        self.expect_rbrace()?;
+        Ok(Some(Box::new(e)))
+    }
+
+    // ---- expressions ----
+
+    /// `Expr ::= ExprSingle ("," ExprSingle)*`
+    fn expr(&mut self) -> PResult<Expr> {
+        let first = self.expr_single()?;
+        if self.peek_op()?.kind != K::Comma {
+            return Ok(first);
+        }
+        let start = first.span;
+        let mut items = vec![first];
+        while self.eat(K::Comma)?.is_some() {
+            items.push(self.expr_single()?);
+        }
+        Ok(Expr::new(ExprKind::Sequence(items), self.span_from(start)))
+    }
+
+    fn expr_single(&mut self) -> PResult<Expr> {
+        let [a, b] = self.peek_n::<2>()?;
+        self.enter(a.span)?;
+        let result = self.expr_single_inner(a, b);
+        self.leave();
+        result
+    }
+
+    fn expr_single_inner(&mut self, a: Token, b: Token) -> PResult<Expr> {
+        if a.kind == K::Name {
+            match (self.text(a), b.kind) {
+                ("for", K::Dollar) | ("let", K::Dollar) => return self.flwor(),
+                ("for", K::Name)
+                    if self.xquery && matches!(self.text(b), "tumbling" | "sliding") =>
+                {
+                    return self.flwor();
+                }
+                ("some", K::Dollar) | ("every", K::Dollar) => return self.quantified(),
+                ("if", K::LParen) => return self.if_expr(),
+                ("switch", K::LParen) if self.xquery => return self.switch(),
+                ("typeswitch", K::LParen) if self.xquery => return self.typeswitch(),
+                ("try", K::LBrace) if self.xquery => return self.try_catch(),
+                _ => {}
+            }
+        }
+        self.or_expr()
+    }
+
+    fn flwor(&mut self) -> PResult<Expr> {
+        let start = self.peek()?.span;
+        let mut clauses = Vec::new();
+        loop {
+            let [a, b] = self.peek_n::<2>()?;
+            let kw = if a.kind == K::Name { self.text(a) } else { "" };
+            let first = clauses.is_empty();
+            match kw {
+                "for" if b.kind == K::Dollar => {
+                    self.bump()?;
+                    clauses.push(self.for_clause()?);
+                }
+                "for" if self.xquery => {
+                    self.bump()?;
+                    clauses.push(self.window_clause()?);
+                }
+                "let" if b.kind == K::Dollar => {
+                    self.bump()?;
+                    clauses.push(self.let_clause()?);
+                }
+                _ if first || !self.xquery => break,
+                "where" => {
+                    self.bump()?;
+                    clauses.push(Clause::Where(self.expr_single()?));
+                }
+                "group" if self.is_kw(b, "by") => {
+                    self.bump()?;
+                    self.bump_in(Mode::Operator)?;
+                    clauses.push(self.group_by()?);
+                }
+                "order" if self.is_kw(b, "by") => {
+                    self.bump()?;
+                    self.bump_in(Mode::Operator)?;
+                    clauses.push(self.order_by(false)?);
+                }
+                "stable" if self.is_kw(b, "order") => {
+                    self.bump()?;
+                    self.bump_in(Mode::Operator)?;
+                    self.expect_kw("by")?;
+                    clauses.push(self.order_by(true)?);
+                }
+                "count" if b.kind == K::Dollar => {
+                    self.bump()?;
+                    clauses.push(Clause::Count(self.var_name()?));
+                }
+                _ => break,
+            }
+            if !self.xquery {
+                break;
+            }
+        }
+        self.expect_kw("return")?;
+        let ret = self.expr_single()?;
+        Ok(Expr::new(
+            ExprKind::Flwor {
+                clauses,
+                ret: Box::new(ret),
+            },
+            self.span_from(start),
+        ))
+    }
+
+    fn for_clause(&mut self) -> PResult<Clause> {
+        let mut bindings = Vec::new();
+        loop {
+            let var = self.var_name()?;
+            let (mut ty, mut allowing_empty, mut position) = (None, false, None);
+            if self.xquery {
+                ty = self.type_declaration()?;
+                if self.at_kw("allowing")? {
+                    self.bump_in(Mode::Operator)?;
+                    self.expect_kw("empty")?;
+                    allowing_empty = true;
+                }
+                if self.eat_kw("at")? {
+                    position = Some(self.var_name()?);
+                }
+            }
+            self.expect_kw("in")?;
+            let expr = self.expr_single()?;
+            bindings.push(ForBinding {
+                var,
+                ty,
+                allowing_empty,
+                position,
+                expr,
+            });
+            if self.eat(K::Comma)?.is_none() {
+                break;
+            }
+        }
+        Ok(Clause::For(bindings))
+    }
+
+    fn let_clause(&mut self) -> PResult<Clause> {
+        let mut bindings = Vec::new();
+        loop {
+            let var = self.var_name()?;
+            let ty = if self.xquery {
+                self.type_declaration()?
+            } else {
+                None
+            };
+            self.expect(K::Assign, "':='")?;
+            let expr = self.expr_single()?;
+            bindings.push(LetBinding { var, ty, expr });
+            if self.eat(K::Comma)?.is_none() {
+                break;
+            }
+        }
+        Ok(Clause::Let(bindings))
+    }
+
+    fn window_clause(&mut self) -> PResult<Clause> {
+        let tumbling = self.one_of(&["tumbling", "sliding"])? == "tumbling";
+        self.expect_kw("window")?;
+        let var = self.var_name()?;
+        let ty = self.type_declaration()?;
+        self.expect_kw("in")?;
+        let expr = self.expr_single()?;
+        self.expect_kw("start")?;
+        let start = self.window_condition()?;
+        let end = if self.at_kw("only")? {
+            self.bump_in(Mode::Operator)?;
+            self.expect_kw("end")?;
+            Some((true, self.window_condition()?))
+        } else if self.eat_kw("end")? {
+            Some((false, self.window_condition()?))
+        } else if tumbling {
+            None
+        } else {
+            let t = self.peek_op()?;
+            return Err(self.unexpected(t, "'end' (a sliding window needs an end condition)"));
+        };
+        Ok(Clause::Window(Box::new(WindowClause {
+            tumbling,
+            var,
+            ty,
+            expr,
+            start,
+            end,
+        })))
+    }
+
+    fn window_condition(&mut self) -> PResult<WindowCondition> {
+        let current = if self.peek()?.kind == K::Dollar {
+            Some(self.var_name()?)
+        } else {
+            None
+        };
+        let position = if self.eat_kw("at")? {
+            Some(self.var_name()?)
+        } else {
+            None
+        };
+        let previous = if self.eat_kw("previous")? {
+            Some(self.var_name()?)
+        } else {
+            None
+        };
+        let next = if self.eat_kw("next")? {
+            Some(self.var_name()?)
+        } else {
+            None
+        };
+        self.expect_kw("when")?;
+        let when = self.expr_single()?;
+        Ok(WindowCondition {
+            current,
+            position,
+            previous,
+            next,
+            when,
+        })
+    }
+
+    fn group_by(&mut self) -> PResult<Clause> {
+        let mut specs = Vec::new();
+        loop {
+            let var = self.var_name()?;
+            let ty = self.type_declaration()?;
+            let expr = if ty.is_some() {
+                self.expect(K::Assign, "':='")?;
+                Some(self.expr_single()?)
+            } else if self.eat(K::Assign)?.is_some() {
+                Some(self.expr_single()?)
+            } else {
+                None
+            };
+            let collation = if self.eat_kw("collation")? {
+                Some(self.string_literal()?)
+            } else {
+                None
+            };
+            specs.push(GroupingSpec {
+                var,
+                ty,
+                expr,
+                collation,
+            });
+            if self.eat(K::Comma)?.is_none() {
+                break;
+            }
+        }
+        Ok(Clause::GroupBy(specs))
+    }
+
+    fn order_by(&mut self, stable: bool) -> PResult<Clause> {
+        let mut specs = Vec::new();
+        loop {
+            let expr = self.expr_single()?;
+            let descending = if self.eat_kw("ascending")? {
+                Some(false)
+            } else if self.eat_kw("descending")? {
+                Some(true)
+            } else {
+                None
+            };
+            let empty_greatest = if self.eat_kw("empty")? {
+                Some(self.one_of(&["greatest", "least"])? == "greatest")
+            } else {
+                None
+            };
+            let collation = if self.eat_kw("collation")? {
+                Some(self.string_literal()?)
+            } else {
+                None
+            };
+            specs.push(OrderSpec {
+                expr,
+                descending,
+                empty_greatest,
+                collation,
+            });
+            if self.eat(K::Comma)?.is_none() {
+                break;
+            }
+        }
+        Ok(Clause::OrderBy { stable, specs })
+    }
+
+    fn quantified(&mut self) -> PResult<Expr> {
+        let start = self.bump()?;
+        let every = self.text(start) == "every";
+        let mut bindings = Vec::new();
+        loop {
+            let var = self.var_name()?;
+            let ty = if self.xquery {
+                self.type_declaration()?
+            } else {
+                None
+            };
+            self.expect_kw("in")?;
+            let e = self.expr_single()?;
+            bindings.push((var, ty, e));
+            if self.eat(K::Comma)?.is_none() {
+                break;
+            }
+        }
+        self.expect_kw("satisfies")?;
+        let satisfies = Box::new(self.expr_single()?);
+        Ok(Expr::new(
+            ExprKind::Quantified {
+                every,
+                bindings,
+                satisfies,
+            },
+            self.span_from(start.span),
+        ))
+    }
+
+    fn paren_expr(&mut self) -> PResult<Expr> {
+        self.expect(K::LParen, "'('")?;
+        let e = self.expr()?;
+        self.expect(K::RParen, "')'")?;
+        Ok(e)
+    }
+
+    fn if_expr(&mut self) -> PResult<Expr> {
+        let start = self.bump()?.span;
+        let cond = Box::new(self.paren_expr()?);
+        self.expect_kw("then")?;
+        let then = Box::new(self.expr_single()?);
+        self.expect_kw("else")?;
+        let otherwise = Box::new(self.expr_single()?);
+        Ok(Expr::new(
+            ExprKind::If {
+                cond,
+                then,
+                otherwise,
+            },
+            self.span_from(start),
+        ))
+    }
+
+    fn switch(&mut self) -> PResult<Expr> {
+        let start = self.bump()?.span;
+        let operand = Box::new(self.paren_expr()?);
+        let mut cases = Vec::new();
+        while self.at_kw("case")? {
+            let mut operands = Vec::new();
+            while self.eat_kw("case")? {
+                operands.push(self.expr_single()?);
+            }
+            self.expect_kw("return")?;
+            let ret = self.expr_single()?;
+            cases.push(SwitchCase { operands, ret });
+        }
+        if cases.is_empty() {
+            let t = self.peek_op()?;
+            return Err(self.unexpected(t, "'case'"));
+        }
+        self.expect_kw("default")?;
+        self.expect_kw("return")?;
+        let default = Box::new(self.expr_single()?);
+        Ok(Expr::new(
+            ExprKind::Switch {
+                operand,
+                cases,
+                default,
+            },
+            self.span_from(start),
+        ))
+    }
+
+    fn typeswitch(&mut self) -> PResult<Expr> {
+        let start = self.bump()?.span;
+        let operand = Box::new(self.paren_expr()?);
+        let mut cases = Vec::new();
+        while self.eat_kw("case")? {
+            let var = if self.peek()?.kind == K::Dollar {
+                let v = self.var_name()?;
+                self.expect_kw("as")?;
+                Some(v)
+            } else {
+                None
+            };
+            let mut types = vec![self.sequence_type()?];
+            while self.eat(K::Bar)?.is_some() {
+                types.push(self.sequence_type()?);
+            }
+            self.expect_kw("return")?;
+            let ret = self.expr_single()?;
+            cases.push(TypeswitchCase { var, types, ret });
+        }
+        if cases.is_empty() {
+            let t = self.peek_op()?;
+            return Err(self.unexpected(t, "'case'"));
+        }
+        self.expect_kw("default")?;
+        let default_var = if self.peek()?.kind == K::Dollar {
+            Some(self.var_name()?)
+        } else {
+            None
+        };
+        self.expect_kw("return")?;
+        let default = Box::new(self.expr_single()?);
+        Ok(Expr::new(
+            ExprKind::Typeswitch {
+                operand,
+                cases,
+                default_var,
+                default,
+            },
+            self.span_from(start),
+        ))
+    }
+
+    fn try_catch(&mut self) -> PResult<Expr> {
+        let start = self.bump()?.span;
+        let body = self.enclosed()?;
+        let mut catches = Vec::new();
+        while self.eat_kw("catch")? {
+            let mut tests = vec![self.name_test()?];
+            while self.eat(K::Bar)?.is_some() {
+                tests.push(self.name_test()?);
+            }
+            let body = self
+                .enclosed()?
+                .map(|b| *b)
+                .unwrap_or_else(|| Expr::new(ExprKind::Sequence(Vec::new()), Span::default()));
+            catches.push(CatchClause { tests, body });
+        }
+        if catches.is_empty() {
+            let t = self.peek_op()?;
+            return Err(self.unexpected(t, "'catch'"));
+        }
+        Ok(Expr::new(
+            ExprKind::TryCatch { body, catches },
+            self.span_from(start),
+        ))
+    }
+
+    fn binary(&self, op: BinaryOp, lhs: Expr, rhs: Expr) -> Expr {
+        let span = lhs.span.to(rhs.span);
+        Expr::new(
+            ExprKind::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            span,
+        )
+    }
+
+    /// Runs `f`, which may [`enter`](Self::enter) any number of times
+    /// without leaving: each node a loop wraps around the previous one makes
+    /// the tree one level deeper, so loops count toward [`MAX_DEPTH`] too.
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        let depth = self.depth;
+        let r = f(self);
+        self.depth = depth;
+        r
+    }
+
+    /// A left-associative chain of binary operators.
+    fn chain(
+        &mut self,
+        next: fn(&mut Self) -> PResult<Expr>,
+        op_of: fn(&Self, Token) -> Option<BinaryOp>,
+    ) -> PResult<Expr> {
+        self.nested(|p| p.chain_inner(next, op_of))
+    }
+
+    fn chain_inner(
+        &mut self,
+        next: fn(&mut Self) -> PResult<Expr>,
+        op_of: fn(&Self, Token) -> Option<BinaryOp>,
+    ) -> PResult<Expr> {
+        let mut lhs = next(self)?;
+        loop {
+            let t = self.peek_op()?;
+            let Some(op) = op_of(self, t) else {
+                return Ok(lhs);
+            };
+            self.enter(t.span)?;
+            self.bump_in(Mode::Operator)?;
+            let rhs = next(self)?;
+            lhs = self.binary(op, lhs, rhs);
+        }
+    }
+
+    fn or_expr(&mut self) -> PResult<Expr> {
+        self.chain(Self::and_expr, |p, t| {
+            p.is_kw(t, "or").then_some(BinaryOp::Or)
+        })
+    }
+
+    fn and_expr(&mut self) -> PResult<Expr> {
+        self.chain(Self::comparison, |p, t| {
+            p.is_kw(t, "and").then_some(BinaryOp::And)
+        })
+    }
+
+    fn comparison(&mut self) -> PResult<Expr> {
+        let lhs = self.concat()?;
+        let t = self.peek_op()?;
+        let op = match t.kind {
+            K::Eq => BinaryOp::GenEq,
+            K::NotEq => BinaryOp::GenNe,
+            K::Lt => BinaryOp::GenLt,
+            K::LtEq => BinaryOp::GenLe,
+            K::Gt => BinaryOp::GenGt,
+            K::GtEq => BinaryOp::GenGe,
+            K::LtLt => BinaryOp::Precedes,
+            K::GtGt => BinaryOp::Follows,
+            K::Name => match self.text(t) {
+                "eq" => BinaryOp::ValEq,
+                "ne" => BinaryOp::ValNe,
+                "lt" => BinaryOp::ValLt,
+                "le" => BinaryOp::ValLe,
+                "gt" => BinaryOp::ValGt,
+                "ge" => BinaryOp::ValGe,
+                "is" => BinaryOp::Is,
+                _ => return Ok(lhs),
+            },
+            _ => return Ok(lhs),
+        };
+        self.bump_in(Mode::Operator)?;
+        let rhs = self.concat()?;
+        Ok(self.binary(op, lhs, rhs))
+    }
+
+    fn concat(&mut self) -> PResult<Expr> {
+        self.chain(Self::range, |_, t| {
+            (t.kind == K::BarBar).then_some(BinaryOp::Concat)
+        })
+    }
+
+    fn range(&mut self) -> PResult<Expr> {
+        let lhs = self.additive()?;
+        if self.eat_kw("to")? {
+            let rhs = self.additive()?;
+            return Ok(self.binary(BinaryOp::Range, lhs, rhs));
+        }
+        Ok(lhs)
+    }
+
+    fn additive(&mut self) -> PResult<Expr> {
+        self.chain(Self::multiplicative, |_, t| match t.kind {
+            K::Plus => Some(BinaryOp::Add),
+            K::Minus => Some(BinaryOp::Sub),
+            _ => None,
+        })
+    }
+
+    fn multiplicative(&mut self) -> PResult<Expr> {
+        self.chain(Self::union, |p, t| match t.kind {
+            K::Star => Some(BinaryOp::Mul),
+            K::Name => match p.text(t) {
+                "div" => Some(BinaryOp::Div),
+                "idiv" => Some(BinaryOp::IDiv),
+                "mod" => Some(BinaryOp::Mod),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    fn union(&mut self) -> PResult<Expr> {
+        self.chain(Self::intersect, |p, t| {
+            (t.kind == K::Bar || p.is_kw(t, "union")).then_some(BinaryOp::Union)
+        })
+    }
+
+    fn intersect(&mut self) -> PResult<Expr> {
+        self.chain(Self::instance_of, |p, t| {
+            if p.is_kw(t, "intersect") {
+                Some(BinaryOp::Intersect)
+            } else if p.is_kw(t, "except") {
+                Some(BinaryOp::Except)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// `keyword1 keyword2` operator lookahead (`instance of`, `treat as`, ...).
+    fn at_two_kw(&mut self, a: &str, b: &str) -> PResult<bool> {
+        let pos = self.lx.position();
+        let t1 = self.lx.next_token(Mode::Operator);
+        let t2 = self.lx.next_token(Mode::Operator);
+        self.lx.reset(pos);
+        Ok(matches!((t1, t2), (Ok(x), Ok(y)) if self.is_kw(x, a) && self.is_kw(y, b)))
+    }
+
+    fn instance_of(&mut self) -> PResult<Expr> {
+        let e = self.treat()?;
+        if self.at_two_kw("instance", "of")? {
+            self.bump_in(Mode::Operator)?;
+            self.bump_in(Mode::Operator)?;
+            let ty = self.sequence_type()?;
+            let span = self.span_from(e.span);
+            return Ok(Expr::new(
+                ExprKind::InstanceOf(Box::new(e), Box::new(ty)),
+                span,
+            ));
+        }
+        Ok(e)
+    }
+
+    fn treat(&mut self) -> PResult<Expr> {
+        let e = self.castable()?;
+        if self.at_two_kw("treat", "as")? {
+            self.bump_in(Mode::Operator)?;
+            self.bump_in(Mode::Operator)?;
+            let ty = self.sequence_type()?;
+            let span = self.span_from(e.span);
+            return Ok(Expr::new(
+                ExprKind::TreatAs(Box::new(e), Box::new(ty)),
+                span,
+            ));
+        }
+        Ok(e)
+    }
+
+    fn castable(&mut self) -> PResult<Expr> {
+        let e = self.cast()?;
+        if self.at_two_kw("castable", "as")? {
+            self.bump_in(Mode::Operator)?;
+            self.bump_in(Mode::Operator)?;
+            let ty = self.single_type()?;
+            let span = self.span_from(e.span);
+            return Ok(Expr::new(ExprKind::CastableAs(Box::new(e), ty), span));
+        }
+        Ok(e)
+    }
+
+    fn cast(&mut self) -> PResult<Expr> {
+        let e = self.arrow()?;
+        if self.at_two_kw("cast", "as")? {
+            self.bump_in(Mode::Operator)?;
+            self.bump_in(Mode::Operator)?;
+            let ty = self.single_type()?;
+            let span = self.span_from(e.span);
+            return Ok(Expr::new(ExprKind::CastAs(Box::new(e), ty), span));
+        }
+        Ok(e)
+    }
+
+    fn single_type(&mut self) -> PResult<SingleType> {
+        let name = self.eqname()?;
+        let optional = self.eat(K::Question)?.is_some();
+        Ok(SingleType { name, optional })
+    }
+
+    fn arrow(&mut self) -> PResult<Expr> {
+        self.nested(Self::arrow_inner)
+    }
+
+    fn arrow_inner(&mut self) -> PResult<Expr> {
+        let mut e = self.unary()?;
+        while let Some(arrow) = self.eat(K::Arrow)? {
+            self.enter(arrow.span)?;
+            let t = self.peek()?;
+            let target = match t.kind {
+                K::Name | K::UriQualifiedName => ArrowTarget::Name(self.eqname()?),
+                K::Dollar => {
+                    let s = t.span;
+                    let name = self.var_name()?;
+                    ArrowTarget::Expr(Box::new(Expr::new(
+                        ExprKind::VarRef(name),
+                        self.span_from(s),
+                    )))
+                }
+                K::LParen => ArrowTarget::Expr(Box::new(self.paren_or_empty()?)),
+                _ => return Err(self.unexpected(t, "a function name, variable or '('")),
+            };
+            let args = self.argument_list()?;
+            let span = self.span_from(e.span);
+            e = Expr::new(
+                ExprKind::Arrow {
+                    base: Box::new(e),
+                    target,
+                    args,
+                },
+                span,
+            );
+        }
+        Ok(e)
+    }
+
+    fn unary(&mut self) -> PResult<Expr> {
+        let t = self.peek()?;
+        let negate = match t.kind {
+            K::Minus => true,
+            K::Plus => false,
+            _ => return self.value_expr(),
+        };
+        self.bump()?;
+        self.enter(t.span)?;
+        let operand = self.unary();
+        self.leave();
+        let operand = operand?;
+        let span = self.span_from(t.span);
+        Ok(Expr::new(
+            ExprKind::Unary {
+                negate,
+                expr: Box::new(operand),
+            },
+            span,
+        ))
+    }
+
+    fn value_expr(&mut self) -> PResult<Expr> {
+        let [a, b, c] = self.peek_n::<3>()?;
+        if self.xquery && self.is_kw(a, "validate") {
+            let is_validate = b.kind == K::LBrace
+                || ((self.is_kw(b, "lax") || self.is_kw(b, "strict")) && c.kind == K::LBrace)
+                || (self.is_kw(b, "type") && matches!(c.kind, K::Name | K::UriQualifiedName));
+            if is_validate {
+                return self.validate();
+            }
+        }
+        if a.kind == K::PragmaOpen {
+            return self.extension();
+        }
+        self.simple_map()
+    }
+
+    fn validate(&mut self) -> PResult<Expr> {
+        let start = self.bump()?.span;
+        let mode = if self.eat_kw("lax")? {
+            ValidationMode::Lax
+        } else if self.eat_kw("strict")? {
+            ValidationMode::Strict
+        } else if self.eat_kw("type")? {
+            ValidationMode::Type(self.eqname()?)
+        } else {
+            ValidationMode::Default
+        };
+        self.expect(K::LBrace, "'{'")?;
+        let body = Box::new(self.expr()?);
+        self.expect_rbrace()?;
+        Ok(Expr::new(
+            ExprKind::Validate { mode, body },
+            self.span_from(start),
+        ))
+    }
+
+    fn extension(&mut self) -> PResult<Expr> {
+        let start = self.peek()?.span;
+        let mut pragmas = Vec::new();
+        while self.peek()?.kind == K::PragmaOpen {
+            self.bump()?;
+            let name = self.eqname()?;
+            let contents = self.bump_in(Mode::PragmaContents)?;
+            let text = self.text(contents);
+            if !text.is_empty() && !text.starts_with([' ', '\t', '\r', '\n']) {
+                return Err(syntax(
+                    contents.span,
+                    "pragma contents must be separated from the name by whitespace",
+                ));
+            }
+            pragmas.push(Pragma {
+                name,
+                contents: text.trim_start_matches([' ', '\t', '\r', '\n']).to_string(),
+            });
+            self.expect_in(K::PragmaClose, Mode::Operand, "'#)'")?;
+        }
+        let body = self.enclosed()?;
+        Ok(Expr::new(
+            ExprKind::Extension { pragmas, body },
+            self.span_from(start),
+        ))
+    }
+
+    fn simple_map(&mut self) -> PResult<Expr> {
+        self.chain(Self::path, |_, t| {
+            (t.kind == K::Bang).then_some(BinaryOp::SimpleMap)
+        })
+    }
+
+    // ---- paths ----
+
+    /// Whether a token (read in operand mode) can start a relative path expression.
+    fn starts_relative_path(&self, t: Token) -> bool {
+        matches!(
+            t.kind,
+            K::Name
+                | K::UriQualifiedName
+                | K::UriWildcard
+                | K::PrefixWildcard
+                | K::LocalWildcard
+                | K::Star
+                | K::At
+                | K::Dot
+                | K::DotDot
+                | K::Dollar
+                | K::LParen
+                | K::LBracket
+                | K::Question
+                | K::Percent
+                | K::IntegerLiteral
+                | K::DecimalLiteral
+                | K::DoubleLiteral
+                | K::StringLiteral
+                | K::StartTagOpen
+                | K::XmlComment
+                | K::XmlPi
+                | K::StringConstructorOpen
+        )
+    }
+
+    fn path(&mut self) -> PResult<Expr> {
+        let t = self.peek()?;
+        match t.kind {
+            K::Slash => {
+                self.bump()?;
+                let next = self.peek()?;
+                if self.xquery && matches!(next.kind, K::Lt | K::LtEq | K::LtLt) {
+                    // xgc:leading-lone-slash: '<' could start a direct constructor.
+                    return Err(syntax(
+                        next.span,
+                        "a lone '/' followed by '<' must be parenthesized: (/) < ...",
+                    ));
+                }
+                if self.starts_relative_path(next) {
+                    let steps = self.relative_steps(Vec::new())?;
+                    Ok(Expr::new(
+                        ExprKind::Path {
+                            root: PathRoot::Root,
+                            steps,
+                        },
+                        self.span_from(t.span),
+                    ))
+                } else {
+                    Ok(Expr::new(
+                        ExprKind::Path {
+                            root: PathRoot::Root,
+                            steps: Vec::new(),
+                        },
+                        t.span,
+                    ))
+                }
+            }
+            K::SlashSlash => {
+                self.bump()?;
+                let steps = self.relative_steps(Vec::new())?;
+                Ok(Expr::new(
+                    ExprKind::Path {
+                        root: PathRoot::RootDescendants,
+                        steps,
+                    },
+                    self.span_from(t.span),
+                ))
+            }
+            _ => {
+                let mut steps = self.relative_steps(Vec::new())?;
+                if steps.len() == 1 {
+                    if let Some(Step {
+                        kind: StepKind::Expr(_),
+                        ..
+                    }) = steps.first()
+                    {
+                        if let Some(Step {
+                            kind: StepKind::Expr(e),
+                            ..
+                        }) = steps.pop()
+                        {
+                            return Ok(*e);
+                        }
+                    }
+                }
+                Ok(Expr::new(
+                    ExprKind::Path {
+                        root: PathRoot::Relative,
+                        steps,
+                    },
+                    self.span_from(t.span),
+                ))
+            }
+        }
+    }
+
+    fn relative_steps(&mut self, mut steps: Vec<Step>) -> PResult<Vec<Step>> {
+        steps.push(self.step(false)?);
+        loop {
+            let t = self.peek_op()?;
+            let descendants = match t.kind {
+                K::Slash => false,
+                K::SlashSlash => true,
+                _ => return Ok(steps),
+            };
+            self.bump_in(Mode::Operator)?;
+            steps.push(self.step(descendants)?);
+        }
+    }
+
+    fn step(&mut self, descendants: bool) -> PResult<Step> {
+        let [a, b, c] = self.peek_n::<3>()?;
+        let start = a.span;
+        let axis_step = |axis: Axis, test: NodeTest, p: &mut Self| -> PResult<Step> {
+            let predicates = p.predicates()?;
+            Ok(Step {
+                descendants,
+                kind: StepKind::Axis {
+                    axis,
+                    test,
+                    predicates,
+                },
+                span: p.span_from(start),
+            })
+        };
+        match a.kind {
+            K::At => {
+                self.bump()?;
+                let test = self.node_test()?;
+                return axis_step(Axis::Attribute, test, self);
+            }
+            K::DotDot => {
+                self.bump()?;
+                return axis_step(Axis::Parent, NodeTest::Kind(KindTest::AnyKind), self);
+            }
+            K::Star | K::PrefixWildcard | K::LocalWildcard | K::UriWildcard => {
+                let test = self.node_test()?;
+                return axis_step(Axis::Child, test, self);
+            }
+            K::Name => {
+                let text = self.text(a);
+                if b.kind == K::ColonColon {
+                    let Some(axis) = Axis::from_name(text) else {
+                        return Err(syntax(a.span, format!("'{text}' is not an axis")));
+                    };
+                    if axis == Axis::Namespace && self.xquery {
+                        return Err(syntax(a.span, "XQuery does not support the namespace axis"));
+                    }
+                    self.bump()?;
+                    self.bump_in(Mode::Operator)?;
+                    let test = self.node_test()?;
+                    return axis_step(axis, test, self);
+                }
+                if b.kind == K::LParen && KIND_TEST_NAMES.contains(&text) {
+                    let kind = self.kind_test()?;
+                    let axis = match kind {
+                        KindTest::Attribute { .. } | KindTest::SchemaAttribute(_) => {
+                            Axis::Attribute
+                        }
+                        _ => Axis::Child,
+                    };
+                    return axis_step(axis, NodeTest::Kind(kind), self);
+                }
+                if !self.name_starts_primary(a, b, c) {
+                    let test = self.node_test()?;
+                    return axis_step(Axis::Child, test, self);
+                }
+            }
+            K::UriQualifiedName if !matches!(b.kind, K::LParen | K::Hash) => {
+                let test = self.node_test()?;
+                return axis_step(Axis::Child, test, self);
+            }
+            _ => {}
+        }
+        let e = self.postfix()?;
+        Ok(Step {
+            descendants,
+            kind: StepKind::Expr(Box::new(e)),
+            span: self.span_from(start),
+        })
+    }
+
+    /// Whether a name token starts a primary expression (function call, named
+    /// function reference, constructor, ...) rather than a name test.
+    fn name_starts_primary(&self, a: Token, b: Token, c: Token) -> bool {
+        let text = self.text(a);
+        match b.kind {
+            K::LParen | K::Hash => return true,
+            K::LBrace => {
+                return match text {
+                    "map" | "array" => true,
+                    "document"
+                    | "text"
+                    | "comment"
+                    | "ordered"
+                    | "unordered"
+                    | "element"
+                    | "attribute"
+                    | "namespace"
+                    | "processing-instruction" => self.xquery,
+                    _ => false,
+                };
+            }
+            K::Name | K::UriQualifiedName if self.xquery && c.kind == K::LBrace => {
+                return match text {
+                    "element" | "attribute" => true,
+                    "namespace" | "processing-instruction" => b.kind == K::Name,
+                    _ => false,
+                };
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn predicates(&mut self) -> PResult<Vec<Expr>> {
+        let mut out = Vec::new();
+        while self.eat(K::LBracket)?.is_some() {
+            out.push(self.expr()?);
+            self.expect(K::RBracket, "']'")?;
+        }
+        Ok(out)
+    }
+
+    fn node_test(&mut self) -> PResult<NodeTest> {
+        let [a, b] = self.peek_n::<2>()?;
+        if a.kind == K::Name && b.kind == K::LParen && KIND_TEST_NAMES.contains(&self.text(a)) {
+            return Ok(NodeTest::Kind(self.kind_test()?));
+        }
+        Ok(NodeTest::Name(self.name_test()?))
+    }
+
+    fn name_test(&mut self) -> PResult<NameTest> {
+        let t = self.bump()?;
+        let text = self.text(t);
+        Ok(match t.kind {
+            K::Star => NameTest::Any,
+            K::PrefixWildcard => NameTest::Prefix(text.trim_end_matches(":*").to_string()),
+            K::LocalWildcard => NameTest::Local(text.trim_start_matches("*:").to_string()),
+            K::UriWildcard => {
+                let raw = text.get(2..text.len().saturating_sub(2)).unwrap_or("");
+                let uri = if self.xquery {
+                    resolve_refs(raw, t.span)?
+                } else {
+                    raw.to_string()
+                };
+                NameTest::Uri(uri)
+            }
+            K::Name | K::UriQualifiedName => NameTest::Name(self.name_from(t)?),
+            _ => return Err(self.unexpected(t, "a name test")),
+        })
+    }
+
+    // ---- postfix and primary expressions ----
+
+    fn postfix(&mut self) -> PResult<Expr> {
+        self.nested(Self::postfix_inner)
+    }
+
+    fn postfix_inner(&mut self) -> PResult<Expr> {
+        let mut e = self.primary()?;
+        loop {
+            let t = self.peek_op()?;
+            if matches!(t.kind, K::LBracket | K::LParen | K::Question) {
+                self.enter(t.span)?;
+            }
+            match t.kind {
+                K::LBracket => {
+                    self.bump_in(Mode::Operator)?;
+                    let predicate = Box::new(self.expr()?);
+                    self.expect(K::RBracket, "']'")?;
+                    let span = self.span_from(e.span);
+                    e = Expr::new(
+                        ExprKind::Filter {
+                            base: Box::new(e),
+                            predicate,
+                        },
+                        span,
+                    );
+                }
+                K::LParen => {
+                    let args = self.argument_list()?;
+                    let span = self.span_from(e.span);
+                    e = Expr::new(
+                        ExprKind::DynamicCall {
+                            base: Box::new(e),
+                            args,
+                        },
+                        span,
+                    );
+                }
+                K::Question => {
+                    self.bump_in(Mode::Operator)?;
+                    let key = self.key_specifier()?;
+                    let span = self.span_from(e.span);
+                    e = Expr::new(
+                        ExprKind::Lookup {
+                            base: Box::new(e),
+                            key,
+                        },
+                        span,
+                    );
+                }
+                _ => return Ok(e),
+            }
+        }
+    }
+
+    fn key_specifier(&mut self) -> PResult<KeySpecifier> {
+        let t = self.peek()?;
+        Ok(match t.kind {
+            K::Name if !self.text(t).contains(':') => {
+                self.bump()?;
+                KeySpecifier::Name(self.text(t).to_string())
+            }
+            K::IntegerLiteral => {
+                self.bump()?;
+                KeySpecifier::Integer(self.text(t).to_string())
+            }
+            K::Star => {
+                self.bump()?;
+                KeySpecifier::Wildcard
+            }
+            K::LParen => KeySpecifier::Expr(Box::new(self.paren_or_empty()?)),
+            _ => return Err(self.unexpected(t, "a key specifier")),
+        })
+    }
+
+    fn argument_list(&mut self) -> PResult<Vec<Argument>> {
+        self.expect(K::LParen, "'('")?;
+        let mut args = Vec::new();
+        if self.eat(K::RParen)?.is_some() {
+            return Ok(args);
+        }
+        loop {
+            let [a, b] = self.peek_n::<2>()?;
+            if a.kind == K::Question && matches!(b.kind, K::Comma | K::RParen) {
+                self.bump()?;
+                args.push(Argument::Placeholder(a.span));
+            } else {
+                args.push(Argument::Expr(self.expr_single()?));
+            }
+            if self.eat(K::Comma)?.is_none() {
+                break;
+            }
+        }
+        self.expect(K::RParen, "')'")?;
+        Ok(args)
+    }
+
+    /// `( Expr? )`
+    fn paren_or_empty(&mut self) -> PResult<Expr> {
+        let open = self.expect_in(K::LParen, Mode::Operand, "'('")?;
+        if let Some(close) = self.eat(K::RParen)? {
+            return Ok(Expr::new(
+                ExprKind::Sequence(Vec::new()),
+                open.span.to(close.span),
+            ));
+        }
+        self.enter(open.span)?;
+        let e = self.expr();
+        self.leave();
+        let e = e?;
+        self.expect(K::RParen, "')'")?;
+        Ok(e)
+    }
+
+    fn primary(&mut self) -> PResult<Expr> {
+        let [a, b, c] = self.peek_n::<3>()?;
+        let start = a.span;
+        let lit = |k| Ok(Expr::new(ExprKind::Literal(k), start));
+        match a.kind {
+            K::IntegerLiteral => {
+                self.bump()?;
+                lit(Literal::Integer(self.text(a).to_string()))
+            }
+            K::DecimalLiteral => {
+                self.bump()?;
+                lit(Literal::Decimal(self.text(a).to_string()))
+            }
+            K::DoubleLiteral => {
+                self.bump()?;
+                lit(Literal::Double(self.text(a).to_string()))
+            }
+            K::StringLiteral => {
+                self.bump()?;
+                lit(Literal::String(self.string_value(a)?))
+            }
+            K::Dollar => {
+                let name = self.var_name()?;
+                Ok(Expr::new(ExprKind::VarRef(name), self.span_from(start)))
+            }
+            K::LParen => self.paren_or_empty(),
+            K::Dot => {
+                self.bump()?;
+                Ok(Expr::new(ExprKind::ContextItem, start))
+            }
+            K::Question => {
+                self.bump()?;
+                let key = self.key_specifier()?;
+                Ok(Expr::new(ExprKind::UnaryLookup(key), self.span_from(start)))
+            }
+            K::LBracket => {
+                self.bump()?;
+                let mut members = Vec::new();
+                if self.eat(K::RBracket)?.is_none() {
+                    loop {
+                        members.push(self.expr_single()?);
+                        if self.eat(K::Comma)?.is_none() {
+                            break;
+                        }
+                    }
+                    self.expect(K::RBracket, "']'")?;
+                }
+                Ok(Expr::new(
+                    ExprKind::SquareArray(members),
+                    self.span_from(start),
+                ))
+            }
+            K::Percent if self.xquery => self.inline_function(),
+            K::StringConstructorOpen => self.string_constructor(),
+            K::StartTagOpen => {
+                self.bump()?;
+                self.enter(start)?;
+                let e = self.dir_element(start);
+                self.leave();
+                e
+            }
+            K::XmlComment => {
+                self.bump()?;
+                Ok(self.dir_comment(a))
+            }
+            K::XmlPi => {
+                self.bump()?;
+                Ok(self.dir_pi(a))
+            }
+            K::Name | K::UriQualifiedName => self.name_primary(a, b, c),
+            _ => Err(self.unexpected(a, "an expression")),
+        }
+    }
+
+    fn name_primary(&mut self, a: Token, b: Token, c: Token) -> PResult<Expr> {
+        let start = a.span;
+        let text = self.text(a);
+        if a.kind == K::Name {
+            match (text, b.kind) {
+                ("function", K::LParen) => return self.inline_function(),
+                ("map", K::LBrace) => return self.map_constructor(),
+                ("array", K::LBrace) => {
+                    self.bump()?;
+                    let body = self.enclosed()?;
+                    return Ok(Expr::new(ExprKind::CurlyArray(body), self.span_from(start)));
+                }
+                _ => {}
+            }
+            if self.xquery {
+                let simple = |kind: fn(Option<Box<Expr>>) -> ExprKind| kind;
+                let ctor = match (text, b.kind) {
+                    ("document", K::LBrace) => Some(simple(ExprKind::CompDocument)),
+                    ("text", K::LBrace) => Some(simple(ExprKind::CompText)),
+                    ("comment", K::LBrace) => Some(simple(ExprKind::CompComment)),
+                    ("ordered", K::LBrace) => Some(simple(ExprKind::Ordered)),
+                    ("unordered", K::LBrace) => Some(simple(ExprKind::Unordered)),
+                    _ => None,
+                };
+                if let Some(make) = ctor {
+                    self.bump()?;
+                    let body = self.enclosed()?;
+                    return Ok(Expr::new(make(body), self.span_from(start)));
+                }
+                if matches!(
+                    text,
+                    "element" | "attribute" | "namespace" | "processing-instruction"
+                ) && (b.kind == K::LBrace
+                    || (matches!(b.kind, K::Name | K::UriQualifiedName) && c.kind == K::LBrace))
+                {
+                    return self.computed_named(text);
+                }
+            }
+        }
+        match b.kind {
+            K::LParen => {
+                let name = self.eqname()?;
+                check_function_name(&name)?;
+                let args = self.argument_list()?;
+                Ok(Expr::new(
+                    ExprKind::FunctionCall { name, args },
+                    self.span_from(start),
+                ))
+            }
+            K::Hash => {
+                let name = self.eqname()?;
+                check_function_name(&name)?;
+                self.bump_in(Mode::Operator)?;
+                let arity = self.expect_in(K::IntegerLiteral, Mode::Operand, "an arity")?;
+                Ok(Expr::new(
+                    ExprKind::NamedFunctionRef {
+                        name,
+                        arity: self.text(arity).to_string(),
+                    },
+                    self.span_from(start),
+                ))
+            }
+            _ => Err(self.unexpected(a, "an expression")),
+        }
+    }
+
+    fn computed_named(&mut self, kw: &str) -> PResult<Expr> {
+        let start = self.bump()?.span;
+        let name = if self.peek_op()?.kind == K::LBrace {
+            self.bump_in(Mode::Operator)?;
+            let e = self.expr()?;
+            self.expect_rbrace()?;
+            CompName::Expr(Box::new(e))
+        } else if matches!(kw, "namespace" | "processing-instruction") {
+            let (local, span) = self.ncname()?;
+            CompName::Name(Name {
+                prefix: None,
+                uri: None,
+                local,
+                span,
+            })
+        } else {
+            CompName::Name(self.eqname()?)
+        };
+        let body = self.enclosed()?;
+        let kind = match kw {
+            "element" => ExprKind::CompElement(name, body),
+            "attribute" => ExprKind::CompAttribute(name, body),
+            "namespace" => ExprKind::CompNamespace(name, body),
+            _ => ExprKind::CompPi(name, body),
+        };
+        Ok(Expr::new(kind, self.span_from(start)))
+    }
+
+    fn map_constructor(&mut self) -> PResult<Expr> {
+        let start = self.bump()?.span;
+        self.expect(K::LBrace, "'{'")?;
+        let mut entries = Vec::new();
+        if self.peek()?.kind != K::RBrace {
+            loop {
+                let k = self.expr_single()?;
+                self.expect(K::Colon, "':'")?;
+                let v = self.expr_single()?;
+                entries.push((k, v));
+                if self.eat(K::Comma)?.is_none() {
+                    break;
+                }
+            }
+        }
+        self.expect_rbrace()?;
+        Ok(Expr::new(ExprKind::Map(entries), self.span_from(start)))
+    }
+
+    fn inline_function(&mut self) -> PResult<Expr> {
+        let start = self.peek()?.span;
+        let annotations = self.annotations()?;
+        let kw = self.bump()?;
+        if !self.is_kw(kw, "function") {
+            return Err(self.unexpected(kw, "'function'"));
+        }
+        let params = self.param_list()?;
+        let ret = self.type_declaration()?.map(Box::new);
+        let body = self.enclosed()?;
+        Ok(Expr::new(
+            ExprKind::InlineFunction {
+                annotations,
+                params,
+                ret,
+                body,
+            },
+            self.span_from(start),
+        ))
+    }
+
+    fn string_constructor(&mut self) -> PResult<Expr> {
+        let start = self.bump()?.span;
+        let mut parts: Vec<StringPart> = Vec::new();
+        loop {
+            let t = self.bump_in(Mode::StringConstructor)?;
+            match t.kind {
+                K::Chars => {
+                    let text = self.text(t);
+                    if let Some(StringPart::Text(prev)) = parts.last_mut() {
+                        prev.push_str(text);
+                    } else {
+                        parts.push(StringPart::Text(text.to_string()));
+                    }
+                }
+                K::InterpolationOpen => {
+                    let inner = if self.peek()?.kind == K::InterpolationClose {
+                        None
+                    } else {
+                        Some(Box::new(self.expr()?))
+                    };
+                    self.expect_in(K::InterpolationClose, Mode::Operator, "'}`'")?;
+                    parts.push(StringPart::Interpolation(inner));
+                }
+                K::StringConstructorClose => break,
+                _ => return Err(self.unexpected(t, "string constructor content")),
+            }
+        }
+        Ok(Expr::new(
+            ExprKind::StringConstructor(parts),
+            self.span_from(start),
+        ))
+    }
+
+    // ---- direct constructors ----
+
+    fn dir_comment(&self, t: Token) -> Expr {
+        let text = self.text(t);
+        let inner = text.get(4..text.len().saturating_sub(3)).unwrap_or("");
+        Expr::new(ExprKind::DirComment(inner.to_string()), t.span)
+    }
+
+    fn dir_pi(&self, t: Token) -> Expr {
+        let text = self.text(t);
+        let inner = text.get(2..text.len().saturating_sub(2)).unwrap_or("");
+        let split = inner.find([' ', '\t', '\r', '\n']).unwrap_or(inner.len());
+        let (target, rest) = inner.split_at(split);
+        Expr::new(
+            ExprKind::DirPi {
+                target: target.to_string(),
+                content: rest.trim_start_matches([' ', '\t', '\r', '\n']).to_string(),
+            },
+            t.span,
+        )
+    }
+
+    /// A direct element constructor, after its `<`.
+    fn dir_element(&mut self, start: Span) -> PResult<Expr> {
+        let name_tok = self.expect_in(K::Name, Mode::Tag, "an element name")?;
+        let name = self.name_from(name_tok)?;
+        let mut attributes = Vec::new();
+        let mut had_space = false;
+        loop {
+            let t = self.bump_in(Mode::Tag)?;
+            match t.kind {
+                K::TagWhitespace => had_space = true,
+                K::Name => {
+                    if !had_space {
+                        return Err(syntax(t.span, "attributes must be separated by whitespace"));
+                    }
+                    let attr_name = self.name_from(t)?;
+                    let mut eq = self.bump_in(Mode::Tag)?;
+                    if eq.kind == K::TagWhitespace {
+                        eq = self.bump_in(Mode::Tag)?;
+                    }
+                    if eq.kind != K::Eq {
+                        return Err(self.unexpected(eq, "'='"));
+                    }
+                    let mut q = self.bump_in(Mode::Tag)?;
+                    if q.kind == K::TagWhitespace {
+                        q = self.bump_in(Mode::Tag)?;
+                    }
+                    if q.kind != K::AttrQuote {
+                        return Err(self.unexpected(q, "an attribute value"));
+                    }
+                    let quote = self.text(q).chars().next().unwrap_or('"');
+                    let value = self.attr_value(quote)?;
+                    attributes.push(DirAttribute {
+                        name: attr_name,
+                        value,
+                    });
+                    had_space = false;
+                }
+                K::EmptyTagClose => {
+                    return Ok(Expr::new(
+                        ExprKind::DirElement {
+                            name,
+                            attributes,
+                            content: Vec::new(),
+                        },
+                        self.span_from(start),
+                    ));
+                }
+                K::TagClose => break,
+                _ => return Err(self.unexpected(t, "an attribute, '>' or '/>'")),
+            }
+        }
+        let content = self.dir_content(&name_tok)?;
+        Ok(Expr::new(
+            ExprKind::DirElement {
+                name,
+                attributes,
+                content,
+            },
+            self.span_from(start),
+        ))
+    }
+
+    fn attr_value(&mut self, quote: char) -> PResult<Vec<DirAttrPart>> {
+        let mut parts: Vec<DirAttrPart> = Vec::new();
+        let push_text = |parts: &mut Vec<DirAttrPart>, s: &str| {
+            if let Some(DirAttrPart::Text(prev)) = parts.last_mut() {
+                prev.push_str(s);
+            } else {
+                parts.push(DirAttrPart::Text(s.to_string()));
+            }
+        };
+        loop {
+            let t = self.bump_in(Mode::AttrValue(quote))?;
+            match t.kind {
+                K::AttrQuote => return Ok(parts),
+                K::Chars => push_text(&mut parts, self.text(t)),
+                K::EscapedQuote => push_text(&mut parts, &quote.to_string()),
+                K::EscapedLBrace => push_text(&mut parts, "{"),
+                K::EscapedRBrace => push_text(&mut parts, "}"),
+                K::EntityRef | K::CharRef => {
+                    parts.push(DirAttrPart::Ref(resolve_refs(self.text(t), t.span)?));
+                }
+                K::LBrace => parts.push(DirAttrPart::Enclosed(self.enclosed_rest()?)),
+                _ => return Err(self.unexpected(t, "attribute value content")),
+            }
+        }
+    }
+
+    fn dir_content(&mut self, start_name: &Token) -> PResult<Vec<DirContent>> {
+        let mut content: Vec<DirContent> = Vec::new();
+        let push_text = |content: &mut Vec<DirContent>, s: &str| {
+            if let Some(DirContent::Text(prev)) = content.last_mut() {
+                prev.push_str(s);
+            } else {
+                content.push(DirContent::Text(s.to_string()));
+            }
+        };
+        loop {
+            let t = self.bump_in(Mode::ElementContent)?;
+            match t.kind {
+                K::Chars => push_text(&mut content, self.text(t)),
+                K::EscapedLBrace => push_text(&mut content, "{"),
+                K::EscapedRBrace => push_text(&mut content, "}"),
+                K::EntityRef | K::CharRef => {
+                    content.push(DirContent::Ref(resolve_refs(self.text(t), t.span)?));
+                }
+                K::CData => {
+                    let text = self.text(t);
+                    let inner = text.get(9..text.len().saturating_sub(3)).unwrap_or("");
+                    content.push(DirContent::CData(inner.to_string()));
+                }
+                K::LBrace => content.push(DirContent::Enclosed(self.enclosed_rest()?)),
+                K::StartTagOpen => {
+                    self.enter(t.span)?;
+                    let e = self.dir_element(t.span);
+                    self.leave();
+                    content.push(DirContent::Constructor(Box::new(e?)));
+                }
+                K::XmlComment => {
+                    content.push(DirContent::Constructor(Box::new(self.dir_comment(t))))
+                }
+                K::XmlPi => content.push(DirContent::Constructor(Box::new(self.dir_pi(t)))),
+                K::EndTagOpen => {
+                    let end = self.expect_in(K::Name, Mode::Tag, "an element name")?;
+                    if self.text(end) != self.text(*start_name) {
+                        return Err(SyntaxError::new(
+                            "XQST0118",
+                            format!(
+                                "end tag '{}' does not match start tag '{}'",
+                                self.text(end),
+                                self.text(*start_name)
+                            ),
+                            end.span,
+                        ));
+                    }
+                    let mut close = self.bump_in(Mode::Tag)?;
+                    if close.kind == K::TagWhitespace {
+                        close = self.bump_in(Mode::Tag)?;
+                    }
+                    if close.kind != K::TagClose {
+                        return Err(self.unexpected(close, "'>'"));
+                    }
+                    return Ok(content);
+                }
+                _ => return Err(self.unexpected(t, "element content")),
+            }
+        }
+    }
+
+    // ---- types ----
+
+    fn sequence_type(&mut self) -> PResult<SequenceType> {
+        let [a, b, c] = self.peek_n::<3>()?;
+        if self.is_kw(a, "empty-sequence") && b.kind == K::LParen && c.kind == K::RParen {
+            self.bump()?;
+            self.bump_in(Mode::Operator)?;
+            self.bump_in(Mode::Operator)?;
+            return Ok(SequenceType::Empty);
+        }
+        let item = self.item_type()?;
+        let t = self.peek_op()?;
+        let occ = match t.kind {
+            K::Question => Occurrence::Optional,
+            K::Star => Occurrence::ZeroOrMore,
+            K::Plus => Occurrence::OneOrMore,
+            _ => return Ok(SequenceType::Item(item, Occurrence::One)),
+        };
+        self.bump_in(Mode::Operator)?;
+        Ok(SequenceType::Item(item, occ))
+    }
+
+    fn item_type(&mut self) -> PResult<ItemType> {
+        let [a, b, c] = self.peek_n::<3>()?;
+        self.enter(a.span)?;
+        let r = self.item_type_inner(a, b, c);
+        self.leave();
+        r
+    }
+
+    fn item_type_inner(&mut self, a: Token, b: Token, c: Token) -> PResult<ItemType> {
+        if a.kind == K::LParen {
+            self.bump()?;
+            let t = self.item_type()?;
+            self.expect(K::RParen, "')'")?;
+            return Ok(t);
+        }
+        if a.kind == K::Percent {
+            let annotations = self.annotations()?;
+            return self.function_test(annotations);
+        }
+        if a.kind == K::Name && b.kind == K::LParen {
+            let text = self.text(a);
+            if KIND_TEST_NAMES.contains(&text) {
+                return Ok(ItemType::Kind(self.kind_test()?));
+            }
+            match text {
+                "item" => {
+                    self.bump()?;
+                    self.bump_in(Mode::Operator)?;
+                    self.expect(K::RParen, "')'")?;
+                    return Ok(ItemType::AnyItem);
+                }
+                "function" => return self.function_test(Vec::new()),
+                "map" => {
+                    self.bump()?;
+                    self.bump_in(Mode::Operator)?;
+                    if c.kind == K::Star {
+                        self.bump()?;
+                        self.expect(K::RParen, "')'")?;
+                        return Ok(ItemType::AnyMap);
+                    }
+                    let key = self.eqname()?;
+                    self.expect(K::Comma, "','")?;
+                    let value = self.sequence_type()?;
+                    self.expect(K::RParen, "')'")?;
+                    return Ok(ItemType::Map(key, Box::new(value)));
+                }
+                "array" => {
+                    self.bump()?;
+                    self.bump_in(Mode::Operator)?;
+                    if c.kind == K::Star {
+                        self.bump()?;
+                        self.expect(K::RParen, "')'")?;
+                        return Ok(ItemType::AnyArray);
+                    }
+                    let member = self.sequence_type()?;
+                    self.expect(K::RParen, "')'")?;
+                    return Ok(ItemType::Array(Box::new(member)));
+                }
+                "empty-sequence" => {
+                    return Err(syntax(a.span, "empty-sequence() is not an item type"));
+                }
+                _ => {}
+            }
+        }
+        Ok(ItemType::Atomic(self.eqname()?))
+    }
+
+    fn function_test(&mut self, annotations: Vec<Annotation>) -> PResult<ItemType> {
+        let kw = self.bump()?;
+        if !self.is_kw(kw, "function") {
+            return Err(self.unexpected(kw, "'function'"));
+        }
+        self.expect(K::LParen, "'('")?;
+        if self.peek()?.kind == K::Star {
+            self.bump()?;
+            self.expect(K::RParen, "')'")?;
+            return Ok(ItemType::AnyFunction(annotations));
+        }
+        let mut params = Vec::new();
+        if self.eat(K::RParen)?.is_none() {
+            loop {
+                params.push(self.sequence_type()?);
+                if self.eat(K::Comma)?.is_none() {
+                    break;
+                }
+            }
+            self.expect(K::RParen, "')'")?;
+        }
+        self.expect_kw("as")?;
+        let ret = Box::new(self.sequence_type()?);
+        Ok(ItemType::Function {
+            annotations,
+            params,
+            ret,
+        })
+    }
+
+    fn kind_test(&mut self) -> PResult<KindTest> {
+        let kw = self.bump()?;
+        let name = self.text(kw);
+        self.expect(K::LParen, "'('")?;
+        let close = |p: &mut Self, k: KindTest| -> PResult<KindTest> {
+            p.expect(K::RParen, "')'")?;
+            Ok(k)
+        };
+        let empty = self.peek()?.kind == K::RParen;
+        match name {
+            "node" => close(self, KindTest::AnyKind),
+            "text" => close(self, KindTest::Text),
+            "comment" => close(self, KindTest::Comment),
+            "namespace-node" => close(self, KindTest::NamespaceNode),
+            "document-node" => {
+                if empty {
+                    return close(self, KindTest::Document(None));
+                }
+                let [a, b] = self.peek_n::<2>()?;
+                let ok = (self.is_kw(a, "element") || self.is_kw(a, "schema-element"))
+                    && b.kind == K::LParen;
+                if !ok {
+                    return Err(self.unexpected(a, "element() or schema-element()"));
+                }
+                let inner = self.kind_test()?;
+                close(self, KindTest::Document(Some(Box::new(inner))))
+            }
+            "element" | "attribute" => {
+                if empty {
+                    let k = if name == "element" {
+                        KindTest::Element {
+                            name: None,
+                            ty: None,
+                        }
+                    } else {
+                        KindTest::Attribute {
+                            name: None,
+                            ty: None,
+                        }
+                    };
+                    return close(self, k);
+                }
+                let test = match self.name_test()? {
+                    t @ (NameTest::Any | NameTest::Name(_)) => t,
+                    _ => return Err(syntax(kw.span, "expected a name or '*'")),
+                };
+                let mut ty = None;
+                if self.eat(K::Comma)?.is_some() {
+                    let tn = self.eqname()?;
+                    let nillable = name == "element" && self.eat(K::Question)?.is_some();
+                    ty = Some((tn, nillable));
+                }
+                let k = if name == "element" {
+                    KindTest::Element {
+                        name: Some(test),
+                        ty,
+                    }
+                } else {
+                    KindTest::Attribute {
+                        name: Some(test),
+                        ty: ty.map(|(n, _)| n),
+                    }
+                };
+                close(self, k)
+            }
+            "schema-element" => {
+                let n = self.eqname()?;
+                close(self, KindTest::SchemaElement(n))
+            }
+            "schema-attribute" => {
+                let n = self.eqname()?;
+                close(self, KindTest::SchemaAttribute(n))
+            }
+            _ => {
+                // processing-instruction
+                if empty {
+                    return close(self, KindTest::Pi(None));
+                }
+                let t = self.bump()?;
+                let target = match t.kind {
+                    K::Name if !self.text(t).contains(':') => self.text(t).to_string(),
+                    K::StringLiteral => self.string_value(t)?,
+                    _ => return Err(self.unexpected(t, "an NCName or string literal")),
+                };
+                close(self, KindTest::Pi(Some(target)))
+            }
+        }
+    }
+}
+
+/// Rejects unprefixed reserved names as function names.
+fn check_function_name(name: &Name) -> PResult<()> {
+    if name.prefix.is_none()
+        && name.uri.is_none()
+        && RESERVED_FUNCTION_NAMES.contains(&name.local.as_str())
+    {
+        return Err(syntax(
+            name.span,
+            format!("'{}' cannot be used as a function name", name.local),
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves predefined entity and character references in `text`.
+fn resolve_refs(text: &str, span: Span) -> PResult<String> {
+    if !text.contains('&') {
+        return Ok(text.to_string());
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let Some(semi) = after.find(';') else {
+            return Err(syntax(
+                span,
+                "'&' must start an entity or character reference",
+            ));
+        };
+        let name = &after[..semi];
+        let value = match name {
+            "lt" => '<',
+            "gt" => '>',
+            "amp" => '&',
+            "quot" => '"',
+            "apos" => '\'',
+            _ => {
+                let digits_ok = |d: &str, hex: bool| {
+                    !d.is_empty()
+                        && d.chars().all(|c| {
+                            if hex {
+                                c.is_ascii_hexdigit()
+                            } else {
+                                c.is_ascii_digit()
+                            }
+                        })
+                };
+                let code = if let Some(hex) = name.strip_prefix("#x") {
+                    if !digits_ok(hex, true) {
+                        return Err(syntax(
+                            span,
+                            format!("malformed character reference '&{name};'"),
+                        ));
+                    }
+                    u32::from_str_radix(hex, 16).ok()
+                } else if let Some(dec) = name.strip_prefix('#') {
+                    if !digits_ok(dec, false) {
+                        return Err(syntax(
+                            span,
+                            format!("malformed character reference '&{name};'"),
+                        ));
+                    }
+                    dec.parse::<u32>().ok()
+                } else {
+                    return Err(syntax(span, format!("unknown entity reference '&{name};'")));
+                };
+                match code
+                    .and_then(char::from_u32)
+                    .filter(|c| crate::chars::is_xml_char(*c))
+                {
+                    Some(c) => c,
+                    None => {
+                        return Err(SyntaxError::new(
+                            "XQST0090",
+                            format!("'&{name};' does not denote a valid XML character"),
+                            span,
+                        ));
+                    }
+                }
+            }
+        };
+        out.push(value);
+        rest = &after[semi + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
