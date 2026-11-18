@@ -245,6 +245,12 @@ message Execute {
   OutputOptions output = 5;
   // Server-side time limit in milliseconds; 0 means the server default.
   uint32 timeout_ms = 6;
+  // The stored document that is the query's initial context item, so that
+  // `//lemma` searches it: its database and its path in that database (see
+  // Resources). Both empty means no context item (XPDY0002 if the query
+  // needs one).
+  string context_database = 7;
+  string context_path = 8;
 }
 
 enum ItemKind {

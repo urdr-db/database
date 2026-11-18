@@ -239,6 +239,20 @@
       "frame": "0000009b1000ffffffff0a02247610022281011201761a7c0a020a000a050a036100620a0210000a0b10feffffffffffffffff010a0b10ffffffffffffffffff010a0919000000000000f83f0a091900000000000000000a0220000a0220010a172a150a0778733a64617465120a323032362d31312d31380a0632043c612f3e0a123a107b226b223a205b312c206e756c6c5d7d22091205656d7074791a00"
     },
     {
+      "name": "execute-with-context",
+      "requestId": 12,
+      "type": "FRAME_TYPE_EXECUTE",
+      "message": {
+        "query": "//lemma[. = 'všemír']/ancestor::entry/@num",
+        "output": {
+          "method": "OUTPUT_METHOD_JSON"
+        },
+        "contextDatabase": "dict",
+        "contextPath": "haller/haller1.xml"
+      },
+      "frame": "0000005210000000000c0a2c2f2f6c656d6d615b2e203d202776c5a1656dc3ad72275d2f616e636573746f723a3a656e7472792f406e756d2a0208023a0464696374421268616c6c65722f68616c6c6572312e786d6c"
+    },
+    {
       "name": "result-chunk",
       "requestId": 42,
       "type": "FRAME_TYPE_RESULT_CHUNK",

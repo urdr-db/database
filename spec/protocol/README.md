@@ -112,6 +112,7 @@ The client MUST verify the SCRAM server signature in `Ready.final_data` before s
 
 - **Language and version.** `language` defaults to XQuery and `language_version` to the server default. A version declaration in the query prolog wins over `language_version`, so a query keeps its meaning however it is sent (architecture invariant 11).
 - **External variables.** Each variable is bound to a `Value`, a sequence of `ValueItem`s. Common atomic types have their own cases. Any other atomic type is sent as `TypedAtomic` (type name plus lexical form). `xml` is parsed into a document node under the same security limits as stored documents, and `json` is parsed as by `fn:parse-json`.
+- **Context document.** `context_database` and `context_path` name a stored document (see §4a) that becomes the query's initial context item, so `//lemma` searches that document. Without them the context item is absent, and a query that needs it fails with `err:XPDY0002`. Searching many documents at once is done with `fn:collection` and `fn:doc` as they become available.
 - **Output.** `output.method` selects Serialization 3.1 output (XML by default, or JSON, adaptive, text, HTML, XHTML). `output.parameters` sets further serialization parameters. Parameters in the query prolog take precedence.
 
 ### Results
