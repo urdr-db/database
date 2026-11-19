@@ -4,7 +4,8 @@
 //   1. connect over TLS and authenticate;
 //   2. create a database and a collection, store the Haller fixture;
 //   3. run //lemma[. = 'všemír']/ancestor::entry/@num and get ["1"];
-//   4. fetch the document back, identical to the fixture;
+//   4. fetch the document back, the same document as the fixture
+//      (architecture invariant 21);
 //   5. kill and restart the server; steps 3 and 4 still pass.
 //
 // Run from the repository root after `cargo build -p urdr-server` and
@@ -57,7 +58,11 @@ async function queryAndFetch(port, ca) {
   try {
     assert.deepEqual(await db.queryJson(query, { context }), ["1"], "step 3: query result");
     const fetched = await db.retrieveDocument(context.database, context.path);
-    assert.ok(Buffer.from(fetched).equals(fixture), "step 4: document round trip");
+    assert.equal(
+      sameMarkup(Buffer.from(fetched).toString("utf8")),
+      sameMarkup(fixture.toString("utf8")),
+      "step 4: document round trip",
+    );
   } finally {
     db.close();
   }
@@ -98,3 +103,59 @@ test("slice 1 scenario", async () => {
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+/**
+ * The document with the whitespace a parser does not report made uniform:
+ * inside start and end tags, between top-level nodes, and at the end. Two
+ * documents with equal results are the same document in the sense of
+ * architecture invariant 21; the server only promises that much.
+ */
+function sameMarkup(xml) {
+  let out = "";
+  let i = 0;
+  let depth = 0;
+  const skipTo = (end) => {
+    const j = xml.indexOf(end, i);
+    const stop = j < 0 ? xml.length : j + end.length;
+    out += xml.slice(i, stop);
+    i = stop;
+  };
+  while (i < xml.length) {
+    if (xml.startsWith("<!--", i)) skipTo("-->");
+    else if (xml.startsWith("<![CDATA[", i)) skipTo("]]>");
+    else if (xml.startsWith("<?", i)) skipTo("?>");
+    else if (xml.startsWith("<!", i)) skipTo(">");
+    else if (xml[i] === "<") {
+      // A tag: collapse whitespace outside attribute values.
+      const end = xml[i + 1] === "/";
+      let tag = "";
+      let quote = "";
+      for (i++; i < xml.length; i++) {
+        const c = xml[i];
+        if (quote) {
+          tag += c;
+          if (c === quote) quote = "";
+        } else if (c === '"' || c === "'") {
+          tag += c;
+          quote = c;
+        } else if (c === ">") {
+          i++;
+          break;
+        } else if (/\s/.test(c)) {
+          if (!tag.endsWith(" ")) tag += " ";
+        } else tag += c;
+      }
+      tag = tag.replace(/ ?= ?/g, "=").replace(/ ?(\/?)$/, "$1");
+      const empty = tag.endsWith("/");
+      out += `<${tag}>`;
+      depth += end ? -1 : empty ? 0 : 1;
+    } else {
+      const j = xml.indexOf("<", i);
+      const stop = j < 0 ? xml.length : j;
+      const text = xml.slice(i, stop);
+      out += depth === 0 ? text.trim() : text;
+      i = stop;
+    }
+  }
+  return out;
+}

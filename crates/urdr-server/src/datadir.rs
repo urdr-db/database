@@ -7,10 +7,12 @@
 //!   security/login-secret              keeps fake salts of unknown users stable
 //!   security/initial-admin-password    only if the password was generated
 //!   tls/server.crt, tls/server.key     only with `urdr init --self-signed`
+//!   databases/<name>/                  one directory per database, managed by the engine
 //! ```
 //!
-//! These are configuration files, not database files: database files are
-//! opened only through `urdr-io` (architecture invariant 4).
+//! The files above `databases/` are configuration files, not database
+//! files: database files are opened only through `urdr-io` (architecture
+//! invariant 4).
 
 use std::fs;
 use std::io::Write as _;
@@ -56,6 +58,11 @@ fn admin_file(root: &Path) -> PathBuf {
 
 fn secret_file(root: &Path) -> PathBuf {
     root.join("security").join("login-secret")
+}
+
+/// The directory holding the databases, one subdirectory each.
+pub fn databases_dir(root: &Path) -> PathBuf {
+    root.join("databases")
 }
 
 /// The default certificate path in a data directory.

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use urdr_xdm::{Item, NodeKind, Sequence};
+use urdr_xdm::{Item, NodeHandle, NodeKind, Sequence, TreeSource};
 use urdr_xml_serialize::{Method, Params, serialize};
 use urdr_xq_analyze::{NoModules, StaticContext, analyze_query};
 use urdr_xq_exec::{DynamicContext, evaluate_to_sequence};
@@ -52,9 +52,11 @@ pub(crate) fn execute(
     })?;
 
     let context_item = match &request.context {
-        Some(doc) => Some(Item::Node(
-            resources.tree(&doc.database, &doc.path)?.root_handle(),
-        )),
+        Some(doc) => {
+            let doc = resources.document(&doc.database, &doc.path)?;
+            let root = doc.root();
+            Some(Item::Node(NodeHandle::new(doc, root)))
+        }
         None => None,
     };
     let dynamic = DynamicContext {

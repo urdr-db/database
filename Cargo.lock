@@ -1581,6 +1581,12 @@ version = "0.0.0"
 name = "urdr-engine"
 version = "0.0.0"
 dependencies = [
+ "getrandom 0.3.4",
+ "tempfile",
+ "urdr-catalog",
+ "urdr-io",
+ "urdr-nodestore",
+ "urdr-txn",
  "urdr-xdm",
  "urdr-xml-parse",
  "urdr-xml-serialize",
@@ -1680,6 +1686,7 @@ dependencies = [
  "urdr-engine",
  "urdr-protocol",
  "urdr-security",
+ "urdr-xml-parse",
 ]
 
 [[package]]

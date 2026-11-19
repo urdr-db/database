@@ -103,7 +103,7 @@ async fn start() -> TestServer {
     std::fs::write(&key_path, &key_pem).unwrap();
     let config = tls::server_config(&cert_path, &key_path).unwrap();
     let shared = Shared {
-        backend: Arc::new(TestBackend(Engine::in_memory())),
+        backend: Arc::new(TestBackend(Engine::open(dir.path().join("db")).unwrap())),
         users: UserDirectory::with_admin(ScramCredential::new(PASSWORD, 4096).unwrap()),
         login_secret: vec![1; 32],
         limits: Limits {
@@ -436,7 +436,11 @@ async fn store_and_retrieve_the_haller_fixture_in_pieces() {
         }
     }
     assert!(frames >= 3, "{frames} pieces");
-    assert_eq!(fetched, fixture, "byte-exact round trip");
+    // Invariant 21: the same document, markup choices included.
+    let events = |xml: &[u8]| {
+        urdr_xml_parse::parse_to_events(xml, urdr_xml_parse::ParseOptions::default()).unwrap()
+    };
+    assert_eq!(events(&fetched), events(&fixture), "round trip");
     assert!(matches!(
         c.recv().await.unwrap().message,
         Message::ResourceDone(_)

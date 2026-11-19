@@ -102,7 +102,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let key = key.unwrap_or_else(|| datadir::key_file(&data_dir));
             let tls = tls::server_config(&cert, &key)?;
             let shared = Shared {
-                backend: std::sync::Arc::new(Engine::in_memory()),
+                backend: std::sync::Arc::new(Engine::open(datadir::databases_dir(&data_dir))?),
                 users: loaded.users,
                 login_secret: loaded.login_secret,
                 limits: Limits::default(),
@@ -110,9 +110,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let runtime = tokio::runtime::Runtime::new()?;
             runtime.block_on(async {
                 let server = Server::bind(listen, tls, shared).await?;
-                println!("urdr {} listening on {}", env!("CARGO_PKG_VERSION"), server.local_addr()?);
-                eprintln!(
-                    "warning: this build keeps data in memory only; it is lost when the server stops"
+                println!(
+                    "urdr {} listening on {}",
+                    env!("CARGO_PKG_VERSION"),
+                    server.local_addr()?
                 );
                 tokio::select! {
                     () = server.run() => {}

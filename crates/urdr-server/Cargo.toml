@@ -25,6 +25,7 @@ urdr-security = { path = "../urdr-security" }
 
 [dev-dependencies]
 tempfile = "3"
+urdr-xml-parse = { path = "../urdr-xml-parse" }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 
 [[bin]]

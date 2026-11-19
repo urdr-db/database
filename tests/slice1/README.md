@@ -9,4 +9,6 @@ npm --prefix clients/typescript run build
 node --test tests/slice1/scenario.mjs
 ```
 
-Status: steps 1 to 4 pass. Step 5 (restart) fails until the engine stores data on disk through the catalog and node store (P1-12, P1-13); the server keeps data in memory until then. CI runs this scenario from the pull request that makes it pass. Until then, `clients/typescript/live/` runs steps 1 to 4 against a live server in CI.
+Status: all five steps pass. The restart kills the server with `SIGKILL`, so step 5 also checks crash recovery. CI runs this scenario in the `TypeScript client` job.
+
+Step 4 compares the fetched document with the fixture after making the whitespace a parser does not report uniform (inside tags, between top-level nodes): that is the round trip architecture invariant 21 promises.

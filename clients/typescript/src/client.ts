@@ -417,7 +417,12 @@ export class Client {
     });
   }
 
-  /** Fetches a document's bytes exactly as stored. */
+  /**
+   * Fetches a stored document as UTF-8 XML. It is the same document in the
+   * sense of architecture invariant 21: comments, processing instructions,
+   * entity references, CDATA sections and the DOCTYPE come back as written;
+   * whitespace inside tags and between top-level nodes may differ.
+   */
   retrieveDocument(database: string, path: string): Promise<Uint8Array> {
     return new Promise((resolve, reject) => {
       const pieces: Uint8Array[] = [];
