@@ -79,8 +79,9 @@ After each merge to `main`, the QT3 job sends its totals to the maintainer's cha
 | --- | --- |
 | `qt3-pass-rate` | Pass rate over applicable tests, in percent |
 | `qt3-passed` | Number of tests passed |
+| `qt3-area-pass-rate` | Pass rate per area of the suite, one line per spec and area: Language (`prod-*`), Functions (`fn-*`, `math-*`, `map-*`, `array-*`, `xs-*`), Operators (`op-*`), Serialization (`method-*`) and Applications (`app-*`, `misc-*`). Visible set only. |
 
-Only totals are sent, so nothing about which tests are in the holdout leaves CI. Nothing is sent without the `CHARTBOOK_TOKEN` repository secret, and a failed send never fails CI.
+Only totals are sent, and for the holdout only its overall totals, so nothing about which tests are in the holdout leaves CI. Until the runner used the query engine (P1-03) every value was 0, because the stub processor failed every test. Nothing is sent without the `CHARTBOOK_TOKEN` repository secret, and a failed send never fails CI.
 
 ## Updating the pinned commit
 
