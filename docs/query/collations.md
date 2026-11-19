@@ -47,8 +47,10 @@ fails until the version is bumped.
 `fold` makes a simplified, readable copy of a string for matching: accents
 removed, case folded, compatibility forms (ligatures, full-width letters)
 expanded. `VESMÍR`, `vesmír` and `vesmir` all fold to `vesmir`, and
-`všemír` folds to `vsemir`. The value index (P1-14b) stores the folded key
-beside the exact value and folds the search input the same way.
+`všemír` folds to `vsemir`. The value index (P1-14b) files each node under
+its folded key, keeps the exact value beside it, and folds the search input
+the same way. `fold_prefix` gives the folded key that every value starting
+with an exact prefix begins with, for exact prefix search.
 
 The fold ignores language rules on purpose (decision 43). Czech collation treats `č`, `ř`,
 `š` and `ž` as separate letters, so a Czech primary-strength comparison would
