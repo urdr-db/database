@@ -71,3 +71,4 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 66 | Full-text index storage | Own inverted index in B+trees on the buffer manager, in the same transactions, log and version chains as the data; no Tantivy |
 | 67 | Full-text query interface | Function API first (`ft:search`, `ft:score`, `ft:snippet` with a search-box query syntax); W3C XQuery Full Text in Phase 3 on the same index |
 | 68 | Full-text timing | Basic search (terms, phrases, prefixes, folding, snippets: FT-01 to FT-03) in Phase 1; proximity, fuzzy, milestones and headword lemmas in Phase 2; W3C Full Text and lemmatized running text in Phase 3 |
+| 69 | XSLT versions | XSLT 3.0 with the backwards compatibility feature: 1.0 and 2.0 stylesheets run unchanged |

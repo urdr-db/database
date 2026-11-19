@@ -6,7 +6,7 @@ XSLT turns stored XML into other XML, HTML or text. DH projects use it to publis
 
 | ID | Question | Status |
 | --- | --- | --- |
-| X-D1 | Which stylesheet versions run | Pending the maintainer's choice; recommended: XSLT 3.0 with the spec's backwards-compatible handling, so 1.0 and 2.0 stylesheets run unchanged |
+| X-D1 | Which stylesheet versions run | Decided (decision 69): XSLT 3.0 with the backwards compatibility feature, so 1.0 and 2.0 stylesheets run unchanged |
 | X-D2 | When the track starts | Pending; recommended: when the query engine passes its Phase 1 gate (80% of XPath 3.1 tests) |
 
 Settled earlier and binding here: XSLT is built natively in Rust from Phase 2 (decision 9), sharing the XPath parser, analyzer, planner and evaluator with XQuery (invariant 11); non-streaming first, streaming last. Embedding an existing processor such as Saxon was ruled out because it would bring a Java or C++ runtime, two expression engines that disagree in corner cases, and licensing limits on the 3.0 features.
@@ -22,13 +22,13 @@ Settled earlier and binding here: XSLT is built natively in Rust from Phase 2 (d
 
 ### X-01 Stylesheet parser and static analysis
 - **Crate:** `urdr-xslt`. **Phase 2.**
-- **Do:** read stylesheets with `urdr-xml-parse`; build a stylesheet tree with spans; parse every XPath expression and attribute value template with `urdr-xq-syntax`; static errors with W3C codes (`XTSE…`); `use-when`, shadow attributes, imports and includes with precedence; version handling as X-D1 decides.
+- **Do:** read stylesheets with `urdr-xml-parse`; build a stylesheet tree with spans; parse every XPath expression and attribute value template with `urdr-xq-syntax`; static errors with W3C codes (`XTSE…`); `use-when`, shadow attributes, imports and includes with precedence; version handling per decision 69: `version="1.0"` stylesheets and `[xsl:]version` regions run with XSLT 1.0 backwards-compatible behaviour, 2.0 stylesheets run under 3.0 rules.
 - **Done when:** every stylesheet in the W3C XSLT 3.0 test suite either compiles or fails with its expected static error.
 
 ### X-02 Template engine
 - **Crate:** `urdr-xslt`. **Depends on:** X-01, P1-03, P1-05. **Phase 2.**
 - **Do:** template rules and modes, priorities and conflict handling, `apply-templates`, `call-template`, `next-match`, `apply-imports`, variables and parameters (including tunnel), sorting, grouping (`for-each-group`), numbering (`xsl:number`), keys, `xsl:iterate`, `xsl:try`, maps and arrays, output through `urdr-xml-serialize` with every `xsl:output` setting.
-- **Done when:** the W3C XSLT 3.0 suite passes at 70%+ of applicable non-streaming tests on a visible and holdout split like QT3; the TEI Consortium stylesheets turn the sermon fixture into HTML that matches a reference output.
+- **Done when:** the W3C XSLT 3.0 suite passes at 70%+ of applicable non-streaming tests on a visible and holdout split like QT3; the TEI Consortium stylesheets turn the sermon fixture into HTML that matches a reference output; the suite's backwards-compatibility tests pass at 90%+ and a set of XSLT 1.0 stylesheets from DH projects gives the same output as a 1.0 reference processor.
 
 ### X-03 Running stylesheets in the database
 - **Crates:** `urdr-engine`, `urdr-server`, `urdr-http-api`, `clients/typescript`. **Depends on:** X-02.
