@@ -1,0 +1,293 @@
+//! Walking and rebuilding plans generically, so that rewrites (the index
+//! rules) reach every operand of every operator.
+
+use crate::{Catch, Clause, Op, OpKind, OrderSpec, TypeCase, VarSource};
+
+/// The operands of `op`, including a range scan's fallback (which holds
+/// a path scan) and a global variable's initializer.
+pub(crate) fn children(op: &Op) -> Vec<&Op> {
+    match &op.kind {
+        OpKind::Empty
+        | OpKind::Literal(_)
+        | OpKind::ContextItem
+        | OpKind::Root
+        | OpKind::IndexScan { .. }
+        | OpKind::LocalVariable(_) => Vec::new(),
+        OpKind::RangeScan { fallback, .. } => vec![fallback],
+        OpKind::Sequence(ops) | OpKind::Concat(ops) => ops.iter().collect(),
+        OpKind::AxisStep { predicates, .. } => predicates.iter().collect(),
+        OpKind::Path { input, step } => vec![input, step],
+        OpKind::Filter { input, predicate } => vec![input, predicate],
+        OpKind::GeneralComparison { lhs, rhs, .. }
+        | OpKind::ValueComparison { lhs, rhs, .. }
+        | OpKind::Arithmetic { lhs, rhs, .. }
+        | OpKind::SetOperation { lhs, rhs, .. }
+        | OpKind::NodeComparison { lhs, rhs, .. }
+        | OpKind::And(lhs, rhs)
+        | OpKind::Or(lhs, rhs)
+        | OpKind::Range(lhs, rhs)
+        | OpKind::SimpleMap {
+            input: lhs,
+            mapping: rhs,
+        } => vec![lhs, rhs],
+        OpKind::Variable { source, .. } => match source {
+            VarSource::External { default, .. } => default.iter().map(AsRef::as_ref).collect(),
+            VarSource::Declared { value, .. } => vec![value],
+        },
+        OpKind::If {
+            cond,
+            then,
+            otherwise,
+        } => vec![cond, then, otherwise],
+        OpKind::Flwor { clauses, ret } => {
+            let mut out: Vec<&Op> = clauses.iter().flat_map(clause_children).collect();
+            out.push(ret);
+            out
+        }
+        OpKind::Quantified {
+            bindings,
+            satisfies,
+            ..
+        } => {
+            let mut out: Vec<&Op> = bindings.iter().map(|(_, _, e)| e).collect();
+            out.push(satisfies);
+            out
+        }
+        OpKind::Unary { operand: e, .. }
+        | OpKind::InstanceOf { input: e, .. }
+        | OpKind::TreatAs { input: e, .. }
+        | OpKind::Cast { input: e, .. } => vec![e],
+        OpKind::Switch {
+            operand,
+            cases,
+            default,
+        } => {
+            let mut out = vec![operand.as_ref()];
+            for (ops, ret) in cases {
+                out.extend(ops);
+                out.push(ret);
+            }
+            out.push(default);
+            out
+        }
+        OpKind::Typeswitch {
+            operand,
+            cases,
+            default,
+            ..
+        } => {
+            let mut out = vec![operand.as_ref()];
+            out.extend(cases.iter().map(|c| &c.ret));
+            out.push(default);
+            out
+        }
+        OpKind::TryCatch { body, catches } => {
+            let mut out = vec![body.as_ref()];
+            out.extend(catches.iter().map(|c| &c.body));
+            out
+        }
+    }
+}
+
+fn clause_children(c: &Clause) -> Vec<&Op> {
+    match c {
+        Clause::For { input: e, .. } | Clause::Let { value: e, .. } | Clause::Where(e) => vec![e],
+        Clause::OrderBy { specs, .. } => specs.iter().map(|s| &s.key).collect(),
+        Clause::Count(_) | Clause::GroupBy { .. } => Vec::new(),
+    }
+}
+
+/// Rebuilds `op` with `f` applied to each of its operands. Scans are
+/// leaves: their fallbacks are left alone.
+pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
+    let span = op.span;
+    macro_rules! r {
+        ($o:expr) => {
+            Box::new(f(*$o))
+        };
+    }
+    let kind = match op.kind {
+        OpKind::Sequence(ops) => OpKind::Sequence(ops.into_iter().map(&mut *f).collect()),
+        OpKind::Concat(ops) => OpKind::Concat(ops.into_iter().map(&mut *f).collect()),
+        OpKind::AxisStep {
+            axis,
+            test,
+            predicates,
+        } => OpKind::AxisStep {
+            axis,
+            test,
+            predicates: predicates.into_iter().map(&mut *f).collect(),
+        },
+        OpKind::Path { input, step } => OpKind::Path {
+            input: r!(input),
+            step: r!(step),
+        },
+        OpKind::Filter { input, predicate } => OpKind::Filter {
+            input: r!(input),
+            predicate: r!(predicate),
+        },
+        OpKind::GeneralComparison { op, lhs, rhs } => OpKind::GeneralComparison {
+            op,
+            lhs: r!(lhs),
+            rhs: r!(rhs),
+        },
+        OpKind::ValueComparison { op, lhs, rhs } => OpKind::ValueComparison {
+            op,
+            lhs: r!(lhs),
+            rhs: r!(rhs),
+        },
+        OpKind::Arithmetic { op, lhs, rhs } => OpKind::Arithmetic {
+            op,
+            lhs: r!(lhs),
+            rhs: r!(rhs),
+        },
+        OpKind::SetOperation { op, lhs, rhs } => OpKind::SetOperation {
+            op,
+            lhs: r!(lhs),
+            rhs: r!(rhs),
+        },
+        OpKind::NodeComparison { op, lhs, rhs } => OpKind::NodeComparison {
+            op,
+            lhs: r!(lhs),
+            rhs: r!(rhs),
+        },
+        OpKind::And(a, b) => OpKind::And(r!(a), r!(b)),
+        OpKind::Or(a, b) => OpKind::Or(r!(a), r!(b)),
+        OpKind::Range(a, b) => OpKind::Range(r!(a), r!(b)),
+        OpKind::SimpleMap { input, mapping } => OpKind::SimpleMap {
+            input: r!(input),
+            mapping: r!(mapping),
+        },
+        OpKind::Variable { name, source } => OpKind::Variable {
+            name,
+            source: match source {
+                VarSource::External { ty, default } => VarSource::External {
+                    ty,
+                    default: default.map(|d| r!(d)),
+                },
+                VarSource::Declared { ty, value } => VarSource::Declared {
+                    ty,
+                    value: r!(value),
+                },
+            },
+        },
+        OpKind::If {
+            cond,
+            then,
+            otherwise,
+        } => OpKind::If {
+            cond: r!(cond),
+            then: r!(then),
+            otherwise: r!(otherwise),
+        },
+        OpKind::Flwor { clauses, ret } => OpKind::Flwor {
+            clauses: clauses
+                .into_iter()
+                .map(|c| map_clause(c, &mut *f))
+                .collect(),
+            ret: r!(ret),
+        },
+        OpKind::Quantified {
+            every,
+            bindings,
+            satisfies,
+        } => OpKind::Quantified {
+            every,
+            bindings: bindings.into_iter().map(|(v, t, e)| (v, t, f(e))).collect(),
+            satisfies: r!(satisfies),
+        },
+        OpKind::Unary { negate, operand } => OpKind::Unary {
+            negate,
+            operand: r!(operand),
+        },
+        OpKind::InstanceOf { input, ty } => OpKind::InstanceOf {
+            input: r!(input),
+            ty,
+        },
+        OpKind::TreatAs { input, ty } => OpKind::TreatAs {
+            input: r!(input),
+            ty,
+        },
+        OpKind::Cast {
+            input,
+            target,
+            optional,
+            castable,
+        } => OpKind::Cast {
+            input: r!(input),
+            target,
+            optional,
+            castable,
+        },
+        OpKind::Switch {
+            operand,
+            cases,
+            default,
+        } => OpKind::Switch {
+            operand: r!(operand),
+            cases: cases
+                .into_iter()
+                .map(|(ops, ret)| (ops.into_iter().map(&mut *f).collect(), f(ret)))
+                .collect(),
+            default: r!(default),
+        },
+        OpKind::Typeswitch {
+            operand,
+            cases,
+            default_var,
+            default,
+        } => OpKind::Typeswitch {
+            operand: r!(operand),
+            cases: cases
+                .into_iter()
+                .map(|c| TypeCase { ret: f(c.ret), ..c })
+                .collect(),
+            default_var,
+            default: r!(default),
+        },
+        OpKind::TryCatch { body, catches } => OpKind::TryCatch {
+            body: r!(body),
+            catches: catches
+                .into_iter()
+                .map(|c| Catch {
+                    body: f(c.body),
+                    ..c
+                })
+                .collect(),
+        },
+        other => other,
+    };
+    Op::new(kind, span)
+}
+
+fn map_clause(c: Clause, f: &mut impl FnMut(Op) -> Op) -> Clause {
+    match c {
+        Clause::For {
+            var,
+            position,
+            allowing_empty,
+            ty,
+            input,
+        } => Clause::For {
+            var,
+            position,
+            allowing_empty,
+            ty,
+            input: f(input),
+        },
+        Clause::Let { var, ty, value } => Clause::Let {
+            var,
+            ty,
+            value: f(value),
+        },
+        Clause::Where(e) => Clause::Where(f(e)),
+        Clause::OrderBy { stable, specs } => Clause::OrderBy {
+            stable,
+            specs: specs
+                .into_iter()
+                .map(|s| OrderSpec { key: f(s.key), ..s })
+                .collect(),
+        },
+        other => other,
+    }
+}

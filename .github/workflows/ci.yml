@@ -224,6 +224,8 @@ jobs:
       - run: npm run test:live
       # Phase 1 slice 1, end to end (tests/slice1).
       - run: npm run build
+      # What `npm publish` would upload (docs/releasing.md).
+      - run: npm publish --dry-run
       - run: node --test tests/slice1/scenario.mjs
         working-directory: .
       - name: Generated code is up to date

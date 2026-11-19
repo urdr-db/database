@@ -32,8 +32,26 @@ impl Default for ParseOptions {
     }
 }
 
-/// The deepest expression nesting the parser accepts.
+/// The deepest expression nesting the parser accepts, in units of the
+/// parser's recursion: most nested constructs cost one unit, and an operand
+/// that descends through all the operator levels costs
+/// [`OPERATOR_CHAIN_COST`] more.
+///
+/// The limit keeps parsing within about 1 MiB of stack in a release build,
+/// so a query cannot overflow a thread's stack (which aborts the process)
+/// on a 2 MiB thread. For example, 66 levels of parentheses or element
+/// constructors, or 80 nested function calls, are accepted. Debug builds
+/// use several times more stack per level.
 pub const MAX_DEPTH: u32 = 400;
+
+/// Depth units charged when an expression descends from `ExprSingle`
+/// through every operator precedence level (`or`, `and`, comparison, `||`,
+/// `to`, `+`, `*`, `union`, `intersect`, `instance of`, `treat`,
+/// `castable`, `cast`, `=>`, unary, `!`, `/`, postfix) to a primary
+/// expression. That descent takes about five times the stack of the
+/// other nested constructs, so a parenthesized expression or a function
+/// argument costs more of [`MAX_DEPTH`] than an `if` or a `for`.
+pub const OPERATOR_CHAIN_COST: u32 = 4;
 
 /// Parses a whole XQuery module, or an XPath expression wrapped in a module with no prolog.
 pub fn parse(src: &str, options: ParseOptions) -> Result<Module, SyntaxError> {
@@ -237,7 +255,13 @@ impl<'s> Parser<'s> {
     }
 
     fn enter(&mut self, at: Span) -> PResult<()> {
-        self.depth += 1;
+        self.charge(at, 1)
+    }
+
+    /// Adds `units` to the depth, failing past [`MAX_DEPTH`]. The caller
+    /// takes them off again when it returns.
+    fn charge(&mut self, at: Span, units: u32) -> PResult<()> {
+        self.depth += units;
         if self.depth > MAX_DEPTH {
             return Err(syntax(at, "expression is nested too deeply"));
         }
@@ -845,7 +869,11 @@ impl<'s> Parser<'s> {
                 _ => {}
             }
         }
-        self.or_expr()
+        // Released whether or not the operand parsed, like `leave`.
+        let charged = self.charge(a.span, OPERATOR_CHAIN_COST);
+        let result = charged.and_then(|()| self.or_expr());
+        self.depth -= OPERATOR_CHAIN_COST;
+        result
     }
 
     fn flwor(&mut self) -> PResult<Expr> {

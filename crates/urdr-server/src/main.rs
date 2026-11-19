@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use urdr_engine::{Engine, QueryLimits, Sandbox, SandboxConfig};
 use urdr_security::users::ADMIN_PASSWORD_ENV;
+use urdr_server::config::{self, Overrides, parse_size};
 use urdr_server::datadir::{self, InitOptions};
 use urdr_server::{Limits, Server, Shared, tls};
 
@@ -41,9 +42,13 @@ enum Command {
         /// The data directory.
         #[arg(long, default_value = "urdr-data")]
         data_dir: PathBuf,
-        /// Address to listen on.
-        #[arg(long, default_value = "127.0.0.1:7878")]
-        listen: SocketAddr,
+        /// The configuration file; defaults to <data-dir>/urdr.toml if it
+        /// exists. Flags given here win over the file.
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+        /// Address to listen on [default: 127.0.0.1:7878].
+        #[arg(long)]
+        listen: Option<SocketAddr>,
         /// TLS certificate chain (PEM); defaults to <data-dir>/tls/server.crt.
         #[arg(long)]
         cert: Option<PathBuf>,
@@ -66,14 +71,14 @@ enum Command {
         allow_programs: Vec<PathBuf>,
         /// Most memory one query may hold in items while it evaluates,
         /// counted roughly: bytes, or with KiB, MiB or GiB; 0 for no limit.
-        /// Over it the query fails with urdr:LIMT0001.
-        #[arg(long, value_name = "SIZE", default_value = "1GiB", value_parser = parse_size)]
-        max_query_memory: u64,
+        /// Over it the query fails with urdr:LIMT0001 [default: 1GiB].
+        #[arg(long, value_name = "SIZE", value_parser = parse_size)]
+        max_query_memory: Option<u64>,
         /// Most bytes of results one query may return: bytes, or with KiB,
         /// MiB or GiB; 0 for no limit. Over it the query fails with
-        /// urdr:LIMT0002.
-        #[arg(long, value_name = "SIZE", default_value = "256MiB", value_parser = parse_size)]
-        max_result_size: u64,
+        /// urdr:LIMT0002 [default: 256MiB].
+        #[arg(long, value_name = "SIZE", value_parser = parse_size)]
+        max_result_size: Option<u64>,
     },
     /// Connect to a server and run queries and commands.
     ///
@@ -137,6 +142,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Serve {
             data_dir,
+            config,
             listen,
             cert,
             key,
@@ -147,18 +153,32 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             max_result_size,
         } => {
             let loaded = datadir::load(&data_dir)?;
-            let cert = cert.unwrap_or_else(|| datadir::certificate_file(&data_dir));
-            let key = key.unwrap_or_else(|| datadir::key_file(&data_dir));
-            let tls = tls::server_config(&cert, &key)?;
-            // What queries may reach outside the database (invariant 15).
-            let sandbox = Sandbox::new(
-                &SandboxConfig {
+            let settings = config::load(
+                &data_dir,
+                config.as_deref(),
+                Overrides {
+                    listen,
+                    cert,
+                    key,
+                    query_memory: max_query_memory,
+                    result_size: max_result_size,
                     folders: allow_folders,
                     hosts: allow_hosts,
                     programs: allow_programs,
                 },
-                &[&data_dir, &cert, &key],
             )?;
+            let tls = tls::server_config(&settings.cert, &settings.key)?;
+            // What queries may reach outside the database (invariant 15).
+            let sandbox = Sandbox::new(
+                &SandboxConfig {
+                    folders: settings.folders.clone(),
+                    hosts: settings.hosts.clone(),
+                    programs: settings.programs.clone(),
+                },
+                &[&data_dir, &settings.cert, &settings.key],
+            )?;
+            let (max_query_memory, max_result_size) = (settings.query_memory, settings.result_size);
+            let listen = settings.listen;
             let sandbox_summary = sandbox.to_string();
             let shared = Shared {
                 backend: std::sync::Arc::new(
@@ -174,7 +194,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 login_secret: loaded.login_secret,
                 limits: Limits::default(),
             };
-            let runtime = tokio::runtime::Runtime::new()?;
+            // Queries run on the runtime's blocking threads. Their default
+            // 2 MiB stack fits the deepest query the parser accepts only
+            // in release builds; a stack overflow aborts the server.
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(urdr_server::QUERY_THREAD_STACK)
+                .build()?;
             runtime.block_on(async {
                 let server = Server::bind(listen, tls, shared).await?;
                 println!(
@@ -182,6 +208,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     env!("CARGO_PKG_VERSION"),
                     server.local_addr()?
                 );
+                if let Some(file) = &settings.file {
+                    eprintln!("configuration: {}", file.display());
+                }
                 eprintln!("sandbox: {sandbox_summary}");
                 eprintln!(
                     "query limits: memory {}, results {}",
@@ -207,44 +236,5 @@ fn shown(bytes: u64) -> String {
         b if b % (1 << 20) == 0 => format!("{} MiB", b >> 20),
         b if b % (1 << 10) == 0 => format!("{} KiB", b >> 10),
         b => format!("{b} bytes"),
-    }
-}
-
-/// A size such as `1048576`, `512KiB`, `256MiB` or `1GiB`.
-fn parse_size(text: &str) -> Result<u64, String> {
-    let text = text.trim();
-    let split = text
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(text.len());
-    let (number, unit) = text.split_at(split);
-    let shift = match unit.trim() {
-        "" | "B" => 0,
-        "KiB" => 10,
-        "MiB" => 20,
-        "GiB" => 30,
-        other => return Err(format!("unknown unit {other:?}; use KiB, MiB or GiB")),
-    };
-    let number: u64 = number
-        .parse()
-        .map_err(|_| format!("{text:?} is not a size"))?;
-    number
-        .checked_mul(1 << shift)
-        .ok_or_else(|| format!("{text:?} is too large"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_size;
-
-    #[test]
-    fn sizes() {
-        assert_eq!(parse_size("0"), Ok(0));
-        assert_eq!(parse_size("1500"), Ok(1500));
-        assert_eq!(parse_size("512KiB"), Ok(512 << 10));
-        assert_eq!(parse_size("256 MiB"), Ok(256 << 20));
-        assert_eq!(parse_size("1GiB"), Ok(1 << 30));
-        for bad in ["", "MiB", "1GB", "1.5GiB", "-1", "99999999999GiB"] {
-            assert!(parse_size(bad).is_err(), "{bad}");
-        }
     }
 }

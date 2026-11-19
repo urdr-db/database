@@ -733,6 +733,51 @@ async fn query_errors_carry_w3c_codes_and_spans() {
     assert_eq!(error_code(&answer), "err:XPDY0002");
 }
 
+/// A deeply nested query is refused with a syntax error; it must not
+/// overflow the stack, which would abort the whole server. The runtime has
+/// the threads the `urdr` binary gives its runtime: in a debug build the
+/// default 2 MiB is too little for the deepest query the parser accepts.
+#[test]
+fn deeply_nested_queries_are_refused_and_the_server_lives_on() {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(urdr_server::QUERY_THREAD_STACK)
+        .build()
+        .unwrap()
+        .block_on(deeply_nested_queries());
+}
+
+async fn deeply_nested_queries() {
+    let server = start().await;
+    let mut c = Client::ready(&server, 0).await;
+    for (id, (open, close)) in [("(", ")"), ("<a>{", "}</a>"), ("f(", ")")]
+        .into_iter()
+        .enumerate()
+    {
+        let answer = c
+            .request(
+                u32::try_from(id).unwrap() + 1,
+                Message::Execute(v1::Execute {
+                    query: format!("{}1{}", open.repeat(10_000), close.repeat(10_000)),
+                    ..Default::default()
+                }),
+            )
+            .await;
+        assert_eq!(error_code(&answer), "err:XPST0003", "{open}");
+    }
+    let mut again = Client::ready(&server, 0).await;
+    let answer = again
+        .request(
+            1,
+            Message::Execute(v1::Execute {
+                query: "((1))".into(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    assert!(matches!(answer, Message::ResultChunk(_)), "{answer:?}");
+}
+
 #[tokio::test]
 async fn results_stream_in_chunks_and_large_items_split() {
     let server = start().await;

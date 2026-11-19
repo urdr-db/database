@@ -522,7 +522,7 @@ impl AccessControl {
     ///
     /// A user who manages users may only hand out grants they hold, so
     /// `manage-users` cannot be turned into more privileges than the
-    /// manager has (decision 72).
+    /// manager has (decision 74).
     pub fn holds(&self, actor: &str, grant: &Grant) -> bool {
         let state = self.read();
         match Held::of(&state, actor) {

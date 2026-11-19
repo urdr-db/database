@@ -22,6 +22,7 @@
 
 mod axis;
 mod eval;
+mod flwor;
 
 use std::collections::HashMap;
 use std::fmt;

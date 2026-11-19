@@ -83,7 +83,10 @@ loaded and the cache is full, the hand moves:
 
 Any use of a marked page clears the mark, so a page used at least once per
 turn of the hand stays in memory. If every resident page is latched, the
-hand gives up after three turns and the access fails with an error.
+hand gives up after three turns and the access fails with an error. Writing
+a dirty page back counts as progress, even when another task changed the
+page meanwhile, so a pool full of dirty pages that other tasks keep using
+does not give up while the hand can still make room.
 
 ## Writing back: log first
 

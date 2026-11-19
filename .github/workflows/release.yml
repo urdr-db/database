@@ -1,9 +1,15 @@
-name: Release tests
+name: Release
 
 # The only workflow that runs on macOS and Windows. macOS minutes cost 10x and
 # Windows 2x Linux minutes on private repositories, so they run when a release
 # is tagged (or on demand), not on pull requests, main or nightly. ci.yml
 # still compiles and lints both platforms on Linux for every pull request.
+#
+# It also packages a release (P1-26, decision 73): static `urdr` binaries,
+# the Docker image (tested with the slice 1 scenario) and the npm package of
+# the TypeScript client. A pushed `v*` tag attaches them to a draft GitHub
+# release and pushes the image to GHCR; run on demand, it is a dry run that
+# keeps everything as workflow artifacts. See docs/releasing.md.
 
 on:
   push:
@@ -49,3 +55,190 @@ jobs:
           cargo test --release -p urdr-bufmgr --test btree crash
         env:
           URDR_SIM_RUNS: "10000"
+
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag against the crate and npm versions
+        id: version
+        run: |
+          crate=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "urdr-server") | .version')
+          npm=$(jq -r .version clients/typescript/package.json)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=${GITHUB_REF_NAME#v}
+            for have in "$crate" "$npm"; do
+              if [ "$have" != "$version" ]; then
+                echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $crate and package.json says $npm"
+                exit 1
+              fi
+            done
+          else
+            version="$crate-dev.${GITHUB_SHA::7}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  binaries:
+    name: Binary (${{ matrix.target }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            # Built on an Apple silicon runner; cannot run there.
+            cross: true
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            # Links the C runtime in, so no Visual C++ redistributable is needed.
+            rustflags: -C target-feature=+crt-static
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: -D warnings ${{ matrix.rustflags }}
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked -p urdr-server --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          name=urdr-${{ needs.version.outputs.version }}-${{ matrix.target }}
+          exe=target/${{ matrix.target }}/release/urdr
+          [ -f "$exe.exe" ] && exe=$exe.exe
+          if [ "${{ matrix.cross }}" != true ]; then "$exe" --version; fi
+          mkdir -p "dist/$name"
+          cp "$exe" LICENSE README.md "dist/$name/"
+          cd dist
+          if [ "${{ runner.os }}" = Windows ]; then
+            7z a -bd "$name.zip" "$name" > /dev/null
+          else
+            tar -czf "$name.tar.gz" "$name"
+          fi
+          rm -r "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  docker:
+    name: Docker image
+    needs: [version, binaries]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary-x86_64-unknown-linux-musl
+          path: dist
+      - name: Build the image from the release binary
+        run: |
+          tar -xzf dist/urdr-*-x86_64-unknown-linux-musl.tar.gz -C dist --strip-components=1
+          docker build --build-arg URDR_BINARY=dist/urdr \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+            --label org.opencontainers.image.version=${{ needs.version.outputs.version }} \
+            --label org.opencontainers.image.revision=${{ github.sha }} \
+            --label org.opencontainers.image.licenses=Apache-2.0 \
+            -t urdr:release .
+      # Phase 1 slice 1 (tests/slice1) against the image.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci && npm run build
+        working-directory: clients/typescript
+      - run: node --test tests/slice1/scenario.mjs
+        env:
+          URDR_DOCKER_IMAGE: urdr:release
+      - run: docker save urdr:release | gzip > urdr-image.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docker-image
+          path: urdr-image.tar.gz
+          if-no-files-found: error
+
+  npm:
+    name: npm package
+    needs: version
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: clients/typescript
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      # Builds dist/ (prepack) and checks what would be published.
+      - run: npm publish --dry-run
+      - run: mkdir -p ../../dist && npm pack --pack-destination ../../dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: dist/*.tgz
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: [version, test, binaries, docker, npm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: "{binary-*,npm-package}"
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: docker-image
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Push the image to GHCR
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          gunzip -c urdr-image.tar.gz | docker load
+          docker tag urdr:release "$image:$VERSION"
+          docker push "$image:$VERSION"
+          # Pre-releases (versions with a hyphen) never move `latest`.
+          if [[ "$VERSION" != *-* ]]; then
+            docker tag urdr:release "$image:latest"
+            docker push "$image:latest"
+          fi
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          prerelease=()
+          [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --draft "${prerelease[@]}" --verify-tag --title "Urdr $VERSION" \
+            --notes "Docker image: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr:$VERSION\`. The npm package is attached; publish it with \`npm publish\` (docs/releasing.md)."

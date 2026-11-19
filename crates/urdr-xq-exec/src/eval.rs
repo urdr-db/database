@@ -1,16 +1,28 @@
 //! The operators.
+//!
+//! Every operator is evaluated against a [`Cx`]: the query-wide state, the
+//! focus (context item and position) and the local variables in scope.
+//! Local variables live in an immutable linked list ([`Env`]); binding one
+//! makes a new list that shares the old one, so a FLWOR tuple, a
+//! quantifier's iteration or a closure can keep its bindings cheaply.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::iter;
+use std::rc::Rc;
+use std::sync::Arc;
 
-use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, NodeKind, Payload};
+use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, NodeKind, Payload, QName, Sequence};
+use urdr_xq_functions::ops;
 use urdr_xq_plan::{
-    Axis, Comparison, ItemTest, NodeTest, Op, OpKind, SeqType, Span, VarName, VarSource,
+    Axis, Catch, Comparison, ItemTest, NodeOrder, NodeTest, Op, OpKind, SeqType, SetOp, Span,
+    TypeCase, VarName, VarSource,
 };
 use urdr_xsd_types::NoPrefixes;
 
-use crate::{DynamicContext, DynamicError, Items, Reservation, axis, item_size};
+use crate::{DynamicContext, DynamicError, ERR_NAMESPACE, Items, Reservation, axis, item_size};
 
-type R<T> = Result<T, DynamicError>;
+pub(crate) type R<T> = Result<T, DynamicError>;
 
 /// Collects `items`, counting each against the query's memory limit. The
 /// items stay counted while the returned reservation lives.
@@ -30,22 +42,123 @@ pub(crate) fn collect(
 }
 
 /// Hands out collected items, keeping them counted until it is dropped.
-fn held<'a>(items: impl Iterator<Item = Item> + 'a, reservation: Reservation) -> Items<'a> {
+pub(crate) fn held<'a>(
+    items: impl Iterator<Item = Item> + 'a,
+    reservation: Reservation,
+) -> Items<'a> {
     Box::new(items.map(move |i| {
         let _ = &reservation;
         Ok(i)
     }))
 }
 
-/// The focus. Position and size join it with `fn:position` and `fn:last` (P1-05).
+/// State shared by every operator of one query run.
+pub(crate) struct Query<'a> {
+    pub(crate) ctx: &'a DynamicContext,
+    /// Values of global variables computed so far: each is evaluated once,
+    /// so a constructed node keeps its identity.
+    globals: RefCell<HashMap<VarName, Sequence>>,
+}
+
+/// The focus: the context item and its position (from 1) in the sequence
+/// being processed.
 #[derive(Clone)]
-struct Focus {
-    item: Item,
+pub(crate) struct Focus {
+    pub(crate) item: Item,
+    /// Read by `fn:position` once function calls land (P1-05).
+    #[allow(dead_code)]
+    pub(crate) position: usize,
+}
+
+impl Focus {
+    fn new(item: Item, position: usize) -> Self {
+        Self { item, position }
+    }
+}
+
+/// Local variable bindings: an immutable list, innermost first.
+#[derive(Clone, Default)]
+pub(crate) struct Env(Option<Arc<Frame>>);
+
+pub(crate) struct Frame {
+    id: u32,
+    value: Sequence,
+    next: Env,
+}
+
+impl Env {
+    /// A list with `id` bound to `value` in front of this one.
+    pub(crate) fn bind(&self, id: u32, value: Sequence) -> Env {
+        Env(Some(Arc::new(Frame {
+            id,
+            value,
+            next: self.clone(),
+        })))
+    }
+
+    pub(crate) fn get(&self, id: u32) -> Option<&Sequence> {
+        let mut cur = self.0.as_deref();
+        while let Some(f) = cur {
+            if f.id == id {
+                return Some(&f.value);
+            }
+            cur = f.next.0.as_deref();
+        }
+        None
+    }
+}
+
+/// Everything an operator is evaluated against.
+#[derive(Clone)]
+pub(crate) struct Cx<'a> {
+    pub(crate) q: Rc<Query<'a>>,
+    pub(crate) focus: Option<Focus>,
+    pub(crate) env: Env,
+}
+
+impl<'a> Cx<'a> {
+    fn ctx(&self) -> &'a DynamicContext {
+        self.q.ctx
+    }
+
+    fn with_focus(&self, focus: Focus) -> Cx<'a> {
+        Cx {
+            q: Rc::clone(&self.q),
+            focus: Some(focus),
+            env: self.env.clone(),
+        }
+    }
+
+    fn with_env(&self, env: Env) -> Cx<'a> {
+        Cx {
+            q: Rc::clone(&self.q),
+            focus: self.focus.clone(),
+            env,
+        }
+    }
+
+    /// The query's initial focus and no local variables, for global
+    /// variable initializers.
+    fn initial(&self) -> Cx<'a> {
+        Cx {
+            q: Rc::clone(&self.q),
+            focus: self.q.ctx.context_item.clone().map(|i| Focus::new(i, 1)),
+            env: Env::default(),
+        }
+    }
 }
 
 pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
-    let focus = ctx.context_item.clone().map(|item| Focus { item });
-    eval(op, focus, ctx)
+    let q = Rc::new(Query {
+        ctx,
+        globals: RefCell::new(HashMap::new()),
+    });
+    let cx = Cx {
+        q,
+        focus: None,
+        env: Env::default(),
+    };
+    eval(op, cx.initial())
 }
 
 fn fail<'a>(e: DynamicError) -> Items<'a> {
@@ -56,8 +169,42 @@ fn one<'a>(item: Item) -> Items<'a> {
     Box::new(iter::once(Ok(item)))
 }
 
+fn empty<'a>() -> Items<'a> {
+    Box::new(iter::empty())
+}
+
+fn from_vec<'a>(items: Vec<Item>) -> Items<'a> {
+    Box::new(items.into_iter().map(Ok))
+}
+
+fn result<'a>(r: R<Vec<Item>>) -> Items<'a> {
+    match r {
+        Ok(v) => from_vec(v),
+        Err(e) => fail(e),
+    }
+}
+
 fn absent(span: Span) -> DynamicError {
     DynamicError::w3c("XPDY0002", "the context item is absent", span)
+}
+
+fn type_error(message: impl Into<String>, span: Span) -> DynamicError {
+    DynamicError::w3c("XPTY0004", message, span)
+}
+
+/// A data model error raised by the expression at `span`. `NIMP0001`
+/// from a library marks a feature that is not implemented yet.
+fn xdm_error(e: &urdr_xdm::XdmError, span: Span) -> DynamicError {
+    if e.code() == "NIMP0001" {
+        DynamicError {
+            namespace: crate::URDR_NAMESPACE,
+            code: "NIMP0001",
+            message: e.message().to_owned(),
+            span,
+        }
+    } else {
+        DynamicError::from_xdm(e, span)
+    }
 }
 
 fn context_node(focus: Option<&Focus>, span: Span) -> R<NodeHandle> {
@@ -72,19 +219,24 @@ fn context_node(focus: Option<&Focus>, span: Span) -> R<NodeHandle> {
     }
 }
 
-fn eval<'a>(op: &'a Op, focus: Option<Focus>, ctx: &'a DynamicContext) -> Items<'a> {
+/// Evaluates `op` to a vector.
+fn values(op: &Op, cx: &Cx<'_>) -> R<Vec<Item>> {
+    eval(op, cx.clone()).collect()
+}
+
+#[allow(clippy::too_many_lines)] // One arm per operator.
+pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
     let span = op.span;
+    let ctx = cx.ctx();
     match &op.kind {
-        OpKind::Empty => Box::new(iter::empty()),
+        OpKind::Empty => empty(),
         OpKind::Literal(v) => one(Item::Atomic(v.clone())),
-        OpKind::Sequence(ops) => {
-            Box::new(ops.iter().flat_map(move |o| eval(o, focus.clone(), ctx)))
-        }
-        OpKind::ContextItem => match focus {
+        OpKind::Sequence(ops) => Box::new(ops.iter().flat_map(move |o| eval(o, cx.clone()))),
+        OpKind::ContextItem => match cx.focus {
             Some(f) => one(f.item),
             None => fail(absent(span)),
         },
-        OpKind::Root => match context_node(focus.as_ref(), span) {
+        OpKind::Root => match context_node(cx.focus.as_ref(), span) {
             Ok(n) => {
                 let root = n.root();
                 if root.kind() == NodeKind::Document {
@@ -100,7 +252,7 @@ fn eval<'a>(op: &'a Op, focus: Option<Focus>, ctx: &'a DynamicContext) -> Items<
             Err(e) => fail(e),
         },
         OpKind::IndexScan { id, fallback, .. } | OpKind::RangeScan { id, fallback, .. } => {
-            let root = match context_node(focus.as_ref(), span) {
+            let root = match context_node(cx.focus.as_ref(), span) {
                 Ok(n) => n.root(),
                 Err(e) => return fail(e),
             };
@@ -113,57 +265,156 @@ fn eval<'a>(op: &'a Op, focus: Option<Focus>, ctx: &'a DynamicContext) -> Items<
                     nodes.map(move |n| ctx.interrupt.check(span).map(|()| Item::Node(n))),
                 );
             }
-            eval(fallback, focus, ctx)
+            eval(fallback, cx)
         }
         OpKind::AxisStep {
             axis,
             test,
             predicates,
-        } => match context_node(focus.as_ref(), span) {
-            Ok(n) => axis_step(&n, *axis, test, predicates, ctx, span),
+        } => match context_node(cx.focus.as_ref(), span) {
+            Ok(n) => axis_step(&n, *axis, test, predicates, &cx, span),
             Err(e) => fail(e),
         },
-        OpKind::Path { input, step } => path(input, step, focus, ctx, span),
-        OpKind::Filter { input, predicate } => filter(eval(input, focus, ctx), predicate, ctx),
+        OpKind::Path { input, step } => path(input, step, cx, span),
+        OpKind::Filter { input, predicate } => {
+            let items = eval(input, cx.clone());
+            filter(items, predicate, cx)
+        }
         OpKind::GeneralComparison { op: c, lhs, rhs } => {
-            boolean(general_comparison(*c, lhs, rhs, focus, ctx, span))
+            boolean(general_comparison(*c, lhs, rhs, &cx, span))
         }
         OpKind::ValueComparison { op: c, lhs, rhs } => {
-            match value_comparison(*c, lhs, rhs, focus, ctx, span) {
+            match value_comparison(*c, lhs, rhs, &cx, span) {
                 Ok(Some(b)) => one(Item::Atomic(AtomicValue::boolean(b))),
-                Ok(None) => Box::new(iter::empty()),
+                Ok(None) => empty(),
                 Err(e) => fail(e),
             }
         }
-        OpKind::And(a, b) => boolean(ebv(eval(a, focus.clone(), ctx), a.span).and_then(|x| {
+        OpKind::And(a, b) => boolean(ebv(eval(a, cx.clone()), a.span).and_then(|x| {
             if x {
-                ebv(eval(b, focus, ctx), b.span)
+                ebv(eval(b, cx), b.span)
             } else {
                 Ok(false)
             }
         })),
-        OpKind::Or(a, b) => boolean(ebv(eval(a, focus.clone(), ctx), a.span).and_then(|x| {
+        OpKind::Or(a, b) => boolean(ebv(eval(a, cx.clone()), a.span).and_then(|x| {
             if x {
                 Ok(true)
             } else {
-                ebv(eval(b, focus, ctx), b.span)
+                ebv(eval(b, cx), b.span)
             }
         })),
-        OpKind::Variable { name, source } => match variable(name, source, ctx, span) {
+        OpKind::Variable { name, source } => match variable(name, source, &cx, span) {
             Ok(items) => Box::new(items.into_iter().map(Ok)),
             Err(e) => fail(e),
         },
+        OpKind::LocalVariable(v) => match cx.env.get(v.id) {
+            Some(value) => {
+                let value = value.clone();
+                Box::new((0..value.len()).filter_map(move |i| value.get(i).cloned().map(Ok)))
+            }
+            None => fail(DynamicError::w3c(
+                "XPST0008",
+                format!("the variable {} is not bound", v.name),
+                span,
+            )),
+        },
+        OpKind::If {
+            cond,
+            then,
+            otherwise,
+        } => match ebv(eval(cond, cx.clone()), cond.span) {
+            Ok(true) => eval(then, cx),
+            Ok(false) => eval(otherwise, cx),
+            Err(e) => fail(e),
+        },
+        OpKind::Flwor { clauses, ret } => crate::flwor::flwor(clauses, ret, cx),
+        OpKind::Quantified {
+            every,
+            bindings,
+            satisfies,
+        } => boolean(quantified(*every, bindings, satisfies, &cx)),
+        OpKind::Arithmetic { op: o, lhs, rhs } => match arithmetic(*o, lhs, rhs, &cx, span) {
+            Ok(Some(v)) => one(Item::Atomic(v)),
+            Ok(None) => empty(),
+            Err(e) => fail(e),
+        },
+        OpKind::Unary { negate, operand } => match single_atom(eval(operand, cx), operand.span) {
+            Ok(None) => empty(),
+            Ok(Some(v)) => match ops::unary(*negate, &v) {
+                Ok(v) => one(Item::Atomic(v)),
+                Err(e) => fail(xdm_error(&e, span)),
+            },
+            Err(e) => fail(e),
+        },
+        OpKind::Range(lhs, rhs) => range(lhs, rhs, &cx, span),
+        OpKind::Concat(parts) => match concat(parts, &cx) {
+            Ok(s) => one(Item::Atomic(AtomicValue::string(s))),
+            Err(e) => fail(e),
+        },
+        OpKind::SetOperation { op: o, lhs, rhs } => result(set_operation(*o, lhs, rhs, &cx, span)),
+        OpKind::NodeComparison { op: o, lhs, rhs } => {
+            match node_comparison(*o, lhs, rhs, &cx, span) {
+                Ok(Some(b)) => one(Item::Atomic(AtomicValue::boolean(b))),
+                Ok(None) => empty(),
+                Err(e) => fail(e),
+            }
+        }
+        OpKind::SimpleMap { input, mapping } => {
+            let inner = cx.clone();
+            let mut position = 0;
+            Box::new(eval(input, cx).flat_map(move |r| -> Items<'a> {
+                position += 1;
+                match r {
+                    Ok(item) => eval(mapping, inner.with_focus(Focus::new(item, position))),
+                    Err(e) => fail(e),
+                }
+            }))
+        }
+        OpKind::InstanceOf { input, ty } => {
+            boolean(values(input, &cx).map(|v| matches_type(&v, ty)))
+        }
+        OpKind::TreatAs { input, ty } => match values(input, &cx) {
+            Ok(v) if matches_type(&v, ty) => from_vec(v),
+            Ok(_) => fail(DynamicError::w3c(
+                "XPDY0050",
+                "the value does not match the type of 'treat as'",
+                span,
+            )),
+            Err(e) => fail(e),
+        },
+        OpKind::Cast {
+            input,
+            target,
+            optional,
+            castable,
+        } => cast(input, *target, *optional, *castable, &cx, span),
+        OpKind::Switch {
+            operand,
+            cases,
+            default,
+        } => switch(operand, cases, default, cx, span),
+        OpKind::Typeswitch {
+            operand,
+            cases,
+            default_var,
+            default,
+        } => typeswitch(operand, cases, default_var.as_ref(), default, cx),
+        OpKind::TryCatch { body, catches } => try_catch(body, catches, cx),
     }
 }
 
-/// The value of a global variable. Initializers and defaults run with the
-/// initial context item as focus; they are deterministic, so evaluating
-/// them at each reference gives the same value.
-fn variable(name: &VarName, source: &VarSource, ctx: &DynamicContext, span: Span) -> R<Vec<Item>> {
+/// The value of a global variable, computed once per query with the
+/// initial context item as focus.
+fn variable(name: &VarName, source: &VarSource, cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    if let Some(v) = cx.q.globals.borrow().get(name) {
+        return Ok(v.iter().cloned().collect());
+    }
+    let ctx = cx.ctx();
     let (ty, value) = match source {
         VarSource::External { ty, default } => match (ctx.variables.get(name), default) {
             (Some(v), _) => (ty, v.iter().cloned().collect()),
-            (None, Some(d)) => (ty, collect(run(d, ctx), ctx, span)?.0),
+            (None, Some(d)) => (ty, values(d, &cx.initial())?),
             (None, None) => {
                 return Err(DynamicError::w3c(
                     "XPDY0002",
@@ -172,29 +423,31 @@ fn variable(name: &VarName, source: &VarSource, ctx: &DynamicContext, span: Span
                 ));
             }
         },
-        VarSource::Declared { ty, value } => (ty, collect(run(value, ctx), ctx, span)?.0),
+        VarSource::Declared { ty, value } => (ty, values(value, &cx.initial())?),
     };
     if let Some(ty) = ty {
         if !matches_type(&value, ty) {
-            return Err(DynamicError::w3c(
-                "XPTY0004",
+            return Err(type_error(
                 format!("the value of {name} does not match its declared type"),
                 span,
             ));
         }
     }
+    cx.q.globals
+        .borrow_mut()
+        .insert(name.clone(), Sequence::from(value.clone()));
     Ok(value)
 }
 
 /// SequenceType matching.
-fn matches_type(items: &[Item], ty: &SeqType) -> bool {
+pub(crate) fn matches_type(items: &[Item], ty: &SeqType) -> bool {
     let Some(test) = &ty.item else {
         return items.is_empty();
     };
     ty.occurrence.allows(items.len()) && items.iter().all(|i| matches_item(i, test))
 }
 
-fn matches_item(item: &Item, test: &ItemTest) -> bool {
+pub(crate) fn matches_item(item: &Item, test: &ItemTest) -> bool {
     match (test, item) {
         (ItemTest::Any, _) => true,
         (ItemTest::Atomic(t), Item::Atomic(a)) => a.type_annotation().is_subtype_of(*t),
@@ -245,9 +498,10 @@ fn axis_step<'a>(
     ax: Axis,
     test: &'a NodeTest,
     predicates: &'a [Op],
-    ctx: &'a DynamicContext,
+    cx: &Cx<'a>,
     span: Span,
 ) -> Items<'a> {
+    let ctx = cx.ctx();
     // Every node visited is a chance to stop: a cancelled or timed-out
     // query ends here, whatever operator is pulling.
     let mut items: Items<'a> = Box::new(
@@ -257,7 +511,7 @@ fn axis_step<'a>(
             .map(|r| r.map(Item::Node)),
     );
     for p in predicates {
-        items = filter(items, p, ctx);
+        items = filter(items, p, cx.clone());
     }
     if ax.is_reverse() {
         // Predicates number reverse axes backwards; results are in document order.
@@ -281,17 +535,14 @@ fn streams(input: &Op, step: &Op) -> bool {
     single && forward
 }
 
-fn path<'a>(
-    input: &'a Op,
-    step: &'a Op,
-    focus: Option<Focus>,
-    ctx: &'a DynamicContext,
-    span: Span,
-) -> Items<'a> {
-    let inputs = eval(input, focus, ctx);
-    let results = inputs.flat_map(move |r| -> Items<'a> {
+fn path<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span) -> Items<'a> {
+    let ctx = cx.ctx();
+    let inner = cx.clone();
+    let mut position = 0;
+    let results = eval(input, cx).flat_map(move |r| -> Items<'a> {
+        position += 1;
         match r {
-            Ok(item @ Item::Node(_)) => eval(step, Some(Focus { item }), ctx),
+            Ok(item @ Item::Node(_)) => eval(step, inner.with_focus(Focus::new(item, position))),
             Ok(_) => fail(DynamicError::w3c(
                 "XPTY0019",
                 "the left side of '/' contains an item that is not a node",
@@ -319,6 +570,11 @@ fn path<'a>(
             step.span,
         ));
     }
+    held(sorted_nodes(items).into_iter().map(Item::Node), reservation)
+}
+
+/// Nodes in document order without duplicates.
+fn sorted_nodes(items: Vec<Item>) -> Vec<NodeHandle> {
     let mut nodes: Vec<NodeHandle> = items
         .into_iter()
         .filter_map(|i| match i {
@@ -328,7 +584,7 @@ fn path<'a>(
         .collect();
     nodes.sort();
     nodes.dedup();
-    held(nodes.into_iter().map(Item::Node), reservation)
+    nodes
 }
 
 /// A positional predicate written as an integer literal: `[3]`.
@@ -342,11 +598,11 @@ fn literal_position(p: &Op) -> Option<usize> {
     }
 }
 
-fn filter<'a>(items: Items<'a>, predicate: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
+fn filter<'a>(items: Items<'a>, predicate: &'a Op, cx: Cx<'a>) -> Items<'a> {
     if let Some(k) = literal_position(predicate) {
         // Stop pulling input once position k has been seen.
         if k == 0 {
-            return Box::new(iter::empty());
+            return empty();
         }
         return Box::new(items.skip(k - 1).take(1));
     }
@@ -357,8 +613,12 @@ fn filter<'a>(items: Items<'a>, predicate: &'a Op, ctx: &'a DynamicContext) -> I
             Err(e) => return Some(Err(e)),
         };
         position += 1;
-        let focus = Focus { item: item.clone() };
-        match predicate_truth(eval(predicate, Some(focus), ctx), position, predicate.span) {
+        let focus = Focus::new(item.clone(), position);
+        match predicate_truth(
+            eval(predicate, cx.with_focus(focus)),
+            position,
+            predicate.span,
+        ) {
             Ok(true) => Some(Ok(item)),
             Ok(false) => None,
             Err(e) => Some(Err(e)),
@@ -408,7 +668,7 @@ fn ebv_error(span: Span) -> DynamicError {
 }
 
 /// The effective boolean value of a sequence (XPath 3.1, section 2.4.3).
-fn ebv(mut items: Items<'_>, span: Span) -> R<bool> {
+pub(crate) fn ebv(mut items: Items<'_>, span: Span) -> R<bool> {
     let first = match items.next() {
         None => return Ok(false),
         Some(r) => r?,
@@ -498,20 +758,14 @@ fn compare(
         .map_err(|e| DynamicError::from_xdm(&e, span))
 }
 
-fn general_comparison(
-    c: Comparison,
-    lhs: &Op,
-    rhs: &Op,
-    focus: Option<Focus>,
-    ctx: &DynamicContext,
-    span: Span,
-) -> R<bool> {
-    let right = atomize_all(eval(rhs, focus.clone(), ctx), rhs.span)?;
+fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span) -> R<bool> {
+    let ctx = cx.ctx();
+    let right = atomize_all(eval(rhs, cx.clone()), rhs.span)?;
     if right.is_empty() {
         return Ok(false);
     }
     // The left side streams, so the first match ends the comparison.
-    for item in eval(lhs, focus, ctx) {
+    for item in eval(lhs, cx.clone()) {
         let mut left = Vec::new();
         atomize(item?, &mut left, lhs.span)?;
         for l in &left {
@@ -532,35 +786,349 @@ fn single_atom(items: Items<'_>, span: Span) -> R<Option<AtomicValue>> {
     match v.len() {
         0 => Ok(None),
         1 => Ok(v.pop()),
-        _ => Err(DynamicError::w3c(
-            "XPTY0004",
-            "a value comparison operand has more than one item",
-            span,
+        _ => Err(type_error("an operand has more than one item", span)),
+    }
+}
+
+fn value_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span) -> R<Option<bool>> {
+    let Some(l) = single_atom(eval(lhs, cx.clone()), lhs.span)? else {
+        return Ok(None);
+    };
+    let Some(r) = single_atom(eval(rhs, cx.clone()), rhs.span)? else {
+        return Ok(None);
+    };
+    // Untyped operands of value comparisons are compared as strings.
+    compare(
+        &untyped_as_string(l),
+        &untyped_as_string(r),
+        c,
+        cx.ctx(),
+        span,
+    )
+    .map(Some)
+}
+
+fn untyped_as_string(a: AtomicValue) -> AtomicValue {
+    if is_untyped(&a) {
+        AtomicValue::string(a.as_str().unwrap_or_default())
+    } else {
+        a
+    }
+}
+
+fn quantified(
+    every: bool,
+    bindings: &[(urdr_xq_plan::LocalVar, Option<SeqType>, Op)],
+    satisfies: &Op,
+    cx: &Cx<'_>,
+) -> R<bool> {
+    let Some(((var, ty, input), rest)) = bindings.split_first() else {
+        return ebv(eval(satisfies, cx.clone()), satisfies.span);
+    };
+    for item in eval(input, cx.clone()) {
+        let item = item?;
+        if let Some(ty) = ty
+            && !matches_type(std::slice::from_ref(&item), ty)
+        {
+            return Err(type_error(
+                format!("a value of {} does not match its declared type", var.name),
+                input.span,
+            ));
+        }
+        let inner = cx.with_env(cx.env.bind(var.id, Sequence::one(item)));
+        if quantified(every, rest, satisfies, &inner)? != every {
+            return Ok(!every);
+        }
+    }
+    Ok(every)
+}
+
+fn arithmetic(
+    o: ops::ArithOp,
+    lhs: &Op,
+    rhs: &Op,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Option<AtomicValue>> {
+    let Some(a) = single_atom(eval(lhs, cx.clone()), lhs.span)? else {
+        return Ok(None);
+    };
+    let Some(b) = single_atom(eval(rhs, cx.clone()), rhs.span)? else {
+        return Ok(None);
+    };
+    ops::arithmetic(o, &a, &b)
+        .map(Some)
+        .map_err(|e| xdm_error(&e, span))
+}
+
+/// An operand of `to`: an integer, or the empty sequence.
+fn range_bound(op: &Op, cx: &Cx<'_>) -> R<Option<urdr_xdm::Integer>> {
+    let Some(v) = single_atom(eval(op, cx.clone()), op.span)? else {
+        return Ok(None);
+    };
+    let v = if is_untyped(&v) {
+        urdr_xsd_types::cast(&v, AtomicType::Integer, &NoPrefixes)
+            .map_err(|e| DynamicError::from_xdm(&e, op.span))?
+    } else {
+        v
+    };
+    match v.payload() {
+        Payload::Integer(i) if v.type_annotation().is_subtype_of(AtomicType::Integer) => {
+            Ok(Some(i.clone()))
+        }
+        _ => Err(type_error(
+            format!(
+                "an operand of 'to' is {}, not xs:integer",
+                v.type_annotation()
+            ),
+            op.span,
         )),
     }
 }
 
-fn value_comparison(
-    c: Comparison,
-    lhs: &Op,
-    rhs: &Op,
-    focus: Option<Focus>,
-    ctx: &DynamicContext,
-    span: Span,
-) -> R<Option<bool>> {
-    let Some(l) = single_atom(eval(lhs, focus.clone(), ctx), lhs.span)? else {
-        return Ok(None);
+fn range<'a>(lhs: &Op, rhs: &Op, cx: &Cx<'a>, span: Span) -> Items<'a> {
+    let bounds = range_bound(lhs, cx).and_then(|a| Ok((a, range_bound(rhs, cx)?)));
+    match bounds {
+        Ok((Some(a), Some(b))) => {
+            let ctx = cx.ctx();
+            let one = urdr_xdm::Integer::from(1i64);
+            let mut next = Some(a);
+            // Long ranges can run for a while: check the interrupt.
+            Box::new(iter::from_fn(move || {
+                let cur = next.take()?;
+                if cur > b {
+                    return None;
+                }
+                next = Some(cur.add(&one));
+                Some(
+                    ctx.interrupt
+                        .check(span)
+                        .map(|()| Item::Atomic(AtomicValue::integer(cur))),
+                )
+            }))
+        }
+        Ok(_) => empty(),
+        Err(e) => fail(e),
+    }
+}
+
+fn concat(parts: &[Op], cx: &Cx<'_>) -> R<String> {
+    let mut out = String::new();
+    for p in parts {
+        if let Some(v) = single_atom(eval(p, cx.clone()), p.span)? {
+            out.push_str(&urdr_xsd_types::to_string(&v));
+        }
+    }
+    Ok(out)
+}
+
+fn nodes_of(op: &Op, cx: &Cx<'_>, what: &str) -> R<Vec<NodeHandle>> {
+    values(op, cx)?
+        .into_iter()
+        .map(|i| match i {
+            Item::Node(n) => Ok(n),
+            _ => Err(type_error(
+                format!("an operand of '{what}' contains an item that is not a node"),
+                op.span,
+            )),
+        })
+        .collect()
+}
+
+fn set_operation(o: SetOp, lhs: &Op, rhs: &Op, cx: &Cx<'_>, _span: Span) -> R<Vec<Item>> {
+    let name = match o {
+        SetOp::Union => "union",
+        SetOp::Intersect => "intersect",
+        SetOp::Except => "except",
     };
-    let Some(r) = single_atom(eval(rhs, focus, ctx), rhs.span)? else {
-        return Ok(None);
-    };
-    // Untyped operands of value comparisons are compared as strings.
-    let as_string = |a: AtomicValue| {
-        if is_untyped(&a) {
-            AtomicValue::string(a.as_str().unwrap_or_default())
-        } else {
+    let mut a = nodes_of(lhs, cx, name)?;
+    let mut b = nodes_of(rhs, cx, name)?;
+    let out = match o {
+        SetOp::Union => {
+            a.append(&mut b);
+            a.sort();
+            a.dedup();
+            a
+        }
+        SetOp::Intersect | SetOp::Except => {
+            b.sort();
+            let keep = o == SetOp::Intersect;
+            a.retain(|n| b.binary_search(n).is_ok() == keep);
+            a.sort();
+            a.dedup();
             a
         }
     };
-    compare(&as_string(l), &as_string(r), c, ctx, span).map(Some)
+    Ok(out.into_iter().map(Item::Node).collect())
+}
+
+fn single_node(op: &Op, cx: &Cx<'_>) -> R<Option<NodeHandle>> {
+    let mut v = values(op, cx)?;
+    match (v.pop(), v.is_empty()) {
+        (None, _) => Ok(None),
+        (Some(Item::Node(n)), true) => Ok(Some(n)),
+        _ => Err(type_error(
+            "an operand of a node comparison is not a single node",
+            op.span,
+        )),
+    }
+}
+
+fn node_comparison(o: NodeOrder, lhs: &Op, rhs: &Op, cx: &Cx<'_>, _span: Span) -> R<Option<bool>> {
+    let Some(a) = single_node(lhs, cx)? else {
+        return Ok(None);
+    };
+    let Some(b) = single_node(rhs, cx)? else {
+        return Ok(None);
+    };
+    Ok(Some(match o {
+        NodeOrder::Is => a == b,
+        NodeOrder::Precedes => a < b,
+        NodeOrder::Follows => a > b,
+    }))
+}
+
+fn cast<'a>(
+    input: &Op,
+    target: AtomicType,
+    optional: bool,
+    castable: bool,
+    cx: &Cx<'a>,
+    span: Span,
+) -> Items<'a> {
+    let atoms = match atomize_all(eval(input, cx.clone()), input.span) {
+        Ok(a) => a,
+        // An operand that cannot be atomized is not castable either.
+        Err(_) if castable => return boolean(Ok(false)),
+        Err(e) => return fail(e),
+    };
+    let value = match atoms.as_slice() {
+        [] if optional => {
+            return if castable { boolean(Ok(true)) } else { empty() };
+        }
+        [v] => v,
+        _ if castable => return boolean(Ok(false)),
+        _ => {
+            return fail(type_error(
+                "the operand of 'cast as' is not a single atomic value",
+                input.span,
+            ));
+        }
+    };
+    if castable {
+        return boolean(Ok(urdr_xsd_types::castable(value, target, &NoPrefixes)));
+    }
+    match urdr_xsd_types::cast(value, target, &NoPrefixes) {
+        Ok(v) => one(Item::Atomic(v)),
+        Err(e) => fail(DynamicError::from_xdm(&e, span)),
+    }
+}
+
+/// Equality of `switch` and `group by` keys: `fn:deep-equal` on single
+/// atomic values with the codepoint collation. NaN equals NaN; values
+/// that cannot be compared are different.
+pub(crate) fn same_key(a: &AtomicValue, b: &AtomicValue, tz: i16) -> bool {
+    let nan = |v: &AtomicValue| match v.payload() {
+        Payload::Double(d) => d.is_nan(),
+        Payload::Float(f) => f.is_nan(),
+        _ => false,
+    };
+    if nan(a) && nan(b) {
+        return true;
+    }
+    let (a, b) = (untyped_as_string(a.clone()), untyped_as_string(b.clone()));
+    urdr_xsd_types::compare(&a, &b, Comparison::Eq, tz).unwrap_or(false)
+}
+
+fn switch<'a>(
+    operand: &'a Op,
+    cases: &'a [(Vec<Op>, Op)],
+    default: &'a Op,
+    cx: Cx<'a>,
+    _span: Span,
+) -> Items<'a> {
+    let tz = cx.ctx().implicit_timezone;
+    let value = match single_atom(eval(operand, cx.clone()), operand.span) {
+        Ok(v) => v,
+        Err(e) => return fail(e),
+    };
+    for (operands, ret) in cases {
+        for o in operands {
+            let case = match single_atom(eval(o, cx.clone()), o.span) {
+                Ok(v) => v,
+                Err(e) => return fail(e),
+            };
+            let hit = match (&value, &case) {
+                (None, None) => true,
+                (Some(a), Some(b)) => same_key(a, b, tz),
+                _ => false,
+            };
+            if hit {
+                return eval(ret, cx);
+            }
+        }
+    }
+    eval(default, cx)
+}
+
+fn typeswitch<'a>(
+    operand: &'a Op,
+    cases: &'a [TypeCase],
+    default_var: Option<&urdr_xq_plan::LocalVar>,
+    default: &'a Op,
+    cx: Cx<'a>,
+) -> Items<'a> {
+    let value = match values(operand, &cx) {
+        Ok(v) => v,
+        Err(e) => return fail(e),
+    };
+    let (var, ret) = cases
+        .iter()
+        .find(|c| c.types.iter().any(|t| matches_type(&value, t)))
+        .map_or((default_var, default), |c| (c.var.as_ref(), &c.ret));
+    let cx = match var {
+        Some(v) => cx.with_env(cx.env.bind(v.id, Sequence::from(value))),
+        None => cx,
+    };
+    eval(ret, cx)
+}
+
+/// Whether a catch clause's name tests match the error.
+fn catches(c: &Catch, e: &DynamicError) -> bool {
+    c.tests.iter().any(|(ns, local)| {
+        ns.as_deref().is_none_or(|ns| ns == e.namespace)
+            && local.as_deref().is_none_or(|l| l == e.code)
+    })
+}
+
+fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
+    // The whole body runs before anything is returned, so that an error
+    // anywhere in it is caught.
+    let error = match values(body, &cx) {
+        Ok(v) => return from_vec(v),
+        Err(e) => e,
+    };
+    // Urdr's own errors (stopped queries, limits, missing features) are
+    // never caught: a query must not be able to hide them.
+    if error.namespace != ERR_NAMESPACE {
+        return fail(error);
+    }
+    let Some(clause) = clauses.iter().find(|c| catches(c, &error)) else {
+        return fail(error);
+    };
+    let code = QName::new(Some(ERR_NAMESPACE), Some("err"), error.code);
+    let bound = [
+        Sequence::one(AtomicValue::qname(code)),
+        Sequence::one(AtomicValue::string(error.message.as_str())),
+        Sequence::empty(),
+        Sequence::empty(),
+        Sequence::empty(),
+        Sequence::empty(),
+        Sequence::empty(),
+    ];
+    let mut env = cx.env.clone();
+    for (v, value) in clause.vars.iter().zip(bound) {
+        env = env.bind(v.id, value);
+    }
+    eval(&clause.body, cx.with_env(env))
 }

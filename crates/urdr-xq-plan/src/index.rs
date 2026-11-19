@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use urdr_xdm::NodeKind;
 
-use crate::{Axis, NodeTest, Op, OpKind, VarSource};
+use crate::visit::{children, map_children};
+use crate::{Axis, NodeTest, Op, OpKind};
 
 /// One step of an [`IndexPath`], from the document node down.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,31 +83,6 @@ fn collect<'a>(op: &'a Op, out: &mut Vec<(usize, &'a IndexPath)>) {
     }
 }
 
-/// The operands of `op`, including a range scan's fallback (which holds
-/// a path scan).
-pub(crate) fn children(op: &Op) -> Vec<&Op> {
-    match &op.kind {
-        OpKind::Empty
-        | OpKind::Literal(_)
-        | OpKind::ContextItem
-        | OpKind::Root
-        | OpKind::IndexScan { .. } => Vec::new(),
-        OpKind::RangeScan { fallback, .. } => vec![fallback],
-        OpKind::Sequence(ops) => ops.iter().collect(),
-        OpKind::AxisStep { predicates, .. } => predicates.iter().collect(),
-        OpKind::Path { input, step } => vec![input, step],
-        OpKind::Filter { input, predicate } => vec![input, predicate],
-        OpKind::GeneralComparison { lhs, rhs, .. } | OpKind::ValueComparison { lhs, rhs, .. } => {
-            vec![lhs, rhs]
-        }
-        OpKind::And(a, b) | OpKind::Or(a, b) => vec![a, b],
-        OpKind::Variable { source, .. } => match source {
-            VarSource::External { default, .. } => default.iter().map(AsRef::as_ref).collect(),
-            VarSource::Declared { value, .. } => vec![value],
-        },
-    }
-}
-
 fn rewrite(op: Op, next: &mut usize) -> Op {
     if let Some(scan) = try_scan(&op, next) {
         return scan;
@@ -125,60 +101,6 @@ pub(crate) fn max_scan_id(op: &Op) -> Option<usize> {
         .filter_map(max_scan_id)
         .chain(own)
         .max()
-}
-
-/// Rebuilds `op` with `f` applied to each of its operands. Scans are
-/// leaves: their fallbacks are left alone.
-pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
-    let span = op.span;
-    let mut r = |o: Box<Op>| Box::new(f(*o));
-    let kind = match op.kind {
-        OpKind::Sequence(ops) => OpKind::Sequence(ops.into_iter().map(&mut *f).collect()),
-        OpKind::AxisStep {
-            axis,
-            test,
-            predicates,
-        } => OpKind::AxisStep {
-            axis,
-            test,
-            predicates: predicates.into_iter().map(&mut *f).collect(),
-        },
-        OpKind::Path { input, step } => OpKind::Path {
-            input: r(input),
-            step: r(step),
-        },
-        OpKind::Filter { input, predicate } => OpKind::Filter {
-            input: r(input),
-            predicate: r(predicate),
-        },
-        OpKind::GeneralComparison { op, lhs, rhs } => OpKind::GeneralComparison {
-            op,
-            lhs: r(lhs),
-            rhs: r(rhs),
-        },
-        OpKind::ValueComparison { op, lhs, rhs } => OpKind::ValueComparison {
-            op,
-            lhs: r(lhs),
-            rhs: r(rhs),
-        },
-        OpKind::And(a, b) => OpKind::And(r(a), r(b)),
-        OpKind::Or(a, b) => OpKind::Or(r(a), r(b)),
-        OpKind::Variable { name, source } => OpKind::Variable {
-            name,
-            source: match source {
-                VarSource::External { ty, default } => VarSource::External {
-                    ty,
-                    default: default.map(&mut r),
-                },
-                VarSource::Declared { ty, value } => VarSource::Declared {
-                    ty,
-                    value: r(value),
-                },
-            },
-        },
-        other => other,
-    };
-    Op::new(kind, span)
 }
 
 /// Flattens a left-nested path into its first operand and its steps.

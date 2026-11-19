@@ -1,0 +1,41 @@
+# Releasing
+
+`.github/workflows/release.yml` tests and packages a release (P1-26, decision 73). It runs on macOS and Windows as well as Linux, so it runs only for a pushed `v*` tag or when started by hand.
+
+## What a release contains
+
+| Artifact | Built on | Notes |
+| --- | --- | --- |
+| `urdr-VERSION-x86_64-unknown-linux-musl.tar.gz` | Linux | Fully static (musl); runs on any x86-64 Linux |
+| `urdr-VERSION-aarch64-apple-darwin.tar.gz` | macOS | Apple silicon, macOS 11 or later |
+| `urdr-VERSION-x86_64-apple-darwin.tar.gz` | macOS | Intel, macOS 11 or later; cross-built, so not run in CI |
+| `urdr-VERSION-x86_64-pc-windows-msvc.zip` | Windows | C runtime linked in; no redistributable needed |
+| `urdr-client-VERSION.tgz` | Linux | The npm package of the TypeScript client, as `npm pack` makes it |
+| `SHA256SUMS` | | Checksums of the files above |
+| `ghcr.io/silencesys/urdr:VERSION` | Linux | Docker image of the Linux binary (see "Docker" in `docs/server.md`) |
+
+Each archive holds `urdr` (or `urdr.exe`), `LICENSE` and `README.md`. macOS has no fully static binaries; the macOS build links only the system libraries every Mac has.
+
+Before anything is published, the Docker image must pass the slice 1 scenario (`tests/slice1`, run with `URDR_DOCKER_IMAGE`), the npm package must pass its tests and `npm publish --dry-run`, and `cargo test --workspace` must pass on all three platforms.
+
+## Dry run
+
+Start **Release** by hand from the Actions tab. Every job runs, and the archives, the npm package and the image (`docker-image`, a `docker save` file) are kept as workflow artifacts for 90 days. Nothing is released or pushed. The version is the crate version with `-dev.` and the commit, such as `0.1.0-dev.1a2b3c4`.
+
+## Making a release
+
+1. Set the same version in `Cargo.toml` (`[workspace.package] version`) and `clients/typescript/package.json`, and run `cargo xtask changelog-release VERSION`. Merge that.
+2. Tag the merge commit and push the tag: `git tag v0.1.0 && git push origin v0.1.0`. The workflow refuses a tag that does not match both versions.
+3. When the workflow is green, the image is on GHCR and a draft release with the archives is on the Releases page. A version with a hyphen (`0.1.0-alpha.1`) is marked as a pre-release and does not move the image's `latest` tag.
+4. Check the draft and publish it.
+5. Publish the npm package by hand from the release's `urdr-client-VERSION.tgz`, so npm gets exactly the tested file:
+
+   ```sh
+   npm login
+   npm publish urdr-client-0.1.0.tgz              # a release
+   npm publish urdr-client-0.1.0-alpha.1.tgz --tag alpha   # a pre-release
+   ```
+
+   The first publish needs the `urdr` organisation on npmjs.com, which owns the `@urdr` scope. `package.json` sets public access, so scoped publishing needs no `--access` flag.
+
+The first GHCR push creates a private package. To let anyone pull the image, set its visibility to public once under the package's settings on GitHub.

@@ -9,6 +9,6 @@ npm --prefix clients/typescript run build
 node --test tests/slice1/scenario.mjs
 ```
 
-Status: all five steps pass. The restart kills the server with `SIGKILL`, so step 5 also checks crash recovery. CI runs this scenario in the `TypeScript client` job.
+Status: all five steps pass. The restart kills the server with `SIGKILL`, so step 5 also checks crash recovery. CI runs this scenario in the `TypeScript client` job, and `release.yml` runs it against the Docker image: with `URDR_DOCKER_IMAGE=IMAGE` the scenario runs the server with `docker run` (Linux only), mounting the data directory at `/data`.
 
 Step 4 compares the fetched document with the fixture after making the whitespace a parser does not report uniform (inside tags, between top-level nodes): that is the round trip architecture invariant 21 promises.

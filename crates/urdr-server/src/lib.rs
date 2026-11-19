@@ -9,12 +9,13 @@
 //! [`Server`] accepts connections. Users, roles and grants are managed
 //! with the messages of spec/protocol §4b. Browsers reach the same
 //! protocol over WebSocket on the same port ([`websocket`]): the TLS
-//! handshake's ALPN id tells the two apart. The configuration file and
-//! the HTTP API come later (P1-22, P1-23).
+//! handshake's ALPN id tells the two apart. [`config`] reads the
+//! configuration file, `urdr.toml`. The HTTP API comes later (P1-23).
 #![forbid(unsafe_code)]
 
 mod admin;
 pub mod backend;
+pub mod config;
 pub mod connection;
 pub mod datadir;
 pub mod tls;
@@ -30,6 +31,14 @@ use urdr_security::scram::{ChannelBinding, TLS_EXPORTER_LABEL, TLS_EXPORTER_LEN}
 
 pub use backend::Backend;
 pub use connection::{Limits, Shared};
+
+/// Stack size for the server's threads, which run queries. Parsing and
+/// evaluating a query recurses once per nesting level; a stack overflow
+/// aborts the whole process, so the threads get room for the deepest query
+/// the parser accepts (`urdr_xq_syntax`'s nesting limit) with a wide
+/// margin, also in debug builds. Only the pages a thread touches use
+/// memory.
+pub const QUERY_THREAD_STACK: usize = 16 << 20;
 
 /// Why the server could not start.
 #[derive(Debug)]

@@ -33,6 +33,28 @@ urdr serve --data-dir ./urdr-data --cert /etc/urdr/fullchain.pem --key /etc/urdr
 
 For tests and local use, `urdr init --self-signed` writes `urdr-data/tls/server.crt` and `server.key`, which `urdr serve` uses by default. A self-signed certificate encrypts just as well, but clients do not trust it automatically: give them the `server.crt` file as their trusted CA (for the TypeScript client, the `ca` option).
 
+## Docker
+
+Each release pushes an image to `ghcr.io/silencesys/urdr` (decision 73). It holds only the static `urdr` binary on a distroless base, runs as an unprivileged user (uid 65532) and keeps its data in the `/data` volume. Initialise the volume once, then start the server:
+
+```sh
+docker volume create urdr-data
+docker run --rm -v urdr-data:/data -e URDR_ADMIN_PASSWORD='a long passphrase' \
+  ghcr.io/silencesys/urdr:VERSION init --data-dir /data --self-signed --hostname localhost
+docker run -d --name urdr -p 7878:7878 -v urdr-data:/data ghcr.io/silencesys/urdr:VERSION
+```
+
+The default command is `serve --data-dir /data --listen 0.0.0.0:7878`; arguments after the image name replace it, so `urdr.toml` in the volume works as usual, but give the whole command (`serve --data-dir /data ...`) when you want its `listen` setting, since the default command passes `--listen`. The image has no shell. To copy the self-signed certificate out for clients: `docker cp urdr:/data/tls/server.crt .`
+
+To bind-mount a host folder instead of a volume, create it owned by uid 65532 with mode `0700`, or run the container as the folder's owner with `--user`: the server refuses a data directory that other accounts can write.
+
+Building the image yourself takes the Linux binary first (the image does not compile anything):
+
+```sh
+cargo build --release --locked -p urdr-server --target x86_64-unknown-linux-musl
+docker build -t urdr .
+```
+
 ## Data directory
 
 | Path | Contents |
@@ -42,6 +64,7 @@ For tests and local use, `urdr init --self-signed` writes `urdr-data/tls/server.
 | `security/initial-admin-password` | Only if the password was generated |
 | `security/access.json` | Other users, their roles and grants (decision 47, `docs/security/permissions.md`) |
 | `tls/server.crt`, `tls/server.key` | Only with `--self-signed` |
+| `urdr.toml` | Optional configuration file (see below) |
 | `databases/<name>/` | One directory per database, with its own page file and log (decision 38) |
 
 `urdr init` creates the data directory and `security/` readable only by their owner. On Unix, `urdr serve` refuses to start if `security/` or any file in it can be read or written by another account, or if another account can write to the data directory, and says which `chmod` fixes it: whoever can change these files can make themselves administrator.
@@ -51,6 +74,27 @@ A database directory is named after the database, with capitals and any characte
 Each request is one transaction: it is durable when the server answers, and a crash never leaves half of it behind. Disk errors and damaged files answer `urdr:STOR0001`.
 
 A document comes back as stored in the sense of architecture invariant 21: canonical-equal, with the XML declaration, comments, processing instructions, named entity references, CDATA sections and the document type declaration as written. Character references such as `&#233;` come back as the character, and whitespace inside tags and between top-level nodes may differ.
+
+## Configuration file
+
+`urdr serve` reads `urdr.toml` in the data directory if it exists, or the file named with `--config` (decision 72). Every setting in it has a command-line flag of the same meaning, and a flag given on the command line wins; a list given there, such as `--allow-folder`, replaces the file's list. Relative paths are relative to the file's folder. Unknown keys are refused, so a misspelled setting stops the server instead of being ignored. When a file is used, the server says which one on standard error.
+
+```toml
+listen = "0.0.0.0:7878"            # --listen
+cert = "tls/server.crt"            # --cert
+key = "tls/server.key"             # --key
+
+[limits]
+query_memory = "1GiB"              # --max-query-memory; 0 for no limit
+result_size = "256MiB"             # --max-result-size; 0 for no limit
+
+[sandbox]
+folders = ["/srv/urdr/import"]     # --allow-folder
+hosts = ["*.example.org"]          # --allow-host
+programs = []                      # --allow-program
+```
+
+Sizes are bytes, or a string with `KiB`, `MiB` or `GiB`. The data directory itself is chosen with `--data-dir` only, since the file lives in it.
 
 ## Limits
 
