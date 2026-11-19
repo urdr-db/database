@@ -245,6 +245,15 @@ async fn resolve<F: Fs + Clone>(
             return Ok(None);
         }
         let rec = db.read_undo(v.undo).await?;
+        // The record a version points to was written by that version's
+        // writer. Anything else means the record was reclaimed, which
+        // garbage collection never does while a snapshot needs it.
+        if rec.by_txn != v.writer {
+            return Err(corrupt(format!(
+                "undo record {:#x} belongs to transaction {}, not {}",
+                v.undo, rec.by_txn, v.writer
+            )));
+        }
         if rec.absent() {
             return Ok(None);
         }
