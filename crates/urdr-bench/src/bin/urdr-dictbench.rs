@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! urdr-dictbench <size> <work-dir> [--out results.json] [--samples N] [--cache-mb M]
-//!                [--checkpoint-every FILES]
+//!                [--checkpoint-mb M]
 //! ```
 //!
 //! The corpus is generated under `<work-dir>` on first use and reused; the
@@ -37,7 +37,7 @@ use urdr_txn::{Database, DbConfig, SystemClock};
 use urdr_wal::WalConfig;
 use urdr_xdm::{AtomicValue, TreeSource};
 
-const USAGE: &str = "usage: urdr-dictbench <size> <work-dir> [--out results.json] [--samples N] [--cache-mb M] [--checkpoint-every FILES]";
+const USAGE: &str = "usage: urdr-dictbench <size> <work-dir> [--out results.json] [--samples N] [--cache-mb M] [--checkpoint-mb M]";
 
 /// Czech UCA collation for the headword order.
 const CZECH: &str = "http://www.w3.org/2013/collation/UCA?lang=cs";
@@ -78,7 +78,7 @@ struct Args {
     out: Option<PathBuf>,
     samples: usize,
     cache_mb: u64,
-    checkpoint_every: usize,
+    checkpoint_mb: u64,
 }
 
 fn args() -> Result<Args, String> {
@@ -91,7 +91,7 @@ fn args() -> Result<Args, String> {
         out: None,
         samples: 1000,
         cache_mb: 1024,
-        checkpoint_every: 50,
+        checkpoint_mb: 64,
     };
     while let Some(flag) = it.next() {
         let v = it.next().ok_or(USAGE)?;
@@ -99,7 +99,7 @@ fn args() -> Result<Args, String> {
             "--out" => a.out = Some(PathBuf::from(v)),
             "--samples" => a.samples = v.parse().map_err(|_| USAGE)?,
             "--cache-mb" => a.cache_mb = v.parse().map_err(|_| USAGE)?,
-            "--checkpoint-every" => a.checkpoint_every = v.parse().map_err(|_| USAGE)?,
+            "--checkpoint-mb" => a.checkpoint_mb = v.parse().map_err(|_| USAGE)?,
             _ => return Err(USAGE.into()),
         }
     }
@@ -261,10 +261,12 @@ fn run(a: &Args) -> Result<(), String> {
                 .await
                 .map_err(|e| format!("{name}: {e}"))?;
             t.commit().await.map_err(|e| e.to_string())?;
-            // Checkpoints reclaim old versions during the load, as a
-            // server's periodic checkpoint would.
-            if a.checkpoint_every > 0 && i % a.checkpoint_every == a.checkpoint_every - 1 {
-                db.checkpoint().await.map_err(|e| e.to_string())?;
+            // Checkpoints reclaim old versions during the load, as the
+            // server's do between requests.
+            if a.checkpoint_mb > 0 {
+                db.checkpoint_if_due(a.checkpoint_mb * 1024 * 1024)
+                    .await
+                    .map_err(|e| e.to_string())?;
             }
             if i % 500 == 499 {
                 eprintln!(
@@ -406,7 +408,7 @@ fn run(a: &Args) -> Result<(), String> {
                 "commit": std::env::var("GITHUB_SHA").ok(),
                 "runner": std::env::var("RUNNER_OS").ok(),
                 "cache_mb": a.cache_mb,
-                "checkpoint_every": a.checkpoint_every,
+                "checkpoint_mb": a.checkpoint_mb,
                 "corpus_bytes": corpus_bytes,
                 "files": files.len(),
                 "load_seconds": load.as_secs_f64(),

@@ -4,6 +4,10 @@
 //! thread and is driven by futures. Each database therefore gets its own
 //! thread that runs one job at a time to completion, and callers on other
 //! threads hand it jobs and wait for the answer.
+//!
+//! Between jobs the thread checkpoints the database: after a job once
+//! [`CHECKPOINT_LOG_BYTES`] were logged since the last checkpoint, and when
+//! idle for [`CHECKPOINT_IDLE`] after any change.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -13,6 +17,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, JoinHandle, Thread};
+use std::time::Duration;
 
 use urdr_catalog::Catalog;
 use urdr_io::PoolFs;
@@ -21,6 +26,16 @@ use urdr_txn::{Database, DbConfig, SystemClock};
 use crate::error::EngineError;
 use crate::keys::XQueryKeys;
 use crate::resources::storage_error;
+
+/// A database thread checkpoints after a job once this much was logged
+/// since the last checkpoint. Checkpoints collect old versions (P1-10), so
+/// without them a running server's file only grows; they also keep crash
+/// recovery short. One log segment's worth.
+const CHECKPOINT_LOG_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A database thread with nothing to do for this long checkpoints if
+/// anything changed since the last checkpoint.
+const CHECKPOINT_IDLE: Duration = Duration::from_secs(30);
 
 /// What a job sees: the open database and its catalog.
 pub(crate) struct Ctx {
@@ -71,8 +86,19 @@ impl Worker {
                         return;
                     }
                 };
-                while let Ok(job) = jobs_rx.recv() {
-                    block_on(job(&ctx));
+                loop {
+                    // A failed checkpoint is safe to skip: the log still
+                    // holds every change, and the next one tries again.
+                    match jobs_rx.recv_timeout(CHECKPOINT_IDLE) {
+                        Ok(job) => {
+                            block_on(job(&ctx));
+                            let _ = block_on(ctx.db.checkpoint_if_due(CHECKPOINT_LOG_BYTES));
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            let _ = block_on(ctx.db.checkpoint_if_due(0));
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
                 }
                 // A checkpoint shortens recovery at the next start; the log
                 // makes it safe to skip if it fails.
