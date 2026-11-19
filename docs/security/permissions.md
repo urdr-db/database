@@ -1,0 +1,52 @@
+# Users, roles and permissions
+
+Work package P1-21, decisions 46, 47 and 49. Implemented in `urdr-security` (module `access`); the engine (`urdr-engine`) checks every operation against it.
+
+## The model
+
+- A **user** logs in with a password (see `authentication.md`).
+- A **role** is a named set of grants. A user has any number of roles, and may do whatever any of them allows.
+- A user can also hold **grants of their own**, outside any role. The engine gives one when a user creates a database (see below); an administrator can add or remove them too.
+- A **grant** gives one privilege on one scope:
+
+| Scope | Privileges |
+| --- | --- |
+| the server | `create-database`, `manage-users` |
+| a database | `read`, `write`, `manage` |
+| a collection | `read`, `write`, `manage` |
+
+`manage` includes `write`, which includes `read`. A grant on a database covers all its collections. A grant on a collection covers its sub-collections and their documents: `read` on `haller` also allows reading `haller/1750/12.xml`.
+
+The built-in `admin` user has the built-in `admin` role, which allows everything. Neither can be dropped, renamed or changed through the server, so the server can never lock itself out. The administrator's password is set by `urdr init`.
+
+## What each operation needs
+
+| Operation | Needs |
+| --- | --- |
+| Create a database | `create-database` |
+| Drop a database | `manage` on the database |
+| Create or drop a collection | `manage` on the collection or above it |
+| Store, replace or delete a document | `write` on its collection or above |
+| Fetch a document | `read` on its collection or above |
+| Run a query with a context document | `read` on the document's collection or above |
+| Create, change or drop users and roles; grant and revoke | `manage-users` |
+| Change your own password | nothing |
+
+A refused operation fails with `urdr:PERM0001`. The permission is checked before the engine looks for the database, collection or document, so a refusal looks the same whether or not the thing exists: users cannot probe for names they may not read.
+
+Things to know:
+
+- `manage-users` is as strong as `admin`: a user who has it can give themselves any role. Give it only to people you would trust with the administrator password.
+- Whoever creates a database gets `manage` on it as a grant of their own (decision 49), unless they could manage it already. It is not added to any role, so other holders of the creator's roles get no access. An administrator can take it away with `revoke_user`.
+- Changes apply at once, also to users who are logged in: their next request is checked against the new grants.
+- Dropping a database or collection also removes every grant on it, in roles and users' own grants alike, so a new one created later under the same name does not inherit them.
+
+## Storage
+
+Users, roles and grants are kept in `security/access.json` in the data directory (decision 47). The file holds SCRAM credentials, never passwords. Every change writes a new file next to it, flushes it to disk and renames it over the old one, so a crash leaves either the old or the new file, never half of one. The change takes effect only once the file is saved; if saving fails, the change is refused with `urdr:STOR0001` and nothing changes.
+
+The file is created readable only by its owner. On Unix the server refuses to start if the `security/` directory or a file in it can be read or written by another account, or if another account can write to the data directory (see `docs/server.md`). A damaged `access.json` also stops the server from starting, rather than starting with fewer restrictions.
+
+## Managing users
+
+Through the engine API (`Session::create_user`, `create_role`, `add_role`, `grant`, `grant_user` and so on). The protocol messages that let clients do the same over the network come in a separate change to `spec/protocol` (decision 48).

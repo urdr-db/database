@@ -21,6 +21,7 @@ pub(crate) type ItemIter = Box<dyn Iterator<Item = Result<SerializedItem, Engine
 
 pub(crate) fn execute(
     resources: &Resources,
+    user: &str,
     request: &QueryRequest,
     cancel: &CancelToken,
 ) -> Result<ItemIter, EngineError> {
@@ -60,7 +61,7 @@ pub(crate) fn execute(
 
     let context_item = match &request.context {
         Some(doc) => {
-            let doc = resources.document(&doc.database, &doc.path)?;
+            let doc = resources.document(user, &doc.database, &doc.path)?;
             let root = doc.root();
             Some(Item::Node(NodeHandle::new(doc, root)))
         }

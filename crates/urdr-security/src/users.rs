@@ -1,4 +1,5 @@
-//! User accounts. For now there is one: the built-in administrator.
+//! The built-in administrator. Other users, their roles and grants live
+//! in [`crate::access`].
 //!
 //! A new database gets its administrator password from the
 //! `URDR_ADMIN_PASSWORD` environment variable when the server initializes
@@ -87,31 +88,14 @@ pub fn generate_password() -> Result<String, ScramError> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-/// The accounts the server can authenticate.
-#[derive(Clone, Debug)]
-pub struct UserDirectory {
-    admin: ScramCredential,
-}
-
-impl UserDirectory {
-    /// A directory holding only the administrator.
-    pub fn with_admin(admin: ScramCredential) -> Self {
-        Self { admin }
-    }
-
-    /// The credential for `user`, or `None` if there is no such user.
-    pub fn credential(&self, user: &str) -> Option<ScramCredential> {
-        (user == ADMIN_USER).then(|| self.admin.clone())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use crate::access::AccessControl;
     use crate::scram::{ChannelBinding, ScramClient, ScramServer};
 
-    fn login(dir: &UserDirectory, user: &str, password: &str) -> bool {
+    fn login(dir: &AccessControl, user: &str, password: &str) -> bool {
         let (client, first) = ScramClient::start(user, password, ChannelBinding::None).unwrap();
         let (server, sf) = ScramServer::start(
             client.mechanism(),
@@ -133,7 +117,7 @@ mod tests {
     fn given_password_logs_in() {
         let b = bootstrap_admin(Some("correct horse")).unwrap();
         assert!(b.generated_password.is_none());
-        let dir = UserDirectory::with_admin(b.credential);
+        let dir = AccessControl::in_memory(b.credential);
         assert!(login(&dir, ADMIN_USER, "correct horse"));
         assert!(!login(&dir, ADMIN_USER, "wrong horse"));
         assert!(!login(&dir, "root", "correct horse"));
@@ -144,7 +128,7 @@ mod tests {
         let b = bootstrap_admin(None).unwrap();
         let p = b.generated_password.clone().unwrap();
         assert_eq!(p.len(), 24);
-        let dir = UserDirectory::with_admin(b.credential);
+        let dir = AccessControl::in_memory(b.credential);
         assert!(login(&dir, ADMIN_USER, &p));
     }
 

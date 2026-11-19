@@ -32,8 +32,11 @@ For tests and local use, `urdr init --self-signed` writes `urdr-data/tls/server.
 | `security/admin.scram` | The administrator's SCRAM credential (never the password) |
 | `security/login-secret` | Keeps the fake login salts of unknown users stable |
 | `security/initial-admin-password` | Only if the password was generated |
+| `security/access.json` | Other users, their roles and grants (decision 47, `docs/security/permissions.md`) |
 | `tls/server.crt`, `tls/server.key` | Only with `--self-signed` |
 | `databases/<name>/` | One directory per database, with its own page file and log (decision 38) |
+
+`urdr init` creates the data directory and `security/` readable only by their owner. On Unix, `urdr serve` refuses to start if `security/` or any file in it can be read or written by another account, or if another account can write to the data directory, and says which `chmod` fixes it: whoever can change these files can make themselves administrator.
 
 A database directory is named after the database, with capitals and any character other than `a`–`z`, `0`–`9`, `_`, `-` and inner `.` written as `%XX` (decision 39): `dict` stays `dict`, `Dict` becomes `%44ict`. That way names differing only in case never share a directory on macOS or Windows. Directories starting with `~` are unfinished creates or drops; the server removes them at start. Only one server may use a data directory at a time.
 
@@ -48,7 +51,7 @@ A document comes back as stored in the sense of architecture invariant 21: canon
 | Largest frame payload accepted | 16 MiB |
 | Largest stored document | 512 MiB |
 | Time from connect to login | 30 s |
-| Time a query may run | No limit, unless the client sets one (decision 41) |
+| Time a query may run | No limit, unless the client sets one (decision 45) |
 
 A client sets a query's time limit with `Execute.timeout_ms`. A query still evaluating when it runs out stops with `urdr:TIME0001`; the connection stays open. The limit covers evaluating the query, not sending the results: a client that reads slowly does not use up its own limit. `Cancel` stops a query the same way, with `urdr:CANC0001`, even one that has not produced a result yet.
 

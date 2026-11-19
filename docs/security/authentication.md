@@ -31,4 +31,4 @@ A new database has one built-in user, `admin` (decision 29). When the server ini
 - if the environment variable `URDR_ADMIN_PASSWORD` is set (at least 8 characters), that is the administrator's password;
 - otherwise the server generates a random password (144 bits), writes it once to an owner-only file in the data directory and tells the operator where it is.
 
-Only the SCRAM credential is kept after that. Users, roles and grants beyond `admin` come when P1-21 widens.
+Only the SCRAM credential is kept after that. The administrator's password cannot be changed through the server; other users, their roles and what they may do are described in `docs/security/permissions.md`.

@@ -1,0 +1,902 @@
+//! Users, roles and grants, and the permission check (P1-21).
+//!
+//! Users log in; roles carry grants; a user has the grants of all their
+//! roles (decision 46), plus any grants of their own, such as `manage` on
+//! a database they created (decision 49). A grant gives one privilege on
+//! one scope:
+//!
+//! | Scope | Privileges |
+//! | --- | --- |
+//! | the server | `create-database`, `manage-users` |
+//! | a database | `read`, `write`, `manage` |
+//! | a collection | `read`, `write`, `manage` |
+//!
+//! `manage` includes `write`, which includes `read`. A grant on a database
+//! covers all its collections; a grant on a collection covers its
+//! sub-collections and documents. The built-in `admin` user has the
+//! built-in `admin` role, which allows everything; neither can be removed,
+//! so the server can never lock itself out.
+//!
+//! [`AccessControl`] keeps the state in memory and in one file, rewritten
+//! through a temporary file and a rename so a crash never leaves it half
+//! written (decision 47). The engine asks [`AccessControl::check`] before
+//! every read or write of data (architecture invariant 14).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::{RwLock, RwLockReadGuard};
+
+use serde::{Deserialize, Serialize};
+
+use crate::scram::ScramCredential;
+use crate::users::ADMIN_USER;
+
+/// Name of the built-in role that allows everything.
+pub const ADMIN_ROLE: &str = "admin";
+
+/// Longest user or role name, in bytes.
+pub const MAX_NAME: usize = 64;
+
+/// A privilege on a database or collection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Privilege {
+    /// Fetch documents and query them.
+    Read,
+    /// Also store and delete documents.
+    Write,
+    /// Also create and drop collections (and, on a database, drop it).
+    Manage,
+}
+
+/// A privilege on the server as a whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ServerPrivilege {
+    /// Create databases.
+    CreateDatabase,
+    /// Create, change and drop users and roles, and grant and revoke.
+    ManageUsers,
+}
+
+/// What a grant gives.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(tag = "on", rename_all = "kebab-case")]
+pub enum Grant {
+    /// A server-wide privilege.
+    Server {
+        /// The privilege.
+        privilege: ServerPrivilege,
+    },
+    /// A privilege on a whole database.
+    Database {
+        /// The database.
+        database: String,
+        /// The privilege.
+        privilege: Privilege,
+    },
+    /// A privilege on a collection and everything under it.
+    Collection {
+        /// The database.
+        database: String,
+        /// The collection path, such as `haller` or `haller/1750`.
+        collection: String,
+        /// The privilege.
+        privilege: Privilege,
+    },
+}
+
+impl fmt::Display for Grant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let p = |p: &Privilege| match p {
+            Privilege::Read => "read",
+            Privilege::Write => "write",
+            Privilege::Manage => "manage",
+        };
+        match self {
+            Grant::Server { privilege } => f.write_str(match privilege {
+                ServerPrivilege::CreateDatabase => "create-database on the server",
+                ServerPrivilege::ManageUsers => "manage-users on the server",
+            }),
+            Grant::Database {
+                database,
+                privilege,
+            } => write!(f, "{} on database {database}", p(privilege)),
+            Grant::Collection {
+                database,
+                collection,
+                privilege,
+            } => write!(f, "{} on collection {database}/{collection}", p(privilege)),
+        }
+    }
+}
+
+/// Something a user wants to do, as the engine asks about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action<'a> {
+    /// Create a database.
+    CreateDatabase,
+    /// Drop a database.
+    DropDatabase(&'a str),
+    /// Create or drop the collection `path` in `database`.
+    ManageCollection {
+        /// The database.
+        database: &'a str,
+        /// The collection.
+        path: &'a str,
+    },
+    /// Store or delete a document in collection `collection`.
+    Write {
+        /// The database.
+        database: &'a str,
+        /// The collection holding the document.
+        collection: &'a str,
+    },
+    /// Fetch or query a document in collection `collection`.
+    Read {
+        /// The database.
+        database: &'a str,
+        /// The collection holding the document.
+        collection: &'a str,
+    },
+    /// Manage users, roles and grants.
+    ManageUsers,
+}
+
+impl fmt::Display for Action<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Action::CreateDatabase => f.write_str("create databases"),
+            Action::DropDatabase(d) => write!(f, "drop database {d}"),
+            Action::ManageCollection { database, path } => {
+                write!(f, "create or drop collection {database}/{path}")
+            }
+            Action::Write {
+                database,
+                collection,
+            } => write!(f, "write to {database}/{collection}"),
+            Action::Read {
+                database,
+                collection,
+            } => write!(f, "read {database}/{collection}"),
+            Action::ManageUsers => f.write_str("manage users and roles"),
+        }
+    }
+}
+
+/// Whether `grant` allows `action`.
+fn allows(grant: &Grant, action: &Action<'_>) -> bool {
+    let (database, collection, needed) = match *action {
+        Action::CreateDatabase => {
+            return matches!(
+                grant,
+                Grant::Server {
+                    privilege: ServerPrivilege::CreateDatabase
+                }
+            );
+        }
+        Action::ManageUsers => {
+            return matches!(
+                grant,
+                Grant::Server {
+                    privilege: ServerPrivilege::ManageUsers
+                }
+            );
+        }
+        Action::DropDatabase(d) => (d, None, Privilege::Manage),
+        Action::ManageCollection { database, path } => (database, Some(path), Privilege::Manage),
+        Action::Write {
+            database,
+            collection,
+        } => (database, Some(collection), Privilege::Write),
+        Action::Read {
+            database,
+            collection,
+        } => (database, Some(collection), Privilege::Read),
+    };
+    match grant {
+        Grant::Server { .. } => false,
+        Grant::Database {
+            database: d,
+            privilege,
+        } => d == database && *privilege >= needed,
+        Grant::Collection {
+            database: d,
+            collection: c,
+            privilege,
+        } => {
+            d == database && *privilege >= needed && collection.is_some_and(|path| covers(c, path))
+        }
+    }
+}
+
+/// Whether collection `granted` is `path` or one of its ancestors.
+fn covers(granted: &str, path: &str) -> bool {
+    path == granted
+        || path
+            .strip_prefix(granted)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Why a security operation failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccessError {
+    /// The user may not do this.
+    Denied(String),
+    /// No such user or role.
+    NotFound(String),
+    /// A user or role of that name exists.
+    Exists(String),
+    /// A name that is empty, too long or holds forbidden characters, or an
+    /// attempt to change the built-in administrator.
+    Invalid(String),
+    /// Reading or writing the security file failed.
+    Storage(String),
+}
+
+impl fmt::Display for AccessError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AccessError::Denied(m) | AccessError::Invalid(m) | AccessError::Storage(m) => {
+                f.write_str(m)
+            }
+            AccessError::NotFound(what) => write!(f, "{what} not found"),
+            AccessError::Exists(what) => write!(f, "{what} already exists"),
+        }
+    }
+}
+
+impl std::error::Error for AccessError {}
+
+/// A user account other than the built-in administrator.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct UserEntry {
+    /// The SCRAM credential, in the form `ScramCredential` prints.
+    credential: String,
+    roles: BTreeSet<String>,
+    /// Grants of this user alone: what the user got by creating a
+    /// database (decision 49).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    grants: BTreeSet<Grant>,
+}
+
+/// Everything the security file holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct State {
+    version: u32,
+    users: BTreeMap<String, UserEntry>,
+    roles: BTreeMap<String, BTreeSet<Grant>>,
+}
+
+const FORMAT_VERSION: u32 = 1;
+
+/// A user, as [`AccessControl::users`] lists them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserInfo {
+    /// The user name.
+    pub name: String,
+    /// The user's roles.
+    pub roles: Vec<String>,
+    /// Grants of this user alone, outside any role.
+    pub grants: Vec<Grant>,
+}
+
+/// Users, roles and grants, shared by the server's login and the engine's
+/// permission checks.
+#[derive(Debug)]
+pub struct AccessControl {
+    admin: ScramCredential,
+    state: RwLock<State>,
+    /// The file the state is saved to; `None` keeps it in memory only.
+    file: Option<PathBuf>,
+}
+
+fn check_name(what: &str, name: &str) -> Result<(), AccessError> {
+    let ok = !name.is_empty()
+        && name.len() <= MAX_NAME
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '@'));
+    if ok {
+        Ok(())
+    } else {
+        Err(AccessError::Invalid(format!(
+            "invalid {what} name {name:?}: use letters, digits, '_', '-', '.' and '@', at most {MAX_NAME} bytes"
+        )))
+    }
+}
+
+impl AccessControl {
+    /// Only the administrator, kept in memory. For embedding and tests.
+    pub fn in_memory(admin: ScramCredential) -> Self {
+        Self {
+            admin,
+            state: RwLock::new(State {
+                version: FORMAT_VERSION,
+                ..State::default()
+            }),
+            file: None,
+        }
+    }
+
+    /// Loads the state from `file`, or starts empty if it does not exist.
+    /// Changes are saved to it.
+    pub fn open(admin: ScramCredential, file: &Path) -> Result<Self, AccessError> {
+        let state = match fs::read(file) {
+            Ok(bytes) => {
+                let state: State = serde_json::from_slice(&bytes).map_err(|e| {
+                    AccessError::Storage(format!("{} is damaged: {e}", file.display()))
+                })?;
+                if state.version != FORMAT_VERSION {
+                    return Err(AccessError::Storage(format!(
+                        "{} has format version {}, this build reads {FORMAT_VERSION}",
+                        file.display(),
+                        state.version
+                    )));
+                }
+                state
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => State {
+                version: FORMAT_VERSION,
+                ..State::default()
+            },
+            Err(e) => {
+                return Err(AccessError::Storage(format!(
+                    "cannot read {}: {e}",
+                    file.display()
+                )));
+            }
+        };
+        Ok(Self {
+            admin,
+            state: RwLock::new(state),
+            file: Some(file.to_path_buf()),
+        })
+    }
+
+    fn read(&self) -> RwLockReadGuard<'_, State> {
+        // A poisoned lock only means another thread panicked holding it;
+        // every change below builds a new state before swapping it in.
+        self.state.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Applies `change` to a copy of the state, saves the copy, and only
+    /// then makes it current, so memory and file never disagree.
+    fn change(
+        &self,
+        change: impl FnOnce(&mut State) -> Result<(), AccessError>,
+    ) -> Result<(), AccessError> {
+        let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let mut next = guard.clone();
+        change(&mut next)?;
+        if let Some(file) = &self.file {
+            save(file, &next)?;
+        }
+        *guard = next;
+        Ok(())
+    }
+
+    /// The credential `user` logs in with, if the user exists.
+    pub fn credential(&self, user: &str) -> Option<ScramCredential> {
+        if user == ADMIN_USER {
+            return Some(self.admin.clone());
+        }
+        let state = self.read();
+        let entry = state.users.get(user)?;
+        ScramCredential::parse(&entry.credential).ok()
+    }
+
+    /// Whether `user` may do `action`.
+    pub fn allowed(&self, user: &str, action: &Action<'_>) -> bool {
+        if user == ADMIN_USER {
+            return true;
+        }
+        let state = self.read();
+        let Some(entry) = state.users.get(user) else {
+            return false;
+        };
+        entry.grants.iter().any(|g| allows(g, action))
+            || entry.roles.iter().any(|role| {
+                role == ADMIN_ROLE
+                    || state
+                        .roles
+                        .get(role)
+                        .is_some_and(|grants| grants.iter().any(|g| allows(g, action)))
+            })
+    }
+
+    /// `Ok` if `user` may do `action`, else [`AccessError::Denied`].
+    pub fn check(&self, user: &str, action: &Action<'_>) -> Result<(), AccessError> {
+        if self.allowed(user, action) {
+            Ok(())
+        } else {
+            Err(AccessError::Denied(format!("user {user} may not {action}")))
+        }
+    }
+
+    /// Every user, by name, the administrator included.
+    pub fn users(&self) -> Vec<UserInfo> {
+        let state = self.read();
+        let mut out = vec![UserInfo {
+            name: ADMIN_USER.into(),
+            roles: vec![ADMIN_ROLE.into()],
+            grants: Vec::new(),
+        }];
+        out.extend(state.users.iter().map(|(name, u)| UserInfo {
+            name: name.clone(),
+            roles: u.roles.iter().cloned().collect(),
+            grants: u.grants.iter().cloned().collect(),
+        }));
+        out
+    }
+
+    /// Every role with its grants, the built-in `admin` role excluded.
+    pub fn roles(&self) -> Vec<(String, Vec<Grant>)> {
+        self.read()
+            .roles
+            .iter()
+            .map(|(name, grants)| (name.clone(), grants.iter().cloned().collect()))
+            .collect()
+    }
+
+    /// Creates a user with no roles.
+    pub fn create_user(&self, name: &str, credential: &ScramCredential) -> Result<(), AccessError> {
+        check_name("user", name)?;
+        if name == ADMIN_USER {
+            return Err(AccessError::Exists(format!("user {name}")));
+        }
+        self.change(|s| {
+            if s.users.contains_key(name) {
+                return Err(AccessError::Exists(format!("user {name}")));
+            }
+            s.users.insert(
+                name.to_owned(),
+                UserEntry {
+                    credential: credential.to_string(),
+                    roles: BTreeSet::new(),
+                    grants: BTreeSet::new(),
+                },
+            );
+            Ok(())
+        })
+    }
+
+    /// Changes a user's password.
+    pub fn set_credential(
+        &self,
+        name: &str,
+        credential: &ScramCredential,
+    ) -> Result<(), AccessError> {
+        if name == ADMIN_USER {
+            return Err(AccessError::Invalid(
+                "the administrator's password is set with `urdr init`".into(),
+            ));
+        }
+        self.change(|s| {
+            let u = s
+                .users
+                .get_mut(name)
+                .ok_or_else(|| AccessError::NotFound(format!("user {name}")))?;
+            u.credential = credential.to_string();
+            Ok(())
+        })
+    }
+
+    /// Drops a user.
+    pub fn drop_user(&self, name: &str) -> Result<(), AccessError> {
+        if name == ADMIN_USER {
+            return Err(AccessError::Invalid(
+                "the built-in administrator cannot be dropped".into(),
+            ));
+        }
+        self.change(|s| {
+            s.users
+                .remove(name)
+                .map(drop)
+                .ok_or_else(|| AccessError::NotFound(format!("user {name}")))
+        })
+    }
+
+    /// Creates a role with no grants.
+    pub fn create_role(&self, name: &str) -> Result<(), AccessError> {
+        check_name("role", name)?;
+        if name == ADMIN_ROLE {
+            return Err(AccessError::Exists(format!("role {name}")));
+        }
+        self.change(|s| {
+            if s.roles.contains_key(name) {
+                return Err(AccessError::Exists(format!("role {name}")));
+            }
+            s.roles.insert(name.to_owned(), BTreeSet::new());
+            Ok(())
+        })
+    }
+
+    /// Drops a role and takes it from every user.
+    pub fn drop_role(&self, name: &str) -> Result<(), AccessError> {
+        if name == ADMIN_ROLE {
+            return Err(AccessError::Invalid(
+                "the built-in admin role cannot be dropped".into(),
+            ));
+        }
+        self.change(|s| {
+            s.roles
+                .remove(name)
+                .ok_or_else(|| AccessError::NotFound(format!("role {name}")))?;
+            for u in s.users.values_mut() {
+                u.roles.remove(name);
+            }
+            Ok(())
+        })
+    }
+
+    /// Gives `user` the role `role`.
+    pub fn add_role(&self, user: &str, role: &str) -> Result<(), AccessError> {
+        if user == ADMIN_USER {
+            return Err(AccessError::Invalid(
+                "the built-in administrator already has every privilege".into(),
+            ));
+        }
+        self.change(|s| {
+            if role != ADMIN_ROLE && !s.roles.contains_key(role) {
+                return Err(AccessError::NotFound(format!("role {role}")));
+            }
+            let u = s
+                .users
+                .get_mut(user)
+                .ok_or_else(|| AccessError::NotFound(format!("user {user}")))?;
+            u.roles.insert(role.to_owned());
+            Ok(())
+        })
+    }
+
+    /// Takes the role `role` from `user`.
+    pub fn remove_role(&self, user: &str, role: &str) -> Result<(), AccessError> {
+        self.change(|s| {
+            let u = s
+                .users
+                .get_mut(user)
+                .ok_or_else(|| AccessError::NotFound(format!("user {user}")))?;
+            if u.roles.remove(role) {
+                Ok(())
+            } else {
+                Err(AccessError::NotFound(format!("role {role} of user {user}")))
+            }
+        })
+    }
+
+    /// Adds a grant to a role. Granting what the role has is not an error.
+    pub fn grant(&self, role: &str, grant: Grant) -> Result<(), AccessError> {
+        if role == ADMIN_ROLE {
+            return Err(AccessError::Invalid(
+                "the built-in admin role already has every privilege".into(),
+            ));
+        }
+        self.change(|s| {
+            s.roles
+                .get_mut(role)
+                .ok_or_else(|| AccessError::NotFound(format!("role {role}")))?
+                .insert(grant);
+            Ok(())
+        })
+    }
+
+    /// Removes a grant from a role. Revoking what the role does not have
+    /// is not an error.
+    pub fn revoke(&self, role: &str, grant: &Grant) -> Result<(), AccessError> {
+        self.change(|s| {
+            s.roles
+                .get_mut(role)
+                .ok_or_else(|| AccessError::NotFound(format!("role {role}")))?
+                .remove(grant);
+            Ok(())
+        })
+    }
+
+    /// Gives `user` a grant of their own, outside any role. The engine
+    /// uses this to give the creator of a database `manage` on it
+    /// (decision 49). Giving what the user has is not an error.
+    pub fn grant_user(&self, user: &str, grant: Grant) -> Result<(), AccessError> {
+        if user == ADMIN_USER {
+            return Err(AccessError::Invalid(
+                "the built-in admin user already has every privilege".into(),
+            ));
+        }
+        self.change(|s| {
+            s.users
+                .get_mut(user)
+                .ok_or_else(|| AccessError::NotFound(format!("user {user}")))?
+                .grants
+                .insert(grant);
+            Ok(())
+        })
+    }
+
+    /// Removes a grant of `user`'s own. Revoking what the user does not
+    /// have is not an error.
+    pub fn revoke_user(&self, user: &str, grant: &Grant) -> Result<(), AccessError> {
+        self.change(|s| {
+            s.users
+                .get_mut(user)
+                .ok_or_else(|| AccessError::NotFound(format!("user {user}")))?
+                .grants
+                .remove(grant);
+            Ok(())
+        })
+    }
+
+    /// Removes every grant on `database`, or on collection `collection` of
+    /// it and everything under it. The engine calls this before it drops
+    /// them, so a name used again later does not inherit old grants, and a
+    /// crash between the two steps leaves access tighter, not looser.
+    pub fn forget(&self, database: &str, collection: Option<&str>) -> Result<(), AccessError> {
+        let matches = |g: &Grant| match (g, collection) {
+            (Grant::Server { .. }, _) => false,
+            (Grant::Database { database: d, .. }, None) => d == database,
+            (Grant::Database { .. }, Some(_)) => false,
+            (Grant::Collection { database: d, .. }, None) => d == database,
+            (
+                Grant::Collection {
+                    database: d,
+                    collection: c,
+                    ..
+                },
+                Some(path),
+            ) => d == database && covers(path, c),
+        };
+        let any = {
+            let s = self.read();
+            s.roles.values().flatten().any(matches)
+                || s.users.values().flat_map(|u| &u.grants).any(matches)
+        };
+        if !any {
+            return Ok(());
+        }
+        self.change(|s| {
+            for grants in s.roles.values_mut() {
+                grants.retain(|g| !matches(g));
+            }
+            for user in s.users.values_mut() {
+                user.grants.retain(|g| !matches(g));
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Writes `state` to `file` through a temporary file in the same
+/// directory, synced, then renamed over the old one.
+fn save(file: &Path, state: &State) -> Result<(), AccessError> {
+    let err = |what: &str, e: std::io::Error| {
+        AccessError::Storage(format!("cannot {what} {}: {e}", file.display()))
+    };
+    let json = serde_json::to_vec_pretty(state)
+        .map_err(|e| AccessError::Storage(format!("cannot encode the security file: {e}")))?;
+    let temp = file.with_extension("tmp");
+    // A leftover temporary file would keep its old mode; start afresh.
+    let _ = fs::remove_file(&temp);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut f = options.open(&temp).map_err(|e| err("write", e))?;
+    f.write_all(&json).map_err(|e| err("write", e))?;
+    f.sync_all().map_err(|e| err("sync", e))?;
+    drop(f);
+    fs::rename(&temp, file).map_err(|e| err("replace", e))?;
+    // On Unix the rename is durable only once the directory is synced.
+    #[cfg(unix)]
+    {
+        let dir = match file.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => Path::new("."),
+        };
+        fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| err("sync the directory of", e))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn cred(p: &str) -> ScramCredential {
+        ScramCredential::new(p, 4096).unwrap()
+    }
+
+    fn db(privilege: Privilege) -> Grant {
+        Grant::Database {
+            database: "dict".into(),
+            privilege,
+        }
+    }
+
+    fn coll(c: &str, privilege: Privilege) -> Grant {
+        Grant::Collection {
+            database: "dict".into(),
+            collection: c.into(),
+            privilege,
+        }
+    }
+
+    const READ_HALLER: Action<'static> = Action::Read {
+        database: "dict",
+        collection: "haller",
+    };
+
+    #[test]
+    fn grants_cover_what_they_should() {
+        let read_sub = Action::Read {
+            database: "dict",
+            collection: "haller/1750",
+        };
+        let write_haller = Action::Write {
+            database: "dict",
+            collection: "haller",
+        };
+        assert!(allows(&db(Privilege::Read), &READ_HALLER));
+        assert!(!allows(&db(Privilege::Read), &write_haller));
+        assert!(allows(&db(Privilege::Manage), &write_haller));
+        assert!(allows(&coll("haller", Privilege::Read), &read_sub));
+        assert!(!allows(&coll("haller/1750", Privilege::Read), &READ_HALLER));
+        assert!(!allows(&coll("hall", Privilege::Read), &READ_HALLER));
+        assert!(!allows(
+            &coll("haller", Privilege::Manage),
+            &Action::DropDatabase("dict")
+        ));
+        assert!(allows(
+            &db(Privilege::Manage),
+            &Action::DropDatabase("dict")
+        ));
+        assert!(!allows(
+            &db(Privilege::Manage),
+            &Action::DropDatabase("other")
+        ));
+        assert!(!allows(&db(Privilege::Manage), &Action::CreateDatabase));
+        let create = Grant::Server {
+            privilege: ServerPrivilege::CreateDatabase,
+        };
+        assert!(allows(&create, &Action::CreateDatabase));
+        assert!(!allows(&create, &Action::ManageUsers));
+    }
+
+    #[test]
+    fn users_have_their_roles_grants() {
+        let ac = AccessControl::in_memory(cred("adminpass"));
+        ac.create_user("ed", &cred("edpass12")).unwrap();
+        assert!(!ac.allowed("ed", &READ_HALLER));
+        ac.create_role("reader").unwrap();
+        ac.grant("reader", db(Privilege::Read)).unwrap();
+        ac.add_role("ed", "reader").unwrap();
+        assert!(ac.allowed("ed", &READ_HALLER));
+        assert!(ac.allowed("admin", &Action::ManageUsers));
+        assert!(!ac.allowed("nobody", &READ_HALLER));
+        ac.revoke("reader", &db(Privilege::Read)).unwrap();
+        assert!(!ac.allowed("ed", &READ_HALLER));
+        ac.add_role("ed", ADMIN_ROLE).unwrap();
+        assert!(ac.allowed("ed", &Action::ManageUsers));
+        ac.drop_role("reader").unwrap();
+        assert_eq!(ac.users()[1].roles, [ADMIN_ROLE]);
+        assert!(ac.check("ed", &READ_HALLER).is_ok());
+    }
+
+    #[test]
+    fn the_administrator_cannot_be_locked_out() {
+        let ac = AccessControl::in_memory(cred("adminpass"));
+        assert!(matches!(
+            ac.drop_user("admin"),
+            Err(AccessError::Invalid(_))
+        ));
+        assert!(matches!(
+            ac.drop_role("admin"),
+            Err(AccessError::Invalid(_))
+        ));
+        assert!(matches!(
+            ac.create_user("admin", &cred("x2345678")),
+            Err(AccessError::Exists(_))
+        ));
+        assert!(matches!(
+            ac.create_role("admin"),
+            Err(AccessError::Exists(_))
+        ));
+        assert!(ac.credential("admin").is_some());
+    }
+
+    #[test]
+    fn names_are_checked() {
+        let ac = AccessControl::in_memory(cred("adminpass"));
+        for bad in ["", "a b", "a/b", &"x".repeat(65)] {
+            assert!(
+                matches!(ac.create_role(bad), Err(AccessError::Invalid(_))),
+                "{bad:?}"
+            );
+        }
+        ac.create_user("jana.nova@example", &cred("x2345678"))
+            .unwrap();
+    }
+
+    #[test]
+    fn forget_removes_grants_on_dropped_things() {
+        let ac = AccessControl::in_memory(cred("adminpass"));
+        ac.create_role("r").unwrap();
+        for g in [
+            db(Privilege::Read),
+            coll("haller", Privilege::Write),
+            coll("haller/1750", Privilege::Write),
+            coll("hallerx", Privilege::Write),
+        ] {
+            ac.grant("r", g).unwrap();
+        }
+        ac.forget("dict", Some("haller")).unwrap();
+        assert_eq!(
+            ac.roles()[0].1,
+            [db(Privilege::Read), coll("hallerx", Privilege::Write)]
+        );
+        ac.forget("dict", None).unwrap();
+        assert!(ac.roles()[0].1.is_empty());
+    }
+
+    #[test]
+    fn state_survives_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("access.json");
+        let ac = AccessControl::open(cred("adminpass"), &file).unwrap();
+        ac.create_user("ed", &cred("edpass12")).unwrap();
+        ac.create_role("editor").unwrap();
+        ac.grant("editor", coll("haller", Privilege::Write))
+            .unwrap();
+        ac.add_role("ed", "editor").unwrap();
+        drop(ac);
+        let ac = AccessControl::open(cred("adminpass"), &file).unwrap();
+        assert!(ac.allowed(
+            "ed",
+            &Action::Write {
+                database: "dict",
+                collection: "haller"
+            }
+        ));
+        assert!(ac.credential("ed").is_some());
+        assert!(!file.with_extension("tmp").exists());
+        std::fs::write(&file, b"{").unwrap();
+        assert!(matches!(
+            AccessControl::open(cred("adminpass"), &file),
+            Err(AccessError::Storage(_))
+        ));
+    }
+
+    #[test]
+    fn own_grants_are_saved_and_optional_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("access.json");
+        // A file without per-user grants, as the first builds wrote it.
+        let ed = cred("ed's password").to_string();
+        fs::write(
+            &file,
+            format!(r#"{{"version":1,"users":{{"ed":{{"credential":"{ed}","roles":[]}}}},"roles":{{}}}}"#),
+        )
+        .unwrap();
+        let ac = AccessControl::open(cred("adminpass"), &file).unwrap();
+        let read = Action::Read {
+            database: "dict",
+            collection: "c",
+        };
+        assert!(!ac.allowed("ed", &read));
+        ac.grant_user("ed", db(Privilege::Manage)).unwrap();
+        assert!(ac.allowed("ed", &read));
+        let ac = AccessControl::open(cred("adminpass"), &file).unwrap();
+        assert!(ac.allowed("ed", &read));
+        assert_eq!(ac.users()[1].grants, [db(Privilege::Manage)]);
+        ac.forget("dict", None).unwrap();
+        assert!(!ac.allowed("ed", &read));
+        assert!(ac.grant_user(ADMIN_USER, db(Privilege::Read)).is_err());
+    }
+}

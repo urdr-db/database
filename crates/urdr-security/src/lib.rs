@@ -2,10 +2,11 @@
 //!
 //! Layer: 6. See `ARCHITECTURE.md` for what this crate may depend on.
 //!
-//! So far this crate holds the SCRAM login ([`scram`]) and the built-in
-//! administrator account ([`users`]) needed by Phase 1 slice 1 (P1-21).
-//! Roles, grants and the sandbox come when P1-21 widens.
+//! It holds the SCRAM login ([`scram`]), the built-in administrator
+//! ([`users`]), and users, roles, grants and the permission check
+//! ([`access`]) (P1-21). The sandbox comes when P1-21 widens.
 #![forbid(unsafe_code)]
 
+pub mod access;
 pub mod scram;
 pub mod users;
