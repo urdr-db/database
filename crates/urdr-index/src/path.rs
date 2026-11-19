@@ -52,7 +52,7 @@ impl From<urdr_storage_api::StorageError> for IndexError {
 /// Results of the index layer.
 pub type Result<T> = std::result::Result<T, IndexError>;
 
-fn corrupt(w: impl Into<String>) -> IndexError {
+pub(crate) fn corrupt(w: impl Into<String>) -> IndexError {
     IndexError::Corrupt(w.into())
 }
 
@@ -284,7 +284,7 @@ impl<F: Fs + Clone> PathIndex<F> {
     }
 
     /// The path of every element and attribute of `doc`, in document order.
-    async fn postings_of(&self, doc: &StoredDocument) -> Result<Vec<(PathId, OrdPath)>> {
+    pub(crate) async fn postings_of(&self, doc: &StoredDocument) -> Result<Vec<(PathId, OrdPath)>> {
         let mut out = Vec::new();
         // Open elements: (label, path ID). The document node is path 0.
         let mut stack: Vec<(OrdPath, PathId)> = Vec::new();
