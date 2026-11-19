@@ -102,6 +102,30 @@ impl<F: Fs + Clone> NodeStore<F> {
     /// Stores the document made of `events` as document `doc`, replacing
     /// any document stored under that ID. Chunks are written in key order.
     pub async fn store_events(&self, txn: &Txn<F>, doc: u64, events: &[Event]) -> Result<DocStats> {
+        Ok(self.store_events_doc(txn, doc, events).await?.0)
+    }
+
+    /// Like [`store_xml`](Self::store_xml), also returning the stored
+    /// document, so indexes can be updated in the same transaction without
+    /// reading it back.
+    pub async fn store_xml_doc(
+        &self,
+        txn: &Txn<F>,
+        doc: u64,
+        xml: &[u8],
+    ) -> Result<(DocStats, StoredDocument)> {
+        let events = parse_to_events(xml, ParseOptions::default())?;
+        self.store_events_doc(txn, doc, &events).await
+    }
+
+    /// Like [`store_events`](Self::store_events), also returning the stored
+    /// document.
+    pub async fn store_events_doc(
+        &self,
+        txn: &Txn<F>,
+        doc: u64,
+        events: &[Event],
+    ) -> Result<(DocStats, StoredDocument)> {
         self.delete(txn, doc).await?;
         let mut ids = HashMap::new();
         for n in names_in(events) {
@@ -135,7 +159,8 @@ impl<F: Fs + Clone> NodeStore<F> {
                     .ok_or_else(|| corrupt("too many chunks"))?;
             }
         }
-        Ok(stats)
+        let names = ids.into_iter().map(|(n, id)| (id, Arc::new(n))).collect();
+        Ok((stats, StoredDocument::new(doc, records, names)?))
     }
 
     async fn write_chunk(

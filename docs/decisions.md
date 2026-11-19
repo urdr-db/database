@@ -44,3 +44,4 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 38 | Databases | One directory per database, each with its own page file and log |
 | 39 | Database directory names | The database name, with capitals and characters other than `a`–`z`, `0`–`9`, `_`, `-` and inner `.` escaped as `%XX` |
 | 40 | Storage failures on the wire | New non-fatal error `urdr:STOR0001` |
+| 41 | Path and name index layout | One index entry per element and attribute, filed under its full path in a path summary; name lookups merge the paths ending in the name (no separate name index) |

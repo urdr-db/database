@@ -1555,13 +1555,16 @@ dependencies = [
 name = "urdr-catalog"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "urdr-bufmgr",
+ "urdr-index",
  "urdr-io",
  "urdr-nodestore",
  "urdr-sim",
  "urdr-storage-api",
  "urdr-txn",
  "urdr-wal",
+ "urdr-xdm",
  "urdr-xml-parse",
 ]
 
@@ -1607,6 +1610,16 @@ version = "0.0.0"
 [[package]]
 name = "urdr-index"
 version = "0.0.0"
+dependencies = [
+ "proptest",
+ "urdr-bufmgr",
+ "urdr-io",
+ "urdr-nodestore",
+ "urdr-sim",
+ "urdr-storage-api",
+ "urdr-txn",
+ "urdr-wal",
+]
 
 [[package]]
 name = "urdr-index-vector"

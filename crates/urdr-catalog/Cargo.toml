@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 urdr-bufmgr = { path = "../urdr-bufmgr" }
+urdr-index = { path = "../urdr-index" }
 urdr-io = { path = "../urdr-io" }
 urdr-storage-api = { path = "../urdr-storage-api" }
 urdr-nodestore = { path = "../urdr-nodestore" }
@@ -22,3 +23,7 @@ urdr-txn = { path = "../urdr-txn" }
 urdr-sim = { path = "../urdr-sim" }
 urdr-wal = { path = "../urdr-wal" }
 urdr-xml-parse = { path = "../urdr-xml-parse" }
+proptest = "1.11.0"
+urdr-index = { path = "../urdr-index" }
+urdr-nodestore = { path = "../urdr-nodestore" }
+urdr-xdm = { path = "../urdr-xdm" }

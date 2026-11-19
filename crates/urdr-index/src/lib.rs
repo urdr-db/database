@@ -1,4 +1,23 @@
-//! Path summary, name, structural and range indexes; index statistics.
+//! Index framework: path summary, name index, automatic path-value index, declared range indexes.
 //!
 //! Layer: 4. See `ARCHITECTURE.md` for what this crate may depend on.
+//!
+//! P1-14a: the [`PathIndex`], always on. A *path summary* gives every
+//! distinct route from the document node down to an element or attribute
+//! (`TEI/text/body/entry/@num`) a small number, its path ID. The index
+//! files every element and attribute under its path ID, so a path query
+//! reads exactly the nodes it needs. A name query such as `//lemma` reads
+//! the summary for every path ending in `lemma` and merges their lists
+//! (Martin's choice over a separate name index). Names match on namespace
+//! URI and local name, never on prefix (invariant 22).
+//!
+//! The index is updated in the same transaction as the data (invariant 9):
+//! the catalog calls [`PathIndex::add`] and [`PathIndex::remove`] next to
+//! the node store. `docs/storage/indexes.md` describes the layout.
 #![forbid(unsafe_code)]
+
+mod path;
+
+pub use path::{
+    IndexError, NameTest, NodeTest, PathId, PathIndex, PathStep, Posting, Result, Step, StepAxis,
+};
