@@ -62,3 +62,4 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 57 | Index errors | New code `urdr:INDX0001` for an invalid index definition, and for a store refused because a key expression failed |
 | 58 | How clients get a query plan | A flag on `Execute`: the server plans the query without running it and answers with the plan as one `xs:string` item; the text is for people, not for parsing |
 | 59 | Query sandbox | Server grants `files`, `network` and `processes`, plus the folders, hosts and programs the server opens (`--allow-*` flags); both needed, both empty by default; the server's own files never reachable |
+| 60 | WebSocket transport | Same TLS port, chosen by ALPN (`http/1.1` upgrades at `GET /ratatoskr`, subprotocol `ratatoskr.v1`); one binary message per frame, byte for byte as on TCP; browsers log in with SCRAM without channel binding |

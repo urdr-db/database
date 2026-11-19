@@ -18,8 +18,25 @@ The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 ## 1. Transport
 
 - TCP with mandatory TLS 1.3, default port **7878**, ALPN protocol id `ratatoskr/1`.
-- WebSocket for browsers, subprotocol `ratatoskr.v1`. Each WebSocket binary message carries exactly one frame, including its length prefix.
+- WebSocket for browsers, on the same port (see below).
 - Plaintext TCP only on a loopback address and only when the server is explicitly configured for it.
+
+### WebSocket
+
+Browsers cannot open raw TLS connections, so the server also accepts WebSocket (RFC 6455) on the same port. The TLS handshake tells the two apart by ALPN:
+
+- `ratatoskr/1`: the raw protocol. Frames follow directly on the TLS stream.
+- `http/1.1`, or no ALPN at all: HTTP/1.1. The server MUST NOT select `h2`. A client starts WebSocket with a `GET /ratatoskr` upgrade request that asks for subprotocol `ratatoskr.v1` in `Sec-WebSocket-Protocol`. The server answers `101 Switching Protocols` with that subprotocol. It answers `426 Upgrade Required` to a `GET /ratatoskr` that is not a WebSocket upgrade or does not ask for `ratatoskr.v1`, and `404 Not Found` to other paths.
+
+After the upgrade:
+
+- Each binary WebSocket message carries exactly one frame, including its length prefix, byte for byte as on TCP. A message that holds less or more than one whole frame is malformed (`urdr:PROT0002`, fatal). The frame size limits of §2 apply to the frame in the message (`urdr:PROT0004`).
+- A text message is a protocol error. The server closes the connection with status 1003.
+- The session is the same as on TCP, starting with `Hello` (§3). A browser cannot reach TLS keying material, so it logs in with `SCRAM-SHA-256` without channel binding. The server MUST offer it on WebSocket connections.
+- `Goodbye` ends the session as on TCP. Closing the WebSocket ends it too, and cancels requests still in flight.
+- WebSocket ping and pong are answered by the transport and are not part of the protocol.
+
+The server does not check the `Origin` header. Logging in needs the password on every connection and no cookie or other ambient credential is used, so another site's page cannot act as a logged-in user.
 
 ## 2. Frames
 
