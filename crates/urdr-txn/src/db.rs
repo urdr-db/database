@@ -120,6 +120,8 @@ pub(crate) struct State {
     pub(crate) undo_extending: bool,
     /// Garbage collection is running.
     pub(crate) collecting: bool,
+    /// Where the log ended after the last checkpoint of this process.
+    checkpoint_end: u64,
     pub(crate) orphans: Vec<Orphan>,
 }
 
@@ -243,7 +245,35 @@ impl<F: Fs + Clone> Database<F> {
     pub async fn checkpoint(&self) -> Result<()> {
         self.collect_garbage().await?;
         self.inner.trees.checkpoint().await?;
+        self.inner.state.borrow_mut().checkpoint_end = self.inner.trees.wal().end_lsn().0;
         Ok(())
+    }
+
+    /// Bytes logged since the last checkpoint: how much a recovery would
+    /// replay now, and roughly how much changed. Zero right after a
+    /// checkpoint.
+    pub fn log_since_checkpoint(&self) -> u64 {
+        let end = self.inner.trees.wal().end_lsn().0;
+        let since = self
+            .inner
+            .state
+            .borrow()
+            .checkpoint_end
+            .max(self.inner.trees.redo_start().0);
+        end.saturating_sub(since)
+    }
+
+    /// Checkpoints if at least `log_bytes` were logged since the last
+    /// checkpoint (and anything at all when `log_bytes` is 0); returns
+    /// whether it did. A server calls this between requests, so old
+    /// versions are collected and recovery stays short while it runs.
+    pub async fn checkpoint_if_due(&self, log_bytes: u64) -> Result<bool> {
+        let since = self.log_since_checkpoint();
+        if since == 0 || since < log_bytes {
+            return Ok(false);
+        }
+        self.checkpoint().await?;
+        Ok(true)
     }
 
     async fn load_meta(&self) -> Result<()> {

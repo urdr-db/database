@@ -364,3 +364,45 @@ fn crashes_during_collection_leave_a_consistent_database() {
             Ok(())
         });
 }
+
+#[test]
+fn checkpoints_when_due_keep_the_file_from_growing() {
+    let sim = Sim::new(11);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let db = create(&fs).await;
+            let t = VTree::named(&db, "t").await.unwrap();
+            db.checkpoint().await.unwrap();
+            assert_eq!(db.log_since_checkpoint(), 0);
+            // Nothing changed: nothing is due, not even with no threshold.
+            assert!(!db.checkpoint_if_due(0).await.unwrap());
+            let mut sizes = Vec::new();
+            let mut checkpoints = 0;
+            for round in 0..30u32 {
+                for i in 0..100u32 {
+                    let w = db.begin().await.unwrap();
+                    let k = (i % 40) as u8;
+                    t.put(&w, &[k], &[(round + i) as u8; 400]).await.unwrap();
+                    w.commit().await.unwrap();
+                    // As a server does between requests.
+                    if db.checkpoint_if_due(256 * 1024).await.unwrap() {
+                        checkpoints += 1;
+                        assert_eq!(db.log_since_checkpoint(), 0);
+                    } else {
+                        assert!(db.log_since_checkpoint() < 256 * 1024);
+                    }
+                }
+                sizes.push(db.trees().buffers().backend().page_count());
+            }
+            assert!(checkpoints >= 10, "{checkpoints} checkpoints");
+            assert!(
+                sizes[29] <= sizes[9] + 8,
+                "the file kept growing: {sizes:?}"
+            );
+            assert!(db.log_since_checkpoint() > 0);
+            assert!(db.checkpoint_if_due(0).await.unwrap());
+            assert!(!db.checkpoint_if_due(0).await.unwrap());
+        })
+        .unwrap();
+}

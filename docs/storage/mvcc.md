@@ -105,6 +105,14 @@ leaks at most one page; both changes are logged like any other. Freeing
 old undo pages also bounds the scan for unfinished transactions at
 startup.
 
+A server checkpoints between requests: `Database::checkpoint_if_due`
+checkpoints once a given amount was logged since the last checkpoint
+(`log_since_checkpoint`). The engine's database thread calls it after
+every job with one log segment (64 MB) as the threshold, and with no
+threshold after 30 seconds without work, so old versions are collected
+while the server runs, not only at shutdown. Without that, the dictionary
+benchmark's 100 MB load grew the file 50% larger.
+
 **Safety check.** A version's undo pointer always leads to a record written
 by that version's writer. Reading follows a pointer only for a snapshot
 that does not see the writer, which collection never leaves without its
