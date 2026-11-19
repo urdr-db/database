@@ -7,6 +7,7 @@ GitHub Actions bills macOS minutes at 10x and Windows minutes at 2x the Linux ra
 | `ci.yml` | Every pull request and push to `main` | Linux | Format, clippy, layers; tests; QT3 report; MSRV; `cargo deny`; TypeScript client; clippy cross-checks for Windows and macOS; changelog fragment (pull requests only) |
 | `nightly.yml` | Daily at 01:41 UTC, or on demand | Linux | Fuzzing (`xq_lexer`, `xq_parser`, 10 minutes each) |
 | `bench.yml` | Daily at 02:17 UTC, or on demand | Linux | Benchmarks, archived to the `bench-results` branch |
+| `conflicts.yml` | Every push to `main`, and every push to a pull request | Linux, no build | Labels pull requests that conflict with their base branch (see below) |
 | `release.yml` | A pushed `v*` tag, or on demand | Linux, macOS, Windows | `cargo test --workspace` with the QT3 suite |
 
 ## Rules in `ci.yml`
@@ -14,5 +15,11 @@ GitHub Actions bills macOS minutes at 10x and Windows minutes at 2x the Linux ra
 - **Cancel superseded runs.** A new push to a pull request cancels that pull request's older run. Pushes to `main` are never cancelled.
 - **Skip documentation-only changes.** If a change touches only Markdown files, `docs/`, `changelog.d/` or licence files, the build and test jobs are skipped. Skipped jobs count as passed for required status checks. The changelog fragment check still runs on every pull request.
 - **Cross-check other platforms on Linux.** `cargo clippy --target x86_64-pc-windows-msvc` and `--target aarch64-apple-darwin` compile and lint platform-specific code (such as IOCP in `urdr-io`) without running it. A test failure that only shows up on macOS or Windows is caught at release time, not on the pull request. Crates that link the `ring` TLS library (`urdr-server` so far) are left out of this job, because `ring` compiles C code that needs the target's system headers; `release.yml` builds and tests them on real macOS and Windows runners.
+
+## Merge-conflict labels
+
+`conflicts.yml` keeps the `has conflicts` label in step with each open pull request. After a push to `main` it checks every open pull request against `main`; after a push to a pull request it checks only that one. When a pull request starts to conflict, it gets the label and one comment asking its author to merge the latest `main`. Agent threads watch their pull requests, so the comment is what tells them to merge. Once the conflicts are gone the label comes off, without another comment. If the pull request conflicts again later, it gets a new comment.
+
+The job does not check out or build anything; it only asks the GitHub API, so it costs well under a minute per run. It uses `pull_request_target`, so it runs the copy of the workflow on `main` and never runs code from the pull request.
 
 To run the macOS and Windows tests before a release, for example after changing `urdr-io`, start **Release tests** by hand from the Actions tab (`workflow_dispatch`).
