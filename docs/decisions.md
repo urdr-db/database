@@ -53,3 +53,4 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 48 | Managing users and grants | Ratatoskr messages (separate spec pull request), so every client and the shell can do it |
 | 49 | Access to a new database | Its creator gets `manage` on it as a grant of their own, outside any role; dropping the database removes it |
 | 50 | New passwords on the wire | The client sends a SCRAM credential (salt, iterations, StoredKey, ServerKey) derived from the password, so the server never sees a password; clients check the minimum length |
+| 51 | Keys of declared indexes | Any XQuery expression, evaluated with the target node as context item and cast to the key type; the engine supplies the evaluator to the index layer through a `KeyEvaluator` interface; a failing expression refuses the store |

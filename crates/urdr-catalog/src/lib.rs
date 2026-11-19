@@ -10,17 +10,23 @@
 //!
 //! A database itself is a directory with its own log (Martin's choice), so
 //! the list of databases belongs to the server instance, not to this
-//! catalog. Slice 1 scope: collections and documents; index definitions
-//! arrive with P1-14.
+//! catalog. Declared range indexes (P1-14c) are defined per collection and
+//! maintained here in the same transaction as the documents; their key
+//! expressions run through a [`KeyEvaluator`] that the engine supplies
+//! with [`Catalog::set_key_evaluator`].
 #![forbid(unsafe_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use urdr_bufmgr::btree::BTree;
-use urdr_index::{IndexError, PathIndex, ValueIndex};
+use urdr_index::{
+    IndexError, KeyEvaluator, PathIndex, RangeIndex, RangeIndexDef, RangeIndexHandle,
+    SimpleKeyEvaluator, ValueIndex,
+};
 use urdr_io::Fs;
 use urdr_nodestore::{NodeStore, NodeStoreError, StoredDocument};
 use urdr_txn::{Database, Snapshot, Txn, TxnError, VTree, WallClock};
@@ -167,6 +173,7 @@ pub struct DocumentInfo {
 
 const COLL: u8 = b'C';
 const DOC: u8 = b'D';
+const INDEX: u8 = b'X';
 const BLOB_PART: usize = 960;
 const ID_STEP: u64 = 1024;
 
@@ -187,6 +194,53 @@ fn coll_key(name: &str) -> Vec<u8> {
     let mut k = vec![COLL];
     k.extend_from_slice(name.as_bytes());
     k
+}
+
+fn index_prefix(coll: u64) -> Vec<u8> {
+    let mut k = vec![INDEX];
+    k.extend_from_slice(&coll.to_be_bytes());
+    k
+}
+
+fn index_key(coll: u64, name: &str) -> Vec<u8> {
+    let mut k = index_prefix(coll);
+    k.extend_from_slice(name.as_bytes());
+    k
+}
+
+/// A declared range index of a collection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexInfo {
+    /// The collection's ID.
+    pub collection: u64,
+    /// Its name within the collection.
+    pub name: String,
+    /// Its ID, which keys its entries.
+    pub id: u64,
+    /// What it indexes.
+    pub def: RangeIndexDef,
+}
+
+impl IndexInfo {
+    fn encode(&self) -> Vec<u8> {
+        let mut v = self.id.to_le_bytes().to_vec();
+        v.extend_from_slice(&self.def.encode());
+        v
+    }
+
+    fn decode(collection: u64, name: String, v: &[u8]) -> Result<Self> {
+        if v.len() < 8 {
+            return Err(corrupt("short index entry"));
+        }
+        let mut id = [0u8; 8];
+        id.copy_from_slice(&v[..8]);
+        Ok(Self {
+            collection,
+            name,
+            id: u64::from_le_bytes(id),
+            def: RangeIndexDef::decode(&v[8..])?,
+        })
+    }
 }
 
 fn doc_prefix(coll: u64) -> Vec<u8> {
@@ -306,6 +360,10 @@ pub struct Catalog<F: Fs + Clone> {
     nodes: NodeStore<F>,
     paths: PathIndex<F>,
     values: ValueIndex<F>,
+    ranges: RangeIndex<F>,
+    evaluator: RefCell<Rc<dyn KeyEvaluator>>,
+    /// Prepared range indexes by ID (definitions never change under an ID).
+    handles: RefCell<HashMap<u64, Rc<RangeIndexHandle>>>,
     clock: Rc<dyn WallClock>,
     ids: BTree,
     next_id: Cell<u64>,
@@ -338,6 +396,9 @@ impl<F: Fs + Clone> Catalog<F> {
             nodes: NodeStore::open(db).await?,
             paths: PathIndex::open(db).await?,
             values: ValueIndex::open(db).await?,
+            ranges: RangeIndex::open(db).await?,
+            evaluator: RefCell::new(Rc::new(SimpleKeyEvaluator)),
+            handles: RefCell::new(HashMap::new()),
             clock,
             ids,
             // IDs below the logged bound may have been used before a crash.
@@ -346,7 +407,154 @@ impl<F: Fs + Clone> Catalog<F> {
             id_extending: Cell::new(false),
         };
         cat.refresh_values().await?;
+        cat.refresh_ranges().await?;
         Ok(cat)
+    }
+
+    /// Rebuilds every declared index in one transaction when collated keys
+    /// were built with another sort-key version. A new database only
+    /// records the version.
+    async fn refresh_ranges(&self) -> Result<()> {
+        if self.ranges.is_current(&self.db.snapshot()).await? {
+            return Ok(());
+        }
+        let txn = self.db.begin().await?;
+        let s = *txn.snapshot();
+        for c in self.collections(&s).await? {
+            for i in self.indexes(&s, &c.name).await? {
+                self.ranges.clear(&txn, i.id).await?;
+                self.build_index(&txn, &c, &i).await?;
+            }
+        }
+        self.ranges.mark_current(&txn).await?;
+        txn.commit().await?;
+        Ok(())
+    }
+
+    /// Sets how key expressions of declared indexes are evaluated. The
+    /// default, [`SimpleKeyEvaluator`], handles plain relative paths; the
+    /// engine replaces it with the XQuery evaluator. Set it before storing
+    /// documents: keys are computed when a document is stored.
+    pub fn set_key_evaluator(&self, evaluator: Rc<dyn KeyEvaluator>) {
+        *self.evaluator.borrow_mut() = evaluator;
+    }
+
+    /// The declared range indexes.
+    pub fn ranges(&self) -> &RangeIndex<F> {
+        &self.ranges
+    }
+
+    /// The prepared form of `index`, for [`RangeIndex::range`].
+    pub fn range_handle(&self, index: &IndexInfo) -> Result<Rc<RangeIndexHandle>> {
+        if let Some(h) = self.handles.borrow().get(&index.id) {
+            return Ok(h.clone());
+        }
+        let h = Rc::new(RangeIndexHandle::new(index.id, index.def.clone())?);
+        self.handles.borrow_mut().insert(index.id, h.clone());
+        Ok(h)
+    }
+
+    async fn build_index(
+        &self,
+        txn: &Txn<F>,
+        coll: &CollectionInfo,
+        index: &IndexInfo,
+    ) -> Result<()> {
+        let h = self.range_handle(index)?;
+        let eval = self.evaluator.borrow().clone();
+        let s = *txn.snapshot();
+        for d in self.documents(&s, &coll.name).await? {
+            if d.kind != DocumentKind::Xml {
+                continue;
+            }
+            if let Some(doc) = self.nodes.read(&s, d.id).await? {
+                self.ranges.add(txn, &h, &*eval, &self.paths, &doc).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Declares range index `name` on `collection` and builds it for the
+    /// documents already there, in `txn`. Fails when the definition is
+    /// invalid, a key expression does not compile or fails on a stored
+    /// node, or the name is taken.
+    pub async fn create_index(
+        &self,
+        txn: &Txn<F>,
+        collection: &str,
+        name: &str,
+        def: RangeIndexDef,
+    ) -> Result<IndexInfo> {
+        check_name(name, false)?;
+        let coll = self.need_collection(txn.snapshot(), collection).await?;
+        let key = index_key(coll.id, name);
+        if self
+            .meta
+            .get(&self.db, txn.snapshot(), &key)
+            .await?
+            .is_some()
+        {
+            return Err(CatalogError::Exists(format!("index {name}")));
+        }
+        RangeIndex::<F>::check(&def, &**self.evaluator.borrow())?;
+        let info = IndexInfo {
+            collection: coll.id,
+            name: name.to_owned(),
+            id: self.new_id().await?,
+            def,
+        };
+        self.build_index(txn, &coll, &info).await?;
+        self.meta.put(txn, &key, &info.encode()).await?;
+        Ok(info)
+    }
+
+    /// Removes range index `name` of `collection` and its entries.
+    pub async fn drop_index(&self, txn: &Txn<F>, collection: &str, name: &str) -> Result<()> {
+        let coll = self.need_collection(txn.snapshot(), collection).await?;
+        let info = self
+            .index(txn.snapshot(), collection, name)
+            .await?
+            .ok_or_else(|| CatalogError::NotFound(format!("index {name}")))?;
+        self.ranges.clear(txn, info.id).await?;
+        self.meta.delete(txn, &index_key(coll.id, name)).await?;
+        Ok(())
+    }
+
+    /// Range index `name` of `collection`.
+    pub async fn index(
+        &self,
+        snapshot: &Snapshot,
+        collection: &str,
+        name: &str,
+    ) -> Result<Option<IndexInfo>> {
+        let Some(c) = self.collection(snapshot, collection).await? else {
+            return Ok(None);
+        };
+        match self
+            .meta
+            .get(&self.db, snapshot, &index_key(c.id, name))
+            .await?
+        {
+            Some(v) => Ok(Some(IndexInfo::decode(c.id, name.to_owned(), &v)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Every range index of `collection`, by name.
+    pub async fn indexes(&self, snapshot: &Snapshot, collection: &str) -> Result<Vec<IndexInfo>> {
+        let c = self.need_collection(snapshot, collection).await?;
+        self.indexes_of(snapshot, c.id).await
+    }
+
+    async fn indexes_of(&self, snapshot: &Snapshot, coll: u64) -> Result<Vec<IndexInfo>> {
+        let prefix = index_prefix(coll);
+        let mut out = Vec::new();
+        for (k, v) in self.meta.prefix(&self.db, snapshot, &prefix).await? {
+            let name = String::from_utf8(k[prefix.len()..].to_vec())
+                .map_err(|_| corrupt("name is not UTF-8"))?;
+            out.push(IndexInfo::decode(coll, name, &v)?);
+        }
+        Ok(out)
     }
 
     /// Rebuilds the value index in one transaction when it was built with
@@ -491,6 +699,10 @@ impl<F: Fs + Clone> Catalog<F> {
             self.remove_content(txn, &d).await?;
             self.meta.delete(txn, &doc_key(info.id, &d.name)).await?;
         }
+        for i in self.indexes_of(txn.snapshot(), info.id).await? {
+            self.ranges.clear(txn, i.id).await?;
+            self.meta.delete(txn, &index_key(info.id, &i.name)).await?;
+        }
         self.meta.delete(txn, &coll_key(name)).await?;
         Ok(())
     }
@@ -535,6 +747,9 @@ impl<F: Fs + Clone> Catalog<F> {
     async fn remove_content(&self, txn: &Txn<F>, d: &DocumentInfo) -> Result<()> {
         match d.kind {
             DocumentKind::Xml => {
+                for i in self.indexes_of(txn.snapshot(), d.collection).await? {
+                    self.ranges.remove(txn, i.id, d.id).await?;
+                }
                 if let Some(doc) = self.nodes.read(txn.snapshot(), d.id).await? {
                     self.values.remove(txn, &self.paths, &doc).await?;
                     self.paths.remove(txn, &doc).await?;
@@ -594,6 +809,14 @@ impl<F: Fs + Clone> Catalog<F> {
         self.paths.add(txn, &doc).await?;
         if coll.settings.path_index {
             self.values.add(txn, &self.paths, &doc).await?;
+        }
+        let indexes = self.indexes_of(txn.snapshot(), coll.id).await?;
+        if !indexes.is_empty() {
+            let eval = self.evaluator.borrow().clone();
+            for i in &indexes {
+                let h = self.range_handle(i)?;
+                self.ranges.add(txn, &h, &*eval, &self.paths, &doc).await?;
+            }
         }
         info.size = stats.bytes as u64;
         self.meta

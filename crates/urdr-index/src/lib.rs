@@ -17,9 +17,14 @@
 #![forbid(unsafe_code)]
 
 mod path;
+mod range;
 mod value;
 
 pub use path::{
     IndexError, NameTest, NodeTest, PathId, PathIndex, PathStep, Posting, Result, Step, StepAxis,
+};
+pub use range::{
+    KeyEvaluator, KeyField, KeyType, MAX_KEYS_PER_NODE, MAX_STRING_KEY, RangeIndex, RangeIndexDef,
+    RangeIndexHandle, SimpleKeyEvaluator,
 };
 pub use value::{KeyForm, MAX_KEY_VALUE, ValueHit, ValueIndex};
