@@ -42,6 +42,7 @@ For tests and local use, `urdr init --self-signed` writes `urdr-data/tls/server.
 | `security/initial-admin-password` | Only if the password was generated |
 | `security/access.json` | Other users, their roles and grants (decision 47, `docs/security/permissions.md`) |
 | `tls/server.crt`, `tls/server.key` | Only with `--self-signed` |
+| `urdr.toml` | Optional configuration file (see below) |
 | `databases/<name>/` | One directory per database, with its own page file and log (decision 38) |
 
 `urdr init` creates the data directory and `security/` readable only by their owner. On Unix, `urdr serve` refuses to start if `security/` or any file in it can be read or written by another account, or if another account can write to the data directory, and says which `chmod` fixes it: whoever can change these files can make themselves administrator.
@@ -51,6 +52,27 @@ A database directory is named after the database, with capitals and any characte
 Each request is one transaction: it is durable when the server answers, and a crash never leaves half of it behind. Disk errors and damaged files answer `urdr:STOR0001`.
 
 A document comes back as stored in the sense of architecture invariant 21: canonical-equal, with the XML declaration, comments, processing instructions, named entity references, CDATA sections and the document type declaration as written. Character references such as `&#233;` come back as the character, and whitespace inside tags and between top-level nodes may differ.
+
+## Configuration file
+
+`urdr serve` reads `urdr.toml` in the data directory if it exists, or the file named with `--config` (decision 72). Every setting in it has a command-line flag of the same meaning, and a flag given on the command line wins; a list given there, such as `--allow-folder`, replaces the file's list. Relative paths are relative to the file's folder. Unknown keys are refused, so a misspelled setting stops the server instead of being ignored. When a file is used, the server says which one on standard error.
+
+```toml
+listen = "0.0.0.0:7878"            # --listen
+cert = "tls/server.crt"            # --cert
+key = "tls/server.key"             # --key
+
+[limits]
+query_memory = "1GiB"              # --max-query-memory; 0 for no limit
+result_size = "256MiB"             # --max-result-size; 0 for no limit
+
+[sandbox]
+folders = ["/srv/urdr/import"]     # --allow-folder
+hosts = ["*.example.org"]          # --allow-host
+programs = []                      # --allow-program
+```
+
+Sizes are bytes, or a string with `KiB`, `MiB` or `GiB`. The data directory itself is chosen with `--data-dir` only, since the file lives in it.
 
 ## Limits
 

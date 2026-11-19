@@ -1,0 +1,1 @@
+- `urdr serve` reads its settings from `urdr.toml` in the data directory, or the file given with `--config`; command-line flags win (P1-22, decision 72).

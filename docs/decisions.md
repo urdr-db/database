@@ -74,3 +74,4 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 69 | XSLT versions | XSLT 3.0 with the backwards compatibility feature: 1.0 and 2.0 stylesheets run unchanged |
 | 70 | XSLT start | The XSLT track starts once the query engine passes the Phase 1 conformance gate (80% of applicable XP31 and XQ31 tests) |
 | 71 | How the log records page splits | One `BTREE_SPLIT` record describing the cut and the parent's new entries, with only the new page's bytes; recovery recomputes the cut. Pages are cut near the end when the new key follows every key on them, and logged bodies leave out runs of zero bytes |
+| 72 | Configuration file | TOML, `urdr.toml` in the data directory or `--config FILE`; one setting per command-line flag, flags win and a list flag replaces the file's list; relative paths from the file's folder; unknown keys refused |

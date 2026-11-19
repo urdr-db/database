@@ -9,12 +9,13 @@
 //! [`Server`] accepts connections. Users, roles and grants are managed
 //! with the messages of spec/protocol §4b. Browsers reach the same
 //! protocol over WebSocket on the same port ([`websocket`]): the TLS
-//! handshake's ALPN id tells the two apart. The configuration file and
-//! the HTTP API come later (P1-22, P1-23).
+//! handshake's ALPN id tells the two apart. [`config`] reads the
+//! configuration file, `urdr.toml`. The HTTP API comes later (P1-23).
 #![forbid(unsafe_code)]
 
 mod admin;
 pub mod backend;
+pub mod config;
 pub mod connection;
 pub mod datadir;
 pub mod tls;
