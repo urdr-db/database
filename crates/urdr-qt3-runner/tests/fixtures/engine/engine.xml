@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<test-set xmlns="http://www.w3.org/2010/09/qt-fots-catalog" name="engine">
+  <description>Fixture for the Urdr processor: each case passes on the engine, except where its name says it must fail.</description>
+  <dependency type="spec" value="XP31+ XQ31+"/>
+  <test-case name="path-assert-xml">
+    <description/><created by="t" on="2026-11-19"/>
+    <environment ref="books"/>
+    <test>/books/book[@n = '2']</test>
+    <result><assert-xml><![CDATA[<book n="2"><title>Saga</title></book>]]></assert-xml></result>
+  </test-case>
+  <test-case name="assert-xml-keeps-comments-fail">
+    <description/><created by="t" on="2026-11-19"/>
+    <environment ref="books"/>
+    <test>/books</test>
+    <result><assert-xml><![CDATA[<books><book n="1"><title>Edda</title></book><book n="2"><title>Saga</title></book></books>]]></assert-xml></result>
+  </test-case>
+  <test-case name="assert-eq">
+    <description/><created by="t" on="2026-11-19"/>
+    <test>1.0e0</test>
+    <result><assert-eq>1</assert-eq></result>
+  </test-case>
+  <test-case name="assert-deep-eq">
+    <description/><created by="t" on="2026-11-19"/>
+    <test>1, 'x'</test>
+    <result><assert-deep-eq>1.0, "x"</assert-deep-eq></result>
+  </test-case>
+  <test-case name="assert-deep-eq-order-fail">
+    <description/><created by="t" on="2026-11-19"/>
+    <test>1, 2</test>
+    <result><assert-deep-eq>2, 1</assert-deep-eq></result>
+  </test-case>
+  <test-case name="assert-permutation">
+    <description/><created by="t" on="2026-11-19"/>
+    <test>1, 2, 2</test>
+    <result><assert-permutation>2, 1, 2</assert-permutation></result>
+  </test-case>
+  <test-case name="assert-check">
+    <description/><created by="t" on="2026-11-19"/>
+    <environment ref="books"/>
+    <test>//book</test>
+    <result><assert>$result[2]/@n = 2</assert></result>
+  </test-case>
+  <test-case name="static-error">
+    <description/><created by="t" on="2026-11-19"/>
+    <test>$undeclared</test>
+    <result><error code="XPST0008"/></result>
+  </test-case>
+  <test-case name="dynamic-error">
+    <description/><created by="t" on="2026-11-19"/>
+    <test>/books</test>
+    <result><error code="XPDY0002"/></result>
+  </test-case>
+  <test-case name="not-implemented-fail">
+    <description/><created by="t" on="2026-11-19"/>
+    <test>validate lax { () }</test>
+    <result><error code="*"/></result>
+  </test-case>
+</test-set>

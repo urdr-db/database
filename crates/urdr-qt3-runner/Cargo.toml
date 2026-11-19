@@ -16,3 +16,12 @@ quick-xml = "0.41.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.0"
+urdr-xdm = { path = "../urdr-xdm" }
+urdr-xml-parse = { path = "../urdr-xml-parse" }
+urdr-xml-serialize = { path = "../urdr-xml-serialize" }
+urdr-xq-analyze = { path = "../urdr-xq-analyze" }
+urdr-xq-exec = { path = "../urdr-xq-exec" }
+urdr-xq-plan = { path = "../urdr-xq-plan" }
+urdr-xq-syntax = { path = "../urdr-xq-syntax" }
+urdr-xsd-regex = { path = "../urdr-xsd-regex" }
+urdr-xsd-types = { path = "../urdr-xsd-types" }

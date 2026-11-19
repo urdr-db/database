@@ -1,0 +1,456 @@
+//! The Urdr query engine as a QT3 [`Processor`] (P1-03).
+//!
+//! A test query goes through the same steps as a query sent to the server:
+//! parse and analyze (`urdr-xq-analyze`), plan (`urdr-xq-plan`) and
+//! evaluate (`urdr-xq-exec`). Source documents are parsed into in-memory
+//! trees (`urdr-xml-parse`) and cached, since many tests share them.
+//!
+//! Grading: the expected values in the catalog are XPath expressions, which
+//! the engine evaluates; comparing them with the result (`assert-eq`,
+//! `assert-deep-eq`, `assert-permutation`, `assert-xml`) is done by
+//! [`compare`], independent of the engine. `assert` and `assert-type` are
+//! XPath by nature and run on the engine with `$result` bound.
+//!
+//! A query that uses a feature the engine does not have yet
+//! (`urdr:NIMP0001`) is reported as unsupported, never as an error, so it
+//! cannot pass a test that expects "any error".
+
+pub mod compare;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use urdr_xdm::{Item, NodeHandle, Sequence};
+use urdr_xml_parse::ParseOptions;
+use urdr_xml_parse::tree::{Tree, parse_tree};
+use urdr_xml_serialize::{Method, Params};
+use urdr_xq_analyze::{ExpandedName, ModuleResolver, StaticContext, analyze_query};
+use urdr_xq_exec::{DynamicContext, DynamicError, Interrupt, VarName, evaluate_to_sequence};
+use urdr_xq_plan::{Op, lower};
+use urdr_xq_syntax::{Language, Version};
+
+use crate::catalog::{Assertion, Environment, Expected};
+use crate::run::{Execution, Processor, QueryValue, TestRequest};
+use crate::spec::Spec;
+
+/// Optional features the engine offers, named as in QT3 (invariant 12).
+/// The same list static analysis is tested with. Schema awareness, static
+/// typing, XSLT and the namespace axis are not offered.
+pub const FEATURES: &[&str] = &[
+    "moduleImport",
+    "higherOrderFunctions",
+    "serialization",
+    "fn-load-xquery-module",
+];
+
+/// How long one test query may run.
+const TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// The engine's processor.
+#[derive(Debug, Default)]
+pub struct UrdrProcessor {
+    /// Parsed source documents by file.
+    documents: HashMap<PathBuf, Result<Arc<Tree>, String>>,
+    /// Namespaces of the environment of the last test, for checks.
+    namespaces: Vec<(String, String)>,
+}
+
+/// A query result.
+#[derive(Debug)]
+pub struct UrdrValue(pub Sequence);
+
+impl QueryValue for UrdrValue {
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn as_boolean(&self) -> Option<bool> {
+        match self.0.as_singleton()? {
+            Item::Atomic(a) => match a.payload() {
+                urdr_xdm::Payload::Boolean(b)
+                    if a.type_annotation() == urdr_xdm::AtomicType::Boolean =>
+                {
+                    Some(*b)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn string_value(&self) -> String {
+        self.0
+            .iter()
+            .map(|i| match i {
+                Item::Atomic(a) => urdr_xsd_types::to_string(a),
+                Item::Node(n) => n.string_value(),
+                // Function items have no string value; the check fails.
+                _ => "(function item)".to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn serialize(&self) -> Result<String, String> {
+        let params = Params {
+            omit_xml_declaration: true,
+            ..Params::for_method(Method::Xml)
+        };
+        urdr_xml_serialize::serialize(&self.0, &params).map_err(|e| format!("err:{}", e.code()))
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// Library modules of a test case, by namespace.
+struct Modules(Vec<(String, PathBuf)>);
+
+impl ModuleResolver for Modules {
+    fn resolve(&self, namespace: &str, _locations: &[String]) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(uri, _)| uri == namespace)
+            .filter_map(|(_, file)| std::fs::read_to_string(file).ok())
+            .collect()
+    }
+}
+
+fn qname(lexical: &str, namespaces: &[(String, String)]) -> ExpandedName {
+    match lexical.split_once(':') {
+        Some((p, l)) => {
+            let uri = namespaces
+                .iter()
+                .rev()
+                .find(|(prefix, _)| prefix == p)
+                .map(|(_, u)| u.clone())
+                .unwrap_or_default();
+            ExpandedName::new(uri, l)
+        }
+        None => ExpandedName::new("", lexical),
+    }
+}
+
+fn var_name(n: &ExpandedName) -> VarName {
+    VarName {
+        namespace: Arc::from(n.ns.as_str()),
+        local: Arc::from(n.local.as_str()),
+    }
+}
+
+/// Why a test cannot be run or what it raised.
+enum Failure {
+    /// A feature the engine lacks.
+    Unsupported(String),
+    /// A static or dynamic error with its prefixed code.
+    Error(String, String),
+}
+
+impl From<DynamicError> for Failure {
+    fn from(e: DynamicError) -> Self {
+        if e.code == "NIMP0001" {
+            Failure::Unsupported(e.message)
+        } else {
+            Failure::Error(e.prefixed_code(), e.message)
+        }
+    }
+}
+
+fn plan_error(e: urdr_xq_plan::PlanError) -> Failure {
+    if e.code == "NIMP0001" {
+        Failure::Unsupported(e.message)
+    } else {
+        Failure::Error(e.prefixed_code(), e.message)
+    }
+}
+
+impl UrdrProcessor {
+    /// A processor with an empty document cache.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn document(&mut self, file: &Path) -> Result<NodeHandle, String> {
+        let tree = self
+            .documents
+            .entry(file.to_path_buf())
+            .or_insert_with(|| {
+                let bytes = std::fs::read(file)
+                    .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+                let uri = format!("file://{}", file.display());
+                parse_tree(
+                    &bytes,
+                    ParseOptions {
+                        base_uri: Some(&uri),
+                        ..ParseOptions::default()
+                    },
+                )
+                .map_err(|e| format!("cannot parse {}: {e}", file.display()))
+            })
+            .clone()?;
+        Ok(tree.root_handle())
+    }
+
+    /// Compiles `query` in `static_context`.
+    fn compile(
+        query: &str,
+        static_context: &StaticContext,
+        modules: &Modules,
+    ) -> Result<Op, Failure> {
+        let module = analyze_query(query, static_context, modules)
+            .map_err(|e| Failure::Error(format!("err:{}", e.code()), e.message().to_owned()))?;
+        lower(&module).map_err(plan_error)
+    }
+
+    /// Evaluates an XPath expression of the catalog (a parameter value or
+    /// an expected result), with `variables` bound.
+    fn xpath(
+        &self,
+        expr: &str,
+        variables: &[(&str, Sequence)],
+        context_item: Option<Item>,
+    ) -> Result<Sequence, Failure> {
+        let mut sc = StaticContext::new(Language::XPath, Version::V3_1);
+        sc.namespaces.extend(self.namespaces.iter().cloned());
+        for (name, _) in variables {
+            sc.variables.push(ExpandedName::new("", *name));
+        }
+        let plan = Self::compile(expr, &sc, &Modules(Vec::new()))?;
+        let mut dc = DynamicContext {
+            context_item,
+            interrupt: Interrupt::with(Some(Instant::now() + TIME_LIMIT), None),
+            ..DynamicContext::default()
+        };
+        for (name, value) in variables {
+            dc.variables.insert(
+                VarName {
+                    namespace: Arc::from(""),
+                    local: Arc::from(*name),
+                },
+                value.clone(),
+            );
+        }
+        Ok(evaluate_to_sequence(&plan, &dc)?)
+    }
+
+    fn run(&mut self, request: &TestRequest<'_>) -> Result<Sequence, Failure> {
+        let language = if request.spec.code().starts_with("XP") {
+            Language::XPath
+        } else {
+            Language::XQuery
+        };
+        let env = request.environment;
+        if env.is_some_and(|e| !e.schemas.is_empty()) {
+            return Err(Failure::Unsupported("schema import".into()));
+        }
+        let mut sc = StaticContext::new(language, Version::V3_1);
+        self.namespaces = env
+            .map(|e| {
+                e.namespaces
+                    .iter()
+                    .map(|n| (n.prefix.clone(), n.uri.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        sc.namespaces.extend(self.namespaces.iter().cloned());
+        let mut dc = DynamicContext {
+            interrupt: Interrupt::with(Some(Instant::now() + TIME_LIMIT), None),
+            ..DynamicContext::default()
+        };
+        if let Some(env) = env {
+            self.environment(env, &mut sc, &mut dc)?;
+        }
+        let modules = Modules(
+            request
+                .test_case
+                .modules
+                .iter()
+                .map(|m| (m.uri.clone(), m.file.clone()))
+                .collect(),
+        );
+        let plan = Self::compile(&request.query, &sc, &modules)?;
+        Ok(evaluate_to_sequence(&plan, &dc)?)
+    }
+
+    /// Applies an environment: namespaces, base URI, source documents,
+    /// parameters and the context item.
+    fn environment(
+        &mut self,
+        env: &Environment,
+        sc: &mut StaticContext,
+        dc: &mut DynamicContext,
+    ) -> Result<(), Failure> {
+        sc.base_uri.clone_from(&env.static_base_uri);
+        sc.collations
+            .extend(env.collations.iter().map(|c| c.uri.clone()));
+        for f in &env.decimal_formats {
+            if let Some(n) = &f.name {
+                sc.decimal_formats.push(qname(n, &self.namespaces));
+            }
+        }
+        if !env.collections.is_empty() || !env.resources.is_empty() {
+            return Err(Failure::Unsupported(
+                "collections and unparsed resources".into(),
+            ));
+        }
+        for s in &env.sources {
+            let Some(role) = s.role.as_deref() else {
+                // Reachable only through fn:doc.
+                return Err(Failure::Unsupported("fn:doc sources".into()));
+            };
+            let Some(file) = &s.file else {
+                return Err(Failure::Unsupported("a source without a file".into()));
+            };
+            let doc = self
+                .document(file)
+                .map_err(|e| Failure::Error("err:FODC0002".into(), e))?;
+            if role == "." {
+                dc.context_item = Some(Item::Node(doc));
+            } else if let Some(var) = role.strip_prefix('$') {
+                let name = qname(var, &self.namespaces);
+                sc.variables.push(name.clone());
+                dc.variables.insert(var_name(&name), Sequence::one(doc));
+            }
+        }
+        for p in &env.params {
+            let name = qname(&p.name, &self.namespaces);
+            if !p.declared {
+                sc.variables.push(name.clone());
+            }
+            if let Some(select) = &p.select {
+                let value = self.xpath(select, &[], None)?;
+                dc.variables.insert(var_name(&name), value);
+            }
+        }
+        if let Some(expr) = &env.context_item {
+            let item = self.xpath(expr, &[], dc.context_item.clone())?;
+            dc.context_item = item.as_singleton().cloned();
+        }
+        Ok(())
+    }
+
+    /// Evaluates an expected-value expression.
+    fn expected(&self, expr: &str) -> Result<Sequence, String> {
+        self.xpath(expr, &[], None).map_err(|f| match f {
+            Failure::Unsupported(why) => format!("cannot evaluate expected value: {why}"),
+            Failure::Error(code, message) => {
+                format!("expected value raised {code}: {message}")
+            }
+        })
+    }
+
+    /// Evaluates a check with `$result` bound, as a boolean.
+    fn holds(&self, expr: &str, result: &Sequence) -> Result<bool, String> {
+        let value = self
+            .xpath(expr, &[("result", result.clone())], None)
+            .map_err(|f| match f {
+                Failure::Unsupported(why) => format!("cannot evaluate check: {why}"),
+                Failure::Error(code, message) => format!("check raised {code}: {message}"),
+            })?;
+        UrdrValue(value)
+            .as_boolean()
+            .ok_or_else(|| "the check did not return one boolean".into())
+    }
+}
+
+/// Parses an XML fragment wrapped in an element, for `assert-xml`.
+fn parse_fragment(text: &str) -> Result<NodeHandle, String> {
+    let text = text.trim_start_matches('\u{feff}');
+    let text = match text.strip_prefix("<?xml") {
+        Some(rest) => rest.split_once("?>").map_or("", |(_, r)| r),
+        None => text,
+    };
+    let wrapped = format!("<urdr-fragment>{text}</urdr-fragment>");
+    let tree = parse_tree(wrapped.as_bytes(), ParseOptions::default())
+        .map_err(|e| format!("not well-formed: {e}"))?;
+    tree.root_handle()
+        .children()
+        .next()
+        .ok_or_else(|| "empty fragment".to_owned())
+}
+
+fn expected_text(e: &Expected) -> Result<String, String> {
+    match e {
+        Expected::Inline(s) => Ok(s.clone()),
+        Expected::File(p) => {
+            std::fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display()))
+        }
+    }
+}
+
+impl Processor for UrdrProcessor {
+    fn name(&self) -> String {
+        "urdr".into()
+    }
+
+    fn supports(&self, kind: &str, value: &str) -> bool {
+        match kind {
+            "feature" => FEATURES.contains(&value),
+            // XML 1.1 is not supported; names follow XML 1.0 fifth edition.
+            "xml-version" => !(value.contains("1.1") || value.contains("1.0:4-")),
+            // Not schema-aware, so no XSD 1.1 types either.
+            "xsd-version" => value == "1.0",
+            _ => true,
+        }
+    }
+
+    fn execute(&mut self, request: &TestRequest<'_>) -> Execution {
+        match self.run(request) {
+            Ok(v) => Execution::Value(Box::new(UrdrValue(v))),
+            Err(Failure::Unsupported(why)) => Execution::Unsupported(why),
+            Err(Failure::Error(code, message)) => Execution::Error { code, message },
+        }
+    }
+
+    fn check(&mut self, value: &dyn QueryValue, assertion: &Assertion) -> Result<bool, String> {
+        let result = &value
+            .as_any()
+            .downcast_ref::<UrdrValue>()
+            .ok_or("not a value of this processor")?
+            .0;
+        match assertion {
+            Assertion::Assert(expr) => self.holds(expr, result),
+            Assertion::AssertType(ty) => self.holds(&format!("$result instance of {ty}"), result),
+            Assertion::AssertEq(expr) => {
+                let expected = self.expected(expr)?;
+                Ok(match (result.as_singleton(), expected.as_singleton()) {
+                    (Some(Item::Atomic(a)), Some(Item::Atomic(b))) => compare::atomic_equal(a, b),
+                    _ => false,
+                })
+            }
+            Assertion::AssertDeepEq(expr) => Ok(compare::deep_equal(result, &self.expected(expr)?)),
+            Assertion::AssertPermutation(expr) => {
+                Ok(compare::permutation(result, &self.expected(expr)?))
+            }
+            Assertion::AssertXml { expected, .. } => {
+                // Prefixes are never compared: deep equality uses expanded names.
+                let actual = value.serialize()?;
+                let expected = parse_fragment(&expected_text(expected)?)?;
+                let actual = parse_fragment(&actual)?;
+                Ok(compare::xml_equal(&actual, &expected))
+            }
+            Assertion::SerializationMatches { expected, flags } => {
+                let actual = value.serialize()?;
+                let regex = urdr_xsd_regex::Regex::new(
+                    &expected_text(expected)?,
+                    flags.as_deref().unwrap_or(""),
+                )
+                .map_err(|e| format!("bad regex in catalog: {}", e.message()))?;
+                regex
+                    .is_match(&actual)
+                    .map_err(|e| format!("regex failed: {}", e.message()))
+            }
+            other => Err(format!("unexpected assertion {other:?}")),
+        }
+    }
+}
+
+/// Whether `spec` is an XQuery spec. Kept for callers that pick a language.
+#[must_use]
+pub fn is_xquery(spec: Spec) -> bool {
+    spec.code().starts_with("XQ")
+}

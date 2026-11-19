@@ -644,10 +644,11 @@ impl Cx<'_> {
         })
     }
 
-    fn expected(&self, el: &Element, xml: bool) -> Expected {
+    /// Expected content: a file, or the element's text. `assert-xml` text
+    /// is XML written as a string (in CDATA or escaped), never markup.
+    fn expected(&self, el: &Element) -> Expected {
         match el.attr("file") {
             Some(f) => Expected::File(self.path(f)),
-            None if xml => Expected::Inline(el.inner_xml()),
             None => Expected::Inline(el.text()),
         }
     }
@@ -687,11 +688,11 @@ impl Cx<'_> {
             },
             "assert-type" => Assertion::AssertType(el.text()),
             "assert-xml" => Assertion::AssertXml {
-                expected: self.expected(el, true),
+                expected: self.expected(el),
                 ignore_prefixes: self.bool_attr(el, "ignore-prefixes", false)?,
             },
             "serialization-matches" => Assertion::SerializationMatches {
-                expected: self.expected(el, false),
+                expected: self.expected(el),
                 flags: el.attr("flags").map(str::to_owned),
             },
             "assert-serialization-error" => {

@@ -16,6 +16,7 @@ pub mod holdout;
 pub mod report;
 pub mod run;
 pub mod spec;
+pub mod urdr;
 mod xml;
 
 use std::path::PathBuf;
@@ -32,6 +33,7 @@ pub use run::{
     TestRequest, run_case, run_catalog,
 };
 pub use spec::{Spec, spec_matches};
+pub use urdr::UrdrProcessor;
 
 /// The `w3c/qt3tests` commit this runner is pinned to.
 pub const QT3_COMMIT: &str = include_str!("../qt3-commit.txt").trim_ascii();
