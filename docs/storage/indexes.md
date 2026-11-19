@@ -110,7 +110,7 @@ field by field. The catalog stores definitions per collection
 (`Catalog::create_index`, `drop_index`, `index`, `indexes`) and builds a new
 index for the documents already in the collection in the same transaction.
 
-**Computed keys** (decision 50). Each expression runs with the target node
+**Computed keys** (decision 51). Each expression runs with the target node
 as context item, and its atomized values are cast to the field type. The
 index layer sits below the XQuery engine, so it calls a `KeyEvaluator`
 that the engine hands to the catalog with `Catalog::set_key_evaluator`.

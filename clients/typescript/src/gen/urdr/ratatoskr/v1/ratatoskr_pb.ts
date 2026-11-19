@@ -26,7 +26,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/ratatoskr/v1/ratatoskr.proto.
  */
 export const file_urdr_ratatoskr_v1_ratatoskr: GenFile = /*@__PURE__*/
-  fileDesc("CiF1cmRyL3JhdGF0b3Nrci92MS9yYXRhdG9za3IucHJvdG8SEXVyZHIucmF0YXRvc2tyLnYxIi8KD1Byb3RvY29sVmVyc2lvbhINCgVtYWpvchgBIAEoDRINCgVtaW5vchgCIAEoDSKCAQoFSGVsbG8SNAoIdmVyc2lvbnMYASADKAsyIi51cmRyLnJhdGF0b3Nrci52MS5Qcm90b2NvbFZlcnNpb24SEwoLY2xpZW50X25hbWUYAiABKAkSFgoOY2xpZW50X3ZlcnNpb24YAyABKAkSFgoObWF4X2ZyYW1lX3NpemUYBCABKA0iwQEKB1dlbGNvbWUSMwoHdmVyc2lvbhgBIAEoCzIiLnVyZHIucmF0YXRvc2tyLnYxLlByb3RvY29sVmVyc2lvbhITCgtzZXJ2ZXJfbmFtZRgCIAEoCRIWCg5zZXJ2ZXJfdmVyc2lvbhgDIAEoCRIRCglsYW5ndWFnZXMYBCADKAkSEAoIZmVhdHVyZXMYBSADKAkSFwoPYXV0aF9tZWNoYW5pc21zGAYgAygJEhYKDm1heF9mcmFtZV9zaXplGAcgASgNIjgKCUF1dGhTdGFydBIRCgltZWNoYW5pc20YASABKAkSGAoQaW5pdGlhbF9yZXNwb25zZRgCIAEoDCIdCg1BdXRoQ2hhbGxlbmdlEgwKBGRhdGEYASABKAwiHAoMQXV0aFJlc3BvbnNlEgwKBGRhdGEYASABKAwiPQoFUmVhZHkSEgoKZmluYWxfZGF0YRgBIAEoDBIMCgR1c2VyGAIgASgJEhIKCnNlc3Npb25faWQYAyABKAkiTAoHR29vZGJ5ZRIwCgZyZWFzb24YASABKA4yIC51cmRyLnJhdGF0b3Nrci52MS5Hb29kYnllUmVhc29uEg8KB21lc3NhZ2UYAiABKAkiNQoWU2VyaWFsaXphdGlvblBhcmFtZXRlchIMCgRuYW1lGAEgASgJEg0KBXZhbHVlGAIgASgJIn8KDU91dHB1dE9wdGlvbnMSLwoGbWV0aG9kGAEgASgOMh8udXJkci5yYXRhdG9za3IudjEuT3V0cHV0TWV0aG9kEj0KCnBhcmFtZXRlcnMYAiADKAsyKS51cmRyLnJhdGF0b3Nrci52MS5TZXJpYWxpemF0aW9uUGFyYW1ldGVyIjEKC1R5cGVkQXRvbWljEhEKCXR5cGVfbmFtZRgBIAEoCRIPCgdsZXhpY2FsGAIgASgJIq4BCglWYWx1ZUl0ZW0SEAoGc3RyaW5nGAEgASgJSAASEQoHaW50ZWdlchgCIAEoEkgAEhAKBmRvdWJsZRgDIAEoAUgAEhEKB2Jvb2xlYW4YBCABKAhIABIwCgZhdG9taWMYBSABKAsyHi51cmRyLnJhdGF0b3Nrci52MS5UeXBlZEF0b21pY0gAEg0KA3htbBgGIAEoCUgAEg4KBGpzb24YByABKAlIAEIGCgRraW5kIjQKBVZhbHVlEisKBWl0ZW1zGAEgAygLMhwudXJkci5yYXRhdG9za3IudjEuVmFsdWVJdGVtImYKEEV4dGVybmFsVmFyaWFibGUSFQoNbmFtZXNwYWNlX3VyaRgBIAEoCRISCgpsb2NhbF9uYW1lGAIgASgJEicKBXZhbHVlGAMgASgLMhgudXJkci5yYXRhdG9za3IudjEuVmFsdWUilAIKB0V4ZWN1dGUSDQoFcXVlcnkYASABKAkSMgoIbGFuZ3VhZ2UYAiABKA4yIC51cmRyLnJhdGF0b3Nrci52MS5RdWVyeUxhbmd1YWdlEhgKEGxhbmd1YWdlX3ZlcnNpb24YAyABKAkSNgoJdmFyaWFibGVzGAQgAygLMiMudXJkci5yYXRhdG9za3IudjEuRXh0ZXJuYWxWYXJpYWJsZRIwCgZvdXRwdXQYBSABKAsyIC51cmRyLnJhdGF0b3Nrci52MS5PdXRwdXRPcHRpb25zEhIKCnRpbWVvdXRfbXMYBiABKA0SGAoQY29udGV4dF9kYXRhYmFzZRgHIAEoCRIUCgxjb250ZXh0X3BhdGgYCCABKAkiawoKUmVzdWx0SXRlbRIpCgRraW5kGAEgASgOMhsudXJkci5yYXRhdG9za3IudjEuSXRlbUtpbmQSEQoJdHlwZV9uYW1lGAIgASgJEgwKBGRhdGEYAyABKAwSEQoJY29udGludWVkGAQgASgIIjsKC1Jlc3VsdENodW5rEiwKBWl0ZW1zGAEgAygLMh0udXJkci5yYXRhdG9za3IudjEuUmVzdWx0SXRlbSI3CglSZXN1bHRFbmQSEgoKaXRlbV9jb3VudBgBIAEoBBIWCg5lbGFwc2VkX21pY3JvcxgCIAEoBCIICgZDYW5jZWwiHgoOQ3JlYXRlRGF0YWJhc2USDAoEbmFtZRgBIAEoCSIcCgxEcm9wRGF0YWJhc2USDAoEbmFtZRgBIAEoCSIyChBDcmVhdGVDb2xsZWN0aW9uEhAKCGRhdGFiYXNlGAEgASgJEgwKBHBhdGgYAiABKAkiMAoORHJvcENvbGxlY3Rpb24SEAoIZGF0YWJhc2UYASABKAkSDAoEcGF0aBgCIAEoCSJ8Cg1TdG9yZURvY3VtZW50EhAKCGRhdGFiYXNlGAEgASgJEgwKBHBhdGgYAiABKAkSKgoEbW9kZRgDIAEoDjIcLnVyZHIucmF0YXRvc2tyLnYxLlN0b3JlTW9kZRIMCgRkYXRhGAQgASgMEhEKCWNvbnRpbnVlZBgFIAEoCCIyChBSZXRyaWV2ZURvY3VtZW50EhAKCGRhdGFiYXNlGAEgASgJEgwKBHBhdGgYAiABKAkiMAoORGVsZXRlRG9jdW1lbnQSEAoIZGF0YWJhc2UYASABKAkSDAoEcGF0aBgCIAEoCSIvCgxEb2N1bWVudERhdGESDAoEZGF0YRgBIAEoDBIRCgljb250aW51ZWQYAiABKAgiJgoMUmVzb3VyY2VEb25lEhYKDmVsYXBzZWRfbWljcm9zGAEgASgEInAKClNvdXJjZVNwYW4SEgoKbW9kdWxlX3VyaRgBIAEoCRISCgpzdGFydF9saW5lGAIgASgNEhQKDHN0YXJ0X2NvbHVtbhgDIAEoDRIQCghlbmRfbGluZRgEIAEoDRISCgplbmRfY29sdW1uGAUgASgNIo8BCgVFcnJvchIVCg1uYW1lc3BhY2VfdXJpGAEgASgJEg4KBnByZWZpeBgCIAEoCRISCgpsb2NhbF9uYW1lGAMgASgJEg8KB21lc3NhZ2UYBCABKAkSKwoEc3BhbhgFIAEoCzIdLnVyZHIucmF0YXRvc2tyLnYxLlNvdXJjZVNwYW4SDQoFZmF0YWwYBiABKAgq9QQKCUZyYW1lVHlwZRIaChZGUkFNRV9UWVBFX1VOU1BFQ0lGSUVEEAASFAoQRlJBTUVfVFlQRV9IRUxMTxABEhYKEkZSQU1FX1RZUEVfV0VMQ09NRRACEhkKFUZSQU1FX1RZUEVfQVVUSF9TVEFSVBADEh0KGUZSQU1FX1RZUEVfQVVUSF9DSEFMTEVOR0UQBBIcChhGUkFNRV9UWVBFX0FVVEhfUkVTUE9OU0UQBRIUChBGUkFNRV9UWVBFX1JFQURZEAYSFgoSRlJBTUVfVFlQRV9HT09EQllFEAcSFgoSRlJBTUVfVFlQRV9FWEVDVVRFEBASGwoXRlJBTUVfVFlQRV9SRVNVTFRfQ0hVTksQERIZChVGUkFNRV9UWVBFX1JFU1VMVF9FTkQQEhIVChFGUkFNRV9UWVBFX0NBTkNFTBATEh4KGkZSQU1FX1RZUEVfQ1JFQVRFX0RBVEFCQVNFEDASHAoYRlJBTUVfVFlQRV9EUk9QX0RBVEFCQVNFEDESIAocRlJBTUVfVFlQRV9DUkVBVEVfQ09MTEVDVElPThAyEh4KGkZSQU1FX1RZUEVfRFJPUF9DT0xMRUNUSU9OEDMSHQoZRlJBTUVfVFlQRV9TVE9SRV9ET0NVTUVOVBA0EiAKHEZSQU1FX1RZUEVfUkVUUklFVkVfRE9DVU1FTlQQNRIeChpGUkFNRV9UWVBFX0RFTEVURV9ET0NVTUVOVBA2EhwKGEZSQU1FX1RZUEVfRE9DVU1FTlRfREFUQRA3EhwKGEZSQU1FX1RZUEVfUkVTT1VSQ0VfRE9ORRA4EhQKEEZSQU1FX1RZUEVfRVJST1IQfyqrAQoNR29vZGJ5ZVJlYXNvbhIeChpHT09EQllFX1JFQVNPTl9VTlNQRUNJRklFRBAAEhkKFUdPT0RCWUVfUkVBU09OX05PUk1BTBABEhsKF0dPT0RCWUVfUkVBU09OX1NIVVRET1dOEAISHwobR09PREJZRV9SRUFTT05fSURMRV9USU1FT1VUEAMSIQodR09PREJZRV9SRUFTT05fUFJPVE9DT0xfRVJST1IQBCp9Cg1RdWVyeUxhbmd1YWdlEh4KGlFVRVJZX0xBTkdVQUdFX1VOU1BFQ0lGSUVEEAASGQoVUVVFUllfTEFOR1VBR0VfWFFVRVJZEAESGAoUUVVFUllfTEFOR1VBR0VfWFBBVEgQAhIXChNRVUVSWV9MQU5HVUFHRV9YU0xUEAMqwQEKDE91dHB1dE1ldGhvZBIdChlPVVRQVVRfTUVUSE9EX1VOU1BFQ0lGSUVEEAASFQoRT1VUUFVUX01FVEhPRF9YTUwQARIWChJPVVRQVVRfTUVUSE9EX0pTT04QAhIaChZPVVRQVVRfTUVUSE9EX0FEQVBUSVZFEAMSFgoST1VUUFVUX01FVEhPRF9URVhUEAQSFgoST1VUUFVUX01FVEhPRF9IVE1MEAUSFwoTT1VUUFVUX01FVEhPRF9YSFRNTBAGKq0CCghJdGVtS2luZBIZChVJVEVNX0tJTkRfVU5TUEVDSUZJRUQQABIWChJJVEVNX0tJTkRfRE9DVU1FTlQQARIVChFJVEVNX0tJTkRfRUxFTUVOVBACEhcKE0lURU1fS0lORF9BVFRSSUJVVEUQAxISCg5JVEVNX0tJTkRfVEVYVBAEEhUKEUlURU1fS0lORF9DT01NRU5UEAUSJAogSVRFTV9LSU5EX1BST0NFU1NJTkdfSU5TVFJVQ1RJT04QBhIXChNJVEVNX0tJTkRfTkFNRVNQQUNFEAcSFAoQSVRFTV9LSU5EX0FUT01JQxAIEhEKDUlURU1fS0lORF9NQVAQCRITCg9JVEVNX0tJTkRfQVJSQVkQChIWChJJVEVNX0tJTkRfRlVOQ1RJT04QCyptCglTdG9yZU1vZGUSGgoWU1RPUkVfTU9ERV9VTlNQRUNJRklFRBAAEhUKEVNUT1JFX01PREVfQ1JFQVRFEAESFgoSU1RPUkVfTU9ERV9SRVBMQUNFEAISFQoRU1RPUkVfTU9ERV9VUFNFUlQQA2IGcHJvdG8z");
+  fileDesc("CiF1cmRyL3JhdGF0b3Nrci92MS9yYXRhdG9za3IucHJvdG8SEXVyZHIucmF0YXRvc2tyLnYxIi8KD1Byb3RvY29sVmVyc2lvbhINCgVtYWpvchgBIAEoDRINCgVtaW5vchgCIAEoDSKCAQoFSGVsbG8SNAoIdmVyc2lvbnMYASADKAsyIi51cmRyLnJhdGF0b3Nrci52MS5Qcm90b2NvbFZlcnNpb24SEwoLY2xpZW50X25hbWUYAiABKAkSFgoOY2xpZW50X3ZlcnNpb24YAyABKAkSFgoObWF4X2ZyYW1lX3NpemUYBCABKA0iwQEKB1dlbGNvbWUSMwoHdmVyc2lvbhgBIAEoCzIiLnVyZHIucmF0YXRvc2tyLnYxLlByb3RvY29sVmVyc2lvbhITCgtzZXJ2ZXJfbmFtZRgCIAEoCRIWCg5zZXJ2ZXJfdmVyc2lvbhgDIAEoCRIRCglsYW5ndWFnZXMYBCADKAkSEAoIZmVhdHVyZXMYBSADKAkSFwoPYXV0aF9tZWNoYW5pc21zGAYgAygJEhYKDm1heF9mcmFtZV9zaXplGAcgASgNIjgKCUF1dGhTdGFydBIRCgltZWNoYW5pc20YASABKAkSGAoQaW5pdGlhbF9yZXNwb25zZRgCIAEoDCIdCg1BdXRoQ2hhbGxlbmdlEgwKBGRhdGEYASABKAwiHAoMQXV0aFJlc3BvbnNlEgwKBGRhdGEYASABKAwiPQoFUmVhZHkSEgoKZmluYWxfZGF0YRgBIAEoDBIMCgR1c2VyGAIgASgJEhIKCnNlc3Npb25faWQYAyABKAkiTAoHR29vZGJ5ZRIwCgZyZWFzb24YASABKA4yIC51cmRyLnJhdGF0b3Nrci52MS5Hb29kYnllUmVhc29uEg8KB21lc3NhZ2UYAiABKAkiNQoWU2VyaWFsaXphdGlvblBhcmFtZXRlchIMCgRuYW1lGAEgASgJEg0KBXZhbHVlGAIgASgJIn8KDU91dHB1dE9wdGlvbnMSLwoGbWV0aG9kGAEgASgOMh8udXJkci5yYXRhdG9za3IudjEuT3V0cHV0TWV0aG9kEj0KCnBhcmFtZXRlcnMYAiADKAsyKS51cmRyLnJhdGF0b3Nrci52MS5TZXJpYWxpemF0aW9uUGFyYW1ldGVyIjEKC1R5cGVkQXRvbWljEhEKCXR5cGVfbmFtZRgBIAEoCRIPCgdsZXhpY2FsGAIgASgJIq4BCglWYWx1ZUl0ZW0SEAoGc3RyaW5nGAEgASgJSAASEQoHaW50ZWdlchgCIAEoEkgAEhAKBmRvdWJsZRgDIAEoAUgAEhEKB2Jvb2xlYW4YBCABKAhIABIwCgZhdG9taWMYBSABKAsyHi51cmRyLnJhdGF0b3Nrci52MS5UeXBlZEF0b21pY0gAEg0KA3htbBgGIAEoCUgAEg4KBGpzb24YByABKAlIAEIGCgRraW5kIjQKBVZhbHVlEisKBWl0ZW1zGAEgAygLMhwudXJkci5yYXRhdG9za3IudjEuVmFsdWVJdGVtImYKEEV4dGVybmFsVmFyaWFibGUSFQoNbmFtZXNwYWNlX3VyaRgBIAEoCRISCgpsb2NhbF9uYW1lGAIgASgJEicKBXZhbHVlGAMgASgLMhgudXJkci5yYXRhdG9za3IudjEuVmFsdWUilAIKB0V4ZWN1dGUSDQoFcXVlcnkYASABKAkSMgoIbGFuZ3VhZ2UYAiABKA4yIC51cmRyLnJhdGF0b3Nrci52MS5RdWVyeUxhbmd1YWdlEhgKEGxhbmd1YWdlX3ZlcnNpb24YAyABKAkSNgoJdmFyaWFibGVzGAQgAygLMiMudXJkci5yYXRhdG9za3IudjEuRXh0ZXJuYWxWYXJpYWJsZRIwCgZvdXRwdXQYBSABKAsyIC51cmRyLnJhdGF0b3Nrci52MS5PdXRwdXRPcHRpb25zEhIKCnRpbWVvdXRfbXMYBiABKA0SGAoQY29udGV4dF9kYXRhYmFzZRgHIAEoCRIUCgxjb250ZXh0X3BhdGgYCCABKAkiawoKUmVzdWx0SXRlbRIpCgRraW5kGAEgASgOMhsudXJkci5yYXRhdG9za3IudjEuSXRlbUtpbmQSEQoJdHlwZV9uYW1lGAIgASgJEgwKBGRhdGEYAyABKAwSEQoJY29udGludWVkGAQgASgIIjsKC1Jlc3VsdENodW5rEiwKBWl0ZW1zGAEgAygLMh0udXJkci5yYXRhdG9za3IudjEuUmVzdWx0SXRlbSI3CglSZXN1bHRFbmQSEgoKaXRlbV9jb3VudBgBIAEoBBIWCg5lbGFwc2VkX21pY3JvcxgCIAEoBCIICgZDYW5jZWwiHgoOQ3JlYXRlRGF0YWJhc2USDAoEbmFtZRgBIAEoCSIcCgxEcm9wRGF0YWJhc2USDAoEbmFtZRgBIAEoCSIyChBDcmVhdGVDb2xsZWN0aW9uEhAKCGRhdGFiYXNlGAEgASgJEgwKBHBhdGgYAiABKAkiMAoORHJvcENvbGxlY3Rpb24SEAoIZGF0YWJhc2UYASABKAkSDAoEcGF0aBgCIAEoCSJ8Cg1TdG9yZURvY3VtZW50EhAKCGRhdGFiYXNlGAEgASgJEgwKBHBhdGgYAiABKAkSKgoEbW9kZRgDIAEoDjIcLnVyZHIucmF0YXRvc2tyLnYxLlN0b3JlTW9kZRIMCgRkYXRhGAQgASgMEhEKCWNvbnRpbnVlZBgFIAEoCCIyChBSZXRyaWV2ZURvY3VtZW50EhAKCGRhdGFiYXNlGAEgASgJEgwKBHBhdGgYAiABKAkiMAoORGVsZXRlRG9jdW1lbnQSEAoIZGF0YWJhc2UYASABKAkSDAoEcGF0aBgCIAEoCSIvCgxEb2N1bWVudERhdGESDAoEZGF0YRgBIAEoDBIRCgljb250aW51ZWQYAiABKAgiJgoMUmVzb3VyY2VEb25lEhYKDmVsYXBzZWRfbWljcm9zGAEgASgEIlsKD1NjcmFtQ3JlZGVudGlhbBISCgppdGVyYXRpb25zGAEgASgNEgwKBHNhbHQYAiABKAwSEgoKc3RvcmVkX2tleRgDIAEoDBISCgpzZXJ2ZXJfa2V5GAQgASgMIlIKCkNyZWF0ZVVzZXISDAoEbmFtZRgBIAEoCRI2CgpjcmVkZW50aWFsGAIgASgLMiIudXJkci5yYXRhdG9za3IudjEuU2NyYW1DcmVkZW50aWFsIhgKCERyb3BVc2VyEgwKBG5hbWUYASABKAkiVQoNU2V0Q3JlZGVudGlhbBIMCgRuYW1lGAEgASgJEjYKCmNyZWRlbnRpYWwYAiABKAsyIi51cmRyLnJhdGF0b3Nrci52MS5TY3JhbUNyZWRlbnRpYWwiGgoKQ3JlYXRlUm9sZRIMCgRuYW1lGAEgASgJIhgKCERyb3BSb2xlEgwKBG5hbWUYASABKAkiJQoHQWRkUm9sZRIMCgR1c2VyGAEgASgJEgwKBHJvbGUYAiABKAkiKAoKUmVtb3ZlUm9sZRIMCgR1c2VyGAEgASgJEgwKBHJvbGUYAiABKAkiaAoPUGVybWlzc2lvbkdyYW50Ei8KCXByaXZpbGVnZRgBIAEoDjIcLnVyZHIucmF0YXRvc2tyLnYxLlByaXZpbGVnZRIQCghkYXRhYmFzZRgCIAEoCRISCgpjb2xsZWN0aW9uGAMgASgJImQKBUdyYW50EjEKBWdyYW50GAEgASgLMiIudXJkci5yYXRhdG9za3IudjEuUGVybWlzc2lvbkdyYW50Eg4KBHJvbGUYAiABKAlIABIOCgR1c2VyGAMgASgJSABCCAoGaG9sZGVyImUKBlJldm9rZRIxCgVncmFudBgBIAEoCzIiLnVyZHIucmF0YXRvc2tyLnYxLlBlcm1pc3Npb25HcmFudBIOCgRyb2xlGAIgASgJSAASDgoEdXNlchgDIAEoCUgAQggKBmhvbGRlciILCglMaXN0VXNlcnMiWwoIVXNlckluZm8SDAoEbmFtZRgBIAEoCRINCgVyb2xlcxgCIAMoCRIyCgZncmFudHMYAyADKAsyIi51cmRyLnJhdGF0b3Nrci52MS5QZXJtaXNzaW9uR3JhbnQiNgoIVXNlckxpc3QSKgoFdXNlcnMYASADKAsyGy51cmRyLnJhdGF0b3Nrci52MS5Vc2VySW5mbyILCglMaXN0Um9sZXMiTAoIUm9sZUluZm8SDAoEbmFtZRgBIAEoCRIyCgZncmFudHMYAiADKAsyIi51cmRyLnJhdGF0b3Nrci52MS5QZXJtaXNzaW9uR3JhbnQiNgoIUm9sZUxpc3QSKgoFcm9sZXMYASADKAsyGy51cmRyLnJhdGF0b3Nrci52MS5Sb2xlSW5mbyJwCgpTb3VyY2VTcGFuEhIKCm1vZHVsZV91cmkYASABKAkSEgoKc3RhcnRfbGluZRgCIAEoDRIUCgxzdGFydF9jb2x1bW4YAyABKA0SEAoIZW5kX2xpbmUYBCABKA0SEgoKZW5kX2NvbHVtbhgFIAEoDSKPAQoFRXJyb3ISFQoNbmFtZXNwYWNlX3VyaRgBIAEoCRIOCgZwcmVmaXgYAiABKAkSEgoKbG9jYWxfbmFtZRgDIAEoCRIPCgdtZXNzYWdlGAQgASgJEisKBHNwYW4YBSABKAsyHS51cmRyLnJhdGF0b3Nrci52MS5Tb3VyY2VTcGFuEg0KBWZhdGFsGAYgASgIKswHCglGcmFtZVR5cGUSGgoWRlJBTUVfVFlQRV9VTlNQRUNJRklFRBAAEhQKEEZSQU1FX1RZUEVfSEVMTE8QARIWChJGUkFNRV9UWVBFX1dFTENPTUUQAhIZChVGUkFNRV9UWVBFX0FVVEhfU1RBUlQQAxIdChlGUkFNRV9UWVBFX0FVVEhfQ0hBTExFTkdFEAQSHAoYRlJBTUVfVFlQRV9BVVRIX1JFU1BPTlNFEAUSFAoQRlJBTUVfVFlQRV9SRUFEWRAGEhYKEkZSQU1FX1RZUEVfR09PREJZRRAHEhYKEkZSQU1FX1RZUEVfRVhFQ1VURRAQEhsKF0ZSQU1FX1RZUEVfUkVTVUxUX0NIVU5LEBESGQoVRlJBTUVfVFlQRV9SRVNVTFRfRU5EEBISFQoRRlJBTUVfVFlQRV9DQU5DRUwQExIeChpGUkFNRV9UWVBFX0NSRUFURV9EQVRBQkFTRRAwEhwKGEZSQU1FX1RZUEVfRFJPUF9EQVRBQkFTRRAxEiAKHEZSQU1FX1RZUEVfQ1JFQVRFX0NPTExFQ1RJT04QMhIeChpGUkFNRV9UWVBFX0RST1BfQ09MTEVDVElPThAzEh0KGUZSQU1FX1RZUEVfU1RPUkVfRE9DVU1FTlQQNBIgChxGUkFNRV9UWVBFX1JFVFJJRVZFX0RPQ1VNRU5UEDUSHgoaRlJBTUVfVFlQRV9ERUxFVEVfRE9DVU1FTlQQNhIcChhGUkFNRV9UWVBFX0RPQ1VNRU5UX0RBVEEQNxIcChhGUkFNRV9UWVBFX1JFU09VUkNFX0RPTkUQOBIaChZGUkFNRV9UWVBFX0NSRUFURV9VU0VSEEASGAoURlJBTUVfVFlQRV9EUk9QX1VTRVIQQRIdChlGUkFNRV9UWVBFX1NFVF9DUkVERU5USUFMEEISGgoWRlJBTUVfVFlQRV9DUkVBVEVfUk9MRRBDEhgKFEZSQU1FX1RZUEVfRFJPUF9ST0xFEEQSFwoTRlJBTUVfVFlQRV9BRERfUk9MRRBFEhoKFkZSQU1FX1RZUEVfUkVNT1ZFX1JPTEUQRhIUChBGUkFNRV9UWVBFX0dSQU5UEEcSFQoRRlJBTUVfVFlQRV9SRVZPS0UQSBIZChVGUkFNRV9UWVBFX0xJU1RfVVNFUlMQSRIYChRGUkFNRV9UWVBFX1VTRVJfTElTVBBKEhkKFUZSQU1FX1RZUEVfTElTVF9ST0xFUxBLEhgKFEZSQU1FX1RZUEVfUk9MRV9MSVNUEEwSFAoQRlJBTUVfVFlQRV9FUlJPUhB/KqsBCg1Hb29kYnllUmVhc29uEh4KGkdPT0RCWUVfUkVBU09OX1VOU1BFQ0lGSUVEEAASGQoVR09PREJZRV9SRUFTT05fTk9STUFMEAESGwoXR09PREJZRV9SRUFTT05fU0hVVERPV04QAhIfChtHT09EQllFX1JFQVNPTl9JRExFX1RJTUVPVVQQAxIhCh1HT09EQllFX1JFQVNPTl9QUk9UT0NPTF9FUlJPUhAEKn0KDVF1ZXJ5TGFuZ3VhZ2USHgoaUVVFUllfTEFOR1VBR0VfVU5TUEVDSUZJRUQQABIZChVRVUVSWV9MQU5HVUFHRV9YUVVFUlkQARIYChRRVUVSWV9MQU5HVUFHRV9YUEFUSBACEhcKE1FVRVJZX0xBTkdVQUdFX1hTTFQQAyrBAQoMT3V0cHV0TWV0aG9kEh0KGU9VVFBVVF9NRVRIT0RfVU5TUEVDSUZJRUQQABIVChFPVVRQVVRfTUVUSE9EX1hNTBABEhYKEk9VVFBVVF9NRVRIT0RfSlNPThACEhoKFk9VVFBVVF9NRVRIT0RfQURBUFRJVkUQAxIWChJPVVRQVVRfTUVUSE9EX1RFWFQQBBIWChJPVVRQVVRfTUVUSE9EX0hUTUwQBRIXChNPVVRQVVRfTUVUSE9EX1hIVE1MEAYqrQIKCEl0ZW1LaW5kEhkKFUlURU1fS0lORF9VTlNQRUNJRklFRBAAEhYKEklURU1fS0lORF9ET0NVTUVOVBABEhUKEUlURU1fS0lORF9FTEVNRU5UEAISFwoTSVRFTV9LSU5EX0FUVFJJQlVURRADEhIKDklURU1fS0lORF9URVhUEAQSFQoRSVRFTV9LSU5EX0NPTU1FTlQQBRIkCiBJVEVNX0tJTkRfUFJPQ0VTU0lOR19JTlNUUlVDVElPThAGEhcKE0lURU1fS0lORF9OQU1FU1BBQ0UQBxIUChBJVEVNX0tJTkRfQVRPTUlDEAgSEQoNSVRFTV9LSU5EX01BUBAJEhMKD0lURU1fS0lORF9BUlJBWRAKEhYKEklURU1fS0lORF9GVU5DVElPThALKm0KCVN0b3JlTW9kZRIaChZTVE9SRV9NT0RFX1VOU1BFQ0lGSUVEEAASFQoRU1RPUkVfTU9ERV9DUkVBVEUQARIWChJTVE9SRV9NT0RFX1JFUExBQ0UQAhIVChFTVE9SRV9NT0RFX1VQU0VSVBADKqABCglQcml2aWxlZ2USGQoVUFJJVklMRUdFX1VOU1BFQ0lGSUVEEAASEgoOUFJJVklMRUdFX1JFQUQQARITCg9QUklWSUxFR0VfV1JJVEUQAhIUChBQUklWSUxFR0VfTUFOQUdFEAMSHQoZUFJJVklMRUdFX0NSRUFURV9EQVRBQkFTRRAEEhoKFlBSSVZJTEVHRV9NQU5BR0VfVVNFUlMQBWIGcHJvdG8z");
 
 /**
  * @generated from message urdr.ratatoskr.v1.ProtocolVersion
@@ -895,6 +895,433 @@ export const ResourceDoneSchema: GenMessage<ResourceDone> = /*@__PURE__*/
   messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 27);
 
 /**
+ * A SCRAM-SHA-256 credential (RFC 5802, RFC 7677), computed by the client
+ * from the new password so the server never sees the password itself:
+ * SaltedPassword = Hi(password, salt, iterations),
+ * StoredKey = SHA-256(HMAC(SaltedPassword, "Client Key")),
+ * ServerKey = HMAC(SaltedPassword, "Server Key"). The password is
+ * normalized with SASLprep first, as at login. The server refuses
+ * (urdr:RES0003) fewer than 4096 iterations, a salt shorter than 16 bytes
+ * or keys that are not 32 bytes long. Clients SHOULD refuse passwords
+ * shorter than 8 characters; the server cannot check this.
+ *
+ * @generated from message urdr.ratatoskr.v1.ScramCredential
+ */
+export type ScramCredential = Message<"urdr.ratatoskr.v1.ScramCredential"> & {
+  /**
+   * @generated from field: uint32 iterations = 1;
+   */
+  iterations: number;
+
+  /**
+   * @generated from field: bytes salt = 2;
+   */
+  salt: Uint8Array;
+
+  /**
+   * @generated from field: bytes stored_key = 3;
+   */
+  storedKey: Uint8Array;
+
+  /**
+   * @generated from field: bytes server_key = 4;
+   */
+  serverKey: Uint8Array;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.ScramCredential.
+ * Use `create(ScramCredentialSchema)` to create a new message.
+ */
+export const ScramCredentialSchema: GenMessage<ScramCredential> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 28);
+
+/**
+ * Creates a user with the given credential, no roles and no grants. Fails
+ * with urdr:RES0002 if the user exists.
+ *
+ * @generated from message urdr.ratatoskr.v1.CreateUser
+ */
+export type CreateUser = Message<"urdr.ratatoskr.v1.CreateUser"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from field: urdr.ratatoskr.v1.ScramCredential credential = 2;
+   */
+  credential?: ScramCredential | undefined;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.CreateUser.
+ * Use `create(CreateUserSchema)` to create a new message.
+ */
+export const CreateUserSchema: GenMessage<CreateUser> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 29);
+
+/**
+ * Drops a user. Fails with urdr:RES0001 if the user does not exist.
+ *
+ * @generated from message urdr.ratatoskr.v1.DropUser
+ */
+export type DropUser = Message<"urdr.ratatoskr.v1.DropUser"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.DropUser.
+ * Use `create(DropUserSchema)` to create a new message.
+ */
+export const DropUserSchema: GenMessage<DropUser> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 30);
+
+/**
+ * Replaces a user's credential: a new password. Any user may change their
+ * own; changing another user's needs `manage-users`.
+ *
+ * @generated from message urdr.ratatoskr.v1.SetCredential
+ */
+export type SetCredential = Message<"urdr.ratatoskr.v1.SetCredential"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from field: urdr.ratatoskr.v1.ScramCredential credential = 2;
+   */
+  credential?: ScramCredential | undefined;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.SetCredential.
+ * Use `create(SetCredentialSchema)` to create a new message.
+ */
+export const SetCredentialSchema: GenMessage<SetCredential> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 31);
+
+/**
+ * Creates a role with no grants. Fails with urdr:RES0002 if it exists.
+ *
+ * @generated from message urdr.ratatoskr.v1.CreateRole
+ */
+export type CreateRole = Message<"urdr.ratatoskr.v1.CreateRole"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.CreateRole.
+ * Use `create(CreateRoleSchema)` to create a new message.
+ */
+export const CreateRoleSchema: GenMessage<CreateRole> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 32);
+
+/**
+ * Drops a role, taking it from every user who has it.
+ *
+ * @generated from message urdr.ratatoskr.v1.DropRole
+ */
+export type DropRole = Message<"urdr.ratatoskr.v1.DropRole"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.DropRole.
+ * Use `create(DropRoleSchema)` to create a new message.
+ */
+export const DropRoleSchema: GenMessage<DropRole> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 33);
+
+/**
+ * Gives a user a role. Giving a role the user has is not an error.
+ *
+ * @generated from message urdr.ratatoskr.v1.AddRole
+ */
+export type AddRole = Message<"urdr.ratatoskr.v1.AddRole"> & {
+  /**
+   * @generated from field: string user = 1;
+   */
+  user: string;
+
+  /**
+   * @generated from field: string role = 2;
+   */
+  role: string;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.AddRole.
+ * Use `create(AddRoleSchema)` to create a new message.
+ */
+export const AddRoleSchema: GenMessage<AddRole> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 34);
+
+/**
+ * Takes a role from a user. Fails with urdr:RES0001 if the user does not
+ * have it.
+ *
+ * @generated from message urdr.ratatoskr.v1.RemoveRole
+ */
+export type RemoveRole = Message<"urdr.ratatoskr.v1.RemoveRole"> & {
+  /**
+   * @generated from field: string user = 1;
+   */
+  user: string;
+
+  /**
+   * @generated from field: string role = 2;
+   */
+  role: string;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.RemoveRole.
+ * Use `create(RemoveRoleSchema)` to create a new message.
+ */
+export const RemoveRoleSchema: GenMessage<RemoveRole> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 35);
+
+/**
+ * One privilege on one scope. Server privileges leave `database` and
+ * `collection` empty. Database privileges name a `database` and, to apply
+ * to one collection and everything under it, a `collection` path. Any
+ * other combination fails with urdr:RES0003.
+ *
+ * @generated from message urdr.ratatoskr.v1.PermissionGrant
+ */
+export type PermissionGrant = Message<"urdr.ratatoskr.v1.PermissionGrant"> & {
+  /**
+   * @generated from field: urdr.ratatoskr.v1.Privilege privilege = 1;
+   */
+  privilege: Privilege;
+
+  /**
+   * @generated from field: string database = 2;
+   */
+  database: string;
+
+  /**
+   * @generated from field: string collection = 3;
+   */
+  collection: string;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.PermissionGrant.
+ * Use `create(PermissionGrantSchema)` to create a new message.
+ */
+export const PermissionGrantSchema: GenMessage<PermissionGrant> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 36);
+
+/**
+ * Adds a grant to a role, or to a user as a grant of their own. Granting
+ * what the holder has is not an error.
+ *
+ * @generated from message urdr.ratatoskr.v1.Grant
+ */
+export type Grant = Message<"urdr.ratatoskr.v1.Grant"> & {
+  /**
+   * @generated from field: urdr.ratatoskr.v1.PermissionGrant grant = 1;
+   */
+  grant?: PermissionGrant | undefined;
+
+  /**
+   * @generated from oneof urdr.ratatoskr.v1.Grant.holder
+   */
+  holder: {
+    /**
+     * @generated from field: string role = 2;
+     */
+    value: string;
+    case: "role";
+  } | {
+    /**
+     * @generated from field: string user = 3;
+     */
+    value: string;
+    case: "user";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.Grant.
+ * Use `create(GrantSchema)` to create a new message.
+ */
+export const GrantSchema: GenMessage<Grant> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 37);
+
+/**
+ * Removes a grant from a role or a user's own grants. Revoking what the
+ * holder does not have is not an error.
+ *
+ * @generated from message urdr.ratatoskr.v1.Revoke
+ */
+export type Revoke = Message<"urdr.ratatoskr.v1.Revoke"> & {
+  /**
+   * @generated from field: urdr.ratatoskr.v1.PermissionGrant grant = 1;
+   */
+  grant?: PermissionGrant | undefined;
+
+  /**
+   * @generated from oneof urdr.ratatoskr.v1.Revoke.holder
+   */
+  holder: {
+    /**
+     * @generated from field: string role = 2;
+     */
+    value: string;
+    case: "role";
+  } | {
+    /**
+     * @generated from field: string user = 3;
+     */
+    value: string;
+    case: "user";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.Revoke.
+ * Use `create(RevokeSchema)` to create a new message.
+ */
+export const RevokeSchema: GenMessage<Revoke> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 38);
+
+/**
+ * Asks for every user. The server answers with one or more UserList frames,
+ * then ResourceDone.
+ *
+ * @generated from message urdr.ratatoskr.v1.ListUsers
+ */
+export type ListUsers = Message<"urdr.ratatoskr.v1.ListUsers"> & {
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.ListUsers.
+ * Use `create(ListUsersSchema)` to create a new message.
+ */
+export const ListUsersSchema: GenMessage<ListUsers> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 39);
+
+/**
+ * @generated from message urdr.ratatoskr.v1.UserInfo
+ */
+export type UserInfo = Message<"urdr.ratatoskr.v1.UserInfo"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from field: repeated string roles = 2;
+   */
+  roles: string[];
+
+  /**
+   * Grants of the user's own, outside any role.
+   *
+   * @generated from field: repeated urdr.ratatoskr.v1.PermissionGrant grants = 3;
+   */
+  grants: PermissionGrant[];
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.UserInfo.
+ * Use `create(UserInfoSchema)` to create a new message.
+ */
+export const UserInfoSchema: GenMessage<UserInfo> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 40);
+
+/**
+ * Users in name order, the built-in "admin" first. A long list may be split
+ * over several frames; the client concatenates them.
+ *
+ * @generated from message urdr.ratatoskr.v1.UserList
+ */
+export type UserList = Message<"urdr.ratatoskr.v1.UserList"> & {
+  /**
+   * @generated from field: repeated urdr.ratatoskr.v1.UserInfo users = 1;
+   */
+  users: UserInfo[];
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.UserList.
+ * Use `create(UserListSchema)` to create a new message.
+ */
+export const UserListSchema: GenMessage<UserList> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 41);
+
+/**
+ * Asks for every role. The server answers with one or more RoleList frames,
+ * then ResourceDone.
+ *
+ * @generated from message urdr.ratatoskr.v1.ListRoles
+ */
+export type ListRoles = Message<"urdr.ratatoskr.v1.ListRoles"> & {
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.ListRoles.
+ * Use `create(ListRolesSchema)` to create a new message.
+ */
+export const ListRolesSchema: GenMessage<ListRoles> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 42);
+
+/**
+ * @generated from message urdr.ratatoskr.v1.RoleInfo
+ */
+export type RoleInfo = Message<"urdr.ratatoskr.v1.RoleInfo"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from field: repeated urdr.ratatoskr.v1.PermissionGrant grants = 2;
+   */
+  grants: PermissionGrant[];
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.RoleInfo.
+ * Use `create(RoleInfoSchema)` to create a new message.
+ */
+export const RoleInfoSchema: GenMessage<RoleInfo> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 43);
+
+/**
+ * Roles in name order, without the built-in "admin" role. A long list may be
+ * split over several frames; the client concatenates them.
+ *
+ * @generated from message urdr.ratatoskr.v1.RoleList
+ */
+export type RoleList = Message<"urdr.ratatoskr.v1.RoleList"> & {
+  /**
+   * @generated from field: repeated urdr.ratatoskr.v1.RoleInfo roles = 1;
+   */
+  roles: RoleInfo[];
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.RoleList.
+ * Use `create(RoleListSchema)` to create a new message.
+ */
+export const RoleListSchema: GenMessage<RoleList> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 44);
+
+/**
  * A position range in query source. Lines and columns start at 1; columns
  * count Unicode code points. An all-zero span means "unknown".
  *
@@ -934,7 +1361,7 @@ export type SourceSpan = Message<"urdr.ratatoskr.v1.SourceSpan"> & {
  * Use `create(SourceSpanSchema)` to create a new message.
  */
 export const SourceSpanSchema: GenMessage<SourceSpan> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 28);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 45);
 
 /**
  * Ends a request (request id > 0) or reports a connection-level problem
@@ -993,7 +1420,7 @@ export type Error = Message<"urdr.ratatoskr.v1.Error"> & {
  * Use `create(ErrorSchema)` to create a new message.
  */
 export const ErrorSchema: GenMessage<Error> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 29);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 46);
 
 /**
  * The value of the frame header's type byte. Values fit in a u8.
@@ -1151,6 +1578,99 @@ export enum FrameType {
    * @generated from enum value: FRAME_TYPE_RESOURCE_DONE = 56;
    */
   RESOURCE_DONE = 56,
+
+  /**
+   * Users, roles and grants (request id chosen by the client).
+   *
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_CREATE_USER = 64;
+   */
+  CREATE_USER = 64,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_DROP_USER = 65;
+   */
+  DROP_USER = 65,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_SET_CREDENTIAL = 66;
+   */
+  SET_CREDENTIAL = 66,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_CREATE_ROLE = 67;
+   */
+  CREATE_ROLE = 67,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_DROP_ROLE = 68;
+   */
+  DROP_ROLE = 68,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_ADD_ROLE = 69;
+   */
+  ADD_ROLE = 69,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_REMOVE_ROLE = 70;
+   */
+  REMOVE_ROLE = 70,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_GRANT = 71;
+   */
+  GRANT = 71,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_REVOKE = 72;
+   */
+  REVOKE = 72,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_LIST_USERS = 73;
+   */
+  LIST_USERS = 73,
+
+  /**
+   * server -> client
+   *
+   * @generated from enum value: FRAME_TYPE_USER_LIST = 74;
+   */
+  USER_LIST = 74,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_LIST_ROLES = 75;
+   */
+  LIST_ROLES = 75,
+
+  /**
+   * server -> client
+   *
+   * @generated from enum value: FRAME_TYPE_ROLE_LIST = 76;
+   */
+  ROLE_LIST = 76,
 
   /**
    * server -> client
@@ -1402,4 +1922,57 @@ export enum StoreMode {
  */
 export const StoreModeSchema: GenEnum<StoreMode> = /*@__PURE__*/
   enumDesc(file_urdr_ratatoskr_v1_ratatoskr, 5);
+
+/**
+ * @generated from enum urdr.ratatoskr.v1.Privilege
+ */
+export enum Privilege {
+  /**
+   * @generated from enum value: PRIVILEGE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * On a database or collection: fetch and query documents.
+   *
+   * @generated from enum value: PRIVILEGE_READ = 1;
+   */
+  READ = 1,
+
+  /**
+   * On a database or collection: also store and delete documents.
+   *
+   * @generated from enum value: PRIVILEGE_WRITE = 2;
+   */
+  WRITE = 2,
+
+  /**
+   * On a database or collection: also create and drop collections, and on
+   * a database, drop it.
+   *
+   * @generated from enum value: PRIVILEGE_MANAGE = 3;
+   */
+  MANAGE = 3,
+
+  /**
+   * On the server: create databases.
+   *
+   * @generated from enum value: PRIVILEGE_CREATE_DATABASE = 4;
+   */
+  CREATE_DATABASE = 4,
+
+  /**
+   * On the server: create, change and drop users and roles, and grant and
+   * revoke.
+   *
+   * @generated from enum value: PRIVILEGE_MANAGE_USERS = 5;
+   */
+  MANAGE_USERS = 5,
+}
+
+/**
+ * Describes the enum urdr.ratatoskr.v1.Privilege.
+ */
+export const PrivilegeSchema: GenEnum<Privilege> = /*@__PURE__*/
+  enumDesc(file_urdr_ratatoskr_v1_ratatoskr, 6);
 

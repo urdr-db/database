@@ -1,4 +1,4 @@
-//! Declared range indexes (P1-14c, decisions 24 and 50).
+//! Declared range indexes (P1-14c, decisions 24 and 51).
 //!
 //! A declared index picks target nodes with a path (`//entry`) and computes
 //! one or more typed key fields for each, each from an XQuery expression
