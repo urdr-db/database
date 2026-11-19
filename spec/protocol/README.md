@@ -57,9 +57,22 @@ Frame types:
 | 54 | `DeleteDocument` | client → server | client-chosen, non-zero |
 | 55 | `DocumentData` | either | that of the `StoreDocument` or `RetrieveDocument` |
 | 56 | `ResourceDone` | server → client | that of the resource request |
+| 64 | `CreateUser` | client → server | client-chosen, non-zero |
+| 65 | `DropUser` | client → server | client-chosen, non-zero |
+| 66 | `SetCredential` | client → server | client-chosen, non-zero |
+| 67 | `CreateRole` | client → server | client-chosen, non-zero |
+| 68 | `DropRole` | client → server | client-chosen, non-zero |
+| 69 | `AddRole` | client → server | client-chosen, non-zero |
+| 70 | `RemoveRole` | client → server | client-chosen, non-zero |
+| 71 | `Grant` | client → server | client-chosen, non-zero |
+| 72 | `Revoke` | client → server | client-chosen, non-zero |
+| 73 | `ListUsers` | client → server | client-chosen, non-zero |
+| 74 | `UserList` | server → client | that of the `ListUsers` |
+| 75 | `ListRoles` | client → server | client-chosen, non-zero |
+| 76 | `RoleList` | server → client | that of the `ListRoles` |
 | 127 | `Error` | server → client | that of the failed request, or 0 |
 
-Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 57–63 (more resource messages: listing, binary resources, metadata), 64–95 (admin) and 96–111 (change streams) are reserved for later packages.
+Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 57–63 (more resource messages: listing, binary resources, metadata), 77–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
 
 A receiver MUST treat these as protocol errors: a length below 6, an unknown type, a set flag, a payload that does not decode as the message for its type, and a payload larger than the limit it announced.
 
@@ -144,6 +157,31 @@ Each resource request runs in its own transaction, committed before the server a
 - **Storing.** `StoreDocument.data` carries the document's bytes exactly as they are to be stored. `mode` chooses between create only, replace only, and create-or-replace (the default). If the document does not fit in one frame, `StoreDocument` carries the first piece with `continued = true`, and `DocumentData` frames with the same request id carry the rest, the last one with `continued = false`. The client MUST NOT send other frames for that request id in between. The server parses the whole document under the same security limits as any stored document (architecture invariant 16) and stores nothing if it is not well-formed.
 - **Retrieving.** The server sends the document exactly as stored (architecture invariant 21), in `DocumentData` pieces no larger than the client's frame limit, the last with `continued = false`.
 
+## 4b. Users, roles and grants
+
+Users log in (§3). A **role** is a named set of grants, and a user may do whatever any of their roles allows, plus whatever their own grants allow. A **grant** gives one privilege on one scope:
+
+| Scope | `PermissionGrant` fields | Privileges |
+| --- | --- | --- |
+| the server | `database` and `collection` empty | `CREATE_DATABASE`, `MANAGE_USERS` |
+| a database | `database` set, `collection` empty | `READ`, `WRITE`, `MANAGE` |
+| a collection and everything under it | both set | `READ`, `WRITE`, `MANAGE` |
+
+`MANAGE` includes `WRITE`, which includes `READ`. A user who creates a database gets `MANAGE` on it as a grant of their own. Dropping a database or collection removes every grant on it. The built-in user `admin` and role `admin` allow everything and cannot be dropped or changed through these messages.
+
+Every message below needs the `MANAGE_USERS` privilege, except `SetCredential` for the caller's own name. Each one runs as a request like those in §4a and ends with exactly one `ResourceDone` or `Error`. A change is saved before `ResourceDone` and applies at once to every connection, including the next request of a user who is already logged in.
+
+| Request | Answer on success |
+| --- | --- |
+| `CreateUser`, `DropUser`, `SetCredential`, `CreateRole`, `DropRole`, `AddRole`, `RemoveRole`, `Grant`, `Revoke` | `ResourceDone` |
+| `ListUsers` | one or more `UserList`, then `ResourceDone` |
+| `ListRoles` | one or more `RoleList`, then `ResourceDone` |
+
+- **Passwords never travel.** `CreateUser` and `SetCredential` carry a `ScramCredential`: the salt, iteration count, `StoredKey` and `ServerKey` that the client derives from the new password, exactly as RFC 5802 defines them (with SASLprep, as at login). The server stores these and never sees the password (decision 50). The server refuses, with `urdr:RES0003`, fewer than 4096 iterations, a salt shorter than 16 bytes, or keys that are not 32 bytes. Clients SHOULD use a fresh random salt of at least 16 bytes and SHOULD refuse passwords shorter than 8 characters. The server cannot check password length itself.
+- **Grants** go to a role or, with `holder` set to `user`, to a user directly. Granting what the holder already has, or revoking what it does not have, is not an error.
+- **Names** of users and roles are 1–64 bytes of letters, digits, `_`, `-`, `.` and `@`. Any other name is refused with `urdr:RES0003`, as is an attempt to change the built-in `admin` user or role.
+- **Lists** come in name order. Only the user list includes the built-in `admin`, which comes first. A long list may be split over several frames, and the client concatenates them.
+
 ## 5. Errors
 
 `Error` carries the error code as a namespace URI, a conventional prefix and a local name, plus a message, an optional source span and a `fatal` flag.
@@ -162,9 +200,9 @@ Each resource request runs in its own transaction, committed before the server a
 | `urdr:AUTH0002` | Mechanism not offered | yes |
 | `urdr:CANC0001` | Request cancelled by the client | no |
 | `urdr:TIME0001` | Request exceeded its time limit | no |
-| `urdr:RES0001` | Database, collection or document not found | no |
-| `urdr:RES0002` | Database, collection or document already exists | no |
-| `urdr:RES0003` | Invalid database, collection or document name | no |
+| `urdr:RES0001` | Database, collection, document, user or role not found | no |
+| `urdr:RES0002` | Database, collection, document, user or role already exists | no |
+| `urdr:RES0003` | Invalid name or credential, or an attempt to change the built-in administrator | no |
 | `urdr:DOC0001` | Document is not well-formed XML or breaks a parser limit | no |
 | `urdr:PERM0001` | The user lacks the permission for this operation | no |
 | `urdr:NIMP0001` | The query or request uses a feature not implemented in this server build | no |
