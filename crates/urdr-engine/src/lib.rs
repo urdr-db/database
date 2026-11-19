@@ -15,6 +15,11 @@
 //! queries on the evaluator as far as it goes (P1-03); unsupported
 //! constructs fail with `urdr:NIMP0001`.
 //!
+//! [`Session::create_index`] declares a range index on a collection; its
+//! key expressions run on the XQuery evaluator (decision 51), and queries
+//! with that collection's documents as context use it where its answer is
+//! exact (decision 56).
+//!
 //! Every operation is checked against the users, roles and grants in an
 //! [`AccessControl`] (P1-21, decision 46); a refused one fails with
 //! `urdr:PERM0001`. Sessions with [`ServerPrivilege::ManageUsers`] can
@@ -40,6 +45,7 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod keys;
 mod names;
 mod query;
 mod resources;
@@ -53,6 +59,7 @@ pub use query::{
     Value,
 };
 pub use resources::StoreMode;
+pub use urdr_index::{KeyField, KeyType};
 pub use urdr_security::access::{AccessControl, Grant, Privilege, ServerPrivilege, UserInfo};
 pub use urdr_security::scram::ScramCredential;
 
@@ -128,6 +135,48 @@ impl Session {
         self.engine
             .resources
             .create_collection(&self.user, database, path)
+    }
+
+    /// Declares range index `name` on `collection`: the nodes of `target`
+    /// (a path from the document node such as `//entry`, made of child,
+    /// attribute and `//` steps with name tests), keyed by `fields`. The
+    /// index is built for the documents already stored, and kept up to
+    /// date as documents change. Queries use it where its answer is exact
+    /// (decision 56).
+    ///
+    /// # Errors
+    /// `urdr:INDX0001` if the target or a key expression is invalid, or a
+    /// key expression fails on a stored document; `urdr:RES0002` if the
+    /// name is taken.
+    pub fn create_index(
+        &self,
+        database: &str,
+        collection: &str,
+        name: &str,
+        target: &str,
+        fields: Vec<KeyField>,
+    ) -> Result<(), EngineError> {
+        let target =
+            keys::target_steps(target).map_err(|e| EngineError::new(ErrorCode::INDX0001, e))?;
+        self.engine.resources.create_index(
+            &self.user,
+            database,
+            collection,
+            name,
+            urdr_index::RangeIndexDef { target, fields },
+        )
+    }
+
+    /// Drops range index `name` of `collection`.
+    pub fn drop_index(
+        &self,
+        database: &str,
+        collection: &str,
+        name: &str,
+    ) -> Result<(), EngineError> {
+        self.engine
+            .resources
+            .drop_index(&self.user, database, collection, name)
     }
 
     /// Drops a collection with everything in it.

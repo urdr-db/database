@@ -82,13 +82,16 @@ fn collect<'a>(op: &'a Op, out: &mut Vec<(usize, &'a IndexPath)>) {
     }
 }
 
-fn children(op: &Op) -> Vec<&Op> {
+/// The operands of `op`, including a range scan's fallback (which holds
+/// a path scan).
+pub(crate) fn children(op: &Op) -> Vec<&Op> {
     match &op.kind {
         OpKind::Empty
         | OpKind::Literal(_)
         | OpKind::ContextItem
         | OpKind::Root
         | OpKind::IndexScan { .. } => Vec::new(),
+        OpKind::RangeScan { fallback, .. } => vec![fallback],
         OpKind::Sequence(ops) => ops.iter().collect(),
         OpKind::AxisStep { predicates, .. } => predicates.iter().collect(),
         OpKind::Path { input, step } => vec![input, step],
@@ -108,12 +111,29 @@ fn rewrite(op: Op, next: &mut usize) -> Op {
     if let Some(scan) = try_scan(&op, next) {
         return scan;
     }
+    map_children(op, &mut |c| rewrite(c, next))
+}
+
+/// The largest scan number in a plan, path or range.
+pub(crate) fn max_scan_id(op: &Op) -> Option<usize> {
+    let own = match &op.kind {
+        OpKind::IndexScan { id, .. } | OpKind::RangeScan { id, .. } => Some(*id),
+        _ => None,
+    };
+    children(op)
+        .into_iter()
+        .filter_map(max_scan_id)
+        .chain(own)
+        .max()
+}
+
+/// Rebuilds `op` with `f` applied to each of its operands. Scans are
+/// leaves: their fallbacks are left alone.
+pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
     let span = op.span;
-    let r = |o: Box<Op>, next: &mut usize| Box::new(rewrite(*o, next));
+    let mut r = |o: Box<Op>| Box::new(f(*o));
     let kind = match op.kind {
-        OpKind::Sequence(ops) => {
-            OpKind::Sequence(ops.into_iter().map(|o| rewrite(o, next)).collect())
-        }
+        OpKind::Sequence(ops) => OpKind::Sequence(ops.into_iter().map(&mut *f).collect()),
         OpKind::AxisStep {
             axis,
             test,
@@ -121,38 +141,38 @@ fn rewrite(op: Op, next: &mut usize) -> Op {
         } => OpKind::AxisStep {
             axis,
             test,
-            predicates: predicates.into_iter().map(|o| rewrite(o, next)).collect(),
+            predicates: predicates.into_iter().map(&mut *f).collect(),
         },
         OpKind::Path { input, step } => OpKind::Path {
-            input: r(input, next),
-            step: r(step, next),
+            input: r(input),
+            step: r(step),
         },
         OpKind::Filter { input, predicate } => OpKind::Filter {
-            input: r(input, next),
-            predicate: r(predicate, next),
+            input: r(input),
+            predicate: r(predicate),
         },
         OpKind::GeneralComparison { op, lhs, rhs } => OpKind::GeneralComparison {
             op,
-            lhs: r(lhs, next),
-            rhs: r(rhs, next),
+            lhs: r(lhs),
+            rhs: r(rhs),
         },
         OpKind::ValueComparison { op, lhs, rhs } => OpKind::ValueComparison {
             op,
-            lhs: r(lhs, next),
-            rhs: r(rhs, next),
+            lhs: r(lhs),
+            rhs: r(rhs),
         },
-        OpKind::And(a, b) => OpKind::And(r(a, next), r(b, next)),
-        OpKind::Or(a, b) => OpKind::Or(r(a, next), r(b, next)),
+        OpKind::And(a, b) => OpKind::And(r(a), r(b)),
+        OpKind::Or(a, b) => OpKind::Or(r(a), r(b)),
         OpKind::Variable { name, source } => OpKind::Variable {
             name,
             source: match source {
                 VarSource::External { ty, default } => VarSource::External {
                     ty,
-                    default: default.map(|d| r(d, next)),
+                    default: default.map(&mut r),
                 },
                 VarSource::Declared { ty, value } => VarSource::Declared {
                     ty,
-                    value: r(value, next),
+                    value: r(value),
                 },
             },
         },

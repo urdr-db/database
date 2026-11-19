@@ -74,7 +74,7 @@ fn eval<'a>(op: &'a Op, focus: Option<Focus>, ctx: &'a DynamicContext) -> Items<
             }
             Err(e) => fail(e),
         },
-        OpKind::IndexScan { id, fallback, .. } => {
+        OpKind::IndexScan { id, fallback, .. } | OpKind::RangeScan { id, fallback, .. } => {
             let root = match context_node(focus.as_ref(), span) {
                 Ok(n) => n.root(),
                 Err(e) => return fail(e),
@@ -429,7 +429,7 @@ fn atomize(item: Item, out: &mut Vec<AtomicValue>, span: Span) -> R<()> {
     Ok(())
 }
 
-fn atomize_all(items: Items<'_>, span: Span) -> R<Vec<AtomicValue>> {
+pub(crate) fn atomize_all(items: Items<'_>, span: Span) -> R<Vec<AtomicValue>> {
     let mut out = Vec::new();
     for i in items {
         atomize(i?, &mut out, span)?;

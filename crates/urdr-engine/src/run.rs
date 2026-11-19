@@ -9,7 +9,7 @@ use urdr_xdm::{Item, NodeHandle, NodeKey, NodeKind, Sequence, TreeId, TreeSource
 use urdr_xml_serialize::{Method, Params, serialize};
 use urdr_xq_analyze::{ExpandedName, NoModules, StaticContext, analyze_query};
 use urdr_xq_exec::{DynamicContext, IndexResults, Interrupt, evaluate_to_sequence};
-use urdr_xq_plan::{IndexPath, index_scans, lower, use_path_index};
+use urdr_xq_plan::{lower, use_path_index};
 use urdr_xq_syntax::{Language, Version};
 
 use crate::error::{EngineError, ErrorCode};
@@ -60,31 +60,33 @@ pub(crate) fn execute(
     let plan = lower(&module).map_err(|e| {
         EngineError::query(e.namespace, e.code, e.message, (e.span.start, e.span.end))
     })?;
-    // Every path the path index can answer uses it (maintainer's choice).
-    let plan = use_path_index(plan);
-    let scans: Vec<(usize, Vec<urdr_index::Step>)> = index_scans(&plan)
-        .into_iter()
-        .map(|(id, path)| (id, index_steps(path)))
-        .collect();
+    // Every path the path index can answer uses it (maintainer's choice);
+    // declared range indexes are added with the context document's
+    // collection, where only exact answers use them (decision 56).
+    let mut plan = use_path_index(plan);
 
     let mut index = None;
     let context_item = match &request.context {
-        Some(doc) if !scans.is_empty() => {
-            let (doc, results) =
-                resources.document_with_scans(user, &doc.database, &doc.path, scans)?;
-            let root = doc.root();
-            let source: Arc<dyn TreeSource> = doc;
-            index = Some(Arc::new(Prefetched {
-                tree: source.tree_id(),
-                source: Arc::clone(&source),
-                results: results.into_iter().collect(),
-            }) as Arc<dyn IndexResults>);
-            Some(Item::Node(NodeHandle::new(source, root)))
-        }
         Some(doc) => {
-            let doc = resources.document(user, &doc.database, &doc.path)?;
-            let root = doc.root();
-            Some(Item::Node(NodeHandle::new(doc, root)))
+            let values = variables
+                .iter()
+                .filter_map(|(name, value)| match value.iter().collect::<Vec<_>>()[..] {
+                    [Item::Atomic(a)] => Some((name.clone(), a.clone())),
+                    _ => None,
+                })
+                .collect();
+            let prepared = resources.prepare_query(user, &doc.database, &doc.path, plan, values)?;
+            plan = prepared.plan;
+            let root = prepared.doc.root();
+            let source: Arc<dyn TreeSource> = prepared.doc;
+            if !prepared.scans.is_empty() {
+                index = Some(Arc::new(Prefetched {
+                    tree: source.tree_id(),
+                    source: Arc::clone(&source),
+                    results: prepared.scans.into_iter().collect(),
+                }) as Arc<dyn IndexResults>);
+            }
+            Some(Item::Node(NodeHandle::new(source, root)))
         }
         None => None,
     };
@@ -114,29 +116,6 @@ pub(crate) fn execute(
         }
         serialize_item(item, &params)
     })))
-}
-
-/// The plan's path in the index's terms.
-fn index_steps(path: &IndexPath) -> Vec<urdr_index::Step> {
-    path.steps
-        .iter()
-        .map(|s| urdr_index::Step {
-            axis: if s.descendant {
-                urdr_index::StepAxis::Descendant
-            } else {
-                urdr_index::StepAxis::Child
-            },
-            kind: if s.kind == NodeKind::Attribute {
-                urdr_index::NodeTest::Attribute
-            } else {
-                urdr_index::NodeTest::Element
-            },
-            name: urdr_index::NameTest {
-                uri: s.namespace.as_deref().map(str::to_owned),
-                local: s.local.as_deref().map(str::to_owned),
-            },
-        })
-        .collect()
 }
 
 /// Index scan results read with the context document.

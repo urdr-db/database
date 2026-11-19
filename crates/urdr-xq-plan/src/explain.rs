@@ -5,7 +5,7 @@ use std::fmt::Write;
 use urdr_xdm::NodeKind;
 use urdr_xsd_types::Comparison;
 
-use crate::{NodeTest, Op, OpKind, VarSource};
+use crate::{NodeTest, Op, OpKind, RangeBound, VarSource};
 
 /// Writes a plan as indented text, one operator per line.
 ///
@@ -131,6 +131,28 @@ fn write(op: &Op, depth: usize, out: &mut String) {
         }
         OpKind::IndexScan { id, path, .. } => {
             line(&format!("IndexScan #{id} path-index {}", path.text()));
+        }
+        OpKind::RangeScan {
+            id,
+            name,
+            lower,
+            upper,
+            fallback,
+            ..
+        } => {
+            line(&format!("RangeScan #{id} range-index {name}"));
+            for (label, bound) in [("Lower", lower), ("Upper", upper)] {
+                let (how, values) = match bound {
+                    RangeBound::Unbounded => continue,
+                    RangeBound::Included(v) => ("included", v),
+                    RangeBound::Excluded(v) => ("excluded", v),
+                };
+                let _ = writeln!(out, "{pad}  {label} {how}");
+                for v in values {
+                    write(v, depth + 2, out);
+                }
+            }
+            write(fallback, depth + 1, out);
         }
         OpKind::Variable { name, source } => match source {
             VarSource::External { default, .. } => {
