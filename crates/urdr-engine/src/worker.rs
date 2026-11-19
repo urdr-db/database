@@ -19,6 +19,7 @@ use urdr_io::PoolFs;
 use urdr_txn::{Database, DbConfig, SystemClock};
 
 use crate::error::EngineError;
+use crate::keys::XQueryKeys;
 use crate::resources::storage_error;
 
 /// What a job sees: the open database and its catalog.
@@ -148,6 +149,8 @@ async fn open_database(fs: &PoolFs, dir: &Path, open: Open) -> Result<Ctx, Engin
     let catalog = Catalog::open(&db, Rc::new(SystemClock))
         .await
         .map_err(|e| storage_error(format!("catalog in {}: {e}", dir.display())))?;
+    // Key expressions of declared indexes are XQuery (decision 51).
+    catalog.set_key_evaluator(Rc::new(XQueryKeys::default()));
     Ok(Ctx { db, catalog })
 }
 

@@ -241,17 +241,20 @@ impl Interrupt {
     }
 }
 
-/// Index scan results the host supplies (the path index hook of P1-02).
+/// Index scan results the host supplies (the index hook of P1-02).
 ///
-/// The host looks up the scans that `urdr_xq_plan::index_scans` lists
-/// before evaluation starts, because the evaluator never waits for storage.
+/// The host looks up the scans that `urdr_xq_plan::index_scans` and
+/// `urdr_xq_plan::range_scans` list before evaluation starts, because the
+/// evaluator never waits for storage. Path and range scans share one
+/// numbering.
 /// Results come as an iterator, so a host may later hand them out in
 /// batches.
 pub trait IndexResults: fmt::Debug + Send + Sync {
     /// The nodes of scan `id` in the document whose document node is
     /// `root`, in document order without duplicates; `None` if the host
     /// has no result for that scan and document, in which case the
-    /// evaluator walks the document instead.
+    /// evaluator runs the scan's fallback instead. A range scan's nodes
+    /// may include nodes outside its range: the filters above it decide.
     fn scan(
         &self,
         id: usize,
@@ -265,6 +268,18 @@ pub type Items<'a> = Box<dyn Iterator<Item = Result<Item, DynamicError>> + 'a>;
 /// Runs a plan. Nothing is evaluated until the first item is pulled.
 pub fn evaluate<'a>(plan: &'a Op, context: &'a DynamicContext) -> Items<'a> {
     eval::run(plan, context)
+}
+
+/// Runs a plan to completion and atomizes the result, as for the key of a
+/// declared index.
+///
+/// # Errors
+/// The first dynamic error, or `FOTY0013` for a map or function item.
+pub fn evaluate_atomized(
+    plan: &Op,
+    context: &DynamicContext,
+) -> Result<Vec<urdr_xdm::AtomicValue>, DynamicError> {
+    eval::atomize_all(evaluate(plan, context), plan.span)
 }
 
 /// Runs a plan to completion and collects the result.

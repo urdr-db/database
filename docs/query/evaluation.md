@@ -83,6 +83,73 @@ Path
   AxisStep attribute::num
 ```
 
+### Range indexes
+
+A declared range index (P1-14c, `Session::create_index`) knows what a value
+means: for every node of a target path such as `//entry`, it keeps the
+values of one or more key expressions (`@date`, `form/orth`, `(@n, @alt)`)
+converted to a type and sorted. `use_range_indexes` runs after
+`use_path_index`. Where a path scan of an index's target sits under
+filters that compare the index's key expressions with a literal or an
+external variable, it puts a `RangeScan` underneath the filters, which
+reads one slice of the index:
+
+```text
+Path
+  Filter
+    RangeScan #1 range-index orth
+      Lower included
+        Literal xs:string "všemír"
+      Upper included
+        Literal xs:string "všemír"
+      IndexScan #0 path-index //entry
+    GeneralComparison =
+      Path
+        AxisStep child::form
+        AxisStep child::orth
+      Literal xs:string "všemír"
+  AxisStep attribute::n
+```
+
+The filters stay, so the index only has to find every node that could
+match. The scan's fallback is the path scan, which the evaluator runs when
+the host has no range result.
+
+**When an index is used (decision 52).** The maintainer chose to use an
+index only when it gives exactly the answer of walking the document. In
+a general comparison XPath converts an untyped node value to the type of
+the other side, so an index answers only when its key type is that type:
+
+| Key type | Compared with |
+|----------|---------------|
+| `xs:string`, codepoint order | a string, `xs:untypedAtomic` or `xs:anyURI` |
+| `xs:double` | any number (`@n > 5` compares as `xs:double`) |
+| `xs:date`, `xs:dateTime` | a value of the same type |
+| `xs:boolean` | an `xs:boolean` |
+
+So `@n > '5'` (a string comparison) never uses a number index, and
+integer and decimal keys are never used: `@n > 5` matches `"1.5"`, which
+no integer key holds. The rule also needs:
+
+- `=`, `<`, `<=`, `>` or `>=` (not `!=`), in a filter or an `and` of
+  filters, with the key expression written as in the definition;
+- a literal, or an external variable. An undeclared variable's type is
+  checked when the query runs, and a value of another type walks;
+- a condition on every key field: equality on all but the last. A node
+  with no value for a field is not in the index, so `//lemma[@lang = 'de']`
+  cannot use an index on `(@lang, @year)`;
+- one condition per field: a node with values `1` and `10` matches
+  `@n > 5 and @n < 3`, though neither value lies between.
+
+The one difference from walking: a value that cannot be converted, such
+as `n="abc"` compared with a number, stops a walk with `err:FORG0001`,
+but is simply not in the index. Date keys without a timezone are taken
+as UTC, matching the engine's implicit timezone.
+
+The engine reads the context document's collection's index definitions,
+rewrites the plan and reads each scan's nodes, all in the snapshot in
+which it reads the document.
+
 Constructs that are not supported yet fail with `urdr:NIMP0001` (not
 implemented). So far: literals, `.`, sequences, path expressions on every
 axis except `namespace`, name and kind tests (`prefix:*` excepted),

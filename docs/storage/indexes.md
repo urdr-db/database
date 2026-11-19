@@ -150,6 +150,13 @@ the key expressions again. `idx.range.meta` records `SORT_KEY_VERSION`;
 when the catalog opens a database built with another version, it rebuilds
 every declared index.
 
+**In the engine.** `Session::create_index` and `drop_index` declare and drop
+an index (`urdr:INDX0001` for an invalid target or key expression, or a
+key expression that fails on a stored node). The engine sets its
+`XQueryKeys` evaluator when it opens a catalog, so keys are any expression
+the XQuery evaluator supports. How queries use the index is in
+[`docs/query/evaluation.md`](../query/evaluation.md#range-indexes).
+
 **Lookups.** `RangeIndex::range(snapshot, handle, lower, upper, doc)` takes
 `std::ops::Bound`s over values for the first fields (fewer than all is a
 prefix bound) and returns each matching node once, in document order.
@@ -167,7 +174,5 @@ check that number and date keys sort like their values.
 
 ## Still to come
 
-- The engine plugging the XQuery evaluator into the catalog, and the
-  planner (P1-02) using range indexes.
 - Online builds for existing collections, and `EXPLAIN` showing an index
   for every dictionary query.

@@ -468,6 +468,7 @@ impl<F: Fs + Clone> Catalog<F> {
                 continue;
             }
             if let Some(doc) = self.nodes.read(&s, d.id).await? {
+                let doc = Arc::new(doc);
                 self.ranges.add(txn, &h, &*eval, &self.paths, &doc).await?;
             }
         }
@@ -812,6 +813,7 @@ impl<F: Fs + Clone> Catalog<F> {
         }
         let indexes = self.indexes_of(txn.snapshot(), coll.id).await?;
         if !indexes.is_empty() {
+            let doc = Arc::new(doc);
             let eval = self.evaluator.borrow().clone();
             for i in &indexes {
                 let h = self.range_handle(i)?;
