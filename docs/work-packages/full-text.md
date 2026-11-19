@@ -9,7 +9,7 @@ This track runs across phases. Its first part is in Phase 1, because the diction
 | ID | Question | Status |
 | --- | --- | --- |
 | FT-D1 | What the full-text index is built on | Decided (decision 66): Urdr's own inverted index in B+trees on the buffer manager, versioned and logged like all other data; ranking and fuzzy matching built on it, reusing analysis and automaton crates where they fit |
-| FT-D2 | How queries ask for full text | Pending; recommended: a function API first (`ft:search` and friends), the W3C XQuery Full Text syntax later on the same engine |
+| FT-D2 | How queries ask for full text | Decided (decision 67): a function API first (`ft:search` and friends), the W3C XQuery Full Text syntax later on the same engine |
 | FT-D3 | When the first part ships | Pending; recommended: basic search in Phase 1, the rest in Phases 2 and 3 |
 
 Settled earlier and binding here: analyzers per inherited `xml:lang` with Czech, Latin and English first; accent- and case-folding as in decision 43; Rust lemmatizer with pluggable word lists (decision 21); lemma search on headwords in Phase 2 and lemmatized full text in Phase 3 (decision 22); index rules match on namespace URI and local name (invariant 22); indexes change in the same transaction as the data (invariant 9).
@@ -35,7 +35,7 @@ Settled earlier and binding here: analyzers per inherited `xml:lang` with Czech,
 - **Done when:** a property test shows search results equal a brute-force scan of the data after random loads, edits and deletes, under concurrent snapshots; crash and simulation suites show the index never disagrees with committed data; the full-text row of the dictionary gate meets its target on the 1 GB data set.
 
 ### FT-03 Search functions
-- **Crate:** `urdr-xq-functions` (module `ft`). **Depends on:** FT-02, P1-03, FT-D2. **Phase 1.**
+- **Crate:** `urdr-xq-functions` (module `ft`). **Depends on:** FT-02, P1-03. **Phase 1.**
 - **Do:** `ft:search($nodes, $query, $options)` returning matching units in score order, `ft:score`, `ft:snippet` with highlighting, and a small query syntax for terms, phrases, prefixes, `AND`, `OR` and `NOT`; the planner uses the index whenever `$nodes` is a path the index covers, and `EXPLAIN` shows it.
 - **Done when:** a scenario suite of dictionary and edition searches through the TypeScript client returns the expected hits and snippets; every query in the dictionary workload that uses full text shows the index in `EXPLAIN`.
 
@@ -50,7 +50,7 @@ Settled earlier and binding here: analyzers per inherited `xml:lang` with Czech,
 - **Done when:** sermon-edition tests find phrases that span `quote` and `pb` boundaries and report the right folio.
 
 ### FT-06 W3C XQuery Full Text
-- **Crates:** `urdr-xq-syntax`, `urdr-xq-analyze`, `urdr-xq-exec`. **Depends on:** FT-04, FT-D2. **Phase 3.**
+- **Crates:** `urdr-xq-syntax`, `urdr-xq-analyze`, `urdr-xq-exec`. **Depends on:** FT-04. **Phase 3.**
 - **Do:** the `contains text` grammar and its options (stemming, wildcards, distance, window, ordered, weight, scores) as the optional feature "Full Text", tagged as XQuery Full Text 3.0, evaluated on the same index.
 - **Done when:** the W3C Full Text test suite (FTTS) passes at 85%+ of applicable tests; the handshake reports the feature (invariant 12).
 
