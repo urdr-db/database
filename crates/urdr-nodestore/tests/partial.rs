@@ -1,4 +1,4 @@
-//! Partial reads (decision 60): a document read for a few target nodes
+//! Partial reads (decision 61): a document read for a few target nodes
 //! answers navigation inside each target and up its ancestors exactly as
 //! the full document does, and holds nothing else.
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).

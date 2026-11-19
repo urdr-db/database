@@ -108,7 +108,7 @@ startup.
 A server checkpoints between requests: `Database::checkpoint_if_due`
 checkpoints once a given amount was logged since the last checkpoint
 (`log_since_checkpoint`). The engine's database thread calls it after
-every job with 256 MB as the threshold (decision 61), and with no
+every job with 256 MB as the threshold (decision 62), and with no
 threshold after 30 seconds without work, so old versions are collected
 while the server runs, not only at shutdown. Without that, the dictionary
 benchmark's 100 MB load grew the file 50% larger. The threshold is not

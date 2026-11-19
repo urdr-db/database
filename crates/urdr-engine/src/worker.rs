@@ -32,7 +32,7 @@ use crate::resources::storage_error;
 /// without them a running server's file only grows; they also keep crash
 /// recovery short. Not much less: the first change to each page after a
 /// checkpoint logs the whole page, so frequent checkpoints multiply the
-/// log (decision 61: every 64 MB made a bulk load three times slower).
+/// log (decision 62: every 64 MB made a bulk load three times slower).
 const CHECKPOINT_LOG_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A database thread with nothing to do for this long checkpoints if

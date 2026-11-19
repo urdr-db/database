@@ -441,7 +441,7 @@ fn run(a: &Args) -> Result<(), String> {
 }
 
 /// Reads the found nodes of each document (only the parts holding them,
-/// decision 60) and each node's string value, as a query returning them
+/// decision 61) and each node's string value, as a query returning them
 /// would.
 async fn read_hits(
     cat: &Catalog<PoolFs>,

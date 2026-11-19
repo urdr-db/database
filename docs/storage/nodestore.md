@@ -51,7 +51,7 @@ synchronous with this async open step; queries run on the storage thread,
 so the `Send + Sync` bounds may be dropped later if chunks are loaded
 lazily during navigation.
 
-## Partial reads (decision 60)
+## Partial reads (decision 61)
 
 A lookup through an index usually needs one entry of a large document,
 not all of it: the dictionary's files hold 17 entries (about 170 KB), and
