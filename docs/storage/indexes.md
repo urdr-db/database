@@ -43,10 +43,46 @@ each step checks that every path's entries and two name queries equal a
 full scan of the stored documents, for the current snapshot and every
 older one.
 
+## Path-value index (P1-14b, exact keys)
+
+The value index answers "which nodes on this path have this value", for
+queries such as `//lemma[. = "všemír"]` or `//@xml:id = "h12"`. Every
+element and attribute gets one entry (decision 42), filed under its path
+from the path summary, in the versioned tree `idx.value`. The key is:
+
+| Bytes | Content |
+|-------|---------|
+| 4 | path ID, big-endian |
+| 1 | key form: `0` exact (accent-folded keys come with P1-06 collations) |
+| n | the string value, cut to at most 200 bytes on a character boundary, with `0x00` written as `0x00 0xFF` |
+| 2 | terminator `0x00 0x00` |
+| 8 | document ID, big-endian |
+| rest | the node's ORDPATH label |
+
+The escaping keeps keys in value order, so a value that is a prefix of
+another sorts first. The entry's one-byte value says whether the value was
+cut. A lookup for a value of 200 bytes or less only matches entries that
+were not cut, and is exact. A longer lookup value only matches cut entries
+with the same first 200 bytes; those hits are marked `certain: false`, and
+the caller re-checks the node in the document.
+
+Like the path index, entries change in the same transaction as the
+document. Collections can turn the value index off with the existing
+`path_index` setting; the path index itself stays on.
+
+**API.** `ValueIndex::eq(snapshot, paths, value, doc)` and
+`starts_with(snapshot, paths, prefix, doc)` return `ValueHit`s (posting
+plus `certain`); `find_eq(snapshot, path_index, steps, value, doc)` first
+matches the steps against the path summary.
+
+**Tests.** `crates/urdr-catalog/tests/path_index.rs` also checks, after
+each random step and for every snapshot, that `eq` for every path and value
+equals a full scan of the stored documents. `catalog.rs` finds the Haller
+headword `všemír` through `find_eq` and checks the per-collection opt-out.
+
 ## Still to come
 
-- P1-14b: the automatic path-value index (exact and accent-folded keys,
-  opt-out per collection), which needs P1-06 collations.
+- Accent-folded value keys, once P1-06 collations are ready.
 - P1-14c: declared range indexes.
 - Online builds for existing collections, and `EXPLAIN` showing an index
   for every dictionary query.

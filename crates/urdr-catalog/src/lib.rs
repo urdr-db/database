@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use urdr_bufmgr::btree::BTree;
-use urdr_index::{IndexError, PathIndex};
+use urdr_index::{IndexError, PathIndex, ValueIndex};
 use urdr_io::Fs;
 use urdr_nodestore::{NodeStore, NodeStoreError, StoredDocument};
 use urdr_txn::{Database, Snapshot, Txn, TxnError, VTree, WallClock};
@@ -106,7 +106,8 @@ pub const MAX_NAME: usize = 255;
 /// Per-collection settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectionSettings {
-    /// Index every element and attribute path automatically (decision 24).
+    /// Index every element and attribute value automatically (decisions 24
+    /// and 42). The path index itself is always on.
     pub path_index: bool,
     /// Default collation URI for the collection's indexes, if not codepoint.
     pub collation: Option<String>,
@@ -304,6 +305,7 @@ pub struct Catalog<F: Fs + Clone> {
     blobs: VTree,
     nodes: NodeStore<F>,
     paths: PathIndex<F>,
+    values: ValueIndex<F>,
     clock: Rc<dyn WallClock>,
     ids: BTree,
     next_id: Cell<u64>,
@@ -335,6 +337,7 @@ impl<F: Fs + Clone> Catalog<F> {
             blobs: VTree::named(db, "catalog.blobs").await?,
             nodes: NodeStore::open(db).await?,
             paths: PathIndex::open(db).await?,
+            values: ValueIndex::open(db).await?,
             clock,
             ids,
             // IDs below the logged bound may have been used before a crash.
@@ -353,6 +356,12 @@ impl<F: Fs + Clone> Catalog<F> {
     /// transaction as every document change (invariant 9).
     pub fn paths(&self) -> &PathIndex<F> {
         &self.paths
+    }
+
+    /// The automatic path-value index, kept for collections whose
+    /// `path_index` setting is on.
+    pub fn values(&self) -> &ValueIndex<F> {
+        &self.values
     }
 
     /// A new collection or document ID, never handed out before, even
@@ -497,6 +506,7 @@ impl<F: Fs + Clone> Catalog<F> {
         match d.kind {
             DocumentKind::Xml => {
                 if let Some(doc) = self.nodes.read(txn.snapshot(), d.id).await? {
+                    self.values.remove(txn, &self.paths, &doc).await?;
                     self.paths.remove(txn, &doc).await?;
                 }
                 self.nodes.delete(txn, d.id).await?;
@@ -552,6 +562,9 @@ impl<F: Fs + Clone> Catalog<F> {
         let mut info = self.put_entry(txn, &coll, name, DocumentKind::Xml).await?;
         let (stats, doc) = self.nodes.store_xml_doc(txn, info.id, xml).await?;
         self.paths.add(txn, &doc).await?;
+        if coll.settings.path_index {
+            self.values.add(txn, &self.paths, &doc).await?;
+        }
         info.size = stats.bytes as u64;
         self.meta
             .put(txn, &doc_key(coll.id, name), &info.encode())
