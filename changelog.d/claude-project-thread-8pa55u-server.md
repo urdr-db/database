@@ -1,0 +1,2 @@
+- `urdr-server`: the `urdr` binary with `init` and `serve`: TLS 1.3 listener, Ratatoskr handshake, SCRAM-SHA-256(-PLUS) login, queries with streamed result chunks and cancel, and database, collection and document requests with documents sent in pieces (P1-22, slice 1).
+- CI: the macOS and Windows clippy cross-check skips `urdr-server`, whose TLS library needs the target's C headers; release builds test it natively.

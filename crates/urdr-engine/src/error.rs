@@ -1,0 +1,105 @@
+//! Errors with W3C or Urdr error codes (architecture invariant 13).
+
+use std::fmt;
+
+/// An error code: namespace URI, conventional prefix and local name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ErrorCode {
+    /// Namespace URI of the code.
+    pub namespace_uri: &'static str,
+    /// Conventional prefix, `err` or `urdr`.
+    pub prefix: &'static str,
+    /// Local part, for example `XPST0003`.
+    pub local_name: &'static str,
+}
+
+/// Namespace of W3C query errors.
+pub const W3C_ERRORS: &str = "http://www.w3.org/2005/xqt-errors";
+/// Namespace of Urdr's own errors.
+pub const URDR_ERRORS: &str = "urn:urdr:errors";
+
+const fn urdr(local_name: &'static str) -> ErrorCode {
+    ErrorCode {
+        namespace_uri: URDR_ERRORS,
+        prefix: "urdr",
+        local_name,
+    }
+}
+
+impl ErrorCode {
+    /// Database, collection or document not found.
+    pub const RES0001: ErrorCode = urdr("RES0001");
+    /// Database, collection or document already exists.
+    pub const RES0002: ErrorCode = urdr("RES0002");
+    /// Invalid database, collection or document name.
+    pub const RES0003: ErrorCode = urdr("RES0003");
+    /// Document is not well-formed XML or breaks a parser limit.
+    pub const DOC0001: ErrorCode = urdr("DOC0001");
+    /// The user lacks the permission for this operation.
+    pub const PERM0001: ErrorCode = urdr("PERM0001");
+    /// Request cancelled by the client.
+    pub const CANC0001: ErrorCode = urdr("CANC0001");
+    /// Feature not implemented in this build.
+    pub const NIMP0001: ErrorCode = urdr("NIMP0001");
+}
+
+impl fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.prefix, self.local_name)
+    }
+}
+
+/// An engine error: a code and a human-readable message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineError {
+    /// The error code.
+    pub code: ErrorCode,
+    /// What went wrong.
+    pub message: String,
+    /// Where in the query text the error was raised, as byte offsets
+    /// (start inclusive, end exclusive), when known.
+    pub span: Option<(u32, u32)>,
+}
+
+impl EngineError {
+    /// A new error.
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            span: None,
+        }
+    }
+
+    /// An error with a code from the query layer (W3C or Urdr namespace)
+    /// and the span of the offending source.
+    pub fn query(
+        namespace_uri: &str,
+        local_name: &'static str,
+        message: impl Into<String>,
+        span: (u32, u32),
+    ) -> Self {
+        let code = if namespace_uri == URDR_ERRORS {
+            urdr(local_name)
+        } else {
+            ErrorCode {
+                namespace_uri: W3C_ERRORS,
+                prefix: "err",
+                local_name,
+            }
+        };
+        Self {
+            code,
+            message: message.into(),
+            span: Some(span),
+        }
+    }
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for EngineError {}

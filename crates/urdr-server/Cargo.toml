@@ -12,6 +12,20 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
+getrandom = "0.3"
+prost = "0.14"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+urdr-engine = { path = "../urdr-engine" }
+urdr-protocol = { path = "../urdr-protocol" }
+urdr-security = { path = "../urdr-security" }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 
 [[bin]]
 name = "urdr"

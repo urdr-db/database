@@ -1,0 +1,718 @@
+//! The server against a Rust test client over real TLS: handshake, SCRAM
+//! login with channel binding, resource requests, query streaming, errors.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustls::pki_types::pem::PemObject as _;
+use rustls::pki_types::{CertificateDer, ServerName};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
+use urdr_engine::{
+    CancelToken, Engine, EngineError, ItemKind, QueryRequest, SerializedItem, StoreMode,
+};
+use urdr_protocol::v1;
+use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, Message};
+use urdr_security::scram::{
+    ChannelBinding, ScramClient, ScramCredential, TLS_EXPORTER_LABEL, TLS_EXPORTER_LEN,
+};
+use urdr_security::users::UserDirectory;
+use urdr_server::backend::ItemStream;
+use urdr_server::{Backend, Limits, Server, Shared, tls};
+
+const PASSWORD: &str = "correct horse battery";
+const HALLER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../testdata/fixtures/haller1_0001-0017.xml"
+);
+
+/// The real engine, plus a scripted query: `items N SIZE` returns N
+/// string items of SIZE bytes each, slowly when SIZE is 0 (for cancel).
+struct TestBackend(Engine);
+
+impl Backend for TestBackend {
+    fn create_database(&self, u: &str, n: &str) -> Result<(), EngineError> {
+        self.0.create_database(u, n)
+    }
+    fn drop_database(&self, u: &str, n: &str) -> Result<(), EngineError> {
+        self.0.drop_database(u, n)
+    }
+    fn create_collection(&self, u: &str, d: &str, p: &str) -> Result<(), EngineError> {
+        self.0.create_collection(u, d, p)
+    }
+    fn drop_collection(&self, u: &str, d: &str, p: &str) -> Result<(), EngineError> {
+        self.0.drop_collection(u, d, p)
+    }
+    fn store_document(
+        &self,
+        u: &str,
+        d: &str,
+        p: &str,
+        m: StoreMode,
+        data: Vec<u8>,
+    ) -> Result<(), EngineError> {
+        self.0.store_document(u, d, p, m, data)
+    }
+    fn retrieve_document(&self, u: &str, d: &str, p: &str) -> Result<Arc<[u8]>, EngineError> {
+        self.0.retrieve_document(u, d, p)
+    }
+    fn delete_document(&self, u: &str, d: &str, p: &str) -> Result<(), EngineError> {
+        self.0.delete_document(u, d, p)
+    }
+    fn execute(
+        &self,
+        u: &str,
+        request: &QueryRequest,
+        cancel: &CancelToken,
+    ) -> Result<ItemStream, EngineError> {
+        let words: Vec<&str> = request.query.split(' ').collect();
+        let ["items", n, size] = words[..] else {
+            return self.0.execute(u, request, cancel);
+        };
+        let n: usize = n.parse().unwrap();
+        let size: usize = size.parse().unwrap();
+        Ok(Box::new((0..n).map(move |i| {
+            if size == 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(SerializedItem {
+                kind: ItemKind::Atomic,
+                type_name: Some("xs:string".into()),
+                data: vec![b'a' + (i % 26) as u8; size],
+            })
+        })))
+    }
+}
+
+struct TestServer {
+    addr: SocketAddr,
+    cert: CertificateDer<'static>,
+    _dir: tempfile::TempDir,
+}
+
+async fn start() -> TestServer {
+    let dir = tempfile::tempdir().unwrap();
+    let (cert_pem, key_pem) = tls::generate_self_signed(&["localhost".into()]).unwrap();
+    let cert_path = dir.path().join("c.pem");
+    let key_path = dir.path().join("k.pem");
+    std::fs::write(&cert_path, &cert_pem).unwrap();
+    std::fs::write(&key_path, &key_pem).unwrap();
+    let config = tls::server_config(&cert_path, &key_path).unwrap();
+    let shared = Shared {
+        backend: Arc::new(TestBackend(Engine::in_memory())),
+        users: UserDirectory::with_admin(ScramCredential::new(PASSWORD, 4096).unwrap()),
+        login_secret: vec![1; 32],
+        limits: Limits {
+            chunk_size: 64 << 10,
+            ..Limits::default()
+        },
+    };
+    let server = Server::bind("127.0.0.1:0".parse().unwrap(), config, shared)
+        .await
+        .unwrap();
+    let addr = server.local_addr().unwrap();
+    tokio::spawn(server.run());
+    TestServer {
+        addr,
+        cert: CertificateDer::from_pem_slice(cert_pem.as_bytes()).unwrap(),
+        _dir: dir,
+    }
+}
+
+struct Client {
+    stream: TlsStream<TcpStream>,
+    buf: Vec<u8>,
+    binding: Vec<u8>,
+}
+
+impl Client {
+    async fn connect(server: &TestServer) -> Client {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(server.cert.clone()).unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        config.alpn_protocols = vec![tls::ALPN.to_vec()];
+        let tcp = TcpStream::connect(server.addr).await.unwrap();
+        let stream = TlsConnector::from(Arc::new(config))
+            .connect(ServerName::try_from("localhost").unwrap(), tcp)
+            .await
+            .unwrap();
+        assert_eq!(stream.get_ref().1.alpn_protocol(), Some(tls::ALPN));
+        let mut binding = [0u8; TLS_EXPORTER_LEN];
+        stream
+            .get_ref()
+            .1
+            .export_keying_material(&mut binding, TLS_EXPORTER_LABEL, Some(&[]))
+            .unwrap();
+        Client {
+            stream,
+            buf: Vec::new(),
+            binding: binding.to_vec(),
+        }
+    }
+
+    async fn send(&mut self, request_id: u32, message: Message) {
+        let bytes = Frame::new(request_id, message)
+            .to_bytes(DEFAULT_MAX_FRAME_SIZE)
+            .unwrap();
+        self.stream.write_all(&bytes).await.unwrap();
+    }
+
+    /// The next frame, or `None` when the server closed the connection.
+    async fn recv(&mut self) -> Option<Frame> {
+        loop {
+            if let Some((frame, used)) = Frame::decode(&self.buf, DEFAULT_MAX_FRAME_SIZE).unwrap() {
+                self.buf.drain(..used);
+                return Some(frame);
+            }
+            let mut chunk = [0u8; 65536];
+            let read = tokio::time::timeout(Duration::from_secs(10), self.stream.read(&mut chunk))
+                .await
+                .expect("server answers within 10 s");
+            match read {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+    }
+
+    async fn hello(&mut self, max_frame_size: u32) -> v1::Welcome {
+        self.send(
+            0,
+            Message::Hello(v1::Hello {
+                versions: vec![v1::ProtocolVersion { major: 1, minor: 0 }],
+                client_name: "test".into(),
+                client_version: "0".into(),
+                max_frame_size,
+            }),
+        )
+        .await;
+        match self.recv().await.unwrap().message {
+            Message::Welcome(w) => w,
+            other => panic!("expected Welcome, got {other:?}"),
+        }
+    }
+
+    /// Logs in; returns the server's answer to the last step.
+    async fn login(&mut self, user: &str, password: &str, plus: bool) -> Message {
+        let binding = if plus {
+            ChannelBinding::TlsExporter(self.binding.clone())
+        } else {
+            ChannelBinding::None
+        };
+        let (scram, first) = ScramClient::start(user, password, binding).unwrap();
+        self.send(
+            0,
+            Message::AuthStart(v1::AuthStart {
+                mechanism: scram.mechanism().into(),
+                initial_response: first,
+            }),
+        )
+        .await;
+        let Message::AuthChallenge(challenge) = self.recv().await.unwrap().message else {
+            panic!("expected AuthChallenge");
+        };
+        let (verifier, last) = scram.respond(&challenge.data).unwrap();
+        self.send(0, Message::AuthResponse(v1::AuthResponse { data: last }))
+            .await;
+        let answer = self.recv().await.unwrap().message;
+        if let Message::Ready(ready) = &answer {
+            verifier.verify(&ready.final_data).unwrap();
+        }
+        answer
+    }
+
+    async fn ready(server: &TestServer, max_frame_size: u32) -> Client {
+        let mut c = Client::connect(server).await;
+        c.hello(max_frame_size).await;
+        let answer = c.login("admin", PASSWORD, true).await;
+        assert!(matches!(answer, Message::Ready(_)), "{answer:?}");
+        c
+    }
+
+    /// Sends a request and returns its final frame (ResourceDone or Error).
+    async fn request(&mut self, rid: u32, message: Message) -> Message {
+        self.send(rid, message).await;
+        let frame = self.recv().await.unwrap();
+        assert_eq!(frame.request_id, rid);
+        frame.message
+    }
+}
+
+fn error_code(message: &Message) -> String {
+    match message {
+        Message::Error(e) => format!("{}:{}", e.prefix, e.local_name),
+        other => panic!("expected Error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn login_with_channel_binding() {
+    let server = start().await;
+    let mut c = Client::connect(&server).await;
+    let welcome = c.hello(0).await;
+    assert_eq!(
+        welcome.version,
+        Some(v1::ProtocolVersion { major: 1, minor: 0 })
+    );
+    assert_eq!(
+        welcome.auth_mechanisms,
+        ["SCRAM-SHA-256-PLUS", "SCRAM-SHA-256"]
+    );
+    let Message::Ready(ready) = c.login("admin", PASSWORD, true).await else {
+        panic!("login failed");
+    };
+    assert_eq!(ready.user, "admin");
+    assert_eq!(ready.session_id.len(), 16);
+}
+
+#[tokio::test]
+async fn login_without_channel_binding() {
+    let server = start().await;
+    let mut c = Client::connect(&server).await;
+    c.hello(0).await;
+    // A client that cannot bind (WebSocket) uses the plain mechanism and
+    // says so with the `n` flag.
+    assert!(matches!(
+        c.login("admin", PASSWORD, false).await,
+        Message::Ready(_)
+    ));
+}
+
+#[tokio::test]
+async fn wrong_password_and_unknown_user_fail_the_same_way() {
+    let server = start().await;
+    for (user, password) in [("admin", "wrong password"), ("nobody", PASSWORD)] {
+        let mut c = Client::connect(&server).await;
+        c.hello(0).await;
+        let answer = c.login(user, password, true).await;
+        assert_eq!(error_code(&answer), "urdr:AUTH0001");
+        let Message::Error(e) = answer else {
+            unreachable!()
+        };
+        assert!(e.fatal);
+        assert_eq!(e.message, "authentication failed");
+        let Message::Goodbye(g) = c.recv().await.unwrap().message else {
+            panic!("expected Goodbye");
+        };
+        assert_eq!(g.reason(), v1::GoodbyeReason::Normal);
+        assert!(c.recv().await.is_none(), "connection closed");
+    }
+}
+
+#[tokio::test]
+async fn no_common_version() {
+    let server = start().await;
+    let mut c = Client::connect(&server).await;
+    c.send(
+        0,
+        Message::Hello(v1::Hello {
+            versions: vec![v1::ProtocolVersion { major: 2, minor: 0 }],
+            ..Default::default()
+        }),
+    )
+    .await;
+    assert_eq!(
+        error_code(&c.recv().await.unwrap().message),
+        "urdr:PROT0001"
+    );
+}
+
+#[tokio::test]
+async fn queries_before_login_are_refused() {
+    let server = start().await;
+    let mut c = Client::connect(&server).await;
+    c.hello(0).await;
+    c.send(1, Message::Execute(v1::Execute::default())).await;
+    let frame = c.recv().await.unwrap();
+    assert_eq!(error_code(&frame.message), "urdr:PROT0003");
+    let Message::Goodbye(g) = c.recv().await.unwrap().message else {
+        panic!("expected Goodbye");
+    };
+    assert_eq!(g.reason(), v1::GoodbyeReason::ProtocolError);
+}
+
+#[tokio::test]
+async fn garbage_is_a_fatal_protocol_error() {
+    let server = start().await;
+    let mut c = Client::connect(&server).await;
+    // Length 6, type 1 (Hello), a reserved flag set.
+    c.stream
+        .write_all(&[0, 0, 0, 6, 1, 0x80, 0, 0, 0, 0])
+        .await
+        .unwrap();
+    assert_eq!(
+        error_code(&c.recv().await.unwrap().message),
+        "urdr:PROT0003"
+    );
+}
+
+#[tokio::test]
+async fn store_and_retrieve_the_haller_fixture_in_pieces() {
+    let server = start().await;
+    // A 64 KiB client limit makes the server send the 170 KB document in
+    // several pieces.
+    let mut c = Client::ready(&server, 64 << 10).await;
+    let fixture = std::fs::read(HALLER).unwrap();
+
+    let done = c
+        .request(
+            1,
+            Message::CreateDatabase(v1::CreateDatabase {
+                name: "dict".into(),
+            }),
+        )
+        .await;
+    assert!(matches!(done, Message::ResourceDone(_)), "{done:?}");
+    let done = c
+        .request(
+            2,
+            Message::CreateCollection(v1::CreateCollection {
+                database: "dict".into(),
+                path: "haller".into(),
+            }),
+        )
+        .await;
+    assert!(matches!(done, Message::ResourceDone(_)), "{done:?}");
+
+    // Upload in three pieces.
+    let pieces: Vec<&[u8]> = fixture.chunks(fixture.len() / 3 + 1).collect();
+    c.send(
+        3,
+        Message::StoreDocument(v1::StoreDocument {
+            database: "dict".into(),
+            path: "haller/haller1.xml".into(),
+            mode: v1::StoreMode::Create as i32,
+            data: pieces[0].to_vec(),
+            continued: true,
+        }),
+    )
+    .await;
+    for (i, piece) in pieces[1..].iter().enumerate() {
+        c.send(
+            3,
+            Message::DocumentData(v1::DocumentData {
+                data: piece.to_vec(),
+                continued: i + 2 < pieces.len(),
+            }),
+        )
+        .await;
+    }
+    let done = c.recv().await.unwrap();
+    assert_eq!(done.request_id, 3);
+    assert!(matches!(done.message, Message::ResourceDone(_)), "{done:?}");
+
+    c.send(
+        4,
+        Message::RetrieveDocument(v1::RetrieveDocument {
+            database: "dict".into(),
+            path: "haller/haller1.xml".into(),
+        }),
+    )
+    .await;
+    let mut fetched = Vec::new();
+    let mut frames = 0;
+    loop {
+        let frame = c.recv().await.unwrap();
+        assert_eq!(frame.request_id, 4);
+        match frame.message {
+            Message::DocumentData(d) => {
+                assert!(d.data.len() <= 64 << 10);
+                fetched.extend_from_slice(&d.data);
+                frames += 1;
+                if !d.continued {
+                    break;
+                }
+            }
+            other => panic!("expected DocumentData, got {other:?}"),
+        }
+    }
+    assert!(frames >= 3, "{frames} pieces");
+    assert_eq!(fetched, fixture, "byte-exact round trip");
+    assert!(matches!(
+        c.recv().await.unwrap().message,
+        Message::ResourceDone(_)
+    ));
+}
+
+#[tokio::test]
+async fn resource_errors_carry_codes() {
+    let server = start().await;
+    let mut c = Client::ready(&server, 0).await;
+    let missing = c
+        .request(
+            1,
+            Message::RetrieveDocument(v1::RetrieveDocument {
+                database: "nope".into(),
+                path: "a/b.xml".into(),
+            }),
+        )
+        .await;
+    assert_eq!(error_code(&missing), "urdr:RES0001");
+    c.request(
+        2,
+        Message::CreateDatabase(v1::CreateDatabase { name: "d".into() }),
+    )
+    .await;
+    let dup = c
+        .request(
+            3,
+            Message::CreateDatabase(v1::CreateDatabase { name: "d".into() }),
+        )
+        .await;
+    assert_eq!(error_code(&dup), "urdr:RES0002");
+    let bad = c
+        .request(
+            4,
+            Message::CreateCollection(v1::CreateCollection {
+                database: "d".into(),
+                path: "../x".into(),
+            }),
+        )
+        .await;
+    assert_eq!(error_code(&bad), "urdr:RES0003");
+    c.request(
+        5,
+        Message::CreateCollection(v1::CreateCollection {
+            database: "d".into(),
+            path: "c".into(),
+        }),
+    )
+    .await;
+    let not_xml = c
+        .request(
+            6,
+            Message::StoreDocument(v1::StoreDocument {
+                database: "d".into(),
+                path: "c/x.xml".into(),
+                data: b"<a>".to_vec(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    assert_eq!(error_code(&not_xml), "urdr:DOC0001");
+    // The connection is still usable after request errors.
+    let ok = c
+        .request(
+            7,
+            Message::StoreDocument(v1::StoreDocument {
+                database: "d".into(),
+                path: "c/x.xml".into(),
+                data: b"<a/>".to_vec(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    assert!(matches!(ok, Message::ResourceDone(_)));
+}
+
+#[tokio::test]
+async fn query_errors_carry_w3c_codes_and_spans() {
+    let server = start().await;
+    let mut c = Client::ready(&server, 0).await;
+    let answer = c
+        .request(
+            1,
+            Message::Execute(v1::Execute {
+                query: "1 +\n  ]".into(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    assert_eq!(error_code(&answer), "err:XPST0003");
+    let Message::Error(e) = answer else {
+        unreachable!()
+    };
+    assert!(!e.fatal);
+    assert_eq!(e.namespace_uri, "http://www.w3.org/2005/xqt-errors");
+    let span = e.span.expect("syntax errors have a span");
+    assert!(
+        span.start_line >= 1 && span.end_line >= span.start_line,
+        "{span:?}"
+    );
+
+    // `//` needs a context document.
+    let answer = c
+        .request(
+            2,
+            Message::Execute(v1::Execute {
+                query: "//lemma".into(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    assert_eq!(error_code(&answer), "err:XPDY0002");
+}
+
+#[tokio::test]
+async fn results_stream_in_chunks_and_large_items_split() {
+    let server = start().await;
+    let mut c = Client::ready(&server, 64 << 10).await;
+    // 3 items of 100 KB: each must be split to fit the 64 KiB limit.
+    c.send(
+        9,
+        Message::Execute(v1::Execute {
+            query: "items 3 100000".into(),
+            ..Default::default()
+        }),
+    )
+    .await;
+    let mut items: Vec<Vec<u8>> = Vec::new();
+    let mut open = false;
+    loop {
+        let frame = c.recv().await.unwrap();
+        assert_eq!(frame.request_id, 9);
+        match frame.message {
+            Message::ResultChunk(chunk) => {
+                for piece in chunk.items {
+                    assert_eq!(piece.type_name, "xs:string");
+                    if open {
+                        items.last_mut().unwrap().extend_from_slice(&piece.data);
+                    } else {
+                        items.push(piece.data);
+                    }
+                    open = piece.continued;
+                }
+            }
+            Message::ResultEnd(end) => {
+                assert_eq!(end.item_count, 3);
+                break;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!(!open);
+    assert_eq!(items.len(), 3);
+    for (i, item) in items.iter().enumerate() {
+        assert_eq!(item.len(), 100_000);
+        assert!(item.iter().all(|&b| b == b'a' + i as u8));
+    }
+}
+
+#[tokio::test]
+async fn requests_interleave_and_ids_are_checked() {
+    let server = start().await;
+    let mut c = Client::ready(&server, 0).await;
+    c.send(
+        5,
+        Message::Execute(v1::Execute {
+            query: "items 50 0".into(),
+            ..Default::default()
+        }),
+    )
+    .await;
+    // Same id while 5 is running.
+    c.send(5, Message::Execute(v1::Execute::default())).await;
+    // Id 0 is never valid for a request.
+    c.send(0, Message::Execute(v1::Execute::default())).await;
+    let mut codes = Vec::new();
+    while codes.len() < 2 {
+        let frame = c.recv().await.unwrap();
+        if let Message::Error(e) = frame.message {
+            codes.push((frame.request_id, e.local_name, e.fatal));
+        }
+    }
+    assert_eq!(
+        codes,
+        [
+            (5, "PROT0005".to_owned(), false),
+            (0, "PROT0005".to_owned(), false)
+        ]
+    );
+    // Cancel the slow query.
+    c.send(5, Message::Cancel(v1::Cancel {})).await;
+    loop {
+        let frame = c.recv().await.unwrap();
+        match frame.message {
+            Message::ResultChunk(_) => {}
+            Message::Error(e) => {
+                assert_eq!(e.local_name, "CANC0001");
+                break;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    // Cancelling a finished request is ignored; the connection still works.
+    c.send(5, Message::Cancel(v1::Cancel {})).await;
+    let answer = c
+        .request(
+            6,
+            Message::CreateDatabase(v1::CreateDatabase { name: "x".into() }),
+        )
+        .await;
+    assert!(matches!(answer, Message::ResourceDone(_)));
+}
+
+#[tokio::test]
+async fn goodbye_closes_the_connection() {
+    let server = start().await;
+    let mut c = Client::ready(&server, 0).await;
+    c.send(0, Message::Goodbye(v1::Goodbye::default())).await;
+    assert!(c.recv().await.is_none());
+}
+
+#[tokio::test]
+async fn slice_1_query_over_the_wire() {
+    let server = start().await;
+    let mut c = Client::ready(&server, 0).await;
+    let fixture = std::fs::read(HALLER).unwrap();
+    for (rid, message) in [
+        (
+            1,
+            Message::CreateDatabase(v1::CreateDatabase {
+                name: "dict".into(),
+            }),
+        ),
+        (
+            2,
+            Message::CreateCollection(v1::CreateCollection {
+                database: "dict".into(),
+                path: "haller".into(),
+            }),
+        ),
+        (
+            3,
+            Message::StoreDocument(v1::StoreDocument {
+                database: "dict".into(),
+                path: "haller/haller1.xml".into(),
+                data: fixture,
+                ..Default::default()
+            }),
+        ),
+    ] {
+        let answer = c.request(rid, message).await;
+        assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
+    }
+    c.send(
+        4,
+        Message::Execute(v1::Execute {
+            query: "//lemma[. = 'všemír']/ancestor::entry/@num".into(),
+            output: Some(v1::OutputOptions {
+                method: v1::OutputMethod::Json as i32,
+                parameters: Vec::new(),
+            }),
+            context_database: "dict".into(),
+            context_path: "haller/haller1.xml".into(),
+            ..Default::default()
+        }),
+    )
+    .await;
+    let Message::ResultChunk(chunk) = c.recv().await.unwrap().message else {
+        panic!("expected a result chunk");
+    };
+    assert_eq!(chunk.items.len(), 1);
+    assert_eq!(chunk.items[0].kind(), v1::ItemKind::Attribute);
+    assert_eq!(chunk.items[0].data, br#""1""#);
+    let Message::ResultEnd(end) = c.recv().await.unwrap().message else {
+        panic!("expected ResultEnd");
+    };
+    assert_eq!(end.item_count, 1);
+}

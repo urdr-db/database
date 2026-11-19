@@ -1,0 +1,963 @@
+//! One Ratatoskr connection: handshake, SCRAM login, then requests.
+//!
+//! The reader (this task) decodes frames and dispatches requests; a writer
+//! task owns the socket's write half and sends frames from a bounded
+//! queue. Each query or resource request runs on its own task, so many
+//! requests can be in flight on one connection. Because the queue is
+//! bounded, a client that stops reading slows its own result streams down
+//! instead of making the server buffer without limit (back-pressure).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::sync::mpsc;
+use urdr_engine::{CancelToken, EngineError, ErrorCode, QueryRequest, StoreMode};
+use urdr_protocol::v1::{self, FrameType};
+use urdr_protocol::{
+    DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message, PROTOCOL_VERSION,
+    ProtocolError,
+};
+use urdr_security::scram::{self, ChannelBinding, SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramServer};
+use urdr_security::users::UserDirectory;
+
+use crate::backend::Backend;
+
+/// Server limits that apply to every connection.
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// Largest frame payload the server accepts (announced in `Welcome`).
+    pub max_frame_size: u32,
+    /// Largest document accepted by `StoreDocument`, in bytes.
+    pub max_document_size: usize,
+    /// Time allowed from connect to `Ready`.
+    pub handshake_timeout: Duration,
+    /// Target payload size of result and document frames.
+    pub chunk_size: usize,
+    /// Frames queued for the writer before senders wait.
+    pub write_queue: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_frame_size: DEFAULT_MAX_FRAME_SIZE,
+            max_document_size: 512 << 20,
+            handshake_timeout: Duration::from_secs(30),
+            chunk_size: 256 << 10,
+            write_queue: 32,
+        }
+    }
+}
+
+/// State shared by all connections of a server.
+pub struct Shared<B> {
+    /// The engine.
+    pub backend: Arc<B>,
+    /// Accounts that can log in.
+    pub users: UserDirectory,
+    /// Secret for unknown users' fake SCRAM salts.
+    pub login_secret: Vec<u8>,
+    /// Limits.
+    pub limits: Limits,
+}
+
+impl<B> std::fmt::Debug for Shared<B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shared")
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
+}
+
+const SERVER_NAME: &str = "urdr";
+const LANGUAGES: &[&str] = &["XQ31", "XP31"];
+
+/// A fatal problem that ends the connection.
+///
+/// Boxed: it travels in every `Result` of the read loop, and the error
+/// message is large compared with the `Ok` values.
+struct Fatal {
+    error: Box<v1::Error>,
+    reason: v1::GoodbyeReason,
+}
+
+fn urdr_error(local_name: &str, message: impl Into<String>, fatal: bool) -> v1::Error {
+    v1::Error {
+        namespace_uri: urdr_engine::URDR_ERRORS.into(),
+        prefix: "urdr".into(),
+        local_name: local_name.into(),
+        message: message.into(),
+        span: None,
+        fatal,
+    }
+}
+
+fn protocol_fatal(local_name: &str, message: impl Into<String>) -> Fatal {
+    Fatal {
+        error: Box::new(urdr_error(local_name, message, true)),
+        reason: v1::GoodbyeReason::ProtocolError,
+    }
+}
+
+fn auth_fatal(local_name: &str) -> Fatal {
+    Fatal {
+        error: Box::new(urdr_error(local_name, "authentication failed", true)),
+        reason: v1::GoodbyeReason::Normal,
+    }
+}
+
+fn engine_error(e: &EngineError) -> v1::Error {
+    query_error(e, None)
+}
+
+/// An engine error for a query, with its span turned into lines and
+/// columns of `query` (columns count code points, both start at 1).
+fn query_error(e: &EngineError, query: Option<&str>) -> v1::Error {
+    let span = match (e.span, query) {
+        (Some((start, end)), Some(q)) => {
+            let (start_line, start_column) = line_column(q, start as usize);
+            let (end_line, end_column) = line_column(q, end as usize);
+            Some(v1::SourceSpan {
+                module_uri: String::new(),
+                start_line,
+                start_column,
+                end_line,
+                end_column,
+            })
+        }
+        _ => None,
+    };
+    v1::Error {
+        namespace_uri: e.code.namespace_uri.into(),
+        prefix: e.code.prefix.into(),
+        local_name: e.code.local_name.into(),
+        message: e.message.clone(),
+        span,
+        fatal: false,
+    }
+}
+
+/// Line and column (from 1, columns in code points) of a byte offset.
+fn line_column(text: &str, offset: usize) -> (u32, u32) {
+    let mut line = 1u32;
+    let mut column = 1u32;
+    for (i, c) in text.char_indices() {
+        if i >= offset {
+            break;
+        }
+        if c == '\n' {
+            line += 1;
+            column = 1;
+        } else {
+            column += 1;
+        }
+    }
+    (line, column)
+}
+
+impl From<ProtocolError> for Fatal {
+    fn from(e: ProtocolError) -> Self {
+        protocol_fatal(e.code(), e.to_string())
+    }
+}
+
+/// Reads whole frames from the read half of the connection.
+struct FrameReader<R> {
+    inner: R,
+    buf: Vec<u8>,
+}
+
+impl<R: AsyncRead + Unpin> FrameReader<R> {
+    /// The next frame, or `None` at a clean end of stream.
+    async fn next(&mut self, max: u32) -> Result<Option<Frame>, Fatal> {
+        loop {
+            if let Some((frame, used)) = Frame::decode(&self.buf, max)? {
+                self.buf.drain(..used);
+                return Ok(Some(frame));
+            }
+            let mut chunk = [0u8; 16 << 10];
+            let n = self
+                .inner
+                .read(&mut chunk)
+                .await
+                .map_err(|e| protocol_fatal("PROT0002", format!("read failed: {e}")))?;
+            if n == 0 {
+                return if self.buf.is_empty() {
+                    Ok(None)
+                } else {
+                    Err(protocol_fatal("PROT0002", "connection closed mid-frame"))
+                };
+            }
+            self.buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+}
+
+/// Sends frames to the writer task.
+#[derive(Clone)]
+struct Outbox {
+    tx: mpsc::Sender<Frame>,
+}
+
+impl Outbox {
+    /// Queues a frame; false if the connection is gone.
+    async fn send(&self, request_id: u32, message: Message) -> bool {
+        self.tx.send(Frame::new(request_id, message)).await.is_ok()
+    }
+
+    /// Like [`Outbox::send`], from a blocking thread.
+    fn blocking_send(&self, request_id: u32, message: Message) -> bool {
+        self.tx
+            .blocking_send(Frame::new(request_id, message))
+            .is_ok()
+    }
+}
+
+async fn write_frames<W: AsyncWrite + Unpin>(
+    mut writer: W,
+    mut rx: mpsc::Receiver<Frame>,
+    peer_max: Arc<AtomicU32>,
+) {
+    let mut buf = Vec::new();
+    while let Some(frame) = rx.recv().await {
+        buf.clear();
+        // Senders size pieces to the peer's limit, so encoding fails only on
+        // a bug; dropping the connection is then the safe response.
+        if frame
+            .encode(&mut buf, peer_max.load(Ordering::Relaxed))
+            .is_err()
+        {
+            break;
+        }
+        if writer.write_all(&buf).await.is_err() {
+            return;
+        }
+        // Flush only when nothing else is queued, so bursts share a write.
+        if rx.is_empty() && writer.flush().await.is_err() {
+            return;
+        }
+    }
+    let _ = writer.shutdown().await;
+}
+
+/// A request in flight.
+struct InFlight {
+    cancel: CancelToken,
+    /// Set while a document upload is still receiving pieces.
+    upload: Option<Upload>,
+}
+
+struct Upload {
+    database: String,
+    path: String,
+    mode: StoreMode,
+    data: Vec<u8>,
+    started: Instant,
+}
+
+type Requests = Arc<Mutex<HashMap<u32, InFlight>>>;
+
+fn lock(requests: &Requests) -> std::sync::MutexGuard<'_, HashMap<u32, InFlight>> {
+    // Request bookkeeping stays consistent at every step, so a poisoned
+    // lock is still usable.
+    requests.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Serves one connection until it closes.
+///
+/// `binding` is the TLS channel binding of the connection, or
+/// [`ChannelBinding::None`] when there is none (plaintext or WebSocket).
+pub async fn serve_connection<S, B>(stream: S, binding: ChannelBinding, shared: Arc<Shared<B>>)
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+    B: Backend,
+{
+    let (read_half, write_half) = tokio::io::split(stream);
+    let peer_max = Arc::new(AtomicU32::new(HANDSHAKE_MAX_FRAME_SIZE));
+    let (tx, rx) = mpsc::channel(shared.limits.write_queue.max(1));
+    let writer = tokio::spawn(write_frames(write_half, rx, Arc::clone(&peer_max)));
+    let out = Outbox { tx };
+    let mut reader = FrameReader {
+        inner: read_half,
+        buf: Vec::new(),
+    };
+    let requests: Requests = Arc::default();
+
+    let result = run(&mut reader, &out, &binding, &shared, &peer_max, &requests).await;
+    if let Err(fatal) = result {
+        out.send(0, Message::Error(*fatal.error)).await;
+        out.send(
+            0,
+            Message::Goodbye(v1::Goodbye {
+                reason: fatal.reason as i32,
+                message: String::new(),
+            }),
+        )
+        .await;
+    }
+    for r in lock(&requests).values() {
+        r.cancel.cancel();
+    }
+    drop(out);
+    let _ = writer.await;
+}
+
+async fn run<R: AsyncRead + Unpin, B: Backend>(
+    reader: &mut FrameReader<R>,
+    out: &Outbox,
+    binding: &ChannelBinding,
+    shared: &Arc<Shared<B>>,
+    peer_max: &Arc<AtomicU32>,
+    requests: &Requests,
+) -> Result<(), Fatal> {
+    let handshake = handshake(reader, out, binding, shared, peer_max);
+    let user = match tokio::time::timeout(shared.limits.handshake_timeout, handshake).await {
+        Ok(Ok(Some(user))) => user,
+        Ok(Ok(None)) => return Ok(()),
+        Ok(Err(fatal)) => return Err(fatal),
+        Err(_) => {
+            return Err(Fatal {
+                error: Box::new(urdr_error("TIME0001", "handshake took too long", true)),
+                reason: v1::GoodbyeReason::IdleTimeout,
+            });
+        }
+    };
+    let ctx = RequestContext {
+        user: Arc::from(user.as_str()),
+        backend: Arc::clone(&shared.backend),
+        out: out.clone(),
+        peer_max: Arc::clone(peer_max),
+        requests: Arc::clone(requests),
+        chunk_size: shared.limits.chunk_size,
+    };
+    while let Some(frame) = reader.next(shared.limits.max_frame_size).await? {
+        if !dispatch(frame, &ctx, &shared.limits).await? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Runs the handshake and login; returns the user name, or `None` if the
+/// client said goodbye or closed the connection.
+async fn handshake<R: AsyncRead + Unpin, B: Backend>(
+    reader: &mut FrameReader<R>,
+    out: &Outbox,
+    binding: &ChannelBinding,
+    shared: &Shared<B>,
+    peer_max: &AtomicU32,
+) -> Result<Option<String>, Fatal> {
+    // Hello.
+    let Some(frame) = reader.next(HANDSHAKE_MAX_FRAME_SIZE).await? else {
+        return Ok(None);
+    };
+    let hello = match frame.message {
+        Message::Hello(h) if frame.request_id == 0 => h,
+        Message::Goodbye(_) => return Ok(None),
+        _ => return Err(protocol_fatal("PROT0003", "expected Hello")),
+    };
+    let Some(version) = hello
+        .versions
+        .iter()
+        .find(|v| v.major == PROTOCOL_VERSION.major)
+    else {
+        return Err(protocol_fatal(
+            "PROT0001",
+            "no common protocol version; this server speaks 1.0",
+        ));
+    };
+    // The lower of the two minors; written out so it stays right when the
+    // server gains minor versions.
+    #[allow(clippy::unnecessary_min_or_max)]
+    let minor = version.minor.min(PROTOCOL_VERSION.minor);
+    let client_max = match hello.max_frame_size {
+        0 => DEFAULT_MAX_FRAME_SIZE,
+        n => n.max(HANDSHAKE_MAX_FRAME_SIZE),
+    };
+    let mut mechanisms = Vec::new();
+    if matches!(binding, ChannelBinding::TlsExporter(_)) {
+        mechanisms.push(SCRAM_SHA_256_PLUS.to_owned());
+    }
+    mechanisms.push(SCRAM_SHA_256.to_owned());
+    let welcome = v1::Welcome {
+        version: Some(v1::ProtocolVersion {
+            major: PROTOCOL_VERSION.major,
+            minor,
+        }),
+        server_name: SERVER_NAME.into(),
+        server_version: env!("CARGO_PKG_VERSION").into(),
+        languages: LANGUAGES.iter().map(|s| (*s).to_owned()).collect(),
+        features: Vec::new(),
+        auth_mechanisms: mechanisms.clone(),
+        max_frame_size: shared.limits.max_frame_size,
+    };
+    out.send(0, Message::Welcome(welcome)).await;
+    peer_max.store(client_max, Ordering::Relaxed);
+
+    // AuthStart.
+    let max = shared.limits.max_frame_size;
+    let Some(frame) = reader.next(max).await? else {
+        return Ok(None);
+    };
+    let start = match frame.message {
+        Message::AuthStart(s) if frame.request_id == 0 => s,
+        Message::Goodbye(_) => return Ok(None),
+        _ => return Err(protocol_fatal("PROT0003", "expected AuthStart")),
+    };
+    if !mechanisms.contains(&start.mechanism) {
+        return Err(auth_fatal("AUTH0002"));
+    }
+    let (state, server_first) = ScramServer::start(
+        &start.mechanism,
+        &start.initial_response,
+        binding,
+        mechanisms.iter().any(|m| m == SCRAM_SHA_256_PLUS),
+        &shared.login_secret,
+        |u| shared.users.credential(u),
+    )
+    .map_err(|e| match e {
+        scram::ScramError::Random => protocol_fatal("PROT0002", "server random source failed"),
+        _ => auth_fatal("AUTH0001"),
+    })?;
+    out.send(
+        0,
+        Message::AuthChallenge(v1::AuthChallenge { data: server_first }),
+    )
+    .await;
+
+    // AuthResponse.
+    let Some(frame) = reader.next(max).await? else {
+        return Ok(None);
+    };
+    let response = match frame.message {
+        Message::AuthResponse(r) if frame.request_id == 0 => r,
+        Message::Goodbye(_) => return Ok(None),
+        _ => return Err(protocol_fatal("PROT0003", "expected AuthResponse")),
+    };
+    let user = state.user().to_owned();
+    let final_data = state
+        .finish(&response.data)
+        .map_err(|_| auth_fatal("AUTH0001"))?;
+    let mut id = [0u8; 8];
+    getrandom::fill(&mut id).map_err(|_| protocol_fatal("PROT0002", "random source failed"))?;
+    let session_id: String = id.iter().map(|b| format!("{b:02x}")).collect();
+    out.send(
+        0,
+        Message::Ready(v1::Ready {
+            final_data,
+            user: user.clone(),
+            session_id,
+        }),
+    )
+    .await;
+    Ok(Some(user))
+}
+
+/// What a request task needs.
+struct RequestContext<B> {
+    user: Arc<str>,
+    backend: Arc<B>,
+    out: Outbox,
+    peer_max: Arc<AtomicU32>,
+    requests: Requests,
+    chunk_size: usize,
+}
+
+impl<B> RequestContext<B> {
+    /// Payload budget for one piece of a result item or document.
+    fn piece_size(&self) -> usize {
+        // Leave room for the message's own fields around the bytes.
+        let peer = self.peer_max.load(Ordering::Relaxed) as usize;
+        self.chunk_size.min(peer.saturating_sub(1024)).max(1024)
+    }
+}
+
+/// Handles one frame after login; false ends the connection normally.
+async fn dispatch<B: Backend>(
+    frame: Frame,
+    ctx: &RequestContext<B>,
+    limits: &Limits,
+) -> Result<bool, Fatal> {
+    let rid = frame.request_id;
+    let ty = frame.message.frame_type();
+    match frame.message {
+        Message::Goodbye(_) if rid == 0 => return Ok(false),
+        Message::Cancel(_) => {
+            cancel(rid, ctx).await;
+            return Ok(true);
+        }
+        Message::DocumentData(piece) => {
+            continue_upload(rid, piece, ctx, limits).await?;
+            return Ok(true);
+        }
+        _ => {}
+    }
+    if !is_request(ty) {
+        return Err(protocol_fatal(
+            "PROT0003",
+            format!("{} is not allowed here", ty.as_str_name()),
+        ));
+    }
+    let cancel_token = CancelToken::new();
+    let accepted = rid != 0 && {
+        let mut map = lock(&ctx.requests);
+        let free = !map.contains_key(&rid);
+        if free {
+            map.insert(
+                rid,
+                InFlight {
+                    cancel: cancel_token.clone(),
+                    upload: None,
+                },
+            );
+        }
+        free
+    };
+    if !accepted {
+        let error = urdr_error(
+            "PROT0005",
+            format!("request id {rid} is 0 or already in use"),
+            false,
+        );
+        ctx.out.send(rid, Message::Error(error)).await;
+        return Ok(true);
+    }
+    let started = Instant::now();
+    match frame.message {
+        Message::Execute(exec) => spawn_query(rid, exec, cancel_token, ctx),
+        Message::CreateDatabase(m) => {
+            spawn_resource(rid, started, ctx, move |b, u| b.create_database(u, &m.name));
+        }
+        Message::DropDatabase(m) => {
+            spawn_resource(rid, started, ctx, move |b, u| b.drop_database(u, &m.name));
+        }
+        Message::CreateCollection(m) => spawn_resource(rid, started, ctx, move |b, u| {
+            b.create_collection(u, &m.database, &m.path)
+        }),
+        Message::DropCollection(m) => spawn_resource(rid, started, ctx, move |b, u| {
+            b.drop_collection(u, &m.database, &m.path)
+        }),
+        Message::DeleteDocument(m) => spawn_resource(rid, started, ctx, move |b, u| {
+            b.delete_document(u, &m.database, &m.path)
+        }),
+        Message::RetrieveDocument(m) => spawn_retrieve(rid, m, started, ctx),
+        Message::StoreDocument(m) => {
+            let upload = Upload {
+                database: m.database,
+                path: m.path,
+                mode: store_mode(m.mode),
+                data: m.data,
+                started,
+            };
+            if upload.data.len() > limits.max_document_size {
+                finish(rid, ctx, Err(too_large(limits))).await;
+            } else if m.continued {
+                if let Some(r) = lock(&ctx.requests).get_mut(&rid) {
+                    r.upload = Some(upload);
+                }
+            } else {
+                spawn_store(rid, upload, ctx);
+            }
+        }
+        _ => {}
+    }
+    Ok(true)
+}
+
+fn is_request(ty: FrameType) -> bool {
+    matches!(
+        ty,
+        FrameType::Execute
+            | FrameType::CreateDatabase
+            | FrameType::DropDatabase
+            | FrameType::CreateCollection
+            | FrameType::DropCollection
+            | FrameType::StoreDocument
+            | FrameType::RetrieveDocument
+            | FrameType::DeleteDocument
+    )
+}
+
+fn store_mode(mode: i32) -> StoreMode {
+    match v1::StoreMode::try_from(mode) {
+        Ok(v1::StoreMode::Create) => StoreMode::Create,
+        Ok(v1::StoreMode::Replace) => StoreMode::Replace,
+        _ => StoreMode::Upsert,
+    }
+}
+
+fn too_large(limits: &Limits) -> EngineError {
+    EngineError::new(
+        ErrorCode::DOC0001,
+        format!(
+            "document exceeds the server limit of {} bytes",
+            limits.max_document_size
+        ),
+    )
+}
+
+fn cancelled() -> EngineError {
+    EngineError::new(ErrorCode::CANC0001, "request cancelled by the client")
+}
+
+async fn cancel<B>(rid: u32, ctx: &RequestContext<B>) {
+    let upload_cancelled = {
+        let mut map = lock(&ctx.requests);
+        match map.get(&rid) {
+            Some(r) if r.upload.is_some() => {
+                map.remove(&rid);
+                true
+            }
+            Some(r) => {
+                r.cancel.cancel();
+                false
+            }
+            None => false,
+        }
+    };
+    if upload_cancelled {
+        let error = engine_error(&cancelled());
+        ctx.out.send(rid, Message::Error(error)).await;
+    }
+}
+
+async fn continue_upload<B: Backend>(
+    rid: u32,
+    piece: v1::DocumentData,
+    ctx: &RequestContext<B>,
+    limits: &Limits,
+) -> Result<(), Fatal> {
+    enum Next {
+        Wait,
+        Store(Upload),
+        TooLarge,
+    }
+    let next = {
+        let mut map = lock(&ctx.requests);
+        let Some(upload) = map.get_mut(&rid).and_then(|r| r.upload.as_mut()) else {
+            return Err(protocol_fatal(
+                "PROT0003",
+                format!("DocumentData for request {rid}, which is not storing a document"),
+            ));
+        };
+        if upload.data.len() + piece.data.len() > limits.max_document_size {
+            map.remove(&rid);
+            Next::TooLarge
+        } else {
+            upload.data.extend_from_slice(&piece.data);
+            if piece.continued {
+                Next::Wait
+            } else {
+                map.get_mut(&rid)
+                    .and_then(|r| r.upload.take())
+                    .map_or(Next::Wait, Next::Store)
+            }
+        }
+    };
+    match next {
+        Next::Wait => {}
+        Next::Store(upload) => spawn_store(rid, upload, ctx),
+        Next::TooLarge => {
+            let error = engine_error(&too_large(limits));
+            ctx.out.send(rid, Message::Error(error)).await;
+        }
+    }
+    Ok(())
+}
+
+/// Ends a resource request with `ResourceDone` or `Error`.
+async fn finish<B>(rid: u32, ctx: &RequestContext<B>, result: Result<Instant, EngineError>) {
+    lock(&ctx.requests).remove(&rid);
+    let message = match result {
+        Ok(started) => Message::ResourceDone(v1::ResourceDone {
+            elapsed_micros: micros(started),
+        }),
+        Err(e) => Message::Error(engine_error(&e)),
+    };
+    ctx.out.send(rid, message).await;
+}
+
+fn micros(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
+fn spawn_resource<B: Backend>(
+    rid: u32,
+    started: Instant,
+    ctx: &RequestContext<B>,
+    op: impl FnOnce(&B, &str) -> Result<(), EngineError> + Send + 'static,
+) {
+    let backend = Arc::clone(&ctx.backend);
+    let user = Arc::clone(&ctx.user);
+    let ctx = ctx.detach();
+    tokio::spawn(async move {
+        let result = tokio::task::spawn_blocking(move || op(&backend, &user))
+            .await
+            .unwrap_or_else(|_| Err(internal()));
+        finish(rid, &ctx, result.map(|()| started)).await;
+    });
+}
+
+fn spawn_store<B: Backend>(rid: u32, upload: Upload, ctx: &RequestContext<B>) {
+    let started = upload.started;
+    spawn_resource(rid, started, ctx, move |b, u| {
+        b.store_document(u, &upload.database, &upload.path, upload.mode, upload.data)
+    });
+}
+
+fn spawn_retrieve<B: Backend>(
+    rid: u32,
+    m: v1::RetrieveDocument,
+    started: Instant,
+    ctx: &RequestContext<B>,
+) {
+    let backend = Arc::clone(&ctx.backend);
+    let user = Arc::clone(&ctx.user);
+    let piece_size = ctx.piece_size();
+    let ctx = ctx.detach();
+    tokio::spawn(async move {
+        let fetched = tokio::task::spawn_blocking(move || {
+            backend.retrieve_document(&user, &m.database, &m.path)
+        })
+        .await
+        .unwrap_or_else(|_| Err(internal()));
+        let data = match fetched {
+            Ok(d) => d,
+            Err(e) => return finish(rid, &ctx, Err(e)).await,
+        };
+        let cancel = lock(&ctx.requests).get(&rid).map(|r| r.cancel.clone());
+        let mut pieces = data.chunks(piece_size).peekable();
+        if pieces.peek().is_none() {
+            ctx.out
+                .send(rid, Message::DocumentData(v1::DocumentData::default()))
+                .await;
+        }
+        while let Some(piece) = pieces.next() {
+            if cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+                return finish(rid, &ctx, Err(cancelled())).await;
+            }
+            let message = Message::DocumentData(v1::DocumentData {
+                data: piece.to_vec(),
+                continued: pieces.peek().is_some(),
+            });
+            if !ctx.out.send(rid, message).await {
+                return;
+            }
+        }
+        finish(rid, &ctx, Ok(started)).await;
+    });
+}
+
+fn internal() -> EngineError {
+    EngineError::new(
+        ErrorCode::NIMP0001,
+        "internal error: the request task failed",
+    )
+}
+
+impl<B> RequestContext<B> {
+    fn detach(&self) -> RequestContext<B> {
+        RequestContext {
+            user: Arc::clone(&self.user),
+            backend: Arc::clone(&self.backend),
+            out: self.out.clone(),
+            peer_max: Arc::clone(&self.peer_max),
+            requests: Arc::clone(&self.requests),
+            chunk_size: self.chunk_size,
+        }
+    }
+}
+
+fn query_request(exec: v1::Execute) -> Result<QueryRequest, EngineError> {
+    use urdr_engine::{OutputMethod, QueryLanguage, Value};
+    let language = match exec.language() {
+        v1::QueryLanguage::Unspecified | v1::QueryLanguage::Xquery => QueryLanguage::XQuery,
+        v1::QueryLanguage::Xpath => QueryLanguage::XPath,
+        v1::QueryLanguage::Xslt => {
+            return Err(EngineError::new(
+                ErrorCode::NIMP0001,
+                "XSLT is not available in this build",
+            ));
+        }
+    };
+    let output = exec.output.unwrap_or_default();
+    let output_method = match output.method() {
+        v1::OutputMethod::Unspecified | v1::OutputMethod::Xml => OutputMethod::Xml,
+        v1::OutputMethod::Json => OutputMethod::Json,
+        v1::OutputMethod::Adaptive => OutputMethod::Adaptive,
+        v1::OutputMethod::Text => OutputMethod::Text,
+        v1::OutputMethod::Html => OutputMethod::Html,
+        v1::OutputMethod::Xhtml => OutputMethod::Xhtml,
+    };
+    let variables = exec
+        .variables
+        .into_iter()
+        .map(|v| {
+            let items = v
+                .value
+                .unwrap_or_default()
+                .items
+                .into_iter()
+                .filter_map(|item| {
+                    use v1::value_item::Kind;
+                    Some(match item.kind? {
+                        Kind::String(s) => Value::String(s),
+                        Kind::Integer(i) => Value::Integer(i),
+                        Kind::Double(d) => Value::Double(d),
+                        Kind::Boolean(b) => Value::Boolean(b),
+                        Kind::Atomic(a) => Value::Atomic {
+                            type_name: a.type_name,
+                            lexical: a.lexical,
+                        },
+                        Kind::Xml(x) => Value::Xml(x),
+                        Kind::Json(j) => Value::Json(j),
+                    })
+                })
+                .collect();
+            (v.namespace_uri, v.local_name, items)
+        })
+        .collect();
+    Ok(QueryRequest {
+        query: exec.query,
+        language,
+        language_version: exec.language_version,
+        variables,
+        output_method,
+        output_parameters: output
+            .parameters
+            .into_iter()
+            .map(|p| (p.name, p.value))
+            .collect(),
+        timeout_ms: exec.timeout_ms,
+        context: (!exec.context_database.is_empty() || !exec.context_path.is_empty()).then_some({
+            urdr_engine::DocumentRef {
+                database: exec.context_database,
+                path: exec.context_path,
+            }
+        }),
+    })
+}
+
+fn item_kind(kind: urdr_engine::ItemKind) -> v1::ItemKind {
+    use urdr_engine::ItemKind as K;
+    match kind {
+        K::Document => v1::ItemKind::Document,
+        K::Element => v1::ItemKind::Element,
+        K::Attribute => v1::ItemKind::Attribute,
+        K::Text => v1::ItemKind::Text,
+        K::Comment => v1::ItemKind::Comment,
+        K::ProcessingInstruction => v1::ItemKind::ProcessingInstruction,
+        K::Namespace => v1::ItemKind::Namespace,
+        K::Atomic => v1::ItemKind::Atomic,
+        K::Map => v1::ItemKind::Map,
+        K::Array => v1::ItemKind::Array,
+        K::Function => v1::ItemKind::Function,
+    }
+}
+
+fn spawn_query<B: Backend>(
+    rid: u32,
+    exec: v1::Execute,
+    cancel: CancelToken,
+    ctx: &RequestContext<B>,
+) {
+    let backend = Arc::clone(&ctx.backend);
+    let user = Arc::clone(&ctx.user);
+    let piece_size = ctx.piece_size();
+    let out = ctx.out.clone();
+    let ctx = ctx.detach();
+    tokio::spawn(async move {
+        let started = Instant::now();
+        let query = exec.query.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let request = query_request(exec)?;
+            let items = backend.execute(&user, &request, &cancel)?;
+            stream_items(rid, items, &cancel, &out, piece_size)
+        })
+        .await
+        .unwrap_or_else(|_| Err(internal()));
+        lock(&ctx.requests).remove(&rid);
+        let message = match result {
+            Ok(Some(item_count)) => Message::ResultEnd(v1::ResultEnd {
+                item_count,
+                elapsed_micros: micros(started),
+            }),
+            // The connection is gone.
+            Ok(None) => return,
+            Err(e) => Message::Error(query_error(&e, Some(&query))),
+        };
+        ctx.out.send(rid, message).await;
+    });
+}
+
+/// Sends result items in chunks; returns the item count, or `None` if the
+/// connection closed.
+fn stream_items(
+    rid: u32,
+    items: crate::backend::ItemStream,
+    cancel: &CancelToken,
+    out: &Outbox,
+    piece_size: usize,
+) -> Result<Option<u64>, EngineError> {
+    let mut chunk = v1::ResultChunk::default();
+    let mut chunk_bytes = 0usize;
+    let mut count = 0u64;
+    for item in items {
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let item = item?;
+        count += 1;
+        let kind = item_kind(item.kind) as i32;
+        let type_name = item.type_name.unwrap_or_default();
+        let mut pieces = item.data.chunks(piece_size).peekable();
+        if pieces.peek().is_none() {
+            chunk.items.push(v1::ResultItem {
+                kind,
+                type_name: type_name.clone(),
+                data: Vec::new(),
+                continued: false,
+            });
+        }
+        while let Some(piece) = pieces.next() {
+            if chunk_bytes + piece.len() > piece_size && !chunk.items.is_empty() {
+                if !out.blocking_send(rid, Message::ResultChunk(std::mem::take(&mut chunk))) {
+                    return Ok(None);
+                }
+                chunk_bytes = 0;
+                if cancel.is_cancelled() {
+                    return Err(cancelled());
+                }
+            }
+            chunk_bytes += piece.len() + type_name.len() + 16;
+            chunk.items.push(v1::ResultItem {
+                kind,
+                type_name: type_name.clone(),
+                data: piece.to_vec(),
+                continued: pieces.peek().is_some(),
+            });
+        }
+    }
+    if !chunk.items.is_empty() && !out.blocking_send(rid, Message::ResultChunk(chunk)) {
+        return Ok(None);
+    }
+    Ok(Some(count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line_column;
+
+    #[test]
+    fn spans_become_lines_and_columns() {
+        let q = "for $x in 1\nreturn všemír[";
+        assert_eq!(line_column(q, 0), (1, 1));
+        assert_eq!(line_column(q, 4), (1, 5));
+        let bracket = q.find('[').unwrap_or_default();
+        // "všemír" has two two-byte characters; columns count characters.
+        assert_eq!(line_column(q, bracket), (2, 14));
+    }
+}

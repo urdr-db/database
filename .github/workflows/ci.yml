@@ -101,7 +101,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
+      # Crates that link ring (TLS) need the target's C headers, which a
+      # Linux runner lacks; release.yml builds and tests them natively.
+      - run: cargo clippy --workspace --exclude urdr-server --all-targets --target ${{ matrix.target }} -- -D warnings
 
   test:
     name: Test (ubuntu-latest)
