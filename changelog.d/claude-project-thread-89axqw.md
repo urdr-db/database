@@ -1,1 +1,1 @@
-- `urdr-bench`: seeded dictionary and TEI corpus generators shaped like the Haller and Sermo fixtures, with made-up words, 1 MB to 1 GB, and the `urdr-datagen` command to generate corpora and check their ratios (P1-30).
+- `urdr-difftest`: the `urdr-difftest` tool runs dictionary and TEI query lists on Urdr, BaseX and eXist-db and reports every answer where Urdr differs, with `scripts/difftest-refs.sh` to set up the reference processors (P1-32).

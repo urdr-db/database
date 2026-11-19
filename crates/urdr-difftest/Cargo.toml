@@ -1,6 +1,6 @@
 [package]
 name = "urdr-difftest"
-description = "Differential testing against reference processors."
+description = "Differential testing against reference processors (BaseX, eXist-db)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,3 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+quick-xml = "0.41.0"
+serde_json = "1.0.154"
+urdr-bench = { path = "../urdr-bench" }
+urdr-engine = { path = "../urdr-engine" }

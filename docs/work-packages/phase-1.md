@@ -151,3 +151,9 @@ Every package here is **review** (`urdr-txn`, `urdr-nodestore`).
 - **Crate:** `urdr-bench`. **Depends on:** P1-30, P1-20; the site's schema, import script and queries from the maintainer.
 - **Do:** the `najdislovo` workload of paired SQL and XQuery queries, a MySQL 8 loader using the site's schema and import script, and the comparison job described in `docs/benchmarks.md`.
 - **Done when:** every pair returns the same entries, and the nightly job publishes the comparison next to the other benchmarks.
+
+### P1-32 Answer check against BaseX and eXist-db
+- **Crate:** `urdr-difftest`. Requested by the maintainer (19 Nov 2026) as the first step of a comparison with other XML databases; a speed comparison can follow once indexes land.
+- **Do:** a hand-run tool that loads the same dictionary and TEI documents (fixtures and P1-30 data) into Urdr, BaseX and eXist-db, runs the same query lists on all three, and reports every query where Urdr's answer differs from the references'. The references run outside the build (BaseX as a jar, eXist-db in Docker).
+- **Done when:** the tool runs both query lists against BaseX 13 and eXist-db 6.4 and reports agreements, differences, features Urdr does not have yet, and queries where the references disagree; its comparison and report logic has unit tests.
+- **Must not touch:** CI. The check needs Java and Docker and is run by hand until the maintainer decides otherwise.
