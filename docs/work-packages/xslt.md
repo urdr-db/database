@@ -7,7 +7,7 @@ XSLT turns stored XML into other XML, HTML or text. DH projects use it to publis
 | ID | Question | Status |
 | --- | --- | --- |
 | X-D1 | Which stylesheet versions run | Decided (decision 69): XSLT 3.0 with the backwards compatibility feature, so 1.0 and 2.0 stylesheets run unchanged |
-| X-D2 | When the track starts | Pending; recommended: when the query engine passes its Phase 1 gate (80% of XPath 3.1 tests) |
+| X-D2 | When the track starts | Decided (decision 70): when the query engine passes its Phase 1 gate (80% of applicable XP31 and XQ31 tests) |
 
 Settled earlier and binding here: XSLT is built natively in Rust from Phase 2 (decision 9), sharing the XPath parser, analyzer, planner and evaluator with XQuery (invariant 11); non-streaming first, streaming last. Embedding an existing processor such as Saxon was ruled out because it would bring a Java or C++ runtime, two expression engines that disagree in corner cases, and licensing limits on the 3.0 features.
 
