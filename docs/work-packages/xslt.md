@@ -1,0 +1,46 @@
+# Track: XSLT 3.0
+
+XSLT turns stored XML into other XML, HTML or text. DH projects use it to publish editions (TEI to HTML), to render dictionary entries for a web page, and to convert between encodings. Urdr runs stylesheets inside the database, next to the data, so a page is one request instead of "query, download, transform".
+
+## Design decisions
+
+| ID | Question | Status |
+| --- | --- | --- |
+| X-D1 | Which stylesheet versions run | Pending the maintainer's choice; recommended: XSLT 3.0 with the spec's backwards-compatible handling, so 1.0 and 2.0 stylesheets run unchanged |
+| X-D2 | When the track starts | Pending; recommended: when the query engine passes its Phase 1 gate (80% of XPath 3.1 tests) |
+
+Settled earlier and binding here: XSLT is built natively in Rust from Phase 2 (decision 9), sharing the XPath parser, analyzer, planner and evaluator with XQuery (invariant 11); non-streaming first, streaming last. Embedding an existing processor such as Saxon was ruled out because it would bring a Java or C++ runtime, two expression engines that disagree in corner cases, and licensing limits on the 3.0 features.
+
+## Scope
+
+- Everything an XSLT 3.0 basic processor offers, plus the optional features "higher-order functions" and "serialization"; `fn:transform` from XQuery; `xsl:result-document` writing to collections; stylesheet packages (`xsl:package`, `xsl:use-package`).
+- Stylesheets stored in the database and compiled once, cached per version.
+- A run API on every interface: the wire protocol, the HTTP API (`/v1/transform`) and the TypeScript client.
+- **Later:** streaming (`xsl:stream`, `xsl:source-document streamable`) in its own package at the end of the track; schema-aware XSLT only with Phase 2 validation.
+
+## Packages
+
+### X-01 Stylesheet parser and static analysis
+- **Crate:** `urdr-xslt`. **Phase 2.**
+- **Do:** read stylesheets with `urdr-xml-parse`; build a stylesheet tree with spans; parse every XPath expression and attribute value template with `urdr-xq-syntax`; static errors with W3C codes (`XTSE…`); `use-when`, shadow attributes, imports and includes with precedence; version handling as X-D1 decides.
+- **Done when:** every stylesheet in the W3C XSLT 3.0 test suite either compiles or fails with its expected static error.
+
+### X-02 Template engine
+- **Crate:** `urdr-xslt`. **Depends on:** X-01, P1-03, P1-05. **Phase 2.**
+- **Do:** template rules and modes, priorities and conflict handling, `apply-templates`, `call-template`, `next-match`, `apply-imports`, variables and parameters (including tunnel), sorting, grouping (`for-each-group`), numbering (`xsl:number`), keys, `xsl:iterate`, `xsl:try`, maps and arrays, output through `urdr-xml-serialize` with every `xsl:output` setting.
+- **Done when:** the W3C XSLT 3.0 suite passes at 70%+ of applicable non-streaming tests on a visible and holdout split like QT3; the TEI Consortium stylesheets turn the sermon fixture into HTML that matches a reference output.
+
+### X-03 Running stylesheets in the database
+- **Crates:** `urdr-engine`, `urdr-server`, `urdr-http-api`, `clients/typescript`. **Depends on:** X-02.
+- **Do:** store and compile stylesheets; `fn:transform`; run a stylesheet over a stored document or query result from every interface; `xsl:result-document` into collections inside the caller's transaction and permissions; time and memory limits as for queries.
+- **Done when:** the shared scenario suite renders a dictionary entry to HTML through the TypeScript client, the HTTP API and the shell; a stylesheet without write permission cannot write a result document.
+
+### X-04 Packages and conformance tail
+- **Crate:** `urdr-xslt`. **Depends on:** X-02. **Phase 2 to 3.**
+- **Do:** `xsl:package`, `xsl:use-package`, visibility and overrides; the remaining non-streaming features.
+- **Done when:** the XSLT 3.0 suite passes at 90%+ of applicable non-streaming tests, and the holdout within 3 points of it.
+
+### X-05 Streaming
+- **Crate:** `urdr-xslt`. **Depends on:** X-04. **Phase 3.**
+- **Do:** streamability analysis and streamed evaluation over the node store, so a multi-gigabyte document transforms in bounded memory.
+- **Done when:** the streaming tests of the suite pass at 80%+; a 1 GB document transforms with under 200 MB of memory.
