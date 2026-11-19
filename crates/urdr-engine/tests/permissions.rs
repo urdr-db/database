@@ -1,21 +1,22 @@
 //! Permission matrix (P1-21): every operation as every kind of role.
 #![allow(clippy::unwrap_used)]
 
+use std::path::Path;
 use std::sync::Arc;
 
 use urdr_engine::{
     AccessControl, CancelToken, DocumentRef, Engine, EngineError, Grant, Privilege, QueryRequest,
-    ScramCredential, ServerPrivilege, Session, StoreMode,
+    Sandbox, SandboxConfig, ScramCredential, ServerPrivilege, Session, StoreMode,
 };
 
 const PASSWORD: &str = "a long enough password";
 
 /// The order to run `OPS` in on one engine: reads first, removals last,
 /// so an allowed operation never changes the outcome of a later one.
-const ORDER: [usize; 14] = [7, 8, 10, 11, 12, 0, 2, 3, 5, 6, 13, 9, 4, 1];
+const ORDER: [usize; 17] = [7, 8, 10, 11, 12, 14, 15, 16, 0, 2, 3, 5, 6, 13, 9, 4, 1];
 
 /// The operations, in the order of the columns below.
-const OPS: [&str; 14] = [
+const OPS: [&str; 17] = [
     "create database",
     "drop database",
     "create collection a/new",
@@ -30,9 +31,13 @@ const OPS: [&str; 14] = [
     "query b/1.xml",
     "retrieve other/c/1.xml",
     "create user",
+    "use a file in an open folder",
+    "connect to an open host",
+    "run an open program",
 ];
 
-fn run(s: &Session, op: usize) -> Result<(), EngineError> {
+/// Runs operation `op` of `OPS` as `s`, on an engine set up in `root`.
+fn run(s: &Session, op: usize, root: &Path) -> Result<(), EngineError> {
     let query = |path: &str| {
         let request = QueryRequest {
             query: "/*".into(),
@@ -60,17 +65,37 @@ fn run(s: &Session, op: usize) -> Result<(), EngineError> {
         11 => query("b/1.xml"),
         12 => s.retrieve_document("other", "c/1.xml").map(drop),
         13 => s.create_user("someone", PASSWORD),
+        14 => s.sandbox_file(&root.join("open/f.xml")).map(drop),
+        15 => s.sandbox_host("example.org", 443),
+        16 => s
+            .sandbox_program(&std::env::current_exe().unwrap())
+            .map(drop),
         _ => unreachable!(),
     }
 }
 
 /// A fresh engine with databases `dict` (collections `a`, `a/sub`, `b`)
 /// and `other` (collection `c`), each collection holding `1.xml`, and a
-/// user `u` whose one role has `grants`.
+/// user `u` whose one role has `grants`. Its sandbox opens the folder
+/// `open`, the host `example.org` and this test program.
 fn setup(grants: &[Grant]) -> (tempfile::TempDir, Engine) {
     let dir = tempfile::tempdir().unwrap();
     let admin = ScramCredential::new(PASSWORD, 4096).unwrap();
-    let engine = Engine::open(dir.path(), Arc::new(AccessControl::in_memory(admin))).unwrap();
+    let (data, open) = (dir.path().join("data"), dir.path().join("open"));
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&open).unwrap();
+    let sandbox = Sandbox::new(
+        &SandboxConfig {
+            folders: vec![open.clone()],
+            hosts: vec!["example.org".into()],
+            programs: vec![std::env::current_exe().unwrap()],
+        },
+        &[&data],
+    )
+    .unwrap();
+    let engine = Engine::open(&data, Arc::new(AccessControl::in_memory(admin)))
+        .unwrap()
+        .with_sandbox(sandbox);
     let a = engine.session("admin");
     for (db, colls) in [("dict", &["a", "a/sub", "b"][..]), ("other", &["c"][..])] {
         a.create_database(db).unwrap();
@@ -118,35 +143,58 @@ fn every_operation_as_every_role() {
     // One row per role; `y` where the operation is allowed, `-` where it
     // must fail with urdr:PERM0001. Columns follow `OPS`.
     let rows: Vec<(&str, Vec<Grant>, &str)> = vec![
-        ("no grants", vec![], "--------------"),
-        ("read on dict", on_db(Privilege::Read), "-------yy-yy--"),
-        ("write on dict", on_db(Privilege::Write), "-----yyyyyyy--"),
-        ("manage on dict", on_db(Privilege::Manage), "-yyyyyyyyyyy--"),
-        ("read on dict/a", on_a(Privilege::Read), "-------y--y---"),
-        ("write on dict/a", on_a(Privilege::Write), "-----y-y-yy---"),
+        ("no grants", vec![], "-----------------"),
+        ("read on dict", on_db(Privilege::Read), "-------yy-yy-----"),
+        (
+            "write on dict",
+            on_db(Privilege::Write),
+            "-----yyyyyyy-----",
+        ),
+        (
+            "manage on dict",
+            on_db(Privilege::Manage),
+            "-yyyyyyyyyyy-----",
+        ),
+        ("read on dict/a", on_a(Privilege::Read), "-------y--y------"),
+        (
+            "write on dict/a",
+            on_a(Privilege::Write),
+            "-----y-y-yy------",
+        ),
         (
             "manage on dict/a",
             on_a(Privilege::Manage),
-            "--y-yy-y-yy---",
+            "--y-yy-y-yy------",
         ),
         (
             "create-database",
             server(ServerPrivilege::CreateDatabase),
-            "y-------------",
+            "y----------------",
         ),
         (
             "manage-users",
             server(ServerPrivilege::ManageUsers),
-            "-------------y",
+            "-------------y---",
+        ),
+        ("files", server(ServerPrivilege::Files), "--------------y--"),
+        (
+            "network",
+            server(ServerPrivilege::Network),
+            "---------------y-",
+        ),
+        (
+            "processes",
+            server(ServerPrivilege::Processes),
+            "----------------y",
         ),
     ];
     let mut wrong = Vec::new();
     for (role, grants, expected) in &rows {
         let expected: Vec<char> = expected.chars().collect();
-        let (_dir, engine) = setup(grants);
+        let (dir, engine) = setup(grants);
         for op in ORDER {
             let want = expected[op];
-            let got = run(&engine.session("u"), op);
+            let got = run(&engine.session("u"), op, dir.path());
             match (want, got) {
                 ('y', Ok(())) => {}
                 ('-', Err(e)) if e.code.to_string() == "urdr:PERM0001" => {}
@@ -155,9 +203,9 @@ fn every_operation_as_every_role() {
         }
     }
     // The administrator may do everything.
-    let (_dir, engine) = setup(&[]);
+    let (dir, engine) = setup(&[]);
     for op in ORDER {
-        if let Err(e) = run(&engine.session("admin"), op) {
+        if let Err(e) = run(&engine.session("admin"), op, dir.path()) {
             wrong.push(format!("admin: {}: {e:?}", OPS[op]));
         }
     }

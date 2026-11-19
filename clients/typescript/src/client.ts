@@ -146,12 +146,14 @@ export interface QueryResult {
 
 /**
  * A permission: `read`, `write` or `manage` on a database, or on one
- * collection of it and everything under it; or `create-database` or
- * `manage-users` on the whole server.
+ * collection of it and everything under it; or `create-database`,
+ * `manage-users`, `files`, `network` or `processes` on the whole server.
+ * The last three let queries reach files, hosts and programs, but only
+ * those the server's administrator opened to queries.
  */
 export type Grant =
   | { privilege: "read" | "write" | "manage"; database: string; collection?: string }
-  | { privilege: "create-database" | "manage-users" };
+  | { privilege: "create-database" | "manage-users" | "files" | "network" | "processes" };
 
 /** Who a grant goes to: a role, or one user directly. */
 export type GrantHolder = { role: string } | { user: string };
@@ -174,6 +176,9 @@ const PRIVILEGES: Record<Grant["privilege"], v1.Privilege> = {
   manage: v1.Privilege.MANAGE,
   "create-database": v1.Privilege.CREATE_DATABASE,
   "manage-users": v1.Privilege.MANAGE_USERS,
+  files: v1.Privilege.FILES,
+  network: v1.Privilege.NETWORK,
+  processes: v1.Privilege.PROCESSES,
 };
 
 function grantToWire(g: Grant): MessageInitShape<typeof v1.PermissionGrantSchema> {
@@ -190,6 +195,12 @@ function grantFromWire(g: v1.PermissionGrant): Grant {
       return { privilege: "create-database" };
     case v1.Privilege.MANAGE_USERS:
       return { privilege: "manage-users" };
+    case v1.Privilege.FILES:
+      return { privilege: "files" };
+    case v1.Privilege.NETWORK:
+      return { privilege: "network" };
+    case v1.Privilege.PROCESSES:
+      return { privilege: "processes" };
     default: {
       const privilege = g.privilege === v1.Privilege.MANAGE ? "manage" : g.privilege === v1.Privilege.WRITE ? "write" : "read";
       return g.collection

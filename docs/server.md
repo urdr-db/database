@@ -62,3 +62,16 @@ A document comes back as stored in the sense of architecture invariant 21: canon
 A client sets a query's time limit with `Execute.timeout_ms`. A query still evaluating when it runs out stops with `urdr:TIME0001`; the connection stays open. The limit covers evaluating the query, not sending the results: a client that reads slowly does not use up its own limit. `Cancel` stops a query the same way, with `urdr:CANC0001`, even one that has not produced a result yet.
 
 Results and retrieved documents are sent in frames of at most 256 KiB, or the client's own limit if smaller. Each connection queues at most 32 outgoing frames; a client that stops reading slows its own requests instead of filling the server's memory.
+
+## Sandbox
+
+Queries reach nothing outside the database unless you open it (architecture invariant 15, see `docs/security/permissions.md`):
+
+```sh
+urdr serve --data-dir ./urdr-data \
+  --allow-folder /srv/urdr/import \
+  --allow-host '*.example.org' --allow-host api.example.org:8443 \
+  --allow-program /usr/local/bin/convert-tei
+```
+
+Each flag is repeatable. Opening something is not enough on its own: a user also needs the `files`, `network` or `processes` grant (`\grant files to role importers` in the shell). The data directory and the TLS certificate and key are never reachable, and the server refuses to start if an allowed folder lies inside them, or if an allowed folder or program does not exist. At start the server prints how much is open on standard error.

@@ -11,7 +11,7 @@ Work package P1-21, decisions 46, 47 and 49. Implemented in `urdr-security` (mod
 
 | Scope | Privileges |
 | --- | --- |
-| the server | `create-database`, `manage-users` |
+| the server | `create-database`, `manage-users`, `files`, `network`, `processes` |
 | a database | `read`, `write`, `manage` |
 | a collection | `read`, `write`, `manage` |
 
@@ -31,6 +31,9 @@ The built-in `admin` user has the built-in `admin` role, which allows everything
 | Run a query with a context document | `read` on the document's collection or above |
 | Create, change or drop users and roles; grant and revoke | `manage-users` |
 | Change your own password | nothing |
+| From a query: read or write a file | `files`, and a folder the server opens (see Sandbox) |
+| From a query: connect to a host | `network`, and a host the server opens |
+| From a query: run a program | `processes`, and a program the server opens |
 
 A refused operation fails with `urdr:PERM0001`. The permission is checked before the engine looks for the database, collection or document, so a refusal looks the same whether or not the thing exists: users cannot probe for names they may not read.
 
@@ -40,6 +43,25 @@ Things to know:
 - Whoever creates a database gets `manage` on it as a grant of their own (decision 49), unless they could manage it already. It is not added to any role, so other holders of the creator's roles get no access. An administrator can take it away with `revoke_user`.
 - Changes apply at once, also to users who are logged in: their next request is checked against the new grants.
 - Dropping a database or collection also removes every grant on it, in roles and users' own grants alike, so a new one created later under the same name does not inherit them.
+
+## Sandbox
+
+A query works on the database only (architecture invariant 15). To reach outside it, two things are needed:
+
+1. **A grant:** `files`, `network` or `processes` on the server, held by one of the user's roles or by the user.
+2. **The server's allow-list:** the folders, hosts and programs the administrator opened to queries when starting the server (`urdr serve --allow-folder DIR --allow-host PATTERN --allow-program PATH`, each repeatable; see `docs/server.md`).
+
+Both are empty by default, so nothing outside the database is reachable, not even for `admin`. The server's own files (the data directory with the databases and `security/`, and the TLS certificate and key) are never reachable, even inside an allowed folder: a query that could read the raw files would bypass every permission. The server refuses to start if an allowed folder lies inside them.
+
+How paths and hosts are compared (module `sandbox` in `urdr-security`):
+
+- A file path must be absolute. It is resolved, following `..` and symbolic links, before it is compared, so a link inside an allowed folder cannot lead out of it. A file that does not exist yet (for writing) is resolved through its folder, which must exist.
+- A host pattern is a name (`example.org`, only that host), `*.example.org` (any subdomain, not `example.org` itself) or either with `:PORT`. Case does not matter. The check is on the name the query asks for; a feature that follows redirects must check each new host.
+- A program is matched by its resolved path.
+
+Nothing in the query language uses these yet. `fn:doc` on `file:` URIs, `fn:unparsed-text`, an HTTP client and similar features must ask the sandbox (`Session::sandbox_file`, `sandbox_host`, `sandbox_program`) before they act, and use only the path it returns. A refusal is `urdr:PERM0001`.
+
+Things to know: `files` lets a query write as well as read in the allowed folders, with the server's operating-system account. Open only folders meant for import and export, and run the server under an account that cannot reach more than it needs.
 
 ## Storage
 

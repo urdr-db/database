@@ -101,7 +101,7 @@ pub(crate) fn from_wire(g: &v1::PermissionGrant) -> Result<Grant, EngineError> {
             Ok(Grant::Server { privilege: p })
         } else {
             Err(invalid(
-                "create-database and manage-users apply to the whole server",
+                "create-database, manage-users, files, network and processes apply to the whole server",
             ))
         }
     };
@@ -111,10 +111,9 @@ pub(crate) fn from_wire(g: &v1::PermissionGrant) -> Result<Grant, EngineError> {
         P::Manage => data(Privilege::Manage),
         P::CreateDatabase => server(ServerPrivilege::CreateDatabase),
         P::ManageUsers => server(ServerPrivilege::ManageUsers),
-        // The sandbox (decision 59) arrives with its own pull request.
-        P::Files | P::Network | P::Processes => Err(invalid(
-            "files, network and processes are not supported by this server yet",
-        )),
+        P::Files => server(ServerPrivilege::Files),
+        P::Network => server(ServerPrivilege::Network),
+        P::Processes => server(ServerPrivilege::Processes),
         P::Unspecified => Err(invalid("the grant names no privilege")),
     }
 }
@@ -132,6 +131,9 @@ pub(crate) fn to_wire(g: &Grant) -> v1::PermissionGrant {
             match privilege {
                 ServerPrivilege::CreateDatabase => P::CreateDatabase,
                 ServerPrivilege::ManageUsers => P::ManageUsers,
+                ServerPrivilege::Files => P::Files,
+                ServerPrivilege::Network => P::Network,
+                ServerPrivilege::Processes => P::Processes,
             },
             String::new(),
             String::new(),

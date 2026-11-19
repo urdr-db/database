@@ -157,6 +157,22 @@ async fn users_roles_and_grants() {
     let roles = db.list_roles().await.unwrap();
     assert_eq!(roles[0].grants, std::slice::from_ref(&read));
     assert_eq!(read.to_string(), "read on database notes");
+    // The sandbox grants (decision 59) travel like the others.
+    let files = Grant::server(Privilege::Files);
+    db.grant(&Holder::User("ada".into()), &files).await.unwrap();
+    let users = db.list_users().await.unwrap();
+    assert_eq!(users[1].grants, std::slice::from_ref(&files));
+    db.revoke(&Holder::User("ada".into()), &files)
+        .await
+        .unwrap();
+    assert!(
+        db.grant(
+            &Holder::User("ada".into()),
+            &Grant::database(Privilege::Network, "notes")
+        )
+        .await
+        .is_err()
+    );
 
     let mut ada = Client::connect(&options(&server, "ada", "ada's long password"))
         .await

@@ -1,0 +1,3 @@
+- `urdr-security`: the query sandbox. Grants `files`, `network` and `processes`, and `Sandbox`, which checks a file, host or program against them and the server's allow-lists; everything is closed by default and the server's own files never open (P1-21, decision 59).
+- `urdr-server`: `urdr serve --allow-folder`, `--allow-host` and `--allow-program`; the engine gets `Engine::with_sandbox` and `Session::sandbox_file`, `sandbox_host` and `sandbox_program` (P1-21).
+- `spec/protocol`: privileges `FILES`, `NETWORK` and `PROCESSES` (decision 59); the Rust and TypeScript clients and the shell know them (P1-24, P1-25).

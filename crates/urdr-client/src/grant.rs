@@ -19,11 +19,17 @@ pub enum Privilege {
     CreateDatabase,
     /// Manage users, roles and grants (server-wide).
     ManageUsers,
+    /// Let queries use files in the folders the server opens (server-wide).
+    Files,
+    /// Let queries connect to the hosts the server opens (server-wide).
+    Network,
+    /// Let queries run the programs the server opens (server-wide).
+    Processes,
 }
 
 impl Privilege {
-    /// The privilege's name: `read`, `write`, `manage`, `create-database`
-    /// or `manage-users`.
+    /// The privilege's name: `read`, `write`, `manage`, `create-database`,
+    /// `manage-users`, `files`, `network` or `processes`.
     pub fn name(self) -> &'static str {
         match self {
             Privilege::Read => "read",
@@ -31,6 +37,9 @@ impl Privilege {
             Privilege::Manage => "manage",
             Privilege::CreateDatabase => "create-database",
             Privilege::ManageUsers => "manage-users",
+            Privilege::Files => "files",
+            Privilege::Network => "network",
+            Privilege::Processes => "processes",
         }
     }
 
@@ -42,6 +51,9 @@ impl Privilege {
             "manage" => Privilege::Manage,
             "create-database" => Privilege::CreateDatabase,
             "manage-users" => Privilege::ManageUsers,
+            "files" => Privilege::Files,
+            "network" => Privilege::Network,
+            "processes" => Privilege::Processes,
             _ => return None,
         })
     }
@@ -53,6 +65,9 @@ impl Privilege {
             Privilege::Manage => v1::Privilege::Manage,
             Privilege::CreateDatabase => v1::Privilege::CreateDatabase,
             Privilege::ManageUsers => v1::Privilege::ManageUsers,
+            Privilege::Files => v1::Privilege::Files,
+            Privilege::Network => v1::Privilege::Network,
+            Privilege::Processes => v1::Privilege::Processes,
         }
     }
 }
@@ -112,6 +127,9 @@ impl Grant {
             Ok(v1::Privilege::Manage) => Privilege::Manage,
             Ok(v1::Privilege::CreateDatabase) => Privilege::CreateDatabase,
             Ok(v1::Privilege::ManageUsers) => Privilege::ManageUsers,
+            Ok(v1::Privilege::Files) => Privilege::Files,
+            Ok(v1::Privilege::Network) => Privilege::Network,
+            Ok(v1::Privilege::Processes) => Privilege::Processes,
             _ => {
                 return Err(ClientError::Protocol(format!(
                     "unknown privilege {}",
