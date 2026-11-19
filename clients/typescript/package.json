@@ -3,10 +3,26 @@
   "version": "0.0.0",
   "description": "TypeScript client for the Urdr XML database",
   "license": "Apache-2.0",
-  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/silencesys/dh--urdr.git",
+    "directory": "clients/typescript"
+  },
+  "homepage": "https://github.com/silencesys/dh--urdr/tree/main/clients/typescript#readme",
+  "bugs": {
+    "url": "https://github.com/silencesys/dh--urdr/issues"
+  },
+  "keywords": [
+    "urdr",
+    "xml",
+    "xml-database",
+    "xquery",
+    "database-client"
+  ],
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "sideEffects": false,
   "exports": {
     ".": {
       "browser": {
@@ -31,6 +47,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "generate": "buf generate",
     "test": "tsc -p tsconfig.test.json && node --test \"build-test/test/**/*.test.js\"",
@@ -44,5 +61,8 @@
   },
   "dependencies": {
     "@bufbuild/protobuf": "^2.17.0"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
