@@ -14,11 +14,18 @@
 //! | 8 | 8 | the record's own LSN |
 //! | 16 | 4 | epoch: incremented each time the log is opened |
 //! | 20 | 1 | record kind |
-//! | 21 | 1 | flags, zero in version 1 |
+//! | 21 | 1 | flags: bit 0 set when runs of zero bytes are left out of the body |
 //! | 22 | 2 | reserved, zero |
 //! | 24 | 8 | transaction ID (0 for none) |
 //! | 32 | 8 | LSN of the previous record of the same transaction (0 for none) |
 //! | 40 | 8 | durable LSN when the record was appended |
+//!
+//! With flag bit 0, the stored body starts with the number of runs of zero
+//! bytes left out of it (4), then each run's offset in the full body (4)
+//! and length (4), in order; reading puts the runs back. Writers leave out
+//! every run of at least [`MIN_ZERO_RUN`] bytes, which mostly drops the
+//! empty middle of each logged page image. Earlier logs never set the flag
+//! and read as before.
 
 use urdr_io::IO_ALIGN;
 use urdr_storage_api::{ChecksumAlgorithm, Lsn};
@@ -36,6 +43,12 @@ pub const SEGMENT_HEADER_SIZE: u64 = IO_ALIGN as u64;
 
 /// Size of a record header.
 pub const RECORD_HEADER_SIZE: usize = 48;
+
+/// Flag: the stored body leaves out a run of zero bytes.
+pub const FLAG_ZERO_RUN: u8 = 1;
+
+/// The shortest run of zero bytes worth leaving out of a body.
+pub const MIN_ZERO_RUN: usize = 64;
 
 /// Records are aligned to this many bytes.
 pub const RECORD_ALIGN: usize = 8;
@@ -73,6 +86,10 @@ impl RecordKind {
     /// removal of an empty leaf). Recovery applies it whole or not at all.
     /// Body: for each page, the 8-byte page ID then the page bytes.
     pub const BTREE_PAGES: RecordKind = RecordKind(10);
+    /// A B+tree page split, described rather than copied: the page, the new
+    /// right page and the parent, how the page was cut and what the parent
+    /// gained, and the new right page's bytes. See `urdr_bufmgr::btree`.
+    pub const BTREE_SPLIT: RecordKind = RecordKind(11);
     /// The first kind available to callers.
     pub const FIRST_USER: RecordKind = RecordKind(64);
 }
@@ -96,29 +113,86 @@ pub struct Record {
     pub body: Vec<u8>,
 }
 
-/// Bytes a record with `body_len` body bytes occupies, padding included.
+/// Bytes a record with `body_len` stored body bytes occupies, padding
+/// included.
 pub fn frame_size(body_len: usize) -> usize {
     (RECORD_HEADER_SIZE + body_len).next_multiple_of(RECORD_ALIGN)
+}
+
+/// The runs of zero bytes in `body` worth leaving out, as (offset, length)
+/// in order.
+fn zero_runs(body: &[u8]) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < body.len() {
+        if body[i] != 0 {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < body.len() && body[i] == 0 {
+            i += 1;
+        }
+        if i - start >= MIN_ZERO_RUN {
+            runs.push((start, i - start));
+        }
+    }
+    runs
+}
+
+fn stored_len(body_len: usize, runs: &[(usize, usize)]) -> usize {
+    if runs.is_empty() {
+        body_len
+    } else {
+        body_len + 4 + 8 * runs.len() - runs.iter().map(|r| r.1).sum::<usize>()
+    }
+}
+
+/// Bytes `body` takes when stored: less than its length when long runs of
+/// zero bytes are left out.
+pub fn stored_body_len(body: &[u8]) -> usize {
+    stored_len(body.len(), &zero_runs(body))
+}
+
+/// Bytes the record with `body` occupies in the log, padding included.
+pub fn record_size(body: &[u8]) -> usize {
+    frame_size(stored_body_len(body))
 }
 
 /// Appends the encoded frame of `rec` to `out`.
 pub fn encode_record(rec: &Record, out: &mut Vec<u8>) {
     let start = out.len();
-    let len = RECORD_HEADER_SIZE + rec.body.len();
+    let runs = zero_runs(&rec.body);
+    let stored = stored_len(rec.body.len(), &runs);
+    let len = RECORD_HEADER_SIZE + stored;
     out.extend_from_slice(&(len as u32).to_le_bytes());
     out.extend_from_slice(&[0; 4]); // checksum, filled below
     out.extend_from_slice(&rec.lsn.0.to_le_bytes());
     out.extend_from_slice(&rec.epoch.to_le_bytes());
     out.push(rec.kind.0);
-    out.push(0);
+    out.push(if runs.is_empty() { 0 } else { FLAG_ZERO_RUN });
     out.extend_from_slice(&[0; 2]);
     out.extend_from_slice(&rec.txn.to_le_bytes());
     out.extend_from_slice(&rec.prev_lsn.0.to_le_bytes());
     out.extend_from_slice(&rec.durable_before.0.to_le_bytes());
-    out.extend_from_slice(&rec.body);
+    if runs.is_empty() {
+        out.extend_from_slice(&rec.body);
+    } else {
+        out.extend_from_slice(&(runs.len() as u32).to_le_bytes());
+        for (at, n) in &runs {
+            out.extend_from_slice(&(*at as u32).to_le_bytes());
+            out.extend_from_slice(&(*n as u32).to_le_bytes());
+        }
+        let mut from = 0;
+        for (at, n) in &runs {
+            out.extend_from_slice(&rec.body[from..*at]);
+            from = at + n;
+        }
+        out.extend_from_slice(&rec.body[from..]);
+    }
     let crc = CRC.checksum(&out[start + 8..start + len]);
     out[start + 4..start + 8].copy_from_slice(&crc.to_le_bytes());
-    out.resize(start + frame_size(rec.body.len()), 0);
+    out.resize(start + frame_size(stored), 0);
 }
 
 fn u32_at(b: &[u8], off: usize) -> u32 {
@@ -137,6 +211,12 @@ fn u64_at(b: &[u8], off: usize) -> u64 {
 /// position). Returns `None` if no valid record for this position is there:
 /// bad length, bad checksum, a different LSN or reserved bits set.
 pub fn decode_record(bytes: &[u8], lsn: Lsn) -> Option<Record> {
+    decode_frame(bytes, lsn).map(|(r, _)| r)
+}
+
+/// Like [`decode_record`], also returning the bytes the record occupies,
+/// padding included.
+pub fn decode_frame(bytes: &[u8], lsn: Lsn) -> Option<(Record, usize)> {
     if bytes.len() < RECORD_HEADER_SIZE {
         return None;
     }
@@ -147,18 +227,45 @@ pub fn decode_record(bytes: &[u8], lsn: Lsn) -> Option<Record> {
     if CRC.checksum(&bytes[8..len]) != u32_at(bytes, 4) {
         return None;
     }
-    if u64_at(bytes, 8) != lsn.0 || bytes[21] != 0 || bytes[22] != 0 || bytes[23] != 0 {
+    if u64_at(bytes, 8) != lsn.0
+        || bytes[21] & !FLAG_ZERO_RUN != 0
+        || bytes[22] != 0
+        || bytes[23] != 0
+    {
         return None;
     }
-    Some(Record {
+    let stored = &bytes[RECORD_HEADER_SIZE..len];
+    let body = if bytes[21] & FLAG_ZERO_RUN != 0 {
+        let count = u32_at(stored.get(..4)?, 0) as usize;
+        let table = stored.get(4..4 + count.checked_mul(8)?)?;
+        let mut rest = &stored[4 + 8 * count..];
+        let mut b = Vec::new();
+        for run in table.chunks(8) {
+            let (at, n) = (u32_at(run, 0) as usize, u32_at(run, 4) as usize);
+            // Runs are in order and apart; the bytes before each come next.
+            let before = at.checked_sub(b.len())?;
+            b.extend_from_slice(rest.get(..before)?);
+            rest = &rest[before..];
+            if n < MIN_ZERO_RUN || b.len() + n > u32::MAX as usize {
+                return None;
+            }
+            b.resize(b.len() + n, 0);
+        }
+        b.extend_from_slice(rest);
+        b
+    } else {
+        stored.to_vec()
+    };
+    let record = Record {
         lsn,
         epoch: u32_at(bytes, 16),
         kind: RecordKind(bytes[20]),
         txn: u64_at(bytes, 24),
         prev_lsn: Lsn(u64_at(bytes, 32)),
         durable_before: Lsn(u64_at(bytes, 40)),
-        body: bytes[RECORD_HEADER_SIZE..len].to_vec(),
-    })
+        body,
+    };
+    Some((record, frame_size(len - RECORD_HEADER_SIZE)))
 }
 
 /// The header block of a segment.
@@ -241,7 +348,16 @@ mod tests {
             any::<u64>(),
             any::<u64>(),
             proptest::collection::vec(any::<u8>(), 0..300),
+            // Runs of zeros inside the body, as in logged page images.
+            proptest::collection::vec((0usize..300, 0usize..400), 0..4),
         )
+            .prop_map(|(lsn, epoch, kind, txn, prev, durable, mut body, runs)| {
+                for (at, zeros) in runs {
+                    let at = at.min(body.len());
+                    body.splice(at..at, std::iter::repeat_n(0, zeros));
+                }
+                (lsn, epoch, kind, txn, prev, durable, body)
+            })
             .prop_map(|(lsn, epoch, kind, txn, prev, durable, body)| Record {
                 lsn: Lsn(lsn * 8),
                 epoch,
@@ -258,17 +374,30 @@ mod tests {
         fn records_round_trip(rec in record()) {
             let mut out = vec![1, 2, 3];
             encode_record(&rec, &mut out);
-            prop_assert_eq!(out.len(), 3 + frame_size(rec.body.len()));
+            prop_assert_eq!(out.len(), 3 + record_size(&rec.body));
             prop_assert_eq!(out.len() % RECORD_ALIGN, 3 % RECORD_ALIGN);
-            let decoded = decode_record(&out[3..], rec.lsn);
-            prop_assert_eq!(decoded, Some(rec));
+            // A long run of zeros is left out.
+            let long: Vec<usize> = rec
+                .body
+                .split(|&b| b != 0)
+                .map(<[u8]>::len)
+                .filter(|&n| n >= MIN_ZERO_RUN)
+                .collect();
+            let want = if long.is_empty() {
+                rec.body.len()
+            } else {
+                rec.body.len() + 4 + 8 * long.len() - long.iter().sum::<usize>()
+            };
+            prop_assert_eq!(stored_body_len(&rec.body), want);
+            let decoded = decode_frame(&out[3..], rec.lsn);
+            prop_assert_eq!(decoded, Some((rec.clone(), record_size(&rec.body))));
         }
 
         #[test]
         fn any_flipped_bit_is_detected(rec in record(), bit in any::<usize>()) {
             let mut out = Vec::new();
             encode_record(&rec, &mut out);
-            let len = RECORD_HEADER_SIZE + rec.body.len();
+            let len = RECORD_HEADER_SIZE + stored_body_len(&rec.body);
             let bit = bit % (len * 8);
             out[bit / 8] ^= 1 << (bit % 8);
             prop_assert_eq!(decode_record(&out, rec.lsn), None);
