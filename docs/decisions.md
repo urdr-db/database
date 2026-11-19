@@ -58,3 +58,5 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 53 | Rust client | A crate of its own, `urdr-client`, used by the shell and by Rust programs and tests |
 | 54 | Shell input | Anything typed is an XQuery query, run when a line ends with `;` outside brackets, strings, comments and prolog declarations; commands start with `\` (`\context`, `\store`, `\help`), like psql |
 | 55 | Shell line editor | `rustyline`, for history, completion and multi-line input; BSL-1.0 (its Windows dependencies) joins the license allowlist |
+| 56 | When queries use a range index | Only when the answer is exactly that of walking the document: the key type must be the type the comparison converts to (strings in codepoint order, doubles, dates, date-times, booleans), every key field must be constrained, and one comparison per field; a value that does not cast is skipped rather than raising an error |
+| 57 | Index errors | New code `urdr:INDX0001` for an invalid index definition, and for a store refused because a key expression failed |

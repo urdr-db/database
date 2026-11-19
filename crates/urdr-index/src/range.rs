@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Bound;
+use std::sync::Arc;
 
 use urdr_collation::{Collation, SORT_KEY_VERSION};
 use urdr_io::Fs;
@@ -103,7 +104,7 @@ pub trait KeyEvaluator {
     fn evaluate(
         &self,
         expr: &str,
-        doc: &StoredDocument,
+        doc: &Arc<StoredDocument>,
         node: NodeKey,
     ) -> std::result::Result<Vec<AtomicValue>, String>;
 }
@@ -178,7 +179,7 @@ impl KeyEvaluator for SimpleKeyEvaluator {
     fn evaluate(
         &self,
         expr: &str,
-        doc: &StoredDocument,
+        doc: &Arc<StoredDocument>,
         node: NodeKey,
     ) -> std::result::Result<Vec<AtomicValue>, String> {
         let mut nodes = vec![node];
@@ -636,7 +637,7 @@ impl<F: Fs + Clone> RangeIndex<F> {
         index: &RangeIndexHandle,
         eval: &dyn KeyEvaluator,
         paths: &PathIndex<F>,
-        doc: &StoredDocument,
+        doc: &Arc<StoredDocument>,
     ) -> Result<Vec<Entry>> {
         let targets = paths.match_paths(&index.def.target);
         let mut out = Vec::new();
@@ -708,7 +709,7 @@ impl<F: Fs + Clone> RangeIndex<F> {
         index: &RangeIndexHandle,
         eval: &dyn KeyEvaluator,
         paths: &PathIndex<F>,
-        doc: &StoredDocument,
+        doc: &Arc<StoredDocument>,
     ) -> Result<()> {
         for (k, flags, d, label) in self.entries_of(index, eval, paths, doc).await? {
             self.entries

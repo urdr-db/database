@@ -20,6 +20,12 @@
 //! structural path index can answer, and [`index_scans`] lists them so the
 //! host can look them up before the query runs.
 //!
+//! [`use_range_indexes`] does the same for declared range indexes: a
+//! filtered path whose predicates compare an index's key expressions with
+//! a literal or an external variable reads one slice of the index
+//! ([`OpKind::RangeScan`]), but only where the index's typed keys compare
+//! exactly as the query does (decision 56). [`range_scans`] lists them.
+//!
 //! [`explain`] writes a plan as indented text.
 //!
 //! So far lowering covers what Phase 1 slice 1 needs: literals, the context
@@ -33,6 +39,7 @@
 mod explain;
 mod index;
 mod lower;
+mod range;
 
 use std::fmt;
 use std::sync::Arc;
@@ -40,6 +47,10 @@ use std::sync::Arc;
 pub use explain::explain;
 pub use index::{IndexPath, IndexStep, index_scans, use_path_index};
 pub use lower::lower;
+pub use range::{
+    KeyKind, RangeBound, RangeField, RangeIndexSpec, RangeScanRef, operand_fits, range_scans,
+    same_expression, use_range_indexes,
+};
 pub use urdr_xq_syntax::Span;
 pub use urdr_xsd_types::Comparison;
 
@@ -224,6 +235,27 @@ pub enum OpKind {
         /// The path to look up.
         path: IndexPath,
         /// The same path as ordinary steps.
+        fallback: Box<Op>,
+    },
+    /// The nodes a declared range index finds in the context node's
+    /// document for one key range, in document order: every node of
+    /// `fallback` whose key may lie in the range, and possibly more. The
+    /// predicates that led to the scan stay above it as filters, so the
+    /// final result is exact. Without a host result, `fallback` (the path
+    /// the index targets) is evaluated instead.
+    RangeScan {
+        /// Identifies the scan within the plan, for the host's results.
+        id: usize,
+        /// The position of the index in the list given to
+        /// [`use_range_indexes`].
+        index: usize,
+        /// The index's name, for `EXPLAIN`.
+        name: Arc<str>,
+        /// The lower end of the key range.
+        lower: RangeBound,
+        /// The upper end of the key range.
+        upper: RangeBound,
+        /// The nodes the index targets, as an ordinary plan.
         fallback: Box<Op>,
     },
     /// A reference to a global variable (`$name`).

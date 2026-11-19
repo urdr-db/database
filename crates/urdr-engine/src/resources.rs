@@ -6,19 +6,26 @@
 //! and the node store (P1-12) holds the XML, all in transactions (P1-10).
 //! Every operation here is one transaction, committed before it returns.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use urdr_catalog::{CatalogError, CollectionSettings};
+use urdr_index::{IndexError, RangeIndexDef};
 use urdr_io::PoolFs;
-use urdr_nodestore::{NodeStoreError, StoredDocument};
+use urdr_nodestore::{NodeStoreError, OrdPath, StoredDocument};
 use urdr_security::access::{AccessControl, AccessError, Action, Grant, Privilege};
 use urdr_txn::{Txn, TxnError};
-use urdr_xdm::NodeKey;
+use urdr_xdm::{AtomicValue, NodeKey};
+use urdr_xq_plan::{
+    Op, OpKind, RangeBound, RangeIndexSpec, VarName, index_scans, operand_fits, range_scans,
+    use_range_indexes,
+};
 
 use crate::error::{EngineError, ErrorCode};
+use crate::keys;
 use crate::names;
 use crate::worker::{Ctx, LocalFuture, Open, Worker};
 
@@ -44,6 +51,47 @@ const TEMP_PREFIX: &str = "~";
 
 /// The nodes found for each index scan of a plan, by scan number.
 pub(crate) type ScanResults = Vec<(usize, Vec<NodeKey>)>;
+
+/// A query's context document and its plan, rewritten for the declared
+/// indexes, with each scan's nodes.
+pub(crate) struct Prepared {
+    /// The plan to run.
+    pub(crate) plan: Op,
+    /// The context document.
+    pub(crate) doc: Arc<StoredDocument>,
+    /// The nodes of each scan that an index answered.
+    pub(crate) scans: ScanResults,
+}
+
+/// The values of a range bound, if each is a literal or a supplied
+/// variable that compares like its key field (decision 56).
+fn bound_values(
+    bound: &RangeBound,
+    spec: &RangeIndexSpec,
+    values: &HashMap<VarName, AtomicValue>,
+) -> Option<Vec<AtomicValue>> {
+    bound
+        .values()
+        .iter()
+        .zip(&spec.fields)
+        .map(|(op, field)| {
+            let v = match &op.kind {
+                OpKind::Literal(v) => v.clone(),
+                OpKind::Variable { name, .. } => values.get(name)?.clone(),
+                _ => return None,
+            };
+            operand_fits(field.kind, v.type_annotation()).then_some(v)
+        })
+        .collect()
+}
+
+fn std_bound<'a>(bound: &RangeBound, values: &'a [AtomicValue]) -> Bound<&'a [AtomicValue]> {
+    match bound {
+        RangeBound::Unbounded => Bound::Unbounded,
+        RangeBound::Included(_) => Bound::Included(values),
+        RangeBound::Excluded(_) => Bound::Excluded(values),
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct Resources {
@@ -92,6 +140,9 @@ fn catalog_error(e: CatalogError) -> EngineError {
             ErrorCode::DOC0001,
             format!("{} (at byte {})", e.message(), e.offset()),
         ),
+        CatalogError::Index(e @ (IndexError::Definition(_) | IndexError::Evaluation(_))) => {
+            EngineError::new(ErrorCode::INDX0001, e.to_string())
+        }
         e => storage_error(e.to_string()),
     }
 }
@@ -448,16 +499,20 @@ impl Resources {
         })
     }
 
-    /// A stored document and the nodes the path index finds in it for each
-    /// of `scans`, read in one snapshot before a query runs (the
-    /// maintainer's choice: the evaluator never waits for storage).
-    pub(crate) fn document_with_scans(
+    /// Reads the context document of a query and prepares its plan, all
+    /// in one snapshot before the query runs (the maintainer's choice: the
+    /// evaluator never waits for storage). The plan is rewritten for the
+    /// collection's declared range indexes; then the path and range
+    /// indexes are read for each of its scans. `values` holds the external
+    /// variables bound to a single atomic value, for range bounds.
+    pub(crate) fn prepare_query(
         &self,
         user: &str,
         database: &str,
         path: &str,
-        scans: Vec<(usize, Vec<urdr_index::Step>)>,
-    ) -> Result<(Arc<StoredDocument>, ScanResults), EngineError> {
+        plan: Op,
+        values: HashMap<VarName, AtomicValue>,
+    ) -> Result<Prepared, EngineError> {
         let (collection, name) = split_document(path)?;
         names::database(database)?;
         self.check(
@@ -477,8 +532,21 @@ impl Resources {
                     .await
                     .map_err(catalog_error)?
                     .ok_or_else(|| not_found("document", &path))?;
-                let mut results = Vec::with_capacity(scans.len());
-                for (id, steps) in scans {
+                let indexes = ctx
+                    .catalog
+                    .indexes(&snapshot, &collection)
+                    .await
+                    .map_err(catalog_error)?;
+                let specs = keys::specs(&indexes);
+                let plan = use_range_indexes(plan, &specs);
+                let label_to_key = |label: &OrdPath| {
+                    doc.find(label).ok_or_else(|| {
+                        storage_error(format!("index entry {label} is not in document {path:?}"))
+                    })
+                };
+                let mut scans = Vec::new();
+                for (id, index_path) in index_scans(&plan) {
+                    let steps = keys::index_steps(index_path);
                     let postings = ctx
                         .catalog
                         .paths()
@@ -487,19 +555,108 @@ impl Resources {
                         .map_err(|e| storage_error(format!("path index: {e}")))?;
                     let keys = postings
                         .iter()
-                        .map(|p| {
-                            doc.find(&p.label).ok_or_else(|| {
-                                storage_error(format!(
-                                    "path index entry {} is not in document {path:?}",
-                                    p.label
-                                ))
-                            })
-                        })
+                        .map(|p| label_to_key(&p.label))
                         .collect::<Result<Vec<_>, _>>()?;
-                    results.push((id, keys));
+                    scans.push((id, keys));
                 }
-                Ok((doc, results))
+                for r in range_scans(&plan) {
+                    let spec = &specs[r.index];
+                    // A variable without a usable value leaves the scan to
+                    // its fallback.
+                    let (Some(lower), Some(upper)) = (
+                        bound_values(r.lower, spec, &values),
+                        bound_values(r.upper, spec, &values),
+                    ) else {
+                        continue;
+                    };
+                    let handle = ctx
+                        .catalog
+                        .range_handle(&indexes[r.index])
+                        .map_err(catalog_error)?;
+                    let hits = match ctx
+                        .catalog
+                        .ranges()
+                        .range(
+                            &snapshot,
+                            &handle,
+                            std_bound(r.lower, &lower),
+                            std_bound(r.upper, &upper),
+                            Some(doc.doc_id()),
+                        )
+                        .await
+                    {
+                        Ok(hits) => hits,
+                        // A bound with no key (NaN): walk instead.
+                        Err(IndexError::Definition(_)) => continue,
+                        Err(e) => return Err(storage_error(format!("range index: {e}"))),
+                    };
+                    let keys = hits
+                        .iter()
+                        .map(|h| label_to_key(&h.posting.label))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    scans.push((r.id, keys));
+                }
+                Ok(Prepared { plan, doc, scans })
             })
+        })
+    }
+
+    /// Declares range index `name` on `collection` and builds it for the
+    /// documents already there.
+    pub(crate) fn create_index(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+        name: &str,
+        def: RangeIndexDef,
+    ) -> Result<(), EngineError> {
+        names::database(database)?;
+        self.check(
+            user,
+            &Action::ManageCollection {
+                database,
+                path: collection,
+            },
+        )?;
+        let collection = collection.to_owned();
+        let name = name.to_owned();
+        self.call(database, move |ctx| {
+            Box::pin(in_txn(ctx, async move |txn| {
+                ctx.catalog
+                    .create_index(txn, &collection, &name, def)
+                    .await
+                    .map(|_| ())
+                    .map_err(catalog_error)
+            }))
+        })
+    }
+
+    /// Drops range index `name` of `collection`.
+    pub(crate) fn drop_index(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+        name: &str,
+    ) -> Result<(), EngineError> {
+        names::database(database)?;
+        self.check(
+            user,
+            &Action::ManageCollection {
+                database,
+                path: collection,
+            },
+        )?;
+        let collection = collection.to_owned();
+        let name = name.to_owned();
+        self.call(database, move |ctx| {
+            Box::pin(in_txn(ctx, async move |txn| {
+                ctx.catalog
+                    .drop_index(txn, &collection, &name)
+                    .await
+                    .map_err(catalog_error)
+            }))
         })
     }
 

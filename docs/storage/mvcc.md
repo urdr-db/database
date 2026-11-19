@@ -13,7 +13,7 @@ never wait for writers and writers never wait for readers (invariant 10).
 | Where old versions live (D1-2) | Newest version in place, older ones in an undo chain (decision 26) | Decided by Martin |
 | Where the undo chain and commit status are stored | Purpose-built undo pages and a transaction status array, not ordinary B+trees | Decided by Martin |
 | One database per directory, each with its own log | Yes | Decided by Martin |
-| How garbage collection knows which versions readers need (decision 52) | Readers register their snapshot while reading | Decided by Martin |
+| How garbage collection knows which versions readers need (decision 53) | Readers register their snapshot while reading | Decided by Martin |
 
 ## The pieces
 

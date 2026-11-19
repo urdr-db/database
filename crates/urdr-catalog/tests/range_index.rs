@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::ops::Bound;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use proptest::prelude::*;
 use urdr_bufmgr::BufferConfig;
@@ -386,7 +387,7 @@ impl KeyEvaluator for Upper {
     fn evaluate(
         &self,
         expr: &str,
-        doc: &StoredDocument,
+        doc: &Arc<StoredDocument>,
         node: NodeKey,
     ) -> Result<Vec<AtomicValue>, String> {
         if expr == "error()" {
@@ -396,7 +397,7 @@ impl KeyEvaluator for Upper {
         let mut c = doc.first_child(node);
         while let Some(k) = c {
             if doc.kind(k) == NodeKind::Element
-                && TreeSource::name(doc, k).is_some_and(|q| q.local_name() == "k")
+                && TreeSource::name(&**doc, k).is_some_and(|q| q.local_name() == "k")
             {
                 out.push(AtomicValue::string(doc.string_value(k).to_uppercase()));
             }
