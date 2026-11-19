@@ -13,7 +13,9 @@ const HALLER: &str = concat!(
 
 fn setup() -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
-    let session = Engine::open(dir.path()).unwrap().session("admin");
+    let session = Engine::open(dir.path(), admin_only())
+        .unwrap()
+        .session("admin");
     session.create_database("dict").unwrap();
     session.create_collection("dict", "haller").unwrap();
     session
@@ -135,4 +137,9 @@ fn xml_and_json_values() {
         vec![("j", vec![Value::Json(r#"{"a": [1, true]}"#.into())])],
     );
     assert_eq!(run(&s, &r).unwrap(), [r#"{"a":[1,true]}"#]);
+}
+
+fn admin_only() -> std::sync::Arc<urdr_engine::AccessControl> {
+    let admin = urdr_engine::ScramCredential::new("admin password", 4096).unwrap();
+    std::sync::Arc::new(urdr_engine::AccessControl::in_memory(admin))
 }

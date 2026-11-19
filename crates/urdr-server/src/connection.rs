@@ -20,8 +20,8 @@ use urdr_protocol::{
     DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message, PROTOCOL_VERSION,
     ProtocolError,
 };
+use urdr_security::access::AccessControl;
 use urdr_security::scram::{self, ChannelBinding, SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramServer};
-use urdr_security::users::UserDirectory;
 
 use crate::backend::Backend;
 
@@ -56,8 +56,8 @@ impl Default for Limits {
 pub struct Shared<B> {
     /// The engine.
     pub backend: Arc<B>,
-    /// Accounts that can log in.
-    pub users: UserDirectory,
+    /// Users, roles and grants; the same one the engine checks.
+    pub users: Arc<AccessControl>,
     /// Secret for unknown users' fake SCRAM salts.
     pub login_secret: Vec<u8>,
     /// Limits.

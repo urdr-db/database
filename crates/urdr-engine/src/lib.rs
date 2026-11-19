@@ -15,13 +15,21 @@
 //! queries on the evaluator as far as it goes (P1-03); unsupported
 //! constructs fail with `urdr:NIMP0001`.
 //!
+//! Every operation is checked against the users, roles and grants in an
+//! [`AccessControl`] (P1-21, decision 46); a refused one fails with
+//! `urdr:PERM0001`. Sessions with [`ServerPrivilege::ManageUsers`] can
+//! change users, roles and grants.
+//!
 //! # Example
 //!
 //! ```
-//! use urdr_engine::{Engine, StoreMode};
+//! use std::sync::Arc;
+//! use urdr_engine::{AccessControl, Engine, ScramCredential, StoreMode};
 //!
 //! # let dir = tempfile::tempdir().unwrap();
-//! let engine = Engine::open(dir.path())?;
+//! # let admin_password = "correct horse";
+//! let access = AccessControl::in_memory(ScramCredential::new(admin_password, 4096).unwrap());
+//! let engine = Engine::open(dir.path(), Arc::new(access))?;
 //! let session = engine.session("admin");
 //! session.create_database("dict")?;
 //! session.create_collection("dict", "haller")?;
@@ -45,11 +53,15 @@ pub use query::{
     Value,
 };
 pub use resources::StoreMode;
+pub use urdr_security::access::{AccessControl, Grant, Privilege, ServerPrivilege, UserInfo};
+pub use urdr_security::scram::ScramCredential;
 
 use std::path::Path;
 use std::sync::Arc;
 
-use resources::Resources;
+use resources::{Resources, access_error};
+use urdr_security::access::Action;
+use urdr_security::scram::DEFAULT_ITERATIONS;
 
 /// A database engine instance. Cheap to clone; clones share the data.
 ///
@@ -64,18 +76,20 @@ impl Engine {
     /// Opens the engine whose databases live under `root`, creating the
     /// directory if needed. Every database in it is opened, and recovered
     /// if the last run crashed. Only one engine may use a directory at a
-    /// time.
-    pub fn open(root: impl AsRef<Path>) -> Result<Self, EngineError> {
+    /// time. `access` holds the users, roles and grants every operation is
+    /// checked against.
+    pub fn open(root: impl AsRef<Path>, access: Arc<AccessControl>) -> Result<Self, EngineError> {
         Ok(Self {
-            resources: Arc::new(Resources::open(root.as_ref())?),
+            resources: Arc::new(Resources::open(root.as_ref(), access)?),
         })
     }
 
     /// Opens a session for an authenticated user.
     ///
-    /// Authentication happens before this call (see `urdr-security`); the
-    /// session carries the user name so that permission checks can run in
-    /// the storage access path once roles and grants exist (P1-21).
+    /// Authentication happens before this call (see `urdr-security`). Every
+    /// operation of the session is checked against the user's grants in
+    /// the storage access path (architecture invariant 14) and fails with
+    /// `urdr:PERM0001` if they do not allow it.
     pub fn session(&self, user: &str) -> Session {
         Session {
             engine: self.clone(),
@@ -97,24 +111,30 @@ impl Session {
         &self.user
     }
 
-    /// Creates a database. `urdr:RES0002` if it exists.
+    /// Creates a database. `urdr:RES0002` if it exists. A creator who
+    /// could not otherwise manage it gets `manage` on it as a grant of
+    /// their own (decision 49).
     pub fn create_database(&self, name: &str) -> Result<(), EngineError> {
-        self.engine.resources.create_database(name)
+        self.engine.resources.create_database(&self.user, name)
     }
 
     /// Drops a database with everything in it. `urdr:RES0001` if missing.
     pub fn drop_database(&self, name: &str) -> Result<(), EngineError> {
-        self.engine.resources.drop_database(name)
+        self.engine.resources.drop_database(&self.user, name)
     }
 
     /// Creates a collection; its parent collection must exist.
     pub fn create_collection(&self, database: &str, path: &str) -> Result<(), EngineError> {
-        self.engine.resources.create_collection(database, path)
+        self.engine
+            .resources
+            .create_collection(&self.user, database, path)
     }
 
     /// Drops a collection with everything in it.
     pub fn drop_collection(&self, database: &str, path: &str) -> Result<(), EngineError> {
-        self.engine.resources.drop_collection(database, path)
+        self.engine
+            .resources
+            .drop_collection(&self.user, database, path)
     }
 
     /// Stores an XML document, after checking that it is well-formed under
@@ -129,7 +149,7 @@ impl Session {
     ) -> Result<(), EngineError> {
         self.engine
             .resources
-            .store_document(database, path, mode, data)
+            .store_document(&self.user, database, path, mode, data)
     }
 
     /// A stored document as UTF-8 XML, as stored in the sense of
@@ -139,7 +159,7 @@ impl Session {
     /// written. Only whitespace the parser does not report (inside tags,
     /// and between top-level nodes) may differ.
     pub fn retrieve_document(&self, database: &str, path: &str) -> Result<Arc<[u8]>, EngineError> {
-        let doc = self.engine.resources.document(database, path)?;
+        let doc = self.engine.resources.document(&self.user, database, path)?;
         Ok(urdr_xml_serialize::write_events(&doc.events())
             .into_bytes()
             .into())
@@ -147,7 +167,9 @@ impl Session {
 
     /// Deletes a document. `urdr:RES0001` if missing.
     pub fn delete_document(&self, database: &str, path: &str) -> Result<(), EngineError> {
-        self.engine.resources.delete_document(database, path)
+        self.engine
+            .resources
+            .delete_document(&self.user, database, path)
     }
 
     /// Runs a query and returns its result items one at a time, each
@@ -165,6 +187,120 @@ impl Session {
         cancel: &CancelToken,
     ) -> Result<Box<dyn Iterator<Item = Result<SerializedItem, EngineError>> + Send>, EngineError>
     {
-        run::execute(&self.engine.resources, request, cancel)
+        run::execute(&self.engine.resources, &self.user, request, cancel)
     }
+
+    fn manage_users(&self) -> Result<&AccessControl, EngineError> {
+        let access = self.engine.resources.access();
+        access
+            .check(&self.user, &Action::ManageUsers)
+            .map_err(access_error)?;
+        Ok(access)
+    }
+
+    /// Creates a user with `password` and no roles. Needs `manage-users`.
+    pub fn create_user(&self, name: &str, password: &str) -> Result<(), EngineError> {
+        let access = self.manage_users()?;
+        access
+            .create_user(name, &credential(password)?)
+            .map_err(access_error)
+    }
+
+    /// Changes a user's password. Users may change their own; changing
+    /// another's needs `manage-users`.
+    pub fn set_password(&self, name: &str, password: &str) -> Result<(), EngineError> {
+        let access = if name == self.user {
+            self.engine.resources.access()
+        } else {
+            self.manage_users()?
+        };
+        access
+            .set_credential(name, &credential(password)?)
+            .map_err(access_error)
+    }
+
+    /// Drops a user. Needs `manage-users`.
+    pub fn drop_user(&self, name: &str) -> Result<(), EngineError> {
+        self.manage_users()?.drop_user(name).map_err(access_error)
+    }
+
+    /// Creates a role with no grants. Needs `manage-users`.
+    pub fn create_role(&self, name: &str) -> Result<(), EngineError> {
+        self.manage_users()?.create_role(name).map_err(access_error)
+    }
+
+    /// Drops a role, taking it from every user. Needs `manage-users`.
+    pub fn drop_role(&self, name: &str) -> Result<(), EngineError> {
+        self.manage_users()?.drop_role(name).map_err(access_error)
+    }
+
+    /// Gives a user a role. Needs `manage-users`.
+    pub fn add_role(&self, user: &str, role: &str) -> Result<(), EngineError> {
+        self.manage_users()?
+            .add_role(user, role)
+            .map_err(access_error)
+    }
+
+    /// Takes a role from a user. Needs `manage-users`.
+    pub fn remove_role(&self, user: &str, role: &str) -> Result<(), EngineError> {
+        self.manage_users()?
+            .remove_role(user, role)
+            .map_err(access_error)
+    }
+
+    /// Adds a grant to a role. Needs `manage-users`.
+    pub fn grant(&self, role: &str, grant: Grant) -> Result<(), EngineError> {
+        self.manage_users()?
+            .grant(role, grant)
+            .map_err(access_error)
+    }
+
+    /// Removes a grant from a role. Needs `manage-users`.
+    pub fn revoke(&self, role: &str, grant: &Grant) -> Result<(), EngineError> {
+        self.manage_users()?
+            .revoke(role, grant)
+            .map_err(access_error)
+    }
+
+    /// Gives a user a grant of their own, outside any role. Needs
+    /// `manage-users`.
+    pub fn grant_user(&self, user: &str, grant: Grant) -> Result<(), EngineError> {
+        self.manage_users()?
+            .grant_user(user, grant)
+            .map_err(access_error)
+    }
+
+    /// Removes a grant of a user's own, such as the `manage` they got by
+    /// creating a database. Needs `manage-users`.
+    pub fn revoke_user(&self, user: &str, grant: &Grant) -> Result<(), EngineError> {
+        self.manage_users()?
+            .revoke_user(user, grant)
+            .map_err(access_error)
+    }
+
+    /// Every user with their roles and own grants. Needs `manage-users`.
+    pub fn users(&self) -> Result<Vec<UserInfo>, EngineError> {
+        Ok(self.manage_users()?.users())
+    }
+
+    /// Every role with its grants. Needs `manage-users`.
+    pub fn roles(&self) -> Result<Vec<(String, Vec<Grant>)>, EngineError> {
+        Ok(self.manage_users()?.roles())
+    }
+}
+
+/// The SCRAM credential for a new password, which must have at least
+/// [`urdr_security::users::MIN_PASSWORD_LEN`] characters.
+fn credential(password: &str) -> Result<ScramCredential, EngineError> {
+    if password.chars().count() < urdr_security::users::MIN_PASSWORD_LEN {
+        return Err(EngineError::new(
+            ErrorCode::RES0003,
+            format!(
+                "a password needs at least {} characters",
+                urdr_security::users::MIN_PASSWORD_LEN
+            ),
+        ));
+    }
+    ScramCredential::new(password, DEFAULT_ITERATIONS)
+        .map_err(|e| EngineError::new(ErrorCode::STOR0001, e.to_string()))
 }

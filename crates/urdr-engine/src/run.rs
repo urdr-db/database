@@ -23,6 +23,7 @@ pub(crate) type ItemIter = Box<dyn Iterator<Item = Result<SerializedItem, Engine
 
 pub(crate) fn execute(
     resources: &Resources,
+    user: &str,
     request: &QueryRequest,
     cancel: &CancelToken,
 ) -> Result<ItemIter, EngineError> {
@@ -69,7 +70,8 @@ pub(crate) fn execute(
     let mut index = None;
     let context_item = match &request.context {
         Some(doc) if !scans.is_empty() => {
-            let (doc, results) = resources.document_with_scans(&doc.database, &doc.path, scans)?;
+            let (doc, results) =
+                resources.document_with_scans(user, &doc.database, &doc.path, scans)?;
             let root = doc.root();
             let source: Arc<dyn TreeSource> = doc;
             index = Some(Arc::new(Prefetched {
@@ -80,7 +82,7 @@ pub(crate) fn execute(
             Some(Item::Node(NodeHandle::new(source, root)))
         }
         Some(doc) => {
-            let doc = resources.document(&doc.database, &doc.path)?;
+            let doc = resources.document(user, &doc.database, &doc.path)?;
             let root = doc.root();
             Some(Item::Node(NodeHandle::new(doc, root)))
         }

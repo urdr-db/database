@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use urdr_catalog::{CatalogError, CollectionSettings};
 use urdr_io::PoolFs;
 use urdr_nodestore::{NodeStoreError, StoredDocument};
+use urdr_security::access::{AccessControl, AccessError, Action, Grant, Privilege};
 use urdr_txn::{Txn, TxnError};
 use urdr_xdm::NodeKey;
 
@@ -48,6 +49,9 @@ pub(crate) type ScanResults = Vec<(usize, Vec<NodeKey>)>;
 pub(crate) struct Resources {
     root: PathBuf,
     fs: PoolFs,
+    /// Users, roles and grants: checked before every operation on data
+    /// (architecture invariant 14).
+    access: Arc<AccessControl>,
     /// Open databases. The lock is held while a database is created or
     /// dropped, never while a job runs.
     databases: Mutex<BTreeMap<String, Arc<Worker>>>,
@@ -90,6 +94,18 @@ fn catalog_error(e: CatalogError) -> EngineError {
         ),
         e => storage_error(e.to_string()),
     }
+}
+
+/// Maps a security error to its code.
+pub(crate) fn access_error(e: AccessError) -> EngineError {
+    let code = match &e {
+        AccessError::Denied(_) => ErrorCode::PERM0001,
+        AccessError::NotFound(_) => ErrorCode::RES0001,
+        AccessError::Exists(_) => ErrorCode::RES0002,
+        AccessError::Invalid(_) => ErrorCode::RES0003,
+        AccessError::Storage(_) => ErrorCode::STOR0001,
+    };
+    EngineError::new(code, e.to_string())
 }
 
 fn txn_error(e: TxnError) -> EngineError {
@@ -142,7 +158,7 @@ async fn in_txn<'a, T>(
 
 impl Resources {
     /// Opens every database under `root`, creating `root` if needed.
-    pub(crate) fn open(root: &Path) -> Result<Self, EngineError> {
+    pub(crate) fn open(root: &Path, access: Arc<AccessControl>) -> Result<Self, EngineError> {
         fs::create_dir_all(root).map_err(|e| io_error("create", root, &e))?;
         let fs = PoolFs::new(IO_THREADS)
             .map_err(|e| storage_error(format!("cannot start the I/O pool: {e}")))?;
@@ -171,6 +187,7 @@ impl Resources {
         Ok(Self {
             root: root.to_path_buf(),
             fs,
+            access,
             databases: Mutex::new(databases),
         })
     }
@@ -198,8 +215,19 @@ impl Resources {
         self.database(database)?.call(f)
     }
 
-    pub(crate) fn create_database(&self, name: &str) -> Result<(), EngineError> {
+    /// `urdr:PERM0001` unless `user` may do `action`.
+    pub(crate) fn check(&self, user: &str, action: &Action<'_>) -> Result<(), EngineError> {
+        self.access.check(user, action).map_err(access_error)
+    }
+
+    /// The users, roles and grants.
+    pub(crate) fn access(&self) -> &AccessControl {
+        &self.access
+    }
+
+    pub(crate) fn create_database(&self, user: &str, name: &str) -> Result<(), EngineError> {
         let dir_name = names::directory(name)?;
+        self.check(user, &Action::CreateDatabase)?;
         let mut dbs = self.lock();
         if dbs.contains_key(name) {
             return Err(exists("database", name));
@@ -223,16 +251,42 @@ impl Resources {
             return Err(e);
         }
         let worker = Worker::start(&self.fs, &dir, Open::Existing)?;
+        // The creator may manage what they created (decision 49). Granted
+        // after the database exists, so a crash in between leaves a
+        // database nobody but an administrator can use, never a grant on
+        // a database someone else creates later. If the grant cannot be
+        // saved, the new, empty database is removed again.
+        let action = Action::DropDatabase(name);
+        if !self.access.allowed(user, &action) {
+            let grant = Grant::Database {
+                database: name.to_owned(),
+                privilege: Privilege::Manage,
+            };
+            if let Err(e) = self.access.grant_user(user, grant) {
+                worker.stop();
+                // Back under the temporary name first, so a crash
+                // mid-way leaves only what the next start removes.
+                if fs::rename(&dir, &temp).is_ok() {
+                    let _ = fs::remove_dir_all(&temp);
+                }
+                return Err(access_error(e));
+            }
+        }
         dbs.insert(name.to_owned(), Arc::new(worker));
         Ok(())
     }
 
-    pub(crate) fn drop_database(&self, name: &str) -> Result<(), EngineError> {
+    pub(crate) fn drop_database(&self, user: &str, name: &str) -> Result<(), EngineError> {
         names::database(name)?;
+        self.check(user, &Action::DropDatabase(name))?;
         let worker = self
             .lock()
             .remove(name)
             .ok_or_else(|| not_found("database", name))?;
+        // Grants go first: if the drop fails half-way, access is tighter,
+        // never looser, and a database created later under this name
+        // does not inherit them.
+        self.access.forget(name, None).map_err(access_error)?;
         // Wait for running jobs, then close the files before removing them.
         worker.stop();
         let dir = worker.dir().to_path_buf();
@@ -247,8 +301,15 @@ impl Resources {
         fs::remove_dir_all(&temp).map_err(|e| io_error("remove", &temp, &e))
     }
 
-    pub(crate) fn create_collection(&self, database: &str, path: &str) -> Result<(), EngineError> {
+    pub(crate) fn create_collection(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+    ) -> Result<(), EngineError> {
         let segments = names::path("collection", path)?;
+        names::database(database)?;
+        self.check(user, &Action::ManageCollection { database, path })?;
         let parent = parent(&segments, path).map(str::to_owned);
         let path = path.to_owned();
         self.call(database, move |ctx| {
@@ -275,8 +336,19 @@ impl Resources {
         })
     }
 
-    pub(crate) fn drop_collection(&self, database: &str, path: &str) -> Result<(), EngineError> {
+    pub(crate) fn drop_collection(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+    ) -> Result<(), EngineError> {
         names::path("collection", path)?;
+        names::database(database)?;
+        self.check(user, &Action::ManageCollection { database, path })?;
+        self.database(database)?;
+        self.access
+            .forget(database, Some(path))
+            .map_err(access_error)?;
         let path = path.to_owned();
         self.call(database, move |ctx| {
             Box::pin(in_txn(ctx, async move |txn| {
@@ -304,12 +376,21 @@ impl Resources {
 
     pub(crate) fn store_document(
         &self,
+        user: &str,
         database: &str,
         path: &str,
         mode: StoreMode,
         data: Vec<u8>,
     ) -> Result<(), EngineError> {
         let (collection, name) = split_document(path)?;
+        names::database(database)?;
+        self.check(
+            user,
+            &Action::Write {
+                database,
+                collection: &collection,
+            },
+        )?;
         let path = path.to_owned();
         self.call(database, move |ctx| {
             Box::pin(in_txn(ctx, async move |txn| {
@@ -341,10 +422,19 @@ impl Resources {
     /// A stored document, decoded, for queries and for retrieval.
     pub(crate) fn document(
         &self,
+        user: &str,
         database: &str,
         path: &str,
     ) -> Result<Arc<StoredDocument>, EngineError> {
         let (collection, name) = split_document(path)?;
+        names::database(database)?;
+        self.check(
+            user,
+            &Action::Read {
+                database,
+                collection: &collection,
+            },
+        )?;
         let path = path.to_owned();
         self.call(database, move |ctx| {
             Box::pin(async move {
@@ -363,11 +453,20 @@ impl Resources {
     /// maintainer's choice: the evaluator never waits for storage).
     pub(crate) fn document_with_scans(
         &self,
+        user: &str,
         database: &str,
         path: &str,
         scans: Vec<(usize, Vec<urdr_index::Step>)>,
     ) -> Result<(Arc<StoredDocument>, ScanResults), EngineError> {
         let (collection, name) = split_document(path)?;
+        names::database(database)?;
+        self.check(
+            user,
+            &Action::Read {
+                database,
+                collection: &collection,
+            },
+        )?;
         let path = path.to_owned();
         self.call(database, move |ctx| {
             Box::pin(async move {
@@ -404,8 +503,21 @@ impl Resources {
         })
     }
 
-    pub(crate) fn delete_document(&self, database: &str, path: &str) -> Result<(), EngineError> {
+    pub(crate) fn delete_document(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+    ) -> Result<(), EngineError> {
         let (collection, name) = split_document(path)?;
+        names::database(database)?;
+        self.check(
+            user,
+            &Action::Write {
+                database,
+                collection: &collection,
+            },
+        )?;
         let path = path.to_owned();
         self.call(database, move |ctx| {
             Box::pin(in_txn(ctx, async move |txn| {
@@ -428,12 +540,21 @@ impl Resources {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use urdr_security::scram::ScramCredential;
+
+    const A: &str = urdr_security::users::ADMIN_USER;
 
     fn setup() -> (tempfile::TempDir, Resources) {
         let dir = tempfile::tempdir().unwrap();
-        let r = Resources::open(dir.path()).unwrap();
-        r.create_database("d").unwrap();
-        r.create_collection("d", "c").unwrap();
+        let r = Resources::open(
+            dir.path(),
+            Arc::new(AccessControl::in_memory(
+                ScramCredential::new("password", 4096).unwrap(),
+            )),
+        )
+        .unwrap();
+        r.create_database(A, "d").unwrap();
+        r.create_collection(A, "d", "c").unwrap();
         (dir, r)
     }
 
@@ -442,69 +563,69 @@ mod tests {
     }
 
     fn text(r: &Resources, path: &str) -> String {
-        urdr_xml_serialize::write_events(&r.document("d", path).unwrap().events())
+        urdr_xml_serialize::write_events(&r.document(A, "d", path).unwrap().events())
     }
 
     #[test]
     fn databases() {
         let (dir, r) = setup();
-        assert_eq!(code(r.create_database("d")), "RES0002");
-        assert_eq!(code(r.create_database("a/b")), "RES0003");
-        r.create_database("D").unwrap();
+        assert_eq!(code(r.create_database(A, "d")), "RES0002");
+        assert_eq!(code(r.create_database(A, "a/b")), "RES0003");
+        r.create_database(A, "D").unwrap();
         assert!(dir.path().join("%44").is_dir());
-        r.drop_database("d").unwrap();
-        assert_eq!(code(r.drop_database("d")), "RES0001");
+        r.drop_database(A, "d").unwrap();
+        assert_eq!(code(r.drop_database(A, "d")), "RES0001");
         assert!(!dir.path().join("d").exists());
-        assert_eq!(code(r.create_collection("d", "c")), "RES0001");
+        assert_eq!(code(r.create_collection(A, "d", "c")), "RES0001");
     }
 
     #[test]
     fn collections_need_parents() {
         let (_dir, r) = setup();
-        assert_eq!(code(r.create_collection("d", "x/y")), "RES0001");
-        r.create_collection("d", "c/sub").unwrap();
-        assert_eq!(code(r.create_collection("d", "c/sub")), "RES0002");
-        assert_eq!(code(r.create_collection("nope", "c")), "RES0001");
+        assert_eq!(code(r.create_collection(A, "d", "x/y")), "RES0001");
+        r.create_collection(A, "d", "c/sub").unwrap();
+        assert_eq!(code(r.create_collection(A, "d", "c/sub")), "RES0002");
+        assert_eq!(code(r.create_collection(A, "nope", "c")), "RES0001");
     }
 
     #[test]
     fn documents_round_trip() {
         let (_dir, r) = setup();
         let doc = "<?xml version=\"1.0\"?>\n<!-- c -->\n<a>&#233;<![CDATA[x]]></a>";
-        r.store_document("d", "c/1.xml", StoreMode::Create, doc.into())
+        r.store_document(A, "d", "c/1.xml", StoreMode::Create, doc.into())
             .unwrap();
         // Character references are resolved; CDATA and the rest stay.
         assert_eq!(text(&r, "c/1.xml"), doc.replace("&#233;", "é"));
         assert_eq!(
-            code(r.store_document("d", "c/1.xml", StoreMode::Create, doc.into())),
+            code(r.store_document(A, "d", "c/1.xml", StoreMode::Create, doc.into())),
             "RES0002"
         );
         assert_eq!(
-            code(r.store_document("d", "c/2.xml", StoreMode::Replace, doc.into())),
+            code(r.store_document(A, "d", "c/2.xml", StoreMode::Replace, doc.into())),
             "RES0001"
         );
-        r.store_document("d", "c/1.xml", StoreMode::Replace, b"<b/>".to_vec())
+        r.store_document(A, "d", "c/1.xml", StoreMode::Replace, b"<b/>".to_vec())
             .unwrap();
         assert_eq!(text(&r, "c/1.xml"), "<b/>");
-        r.delete_document("d", "c/1.xml").unwrap();
-        assert_eq!(code(r.document("d", "c/1.xml")), "RES0001");
-        assert_eq!(code(r.delete_document("d", "c/1.xml")), "RES0001");
+        r.delete_document(A, "d", "c/1.xml").unwrap();
+        assert_eq!(code(r.document(A, "d", "c/1.xml")), "RES0001");
+        assert_eq!(code(r.delete_document(A, "d", "c/1.xml")), "RES0001");
     }
 
     #[test]
     fn bad_documents_are_refused() {
         let (_dir, r) = setup();
         assert_eq!(
-            code(r.store_document("d", "c/1.xml", StoreMode::Upsert, b"<a>".to_vec())),
+            code(r.store_document(A, "d", "c/1.xml", StoreMode::Upsert, b"<a>".to_vec())),
             "DOC0001"
         );
-        assert_eq!(code(r.document("d", "c/1.xml")), "RES0001");
+        assert_eq!(code(r.document(A, "d", "c/1.xml")), "RES0001");
         assert_eq!(
-            code(r.store_document("d", "1.xml", StoreMode::Upsert, b"<a/>".to_vec())),
+            code(r.store_document(A, "d", "1.xml", StoreMode::Upsert, b"<a/>".to_vec())),
             "RES0003"
         );
         assert_eq!(
-            code(r.store_document("d", "x/1.xml", StoreMode::Upsert, b"<a/>".to_vec())),
+            code(r.store_document(A, "d", "x/1.xml", StoreMode::Upsert, b"<a/>".to_vec())),
             "RES0001"
         );
     }
@@ -512,44 +633,50 @@ mod tests {
     #[test]
     fn documents_and_collections_do_not_share_paths() {
         let (_dir, r) = setup();
-        r.create_collection("d", "c/x").unwrap();
+        r.create_collection(A, "d", "c/x").unwrap();
         assert_eq!(
-            code(r.store_document("d", "c/x", StoreMode::Upsert, b"<a/>".to_vec())),
+            code(r.store_document(A, "d", "c/x", StoreMode::Upsert, b"<a/>".to_vec())),
             "RES0002"
         );
-        r.store_document("d", "c/y", StoreMode::Upsert, b"<a/>".to_vec())
+        r.store_document(A, "d", "c/y", StoreMode::Upsert, b"<a/>".to_vec())
             .unwrap();
-        assert_eq!(code(r.create_collection("d", "c/y")), "RES0002");
+        assert_eq!(code(r.create_collection(A, "d", "c/y")), "RES0002");
     }
 
     #[test]
     fn dropping_a_collection_drops_its_contents() {
         let (_dir, r) = setup();
-        r.create_collection("d", "c/sub").unwrap();
-        r.create_collection("d", "cc").unwrap();
-        r.store_document("d", "c/sub/1.xml", StoreMode::Upsert, b"<a/>".to_vec())
+        r.create_collection(A, "d", "c/sub").unwrap();
+        r.create_collection(A, "d", "cc").unwrap();
+        r.store_document(A, "d", "c/sub/1.xml", StoreMode::Upsert, b"<a/>".to_vec())
             .unwrap();
-        r.store_document("d", "cc/1.xml", StoreMode::Upsert, b"<a/>".to_vec())
+        r.store_document(A, "d", "cc/1.xml", StoreMode::Upsert, b"<a/>".to_vec())
             .unwrap();
-        r.drop_collection("d", "c").unwrap();
-        assert_eq!(code(r.document("d", "c/sub/1.xml")), "RES0001");
-        assert!(r.document("d", "cc/1.xml").is_ok());
-        assert_eq!(code(r.create_collection("d", "c/sub")), "RES0001");
-        assert_eq!(code(r.drop_collection("d", "c")), "RES0001");
+        r.drop_collection(A, "d", "c").unwrap();
+        assert_eq!(code(r.document(A, "d", "c/sub/1.xml")), "RES0001");
+        assert!(r.document(A, "d", "cc/1.xml").is_ok());
+        assert_eq!(code(r.create_collection(A, "d", "c/sub")), "RES0001");
+        assert_eq!(code(r.drop_collection(A, "d", "c")), "RES0001");
     }
 
     #[test]
     fn data_survives_reopening() {
         let (dir, r) = setup();
-        r.create_database("Other").unwrap();
-        r.store_document("d", "c/1.xml", StoreMode::Upsert, b"<a>1</a>".to_vec())
+        r.create_database(A, "Other").unwrap();
+        r.store_document(A, "d", "c/1.xml", StoreMode::Upsert, b"<a>1</a>".to_vec())
             .unwrap();
         drop(r);
         // Unfinished creates and drops are cleaned up on open.
         fs::create_dir(dir.path().join("~creating-x")).unwrap();
-        let r = Resources::open(dir.path()).unwrap();
+        let r = Resources::open(
+            dir.path(),
+            Arc::new(AccessControl::in_memory(
+                ScramCredential::new("password", 4096).unwrap(),
+            )),
+        )
+        .unwrap();
         assert_eq!(text(&r, "c/1.xml"), "<a>1</a>");
-        assert_eq!(code(r.create_database("Other")), "RES0002");
+        assert_eq!(code(r.create_database(A, "Other")), "RES0002");
         assert!(!dir.path().join("~creating-x").exists());
     }
 }

@@ -19,7 +19,9 @@ struct Setup {
 
 fn setup() -> Setup {
     let dir = tempfile::tempdir().unwrap();
-    let session = Engine::open(dir.path()).unwrap().session("admin");
+    let session = Engine::open(dir.path(), admin_only())
+        .unwrap()
+        .session("admin");
     let fixture = std::fs::read(HALLER).unwrap();
     session.create_database("dict").unwrap();
     session.create_collection("dict", "haller").unwrap();
@@ -123,7 +125,9 @@ fn data_survives_a_restart() {
         fixture,
     } = setup();
     drop(session);
-    let session = Engine::open(dir.path()).unwrap().session("admin");
+    let session = Engine::open(dir.path(), admin_only())
+        .unwrap()
+        .session("admin");
     let items: Vec<_> = session
         .execute(
             &query(
@@ -170,4 +174,9 @@ fn query_errors_carry_codes_and_spans() {
         .err()
         .unwrap();
     assert_eq!(err.code.to_string(), "urdr:RES0001");
+}
+
+fn admin_only() -> std::sync::Arc<urdr_engine::AccessControl> {
+    let admin = urdr_engine::ScramCredential::new("admin password", 4096).unwrap();
+    std::sync::Arc::new(urdr_engine::AccessControl::in_memory(admin))
 }
