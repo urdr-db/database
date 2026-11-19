@@ -30,8 +30,7 @@ Browsers cannot open raw TLS connections, so the server also accepts WebSocket (
 
 After the upgrade:
 
-- Each binary WebSocket message carries exactly one frame, including its length prefix, byte for byte as on TCP. A message that holds less or more than one whole frame is malformed (`urdr:PROT0002`, fatal). The frame size limits of §2 apply to the frame in the message (`urdr:PROT0004`).
-- A text message is a protocol error. The server closes the connection with status 1003.
+- Each binary WebSocket message carries exactly one frame, including its length prefix, byte for byte as on TCP. A message that holds less or more than one whole frame, and any text message, is malformed (`urdr:PROT0002`, fatal). The frame size limits of §2 apply to the frame in the message (`urdr:PROT0004`).
 - The session is the same as on TCP, starting with `Hello` (§3). A browser cannot reach TLS keying material, so it logs in with `SCRAM-SHA-256` without channel binding. The server MUST offer it on WebSocket connections.
 - `Goodbye` ends the session as on TCP. Closing the WebSocket ends it too, and cancels requests still in flight.
 - WebSocket ping and pong are answered by the transport and are not part of the protocol.
