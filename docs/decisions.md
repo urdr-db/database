@@ -60,3 +60,4 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 55 | Shell line editor | `rustyline`, for history, completion and multi-line input; BSL-1.0 (its Windows dependencies) joins the license allowlist |
 | 56 | When queries use a range index | Only when the answer is exactly that of walking the document: the key type must be the type the comparison converts to (strings in codepoint order, doubles, dates, date-times, booleans), every key field must be constrained, and one comparison per field; a value that does not cast is skipped rather than raising an error |
 | 57 | Index errors | New code `urdr:INDX0001` for an invalid index definition, and for a store refused because a key expression failed |
+| 58 | How clients get a query plan | A flag on `Execute`: the server plans the query without running it and answers with the plan as one `xs:string` item; the text is for people, not for parsing |
