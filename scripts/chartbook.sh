@@ -138,6 +138,31 @@ qt3() {
             points: [{ x: $x, values: { passed: .totals.pass } }],
             chart: { title: "QT3 tests passed", yLabel: "tests" }
           }' "$index" > "$tmp/body" && send qt3-passed "$tmp/body"
+      # Pass rate per area of the suite, one line per spec and area. Not
+      # for the holdout: only its overall totals leave CI.
+      [ "$selection" = holdout ] && continue
+      jq --arg x "$x" --arg spec "$spec" --arg sel "$selection" -c '
+        def area: split("-")[0] as $p
+          | if $p == "prod" then "Language"
+            elif ($p == "fn" or $p == "math" or $p == "map" or $p == "array" or $p == "xs") then "Functions"
+            elif $p == "op" then "Operators"
+            elif $p == "method" then "Serialization"
+            else "Applications" end;
+        .test_sets
+        | group_by(.test_set | area)[]
+        | (.[0].test_set | area) as $a
+        | (map(.counts.pass) | add) as $pass
+        | (map(.counts.pass + .counts.fail + .counts.error) | add) as $applicable
+        | {
+            run: "\($spec) \($sel) \($a)",
+            meta: { label: "\($spec) \($a)" },
+            points: [{ x: $x, values: { "pass rate": (if $applicable == 0 then 0 else 100 * $pass / $applicable * 100 | round / 100 end) } }],
+            chart: { title: "QT3 pass rate by area", yLabel: "%" }
+          }' "$index" > "$tmp/areas" || { warn "cannot read $index"; continue; }
+      while IFS= read -r row; do
+        printf '%s\n' "$row" > "$tmp/body"
+        send qt3-area-pass-rate "$tmp/body"
+      done < "$tmp/areas"
     done
   done
 }

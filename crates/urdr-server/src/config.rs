@@ -1,4 +1,4 @@
-//! The configuration file, `urdr.toml` (decision 71).
+//! The configuration file, `urdr.toml` (decision 72).
 //!
 //! `urdr serve` reads `<data-dir>/urdr.toml` if it exists, or the file
 //! named with `--config`. Every setting has a command-line flag of the

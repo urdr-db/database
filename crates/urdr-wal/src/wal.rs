@@ -13,7 +13,7 @@ use urdr_storage_api::{ChecksumAlgorithm, Lsn};
 
 use crate::format::{
     RECORD_ALIGN, RECORD_HEADER_SIZE, Record, RecordKind, SEGMENT_HEADER_SIZE, SegmentHeader,
-    decode_record, encode_record, frame_size, segment_name,
+    decode_frame, decode_record, encode_record, record_size, segment_name,
 };
 use crate::{Result, WalError};
 
@@ -290,7 +290,7 @@ impl<F: Fs> Wal<F> {
     /// Appends a record to the in-memory buffer and returns its LSN. The
     /// record is durable only after a [`flush`](Self::flush) covering it.
     pub fn append(&self, kind: RecordKind, txn: u64, prev_lsn: Lsn, body: &[u8]) -> Result<Lsn> {
-        let size = frame_size(body.len());
+        let size = record_size(body);
         let max = self.config.max_body();
         if body.len() > max {
             return Err(WalError::RecordTooLarge { size, max });
@@ -601,10 +601,10 @@ impl<F: Fs> Wal<F> {
                     end = index * seg_size + SEGMENT_HEADER_SIZE;
                     continue 'segments;
                 }
-                match decode_record(&bytes[off as usize..], Lsn(lsn)) {
-                    Some(r) if r.epoch >= epoch => {
+                match decode_frame(&bytes[off as usize..], Lsn(lsn)) {
+                    Some((r, size)) if r.epoch >= epoch => {
                         epoch = r.epoch;
-                        let size = frame_size(r.body.len()) as u64;
+                        let size = size as u64;
                         if r.kind == RecordKind::SEGMENT_END {
                             index += 1;
                             end = index * seg_size + SEGMENT_HEADER_SIZE;

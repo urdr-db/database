@@ -1,10 +1,11 @@
 //! Runs the QT3 suite and writes reports.
 //!
 //! ```text
-//! urdr-qt3 [--spec XQ31] [--out DIR] [--suite DIR] [--set PREFIX]...
+//! urdr-qt3 [--spec XQ31] [--out DIR] [--suite DIR] [--set PREFIX]... [--select WHICH] [--stub]
 //! ```
 //!
-//! Only the stub processor exists until the query engine does.
+//! Tests run on the Urdr query engine ([`UrdrProcessor`]); `--stub` uses
+//! the stub processor instead, which fails every applicable test.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -12,11 +13,10 @@ use std::process::ExitCode;
 use urdr_qt3_runner::holdout::seed_from_env;
 use urdr_qt3_runner::{
     Catalog, Detail, Processor, QT3_COMMIT, RunInfo, RunOptions, Selection, Spec, StubProcessor,
-    qt3_dir, run_catalog, select, write_reports,
+    UrdrProcessor, qt3_dir, run_catalog, select, write_reports,
 };
 
-const USAGE: &str =
-    "usage: urdr-qt3 [--spec XQ31|XP31|...] [--out DIR] [--suite DIR] [--set PREFIX]...";
+const USAGE: &str = "usage: urdr-qt3 [--spec XQ31|XP31|...] [--out DIR] [--suite DIR] [--set PREFIX]... [--select all|visible|holdout] [--stub]";
 
 struct Args {
     spec: Spec,
@@ -24,6 +24,7 @@ struct Args {
     suite: PathBuf,
     sets: Vec<String>,
     selection: Selection,
+    stub: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -33,6 +34,7 @@ fn parse_args() -> Result<Args, String> {
         suite: qt3_dir(),
         sets: Vec::new(),
         selection: Selection::All,
+        stub: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -46,6 +48,7 @@ fn parse_args() -> Result<Args, String> {
             "--suite" => args.suite = PathBuf::from(value()?),
             "--set" => args.sets.push(value()?),
             "--select" => args.selection = value()?.parse()?,
+            "--stub" => args.stub = true,
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -54,6 +57,14 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn main() -> ExitCode {
+    // Deeply nested queries recurse deeply in the analyzer and evaluator.
+    std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(run)
+        .map_or(ExitCode::FAILURE, |t| t.join().unwrap_or(ExitCode::FAILURE))
+}
+
+fn run() -> ExitCode {
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
@@ -78,7 +89,11 @@ fn main() -> ExitCode {
             }
         },
     };
-    let mut processor = StubProcessor;
+    let mut processor: Box<dyn Processor> = if args.stub {
+        Box::new(StubProcessor)
+    } else {
+        Box::new(UrdrProcessor::new())
+    };
     let mut options = RunOptions::new(args.spec);
     options.set_prefixes = args.sets;
     options.cases = match select(&catalog, args.selection, seed.as_deref()) {
@@ -93,7 +108,7 @@ fn main() -> ExitCode {
     } else {
         Detail::Full
     };
-    let results = run_catalog(&catalog, &options, &mut processor);
+    let results = run_catalog(&catalog, &options, processor.as_mut());
     let info = RunInfo {
         processor: processor.name(),
         spec: args.spec.to_string(),

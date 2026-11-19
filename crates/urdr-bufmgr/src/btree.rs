@@ -24,9 +24,13 @@
 //! - the first time a page changes after a checkpoint, a full image of the
 //!   page is logged first ([`RecordKind::PAGE_IMAGE`]), so a page torn by a
 //!   crash is rebuilt from its image and the notes after it;
-//! - a split or the removal of an empty leaf logs the next state of every
-//!   page it changes in one [`RecordKind::BTREE_PAGES`] record, so recovery
-//!   never sees half of it.
+//! - a split is one [`RecordKind::BTREE_SPLIT`] record that describes the
+//!   cut and the parent's new entries and holds only the new page's bytes;
+//!   recovery cuts the page again from its state before (decision 71);
+//! - a root split or the removal of an empty leaf logs the next state of
+//!   every page it changes in one [`RecordKind::BTREE_PAGES`] record.
+//!
+//! Each is one record, so recovery never sees half of a change.
 //!
 //! [`recover`] replays the log into the page store after a crash.
 //!
@@ -92,6 +96,19 @@ fn page_lsn(bytes: &[u8; PAGE_SIZE]) -> Lsn {
     let mut b = [0u8; 8];
     b.copy_from_slice(&bytes[LSN_AT..LSN_AT + 8]);
     Lsn(u64::from_le_bytes(b))
+}
+
+/// Where to split a full page for an insert of `key`: in the middle, or
+/// near the end when `key` comes after every key on the page. Keys that
+/// arrive in order (new documents, appended index entries) then leave the
+/// pages behind them 90% full instead of half full.
+fn split_point(node: &NodeRef<'_>, key: &[u8]) -> usize {
+    let n = node.len();
+    if node.key(n - 1).as_slice() < key {
+        (n - n / 10).clamp(1, n - 1)
+    } else {
+        n / 2
+    }
 }
 
 fn is_tree_page(bytes: &[u8]) -> bool {
@@ -202,6 +219,31 @@ impl<B: StorageBackend, F: Fs> Trees<B, F> {
         Ok(())
     }
 
+    /// Logs a split of `p` into `p` and `n` under parent `q` as one
+    /// [`RecordKind::BTREE_SPLIT`] record and installs the next states.
+    /// The record describes the cut and the parent's new entries and holds
+    /// only the new page's bytes: recovery recomputes the other two from
+    /// their state before, which a first change after a checkpoint logs as
+    /// an image, as for a put.
+    fn install_split(
+        &self,
+        (gq, gp, gn): Three<'_, '_, B, F>,
+        (left, right, parent): (&[u8; PAGE_SIZE], &[u8; PAGE_SIZE], &[u8; PAGE_SIZE]),
+        note: &SplitNote<'_>,
+    ) -> Result<()> {
+        for g in [&*gp, &*gq] {
+            if page_lsn(g.bytes()) < self.redo_start.get() {
+                self.log_image(g.id(), g.bytes())?;
+            }
+        }
+        let lsn = self.append(RecordKind::BTREE_SPLIT, &note.encode(right))?;
+        for (g, bytes) in [(gp, left), (gn, right), (gq, parent)] {
+            g.bytes_mut().copy_from_slice(&bytes[..]);
+            g.set_lsn(lsn);
+        }
+        Ok(())
+    }
+
     /// Logs the next state of several pages as one record, so recovery
     /// applies all of them or none, then installs them.
     fn install(&self, pages: &mut [(&mut Latched<'_, B, F>, &[u8; PAGE_SIZE])]) -> Result<()> {
@@ -259,6 +301,92 @@ pub struct BTree {
 }
 
 /// A copy of a page's bytes, for building a page's next state.
+/// A split of page `p` into `p` and the new page `n`, under parent `q`:
+/// `p` keeps its entries before `at`, and the parent gains `separator`
+/// pointing to `p`, then `entry` pointing to `n` (or `n` as its link when
+/// `entry` is `None`).
+struct SplitNote<'a> {
+    p: PageId,
+    n: PageId,
+    q: PageId,
+    at: usize,
+    separator: &'a [u8],
+    entry: Option<&'a [u8]>,
+}
+
+impl<'a> SplitNote<'a> {
+    /// The [`RecordKind::BTREE_SPLIT`] body: `q`, `p`, `n` (8 each), `at`
+    /// (2), separator length (2) and bytes, a flag (1) and, when set, the
+    /// entry's length (2) and bytes, then the new page's bytes.
+    fn encode(&self, right: &[u8; PAGE_SIZE]) -> Vec<u8> {
+        let mut b = Vec::with_capacity(32 + self.separator.len() + PAGE_SIZE);
+        for id in [self.q, self.p, self.n] {
+            b.extend_from_slice(&id.0.to_le_bytes());
+        }
+        b.extend_from_slice(&(self.at as u16).to_le_bytes());
+        b.extend_from_slice(&(self.separator.len() as u16).to_le_bytes());
+        b.extend_from_slice(self.separator);
+        match self.entry {
+            Some(k) => {
+                b.push(1);
+                b.extend_from_slice(&(k.len() as u16).to_le_bytes());
+                b.extend_from_slice(k);
+            }
+            None => b.push(0),
+        }
+        b.extend_from_slice(right);
+        b
+    }
+
+    /// Reads a body written by [`encode`](Self::encode), with the new
+    /// page's bytes.
+    fn decode(b: &'a [u8]) -> Result<(Self, &'a [u8])> {
+        let short = || corrupt("short split record");
+        let id = |at: usize| -> Result<PageId> {
+            let mut a = [0u8; 8];
+            a.copy_from_slice(b.get(at..at + 8).ok_or_else(short)?);
+            Ok(PageId(u64::from_le_bytes(a)))
+        };
+        let u16_at = |at: usize| -> Result<usize> {
+            let x = b.get(at..at + 2).ok_or_else(short)?;
+            Ok(u16::from_le_bytes([x[0], x[1]]) as usize)
+        };
+        let (q, p, n) = (id(0)?, id(8)?, id(16)?);
+        let at = u16_at(24)?;
+        let sep_len = u16_at(26)?;
+        let separator = b.get(28..28 + sep_len).ok_or_else(short)?;
+        let mut o = 28 + sep_len;
+        let entry = match b.get(o).ok_or_else(short)? {
+            0 => {
+                o += 1;
+                None
+            }
+            1 => {
+                let len = u16_at(o + 1)?;
+                let k = b.get(o + 3..o + 3 + len).ok_or_else(short)?;
+                o += 3 + len;
+                Some(k)
+            }
+            _ => return Err(corrupt("bad flag in split record")),
+        };
+        let right = b
+            .get(o..)
+            .filter(|r| r.len() == PAGE_SIZE)
+            .ok_or_else(short)?;
+        Ok((
+            Self {
+                p,
+                n,
+                q,
+                at,
+                separator,
+                entry,
+            },
+            right,
+        ))
+    }
+}
+
 fn copy_of(bytes: &[u8; PAGE_SIZE]) -> Box<[u8; PAGE_SIZE]> {
     Box::new(*bytes)
 }
@@ -620,7 +748,7 @@ impl BTree {
         // Build the next state of all three pages on copies.
         let mut left = copy_of(gp.bytes());
         let mut right = zero_page();
-        let at = pn.len() / 2;
+        let at = split_point(&pn, key);
         let separator = Node::open_bytes(&mut left)
             .and_then(|mut l| l.split_bytes(&mut right, n, at))
             .map_err(node_error)?;
@@ -643,7 +771,15 @@ impl BTree {
                 qm.set_link(Some(n));
             }
         }
-        t.install(&mut [(gp, &*left), (gn, &*right), (gq, &*parent)])?;
+        let note = SplitNote {
+            p,
+            n,
+            q: gq.id(),
+            at,
+            separator: &separator,
+            entry: entry.as_deref(),
+        };
+        t.install_split((gq, gp, gn), (&left, &right, &parent), &note)?;
         Ok(Split::Done)
     }
 
@@ -694,7 +830,7 @@ impl BTree {
         if rn.len() < 2 {
             return Err(corrupt("the root is full with fewer than two entries"));
         }
-        let at = rn.len() / 2;
+        let at = split_point(&rn, key);
         let mut left = copy_of(root.bytes());
         let mut right = zero_page();
         let separator = Node::open_bytes(&mut left)
@@ -846,6 +982,26 @@ enum Split {
     Retry,
 }
 
+/// The page `id` as recovery has it so far: from the log, or else from
+/// disk.
+async fn load_for_redo<'p, B: StorageBackend>(
+    backend: &B,
+    pages: &'p mut BTreeMap<u64, Box<[u8; PAGE_SIZE]>>,
+    id: u64,
+) -> Result<&'p mut Box<[u8; PAGE_SIZE]>> {
+    if let std::collections::btree_map::Entry::Vacant(slot) = pages.entry(id) {
+        let mut buf = PageBuf::zeroed();
+        backend
+            .read_page(PageId(id), &mut buf)
+            .await
+            .map_err(|e| corrupt(format!("page {id} has a logged change but no image: {e}")))?;
+        slot.insert(copy_of(buf.as_bytes()));
+    }
+    pages
+        .get_mut(&id)
+        .ok_or_else(|| corrupt("a page vanished during recovery"))
+}
+
 /// Replays the tree changes in `recovered` into `backend` after a crash,
 /// before a buffer manager is started on it.
 ///
@@ -885,17 +1041,43 @@ pub async fn recover<B: StorageBackend>(backend: &B, recovered: &Recovered) -> R
                 page[LSN_AT..LSN_AT + 8].copy_from_slice(&r.lsn.0.to_le_bytes());
                 pages.insert(id, page);
             }
-            RecordKind::BTREE_PUT | RecordKind::BTREE_DEL => {
-                if let std::collections::btree_map::Entry::Vacant(slot) = pages.entry(id) {
-                    let mut buf = PageBuf::zeroed();
-                    backend.read_page(PageId(id), &mut buf).await.map_err(|e| {
-                        corrupt(format!("page {id} has a logged change but no image: {e}"))
-                    })?;
-                    slot.insert(copy_of(buf.as_bytes()));
+            RecordKind::BTREE_SPLIT => {
+                let (note, right) = SplitNote::decode(&r.body)?;
+                // The split page: cut its state before the split again.
+                let page = load_for_redo(backend, &mut pages, note.p.0).await?;
+                if page_lsn(page) < r.lsn {
+                    let mut scratch = zero_page();
+                    let sep = Node::open_bytes(page)
+                        .and_then(|mut l| l.split_bytes(&mut scratch, note.n, note.at))
+                        .map_err(node_error)?;
+                    if sep != note.separator {
+                        return Err(corrupt(format!(
+                            "replaying the split of {} gives another separator",
+                            note.p
+                        )));
+                    }
+                    page[LSN_AT..LSN_AT + 8].copy_from_slice(&r.lsn.0.to_le_bytes());
                 }
-                let Some(page) = pages.get_mut(&id) else {
-                    continue;
-                };
+                // The new page, from its logged bytes.
+                let mut page = zero_page();
+                page.copy_from_slice(right);
+                page[LSN_AT..LSN_AT + 8].copy_from_slice(&r.lsn.0.to_le_bytes());
+                pages.insert(note.n.0, page);
+                // The parent's new entries.
+                let page = load_for_redo(backend, &mut pages, note.q.0).await?;
+                if page_lsn(page) < r.lsn {
+                    let mut qm = Node::open_bytes(page).map_err(node_error)?;
+                    qm.insert(note.separator, &note.p.0.to_le_bytes())
+                        .map_err(node_error)?;
+                    match note.entry {
+                        Some(k) => qm.insert(k, &note.n.0.to_le_bytes()).map_err(node_error)?,
+                        None => qm.set_link(Some(note.n)),
+                    }
+                    page[LSN_AT..LSN_AT + 8].copy_from_slice(&r.lsn.0.to_le_bytes());
+                }
+            }
+            RecordKind::BTREE_PUT | RecordKind::BTREE_DEL => {
+                let page = load_for_redo(backend, &mut pages, id).await?;
                 if page_lsn(page) >= r.lsn {
                     continue;
                 }
