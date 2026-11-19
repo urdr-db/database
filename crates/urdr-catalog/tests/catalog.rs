@@ -8,9 +8,11 @@ use std::rc::Rc;
 
 use urdr_bufmgr::BufferConfig;
 use urdr_catalog::{Catalog, CatalogError, CollectionSettings, DocumentKind};
+use urdr_index::{NameTest, NodeTest, Step, StepAxis};
 use urdr_sim::{Sim, SimFs};
 use urdr_txn::{Database, DbConfig, WallClock};
 use urdr_wal::WalConfig;
+use urdr_xdm::TreeSource;
 use urdr_xml_parse::{ParseOptions, parse_to_events};
 
 const DIR: &str = "/db";
@@ -115,6 +117,25 @@ fn collections_and_documents_are_transactional() {
             .unwrap()
             .unwrap();
         assert_eq!(doc.events(), expected);
+        // The path index finds every lemma, and each label resolves to one.
+        let lemmas = cat
+            .paths()
+            .find(
+                &s,
+                &[Step {
+                    axis: StepAxis::Descendant,
+                    kind: NodeTest::Element,
+                    name: NameTest::local("lemma"),
+                }],
+                Some(d.id),
+            )
+            .await
+            .unwrap();
+        assert!(lemmas.len() > 100, "{}", lemmas.len());
+        for p in &lemmas {
+            let k = doc.find(&p.label).unwrap();
+            assert_eq!(TreeSource::name(&*doc, k).unwrap().local_name(), "lemma");
+        }
         assert_eq!(
             cat.read_binary(&s, "dict", "logo.png")
                 .await

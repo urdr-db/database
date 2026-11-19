@@ -20,6 +20,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use urdr_bufmgr::btree::BTree;
+use urdr_index::{IndexError, PathIndex};
 use urdr_io::Fs;
 use urdr_nodestore::{NodeStore, NodeStoreError, StoredDocument};
 use urdr_txn::{Database, Snapshot, Txn, TxnError, VTree, WallClock};
@@ -35,6 +36,8 @@ pub enum CatalogError {
     NotFound(String),
     /// A collection or document with that name exists.
     Exists(String),
+    /// An index failed.
+    Index(IndexError),
     /// A name that is empty, too long, or holds forbidden characters.
     InvalidName(String),
     /// Stored metadata does not have the expected shape.
@@ -46,6 +49,7 @@ impl fmt::Display for CatalogError {
         match self {
             Self::Txn(e) => write!(f, "{e}"),
             Self::Store(e) => write!(f, "{e}"),
+            Self::Index(e) => write!(f, "{e}"),
             Self::NotFound(what) => write!(f, "{what} not found"),
             Self::Exists(what) => write!(f, "{what} already exists"),
             Self::InvalidName(n) => write!(f, "invalid name {n:?}"),
@@ -59,6 +63,7 @@ impl std::error::Error for CatalogError {
         match self {
             Self::Txn(e) => Some(e),
             Self::Store(e) => Some(e),
+            Self::Index(e) => Some(e),
             _ => None,
         }
     }
@@ -67,6 +72,12 @@ impl std::error::Error for CatalogError {
 impl From<TxnError> for CatalogError {
     fn from(e: TxnError) -> Self {
         Self::Txn(e)
+    }
+}
+
+impl From<IndexError> for CatalogError {
+    fn from(e: IndexError) -> Self {
+        Self::Index(e)
     }
 }
 
@@ -292,6 +303,7 @@ pub struct Catalog<F: Fs + Clone> {
     meta: VTree,
     blobs: VTree,
     nodes: NodeStore<F>,
+    paths: PathIndex<F>,
     clock: Rc<dyn WallClock>,
     ids: BTree,
     next_id: Cell<u64>,
@@ -322,6 +334,7 @@ impl<F: Fs + Clone> Catalog<F> {
             meta: VTree::named(db, "catalog").await?,
             blobs: VTree::named(db, "catalog.blobs").await?,
             nodes: NodeStore::open(db).await?,
+            paths: PathIndex::open(db).await?,
             clock,
             ids,
             // IDs below the logged bound may have been used before a crash.
@@ -334,6 +347,12 @@ impl<F: Fs + Clone> Catalog<F> {
     /// The node store holding the XML documents.
     pub fn nodes(&self) -> &NodeStore<F> {
         &self.nodes
+    }
+
+    /// The path summary and path index, kept up to date in the same
+    /// transaction as every document change (invariant 9).
+    pub fn paths(&self) -> &PathIndex<F> {
+        &self.paths
     }
 
     /// A new collection or document ID, never handed out before, even
@@ -477,6 +496,9 @@ impl<F: Fs + Clone> Catalog<F> {
     async fn remove_content(&self, txn: &Txn<F>, d: &DocumentInfo) -> Result<()> {
         match d.kind {
             DocumentKind::Xml => {
+                if let Some(doc) = self.nodes.read(txn.snapshot(), d.id).await? {
+                    self.paths.remove(txn, &doc).await?;
+                }
                 self.nodes.delete(txn, d.id).await?;
             }
             DocumentKind::Binary => {
@@ -528,7 +550,8 @@ impl<F: Fs + Clone> Catalog<F> {
     ) -> Result<DocumentInfo> {
         let coll = self.need_collection(txn.snapshot(), collection).await?;
         let mut info = self.put_entry(txn, &coll, name, DocumentKind::Xml).await?;
-        let stats = self.nodes.store_xml(txn, info.id, xml).await?;
+        let (stats, doc) = self.nodes.store_xml_doc(txn, info.id, xml).await?;
+        self.paths.add(txn, &doc).await?;
         info.size = stats.bytes as u64;
         self.meta
             .put(txn, &doc_key(coll.id, name), &info.encode())

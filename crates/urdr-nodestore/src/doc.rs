@@ -153,6 +153,11 @@ impl StoredDocument {
         self.links(node).map(|l| &self.records[l.rec].body)
     }
 
+    /// The name with dictionary ID `id`, if the document uses it.
+    pub fn name_by_id(&self, id: u32) -> Option<&Name> {
+        self.name_parts(id)
+    }
+
     fn name_parts(&self, id: u32) -> Option<&Name> {
         self.names.get(&id).map(|n| &**n)
     }

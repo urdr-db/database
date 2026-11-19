@@ -1,0 +1,252 @@
+//! P1-14a: the path index always equals a full scan of the stored data,
+//! after random loads, replacements, deletes and aborts, for the current
+//! snapshot and for older ones.
+#![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::rc::Rc;
+
+use proptest::prelude::*;
+use urdr_bufmgr::BufferConfig;
+use urdr_catalog::{Catalog, CollectionSettings};
+use urdr_index::{NameTest, NodeTest, PathStep, Posting, Step, StepAxis};
+use urdr_sim::{Sim, SimFs};
+use urdr_txn::{Database, DbConfig, Snapshot, SystemClock};
+use urdr_wal::WalConfig;
+use urdr_xdm::{NodeKey, NodeKind, TreeSource};
+
+#[derive(Debug, Clone)]
+struct El {
+    name: (u8, u8),
+    attrs: Vec<(u8, u8)>,
+    kids: Vec<El>,
+}
+
+fn el() -> impl Strategy<Value = El> {
+    let leaf = (
+        (0u8..3, 0u8..2),
+        proptest::collection::vec((0u8..2, 0u8..2), 0..3),
+    )
+        .prop_map(|(name, attrs)| El {
+            name,
+            attrs,
+            kids: vec![],
+        });
+    leaf.prop_recursive(4, 30, 4, |inner| {
+        (
+            (0u8..3, 0u8..2),
+            proptest::collection::vec((0u8..2, 0u8..2), 0..3),
+            proptest::collection::vec(inner, 0..4),
+        )
+            .prop_map(|(name, attrs, kids)| El { name, attrs, kids })
+    })
+}
+
+const NAMES: [&str; 3] = ["a", "b", "c"];
+const ATTRS: [&str; 2] = ["x", "y"];
+
+fn write(e: &El, out: &mut String) {
+    let pre = if e.name.1 == 1 { "n:" } else { "" };
+    out.push_str(&format!(
+        "<{pre}{} xmlns:n='urn:n'",
+        NAMES[e.name.0 as usize]
+    ));
+    let mut seen = BTreeSet::new();
+    for (a, ns) in &e.attrs {
+        if seen.insert((a, ns)) {
+            let p = if *ns == 1 { "n:" } else { "" };
+            out.push_str(&format!(" {p}{}='v'", ATTRS[*a as usize]));
+        }
+    }
+    out.push('>');
+    for k in &e.kids {
+        write(k, out);
+        out.push_str(" t ");
+    }
+    out.push_str(&format!("</{pre}{}>", NAMES[e.name.0 as usize]));
+}
+
+#[derive(Debug, Clone)]
+enum Op {
+    Store(u8, El, bool),
+    Delete(u8, bool),
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        3 => (0u8..4, el(), proptest::bool::weighted(0.2)).prop_map(|(d, e, a)| Op::Store(d, e, a)),
+        1 => (0u8..4, proptest::bool::weighted(0.2)).prop_map(|(d, a)| Op::Delete(d, a)),
+    ]
+}
+
+type Scan = BTreeMap<Vec<PathStep>, BTreeSet<Posting>>;
+
+/// Every element and attribute of every document, by path, read directly.
+async fn scan(cat: &Catalog<SimFs>, s: &Snapshot) -> Scan {
+    let mut out: Scan = BTreeMap::new();
+    for d in cat.documents(s, "c").await.unwrap() {
+        let doc = cat.read_xml(s, "c", &d.name).await.unwrap().unwrap();
+        fn walk(
+            doc: &urdr_nodestore::StoredDocument,
+            n: NodeKey,
+            path: &mut Vec<PathStep>,
+            out: &mut Scan,
+        ) {
+            let step = |k: NodeKey, kind| {
+                let q = TreeSource::name(doc, k).unwrap();
+                PathStep {
+                    kind,
+                    uri: q.namespace().unwrap_or("").to_owned(),
+                    local: q.local_name().to_owned(),
+                }
+            };
+            let mut a = doc.first_attribute(n);
+            while let Some(k) = a {
+                path.push(step(k, NodeTest::Attribute));
+                out.entry(path.clone()).or_default().insert(Posting {
+                    doc: doc.doc_id(),
+                    label: doc.label(k).unwrap().clone(),
+                });
+                path.pop();
+                a = doc.next_attribute(k);
+            }
+            let mut c = doc.first_child(n);
+            while let Some(k) = c {
+                if doc.kind(k) == NodeKind::Element {
+                    path.push(step(k, NodeTest::Element));
+                    out.entry(path.clone()).or_default().insert(Posting {
+                        doc: doc.doc_id(),
+                        label: doc.label(k).unwrap().clone(),
+                    });
+                    walk(doc, k, path, out);
+                    path.pop();
+                }
+                c = doc.next_sibling(k);
+            }
+        }
+        walk(&doc, doc.root(), &mut Vec::new(), &mut out);
+    }
+    out
+}
+
+async fn check(cat: &Catalog<SimFs>, s: &Snapshot) -> Result<(), String> {
+    let expected = scan(cat, s).await;
+    let paths = cat.paths();
+    let mut got: Scan = BTreeMap::new();
+    for id in paths.path_ids() {
+        let entries = paths.lookup(s, &[id], None).await.unwrap();
+        if !entries.is_empty() {
+            got.insert(paths.path(id).unwrap(), entries.into_iter().collect());
+        }
+    }
+    if got != expected {
+        return Err(format!("index differs from scan:\n{got:#?}\n{expected:#?}"));
+    }
+    // Name queries: //b and //n:a/@x merge several paths.
+    let all = |kind, uri: &str, local: &str| -> BTreeSet<Posting> {
+        expected
+            .iter()
+            .filter(|(p, _)| {
+                p.last()
+                    .is_some_and(|l| l.kind == kind && l.uri == uri && l.local == local)
+            })
+            .flat_map(|(_, v)| v.iter().cloned())
+            .collect()
+    };
+    let q = |kind, uri: &str, local: &str| Step {
+        axis: StepAxis::Descendant,
+        kind,
+        name: NameTest {
+            uri: Some(uri.to_owned()),
+            local: Some(local.to_owned()),
+        },
+    };
+    let b: BTreeSet<Posting> = paths
+        .find(s, &[q(NodeTest::Element, "", "b")], None)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    if b != all(NodeTest::Element, "", "b") {
+        return Err("//b differs".into());
+    }
+    let x: BTreeSet<Posting> = paths
+        .find(s, &[q(NodeTest::Attribute, "urn:n", "x")], None)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    if x != all(NodeTest::Attribute, "urn:n", "x") {
+        return Err("//@n:x differs".into());
+    }
+    Ok(())
+}
+
+fn run(ops: Vec<Op>) -> Result<(), String> {
+    let sim = Sim::new(1);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let config = DbConfig {
+                buffer: BufferConfig {
+                    capacity: 128,
+                    max_pages: 1 << 16,
+                },
+                wal: WalConfig {
+                    segment_size: 1024 * 1024,
+                },
+            };
+            let db = Database::create(&fs, Path::new("/db"), *b"path-index-test!", config)
+                .await
+                .unwrap();
+            let cat = Catalog::open(&db, Rc::new(SystemClock)).await.unwrap();
+            let t = db.begin().await.unwrap();
+            cat.create_collection(&t, "c", CollectionSettings::default())
+                .await
+                .unwrap();
+            t.commit().await.unwrap();
+            let mut snapshots = Vec::new();
+            for op in ops {
+                let t = db.begin().await.unwrap();
+                let abort = match op {
+                    Op::Store(d, e, abort) => {
+                        let mut xml = String::new();
+                        write(&e, &mut xml);
+                        cat.store_xml(&t, "c", &format!("d{d}"), xml.as_bytes())
+                            .await
+                            .unwrap();
+                        abort
+                    }
+                    Op::Delete(d, abort) => {
+                        cat.delete_document(&t, "c", &format!("d{d}"))
+                            .await
+                            .unwrap();
+                        abort
+                    }
+                };
+                if abort {
+                    t.abort().await.unwrap();
+                } else {
+                    t.commit().await.unwrap();
+                }
+                let s = db.snapshot();
+                check(&cat, &s).await?;
+                snapshots.push(s);
+            }
+            // Older snapshots still see the index as it was.
+            for s in &snapshots {
+                check(&cat, s).await?;
+            }
+            Ok(())
+        })
+        .unwrap()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+    #[test]
+    fn path_index_equals_a_full_scan(ops in proptest::collection::vec(op(), 1..12)) {
+        run(ops).map_err(TestCaseError::fail)?;
+    }
+}
