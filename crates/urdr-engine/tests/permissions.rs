@@ -324,3 +324,133 @@ fn creators_manage_what_they_create() {
     a.revoke_user("v", &own).unwrap();
     assert_eq!(denied(v.create_collection("mine", "d")), "urdr:PERM0001");
 }
+
+/// A user with `manage-users` may only hand out what they hold (decision
+/// 72): `manage-users` must not lead to more privileges than the manager
+/// has (security baseline finding H2).
+#[test]
+fn managers_hand_out_only_what_they_hold() {
+    let mut grants = server(ServerPrivilege::ManageUsers);
+    grants.extend(on_a(Privilege::Write));
+    let (_dir, engine) = setup(&grants);
+    let (a, u) = (engine.session("admin"), engine.session("u"));
+    let denied = |r: Result<(), EngineError>| r.unwrap_err().code.to_string();
+    a.create_user("v", PASSWORD).unwrap();
+    u.create_role("mine").unwrap();
+
+    // Not the admin role, to anyone, themselves included.
+    assert_eq!(denied(u.add_role("u", "admin")), "urdr:PERM0001");
+    assert_eq!(denied(u.add_role("v", "admin")), "urdr:PERM0001");
+
+    // Not privileges they lack, to a role or to a user.
+    for g in [
+        Grant::Server {
+            privilege: ServerPrivilege::Files,
+        },
+        Grant::Server {
+            privilege: ServerPrivilege::Processes,
+        },
+        Grant::Server {
+            privilege: ServerPrivilege::CreateDatabase,
+        },
+        Grant::Database {
+            database: "dict".into(),
+            privilege: Privilege::Read,
+        },
+        Grant::Collection {
+            database: "dict".into(),
+            collection: "a".into(),
+            privilege: Privilege::Manage,
+        },
+        Grant::Collection {
+            database: "dict".into(),
+            collection: "b".into(),
+            privilege: Privilege::Read,
+        },
+    ] {
+        assert_eq!(denied(u.grant("mine", g.clone())), "urdr:PERM0001", "{g}");
+        assert_eq!(denied(u.grant("r", g.clone())), "urdr:PERM0001", "{g}");
+        assert_eq!(denied(u.grant_user("u", g.clone())), "urdr:PERM0001", "{g}");
+    }
+    // Still refused: u gained nothing.
+    assert_eq!(
+        denied(u.create_collection("dict", "b/new")),
+        "urdr:PERM0001"
+    );
+
+    // What they hold, or less of it, they may hand out.
+    for g in [
+        Grant::Server {
+            privilege: ServerPrivilege::ManageUsers,
+        },
+        Grant::Collection {
+            database: "dict".into(),
+            collection: "a".into(),
+            privilege: Privilege::Read,
+        },
+        Grant::Collection {
+            database: "dict".into(),
+            collection: "a/sub".into(),
+            privilege: Privilege::Write,
+        },
+    ] {
+        u.grant("mine", g.clone()).unwrap();
+        u.grant_user("v", g).unwrap();
+    }
+    u.add_role("v", "mine").unwrap();
+    u.add_role("v", "r").unwrap();
+
+    // A role with a grant the manager lacks cannot be given out.
+    a.create_role("files").unwrap();
+    a.grant(
+        "files",
+        Grant::Server {
+            privilege: ServerPrivilege::Files,
+        },
+    )
+    .unwrap();
+    assert_eq!(denied(u.add_role("u", "files")), "urdr:PERM0001");
+    assert_eq!(denied(u.add_role("v", "files")), "urdr:PERM0001");
+
+    // An administrator can still give anything.
+    a.add_role("v", "files").unwrap();
+    a.grant(
+        "mine",
+        Grant::Server {
+            privilege: ServerPrivilege::Network,
+        },
+    )
+    .unwrap();
+}
+
+/// Taking over a more privileged account would also be a way up: a
+/// manager may only change the password of, or drop, users whose every
+/// privilege they hold (decision 72).
+#[test]
+fn managers_cannot_take_over_stronger_accounts() {
+    let (_dir, engine) = setup(&server(ServerPrivilege::ManageUsers));
+    let (a, u) = (engine.session("admin"), engine.session("u"));
+    let denied = |r: Result<(), EngineError>| r.unwrap_err().code.to_string();
+    for name in ["boss", "reader", "peer"] {
+        a.create_user(name, PASSWORD).unwrap();
+    }
+    a.add_role("boss", "admin").unwrap();
+    a.grant_user("reader", on_db(Privilege::Read).remove(0))
+        .unwrap();
+    a.add_role("peer", "r").unwrap();
+
+    for name in ["boss", "reader"] {
+        assert_eq!(
+            denied(u.set_password(name, "another long password")),
+            "urdr:PERM0001",
+            "{name}"
+        );
+        assert_eq!(denied(u.drop_user(name)), "urdr:PERM0001", "{name}");
+    }
+    // An equal, or weaker, account is fine.
+    u.set_password("peer", "another long password").unwrap();
+    u.drop_user("peer").unwrap();
+    // Administrators may manage anyone but the built-in administrator.
+    a.set_password("boss", "another long password").unwrap();
+    a.drop_user("reader").unwrap();
+}

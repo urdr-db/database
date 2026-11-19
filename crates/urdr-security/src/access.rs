@@ -250,6 +250,76 @@ fn covers(granted: &str, path: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// Whether holding `held` gives at least what `wanted` gives: the same
+/// server privilege, or the same or a higher privilege on the same
+/// database, or on a collection that contains the wanted one.
+fn implies(held: &Grant, wanted: &Grant) -> bool {
+    match (held, wanted) {
+        (Grant::Server { privilege: a }, Grant::Server { privilege: b }) => a == b,
+        (
+            Grant::Database {
+                database: d,
+                privilege: p,
+            },
+            Grant::Database {
+                database: wd,
+                privilege: wp,
+            }
+            | Grant::Collection {
+                database: wd,
+                privilege: wp,
+                ..
+            },
+        ) => d == wd && p >= wp,
+        (
+            Grant::Collection {
+                database: d,
+                collection: c,
+                privilege: p,
+            },
+            Grant::Collection {
+                database: wd,
+                collection: wc,
+                privilege: wp,
+            },
+        ) => d == wd && p >= wp && covers(c, wc),
+        _ => false,
+    }
+}
+
+/// Whether the grants in `held` imply every grant in `wanted`.
+fn covers_all<'a>(held: &[&Grant], wanted: impl IntoIterator<Item = &'a Grant>) -> bool {
+    wanted
+        .into_iter()
+        .all(|w| held.iter().any(|h| implies(h, w)))
+}
+
+/// What a user holds: everything (the administrators), or a list of
+/// grants from their roles and their own.
+enum Held<'s> {
+    Everything,
+    Grants(Vec<&'s Grant>),
+}
+
+impl<'s> Held<'s> {
+    fn of(state: &'s State, user: &str) -> Self {
+        if user == ADMIN_USER {
+            return Held::Everything;
+        }
+        let Some(entry) = state.users.get(user) else {
+            return Held::Grants(Vec::new());
+        };
+        if entry.roles.contains(ADMIN_ROLE) {
+            return Held::Everything;
+        }
+        let mut grants: Vec<&Grant> = entry.grants.iter().collect();
+        for role in &entry.roles {
+            grants.extend(state.roles.get(role).into_iter().flatten());
+        }
+        Held::Grants(grants)
+    }
+}
+
 /// Why a security operation failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccessError {
@@ -443,6 +513,48 @@ impl AccessControl {
             Ok(())
         } else {
             Err(AccessError::Denied(format!("user {user} may not {action}")))
+        }
+    }
+
+    /// Whether `actor` holds `grant`: has it, or something that includes
+    /// it, through a role or as a grant of their own. The administrators
+    /// hold everything.
+    ///
+    /// A user who manages users may only hand out grants they hold, so
+    /// `manage-users` cannot be turned into more privileges than the
+    /// manager has (decision 72).
+    pub fn holds(&self, actor: &str, grant: &Grant) -> bool {
+        let state = self.read();
+        match Held::of(&state, actor) {
+            Held::Everything => true,
+            Held::Grants(held) => held.iter().any(|h| implies(h, grant)),
+        }
+    }
+
+    /// Whether `actor` holds every privilege `user` has, so that acting
+    /// as `user` (after changing their password, say) would give `actor`
+    /// nothing new. Only administrators hold an administrator's privileges.
+    /// An unknown `user` has none.
+    pub fn holds_all_of_user(&self, actor: &str, user: &str) -> bool {
+        let state = self.read();
+        match (Held::of(&state, actor), Held::of(&state, user)) {
+            (Held::Everything, _) => true,
+            (Held::Grants(_), Held::Everything) => false,
+            (Held::Grants(mine), Held::Grants(theirs)) => covers_all(&mine, theirs.iter().copied()),
+        }
+    }
+
+    /// Whether `actor` holds every grant of `role`; only administrators
+    /// hold the `admin` role's. An unknown role has no grants.
+    pub fn holds_all_of_role(&self, actor: &str, role: &str) -> bool {
+        let state = self.read();
+        match Held::of(&state, actor) {
+            Held::Everything => true,
+            Held::Grants(_) if role == ADMIN_ROLE => false,
+            Held::Grants(mine) => state
+                .roles
+                .get(role)
+                .is_none_or(|grants| covers_all(&mine, grants)),
         }
     }
 
@@ -851,6 +963,64 @@ mod tests {
         }
         ac.create_user("jana.nova@example", &cred("x2345678"))
             .unwrap();
+    }
+
+    #[test]
+    fn what_a_user_holds() {
+        use Privilege::{Manage, Read, Write};
+        let server = |privilege| Grant::Server { privilege };
+        let ac = AccessControl::in_memory(cred("adminpass"));
+        for u in ["u", "boss", "weak", "nobody"] {
+            ac.create_user(u, &cred("password")).unwrap();
+        }
+        ac.create_role("r").unwrap();
+        ac.grant("r", coll("haller", Write)).unwrap();
+        ac.grant("r", server(ServerPrivilege::ManageUsers)).unwrap();
+        ac.add_role("u", "r").unwrap();
+        ac.grant_user("u", db(Read)).unwrap();
+        ac.add_role("boss", ADMIN_ROLE).unwrap();
+        ac.grant_user("weak", coll("haller/1750", Read)).unwrap();
+
+        // Same or less of a grant, on the same thing or inside it.
+        for g in [
+            coll("haller", Write),
+            coll("haller", Read),
+            coll("haller/1750", Write),
+            coll("other", Read),
+            db(Read),
+            server(ServerPrivilege::ManageUsers),
+        ] {
+            assert!(ac.holds("u", &g), "{g}");
+        }
+        for g in [
+            coll("haller", Manage),
+            coll("hallerx", Write),
+            db(Write),
+            Grant::Database {
+                database: "other".into(),
+                privilege: Read,
+            },
+            server(ServerPrivilege::Files),
+            server(ServerPrivilege::CreateDatabase),
+        ] {
+            assert!(!ac.holds("u", &g), "{g}");
+        }
+        assert!(ac.holds(ADMIN_USER, &server(ServerPrivilege::Processes)));
+        assert!(ac.holds("boss", &server(ServerPrivilege::Processes)));
+        assert!(!ac.holds("unknown", &db(Read)));
+
+        assert!(ac.holds_all_of_user("u", "weak"));
+        assert!(ac.holds_all_of_user("u", "nobody"));
+        assert!(ac.holds_all_of_user("u", "unknown"));
+        assert!(!ac.holds_all_of_user("weak", "u"));
+        assert!(!ac.holds_all_of_user("u", "boss"));
+        assert!(!ac.holds_all_of_user("u", ADMIN_USER));
+        assert!(ac.holds_all_of_user("boss", "u"));
+
+        assert!(ac.holds_all_of_role("u", "r"));
+        assert!(!ac.holds_all_of_role("weak", "r"));
+        assert!(!ac.holds_all_of_role("u", ADMIN_ROLE));
+        assert!(ac.holds_all_of_role("boss", ADMIN_ROLE));
     }
 
     #[test]

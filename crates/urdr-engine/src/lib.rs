@@ -345,7 +345,7 @@ impl Session {
     }
 
     /// Changes a user's password. Users may change their own; changing
-    /// another's needs `manage-users`.
+    /// another's needs `manage-users` and every privilege that user has.
     pub fn set_password(&self, name: &str, password: &str) -> Result<(), EngineError> {
         self.may_set_credential(name)?;
         self.set_credential(name, &credential(password)?)
@@ -353,7 +353,7 @@ impl Session {
 
     /// Replaces a user's credential with one the client derived (decision
     /// 50). Users may change their own; changing another's needs
-    /// `manage-users`.
+    /// `manage-users` and every privilege that user has.
     pub fn set_credential(
         &self,
         name: &str,
@@ -368,13 +368,45 @@ impl Session {
         if name == self.user {
             Ok(self.engine.resources.access())
         } else {
-            self.manage_users()
+            self.manage_user(name)
         }
     }
 
-    /// Drops a user. Needs `manage-users`.
+    /// Checks `manage-users`, and that the session's user holds every
+    /// privilege `name` has: taking over or removing a more privileged
+    /// account would be a way to more privileges (decision 72).
+    fn manage_user(&self, name: &str) -> Result<&AccessControl, EngineError> {
+        let access = self.manage_users()?;
+        if access.holds_all_of_user(&self.user, name) {
+            Ok(access)
+        } else {
+            Err(denied(format!(
+                "user {} may not manage user {name}, who has privileges {} lacks",
+                self.user, self.user
+            )))
+        }
+    }
+
+    /// Checks `manage-users`, and that the session's user holds `grant`
+    /// (decision 72).
+    fn hand_out(&self, grant: &Grant) -> Result<&AccessControl, EngineError> {
+        let access = self.manage_users()?;
+        if access.holds(&self.user, grant) {
+            Ok(access)
+        } else {
+            Err(denied(format!(
+                "user {} may not grant {grant}, which they do not hold",
+                self.user
+            )))
+        }
+    }
+
+    /// Drops a user. Needs `manage-users` and every privilege the user
+    /// has.
     pub fn drop_user(&self, name: &str) -> Result<(), EngineError> {
-        self.manage_users()?.drop_user(name).map_err(access_error)
+        self.manage_user(name)?
+            .drop_user(name)
+            .map_err(access_error)
     }
 
     /// Creates a role with no grants. Needs `manage-users`.
@@ -387,11 +419,17 @@ impl Session {
         self.manage_users()?.drop_role(name).map_err(access_error)
     }
 
-    /// Gives a user a role. Needs `manage-users`.
+    /// Gives a user a role. Needs `manage-users` and every grant of the
+    /// role; only administrators may give the `admin` role.
     pub fn add_role(&self, user: &str, role: &str) -> Result<(), EngineError> {
-        self.manage_users()?
-            .add_role(user, role)
-            .map_err(access_error)
+        let access = self.manage_users()?;
+        if !access.holds_all_of_role(&self.user, role) {
+            return Err(denied(format!(
+                "user {} may not give role {role}, which has privileges {} lacks",
+                self.user, self.user
+            )));
+        }
+        access.add_role(user, role).map_err(access_error)
     }
 
     /// Takes a role from a user. Needs `manage-users`.
@@ -401,9 +439,9 @@ impl Session {
             .map_err(access_error)
     }
 
-    /// Adds a grant to a role. Needs `manage-users`.
+    /// Adds a grant to a role. Needs `manage-users` and the grant itself.
     pub fn grant(&self, role: &str, grant: Grant) -> Result<(), EngineError> {
-        self.manage_users()?
+        self.hand_out(&grant)?
             .grant(role, grant)
             .map_err(access_error)
     }
@@ -416,9 +454,9 @@ impl Session {
     }
 
     /// Gives a user a grant of their own, outside any role. Needs
-    /// `manage-users`.
+    /// `manage-users` and the grant itself.
     pub fn grant_user(&self, user: &str, grant: Grant) -> Result<(), EngineError> {
-        self.manage_users()?
+        self.hand_out(&grant)?
             .grant_user(user, grant)
             .map_err(access_error)
     }
@@ -440,6 +478,11 @@ impl Session {
     pub fn roles(&self) -> Result<Vec<(String, Vec<Grant>)>, EngineError> {
         Ok(self.manage_users()?.roles())
     }
+}
+
+/// A refusal (`urdr:PERM0001`).
+fn denied(message: String) -> EngineError {
+    access_error(urdr_security::access::AccessError::Denied(message))
 }
 
 /// The SCRAM credential for a new password, which must have at least
