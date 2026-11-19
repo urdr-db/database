@@ -17,6 +17,7 @@ urdr-bufmgr = { path = "../urdr-bufmgr" }
 urdr-nodestore = { path = "../urdr-nodestore" }
 urdr-storage-api = { path = "../urdr-storage-api" }
 urdr-txn = { path = "../urdr-txn" }
+urdr-xdm = { path = "../urdr-xdm" }
 
 [dev-dependencies]
 proptest = "1.11.0"

@@ -1837,6 +1837,7 @@ dependencies = [
  "urdr-storage-api",
  "urdr-txn",
  "urdr-wal",
+ "urdr-xdm",
 ]
 
 [[package]]
