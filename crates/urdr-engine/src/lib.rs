@@ -15,6 +15,10 @@
 //! queries on the evaluator as far as it goes (P1-03); unsupported
 //! constructs fail with `urdr:NIMP0001`.
 //!
+//! Collections also hold binary resources ([`Session::store_binary`]),
+//! kept byte for byte; [`Session::databases`], [`Session::collections`]
+//! and [`Session::list`] show what is stored, as far as the user may read.
+//!
 //! [`Session::create_index`] declares a range index on a collection; its
 //! key expressions run on the XQuery evaluator (decision 51), and queries
 //! with that collection's documents as context use it where its answer is
@@ -60,7 +64,7 @@ pub use query::{
     CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest,
     SerializedItem, Value,
 };
-pub use resources::StoreMode;
+pub use resources::{ResourceInfo, ResourceKind, StoreMode};
 pub use urdr_index::{KeyField, KeyType};
 pub use urdr_security::access::{AccessControl, Grant, Privilege, ServerPrivilege, UserInfo};
 pub use urdr_security::sandbox::{Sandbox, SandboxConfig};
@@ -72,6 +76,15 @@ use std::sync::Arc;
 use resources::{Resources, access_error};
 use urdr_security::access::Action;
 use urdr_security::scram::DEFAULT_ITERATIONS;
+
+/// What [`Session::retrieve`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Resource {
+    /// An XML document, as UTF-8.
+    Xml(Arc<[u8]>),
+    /// A binary resource.
+    Binary(Vec<u8>),
+}
 
 /// A database engine instance. Cheap to clone; clones share the data.
 ///
@@ -277,7 +290,63 @@ impl Session {
             .into())
     }
 
-    /// Deletes a document. `urdr:RES0001` if missing.
+    /// Stores a binary resource: any bytes, kept exactly as given
+    /// (architecture invariant 7). Binary resources and XML documents
+    /// share one name space in a collection, so storing either replaces
+    /// the other in [`StoreMode::Upsert`] and [`StoreMode::Replace`].
+    /// Queries do not see binary resources yet.
+    pub fn store_binary(
+        &self,
+        database: &str,
+        path: &str,
+        mode: StoreMode,
+        data: Vec<u8>,
+    ) -> Result<(), EngineError> {
+        self.engine
+            .resources
+            .store_binary(&self.user, database, path, mode, data)
+    }
+
+    /// A stored XML document, as [`Session::retrieve_document`] gives it,
+    /// or a binary resource, as stored.
+    pub fn retrieve(&self, database: &str, path: &str) -> Result<Resource, EngineError> {
+        Ok(
+            match self.engine.resources.resource(&self.user, database, path)? {
+                resources::Found::Xml(doc) => Resource::Xml(
+                    urdr_xml_serialize::write_events(&doc.events())
+                        .into_bytes()
+                        .into(),
+                ),
+                resources::Found::Binary(data) => Resource::Binary(data),
+            },
+        )
+    }
+
+    /// The databases this user can see, by name: those they may drop, or
+    /// read at least one collection of.
+    pub fn databases(&self) -> Result<Vec<String>, EngineError> {
+        self.engine.resources.databases(&self.user)
+    }
+
+    /// The paths of the collections in `database` this user may read, in
+    /// order, each collection before those inside it. `urdr:PERM0001` if
+    /// the user may neither manage the database nor read any collection in
+    /// it, whether or not it exists; otherwise `urdr:RES0001` if it does
+    /// not exist.
+    pub fn collections(&self, database: &str) -> Result<Vec<String>, EngineError> {
+        self.engine.resources.collections(&self.user, database)
+    }
+
+    /// The XML documents and binary resources directly in `collection`, by
+    /// name; not those of the collections inside it. Needs read access.
+    pub fn list(&self, database: &str, collection: &str) -> Result<Vec<ResourceInfo>, EngineError> {
+        self.engine
+            .resources
+            .contents(&self.user, database, collection)
+    }
+
+    /// Deletes an XML document or binary resource. `urdr:RES0001` if
+    /// missing.
     pub fn delete_document(&self, database: &str, path: &str) -> Result<(), EngineError> {
         self.engine
             .resources
