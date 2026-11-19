@@ -761,4 +761,35 @@ async fn slice_1_query_over_the_wire() {
         }
         assert_eq!(items.len() as u64, expected);
     }
+
+    // A time limit stops a long query; the connection carries on. The
+    // query starts from the context item, so the path index cannot answer
+    // it and the evaluator walks.
+    let answer = c
+        .request(
+            7,
+            Message::Execute(v1::Execute {
+                query: ".//*//*//*//*//*//*".into(),
+                timeout_ms: 100,
+                context_database: "dict".into(),
+                context_path: "haller/haller1.xml".into(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    assert_eq!(error_code(&answer), "urdr:TIME0001");
+    let Message::Error(e) = answer else {
+        unreachable!()
+    };
+    assert!(!e.fatal);
+    let answer = c
+        .request(
+            8,
+            Message::Execute(v1::Execute {
+                query: "1".into(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    assert!(matches!(answer, Message::ResultChunk(_)), "{answer:?}");
 }
