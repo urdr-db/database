@@ -61,9 +61,10 @@ pub use query::{
 pub use resources::StoreMode;
 pub use urdr_index::{KeyField, KeyType};
 pub use urdr_security::access::{AccessControl, Grant, Privilege, ServerPrivilege, UserInfo};
+pub use urdr_security::sandbox::{Sandbox, SandboxConfig};
 pub use urdr_security::scram::ScramCredential;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use resources::{Resources, access_error};
@@ -77,6 +78,7 @@ use urdr_security::scram::DEFAULT_ITERATIONS;
 #[derive(Clone, Debug)]
 pub struct Engine {
     resources: Arc<Resources>,
+    sandbox: Arc<Sandbox>,
 }
 
 impl Engine {
@@ -88,7 +90,17 @@ impl Engine {
     pub fn open(root: impl AsRef<Path>, access: Arc<AccessControl>) -> Result<Self, EngineError> {
         Ok(Self {
             resources: Arc::new(Resources::open(root.as_ref(), access)?),
+            sandbox: Arc::new(Sandbox::deny_all()),
         })
+    }
+
+    /// Sets what queries may reach outside the database: the folders,
+    /// hosts and programs the server opens (architecture invariant 15).
+    /// Without this call nothing is open, whatever the grants.
+    #[must_use]
+    pub fn with_sandbox(mut self, sandbox: Sandbox) -> Self {
+        self.sandbox = Arc::new(sandbox);
+        self
     }
 
     /// Opens a session for an authenticated user.
@@ -116,6 +128,39 @@ impl Session {
     /// The user this session acts for.
     pub fn user(&self) -> &str {
         &self.user
+    }
+
+    /// Checks that this user's queries may use the file `path`, and
+    /// returns it resolved: it needs the `files` grant, and the file must
+    /// lie in a folder the server opens to queries and outside the
+    /// server's own. `urdr:PERM0001` otherwise. Every query feature that
+    /// reads or writes files must ask this first and use only the path it
+    /// returns.
+    pub fn sandbox_file(&self, path: &Path) -> Result<PathBuf, EngineError> {
+        self.engine
+            .sandbox
+            .file(self.engine.resources.access(), &self.user, path)
+            .map_err(access_error)
+    }
+
+    /// Checks that this user's queries may connect to `host` on `port`:
+    /// the `network` grant and a host the server opens. `urdr:PERM0001`
+    /// otherwise.
+    pub fn sandbox_host(&self, host: &str, port: u16) -> Result<(), EngineError> {
+        self.engine
+            .sandbox
+            .host(self.engine.resources.access(), &self.user, host, port)
+            .map_err(access_error)
+    }
+
+    /// Checks that this user's queries may run `program`, and returns its
+    /// resolved path: the `processes` grant and a program the server
+    /// opens. `urdr:PERM0001` otherwise.
+    pub fn sandbox_program(&self, program: &Path) -> Result<PathBuf, EngineError> {
+        self.engine
+            .sandbox
+            .program(self.engine.resources.access(), &self.user, program)
+            .map_err(access_error)
     }
 
     /// Creates a database. `urdr:RES0002` if it exists. A creator who

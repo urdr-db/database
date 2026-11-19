@@ -7,7 +7,7 @@
 //!
 //! | Scope | Privileges |
 //! | --- | --- |
-//! | the server | `create-database`, `manage-users` |
+//! | the server | `create-database`, `manage-users`, `files`, `network`, `processes` |
 //! | a database | `read`, `write`, `manage` |
 //! | a collection | `read`, `write`, `manage` |
 //!
@@ -60,6 +60,28 @@ pub enum ServerPrivilege {
     CreateDatabase,
     /// Create, change and drop users and roles, and grant and revoke.
     ManageUsers,
+    /// Let queries read and write files, within the folders the server
+    /// allows (see [`crate::sandbox`]).
+    Files,
+    /// Let queries open network connections, to the hosts the server
+    /// allows.
+    Network,
+    /// Let queries run programs, from those the server allows.
+    Processes,
+}
+
+impl ServerPrivilege {
+    /// The name used in grants and messages, such as `create-database`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            ServerPrivilege::CreateDatabase => "create-database",
+            ServerPrivilege::ManageUsers => "manage-users",
+            ServerPrivilege::Files => "files",
+            ServerPrivilege::Network => "network",
+            ServerPrivilege::Processes => "processes",
+        }
+    }
 }
 
 /// What a grant gives.
@@ -97,10 +119,7 @@ impl fmt::Display for Grant {
             Privilege::Manage => "manage",
         };
         match self {
-            Grant::Server { privilege } => f.write_str(match privilege {
-                ServerPrivilege::CreateDatabase => "create-database on the server",
-                ServerPrivilege::ManageUsers => "manage-users on the server",
-            }),
+            Grant::Server { privilege } => write!(f, "{} on the server", privilege.name()),
             Grant::Database {
                 database,
                 privilege,
@@ -144,6 +163,9 @@ pub enum Action<'a> {
     },
     /// Manage users, roles and grants.
     ManageUsers,
+    /// Leave the database from a query: files, network or processes
+    /// (architecture invariant 15). The sandbox also checks what exactly.
+    Capability(ServerPrivilege),
 }
 
 impl fmt::Display for Action<'_> {
@@ -163,6 +185,10 @@ impl fmt::Display for Action<'_> {
                 collection,
             } => write!(f, "read {database}/{collection}"),
             Action::ManageUsers => f.write_str("manage users and roles"),
+            Action::Capability(ServerPrivilege::Files) => f.write_str("use files"),
+            Action::Capability(ServerPrivilege::Network) => f.write_str("use the network"),
+            Action::Capability(ServerPrivilege::Processes) => f.write_str("run programs"),
+            Action::Capability(p) => write!(f, "use {}", p.name()),
         }
     }
 }
@@ -185,6 +211,9 @@ fn allows(grant: &Grant, action: &Action<'_>) -> bool {
                     privilege: ServerPrivilege::ManageUsers
                 }
             );
+        }
+        Action::Capability(needed) => {
+            return matches!(grant, Grant::Server { privilege } if *privilege == needed);
         }
         Action::DropDatabase(d) => (d, None, Privilege::Manage),
         Action::ManageCollection { database, path } => (database, Some(path), Privilege::Manage),

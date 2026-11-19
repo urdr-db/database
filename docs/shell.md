@@ -58,7 +58,7 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\create-user NAME`, `\password [NAME]` | asks for the password twice; only a SCRAM credential is sent (decision 50) |
 | `\drop-user NAME`, `\create-role NAME`, `\drop-role NAME` | users and roles |
 | `\add-role USER ROLE`, `\remove-role USER ROLE` | give and take roles |
-| `\grant PRIVILEGE [DB[/COLLECTION]] to role\|user NAME` | for example `\grant read dict to role readers`, `\grant write dict/haller to user ada`, `\grant create-database to user ada` |
+| `\grant PRIVILEGE [DB[/COLLECTION]] to role\|user NAME` | for example `\grant read dict to role readers`, `\grant write dict/haller to user ada`, `\grant create-database to user ada`; `files`, `network` and `processes` let queries reach what the server opens (see `docs/server.md`) |
 | `\revoke PRIVILEGE [DB[/COLLECTION]] from role\|user NAME` | take a grant away |
 
 History is kept in `~/.urdr_history` (or `URDR_HISTFILE`). Tab completes commands and XQuery keywords.

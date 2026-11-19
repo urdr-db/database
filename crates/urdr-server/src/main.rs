@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use urdr_engine::Engine;
+use urdr_engine::{Engine, Sandbox, SandboxConfig};
 use urdr_security::users::ADMIN_PASSWORD_ENV;
 use urdr_server::datadir::{self, InitOptions};
 use urdr_server::{Limits, Server, Shared, tls};
@@ -50,6 +50,20 @@ enum Command {
         /// TLS private key (PEM); defaults to <data-dir>/tls/server.key.
         #[arg(long)]
         key: Option<PathBuf>,
+        /// A folder whose files queries may read and write, for users with
+        /// the `files` grant (repeatable). Off by default; the data
+        /// directory and TLS files are never reachable.
+        #[arg(long = "allow-folder", value_name = "DIR")]
+        allow_folders: Vec<PathBuf>,
+        /// A host queries may connect to, for users with the `network`
+        /// grant: `example.org`, `*.example.org`, optionally with `:PORT`
+        /// (repeatable). Off by default.
+        #[arg(long = "allow-host", value_name = "PATTERN")]
+        allow_hosts: Vec<String>,
+        /// A program queries may run, for users with the `processes` grant
+        /// (repeatable). Off by default.
+        #[arg(long = "allow-program", value_name = "PATH")]
+        allow_programs: Vec<PathBuf>,
     },
     /// Connect to a server and run queries and commands.
     ///
@@ -106,16 +120,29 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             listen,
             cert,
             key,
+            allow_folders,
+            allow_hosts,
+            allow_programs,
         } => {
             let loaded = datadir::load(&data_dir)?;
             let cert = cert.unwrap_or_else(|| datadir::certificate_file(&data_dir));
             let key = key.unwrap_or_else(|| datadir::key_file(&data_dir));
             let tls = tls::server_config(&cert, &key)?;
+            // What queries may reach outside the database (invariant 15).
+            let sandbox = Sandbox::new(
+                &SandboxConfig {
+                    folders: allow_folders,
+                    hosts: allow_hosts,
+                    programs: allow_programs,
+                },
+                &[&data_dir, &cert, &key],
+            )?;
+            let sandbox_summary = sandbox.to_string();
             let shared = Shared {
-                backend: std::sync::Arc::new(Engine::open(
-                    datadir::databases_dir(&data_dir),
-                    loaded.users.clone(),
-                )?),
+                backend: std::sync::Arc::new(
+                    Engine::open(datadir::databases_dir(&data_dir), loaded.users.clone())?
+                        .with_sandbox(sandbox),
+                ),
                 users: loaded.users,
                 login_secret: loaded.login_secret,
                 limits: Limits::default(),
@@ -128,6 +155,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     env!("CARGO_PKG_VERSION"),
                     server.local_addr()?
                 );
+                eprintln!("sandbox: {sandbox_summary}");
                 tokio::select! {
                     () = server.run() => {}
                     _ = tokio::signal::ctrl_c() => println!("shutting down"),

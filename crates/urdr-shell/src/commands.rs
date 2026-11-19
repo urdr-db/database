@@ -80,7 +80,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "grant",
         "PRIVILEGE [DB[/COLLECTION]] to role|user NAME",
-        "grant read, write, manage, create-database or manage-users",
+        "grant read, write, manage, create-database, manage-users, files, network or processes",
     ),
     (
         "revoke",

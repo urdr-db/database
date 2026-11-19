@@ -4,9 +4,11 @@
 //!
 //! It holds the SCRAM login ([`scram`]), the built-in administrator
 //! ([`users`]), and users, roles, grants and the permission check
-//! ([`access`]) (P1-21). The sandbox comes when P1-21 widens.
+//! ([`access`]), and the query sandbox that keeps files, network and
+//! processes closed unless granted and allowed ([`sandbox`]) (P1-21).
 #![forbid(unsafe_code)]
 
 pub mod access;
+pub mod sandbox;
 pub mod scram;
 pub mod users;
