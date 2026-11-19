@@ -15,7 +15,16 @@
  */
 export * from "./frame.js";
 export * from "./errors.js";
-export { ScramClient, ScramError, SCRAM_SHA_256, SCRAM_SHA_256_PLUS } from "./scram.js";
+export {
+  ScramClient,
+  ScramError,
+  SCRAM_SHA_256,
+  SCRAM_SHA_256_PLUS,
+  MIN_PASSWORD_LENGTH,
+  deriveCredential,
+  scramCredential,
+  type ScramCredential,
+} from "./scram.js";
 export {
   Client,
   CLIENT_NAME,
@@ -23,12 +32,16 @@ export {
   ResultItem,
   type Credentials,
   type DocumentRef,
+  type Grant,
+  type GrantHolder,
   type ItemKind,
   type OutputMethod,
   type QueryOptions,
   type QueryResult,
+  type RoleInfo,
   type StoreMode,
   type Transport,
+  type UserInfo,
   type VariableItem,
   type VariableValue,
 } from "./client.js";

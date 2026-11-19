@@ -1,7 +1,7 @@
 // SCRAM client against the RFC 7677 example exchange.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ScramClient, ScramError } from "../src/scram.js";
+import { ScramClient, ScramError, deriveCredential, scramCredential } from "../src/scram.js";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -42,4 +42,22 @@ test("a server nonce that does not extend ours is rejected", async () => {
   await assert.rejects(c.clientFinal(enc.encode("r=xyz,s=AAAA,i=4096")), ScramError);
   await assert.rejects(c.clientFinal(enc.encode("r=abc,s=AAAA,i=4096")), ScramError);
   await assert.rejects(c.clientFinal(enc.encode("r=abcd,s=AAAA,i=1")), ScramError);
+});
+
+test("a derived credential matches the RFC 7677 keys", async () => {
+  // The same salt and password as the RFC example; the Rust server's
+  // ScramCredential::derive gives these bytes too.
+  const salt = Uint8Array.from(atob("W22ZaJ0SNY7soEsUEjb6gQ=="), (ch) => ch.charCodeAt(0));
+  const c = await deriveCredential("pencil", salt, 4096);
+  const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
+  assert.equal(b64(c.storedKey), "WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=");
+  assert.equal(b64(c.serverKey), "wfPLwcE6nTWhTAmQ7tl2KeoiWGPlZqQxSrmfPwDl2dU=");
+});
+
+test("new credentials get a fresh salt and refuse short passwords", async () => {
+  const a = await scramCredential("long enough");
+  const b = await scramCredential("long enough");
+  assert.equal(a.salt.length, 16);
+  assert.notDeepEqual(a.salt, b.salt);
+  await assert.rejects(scramCredential("short"), RangeError);
 });

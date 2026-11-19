@@ -6,10 +6,12 @@
 //! [`datadir`] sets up a data directory (administrator credential and,
 //! optionally, a self-signed certificate), [`tls`] builds the TLS
 //! configuration, [`connection`] runs the protocol for one client, and
-//! [`Server`] accepts connections. WebSocket, the configuration file and
+//! [`Server`] accepts connections. Users, roles and grants are managed
+//! with the messages of spec/protocol §4b. WebSocket, the configuration file and
 //! the HTTP API come later (P1-22, P1-23).
 #![forbid(unsafe_code)]
 
+mod admin;
 pub mod backend;
 pub mod connection;
 pub mod datadir;

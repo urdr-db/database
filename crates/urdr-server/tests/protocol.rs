@@ -13,7 +13,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_engine::{
-    CancelToken, Engine, EngineError, ItemKind, QueryRequest, SerializedItem, StoreMode,
+    CancelToken, Engine, EngineError, Grant, ItemKind, QueryRequest, SerializedItem, StoreMode,
+    UserInfo,
 };
 use urdr_protocol::v1;
 use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, Message};
@@ -21,7 +22,7 @@ use urdr_security::access::AccessControl;
 use urdr_security::scram::{
     ChannelBinding, ScramClient, ScramCredential, TLS_EXPORTER_LABEL, TLS_EXPORTER_LEN,
 };
-use urdr_server::backend::ItemStream;
+use urdr_server::backend::{ItemStream, UserCommand, run_user_command};
 use urdr_server::{Backend, Limits, Server, Shared, tls};
 
 const PASSWORD: &str = "correct horse battery";
@@ -85,6 +86,15 @@ impl Backend for TestBackend {
                 data: vec![b'a' + (i % 26) as u8; size],
             })
         })))
+    }
+    fn manage_users(&self, u: &str, command: UserCommand) -> Result<(), EngineError> {
+        run_user_command(&self.0.session(u), command)
+    }
+    fn list_users(&self, u: &str) -> Result<Vec<UserInfo>, EngineError> {
+        self.0.list_users(u)
+    }
+    fn list_roles(&self, u: &str) -> Result<Vec<(String, Vec<Grant>)>, EngineError> {
+        self.0.list_roles(u)
     }
 }
 
@@ -178,7 +188,9 @@ impl Client {
                 self.buf.drain(..used);
                 return Some(frame);
             }
-            let mut chunk = [0u8; 65536];
+            // On the heap: a 64 KiB array held across the await would make
+            // every future that awaits a frame 64 KiB bigger.
+            let mut chunk = vec![0u8; 65536];
             let read = tokio::time::timeout(Duration::from_secs(10), self.stream.read(&mut chunk))
                 .await
                 .expect("server answers within 10 s");
@@ -521,6 +533,163 @@ async fn resource_errors_carry_codes() {
         )
         .await;
     assert!(matches!(ok, Message::ResourceDone(_)));
+}
+
+fn wire_credential(password: &str) -> v1::ScramCredential {
+    let c = ScramCredential::new(password, 4096).unwrap();
+    v1::ScramCredential {
+        iterations: c.iterations(),
+        salt: c.salt().to_vec(),
+        stored_key: c.stored_key().to_vec(),
+        server_key: c.server_key().to_vec(),
+    }
+}
+
+fn read_on(database: &str) -> v1::PermissionGrant {
+    v1::PermissionGrant {
+        privilege: v1::Privilege::Read.into(),
+        database: database.into(),
+        collection: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn users_roles_and_grants_over_the_wire() {
+    let server = start().await;
+    let mut admin = Client::ready(&server, 0).await;
+    let done = |m: Message| assert!(matches!(m, Message::ResourceDone(_)), "{m:?}");
+    let ada = "ada's long password";
+    done(
+        admin
+            .request(
+                1,
+                Message::CreateUser(v1::CreateUser {
+                    name: "ada".into(),
+                    credential: Some(wire_credential(ada)),
+                }),
+            )
+            .await,
+    );
+    done(
+        admin
+            .request(
+                2,
+                Message::CreateRole(v1::CreateRole {
+                    name: "readers".into(),
+                }),
+            )
+            .await,
+    );
+    done(
+        admin
+            .request(
+                3,
+                Message::AddRole(v1::AddRole {
+                    user: "ada".into(),
+                    role: "readers".into(),
+                }),
+            )
+            .await,
+    );
+    done(
+        admin
+            .request(
+                4,
+                Message::Grant(v1::Grant {
+                    grant: Some(read_on("d")),
+                    holder: Some(v1::grant::Holder::Role("readers".into())),
+                }),
+            )
+            .await,
+    );
+    done(
+        admin
+            .request(
+                5,
+                Message::CreateDatabase(v1::CreateDatabase { name: "d".into() }),
+            )
+            .await,
+    );
+
+    // The new user logs in with the password the server never saw.
+    let mut c = Client::connect(&server).await;
+    c.hello(0).await;
+    let answer = c.login("ada", ada, true).await;
+    assert!(matches!(answer, Message::Ready(_)), "{answer:?}");
+    let denied = c
+        .request(
+            1,
+            Message::DropDatabase(v1::DropDatabase { name: "d".into() }),
+        )
+        .await;
+    assert_eq!(error_code(&denied), "urdr:PERM0001");
+    let denied = c.request(2, Message::ListUsers(v1::ListUsers {})).await;
+    assert_eq!(error_code(&denied), "urdr:PERM0001");
+    // Users change their own password.
+    done(
+        c.request(
+            3,
+            Message::SetCredential(v1::SetCredential {
+                name: "ada".into(),
+                credential: Some(wire_credential("a new long password")),
+            }),
+        )
+        .await,
+    );
+
+    // Lists come as list frames, then ResourceDone.
+    admin.send(6, Message::ListUsers(v1::ListUsers {})).await;
+    let Message::UserList(list) = admin.recv().await.unwrap().message else {
+        panic!("expected UserList");
+    };
+    let names: Vec<&str> = list.users.iter().map(|u| u.name.as_str()).collect();
+    assert_eq!(names, ["admin", "ada"]);
+    assert_eq!(list.users[1].roles, ["readers"]);
+    done(admin.recv().await.unwrap().message);
+    admin.send(7, Message::ListRoles(v1::ListRoles {})).await;
+    let Message::RoleList(list) = admin.recv().await.unwrap().message else {
+        panic!("expected RoleList");
+    };
+    assert_eq!(list.roles[0].grants, [read_on("d")]);
+    done(admin.recv().await.unwrap().message);
+
+    // Malformed requests are refused without changing anything.
+    let bad = admin
+        .request(
+            8,
+            Message::Grant(v1::Grant {
+                grant: Some(read_on("")),
+                holder: Some(v1::grant::Holder::User("ada".into())),
+            }),
+        )
+        .await;
+    assert_eq!(error_code(&bad), "urdr:RES0003");
+    let mut weak = wire_credential("whatever it is");
+    weak.iterations = 1000;
+    let bad = admin
+        .request(
+            9,
+            Message::CreateUser(v1::CreateUser {
+                name: "bob".into(),
+                credential: Some(weak),
+            }),
+        )
+        .await;
+    assert_eq!(error_code(&bad), "urdr:RES0003");
+    let bad = admin
+        .request(
+            10,
+            Message::DropUser(v1::DropUser {
+                name: "admin".into(),
+            }),
+        )
+        .await;
+    assert_eq!(error_code(&bad), "urdr:RES0003");
+    done(
+        admin
+            .request(11, Message::DropUser(v1::DropUser { name: "ada".into() }))
+            .await,
+    );
 }
 
 #[tokio::test]

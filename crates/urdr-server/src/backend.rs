@@ -6,10 +6,55 @@
 
 use std::sync::Arc;
 
-use urdr_engine::{CancelToken, Engine, EngineError, QueryRequest, SerializedItem, StoreMode};
+use urdr_engine::{
+    CancelToken, Engine, EngineError, Grant, QueryRequest, ScramCredential, SerializedItem,
+    StoreMode, UserInfo,
+};
 
 /// Result items of a query, produced one at a time.
 pub type ItemStream = Box<dyn Iterator<Item = Result<SerializedItem, EngineError>> + Send>;
+
+/// Who a grant goes to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Holder {
+    /// A role.
+    Role(String),
+    /// A user, as a grant of their own.
+    User(String),
+}
+
+/// A change to users, roles or grants (spec/protocol §4b).
+#[derive(Clone, Debug)]
+#[allow(missing_docs)]
+pub enum UserCommand {
+    CreateUser {
+        name: String,
+        credential: ScramCredential,
+    },
+    DropUser(String),
+    SetCredential {
+        name: String,
+        credential: ScramCredential,
+    },
+    CreateRole(String),
+    DropRole(String),
+    AddRole {
+        user: String,
+        role: String,
+    },
+    RemoveRole {
+        user: String,
+        role: String,
+    },
+    Grant {
+        holder: Holder,
+        grant: Grant,
+    },
+    Revoke {
+        holder: Holder,
+        grant: Grant,
+    },
+}
 
 /// Engine operations on behalf of an authenticated user. Calls may block;
 /// the server runs them off the network threads.
@@ -40,6 +85,45 @@ pub trait Backend: Send + Sync + 'static {
         request: &QueryRequest,
         cancel: &CancelToken,
     ) -> Result<ItemStream, EngineError>;
+    fn manage_users(&self, user: &str, command: UserCommand) -> Result<(), EngineError>;
+    fn list_users(&self, user: &str) -> Result<Vec<UserInfo>, EngineError>;
+    fn list_roles(&self, user: &str) -> Result<Vec<(String, Vec<Grant>)>, EngineError>;
+}
+
+/// Runs `command` in `session`; shared by [`Engine`] and test backends.
+pub fn run_user_command(
+    session: &urdr_engine::Session,
+    command: UserCommand,
+) -> Result<(), EngineError> {
+    match command {
+        UserCommand::CreateUser { name, credential } => {
+            session.create_user_with_credential(&name, &credential)
+        }
+        UserCommand::DropUser(name) => session.drop_user(&name),
+        UserCommand::SetCredential { name, credential } => {
+            session.set_credential(&name, &credential)
+        }
+        UserCommand::CreateRole(name) => session.create_role(&name),
+        UserCommand::DropRole(name) => session.drop_role(&name),
+        UserCommand::AddRole { user, role } => session.add_role(&user, &role),
+        UserCommand::RemoveRole { user, role } => session.remove_role(&user, &role),
+        UserCommand::Grant {
+            holder: Holder::Role(role),
+            grant,
+        } => session.grant(&role, grant),
+        UserCommand::Grant {
+            holder: Holder::User(user),
+            grant,
+        } => session.grant_user(&user, grant),
+        UserCommand::Revoke {
+            holder: Holder::Role(role),
+            grant,
+        } => session.revoke(&role, &grant),
+        UserCommand::Revoke {
+            holder: Holder::User(user),
+            grant,
+        } => session.revoke_user(&user, &grant),
+    }
 }
 
 impl Backend for Engine {
@@ -91,5 +175,17 @@ impl Backend for Engine {
         cancel: &CancelToken,
     ) -> Result<ItemStream, EngineError> {
         self.session(user).execute(request, cancel)
+    }
+
+    fn manage_users(&self, user: &str, command: UserCommand) -> Result<(), EngineError> {
+        run_user_command(&self.session(user), command)
+    }
+
+    fn list_users(&self, user: &str) -> Result<Vec<UserInfo>, EngineError> {
+        self.session(user).users()
+    }
+
+    fn list_roles(&self, user: &str) -> Result<Vec<(String, Vec<Grant>)>, EngineError> {
+        self.session(user).roles()
     }
 }

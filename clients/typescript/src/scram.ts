@@ -73,6 +73,47 @@ export function randomNonce(): string {
   return toBase64(bytes);
 }
 
+/** Shortest password the client accepts for a new credential. */
+export const MIN_PASSWORD_LENGTH = 8;
+
+/** What a server stores for a user instead of the password (RFC 5802). */
+export interface ScramCredential {
+  iterations: number;
+  salt: Uint8Array;
+  storedKey: Uint8Array;
+  serverKey: Uint8Array;
+}
+
+/**
+ * Derives the SCRAM-SHA-256 credential for a new password with a fresh
+ * random salt, so the server never sees the password (decision 50). The
+ * password is used as its UTF-8 bytes, as at login. Throws a RangeError
+ * for passwords shorter than {@link MIN_PASSWORD_LENGTH} characters.
+ */
+export async function scramCredential(password: string, iterations = 4096): Promise<ScramCredential> {
+  if ([...password].length < MIN_PASSWORD_LENGTH) {
+    throw new RangeError(`a password needs at least ${MIN_PASSWORD_LENGTH} characters`);
+  }
+  const salt = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(salt);
+  return deriveCredential(password, salt, iterations);
+}
+
+/** Derives a credential from a password and a given salt. */
+export async function deriveCredential(
+  password: string,
+  salt: Uint8Array,
+  iterations: number,
+): Promise<ScramCredential> {
+  const salted = await saltedPassword(password, salt, iterations);
+  return {
+    iterations,
+    salt,
+    storedKey: await sha256(await hmac(salted, encoder.encode("Client Key"))),
+    serverKey: await hmac(salted, encoder.encode("Server Key")),
+  };
+}
+
 export class ScramError extends Error {
   constructor(message: string) {
     super(message);

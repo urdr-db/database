@@ -17,7 +17,7 @@ import {
   type MessageFrameType,
 } from "./frame.js";
 import { ConnectionClosedError, UrdrError } from "./errors.js";
-import { SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramClient } from "./scram.js";
+import { SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramClient, scramCredential } from "./scram.js";
 
 export const CLIENT_NAME = "@urdr/client";
 export const CLIENT_VERSION = "0.0.0";
@@ -142,6 +142,67 @@ export interface QueryResult {
   itemCount: number;
   /** Server execution time in microseconds. */
   elapsedMicros: number;
+}
+
+/**
+ * A permission: `read`, `write` or `manage` on a database, or on one
+ * collection of it and everything under it; or `create-database` or
+ * `manage-users` on the whole server.
+ */
+export type Grant =
+  | { privilege: "read" | "write" | "manage"; database: string; collection?: string }
+  | { privilege: "create-database" | "manage-users" };
+
+/** Who a grant goes to: a role, or one user directly. */
+export type GrantHolder = { role: string } | { user: string };
+
+export interface UserInfo {
+  name: string;
+  roles: string[];
+  /** Grants of the user's own, outside any role. */
+  grants: Grant[];
+}
+
+export interface RoleInfo {
+  name: string;
+  grants: Grant[];
+}
+
+const PRIVILEGES: Record<Grant["privilege"], v1.Privilege> = {
+  read: v1.Privilege.READ,
+  write: v1.Privilege.WRITE,
+  manage: v1.Privilege.MANAGE,
+  "create-database": v1.Privilege.CREATE_DATABASE,
+  "manage-users": v1.Privilege.MANAGE_USERS,
+};
+
+function grantToWire(g: Grant): MessageInitShape<typeof v1.PermissionGrantSchema> {
+  return {
+    privilege: PRIVILEGES[g.privilege],
+    database: "database" in g ? g.database : "",
+    collection: "database" in g ? (g.collection ?? "") : "",
+  };
+}
+
+function grantFromWire(g: v1.PermissionGrant): Grant {
+  switch (g.privilege) {
+    case v1.Privilege.CREATE_DATABASE:
+      return { privilege: "create-database" };
+    case v1.Privilege.MANAGE_USERS:
+      return { privilege: "manage-users" };
+    default: {
+      const privilege = g.privilege === v1.Privilege.MANAGE ? "manage" : g.privilege === v1.Privilege.WRITE ? "write" : "read";
+      return g.collection
+        ? { privilege, database: g.database, collection: g.collection }
+        : { privilege, database: g.database };
+    }
+  }
+}
+
+function holderToWire(
+  h: GrantHolder,
+): { case: "role"; value: string } | { case: "user"; value: string } {
+  return "role" in h ? { case: "role", value: h.role } : { case: "user", value: h.user };
 }
 
 export type StoreMode = "create" | "replace" | "upsert";
@@ -449,6 +510,98 @@ export class Client {
         },
       );
     });
+  }
+
+  /** A listing: list frames of `type`, then `ResourceDone`. */
+  private list<T>(
+    type: typeof v1.FrameType.LIST_USERS | typeof v1.FrameType.LIST_ROLES,
+    item: v1.FrameType,
+    take: (f: Frame) => T[],
+  ): Promise<T[]> {
+    return new Promise((resolve, reject) => {
+      const all: T[] = [];
+      this.request(type, {}, {
+        onFrame: (f) => {
+          if (f.type === item) {
+            all.push(...take(f));
+            return false;
+          }
+          if (f.type === v1.FrameType.RESOURCE_DONE) {
+            resolve(all);
+            return true;
+          }
+          return false;
+        },
+        onError: reject,
+      });
+    });
+  }
+
+  /**
+   * Creates a user. The password is turned into a SCRAM credential here and
+   * never sent. Needs `manage-users`.
+   */
+  async createUser(name: string, password: string): Promise<void> {
+    const credential = await scramCredential(password);
+    return this.resource(v1.FrameType.CREATE_USER, { name, credential });
+  }
+
+  dropUser(name: string): Promise<void> {
+    return this.resource(v1.FrameType.DROP_USER, { name });
+  }
+
+  /**
+   * Changes a user's password; like {@link createUser}, only a credential
+   * travels. Anyone may change their own; another user's needs
+   * `manage-users`.
+   */
+  async setPassword(name: string, password: string): Promise<void> {
+    const credential = await scramCredential(password);
+    return this.resource(v1.FrameType.SET_CREDENTIAL, { name, credential });
+  }
+
+  createRole(name: string): Promise<void> {
+    return this.resource(v1.FrameType.CREATE_ROLE, { name });
+  }
+
+  /** Drops a role, taking it from every user who has it. */
+  dropRole(name: string): Promise<void> {
+    return this.resource(v1.FrameType.DROP_ROLE, { name });
+  }
+
+  addRole(user: string, role: string): Promise<void> {
+    return this.resource(v1.FrameType.ADD_ROLE, { user, role });
+  }
+
+  removeRole(user: string, role: string): Promise<void> {
+    return this.resource(v1.FrameType.REMOVE_ROLE, { user, role });
+  }
+
+  /** Gives a grant to a role, or to one user directly. */
+  grant(holder: GrantHolder, grant: Grant): Promise<void> {
+    return this.resource(v1.FrameType.GRANT, { grant: grantToWire(grant), holder: holderToWire(holder) });
+  }
+
+  revoke(holder: GrantHolder, grant: Grant): Promise<void> {
+    return this.resource(v1.FrameType.REVOKE, { grant: grantToWire(grant), holder: holderToWire(holder) });
+  }
+
+  /** Every user, `admin` first. Needs `manage-users`. */
+  listUsers(): Promise<UserInfo[]> {
+    return this.list(v1.FrameType.LIST_USERS, v1.FrameType.USER_LIST, (f) =>
+      (f.message as v1.UserList).users.map((u) => ({
+        name: u.name,
+        roles: [...u.roles],
+        grants: u.grants.map(grantFromWire),
+      })),
+    );
+  }
+
+  /** Every role but the built-in `admin`. Needs `manage-users`. */
+  listRoles(): Promise<RoleInfo[]> {
+    return this.list(v1.FrameType.LIST_ROLES, v1.FrameType.ROLE_LIST, (f) =>
+      (f.message as v1.RoleList).roles.map((r) => ({ name: r.name, grants: r.grants.map(grantFromWire) })),
+    );
   }
 
   /** Fetches a document and decodes it as UTF-8. */

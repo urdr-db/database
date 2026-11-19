@@ -200,23 +200,49 @@ impl Session {
 
     /// Creates a user with `password` and no roles. Needs `manage-users`.
     pub fn create_user(&self, name: &str, password: &str) -> Result<(), EngineError> {
-        let access = self.manage_users()?;
-        access
-            .create_user(name, &credential(password)?)
+        self.manage_users()?;
+        self.create_user_with_credential(name, &credential(password)?)
+    }
+
+    /// Creates a user from a SCRAM credential the client derived, so the
+    /// password never reaches the server (decision 50). Needs
+    /// `manage-users`.
+    pub fn create_user_with_credential(
+        &self,
+        name: &str,
+        credential: &ScramCredential,
+    ) -> Result<(), EngineError> {
+        self.manage_users()?
+            .create_user(name, credential)
             .map_err(access_error)
     }
 
     /// Changes a user's password. Users may change their own; changing
     /// another's needs `manage-users`.
     pub fn set_password(&self, name: &str, password: &str) -> Result<(), EngineError> {
-        let access = if name == self.user {
-            self.engine.resources.access()
-        } else {
-            self.manage_users()?
-        };
-        access
-            .set_credential(name, &credential(password)?)
+        self.may_set_credential(name)?;
+        self.set_credential(name, &credential(password)?)
+    }
+
+    /// Replaces a user's credential with one the client derived (decision
+    /// 50). Users may change their own; changing another's needs
+    /// `manage-users`.
+    pub fn set_credential(
+        &self,
+        name: &str,
+        credential: &ScramCredential,
+    ) -> Result<(), EngineError> {
+        self.may_set_credential(name)?
+            .set_credential(name, credential)
             .map_err(access_error)
+    }
+
+    fn may_set_credential(&self, name: &str) -> Result<&AccessControl, EngineError> {
+        if name == self.user {
+            Ok(self.engine.resources.access())
+        } else {
+            self.manage_users()
+        }
     }
 
     /// Drops a user. Needs `manage-users`.
