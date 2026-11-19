@@ -55,7 +55,7 @@ A document comes back as stored in the sense of architecture invariant 21: canon
 
 ## Configuration file
 
-`urdr serve` reads `urdr.toml` in the data directory if it exists, or the file named with `--config` (decision 66). Every setting in it has a command-line flag of the same meaning, and a flag given on the command line wins; a list given there, such as `--allow-folder`, replaces the file's list. Relative paths are relative to the file's folder. Unknown keys are refused, so a misspelled setting stops the server instead of being ignored. When a file is used, the server says which one on standard error.
+`urdr serve` reads `urdr.toml` in the data directory if it exists, or the file named with `--config` (decision 71). Every setting in it has a command-line flag of the same meaning, and a flag given on the command line wins; a list given there, such as `--allow-folder`, replaces the file's list. Relative paths are relative to the file's folder. Unknown keys are refused, so a misspelled setting stops the server instead of being ignored. When a file is used, the server says which one on standard error.
 
 ```toml
 listen = "0.0.0.0:7878"            # --listen

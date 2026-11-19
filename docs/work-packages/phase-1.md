@@ -157,3 +157,8 @@ Every package here is **review** (`urdr-txn`, `urdr-nodestore`).
 - **Do:** a hand-run tool that loads the same dictionary and TEI documents (fixtures and P1-30 data) into Urdr, BaseX and eXist-db, runs the same query lists on all three, and reports every query where Urdr's answer differs from the references'. The references run outside the build (BaseX as a jar, eXist-db in Docker).
 - **Done when:** the tool runs both query lists against BaseX 13 and eXist-db 6.4 and reports agreements, differences, features Urdr does not have yet, and queries where the references disagree; its comparison and report logic has unit tests.
 - **Must not touch:** CI. The check needs Java and Docker and is run by hand until the maintainer decides otherwise.
+
+## Tracks that start in this phase
+
+- **Full-text search** (`docs/work-packages/full-text.md`): FT-01 to FT-03 belong to Phase 1, because the dictionary gate includes a full-text row. The later packages run in Phases 2 and 3.
+- **XSLT 3.0** (`docs/work-packages/xslt.md`) starts in Phase 2, once the query engine passes this phase's conformance gate.
