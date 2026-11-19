@@ -11,6 +11,10 @@ use crate::ServerError;
 /// ALPN protocol id of Ratatoskr 1.
 pub const ALPN: &[u8] = b"ratatoskr/1";
 
+/// ALPN protocol id of HTTP/1.1, which carries WebSocket. The server never
+/// offers `h2`, where WebSocket needs a different handshake.
+pub const ALPN_HTTP: &[u8] = b"http/1.1";
+
 /// Generates a self-signed certificate for `names`; returns the
 /// certificate and private key as PEM.
 pub fn generate_self_signed(names: &[String]) -> Result<(String, String), ServerError> {
@@ -20,7 +24,7 @@ pub fn generate_self_signed(names: &[String]) -> Result<(String, String), Server
 }
 
 /// A TLS 1.3-only server configuration from PEM files, offering the
-/// Ratatoskr ALPN id.
+/// Ratatoskr ALPN id and HTTP/1.1 for WebSocket.
 pub fn server_config(cert: &Path, key: &Path) -> Result<Arc<rustls::ServerConfig>, ServerError> {
     let bad = |path: &Path, e: &dyn std::fmt::Display| {
         ServerError::Config(format!("{}: {e}", path.display()))
@@ -39,6 +43,6 @@ pub fn server_config(cert: &Path, key: &Path) -> Result<Arc<rustls::ServerConfig
         .with_no_client_auth()
         .with_single_cert(certs, key_der)
         .map_err(|e| ServerError::Config(format!("certificate and key: {e}")))?;
-    config.alpn_protocols = vec![ALPN.to_vec()];
+    config.alpn_protocols = vec![ALPN.to_vec(), ALPN_HTTP.to_vec()];
     Ok(Arc::new(config))
 }

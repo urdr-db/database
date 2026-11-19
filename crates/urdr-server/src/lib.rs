@@ -7,7 +7,9 @@
 //! optionally, a self-signed certificate), [`tls`] builds the TLS
 //! configuration, [`connection`] runs the protocol for one client, and
 //! [`Server`] accepts connections. Users, roles and grants are managed
-//! with the messages of spec/protocol §4b. WebSocket, the configuration file and
+//! with the messages of spec/protocol §4b. Browsers reach the same
+//! protocol over WebSocket on the same port ([`websocket`]): the TLS
+//! handshake's ALPN id tells the two apart. The configuration file and
 //! the HTTP API come later (P1-22, P1-23).
 #![forbid(unsafe_code)]
 
@@ -16,6 +18,7 @@ pub mod backend;
 pub mod connection;
 pub mod datadir;
 pub mod tls;
+pub mod websocket;
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -104,6 +107,12 @@ impl<B: Backend> Server<B> {
                 else {
                     return;
                 };
+                if stream.get_ref().1.alpn_protocol() != Some(tls::ALPN) {
+                    // `http/1.1` or no ALPN: HTTP, so far only the
+                    // WebSocket upgrade.
+                    websocket::serve(stream, shared).await;
+                    return;
+                }
                 let mut exporter = [0u8; TLS_EXPORTER_LEN];
                 let binding = match stream.get_ref().1.export_keying_material(
                     &mut exporter,

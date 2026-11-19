@@ -2,6 +2,8 @@
 
 `urdr` is the server binary (crate `urdr-server`, work package P1-22). It speaks the Ratatoskr protocol (`spec/protocol`) over TCP with TLS 1.3, ALPN id `ratatoskr/1`, default port 7878.
 
+Browsers cannot open raw TLS connections, so the same port also accepts WebSocket (spec/protocol §1 "WebSocket"). A TLS client that offers ALPN `ratatoskr/1` gets the raw protocol; one that offers `http/1.1`, or no ALPN at all, gets HTTP/1.1. There the server answers only the WebSocket upgrade at `wss://HOST:7878/ratatoskr` with subprotocol `ratatoskr.v1`: other paths get `404`, and a request there that is not such an upgrade gets `426`. Each binary message carries one protocol frame. WebSocket clients log in with `SCRAM-SHA-256`, since a browser cannot reach the TLS channel binding.
+
 > Pre-alpha. Data is stored on disk and survives restarts and crashes, but the file format may still change between builds. Queries run on the evaluator as far as it goes; unsupported constructs answer `urdr:NIMP0001`.
 
 ## First start
