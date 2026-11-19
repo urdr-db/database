@@ -1,0 +1,218 @@
+//! The slice 1 scenario (decision 28) through `urdr shell` in one-shot
+//! mode, against a live `urdr serve`: store the Haller fixture, query it,
+//! fetch it back, and do both again after the server is killed and
+//! restarted. Also users and errors through shell commands.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+
+const BIN: &str = env!("CARGO_BIN_EXE_urdr");
+const PASSWORD: &str = "shell scenario password";
+const FIXTURE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../testdata/fixtures/haller1_0001-0017.xml"
+);
+
+struct Live {
+    child: Child,
+    port: u16,
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn serve(data: &Path) -> Live {
+    let mut child = Command::new(BIN)
+        .args(["serve", "--data-dir"])
+        .arg(data)
+        .args(["--listen", "127.0.0.1:0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let port = line
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.trim().parse().ok())
+        .unwrap_or_else(|| panic!("unexpected server output {line:?}"));
+    Live { child, port }
+}
+
+fn shell(data: &Path, port: u16, args: &[&str], stdin: Option<&str>) -> Output {
+    let mut child = Command::new(BIN)
+        .arg("shell")
+        .args(["--host", &format!("localhost:{port}")])
+        .arg("--ca")
+        .arg(data.join("tls").join("server.crt"))
+        .args(args)
+        .env("URDR_PASSWORD", PASSWORD)
+        .env("URDR_NEW_PASSWORD", "ada's long password")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    if let Some(text) = stdin {
+        input.write_all(text.as_bytes()).unwrap();
+    }
+    drop(input);
+    child.wait_with_output().unwrap()
+}
+
+fn stdout(o: &Output) -> String {
+    assert!(
+        o.status.success(),
+        "shell failed: {}\n{}",
+        String::from_utf8_lossy(&o.stderr),
+        String::from_utf8_lossy(&o.stdout)
+    );
+    String::from_utf8(o.stdout.clone()).unwrap()
+}
+
+fn init() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let status = Command::new(BIN)
+        .args(["init", "--self-signed", "--data-dir"])
+        .arg(&data)
+        .env("URDR_ADMIN_PASSWORD", PASSWORD)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    (dir, data)
+}
+
+/// Steps 3 and 4: the query answers "1", and the fetched document holds the
+/// fixture's text.
+fn query_and_fetch(data: &Path, port: u16, out_file: &Path) {
+    let o = shell(
+        data,
+        port,
+        &[
+            "--format",
+            "json",
+            "-c",
+            "\\context dict haller/haller.xml",
+            "-c",
+            "//lemma[. = 'všemír']/ancestor::entry/@num",
+            "-c",
+            &format!("\\get dict haller/haller.xml {}", out_file.display()),
+        ],
+        None,
+    );
+    assert_eq!(stdout(&o), "\"1\"\n");
+    let fetched = std::fs::read_to_string(out_file).unwrap();
+    assert!(fetched.contains("všemír"));
+    assert_eq!(
+        fetched.matches("<entry").count(),
+        std::fs::read_to_string(FIXTURE)
+            .unwrap()
+            .matches("<entry")
+            .count()
+    );
+}
+
+#[test]
+fn slice_1_scenario_in_one_shot_mode() {
+    let (dir, data) = init();
+    let fetched = dir.path().join("fetched.xml");
+    {
+        let live = serve(&data);
+        // Steps 1 and 2, as a script on standard input.
+        let script = format!(
+            "\\create-database dict\n\\create-collection dict haller\n\\store dict haller/haller.xml {FIXTURE}\n"
+        );
+        let o = shell(&data, live.port, &[], Some(&script));
+        assert_eq!(stdout(&o), "");
+        query_and_fetch(&data, live.port, &fetched);
+    }
+    // Step 5: the server was killed; start it again.
+    let live = serve(&data);
+    std::fs::remove_file(&fetched).unwrap();
+    query_and_fetch(&data, live.port, &fetched);
+}
+
+#[test]
+fn scripts_queries_errors_and_users() {
+    let (dir, data) = init();
+    let live = serve(&data);
+    let doc = dir.path().join("a.xml");
+    std::fs::write(&doc, "<r><a>1</a><a>2</a></r>").unwrap();
+    let script_file = dir.path().join("script.urdr");
+    std::fs::write(
+        &script_file,
+        format!(
+            "\\create-database d\n\\create-collection d c\n\\store d c/a.xml {}\n\
+             \\context d c/a.xml\n\
+             (: a comment; :)\n/r\n;\n\
+             \\create-user ada\n\\create-role readers\n\\add-role ada readers\n\
+             \\grant read d to role readers\n\\users\n\\roles\n",
+            doc.display()
+        ),
+    )
+    .unwrap();
+    let o = shell(
+        &data,
+        live.port,
+        &["-f", script_file.to_str().unwrap()],
+        None,
+    );
+    assert_eq!(
+        stdout(&o),
+        "<r>\n  <a>1</a>\n  <a>2</a>\n</r>\n\
+         admin: roles admin\n\
+         ada: roles readers\n\
+         readers: read on database d\n"
+    );
+
+    // A failing statement stops the script with exit code 1 and a coded
+    // message; later statements do not run.
+    let o = shell(
+        &data,
+        live.port,
+        &[
+            "-c",
+            "\\drop-database nope",
+            "-c",
+            "\\create-database later",
+        ],
+        None,
+    );
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("urdr:RES0001"));
+    let o = shell(&data, live.port, &["-c", "1 +"], None);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("err:XPST0003") && err.contains("line 1"),
+        "{err}"
+    );
+    let o = shell(&data, live.port, &["-c", "\\create-database later"], None);
+    assert_eq!(stdout(&o), "");
+
+    // A wrong password cannot start the shell.
+    let o = Command::new(BIN)
+        .args([
+            "shell",
+            "--host",
+            &format!("localhost:{}", live.port),
+            "--ca",
+        ])
+        .arg(data.join("tls").join("server.crt"))
+        .args(["-c", "1"])
+        .env("URDR_PASSWORD", "wrong password")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("urdr:AUTH0001"));
+}

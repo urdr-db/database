@@ -1,0 +1,763 @@
+//! Rust client for the Ratatoskr protocol (`spec/protocol`).
+//!
+//! Layer: 7. See `ARCHITECTURE.md` for what this crate may depend on.
+//!
+//! **Unstable.** This API will change without notice until Urdr 1.0
+//! (architecture invariant 20).
+//!
+//! [`Client::connect`] opens a TLS 1.3 connection, negotiates the protocol
+//! and logs in with SCRAM-SHA-256-PLUS, checking the server's signature
+//! before anything else is sent. After that the client runs one request at
+//! a time: queries, databases, collections, documents, and users, roles and
+//! grants. New passwords are turned into SCRAM credentials here and never
+//! sent (decision 50).
+//!
+//! ```no_run
+//! # async fn demo() -> Result<(), urdr_client::ClientError> {
+//! use urdr_client::{Client, ConnectOptions, Query};
+//!
+//! let mut db = Client::connect(&ConnectOptions {
+//!     ca_pem: Some(std::fs::read("urdr-data/tls/server.crt")?),
+//!     ..ConnectOptions::new("localhost:7878", "admin", "a long passphrase")
+//! })
+//! .await?;
+//! db.create_database("dict").await?;
+//! let result = db.query(&Query::new("1 + 1")).await?;
+//! assert_eq!(result.items[0].text(), "2");
+//! # Ok(()) }
+//! ```
+#![forbid(unsafe_code)]
+
+mod error;
+mod grant;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustls::pki_types::pem::PemObject as _;
+use rustls::pki_types::{CertificateDer, ServerName};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
+use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message};
+use urdr_security::scram::{
+    ChannelBinding, DEFAULT_ITERATIONS, ScramClient, ScramCredential, TLS_EXPORTER_LABEL,
+    TLS_EXPORTER_LEN,
+};
+
+pub use error::{ClientError, ServerError};
+pub use grant::{Grant, Holder, Privilege, RoleInfo, UserInfo};
+pub use urdr_protocol::v1;
+
+/// ALPN protocol id of Ratatoskr 1.
+pub const ALPN: &[u8] = b"ratatoskr/1";
+
+/// Default server port.
+pub const DEFAULT_PORT: u16 = 7878;
+
+/// Shortest password accepted for a new credential, in characters.
+pub const MIN_PASSWORD_LEN: usize = 8;
+
+/// How to reach and log in to a server.
+#[derive(Clone)]
+pub struct ConnectOptions {
+    /// `host:port`, or a host name for the default port.
+    pub address: String,
+    /// The name the certificate must carry; empty means the host of
+    /// `address`.
+    pub server_name: String,
+    /// PEM certificates to trust instead of the system's roots, such as a
+    /// server's self-signed `server.crt`.
+    pub ca_pem: Option<Vec<u8>>,
+    /// User name.
+    pub username: String,
+    /// Password; used for SCRAM only, never sent.
+    pub password: String,
+    /// Largest frame payload this client accepts; 0 means 16 MiB.
+    pub max_frame_size: u32,
+    /// Client name sent in `Hello`.
+    pub client_name: String,
+    /// How long to wait for the server before giving up.
+    pub timeout: Duration,
+}
+
+impl std::fmt::Debug for ConnectOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectOptions")
+            .field("address", &self.address)
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConnectOptions {
+    /// Options with the defaults: system roots, 16 MiB frames, 30 s.
+    pub fn new(address: &str, username: &str, password: &str) -> Self {
+        Self {
+            address: address.into(),
+            server_name: String::new(),
+            ca_pem: None,
+            username: username.into(),
+            password: password.into(),
+            max_frame_size: 0,
+            client_name: "urdr-client".into(),
+            timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+/// A query and how to run it. Build with [`Query::new`] and set fields.
+#[derive(Clone, Debug, Default)]
+pub struct Query {
+    /// The protocol message; every field of `Execute` is available.
+    pub execute: v1::Execute,
+}
+
+impl Query {
+    /// An XQuery query with the server's defaults.
+    pub fn new(query: &str) -> Self {
+        Self {
+            execute: v1::Execute {
+                query: query.into(),
+                ..v1::Execute::default()
+            },
+        }
+    }
+
+    /// Runs against a stored document as the context item.
+    #[must_use]
+    pub fn context(mut self, database: &str, path: &str) -> Self {
+        self.execute.context_database = database.into();
+        self.execute.context_path = path.into();
+        self
+    }
+
+    /// Serializes results with `method`.
+    #[must_use]
+    pub fn output(mut self, method: v1::OutputMethod) -> Self {
+        self.execute
+            .output
+            .get_or_insert_with(Default::default)
+            .method = method.into();
+        self
+    }
+
+    /// Stops the query on the server after `ms` milliseconds.
+    #[must_use]
+    pub fn timeout_ms(mut self, ms: u32) -> Self {
+        self.execute.timeout_ms = ms;
+        self
+    }
+
+    /// Binds an external variable with no namespace.
+    #[must_use]
+    pub fn variable(mut self, name: &str, items: Vec<v1::value_item::Kind>) -> Self {
+        self.execute.variables.push(v1::ExternalVariable {
+            namespace_uri: String::new(),
+            local_name: name.into(),
+            value: Some(v1::Value {
+                items: items
+                    .into_iter()
+                    .map(|k| v1::ValueItem { kind: Some(k) })
+                    .collect(),
+            }),
+        });
+        self
+    }
+}
+
+/// One item of a query result, serialized on its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    /// What kind of item it is.
+    pub kind: v1::ItemKind,
+    /// For atomic values, the type, such as `xs:integer`.
+    pub type_name: String,
+    /// The serialized item.
+    pub data: Vec<u8>,
+}
+
+impl Item {
+    /// The item as text (lossy for bytes that are not UTF-8).
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.data).into_owned()
+    }
+}
+
+/// A finished query.
+#[derive(Clone, Debug, Default)]
+pub struct QueryResult {
+    /// The items, in order.
+    pub items: Vec<Item>,
+    /// Server-side time in microseconds.
+    pub elapsed_micros: u64,
+}
+
+/// A connection that has logged in.
+#[derive(Debug)]
+pub struct Client {
+    stream: TlsStream<TcpStream>,
+    buf: Vec<u8>,
+    next_id: u32,
+    max_frame_size: u32,
+    server_max: u32,
+    timeout: Duration,
+    user: String,
+    welcome: v1::Welcome,
+}
+
+impl Client {
+    /// Connects, negotiates protocol 1 and logs in.
+    pub async fn connect(options: &ConnectOptions) -> Result<Self, ClientError> {
+        let address = if options.address.contains(':') {
+            options.address.clone()
+        } else {
+            format!("{}:{DEFAULT_PORT}", options.address)
+        };
+        let host = address
+            .rsplit_once(':')
+            .map_or(address.as_str(), |(h, _)| h)
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_owned();
+        let name = if options.server_name.is_empty() {
+            host
+        } else {
+            options.server_name.clone()
+        };
+        let server_name = ServerName::try_from(name.clone())
+            .map_err(|_| ClientError::Config(format!("{name:?} is not a valid server name")))?;
+        let config = tls_config(options.ca_pem.as_deref())?;
+        let timeout = options.timeout;
+        let tcp = within(timeout, TcpStream::connect(&address))
+            .await?
+            .map_err(|e| ClientError::Io(format!("cannot connect to {address}: {e}")))?;
+        let stream = within(
+            timeout,
+            TlsConnector::from(config).connect(server_name, tcp),
+        )
+        .await?
+        .map_err(|e| ClientError::Tls(e.to_string()))?;
+        let mut binding = [0u8; TLS_EXPORTER_LEN];
+        stream
+            .get_ref()
+            .1
+            .export_keying_material(&mut binding, TLS_EXPORTER_LABEL, Some(&[]))
+            .map_err(|e| ClientError::Tls(e.to_string()))?;
+        let max_frame_size = if options.max_frame_size == 0 {
+            DEFAULT_MAX_FRAME_SIZE
+        } else {
+            options.max_frame_size
+        };
+        let mut client = Client {
+            stream,
+            buf: Vec::new(),
+            next_id: 1,
+            max_frame_size,
+            server_max: HANDSHAKE_MAX_FRAME_SIZE,
+            timeout,
+            user: String::new(),
+            welcome: v1::Welcome::default(),
+        };
+        client
+            .handshake(options, binding.to_vec())
+            .await
+            .map(|()| client)
+    }
+
+    async fn handshake(
+        &mut self,
+        options: &ConnectOptions,
+        binding: Vec<u8>,
+    ) -> Result<(), ClientError> {
+        self.send(
+            0,
+            Message::Hello(v1::Hello {
+                versions: vec![urdr_protocol::PROTOCOL_VERSION],
+                client_name: options.client_name.clone(),
+                client_version: env!("CARGO_PKG_VERSION").into(),
+                max_frame_size: self.max_frame_size,
+            }),
+        )
+        .await?;
+        let welcome = match self.recv_session().await? {
+            Message::Welcome(w) => w,
+            other => return Err(unexpected("Welcome", &other)),
+        };
+        self.server_max = if welcome.max_frame_size == 0 {
+            DEFAULT_MAX_FRAME_SIZE
+        } else {
+            welcome.max_frame_size
+        };
+        let plus = welcome
+            .auth_mechanisms
+            .iter()
+            .any(|m| m == urdr_security::scram::SCRAM_SHA_256_PLUS);
+        let binding = if plus {
+            ChannelBinding::TlsExporter(binding)
+        } else {
+            ChannelBinding::None
+        };
+        let (scram, first) = ScramClient::start(&options.username, &options.password, binding)
+            .map_err(|e| ClientError::Auth(e.to_string()))?;
+        self.send(
+            0,
+            Message::AuthStart(v1::AuthStart {
+                mechanism: scram.mechanism().into(),
+                initial_response: first,
+            }),
+        )
+        .await?;
+        let challenge = match self.recv_session().await? {
+            Message::AuthChallenge(c) => c,
+            other => return Err(unexpected("AuthChallenge", &other)),
+        };
+        let (verifier, last) = scram
+            .respond(&challenge.data)
+            .map_err(|e| ClientError::Auth(e.to_string()))?;
+        self.send(0, Message::AuthResponse(v1::AuthResponse { data: last }))
+            .await?;
+        let ready = match self.recv_session().await? {
+            Message::Ready(r) => r,
+            other => return Err(unexpected("Ready", &other)),
+        };
+        verifier.verify(&ready.final_data).map_err(|e| {
+            ClientError::Auth(format!(
+                "the server could not prove it knows the credential: {e}"
+            ))
+        })?;
+        self.user = ready.user;
+        self.welcome = welcome;
+        Ok(())
+    }
+
+    /// The logged-in user.
+    pub fn user(&self) -> &str {
+        &self.user
+    }
+
+    /// What the server said about itself.
+    pub fn welcome(&self) -> &v1::Welcome {
+        &self.welcome
+    }
+
+    /// Says goodbye and closes the connection.
+    pub async fn close(mut self) -> Result<(), ClientError> {
+        self.send(0, Message::Goodbye(v1::Goodbye::default()))
+            .await?;
+        self.stream
+            .shutdown()
+            .await
+            .map_err(|e| ClientError::Io(e.to_string()))
+    }
+
+    async fn send(&mut self, request_id: u32, message: Message) -> Result<(), ClientError> {
+        let bytes = Frame::new(request_id, message)
+            .to_bytes(self.server_max)
+            .map_err(|e| ClientError::Protocol(e.to_string()))?;
+        self.stream
+            .write_all(&bytes)
+            .await
+            .map_err(|e| ClientError::Io(e.to_string()))
+    }
+
+    async fn recv(&mut self) -> Result<Frame, ClientError> {
+        loop {
+            if let Some((frame, used)) = Frame::decode(&self.buf, self.max_frame_size)
+                .map_err(|e| ClientError::Protocol(e.to_string()))?
+            {
+                self.buf.drain(..used);
+                return Ok(frame);
+            }
+            let mut chunk = vec![0u8; 64 * 1024];
+            let n = within(self.timeout, self.stream.read(&mut chunk))
+                .await?
+                .map_err(|e| ClientError::Io(e.to_string()))?;
+            if n == 0 {
+                return Err(ClientError::Closed);
+            }
+            self.buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+
+    /// The next session frame; a server `Error` becomes [`ClientError::Server`].
+    async fn recv_session(&mut self) -> Result<Message, ClientError> {
+        match self.recv().await?.message {
+            Message::Error(e) => Err(ClientError::Server(ServerError::from(e))),
+            m => Ok(m),
+        }
+    }
+
+    fn allocate_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id = self.next_id.checked_add(1).unwrap_or(1);
+        id
+    }
+
+    /// Sends `message` as a new request and passes every answer frame to
+    /// `each` until the request ends with `ResultEnd` or `ResourceDone`.
+    async fn request(
+        &mut self,
+        message: Message,
+        mut each: impl FnMut(Message) -> Result<(), ClientError>,
+    ) -> Result<Message, ClientError> {
+        let id = self.allocate_id();
+        self.send(id, message).await?;
+        self.finish(id, &mut each).await
+    }
+
+    async fn finish(
+        &mut self,
+        id: u32,
+        each: &mut impl FnMut(Message) -> Result<(), ClientError>,
+    ) -> Result<Message, ClientError> {
+        loop {
+            let frame = self.recv().await?;
+            if frame.request_id != id {
+                if let Message::Error(e) = frame.message {
+                    return Err(ClientError::Server(ServerError::from(e)));
+                }
+                continue;
+            }
+            match frame.message {
+                Message::Error(e) => return Err(ClientError::Server(ServerError::from(e))),
+                m @ (Message::ResultEnd(_) | Message::ResourceDone(_)) => return Ok(m),
+                m => each(m)?,
+            }
+        }
+    }
+
+    async fn resource(&mut self, message: Message) -> Result<(), ClientError> {
+        self.request(message, |m| Err(unexpected("ResourceDone", &m)))
+            .await
+            .map(drop)
+    }
+
+    /// Runs a query and collects its items.
+    pub async fn query(&mut self, query: &Query) -> Result<QueryResult, ClientError> {
+        let mut items: Vec<Item> = Vec::new();
+        let mut open = false;
+        let end = self
+            .request(Message::Execute(query.execute.clone()), |m| {
+                let Message::ResultChunk(chunk) = m else {
+                    return Err(unexpected("ResultChunk", &m));
+                };
+                for piece in chunk.items {
+                    match items.last_mut() {
+                        Some(last) if open => last.data.extend_from_slice(&piece.data),
+                        _ => items.push(Item {
+                            kind: piece.kind(),
+                            type_name: piece.type_name,
+                            data: piece.data,
+                        }),
+                    }
+                    open = piece.continued;
+                }
+                Ok(())
+            })
+            .await?;
+        let elapsed_micros = match end {
+            Message::ResultEnd(e) => e.elapsed_micros,
+            _ => 0,
+        };
+        Ok(QueryResult {
+            items,
+            elapsed_micros,
+        })
+    }
+
+    /// Creates a database.
+    pub async fn create_database(&mut self, name: &str) -> Result<(), ClientError> {
+        self.resource(Message::CreateDatabase(v1::CreateDatabase {
+            name: name.into(),
+        }))
+        .await
+    }
+
+    /// Drops a database with everything in it.
+    pub async fn drop_database(&mut self, name: &str) -> Result<(), ClientError> {
+        self.resource(Message::DropDatabase(v1::DropDatabase {
+            name: name.into(),
+        }))
+        .await
+    }
+
+    /// Creates a collection; its parent must exist.
+    pub async fn create_collection(
+        &mut self,
+        database: &str,
+        path: &str,
+    ) -> Result<(), ClientError> {
+        self.resource(Message::CreateCollection(v1::CreateCollection {
+            database: database.into(),
+            path: path.into(),
+        }))
+        .await
+    }
+
+    /// Drops a collection with everything in it.
+    pub async fn drop_collection(&mut self, database: &str, path: &str) -> Result<(), ClientError> {
+        self.resource(Message::DropCollection(v1::DropCollection {
+            database: database.into(),
+            path: path.into(),
+        }))
+        .await
+    }
+
+    /// Stores a document, in pieces if it is larger than a frame.
+    pub async fn store_document(
+        &mut self,
+        database: &str,
+        path: &str,
+        mode: v1::StoreMode,
+        data: &[u8],
+    ) -> Result<(), ClientError> {
+        let piece = self.piece_size();
+        let mut pieces = data.chunks(piece).peekable();
+        let first = pieces.next().unwrap_or(&[]);
+        let id = self.allocate_id();
+        self.send(
+            id,
+            Message::StoreDocument(v1::StoreDocument {
+                database: database.into(),
+                path: path.into(),
+                mode: mode.into(),
+                data: first.to_vec(),
+                continued: pieces.peek().is_some(),
+            }),
+        )
+        .await?;
+        while let Some(p) = pieces.next() {
+            self.send(
+                id,
+                Message::DocumentData(v1::DocumentData {
+                    data: p.to_vec(),
+                    continued: pieces.peek().is_some(),
+                }),
+            )
+            .await?;
+        }
+        self.finish(id, &mut |m| Err(unexpected("ResourceDone", &m)))
+            .await
+            .map(drop)
+    }
+
+    /// Fetches a stored document.
+    pub async fn retrieve_document(
+        &mut self,
+        database: &str,
+        path: &str,
+    ) -> Result<Vec<u8>, ClientError> {
+        let mut data = Vec::new();
+        self.request(
+            Message::RetrieveDocument(v1::RetrieveDocument {
+                database: database.into(),
+                path: path.into(),
+            }),
+            |m| match m {
+                Message::DocumentData(d) => {
+                    data.extend_from_slice(&d.data);
+                    Ok(())
+                }
+                m => Err(unexpected("DocumentData", &m)),
+            },
+        )
+        .await?;
+        Ok(data)
+    }
+
+    /// Deletes a document.
+    pub async fn delete_document(&mut self, database: &str, path: &str) -> Result<(), ClientError> {
+        self.resource(Message::DeleteDocument(v1::DeleteDocument {
+            database: database.into(),
+            path: path.into(),
+        }))
+        .await
+    }
+
+    fn piece_size(&self) -> usize {
+        // Room for the message's own fields around the bytes.
+        (self.server_max as usize).saturating_sub(1024).max(1024)
+    }
+
+    /// Creates a user. Only a SCRAM credential derived here travels.
+    pub async fn create_user(&mut self, name: &str, password: &str) -> Result<(), ClientError> {
+        let credential = Some(wire_credential(password)?);
+        self.resource(Message::CreateUser(v1::CreateUser {
+            name: name.into(),
+            credential,
+        }))
+        .await
+    }
+
+    /// Changes a user's password; anyone may change their own.
+    pub async fn set_password(&mut self, name: &str, password: &str) -> Result<(), ClientError> {
+        let credential = Some(wire_credential(password)?);
+        self.resource(Message::SetCredential(v1::SetCredential {
+            name: name.into(),
+            credential,
+        }))
+        .await
+    }
+
+    /// Drops a user.
+    pub async fn drop_user(&mut self, name: &str) -> Result<(), ClientError> {
+        self.resource(Message::DropUser(v1::DropUser { name: name.into() }))
+            .await
+    }
+
+    /// Creates a role with no grants.
+    pub async fn create_role(&mut self, name: &str) -> Result<(), ClientError> {
+        self.resource(Message::CreateRole(v1::CreateRole { name: name.into() }))
+            .await
+    }
+
+    /// Drops a role, taking it from every user.
+    pub async fn drop_role(&mut self, name: &str) -> Result<(), ClientError> {
+        self.resource(Message::DropRole(v1::DropRole { name: name.into() }))
+            .await
+    }
+
+    /// Gives a user a role.
+    pub async fn add_role(&mut self, user: &str, role: &str) -> Result<(), ClientError> {
+        self.resource(Message::AddRole(v1::AddRole {
+            user: user.into(),
+            role: role.into(),
+        }))
+        .await
+    }
+
+    /// Takes a role from a user.
+    pub async fn remove_role(&mut self, user: &str, role: &str) -> Result<(), ClientError> {
+        self.resource(Message::RemoveRole(v1::RemoveRole {
+            user: user.into(),
+            role: role.into(),
+        }))
+        .await
+    }
+
+    /// Gives a grant to a role or a user.
+    pub async fn grant(&mut self, holder: &Holder, grant: &Grant) -> Result<(), ClientError> {
+        self.resource(Message::Grant(v1::Grant {
+            grant: Some(grant.to_wire()),
+            holder: Some(match holder.clone() {
+                Holder::Role(r) => v1::grant::Holder::Role(r),
+                Holder::User(u) => v1::grant::Holder::User(u),
+            }),
+        }))
+        .await
+    }
+
+    /// Removes a grant from a role or a user.
+    pub async fn revoke(&mut self, holder: &Holder, grant: &Grant) -> Result<(), ClientError> {
+        self.resource(Message::Revoke(v1::Revoke {
+            grant: Some(grant.to_wire()),
+            holder: Some(match holder.clone() {
+                Holder::Role(r) => v1::revoke::Holder::Role(r),
+                Holder::User(u) => v1::revoke::Holder::User(u),
+            }),
+        }))
+        .await
+    }
+
+    /// Every user, `admin` first.
+    pub async fn list_users(&mut self) -> Result<Vec<UserInfo>, ClientError> {
+        let mut out = Vec::new();
+        self.request(Message::ListUsers(v1::ListUsers {}), |m| match m {
+            Message::UserList(l) => {
+                for u in l.users {
+                    out.push(UserInfo::from_wire(u)?);
+                }
+                Ok(())
+            }
+            m => Err(unexpected("UserList", &m)),
+        })
+        .await?;
+        Ok(out)
+    }
+
+    /// Every role but the built-in `admin`.
+    pub async fn list_roles(&mut self) -> Result<Vec<RoleInfo>, ClientError> {
+        let mut out = Vec::new();
+        self.request(Message::ListRoles(v1::ListRoles {}), |m| match m {
+            Message::RoleList(l) => {
+                for r in l.roles {
+                    out.push(RoleInfo::from_wire(r)?);
+                }
+                Ok(())
+            }
+            m => Err(unexpected("RoleList", &m)),
+        })
+        .await?;
+        Ok(out)
+    }
+}
+
+fn wire_credential(password: &str) -> Result<v1::ScramCredential, ClientError> {
+    if password.chars().count() < MIN_PASSWORD_LEN {
+        return Err(ClientError::Config(format!(
+            "a password needs at least {MIN_PASSWORD_LEN} characters"
+        )));
+    }
+    let c = ScramCredential::new(password, DEFAULT_ITERATIONS)
+        .map_err(|e| ClientError::Config(e.to_string()))?;
+    Ok(v1::ScramCredential {
+        iterations: c.iterations(),
+        salt: c.salt().to_vec(),
+        stored_key: c.stored_key().to_vec(),
+        server_key: c.server_key().to_vec(),
+    })
+}
+
+fn tls_config(ca_pem: Option<&[u8]>) -> Result<Arc<rustls::ClientConfig>, ClientError> {
+    let mut roots = rustls::RootCertStore::empty();
+    match ca_pem {
+        Some(pem) => {
+            for cert in CertificateDer::pem_slice_iter(pem) {
+                let cert =
+                    cert.map_err(|e| ClientError::Config(format!("bad CA certificate: {e}")))?;
+                roots
+                    .add(cert)
+                    .map_err(|e| ClientError::Config(format!("bad CA certificate: {e}")))?;
+            }
+            if roots.is_empty() {
+                return Err(ClientError::Config(
+                    "the CA file holds no certificate".into(),
+                ));
+            }
+        }
+        None => {
+            let found = rustls_native_certs::load_native_certs();
+            for cert in found.certs {
+                let _ = roots.add(cert);
+            }
+            if roots.is_empty() {
+                return Err(ClientError::Config(
+                    "no trusted root certificates found on this system; pass a CA file".into(),
+                ));
+            }
+        }
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| ClientError::Tls(e.to_string()))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![ALPN.to_vec()];
+    Ok(Arc::new(config))
+}
+
+async fn within<T>(limit: Duration, f: impl Future<Output = T>) -> Result<T, ClientError> {
+    tokio::time::timeout(limit, f)
+        .await
+        .map_err(|_| ClientError::Io(format!("no answer within {} s", limit.as_secs())))
+}
+
+fn unexpected(wanted: &str, got: &Message) -> ClientError {
+    ClientError::Protocol(format!(
+        "expected {wanted}, got {}",
+        got.frame_type().as_str_name()
+    ))
+}

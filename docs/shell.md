@@ -1,0 +1,83 @@
+# The shell
+
+`urdr shell` (crate `urdr-shell`, work package P1-25) connects to a server and runs XQuery queries and commands. It uses the Rust client `urdr-client` (decision 53), so it logs in with SCRAM-SHA-256-PLUS over TLS 1.3 like every other client.
+
+```sh
+export URDR_PASSWORD='a long passphrase'        # or leave unset to be asked
+urdr shell --host localhost:7878 --ca urdr-data/tls/server.crt
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--host`, `-H` | `host` or `host:port`; default `localhost:7878` |
+| `--user`, `-u` | default `admin` |
+| `--ca FILE` | PEM certificate to trust, such as a self-signed `tls/server.crt`; without it the system's roots are used |
+| `--server-name NAME` | the name the certificate must carry, if not the host's |
+| `--format xml\|json\|adaptive\|text` | output method; default `xml` |
+| `--raw` | print results exactly as the server sends them |
+| `-c STATEMENT` | run a statement and exit (repeatable) |
+| `-f FILE` | run the statements in a file and exit |
+
+The password comes from `URDR_PASSWORD`, or the shell asks for it without echoing.
+
+## Typing statements
+
+Anything you type is an XQuery query. It runs when a line ends with `;`, so a query can span lines (decision 54):
+
+```
+urdr> for $e in //entry
+   ..> where $e/@num = '1'
+   ..> return $e;
+```
+
+A `;` only ends a query outside brackets, string literals and comments, and not when it ends a prolog declaration, which XQuery itself ends with `;`. So this runs as one query:
+
+```
+urdr> declare variable $x external;
+   ..> $x;
+```
+
+Lines that start with `\` are commands, one per line, without `;`:
+
+| Command | What it does |
+| --- | --- |
+| `\help` | list the commands |
+| `\quit`, `\q` | leave (Ctrl-D works too) |
+| `\context DB PATH` | run queries against a stored document, so `//lemma` searches it; `\context off` clears it |
+| `\format xml\|json\|adaptive\|text` | output method |
+| `\raw on\|off` | indenting on or off |
+| `\timing on\|off` | show how long each query took |
+| `\timeout MS` | stop queries after MS milliseconds (0: no limit) |
+| `\create-database NAME`, `\drop-database NAME` | databases |
+| `\create-collection DB PATH`, `\drop-collection DB PATH` | collections |
+| `\store DB PATH FILE` | store a file as a document, replacing one that exists |
+| `\get DB PATH [FILE]` | print a document, or save it to FILE |
+| `\delete DB PATH` | delete a document |
+| `\users`, `\roles` | list users and roles with their grants |
+| `\create-user NAME`, `\password [NAME]` | asks for the password twice; only a SCRAM credential is sent (decision 50) |
+| `\drop-user NAME`, `\create-role NAME`, `\drop-role NAME` | users and roles |
+| `\add-role USER ROLE`, `\remove-role USER ROLE` | give and take roles |
+| `\grant PRIVILEGE [DB[/COLLECTION]] to role\|user NAME` | for example `\grant read dict to role readers`, `\grant write dict/haller to user ada`, `\grant create-database to user ada` |
+| `\revoke PRIVILEGE [DB[/COLLECTION]] from role\|user NAME` | take a grant away |
+
+History is kept in `~/.urdr_history` (or `URDR_HISTFILE`). Tab completes commands and XQuery keywords.
+
+## Output
+
+Each result item is printed on its own. Elements and documents are indented when their content is only elements; an element that mixes text and markup, as TEI prose does, is printed exactly as it came, so no spaces are added to or removed from text. JSON output is indented too. `--raw` or `\raw on` turns this off.
+
+## Scripts
+
+With `-c`, `-f` or input that is not a terminal, the shell runs the statements once, in order, and exits:
+
+```sh
+urdr shell --ca server.crt -c '\context dict haller/1.xml' -c "//lemma[. = 'všemír']/ancestor::entry/@num" --format json
+urdr shell --ca server.crt -f load.urdr
+urdr shell --ca server.crt < load.urdr
+```
+
+A query given with `-c` needs no `;`. The first failing statement stops the script; its error, with code and, for query errors, line and column, goes to standard error. Exit codes: 0 when everything ran, 1 when a statement failed, 2 when the shell could not connect or log in. For `\create-user` and `\password` in scripts, set the new password in `URDR_NEW_PASSWORD`.
+
+`crates/urdr-server/tests/shell.rs` runs the slice 1 scenario this way against a live server, including a restart.
+
+`EXPLAIN` comes with a small protocol addition, reviewed on its own.

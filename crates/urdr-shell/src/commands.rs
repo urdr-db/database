@@ -1,0 +1,283 @@
+//! Backslash commands.
+
+use std::io::Write;
+
+use urdr_client::{ClientError, Grant, Holder, Privilege, v1};
+
+use crate::{Next, Shell, output_method};
+
+/// Every command, with its arguments and what it does, for `\help` and
+/// completion.
+pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
+    ("help", "", "list the commands"),
+    ("quit", "", "leave the shell (also \\q)"),
+    (
+        "context",
+        "[DB PATH | off]",
+        "run queries against a stored document, or show it",
+    ),
+    (
+        "format",
+        "[xml | json | adaptive | text]",
+        "set or show the output method",
+    ),
+    (
+        "raw",
+        "[on | off]",
+        "print results exactly as sent, without indenting",
+    ),
+    ("timing", "[on | off]", "show how long each query took"),
+    (
+        "timeout",
+        "[MS]",
+        "stop queries after MS milliseconds; 0 means no limit",
+    ),
+    ("create-database", "NAME", "create a database"),
+    (
+        "drop-database",
+        "NAME",
+        "drop a database with everything in it",
+    ),
+    ("create-collection", "DB PATH", "create a collection"),
+    (
+        "drop-collection",
+        "DB PATH",
+        "drop a collection with everything in it",
+    ),
+    (
+        "store",
+        "DB PATH FILE",
+        "store a file as a document, replacing one that exists",
+    ),
+    (
+        "get",
+        "DB PATH [FILE]",
+        "print a stored document, or save it to FILE",
+    ),
+    ("delete", "DB PATH", "delete a document"),
+    ("users", "", "list users with their roles and own grants"),
+    ("roles", "", "list roles with their grants"),
+    (
+        "create-user",
+        "NAME",
+        "create a user; asks for the password",
+    ),
+    (
+        "password",
+        "[NAME]",
+        "change a password (your own without NAME)",
+    ),
+    ("drop-user", "NAME", "drop a user"),
+    ("create-role", "NAME", "create a role"),
+    ("drop-role", "NAME", "drop a role"),
+    ("add-role", "USER ROLE", "give a user a role"),
+    ("remove-role", "USER ROLE", "take a role from a user"),
+    (
+        "grant",
+        "PRIVILEGE [DB[/COLLECTION]] to role|user NAME",
+        "grant read, write, manage, create-database or manage-users",
+    ),
+    (
+        "revoke",
+        "PRIVILEGE [DB[/COLLECTION]] from role|user NAME",
+        "take a grant away",
+    ),
+];
+
+fn usage(name: &str) -> ClientError {
+    let args = COMMANDS
+        .iter()
+        .find(|(n, ..)| *n == name)
+        .map_or("", |(_, a, _)| a);
+    ClientError::Config(format!("usage: \\{name} {args}").trim_end().to_owned())
+}
+
+fn on_off(name: &str, arg: Option<&str>, current: bool) -> Result<bool, ClientError> {
+    match arg {
+        None => Ok(current),
+        Some("on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(_) => Err(usage(name)),
+    }
+}
+
+/// Runs `line`, the text after the backslash.
+pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<Next, ClientError> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let Some((&name, args)) = words.split_first() else {
+        return Err(ClientError::Config("empty command; try \\help".into()));
+    };
+    let rt = &shell.runtime;
+    let client = &mut shell.client;
+    let s = &mut shell.settings;
+    match (name, args) {
+        ("help" | "?", _) => {
+            for (n, a, what) in COMMANDS {
+                let call = format!("\\{n} {a}");
+                writeln!(out, "  {:<50} {what}", call.trim_end())?;
+            }
+            writeln!(
+                out,
+                "Anything else is an XQuery query, ended by ';' at the end of a line."
+            )?;
+        }
+        ("quit" | "q" | "exit", []) => return Ok(Next::Quit),
+        ("context", []) => match &s.context {
+            Some((db, path)) => writeln!(out, "context: {db} {path}")?,
+            None => writeln!(out, "no context document")?,
+        },
+        ("context", ["off"]) => s.context = None,
+        ("context", [db, path]) => s.context = Some(((*db).into(), (*path).into())),
+        ("format", []) => writeln!(out, "{}", s.method.as_str_name())?,
+        ("format", [f]) => {
+            s.method = output_method(f).ok_or_else(|| usage("format"))?;
+        }
+        ("raw", a) if a.len() <= 1 => {
+            s.raw = on_off("raw", a.first().copied(), s.raw)?;
+            writeln!(out, "raw output is {}", if s.raw { "on" } else { "off" })?;
+        }
+        ("timing", a) if a.len() <= 1 => {
+            s.timing = on_off("timing", a.first().copied(), s.timing)?;
+            writeln!(out, "timing is {}", if s.timing { "on" } else { "off" })?;
+        }
+        ("timeout", []) => writeln!(out, "{} ms", s.timeout_ms)?,
+        ("timeout", [ms]) => s.timeout_ms = ms.parse().map_err(|_| usage("timeout"))?,
+        ("create-database", [n]) => rt.block_on(client.create_database(n))?,
+        ("drop-database", [n]) => rt.block_on(client.drop_database(n))?,
+        ("create-collection", [d, p]) => rt.block_on(client.create_collection(d, p))?,
+        ("drop-collection", [d, p]) => rt.block_on(client.drop_collection(d, p))?,
+        ("store", [d, p, file]) => {
+            let data =
+                std::fs::read(file).map_err(|e| ClientError::Config(format!("{file}: {e}")))?;
+            rt.block_on(client.store_document(d, p, v1::StoreMode::Upsert, &data))?;
+        }
+        ("get", [d, p]) => {
+            let data = rt.block_on(client.retrieve_document(d, p))?;
+            out.write_all(&data)?;
+            if !data.ends_with(b"\n") {
+                writeln!(out)?;
+            }
+        }
+        ("get", [d, p, file]) => {
+            let data = rt.block_on(client.retrieve_document(d, p))?;
+            std::fs::write(file, data).map_err(|e| ClientError::Config(format!("{file}: {e}")))?;
+        }
+        ("delete", [d, p]) => rt.block_on(client.delete_document(d, p))?,
+        ("users", []) => {
+            for u in rt.block_on(client.list_users())? {
+                let grants: Vec<String> = u.grants.iter().map(ToString::to_string).collect();
+                let mut line = format!("{}: roles {}", u.name, list(&u.roles));
+                if !grants.is_empty() {
+                    line.push_str(&format!("; own grants {}", grants.join(", ")));
+                }
+                writeln!(out, "{line}")?;
+            }
+        }
+        ("roles", []) => {
+            for r in rt.block_on(client.list_roles())? {
+                let grants: Vec<String> = r.grants.iter().map(ToString::to_string).collect();
+                writeln!(out, "{}: {}", r.name, list(&grants))?;
+            }
+        }
+        ("create-user", [n]) => {
+            let password = new_password(n)?;
+            rt.block_on(client.create_user(n, &password))?;
+        }
+        ("password", a) if a.len() <= 1 => {
+            let name = a
+                .first()
+                .map_or_else(|| client.user().to_owned(), |n| (*n).to_owned());
+            let password = new_password(&name)?;
+            rt.block_on(client.set_password(&name, &password))?;
+        }
+        ("drop-user", [n]) => rt.block_on(client.drop_user(n))?,
+        ("create-role", [n]) => rt.block_on(client.create_role(n))?,
+        ("drop-role", [n]) => rt.block_on(client.drop_role(n))?,
+        ("add-role", [u, r]) => rt.block_on(client.add_role(u, r))?,
+        ("remove-role", [u, r]) => rt.block_on(client.remove_role(u, r))?,
+        ("grant", a) => {
+            let (holder, grant) = grant_args("grant", "to", a)?;
+            rt.block_on(client.grant(&holder, &grant))?;
+        }
+        ("revoke", a) => {
+            let (holder, grant) = grant_args("revoke", "from", a)?;
+            rt.block_on(client.revoke(&holder, &grant))?;
+        }
+        (n, _) if COMMANDS.iter().any(|(c, ..)| *c == n) => return Err(usage(n)),
+        (n, _) => {
+            return Err(ClientError::Config(format!(
+                "unknown command \\{n}; try \\help"
+            )));
+        }
+    }
+    Ok(Next::Continue)
+}
+
+fn list(items: &[String]) -> String {
+    if items.is_empty() {
+        "none".into()
+    } else {
+        items.join(", ")
+    }
+}
+
+/// `PRIVILEGE [DB[/COLLECTION]] to|from role|user NAME`.
+fn grant_args(command: &str, word: &str, args: &[&str]) -> Result<(Holder, Grant), ClientError> {
+    let (privilege, scope, rest) = match args {
+        [p, w, rest @ ..] if *w == word => (p, None, rest),
+        [p, scope, w, rest @ ..] if *w == word => (p, Some(*scope), rest),
+        _ => return Err(usage(command)),
+    };
+    let privilege = Privilege::parse(privilege).ok_or_else(|| usage(command))?;
+    let holder = match rest {
+        ["role", n] => Holder::Role((*n).into()),
+        ["user", n] => Holder::User((*n).into()),
+        _ => return Err(usage(command)),
+    };
+    let grant = match scope.map(|s| s.split_once('/')) {
+        None => Grant::server(privilege),
+        Some(None) => Grant::database(privilege, scope.unwrap_or_default()),
+        Some(Some((db, coll))) => Grant::collection(privilege, db, coll),
+    };
+    Ok((holder, grant))
+}
+
+/// Asks twice for a new password, or reads it from `URDR_NEW_PASSWORD`
+/// (for scripts).
+fn new_password(user: &str) -> Result<String, ClientError> {
+    if let Ok(p) = std::env::var("URDR_NEW_PASSWORD") {
+        return Ok(p);
+    }
+    let first = rpassword::prompt_password(format!("New password for {user}: "))?;
+    let again = rpassword::prompt_password("Again: ")?;
+    if first != again {
+        return Err(ClientError::Config("the passwords differ".into()));
+    }
+    Ok(first)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn grant_arguments() {
+        let (h, g) = grant_args("grant", "to", &["read", "dict", "to", "role", "r"]).unwrap();
+        assert_eq!(h, Holder::Role("r".into()));
+        assert_eq!(g, Grant::database(Privilege::Read, "dict"));
+        let (h, g) =
+            grant_args("grant", "to", &["write", "dict/a/b", "to", "user", "ada"]).unwrap();
+        assert_eq!(h, Holder::User("ada".into()));
+        assert_eq!(g, Grant::collection(Privilege::Write, "dict", "a/b"));
+        let (_, g) = grant_args(
+            "revoke",
+            "from",
+            &["create-database", "from", "user", "ada"],
+        )
+        .unwrap();
+        assert_eq!(g, Grant::server(Privilege::CreateDatabase));
+        assert!(grant_args("grant", "to", &["read", "dict", "role", "r"]).is_err());
+        assert!(grant_args("grant", "to", &["fly", "to", "role", "r"]).is_err());
+    }
+}

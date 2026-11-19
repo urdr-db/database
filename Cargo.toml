@@ -32,6 +32,7 @@ members = [
     "crates/urdr-protocol",
     "crates/urdr-server",
     "crates/urdr-http-api",
+    "crates/urdr-client",
     "crates/urdr-shell",
     "crates/urdr-xq-lsp",
     "crates/urdr-xq-fmt",
