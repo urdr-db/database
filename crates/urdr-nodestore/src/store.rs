@@ -19,7 +19,8 @@
 //! after it: one lookup. Rewriting or splitting a chunk changes directory
 //! entries and chunk IDs, never labels (invariant 6).
 
-use std::collections::HashMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use urdr_io::Fs;
@@ -53,6 +54,15 @@ pub struct DocStats {
     pub chunks: usize,
     /// Encoded bytes.
     pub bytes: usize,
+}
+
+/// One entry of a document's chunk directory.
+struct DirEntry {
+    /// The chunk's last label, or `[AFTER_ALL]` for the last chunk.
+    end: Vec<u8>,
+    chunk: u32,
+    parts: u16,
+    len: usize,
 }
 
 /// The node store of one database.
@@ -217,45 +227,59 @@ impl<F: Fs + Clone> NodeStore<F> {
         Ok(!found.is_empty())
     }
 
-    /// Reads document `doc` as `snapshot` sees it.
-    pub async fn read(&self, snapshot: &Snapshot, doc: u64) -> Result<Option<StoredDocument>> {
+    /// The chunk directory of `doc`: each chunk's last label (or
+    /// `[AFTER_ALL]`), ID, part count and size, in label order.
+    async fn directory(&self, snapshot: &Snapshot, doc: u64) -> Result<Vec<DirEntry>> {
         let prefix = doc_key(doc);
         let dir = self.dir.prefix(&self.db, snapshot, &prefix).await?;
-        if dir.is_empty() {
-            return Ok(None);
+        dir.into_iter()
+            .map(|(k, v)| {
+                if v.len() != 10 {
+                    return Err(corrupt("chunk directory entry is not 10 bytes"));
+                }
+                Ok(DirEntry {
+                    end: k[prefix.len()..].to_vec(),
+                    chunk: u32::from_le_bytes([v[0], v[1], v[2], v[3]]),
+                    parts: u16::from_le_bytes([v[4], v[5]]),
+                    len: u32::from_le_bytes([v[6], v[7], v[8], v[9]]) as usize,
+                })
+            })
+            .collect()
+    }
+
+    /// Reads and decodes one chunk.
+    async fn chunk(&self, snapshot: &Snapshot, doc: u64, e: &DirEntry) -> Result<Vec<Record>> {
+        let mut start = doc_key(doc).to_vec();
+        start.extend_from_slice(&e.chunk.to_be_bytes());
+        let end = prefix_end(&start);
+        let found = self
+            .chunks
+            .range(&self.db, snapshot, &start, end.as_deref())
+            .await?;
+        if found.len() != usize::from(e.parts) {
+            return Err(corrupt(format!(
+                "chunk {} of document {doc} has {} parts, not {}",
+                e.chunk,
+                found.len(),
+                e.parts
+            )));
         }
-        let mut records: Vec<Record> = Vec::new();
-        for (_, v) in dir {
-            if v.len() != 10 {
-                return Err(corrupt("chunk directory entry is not 10 bytes"));
-            }
-            let chunk = u32::from_le_bytes([v[0], v[1], v[2], v[3]]);
-            let parts = u16::from_le_bytes([v[4], v[5]]);
-            let len = u32::from_le_bytes([v[6], v[7], v[8], v[9]]) as usize;
-            let mut start = prefix.to_vec();
-            start.extend_from_slice(&chunk.to_be_bytes());
-            let end = prefix_end(&start);
-            let found = self
-                .chunks
-                .range(&self.db, snapshot, &start, end.as_deref())
-                .await?;
-            if found.len() != usize::from(parts) {
-                return Err(corrupt(format!(
-                    "chunk {chunk} of document {doc} has {} parts, not {parts}",
-                    found.len()
-                )));
-            }
-            let bytes: Vec<u8> = found.into_iter().flat_map(|(_, p)| p).collect();
-            if bytes.len() != len {
-                return Err(corrupt(format!(
-                    "chunk {chunk} of document {doc} has the wrong size"
-                )));
-            }
-            let mut reader = Reader::new(&bytes);
-            while let Some(r) = reader.next_record()? {
-                records.push(r);
-            }
+        let bytes: Vec<u8> = found.into_iter().flat_map(|(_, p)| p).collect();
+        if bytes.len() != e.len {
+            return Err(corrupt(format!(
+                "chunk {} of document {doc} has the wrong size",
+                e.chunk
+            )));
         }
+        let mut reader = Reader::new(&bytes);
+        let mut records = Vec::new();
+        while let Some(r) = reader.next_record()? {
+            records.push(r);
+        }
+        Ok(records)
+    }
+
+    async fn document(&self, doc: u64, records: Vec<Record>) -> Result<StoredDocument> {
         let mut names = HashMap::new();
         for r in &records {
             if let Body::Element { name, .. } | Body::Attribute { name, .. } = &r.body {
@@ -264,7 +288,123 @@ impl<F: Fs + Clone> NodeStore<F> {
                 }
             }
         }
-        StoredDocument::new(doc, records, names).map(Some)
+        StoredDocument::new(doc, records, names)
+    }
+
+    /// Reads document `doc` as `snapshot` sees it.
+    pub async fn read(&self, snapshot: &Snapshot, doc: u64) -> Result<Option<StoredDocument>> {
+        let dir = self.directory(snapshot, doc).await?;
+        if dir.is_empty() {
+            return Ok(None);
+        }
+        let mut records: Vec<Record> = Vec::new();
+        for e in &dir {
+            records.extend(self.chunk(snapshot, doc, e).await?);
+        }
+        self.document(doc, records).await.map(Some)
+    }
+
+    /// Reads only the parts of document `doc` that the nodes labeled
+    /// `targets` need: each target's subtree, and its ancestors with their
+    /// attributes. Only the chunks holding them are read. The result is
+    /// [partial](StoredDocument::is_partial): navigating from a target
+    /// into its subtree or up its ancestors gives the same answers as the
+    /// full document, but siblings of ancestors and everything else are
+    /// missing. Targets that are not in the document are left out.
+    pub async fn read_partial(
+        &self,
+        snapshot: &Snapshot,
+        doc: u64,
+        targets: &[OrdPath],
+    ) -> Result<Option<StoredDocument>> {
+        let dir = self.directory(snapshot, doc).await?;
+        if dir.is_empty() {
+            return Ok(None);
+        }
+        // The chunk holding `label`: the first whose last label is at or
+        // after it.
+        let chunk_of = |label: &[u8]| {
+            dir.partition_point(|e| e.end.as_slice() < label)
+                .min(dir.len() - 1)
+        };
+        let mut loaded: BTreeMap<usize, Vec<Record>> = BTreeMap::new();
+        for t in targets {
+            // The subtree: from the target's chunk to the chunk holding the
+            // first label after all its descendants.
+            let mut after = t.as_bytes().to_vec();
+            after.push(AFTER_ALL);
+            let (first, last) = (chunk_of(t.as_bytes()), chunk_of(&after));
+            for (i, e) in dir.iter().enumerate().take(last + 1).skip(first) {
+                if let Entry::Vacant(v) = loaded.entry(i) {
+                    v.insert(self.chunk(snapshot, doc, e).await?);
+                }
+            }
+            // Each ancestor with its attributes, which may run on into the
+            // next chunks.
+            let mut a = t.parent();
+            while let Some(anc) = a {
+                let mut i = chunk_of(anc.as_bytes());
+                loop {
+                    if let Entry::Vacant(v) = loaded.entry(i) {
+                        v.insert(self.chunk(snapshot, doc, &dir[i]).await?);
+                    }
+                    let ends_in_attributes = loaded[&i]
+                        .iter()
+                        .rev()
+                        .find_map(|r| r.label.as_ref().map(|l| (l, &r.body)))
+                        .is_some_and(|(l, body)| {
+                            *l == anc
+                                || (anc.is_parent_of(l) && matches!(body, Body::Attribute { .. }))
+                        });
+                    if !ends_in_attributes || i + 1 >= dir.len() {
+                        break;
+                    }
+                    i += 1;
+                }
+                a = anc.parent();
+            }
+        }
+        let wanted = |l: &OrdPath, body: &Body| {
+            targets.iter().any(|t| {
+                l == t
+                    || l.is_ancestor_of(t)
+                    || t.is_ancestor_of(l)
+                    || (matches!(body, Body::Attribute { .. })
+                        && l.parent().is_some_and(|p| p.is_ancestor_of(t)))
+            })
+        };
+        let mut records = Vec::new();
+        // The target whose subtree the last kept record is in: markers
+        // after it stay while they are inside that element.
+        let mut inside: Option<usize> = None;
+        for r in loaded.into_values().flatten() {
+            match &r.label {
+                Some(l) => {
+                    if !wanted(l, &r.body) {
+                        inside = None;
+                        continue;
+                    }
+                    inside = targets.iter().position(|t| t == l || t.is_ancestor_of(l));
+                    records.push(r);
+                }
+                None => {
+                    let Body::Marker { depth, .. } = &r.body else {
+                        continue;
+                    };
+                    // A target element at label depth k has k elements open
+                    // inside it (the document node has depth 0).
+                    if inside.is_some_and(|t| *depth as usize >= targets[t].depth()) {
+                        records.push(r);
+                    }
+                }
+            }
+        }
+        if records.is_empty() {
+            return Ok(None);
+        }
+        self.document(doc, records)
+            .await
+            .map(|d| Some(d.into_partial()))
     }
 
     /// Reads document `doc` for the query engine: all chunks are loaded
