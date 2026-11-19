@@ -1,0 +1,474 @@
+//! The dictionary workload of `docs/benchmarks.md`, run against the
+//! storage engine directly: bulk load a generated dictionary with its
+//! indexes, then time lookups.
+//!
+//! ```text
+//! urdr-dictbench <size> <work-dir> [--out results.json] [--samples N] [--cache-mb M]
+//!                [--checkpoint-every FILES]
+//! ```
+//!
+//! The corpus is generated under `<work-dir>` on first use and reused; the
+//! database is created fresh under `<work-dir>/db` on every run. Results
+//! go to stdout as a table and, with `--out`, to a JSON file.
+//!
+//! Queries go through the index APIs, not XQuery: the query planner does
+//! not use indexes yet (P1-02). Each lookup also opens the matching
+//! documents and reads the found nodes, as a query would.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::ops::Bound;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
+use std::time::{Duration, Instant};
+
+use urdr_bench::{Corpus, corpus_dir};
+use urdr_bufmgr::BufferConfig;
+use urdr_catalog::{Catalog, CollectionSettings};
+use urdr_index::{KeyField, KeyForm, KeyType, NameTest, NodeTest, RangeIndexDef, Step, StepAxis};
+use urdr_io::PoolFs;
+use urdr_storage_api::{PAGE_SIZE, StorageBackend};
+use urdr_txn::{Database, DbConfig, SystemClock};
+use urdr_wal::WalConfig;
+use urdr_xdm::{AtomicValue, TreeSource};
+
+const USAGE: &str = "usage: urdr-dictbench <size> <work-dir> [--out results.json] [--samples N] [--cache-mb M] [--checkpoint-every FILES]";
+
+/// Czech UCA collation for the headword order.
+const CZECH: &str = "http://www.w3.org/2013/collation/UCA?lang=cs";
+
+struct Unpark(Thread);
+
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(v) = future.as_mut().poll(&mut cx) {
+            return v;
+        }
+        thread::park();
+    }
+}
+
+fn parse_size(s: &str) -> Option<u64> {
+    let s = s.trim().to_ascii_uppercase();
+    let (num, mult) = [("GB", 1e9), ("MB", 1e6), ("KB", 1e3), ("B", 1.0)]
+        .iter()
+        .find_map(|(suf, m)| s.strip_suffix(suf).map(|n| (n.to_owned(), *m)))
+        .unwrap_or((s.clone(), 1.0));
+    let n: f64 = num.trim().parse().ok()?;
+    (n > 0.0).then(|| (n * mult).round() as u64)
+}
+
+struct Args {
+    size: u64,
+    work: PathBuf,
+    out: Option<PathBuf>,
+    samples: usize,
+    cache_mb: u64,
+    checkpoint_every: usize,
+}
+
+fn args() -> Result<Args, String> {
+    let mut it = std::env::args().skip(1);
+    let size = it.next().and_then(|s| parse_size(&s)).ok_or(USAGE)?;
+    let work = PathBuf::from(it.next().ok_or(USAGE)?);
+    let mut a = Args {
+        size,
+        work,
+        out: None,
+        samples: 1000,
+        cache_mb: 1024,
+        checkpoint_every: 50,
+    };
+    while let Some(flag) = it.next() {
+        let v = it.next().ok_or(USAGE)?;
+        match flag.as_str() {
+            "--out" => a.out = Some(PathBuf::from(v)),
+            "--samples" => a.samples = v.parse().map_err(|_| USAGE)?,
+            "--cache-mb" => a.cache_mb = v.parse().map_err(|_| USAGE)?,
+            "--checkpoint-every" => a.checkpoint_every = v.parse().map_err(|_| USAGE)?,
+            _ => return Err(USAGE.into()),
+        }
+    }
+    Ok(a)
+}
+
+/// Latencies of one query kind.
+#[derive(Default)]
+struct Timings {
+    name: &'static str,
+    target_ms: f64,
+    samples: Vec<Duration>,
+    /// The part of each sample spent in the index, before reading nodes.
+    index: Vec<Duration>,
+    hits: usize,
+}
+
+impl Timings {
+    fn pct(&self, p: f64) -> f64 {
+        pct(&self.samples, p)
+    }
+}
+
+/// The `p` quantile of `samples` in milliseconds.
+fn pct(samples: &[Duration], p: f64) -> f64 {
+    let mut v = samples.to_vec();
+    v.sort();
+    let i = ((v.len() as f64 - 1.0) * p).round() as usize;
+    v.get(i).map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+fn step(axis: StepAxis, kind: NodeTest, local: &str) -> Step {
+    Step {
+        axis,
+        kind,
+        name: NameTest::local(local),
+    }
+}
+
+/// A tiny deterministic generator, so every run samples the same queries.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+/// The `search` attribute of every sub-entry: each is the accent-free
+/// form of a unique headword.
+fn headwords(files: &[PathBuf]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for f in files {
+        let text = std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        for part in text.split("<subEntry ").skip(1) {
+            if let Some(s) = part.split("search=\"").nth(1) {
+                if let Some(end) = s.find('"') {
+                    out.push(s[..end].to_owned());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .filter_map(|e| e.metadata().ok())
+                .map(|m| m.len())
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+fn rss_mb() -> Option<f64> {
+    let s = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = s.lines().find(|l| l.starts_with("VmRSS:"))?;
+    let kb: f64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb / 1024.0)
+}
+
+fn run(a: &Args) -> Result<(), String> {
+    let corpus = corpus_dir(&a.work, Corpus::Dictionary, a.size).map_err(|e| e.to_string())?;
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&corpus)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "xml"))
+        .collect();
+    files.sort();
+    let corpus_bytes: u64 = files
+        .iter()
+        .filter_map(|f| f.metadata().ok())
+        .map(|m| m.len())
+        .sum();
+    let words = headwords(&files)?;
+    eprintln!(
+        "corpus: {} files, {:.1} MB, {} headwords",
+        files.len(),
+        corpus_bytes as f64 / 1e6,
+        words.len()
+    );
+
+    let db_dir = a.work.join("db");
+    if db_dir.exists() {
+        std::fs::remove_dir_all(&db_dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::create_dir_all(&db_dir).map_err(|e| e.to_string())?;
+    let fs = PoolFs::new(4).map_err(|e| e.to_string())?;
+    let config = DbConfig {
+        buffer: BufferConfig {
+            capacity: (a.cache_mb * 1024 * 1024 / PAGE_SIZE as u64) as usize,
+            max_pages: 1 << 22,
+        },
+        wal: WalConfig::default(),
+    };
+
+    block_on(async {
+        let db = Database::create(&fs, &db_dir, *b"urdr-dictbench!!", config)
+            .await
+            .map_err(|e| e.to_string())?;
+        let cat = Catalog::open(&db, Rc::new(SystemClock))
+            .await
+            .map_err(|e| e.to_string())?;
+        let t = db.begin().await.map_err(|e| e.to_string())?;
+        cat.create_collection(&t, "dict", CollectionSettings::default())
+            .await
+            .map_err(|e| e.to_string())?;
+        let lemma = vec![step(StepAxis::Descendant, NodeTest::Element, "lemma")];
+        cat.create_index(
+            &t,
+            "dict",
+            "lemma-cs",
+            RangeIndexDef {
+                target: lemma.clone(),
+                fields: vec![KeyField {
+                    expr: ".".into(),
+                    ty: KeyType::String {
+                        collation: Some(CZECH.into()),
+                    },
+                }],
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        t.commit().await.map_err(|e| e.to_string())?;
+
+        // Bulk load: one transaction per file, as an import would.
+        let start = Instant::now();
+        for (i, f) in files.iter().enumerate() {
+            let xml = std::fs::read(f).map_err(|e| e.to_string())?;
+            let t = db.begin().await.map_err(|e| e.to_string())?;
+            let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("x");
+            cat.store_xml(&t, "dict", name, &xml)
+                .await
+                .map_err(|e| format!("{name}: {e}"))?;
+            t.commit().await.map_err(|e| e.to_string())?;
+            // Checkpoints reclaim old versions during the load, as a
+            // server's periodic checkpoint would.
+            if a.checkpoint_every > 0 && i % a.checkpoint_every == a.checkpoint_every - 1 {
+                db.checkpoint().await.map_err(|e| e.to_string())?;
+            }
+            if i % 500 == 499 {
+                eprintln!(
+                    "  loaded {} files in {:.1} s",
+                    i + 1,
+                    start.elapsed().as_secs_f64()
+                );
+            }
+        }
+        db.checkpoint().await.map_err(|e| e.to_string())?;
+        let load = start.elapsed();
+        let disk = dir_size(&db_dir);
+        let pages = db.trees().buffers().backend().page_count();
+        eprintln!(
+            "load: {:.1} s ({:.1} MB/s), database {:.1} MB ({pages} pages)",
+            load.as_secs_f64(),
+            corpus_bytes as f64 / 1e6 / load.as_secs_f64(),
+            disk as f64 / 1e6
+        );
+
+        let mut rng = Rng(0x5EED);
+        let n = a.samples.min(words.len().max(1));
+        let picks: Vec<String> = (0..n)
+            .map(|_| words[rng.below(words.len())].clone())
+            .collect();
+        let lemma_cs = cat
+            .index(&db.snapshot(), "dict", "lemma-cs")
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("index lost")?;
+        let lemma_cs = cat.range_handle(&lemma_cs).map_err(|e| e.to_string())?;
+        let docs = RefCell::new(BTreeSet::new());
+
+        let mut results: Vec<Timings> = Vec::new();
+        for pass in 0..2 {
+            // Pass 0 warms the cache; pass 1 is measured.
+            let mut exact = Timings {
+                name: "exact lemma, accent- and case-insensitive",
+                target_ms: 5.0,
+                ..Timings::default()
+            };
+            let mut prefix = Timings {
+                name: "lemma prefix, first 50 in Czech order",
+                target_ms: 20.0,
+                ..Timings::default()
+            };
+            let mut path = Timings {
+                name: "undeclared path: //subEntry/@search = value",
+                target_ms: 50.0,
+                ..Timings::default()
+            };
+            for w in &picks {
+                let s = db.snapshot();
+                // `vesmir` finds `VESMÍR`: the headword in capitals, folded.
+                let query = w.to_uppercase();
+                let t0 = Instant::now();
+                let hits = cat
+                    .values()
+                    .find_eq(&s, cat.paths(), &lemma, &query, KeyForm::Folded, None)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                exact.index.push(t0.elapsed());
+                read_hits(&cat, &s, &hits, &docs).await?;
+                exact.samples.push(t0.elapsed());
+                exact.hits += hits.len();
+
+                let p: String = w.chars().take(3).collect();
+                let hi = format!("{p}\u{FFFF}");
+                let t0 = Instant::now();
+                let top = cat
+                    .ranges()
+                    .first(
+                        &s,
+                        &lemma_cs,
+                        Bound::Included(&[AtomicValue::string(p.as_str())]),
+                        Bound::Excluded(&[AtomicValue::string(hi.as_str())]),
+                        None,
+                        50,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                prefix.index.push(t0.elapsed());
+                read_hits(&cat, &s, &top, &docs).await?;
+                prefix.samples.push(t0.elapsed());
+                prefix.hits += top.len();
+
+                let sub = [
+                    step(StepAxis::Descendant, NodeTest::Element, "subEntry"),
+                    step(StepAxis::Child, NodeTest::Attribute, "search"),
+                ];
+                let t0 = Instant::now();
+                let hits = cat
+                    .values()
+                    .find_eq(&s, cat.paths(), &sub, w, KeyForm::Exact, None)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                path.index.push(t0.elapsed());
+                read_hits(&cat, &s, &hits, &docs).await?;
+                path.samples.push(t0.elapsed());
+                path.hits += hits.len();
+            }
+            if pass == 1 {
+                results = vec![exact, prefix, path];
+            }
+        }
+
+        println!();
+        println!(
+            "| Dictionary {:.0} MB | target | p50 ms | p95 ms | p99 ms | index part p50 / p99 ms | hits/query |",
+            corpus_bytes as f64 / 1e6
+        );
+        println!("| --- | --- | --- | --- | --- | --- | --- |");
+        println!(
+            "| bulk load, indexes included | 3 min at 1 GB | {:.1} s total | | | | |",
+            load.as_secs_f64()
+        );
+        for r in &results {
+            println!(
+                "| {} | {} ms | {:.2} | {:.2} | {:.2} | {:.2} / {:.2} | {:.1} |",
+                r.name,
+                r.target_ms,
+                r.pct(0.5),
+                r.pct(0.95),
+                r.pct(0.99),
+                pct(&r.index, 0.5),
+                pct(&r.index, 0.99),
+                r.hits as f64 / r.samples.len().max(1) as f64
+            );
+        }
+        let rss = rss_mb().unwrap_or(0.0);
+        println!(
+            "| database on disk | | {:.1} MB | | | | |",
+            disk as f64 / 1e6
+        );
+        println!("| resident memory | 2 GB at 1 GB | {rss:.0} MB | | | | |");
+
+        if let Some(out) = &a.out {
+            let json = serde_json::json!({
+                "commit": std::env::var("GITHUB_SHA").ok(),
+                "runner": std::env::var("RUNNER_OS").ok(),
+                "cache_mb": a.cache_mb,
+                "checkpoint_every": a.checkpoint_every,
+                "corpus_bytes": corpus_bytes,
+                "files": files.len(),
+                "load_seconds": load.as_secs_f64(),
+                "database_bytes": disk,
+                "resident_mb": rss,
+                "queries": results.iter().map(|r| serde_json::json!({
+                    "name": r.name,
+                    "target_ms": r.target_ms,
+                    "p50_ms": r.pct(0.5),
+                    "p95_ms": r.pct(0.95),
+                    "p99_ms": r.pct(0.99),
+                    "index_p50_ms": pct(&r.index, 0.5),
+                    "index_p99_ms": pct(&r.index, 0.99),
+                    "samples": r.samples.len(),
+                    "hits_per_query": r.hits as f64 / r.samples.len().max(1) as f64,
+                })).collect::<Vec<_>>(),
+            });
+            std::fs::write(
+                out,
+                serde_json::to_vec_pretty(&json).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok::<(), String>(())
+    })
+}
+
+/// Opens the documents of `hits` and reads each node's string value, as a
+/// query returning them would.
+async fn read_hits(
+    cat: &Catalog<PoolFs>,
+    s: &urdr_txn::Snapshot,
+    hits: &[urdr_index::ValueHit],
+    seen: &RefCell<BTreeSet<u64>>,
+) -> Result<(), String> {
+    let mut by_doc: std::collections::BTreeMap<u64, Vec<&urdr_index::ValueHit>> =
+        std::collections::BTreeMap::new();
+    for h in hits {
+        by_doc.entry(h.posting.doc).or_default().push(h);
+    }
+    for (doc, hs) in by_doc {
+        seen.borrow_mut().insert(doc);
+        let d = cat
+            .nodes()
+            .read(s, doc)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("document vanished")?;
+        for h in hs {
+            let k = d.find(&h.posting.label).ok_or("node vanished")?;
+            std::hint::black_box(d.string_value(k));
+        }
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match args().and_then(|a| run(&a)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("urdr-dictbench: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

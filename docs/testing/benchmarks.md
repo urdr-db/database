@@ -49,9 +49,29 @@ URDR_BENCH_SCALES=0.01,0.1,1 cargo bench -p urdr-bench # also 1.0
 | --- | --- |
 | `parse/quick-xml/<scale>` | Parse-only baseline: the full `quick-xml` event stream with names, attributes and text decoded. A `urdr-xml-parse` group joins it when P0-12 lands. |
 
+## Dictionary workload
+
+`urdr-dictbench` runs the dictionary rows of `docs/benchmarks.md` against the storage engine directly:
+
+```sh
+cargo run --release -p urdr-bench --bin urdr-dictbench -- 100MB target/dictbench --out dictionary.json
+```
+
+It generates the corpus under the work directory (reused across runs), creates a fresh database in `<work-dir>/db` with the automatic path and value index and a range index on `//lemma` in Czech collation order, and loads one file per transaction. It then times three lookups over a fixed sample of headwords (`--samples`, default 1000), first once to warm the cache and then measured:
+
+| Lookup | API |
+| --- | --- |
+| Exact lemma, accent- and case-insensitive | `ValueIndex::find_eq` on `//lemma`, folded form, the headword in capitals |
+| Lemma prefix, first 50 in Czech order | `RangeIndex::first` on the first three letters of the headword |
+| Undeclared path | `ValueIndex::find_eq` on `//subEntry/@search` |
+
+Each lookup also opens the matching documents and reads the found nodes, as a query returning them would. Queries go through the index APIs, not XQuery, until the query planner uses indexes (P1-02). The output is a Markdown table with p50, p95 and p99 latencies, the load time, the database size on disk and resident memory; `--out` also writes them as JSON. The "index part" column is the time spent in the index alone, before reading the nodes. `--cache-mb` sets the buffer pool size (default 1024). `--checkpoint-every` checkpoints after that many files (default 50, 0 for only at the end), so old versions are reclaimed during the load as a server's periodic checkpoint would.
+
 ## Nightly archive
 
 `.github/workflows/bench.yml` runs every night at 02:17 UTC (and on demand) on `main`. It benchmarks scale factors 0.01, 0.1 and 1, gathers the criterion estimates with `urdr-bench-collect` into one JSON file (commit, date, runner, and mean, median and standard deviation per benchmark), uploads it as an artifact, and commits it to the orphan `bench-results` branch as `results/<date>-<commit>.json`. That branch is the long-term record; only this job has write access, and only for that push.
+
+The `dictionary` job of the same workflow runs `urdr-dictbench` at 100 MB every night and at 1 GB every Sunday at 04:17 UTC; a manual run takes the size as input. Its JSON goes to the same branch as `results/<date>-<commit>-dictionary-<size>.json` and into the job summary.
 
 Hosted runners are noisy, so treat changes under about 5% as noise.
 
