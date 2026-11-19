@@ -15,6 +15,7 @@ use urdr_catalog::{CatalogError, CollectionSettings};
 use urdr_io::PoolFs;
 use urdr_nodestore::{NodeStoreError, StoredDocument};
 use urdr_txn::{Txn, TxnError};
+use urdr_xdm::NodeKey;
 
 use crate::error::{EngineError, ErrorCode};
 use crate::names;
@@ -39,6 +40,9 @@ const IO_THREADS: usize = 4;
 /// Directories being created or dropped start with this, which
 /// [`names::directory`] never produces.
 const TEMP_PREFIX: &str = "~";
+
+/// The nodes found for each index scan of a plan, by scan number.
+pub(crate) type ScanResults = Vec<(usize, Vec<NodeKey>)>;
 
 #[derive(Debug)]
 pub(crate) struct Resources {
@@ -350,6 +354,52 @@ impl Resources {
                     .await
                     .map_err(catalog_error)?
                     .ok_or_else(|| not_found("document", &path))
+            })
+        })
+    }
+
+    /// A stored document and the nodes the path index finds in it for each
+    /// of `scans`, read in one snapshot before a query runs (the
+    /// maintainer's choice: the evaluator never waits for storage).
+    pub(crate) fn document_with_scans(
+        &self,
+        database: &str,
+        path: &str,
+        scans: Vec<(usize, Vec<urdr_index::Step>)>,
+    ) -> Result<(Arc<StoredDocument>, ScanResults), EngineError> {
+        let (collection, name) = split_document(path)?;
+        let path = path.to_owned();
+        self.call(database, move |ctx| {
+            Box::pin(async move {
+                let snapshot = ctx.db.snapshot();
+                let doc = ctx
+                    .catalog
+                    .read_xml(&snapshot, &collection, &name)
+                    .await
+                    .map_err(catalog_error)?
+                    .ok_or_else(|| not_found("document", &path))?;
+                let mut results = Vec::with_capacity(scans.len());
+                for (id, steps) in scans {
+                    let postings = ctx
+                        .catalog
+                        .paths()
+                        .find(&snapshot, &steps, Some(doc.doc_id()))
+                        .await
+                        .map_err(|e| storage_error(format!("path index: {e}")))?;
+                    let keys = postings
+                        .iter()
+                        .map(|p| {
+                            doc.find(&p.label).ok_or_else(|| {
+                                storage_error(format!(
+                                    "path index entry {} is not in document {path:?}",
+                                    p.label
+                                ))
+                            })
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    results.push((id, keys));
+                }
+                Ok((doc, results))
             })
         })
     }

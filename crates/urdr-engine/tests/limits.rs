@@ -13,8 +13,9 @@ const HALLER: &str = concat!(
 );
 
 /// Visits every element once per ancestor, several levels deep: many
-/// seconds of work on the fixture.
-const SLOW: &str = "//*//*//*//*//*//*";
+/// seconds of work on the fixture. It starts from the context item rather
+/// than `/`, so the path index cannot answer it and the evaluator walks.
+const SLOW: &str = ".//*//*//*//*//*//*";
 
 fn setup() -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();

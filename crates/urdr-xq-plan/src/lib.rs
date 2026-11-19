@@ -15,6 +15,11 @@
 //!   which saves one pass over every node of the document;
 //! - literals are parsed into atomic values once.
 //!
+//! [`use_path_index`] is the index hook (P1-02, used with P1-14): it
+//! replaces paths from the document node by [`OpKind::IndexScan`]s that a
+//! structural path index can answer, and [`index_scans`] lists them so the
+//! host can look them up before the query runs.
+//!
 //! [`explain`] writes a plan as indented text.
 //!
 //! So far lowering covers what Phase 1 slice 1 needs: literals, the context
@@ -26,12 +31,14 @@
 #![deny(missing_docs)]
 
 mod explain;
+mod index;
 mod lower;
 
 use std::fmt;
 use std::sync::Arc;
 
 pub use explain::explain;
+pub use index::{IndexPath, IndexStep, index_scans, use_path_index};
 pub use lower::lower;
 pub use urdr_xq_syntax::Span;
 pub use urdr_xsd_types::Comparison;
@@ -208,6 +215,17 @@ pub enum OpKind {
     And(Box<Op>, Box<Op>),
     /// `lhs or rhs`.
     Or(Box<Op>, Box<Op>),
+    /// The nodes a path index finds for `path` in the context node's
+    /// document, in document order. When the host has no index result for
+    /// this scan, `fallback` (the original path) is evaluated instead.
+    IndexScan {
+        /// Identifies the scan within the plan, for the host's results.
+        id: usize,
+        /// The path to look up.
+        path: IndexPath,
+        /// The same path as ordinary steps.
+        fallback: Box<Op>,
+    },
     /// A reference to a global variable (`$name`).
     Variable {
         /// The variable's name.
