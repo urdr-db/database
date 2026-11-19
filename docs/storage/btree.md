@@ -68,7 +68,8 @@ durable.
 | `BTREE_PUT` (8) | a put | page ID, key length, key, value |
 | `BTREE_DEL` (9) | a delete | page ID, key |
 | `PAGE_IMAGE` (5) | first change of a page after a checkpoint, before its note | page ID, page bytes |
-| `BTREE_PAGES` (10) | a split, a root split, unlinking an empty leaf, a new tree | for each page: page ID, page bytes |
+| `BTREE_SPLIT` (11) | a split | parent, page and new page IDs; where the page was cut; the separator and the parent entry that now points to the new page (or none, when the new page becomes the parent's link); the new page's bytes |
+| `BTREE_PAGES` (10) | a root split, unlinking an empty leaf, a new tree | for each page: page ID, page bytes |
 
 **Why full images.** A crash can tear a page that was being written: half
 old, half new. A short note cannot be applied to a torn page. The image
@@ -82,6 +83,23 @@ agree: the parent routes keys to the pages whose fences cover them. With
 one image per page, a crash could keep the new child but not the new
 parent, and walks would restart forever. One record is kept whole or not
 at all. (The crash suite found this.)
+
+**Why a split is described, not copied** (decision 63). Splits used to log
+images of all three pages, half of the log of a dictionary load. Now a
+`BTREE_SPLIT` record holds only the new page's bytes: recovery cuts the
+split page again from its state before the split (cutting is
+deterministic) and adds the logged entries to the parent. Both need that
+earlier state whole, so, as for a put, the split logs a page's image first
+when it is the page's first change after a checkpoint. The new page has no
+earlier state, so its bytes are logged; zero runs (`docs/storage/wal.md`)
+leave out its empty half. Recovery checks that the cut gives the logged
+separator and reports corruption otherwise.
+
+**Where a page is cut.** A full page is cut in the middle, except when the
+new key comes after every key on it: then 90% of the entries stay and the
+new page starts nearly empty. Keys that arrive in order (new documents,
+appended index entries) thus leave pages 90% full instead of half full,
+which also means fewer splits.
 
 **The checkpoint** (`Trees::checkpoint`): note the log's end LSN as the
 new redo start, *then* write every changed page and sync, log the
