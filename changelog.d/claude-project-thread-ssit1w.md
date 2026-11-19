@@ -1,0 +1,1 @@
+- CI: a new `conflicts.yml` workflow labels open pull requests that conflict with `main` as `has conflicts` and comments once, so their authors know to merge the latest `main`; the label comes off when the conflicts are gone.
