@@ -55,8 +55,8 @@ mod worker;
 
 pub use error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
 pub use query::{
-    CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryRequest, SerializedItem,
-    Value,
+    CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest,
+    SerializedItem, Value,
 };
 pub use resources::StoreMode;
 pub use urdr_index::{KeyField, KeyType};
@@ -79,6 +79,7 @@ use urdr_security::scram::DEFAULT_ITERATIONS;
 pub struct Engine {
     resources: Arc<Resources>,
     sandbox: Arc<Sandbox>,
+    limits: QueryLimits,
 }
 
 impl Engine {
@@ -91,6 +92,7 @@ impl Engine {
         Ok(Self {
             resources: Arc::new(Resources::open(root.as_ref(), access)?),
             sandbox: Arc::new(Sandbox::deny_all()),
+            limits: QueryLimits::default(),
         })
     }
 
@@ -101,6 +103,20 @@ impl Engine {
     pub fn with_sandbox(mut self, sandbox: Sandbox) -> Self {
         self.sandbox = Arc::new(sandbox);
         self
+    }
+
+    /// Sets the memory and result-size limits every query runs under,
+    /// whatever its request asks. Without this call there are none.
+    #[must_use]
+    pub fn with_limits(mut self, limits: QueryLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// The limits every query runs under.
+    #[must_use]
+    pub fn limits(&self) -> QueryLimits {
+        self.limits
     }
 
     /// Opens a session for an authenticated user.
@@ -281,7 +297,13 @@ impl Session {
         cancel: &CancelToken,
     ) -> Result<Box<dyn Iterator<Item = Result<SerializedItem, EngineError>> + Send>, EngineError>
     {
-        run::execute(&self.engine.resources, &self.user, request, cancel)
+        run::execute(
+            &self.engine.resources,
+            &self.user,
+            request,
+            self.engine.limits,
+            cancel,
+        )
     }
 
     /// The plan `request` would run with, as indented text, one operator

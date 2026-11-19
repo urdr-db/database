@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use urdr_engine::{Engine, Sandbox, SandboxConfig};
+use urdr_engine::{Engine, QueryLimits, Sandbox, SandboxConfig};
 use urdr_security::users::ADMIN_PASSWORD_ENV;
 use urdr_server::datadir::{self, InitOptions};
 use urdr_server::{Limits, Server, Shared, tls};
@@ -64,6 +64,16 @@ enum Command {
         /// (repeatable). Off by default.
         #[arg(long = "allow-program", value_name = "PATH")]
         allow_programs: Vec<PathBuf>,
+        /// Most memory one query may hold in items while it evaluates,
+        /// counted roughly: bytes, or with KiB, MiB or GiB; 0 for no limit.
+        /// Over it the query fails with urdr:LIMT0001.
+        #[arg(long, value_name = "SIZE", default_value = "1GiB", value_parser = parse_size)]
+        max_query_memory: u64,
+        /// Most bytes of results one query may return: bytes, or with KiB,
+        /// MiB or GiB; 0 for no limit. Over it the query fails with
+        /// urdr:LIMT0002.
+        #[arg(long, value_name = "SIZE", default_value = "256MiB", value_parser = parse_size)]
+        max_result_size: u64,
     },
     /// Connect to a server and run queries and commands.
     ///
@@ -123,6 +133,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             allow_folders,
             allow_hosts,
             allow_programs,
+            max_query_memory,
+            max_result_size,
         } => {
             let loaded = datadir::load(&data_dir)?;
             let cert = cert.unwrap_or_else(|| datadir::certificate_file(&data_dir));
@@ -141,7 +153,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let shared = Shared {
                 backend: std::sync::Arc::new(
                     Engine::open(datadir::databases_dir(&data_dir), loaded.users.clone())?
-                        .with_sandbox(sandbox),
+                        .with_sandbox(sandbox)
+                        .with_limits(QueryLimits {
+                            memory: (max_query_memory > 0)
+                                .then(|| usize::try_from(max_query_memory).unwrap_or(usize::MAX)),
+                            result_size: (max_result_size > 0).then_some(max_result_size),
+                        }),
                 ),
                 users: loaded.users,
                 login_secret: loaded.login_secret,
@@ -156,6 +173,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     server.local_addr()?
                 );
                 eprintln!("sandbox: {sandbox_summary}");
+                eprintln!(
+                    "query limits: memory {}, results {}",
+                    shown(max_query_memory),
+                    shown(max_result_size)
+                );
                 tokio::select! {
                     () = server.run() => {}
                     _ = tokio::signal::ctrl_c() => println!("shutting down"),
@@ -164,5 +186,55 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             })
         }
         Command::Shell(_) => Ok(()),
+    }
+}
+
+/// A size limit for people: `256 MiB`, or `none` for 0.
+fn shown(bytes: u64) -> String {
+    match bytes {
+        0 => "none".into(),
+        b if b % (1 << 30) == 0 => format!("{} GiB", b >> 30),
+        b if b % (1 << 20) == 0 => format!("{} MiB", b >> 20),
+        b if b % (1 << 10) == 0 => format!("{} KiB", b >> 10),
+        b => format!("{b} bytes"),
+    }
+}
+
+/// A size such as `1048576`, `512KiB`, `256MiB` or `1GiB`.
+fn parse_size(text: &str) -> Result<u64, String> {
+    let text = text.trim();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let shift = match unit.trim() {
+        "" | "B" => 0,
+        "KiB" => 10,
+        "MiB" => 20,
+        "GiB" => 30,
+        other => return Err(format!("unknown unit {other:?}; use KiB, MiB or GiB")),
+    };
+    let number: u64 = number
+        .parse()
+        .map_err(|_| format!("{text:?} is not a size"))?;
+    number
+        .checked_mul(1 << shift)
+        .ok_or_else(|| format!("{text:?} is too large"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_size;
+
+    #[test]
+    fn sizes() {
+        assert_eq!(parse_size("0"), Ok(0));
+        assert_eq!(parse_size("1500"), Ok(1500));
+        assert_eq!(parse_size("512KiB"), Ok(512 << 10));
+        assert_eq!(parse_size("256 MiB"), Ok(256 << 20));
+        assert_eq!(parse_size("1GiB"), Ok(1 << 30));
+        for bad in ["", "MiB", "1GB", "1.5GiB", "-1", "99999999999GiB"] {
+            assert!(parse_size(bad).is_err(), "{bad}");
+        }
     }
 }

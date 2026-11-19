@@ -1,0 +1,1 @@
+- `urdr-engine`, `urdr-server`: queries run under a memory limit (`urdr:LIMT0001`) and a result-size limit (`urdr:LIMT0002`), set with `urdr serve --max-query-memory` (1 GiB) and `--max-result-size` (256 MiB) (P1-20).

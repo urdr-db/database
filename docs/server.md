@@ -60,8 +60,12 @@ A document comes back as stored in the sense of architecture invariant 21: canon
 | Largest stored document | 512 MiB |
 | Time from connect to login | 30 s |
 | Time a query may run | No limit, unless the client sets one (decision 45) |
+| Memory a query may hold (`--max-query-memory`) | 1 GiB |
+| Results a query may return (`--max-result-size`) | 256 MiB |
 
 A client sets a query's time limit with `Execute.timeout_ms`. A query still evaluating when it runs out stops with `urdr:TIME0001`; the connection stays open. The limit covers evaluating the query, not sending the results: a client that reads slowly does not use up its own limit. `Cancel` stops a query the same way, with `urdr:CANC0001`, even one that has not produced a result yet.
+
+The memory and result-size limits apply to every query, and a client cannot raise them (decision 64). Sizes are given in bytes or with `KiB`, `MiB` or `GiB`; `0` turns a limit off. The memory limit counts the items a query holds at once while it evaluates, such as a path result it must sort or a variable's value. The count is an estimate: it is there to stop a runaway query before it takes the server's memory, not to measure it exactly. A query over it stops with `urdr:LIMT0001`. The result-size limit counts the bytes of serialized results; the results sent before the limit stay sent, and the request ends with `urdr:LIMT0002`. Both leave the connection open.
 
 Results and retrieved documents are sent in frames of at most 256 KiB, or the client's own limit if smaller. Each connection queues at most 32 outgoing frames; a client that stops reading slows its own requests instead of filling the server's memory.
 

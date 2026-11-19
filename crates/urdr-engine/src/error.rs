@@ -46,6 +46,10 @@ impl ErrorCode {
     /// A declared index's definition is invalid, or one of its key
     /// expressions failed on a document, refusing the store.
     pub const INDX0001: ErrorCode = urdr("INDX0001");
+    /// The query held more items than the engine's memory limit allows.
+    pub const LIMT0001: ErrorCode = urdr("LIMT0001");
+    /// The query's results exceeded the engine's result-size limit.
+    pub const LIMT0002: ErrorCode = urdr("LIMT0002");
 }
 
 impl fmt::Display for ErrorCode {
