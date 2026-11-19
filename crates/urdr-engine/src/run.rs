@@ -14,7 +14,7 @@ use urdr_xq_syntax::{Language, Version};
 
 use crate::error::{EngineError, ErrorCode};
 use crate::query::{
-    CancelToken, ItemKind, OutputMethod, QueryLanguage, QueryRequest, SerializedItem,
+    CancelToken, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest, SerializedItem,
 };
 use crate::resources::Resources;
 
@@ -25,6 +25,7 @@ pub(crate) fn execute(
     resources: &Resources,
     user: &str,
     request: &QueryRequest,
+    limits: QueryLimits,
     cancel: &CancelToken,
 ) -> Result<ItemIter, EngineError> {
     let language = check_language(request)?;
@@ -64,7 +65,7 @@ pub(crate) fn execute(
         context_item,
         variables,
         index,
-        interrupt: Interrupt::with(deadline, Some(cancel.flag())),
+        interrupt: Interrupt::with_memory_limit(deadline, Some(cancel.flag()), limits.memory),
         ..DynamicContext::default()
     };
     if cancel.is_cancelled() {
@@ -78,11 +79,28 @@ pub(crate) fn execute(
     let items: Vec<Item> = sequence.iter().cloned().collect();
     let cancel = cancel.clone();
     let params = Arc::new(params);
-    Ok(Box::new(items.into_iter().map(move |item| {
-        if cancel.is_cancelled() {
-            return Err(cancelled());
+    let mut returned: u64 = 0;
+    let mut over = false;
+    Ok(Box::new(items.into_iter().map_while(move |item| {
+        if over {
+            return None;
         }
-        serialize_item(item, &params)
+        if cancel.is_cancelled() {
+            over = true;
+            return Some(Err(cancelled()));
+        }
+        let serialized = serialize_item(item, &params);
+        if let (Ok(s), Some(max)) = (&serialized, limits.result_size) {
+            returned = returned.saturating_add(s.data.len() as u64);
+            if returned > max {
+                over = true;
+                return Some(Err(EngineError::new(
+                    ErrorCode::LIMT0002,
+                    format!("the query's results exceed the limit of {max} bytes"),
+                )));
+            }
+        }
+        Some(serialized)
     })))
 }
 
