@@ -1,0 +1,1 @@
+- `urdr-xq-functions`, `urdr-xq-plan`, `urdr-xq-exec`: call built-in functions: boolean, sequence, aggregate, string, regular-expression, numeric, `math` and node-name functions, `fn:deep-equal`, `fn:position` and `fn:last`, constructor functions such as `xs:integer(...)`, and the arrow operator with a static function name (P1-05).

@@ -274,3 +274,85 @@ fn global_variables_may_refer_forwards() {
         "25"
     );
 }
+
+#[test]
+fn builtin_functions() {
+    assert_eq!(
+        eval("count((1, 2, 3)), empty(()), exists(1)"),
+        "3 true true"
+    );
+    assert_eq!(
+        eval("sum((1, 2.5)), avg((1, 2, 3, 4)), max((1, 3e0, 2))"),
+        "3.5 2.5 3"
+    );
+    assert_eq!(eval("sum(()), min(('b', 'a'))"), "0 a");
+    assert_eq!(eval("subsequence(1 to 10, 2.5, 2)"), "3 4");
+    assert_eq!(eval("distinct-values((1, 1.0, 'a', 'a', 2))"), "1 a 2");
+    assert_eq!(eval("index-of((10, 20, 10), 10)"), "1 3");
+    assert_eq!(
+        eval("insert-before((1, 2), 2, 9), remove((1, 2, 3), 2)"),
+        "1 9 2 1 3"
+    );
+    assert_eq!(
+        eval("concat('a', 1, ()), string-join(('x', 'y'), '-'), substring('motor car', 6)"),
+        "a1 x-y  car"
+    );
+    assert_eq!(
+        eval("normalize-space('  a  b '), translate('abc', 'ab', 'B')"),
+        "a b Bc"
+    );
+    assert_eq!(eval("'Ab' => upper-case(), string-length('dvě')"), "AB 3");
+    assert_eq!(
+        eval("tokenize('a,b,,c', ','), replace('abc', 'b', 'X')"),
+        "a b  c aXc"
+    );
+    assert_eq!(
+        eval("matches('abc', '^A', 'i'), compare('a', 'b')"),
+        "true -1"
+    );
+    assert_eq!(
+        eval("round(2.5), round(-2.5), round-half-to-even(2.5)"),
+        "3 -2 2"
+    );
+    assert_eq!(
+        eval("round(3.14159, 2), floor(-1.5), abs(-3), ceiling(1.2)"),
+        "3.14 -2 3 2"
+    );
+    assert_eq!(eval("number('x'), number('12')"), "NaN 12");
+    assert_eq!(
+        eval("xs:integer('42') + 1, xs:date('2024-01-02')"),
+        "43 2024-01-02"
+    );
+    let d = doc("<r><a x='1'><b/><!-- c --></a><a x='1'><b/></a><a x='2'/></r>");
+    assert_eq!(
+        eval_in(
+            "deep-equal(/r/a[1], /r/a[2]), deep-equal(/r/a[1], /r/a[3])",
+            Some(d)
+        )
+        .unwrap(),
+        "true false"
+    );
+    assert_eq!(
+        eval("deep-equal((1, 'a'), (1.0, 'a')), not(()), boolean('x')"),
+        "true true true"
+    );
+    assert_eq!(error("exactly-one((1, 2))"), "err:FORG0005");
+    assert_eq!(error("codepoints-to-string(0)"), "err:FOCH0001");
+    assert_eq!(
+        error("contains('a', 'b', 'http://example.com/coll')"),
+        "err:FOCH0002"
+    );
+}
+
+#[test]
+fn focus_functions() {
+    assert_eq!(eval("(5, 6, 7)[position() = last()]"), "7");
+    assert_eq!(eval("(5, 6, 7)[last() - 1]"), "6");
+    assert_eq!(eval("(5, 6, 7) ! (position() * 10)"), "10 20 30");
+    let d = doc("<r><a>x</a><a>y</a><b>z</b></r>");
+    assert_eq!(
+        eval_in("/r/*[last()]/name(), /r/a/string(), count(/r/a)", Some(d)).unwrap(),
+        "b x y 2"
+    );
+    assert_eq!(error("position()"), "err:XPDY0002");
+}

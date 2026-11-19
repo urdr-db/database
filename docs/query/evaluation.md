@@ -199,6 +199,44 @@ Arithmetic follows Functions and Operators 3.1 and lives in
 size limit. A decimal division that does not end, such as `1 div 3`, keeps
 18 more digits than its operands (`0.333333333333333333`).
 
+### Function calls (P1-05)
+
+A static call of a built-in function, such as `count($x)` or
+`$s => upper-case()`, becomes a `Call` operator. The evaluator evaluates
+the arguments and hands them to `urdr-xq-functions` (`builtins::call`),
+which applies the function conversion rules itself (atomization, reading
+untyped text as the declared type, numeric promotion) and returns the
+result. Functions read the dynamic context only through a small
+`Context` trait, so they do not depend on the evaluator.
+
+Some calls are rewritten while planning:
+
+- `xs:integer($v)` and the other constructor functions become
+  `$v cast as xs:integer?`.
+- `position()` and `last()` read the focus and become the `Position` and
+  `Last` operators. The context size is only known after the whole input
+  is read, so a predicate or path step that uses `last()` collects its
+  input first; every other one keeps streaming.
+- A function whose argument defaults to the context item, such as
+  `string()` or `name()`, gets `.` as an explicit argument.
+
+Implemented so far: `true`, `false`, `not`, `boolean`, `deep-equal`; the
+sequence functions (`empty`, `exists`, `count`, `head`, `tail`, `reverse`,
+`subsequence`, `remove`, `insert-before`, `index-of`, `distinct-values`,
+`data`, `unordered`, `exactly-one`, `zero-or-one`, `one-or-more`) and
+aggregates (`sum`, `avg`, `min`, `max`); the string functions (`string`,
+`string-length`, `normalize-space`, `concat`, `string-join`, `substring`,
+`contains`, `starts-with`, `ends-with`, `substring-before`,
+`substring-after`, `upper-case`, `lower-case`, `translate`,
+`codepoints-to-string`, `string-to-codepoints`, `compare`,
+`codepoint-equal`, `matches`, `replace`, `tokenize`); the numeric
+functions (`abs`, `floor`, `ceiling`, `round`, `round-half-to-even`,
+`number`) and the `math` namespace; and `name`, `local-name`,
+`namespace-uri`, `node-name`, `root` and `has-children`. Only the Unicode
+codepoint collation is accepted (`FOCH0002` otherwise). Any other
+function raises `urdr:NIMP0001`, as do user-declared functions and
+partial application, which come next.
+
 ### Variables
 
 A query can take values from the client instead of having them pasted

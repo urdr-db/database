@@ -65,14 +65,61 @@ pub(crate) struct Query<'a> {
 #[derive(Clone)]
 pub(crate) struct Focus {
     pub(crate) item: Item,
-    /// Read by `fn:position` once function calls land (P1-05).
-    #[allow(dead_code)]
     pub(crate) position: usize,
+    /// The context size, known only where an expression that reads it
+    /// (`fn:last()`) is evaluated against this focus.
+    pub(crate) size: Option<usize>,
 }
 
 impl Focus {
     fn new(item: Item, position: usize) -> Self {
-        Self { item, position }
+        Self {
+            item,
+            position,
+            size: None,
+        }
+    }
+
+    fn sized(item: Item, position: usize, size: usize) -> Self {
+        Self {
+            item,
+            position,
+            size: Some(size),
+        }
+    }
+}
+
+/// Whether evaluating `op` against a focus may read the context size.
+fn reads_size(op: &Op) -> bool {
+    urdr_xq_plan::any_operator(op, &|o| matches!(o.kind, OpKind::Last))
+}
+
+/// Items paired with the focus each gives the expression `inner`: the
+/// input is collected first when `inner` reads the context size.
+fn focuses<'a>(items: Items<'a>, inner: &Op, cx: &Cx<'a>, span: Span) -> R<FocusIter<'a>> {
+    if reads_size(inner) {
+        let (v, reservation) = collect(items, cx.ctx(), span)?;
+        let size = v.len();
+        return Ok(Box::new(v.into_iter().enumerate().map(move |(i, item)| {
+            let _ = &reservation;
+            Ok(Focus::sized(item, i + 1, size))
+        })));
+    }
+    let mut position = 0;
+    Ok(Box::new(items.map(move |r| {
+        position += 1;
+        r.map(|item| Focus::new(item, position))
+    })))
+}
+
+type FocusIter<'a> = Box<dyn Iterator<Item = R<Focus>> + 'a>;
+
+/// The dynamic context as built-in functions see it.
+struct FunctionContext<'a>(&'a DynamicContext);
+
+impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
+    fn implicit_timezone(&self) -> i16 {
+        self.0.implicit_timezone
     }
 }
 
@@ -142,7 +189,12 @@ impl<'a> Cx<'a> {
     fn initial(&self) -> Cx<'a> {
         Cx {
             q: Rc::clone(&self.q),
-            focus: self.q.ctx.context_item.clone().map(|i| Focus::new(i, 1)),
+            focus: self
+                .q
+                .ctx
+                .context_item
+                .clone()
+                .map(|i| Focus::sized(i, 1, 1)),
             env: Env::default(),
         }
     }
@@ -236,6 +288,24 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             Some(f) => one(f.item),
             None => fail(absent(span)),
         },
+        OpKind::Position => match &cx.focus {
+            Some(f) => one(Item::Atomic(AtomicValue::integer(
+                i64::try_from(f.position).unwrap_or(i64::MAX),
+            ))),
+            None => fail(absent(span)),
+        },
+        OpKind::Last => match cx.focus.as_ref().map(|f| f.size) {
+            Some(Some(n)) => one(Item::Atomic(AtomicValue::integer(
+                i64::try_from(n).unwrap_or(i64::MAX),
+            ))),
+            Some(None) => fail(DynamicError::w3c(
+                "XPDY0002",
+                "the context size is not known here",
+                span,
+            )),
+            None => fail(absent(span)),
+        },
+        OpKind::Call { function, args } => result(call(function, args, &cx, span)),
         OpKind::Root => match context_node(cx.focus.as_ref(), span) {
             Ok(n) => {
                 let root = n.root();
@@ -362,14 +432,15 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
         }
         OpKind::SimpleMap { input, mapping } => {
             let inner = cx.clone();
-            let mut position = 0;
-            Box::new(eval(input, cx).flat_map(move |r| -> Items<'a> {
-                position += 1;
-                match r {
-                    Ok(item) => eval(mapping, inner.with_focus(Focus::new(item, position))),
-                    Err(e) => fail(e),
-                }
-            }))
+            match focuses(eval(input, cx), mapping, &inner, span) {
+                Ok(fs) => Box::new(fs.flat_map(move |r| -> Items<'a> {
+                    match r {
+                        Ok(focus) => eval(mapping, inner.with_focus(focus)),
+                        Err(e) => fail(e),
+                    }
+                })),
+                Err(e) => fail(e),
+            }
         }
         OpKind::InstanceOf { input, ty } => {
             boolean(values(input, &cx).map(|v| matches_type(&v, ty)))
@@ -538,11 +609,18 @@ fn streams(input: &Op, step: &Op) -> bool {
 fn path<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span) -> Items<'a> {
     let ctx = cx.ctx();
     let inner = cx.clone();
-    let mut position = 0;
-    let results = eval(input, cx).flat_map(move |r| -> Items<'a> {
-        position += 1;
+    let fs = match focuses(eval(input, cx), step, &inner, span) {
+        Ok(fs) => fs,
+        Err(e) => return fail(e),
+    };
+    let results = fs.flat_map(move |r| -> Items<'a> {
         match r {
-            Ok(item @ Item::Node(_)) => eval(step, inner.with_focus(Focus::new(item, position))),
+            Ok(
+                focus @ Focus {
+                    item: Item::Node(_),
+                    ..
+                },
+            ) => eval(step, inner.with_focus(focus)),
             Ok(_) => fail(DynamicError::w3c(
                 "XPTY0019",
                 "the left side of '/' contains an item that is not a node",
@@ -606,14 +684,17 @@ fn filter<'a>(items: Items<'a>, predicate: &'a Op, cx: Cx<'a>) -> Items<'a> {
         }
         return Box::new(items.skip(k - 1).take(1));
     }
-    let mut position = 0;
-    Box::new(items.filter_map(move |r| {
-        let item = match r {
-            Ok(i) => i,
+    let span = predicate.span;
+    let fs = match focuses(items, predicate, &cx, span) {
+        Ok(fs) => fs,
+        Err(e) => return fail(e),
+    };
+    Box::new(fs.filter_map(move |r| {
+        let focus = match r {
+            Ok(f) => f,
             Err(e) => return Some(Err(e)),
         };
-        position += 1;
-        let focus = Focus::new(item.clone(), position);
+        let (item, position) = (focus.item.clone(), focus.position);
         match predicate_truth(
             eval(predicate, cx.with_focus(focus)),
             position,
@@ -1131,4 +1212,20 @@ fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
         env = env.bind(v.id, value);
     }
     eval(&clause.body, cx.with_env(env))
+}
+
+/// A call of a built-in function: the arguments are evaluated first.
+fn call(
+    function: &urdr_xq_functions::BuiltinFunction,
+    args: &[Op],
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Vec<Item>> {
+    let args = args
+        .iter()
+        .map(|a| values(a, cx).map(Sequence::from))
+        .collect::<R<Vec<_>>>()?;
+    let out = urdr_xq_functions::builtins::call(function, &args, &FunctionContext(cx.ctx()))
+        .map_err(|e| xdm_error(&e, span))?;
+    Ok(out.iter().cloned().collect())
 }
