@@ -41,6 +41,8 @@ impl ErrorCode {
     pub const CANC0001: ErrorCode = urdr("CANC0001");
     /// Feature not implemented in this build.
     pub const NIMP0001: ErrorCode = urdr("NIMP0001");
+    /// The storage failed: a disk error, or damaged database files.
+    pub const STOR0001: ErrorCode = urdr("STOR0001");
 }
 
 impl fmt::Display for ErrorCode {

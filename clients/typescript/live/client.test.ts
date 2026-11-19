@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { connect, UrdrError, type Client } from "../src/index.js";
 import { PASSWORD, cleanup, init, serve, type LiveServer } from "./server.js";
+import { sameMarkup } from "./xml.js";
 
 const fixture = readFileSync(
   fileURLToPath(new URL("../../../../testdata/fixtures/haller1_0001-0017.xml", import.meta.url)),
@@ -52,7 +53,11 @@ test("stores, queries and fetches the Haller fixture", async () => {
   assert.deepEqual(values, ["1"]);
 
   const fetched = await db.retrieveDocument(context.database, context.path);
-  assert.ok(Buffer.from(fetched).equals(fixture), "byte-exact round trip");
+  assert.equal(
+    sameMarkup(Buffer.from(fetched).toString("utf8")),
+    sameMarkup(fixture.toString("utf8")),
+    "round trip (architecture invariant 21)",
+  );
 });
 
 test("streams result items", async () => {

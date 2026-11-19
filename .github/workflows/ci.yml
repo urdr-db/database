@@ -222,6 +222,10 @@ jobs:
       - run: cargo build -p urdr-server
         working-directory: .
       - run: npm run test:live
+      # Phase 1 slice 1, end to end (tests/slice1).
+      - run: npm run build
+      - run: node --test tests/slice1/scenario.mjs
+        working-directory: .
       - name: Generated code is up to date
         run: npm run generate && git diff --exit-code -- src/gen
 

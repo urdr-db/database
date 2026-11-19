@@ -25,7 +25,7 @@ console.log(await db.queryJson("//lemma[. = 'všemír']/ancestor::entry/@num", {
 
 for await (const item of db.stream("//lemma", { context })) console.log(item.text());
 
-const bytes = await db.retrieveDocument("dict", "haller/1.xml"); // exactly as stored
+const bytes = await db.retrieveDocument("dict", "haller/1.xml"); // the stored document (architecture invariant 21)
 db.close();
 ```
 

@@ -7,19 +7,21 @@
 //!
 //! # Status (Phase 1, slice 1)
 //!
-//! [`Engine`] manages databases, collections and documents, and accepts
-//! queries. Until the node store, catalog and transaction manager land
-//! (P1-10, P1-12, P1-13), it keeps everything in memory: data does not
-//! survive a restart. [`Session::execute`] runs queries on the evaluator
-//! as far as it goes (P1-03); unsupported constructs fail with
-//! `urdr:NIMP0001`.
+//! [`Engine`] manages databases, collections and documents on disk. Each
+//! database is a directory under the engine's root with its own log; inside
+//! it, the catalog (P1-13) and node store (P1-12) keep collections and XML
+//! documents in transactions (P1-10), so committed data survives a crash or
+//! restart. Every call is one transaction. [`Session::execute`] runs
+//! queries on the evaluator as far as it goes (P1-03); unsupported
+//! constructs fail with `urdr:NIMP0001`.
 //!
 //! # Example
 //!
 //! ```
 //! use urdr_engine::{Engine, StoreMode};
 //!
-//! let engine = Engine::in_memory();
+//! # let dir = tempfile::tempdir().unwrap();
+//! let engine = Engine::open(dir.path())?;
 //! let session = engine.session("admin");
 //! session.create_database("dict")?;
 //! session.create_collection("dict", "haller")?;
@@ -34,6 +36,7 @@ mod names;
 mod query;
 mod resources;
 mod run;
+mod worker;
 
 pub use error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
 pub use query::{
@@ -42,22 +45,29 @@ pub use query::{
 };
 pub use resources::StoreMode;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use resources::Resources;
 
 /// A database engine instance. Cheap to clone; clones share the data.
+///
+/// Each open database has a thread of its own. The threads stop, and the
+/// database files close, when the last clone is dropped.
 #[derive(Clone, Debug)]
 pub struct Engine {
     resources: Arc<Resources>,
 }
 
 impl Engine {
-    /// An engine that keeps all data in memory.
-    pub fn in_memory() -> Self {
-        Self {
-            resources: Arc::new(Resources::default()),
-        }
+    /// Opens the engine whose databases live under `root`, creating the
+    /// directory if needed. Every database in it is opened, and recovered
+    /// if the last run crashed. Only one engine may use a directory at a
+    /// time.
+    pub fn open(root: impl AsRef<Path>) -> Result<Self, EngineError> {
+        Ok(Self {
+            resources: Arc::new(Resources::open(root.as_ref())?),
+        })
     }
 
     /// Opens a session for an authenticated user.
@@ -106,9 +116,9 @@ impl Session {
         self.engine.resources.drop_collection(database, path)
     }
 
-    /// Stores an XML document exactly as given, after checking that it is
-    /// well-formed under the parser's security limits (`urdr:DOC0001`
-    /// otherwise).
+    /// Stores an XML document, after checking that it is well-formed under
+    /// the parser's security limits (`urdr:DOC0001` otherwise). Replacing
+    /// a document is atomic: queries see the old one or the new one.
     pub fn store_document(
         &self,
         database: &str,
@@ -121,9 +131,17 @@ impl Session {
             .store_document(database, path, mode, data)
     }
 
-    /// The bytes of a stored document, exactly as stored.
+    /// A stored document as UTF-8 XML, as stored in the sense of
+    /// architecture invariant 21: canonical-equal to what was stored, with
+    /// the XML declaration, comments, processing instructions, entity
+    /// references, CDATA sections and the document type declaration as
+    /// written. Only whitespace the parser does not report (inside tags,
+    /// and between top-level nodes) may differ.
     pub fn retrieve_document(&self, database: &str, path: &str) -> Result<Arc<[u8]>, EngineError> {
-        self.engine.resources.retrieve_document(database, path)
+        let doc = self.engine.resources.document(database, path)?;
+        Ok(urdr_xml_serialize::write_events(&doc.events())
+            .into_bytes()
+            .into())
     }
 
     /// Deletes a document. `urdr:RES0001` if missing.

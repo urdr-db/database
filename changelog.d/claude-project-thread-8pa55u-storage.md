@@ -1,0 +1,2 @@
+- `urdr-engine`: keep databases on disk, one directory each, with collections and documents in the catalog and node store; every request is one transaction, and data survives restarts (P1-20).
+- `urdr-server`: `urdr serve` stores databases under `<data-dir>/databases`; storage failures answer the new `urdr:STOR0001` (P1-22).

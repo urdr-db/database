@@ -2,7 +2,7 @@
 
 `urdr` is the server binary (crate `urdr-server`, work package P1-22). It speaks the Ratatoskr protocol (`spec/protocol`) over TCP with TLS 1.3, ALPN id `ratatoskr/1`, default port 7878.
 
-> Pre-alpha: this build keeps data in memory only, so it is lost when the server stops. Queries run on the evaluator as far as it goes; unsupported constructs answer `urdr:NIMP0001`.
+> Pre-alpha. Data is stored on disk and survives restarts and crashes, but the file format may still change between builds. Queries run on the evaluator as far as it goes; unsupported constructs answer `urdr:NIMP0001`.
 
 ## First start
 
@@ -33,6 +33,13 @@ For tests and local use, `urdr init --self-signed` writes `urdr-data/tls/server.
 | `security/login-secret` | Keeps the fake login salts of unknown users stable |
 | `security/initial-admin-password` | Only if the password was generated |
 | `tls/server.crt`, `tls/server.key` | Only with `--self-signed` |
+| `databases/<name>/` | One directory per database, with its own page file and log (decision 38) |
+
+A database directory is named after the database, with capitals and any character other than `a`–`z`, `0`–`9`, `_`, `-` and inner `.` written as `%XX` (decision 39): `dict` stays `dict`, `Dict` becomes `%44ict`. That way names differing only in case never share a directory on macOS or Windows. Directories starting with `~` are unfinished creates or drops; the server removes them at start. Only one server may use a data directory at a time.
+
+Each request is one transaction: it is durable when the server answers, and a crash never leaves half of it behind. Disk errors and damaged files answer `urdr:STOR0001`.
+
+A document comes back as stored in the sense of architecture invariant 21: canonical-equal, with the XML declaration, comments, processing instructions, named entity references, CDATA sections and the document type declaration as written. Character references such as `&#233;` come back as the character, and whitespace inside tags and between top-level nodes may differ.
 
 ## Limits
 

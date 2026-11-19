@@ -42,3 +42,5 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 36 | Threads for queries | Queries run on the storage core's thread; `TreeSource` may drop `Send + Sync` when lazy loading needs it |
 | 37 | ORDPATH byte encoding | Byte-aligned, self-delimiting, order-preserving code per ordinal |
 | 38 | Databases | One directory per database, each with its own page file and log |
+| 39 | Database directory names | The database name, with capitals and characters other than `a`–`z`, `0`–`9`, `_`, `-` and inner `.` escaped as `%XX` |
+| 40 | Storage failures on the wire | New non-fatal error `urdr:STOR0001` |
