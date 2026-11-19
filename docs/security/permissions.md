@@ -49,4 +49,6 @@ The file is created readable only by its owner. On Unix the server refuses to st
 
 ## Managing users
 
-Through the engine API (`Session::create_user`, `create_role`, `add_role`, `grant`, `grant_user` and so on). The protocol messages that let clients do the same over the network come in a separate change to `spec/protocol` (decision 48).
+Over the network, with the messages in `spec/protocol` §4b (decision 48): the TypeScript client has `createUser`, `setPassword`, `createRole`, `addRole`, `grant`, `listUsers` and the rest. Embedded, through the engine API: `Session::create_user`, `create_role`, `add_role`, `grant`, `grant_user` and so on.
+
+A new password never travels to the server. The client derives the SCRAM credential (salt, iteration count and two keys) and sends only that (decision 50); the server checks that the credential is well formed (at least 4096 iterations, a 16-byte salt or longer) but cannot see how long the password was, so the clients enforce the minimum of 8 characters. The administrator's own password is set by `urdr init` and cannot be changed this way.

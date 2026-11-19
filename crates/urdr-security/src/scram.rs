@@ -144,6 +144,28 @@ impl ScramCredential {
         })
     }
 
+    /// A credential a client derived itself (protocol `ScramCredential`,
+    /// decision 50). Fails with [`ScramError::BadCredential`] unless the
+    /// iteration count is in the accepted range (at least 4096), the salt
+    /// has 16 to 1024 bytes and both keys have 32.
+    pub fn from_parts(
+        iterations: u32,
+        salt: &[u8],
+        stored_key: &[u8],
+        server_key: &[u8],
+    ) -> Result<Self, ScramError> {
+        if !ITERATIONS_RANGE.contains(&iterations) || !(SALT_LEN..=1024).contains(&salt.len()) {
+            return Err(ScramError::BadCredential);
+        }
+        let key = |k: &[u8]| <[u8; 32]>::try_from(k).map_err(|_| ScramError::BadCredential);
+        Ok(Self {
+            iterations,
+            salt: salt.to_vec(),
+            stored_key: key(stored_key)?,
+            server_key: key(server_key)?,
+        })
+    }
+
     /// Parses the text form written by [`fmt::Display`].
     pub fn parse(text: &str) -> Result<Self, ScramError> {
         let rest = text
@@ -168,6 +190,22 @@ impl ScramCredential {
     /// The PBKDF2 iteration count.
     pub fn iterations(&self) -> u32 {
         self.iterations
+    }
+
+    /// The salt.
+    pub fn salt(&self) -> &[u8] {
+        &self.salt
+    }
+
+    /// `StoredKey`: verifies a client's proof.
+    pub fn stored_key(&self) -> &[u8; 32] {
+        &self.stored_key
+    }
+
+    /// `ServerKey`: signs the server's final message. Whoever holds it can
+    /// pose as the server to this user, so keep it out of logs.
+    pub fn server_key(&self) -> &[u8; 32] {
+        &self.server_key
     }
 }
 
@@ -683,6 +721,21 @@ mod tests {
             Err(ScramError::BadCredential)
         );
         assert!(!format!("{c:?}").contains("stored_key"));
+    }
+
+    #[test]
+    fn credential_from_parts() {
+        let c = rfc_credential();
+        let parts = |i, salt: &[u8], k: &[u8]| ScramCredential::from_parts(i, salt, k, k);
+        assert_eq!(
+            ScramCredential::from_parts(4096, c.salt(), c.stored_key(), c.server_key()),
+            Ok(c.clone())
+        );
+        let bad = Err(ScramError::BadCredential);
+        assert_eq!(parts(4095, c.salt(), c.stored_key()), bad);
+        assert_eq!(parts(4096, &[0; 15], c.stored_key()), bad);
+        assert_eq!(parts(4096, &[0; 1025], c.stored_key()), bad);
+        assert_eq!(parts(4096, c.salt(), &[0; 31]), bad);
     }
 
     fn run(
