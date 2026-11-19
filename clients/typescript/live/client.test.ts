@@ -78,6 +78,16 @@ test("passes external variables", async () => {
   });
 });
 
+test("a time limit stops a long query", async () => {
+  await assert.rejects(db.query("//*//*//*//*//*//*", { context, timeoutMs: 100 }), (e: unknown) => {
+    assert.ok(e instanceof UrdrError);
+    assert.equal(e.code, "urdr:TIME0001");
+    assert.equal(e.fatal, false);
+    return true;
+  });
+  assert.deepEqual(await db.queryJson("1"), [1]);
+});
+
 test("streams result items", async () => {
   const kinds: string[] = [];
   for await (const item of db.stream("//lemma[. = 'všemír']", { context })) {

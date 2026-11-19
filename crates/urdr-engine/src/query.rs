@@ -72,7 +72,10 @@ pub struct QueryRequest {
     pub output_method: OutputMethod,
     /// Further serialization parameters, in order; later ones win.
     pub output_parameters: Vec<(String, String)>,
-    /// Time limit in milliseconds; 0 for the engine default.
+    /// Time limit for evaluating the query, in milliseconds; 0 for none
+    /// (decision 41). A query that runs longer fails with `urdr:TIME0001`.
+    /// Serializing results, and waiting for the caller to pull them, does
+    /// not count.
     pub timeout_ms: u32,
     /// The stored document that is the query's initial context item, if
     /// any: `//lemma` then searches that document.
@@ -124,6 +127,11 @@ impl CancelToken {
     /// A token that is not cancelled.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The shared flag, for the evaluator to watch.
+    pub(crate) fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0)
     }
 
     /// Asks the request to stop.
