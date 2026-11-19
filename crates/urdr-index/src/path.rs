@@ -17,6 +17,11 @@ pub enum IndexError {
     Txn(TxnError),
     /// Stored index data does not have the expected shape.
     Corrupt(String),
+    /// An index definition or a lookup bound is not valid.
+    Definition(String),
+    /// A key expression failed on a node, so the document cannot be
+    /// indexed.
+    Evaluation(String),
 }
 
 impl fmt::Display for IndexError {
@@ -24,6 +29,8 @@ impl fmt::Display for IndexError {
         match self {
             Self::Txn(e) => write!(f, "{e}"),
             Self::Corrupt(w) => write!(f, "corrupt index: {w}"),
+            Self::Definition(w) => write!(f, "invalid index definition: {w}"),
+            Self::Evaluation(w) => write!(f, "index key failed: {w}"),
         }
     }
 }
@@ -32,7 +39,7 @@ impl std::error::Error for IndexError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Txn(e) => Some(e),
-            Self::Corrupt(_) => None,
+            Self::Corrupt(_) | Self::Definition(_) | Self::Evaluation(_) => None,
         }
     }
 }

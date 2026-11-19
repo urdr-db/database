@@ -1848,6 +1848,7 @@ dependencies = [
  "urdr-txn",
  "urdr-wal",
  "urdr-xdm",
+ "urdr-xsd-types",
 ]
 
 [[package]]
