@@ -82,7 +82,9 @@ headword `všemír` through `find_eq` and checks the per-collection opt-out.
 
 ## Still to come
 
-- Accent-folded value keys, once P1-06 collations are ready.
+- Accent-folded value keys (P1-14b, second part): `urdr_collation::fold`
+  makes them and `FOLD_VERSION` versions them; see
+  `docs/query/collations.md`.
 - P1-14c: declared range indexes.
 - Online builds for existing collections, and `EXPLAIN` showing an index
   for every dictionary query.
