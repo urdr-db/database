@@ -24,7 +24,11 @@ Without the suite, tests that need it print `SKIPPED: QT3 suite not found …` a
 cargo run --release -p urdr-qt3-runner --bin urdr-qt3 -- --spec XQ31 --out target/qt3-report
 ```
 
-Options: `--spec` (`XQ31` default, or `XP31`, `XQ30`, ...), `--out` (report directory), `--suite` (suite directory), `--set PREFIX` (only test sets whose name starts with the prefix; repeatable). Until the query engine exists the binary uses the stub processor, which fails every applicable test.
+Options: `--spec` (`XQ31` default, or `XP31`, `XQ30`, ...), `--out` (report directory), `--suite` (suite directory), `--set PREFIX` (only test sets whose name starts with the prefix; repeatable), `--select` (below) and `--stub` (use the stub processor, which fails every applicable test).
+
+Tests run on the Urdr query engine (`UrdrProcessor`, P1-03): the same parse, analyze, plan and evaluate steps a query sent to the server takes. Environment source documents are parsed into in-memory trees and cached; parameters are evaluated as XPath. Each query has 10 seconds. The binary runs on a thread with a 512 MB stack, because deeply nested test queries recurse deeply.
+
+The processor offers the optional features `moduleImport`, `higherOrderFunctions`, `serialization` and `fn-load-xquery-module`, the same list static analysis is tested with; tests that need another feature (schema awareness, static typing, XSLT, the namespace axis, XML 1.1) do not apply. A test whose query uses something the engine cannot run yet (`urdr:NIMP0001`), or whose environment needs collections, unparsed resources or a schema, fails as "not supported": it never counts as raising an error, so it cannot pass a test that expects any error.
 
 Each test case gets one outcome:
 
@@ -41,9 +45,17 @@ A test applies when every `<dependency>` of its test set and test case is met. S
 
 The runner checks error codes (matched on local name, `*` matches any), `assert-empty`, `assert-count`, `assert-true`, `assert-false`, `assert-string-value` and `assert-serialization-error` itself, and combines `all-of`, `any-of` and `not`. XPath-based checks (`assert`, `assert-eq`, `assert-deep-eq`, `assert-permutation`, `assert-type`), `assert-xml` and `serialization-matches` go to `Processor::check`, because they need an XPath engine, XML comparison or XSD regexes. About 20% of test cases (6,367) depend on such a check.
 
+How the Urdr processor checks them (maintainer's choice): the expected value of `assert-eq`, `assert-deep-eq` and `assert-permutation` is an XPath expression, which the engine evaluates without a context item; comparing it with the result is done by separate Rust code in the runner (`urdr::compare`), not by the engine's own `eq` or `deep-equal`. A bug in the engine can then make a query wrong, but cannot make a wrong answer look right. `assert-xml` parses the expected text and the serialized result as XML fragments and compares them the same way, with comments and processing instructions included and prefixes ignored. `serialization-matches` uses `urdr-xsd-regex`. Only `assert` and `assert-type` (evaluated as `$result instance of T`) run on the engine, with the result bound to `$result`, because they are free-form XPath.
+
+The text of `assert-xml` is XML written as a string (inside CDATA or escaped), so the catalog reader keeps it as text.
+
 ### Reports
 
 `--out` receives `<test-set>.json` and `<test-set>.html` for every test set, plus `index.json` and `index.html` with totals and pass rates. CI's `QT3 report` job runs XQ31 and XP31 on every pull request and push to main (except documentation-only changes) and uploads both reports as the `qt3-report` artifact.
+
+### Pass rate
+
+Baseline on 19 Nov 2026, with the evaluator of Phase 1 slice 1 (paths, comparisons, literals and global variables only): XQ31 7.4% (2,228 of 30,268 applicable tests), XP31 6.0% (1,308 of 21,958). The Phase 1 gate is 80% of both.
 
 ## Holdout split
 

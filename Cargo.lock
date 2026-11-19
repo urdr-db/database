@@ -2193,6 +2193,15 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
+ "urdr-xdm",
+ "urdr-xml-parse",
+ "urdr-xml-serialize",
+ "urdr-xq-analyze",
+ "urdr-xq-exec",
+ "urdr-xq-plan",
+ "urdr-xq-syntax",
+ "urdr-xsd-regex",
+ "urdr-xsd-types",
 ]
 
 [[package]]

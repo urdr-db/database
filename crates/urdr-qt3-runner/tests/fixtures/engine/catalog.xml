@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<catalog xmlns="http://www.w3.org/2010/09/qt-fots-catalog" test-suite="FOTS" version="3.1">
+  <environment name="books">
+    <source role="." file="books.xml"/>
+  </environment>
+  <test-set name="engine" file="engine.xml"/>
+</catalog>

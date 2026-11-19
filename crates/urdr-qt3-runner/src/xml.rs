@@ -1,7 +1,5 @@
 //! A tiny DOM built on `quick-xml`, enough to read catalog files.
 
-use std::fmt::Write as _;
-
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
@@ -55,55 +53,6 @@ impl Element {
             match n {
                 Node::Text(t) => out.push_str(t),
                 Node::Element(e) => e.collect_text(out),
-            }
-        }
-    }
-
-    /// The content of this element re-serialised as XML (text escaped,
-    /// child elements written out with their attributes).
-    pub fn inner_xml(&self) -> String {
-        let mut out = String::new();
-        for n in &self.children {
-            write_node(n, &mut out);
-        }
-        out
-    }
-}
-
-fn escape_into(s: &str, attr: bool, out: &mut String) {
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' if attr => out.push_str("&quot;"),
-            '\r' => out.push_str("&#xD;"),
-            '\n' if attr => out.push_str("&#xA;"),
-            '\t' if attr => out.push_str("&#x9;"),
-            _ => out.push(c),
-        }
-    }
-}
-
-fn write_node(n: &Node, out: &mut String) {
-    match n {
-        Node::Text(t) => escape_into(t, false, out),
-        Node::Element(e) => {
-            out.push('<');
-            out.push_str(&e.name);
-            for (k, v) in &e.attrs {
-                let _ = write!(out, " {k}=\"");
-                escape_into(v, true, out);
-                out.push('"');
-            }
-            if e.children.is_empty() {
-                out.push_str("/>");
-            } else {
-                out.push('>');
-                for c in &e.children {
-                    write_node(c, out);
-                }
-                let _ = write!(out, "</{}>", e.name);
             }
         }
     }
@@ -262,7 +211,6 @@ mod tests {
         let doc = parse("<a x='1 &amp; 2'>t&lt;<![CDATA[<b/>]]>&#x41;<c/></a>").unwrap();
         assert_eq!(doc.attr("x"), Some("1 & 2"));
         assert_eq!(doc.text(), "t<<b/>A");
-        assert_eq!(doc.inner_xml(), "t&lt;&lt;b/&gt;A<c/>");
         assert_eq!(doc.elements().count(), 1);
     }
 
