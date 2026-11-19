@@ -46,7 +46,8 @@ older one.
 ## Still to come
 
 - P1-14b: the automatic path-value index (exact and accent-folded keys,
-  opt-out per collection), which needs P1-06 collations.
+  opt-out per collection). Folded keys come from `urdr_collation::fold`
+  and sort keys from `Collation::sort_key`; see `docs/query/collations.md`.
 - P1-14c: declared range indexes.
 - Online builds for existing collections, and `EXPLAIN` showing an index
   for every dictionary query.

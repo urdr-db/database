@@ -1,4 +1,394 @@
 //! Collation URIs, Unicode Collation Algorithm, number and date formatting helpers.
 //!
 //! Layer: 1. See `ARCHITECTURE.md` for what this crate may depend on.
+//!
+//! A *collation* decides how strings compare: whether `é` equals `e`, whether
+//! `Z` sorts before `a`, and where `ch` goes in Czech (after `h`). This crate
+//! provides the three collations XPath and XQuery name:
+//!
+//! - the Unicode code point collation ([`CODEPOINT_URI`]), which compares
+//!   characters by their numbers;
+//! - the HTML ASCII case-insensitive collation
+//!   ([`HTML_ASCII_CASE_INSENSITIVE_URI`]), which also treats `A`-`Z` as
+//!   `a`-`z`;
+//! - the Unicode Collation Algorithm ([`UCA_URI`]) with the parameters of
+//!   XPath and XQuery Functions and Operators 3.1, section 5.3.3
+//!   (`lang`, `strength`, `alternate`, `maxVariable`, `caseLevel`,
+//!   `caseFirst`, `numeric`, `fallback`), on ICU4X. `lang=cs` gives the Czech
+//!   tailoring.
+//!
+//! Each collation can make *sort keys* ([`Collation::sort_key`]): byte
+//! strings that compare, byte by byte, the way the collation compares the
+//! original strings. Indexes store them so that ordered lookups need no
+//! collation at search time.
+//!
+//! Separately, [`fold`] makes *folded keys* for search: `VESMÍR`, `vesmír`
+//! and `vesmir` all fold to `vesmir`. See the [`fold`](mod@fold) module.
+//!
+//! Stored keys depend on library data. Indexes record [`SORT_KEY_VERSION`] and
+//! [`FOLD_VERSION`] next to the keys they store and rebuild them when either
+//! changes.
 #![forbid(unsafe_code)]
+
+pub mod fold;
+mod uri;
+
+use std::cmp::Ordering;
+use std::fmt;
+use std::sync::Arc;
+
+use icu_collator::options::CollatorOptions;
+use icu_collator::{CollatorBorrowed, CollatorPreferences};
+
+pub use fold::{FOLD_VERSION, fold, fold_into};
+pub use uri::UcaOptions;
+
+/// Option types used in [`UcaOptions`], re-exported so callers need no direct
+/// ICU4X dependency.
+pub use icu_collator::options::{AlternateHandling, CaseLevel, MaxVariable, Strength};
+pub use icu_collator::preferences::{CollationCaseFirst, CollationNumericOrdering};
+
+/// The Unicode code point collation.
+pub const CODEPOINT_URI: &str = "http://www.w3.org/2005/xpath-functions/collation/codepoint";
+
+/// The HTML ASCII case-insensitive collation.
+pub const HTML_ASCII_CASE_INSENSITIVE_URI: &str =
+    "http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive";
+
+/// The Unicode Collation Algorithm. Parameters follow `?`, separated by `;`,
+/// for example `http://www.w3.org/2013/collation/UCA?lang=cs;strength=primary`.
+pub const UCA_URI: &str = "http://www.w3.org/2013/collation/UCA";
+
+/// Version of the sort keys [`Collation::sort_key`] makes. Sort keys from the
+/// UCA collation come from ICU4X data, which can change when the dependency is
+/// upgraded. Bump this number whenever that happens (the golden test in this
+/// crate fails when the keys change), so indexes know to rebuild.
+pub const SORT_KEY_VERSION: u32 = 1;
+
+/// An error in choosing a collation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CollationError {
+    /// The collation URI is not supported (`err:FOCH0002`).
+    Unsupported {
+        /// The URI as given.
+        uri: String,
+        /// Why it is not supported.
+        reason: String,
+    },
+}
+
+impl CollationError {
+    /// The W3C error code, without the `err:` prefix.
+    pub fn code(&self) -> &'static str {
+        match self {
+            CollationError::Unsupported { .. } => "FOCH0002",
+        }
+    }
+}
+
+impl fmt::Display for CollationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CollationError::Unsupported { uri, reason } => {
+                write!(f, "unsupported collation {uri}: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CollationError {}
+
+/// A collation: how strings compare, and how to make sort keys that compare
+/// the same way. Cheap to clone and safe to share between threads.
+#[derive(Debug, Clone)]
+pub struct Collation {
+    uri: Arc<str>,
+    kind: Kind,
+}
+
+#[derive(Debug, Clone)]
+enum Kind {
+    Codepoint,
+    HtmlAsciiCaseInsensitive,
+    Uca(Arc<CollatorBorrowed<'static>>),
+}
+
+impl Collation {
+    /// The Unicode code point collation.
+    pub fn codepoint() -> Self {
+        Collation {
+            uri: Arc::from(CODEPOINT_URI),
+            kind: Kind::Codepoint,
+        }
+    }
+
+    /// The HTML ASCII case-insensitive collation.
+    pub fn html_ascii_case_insensitive() -> Self {
+        Collation {
+            uri: Arc::from(HTML_ASCII_CASE_INSENSITIVE_URI),
+            kind: Kind::HtmlAsciiCaseInsensitive,
+        }
+    }
+
+    /// A UCA collation with the given options.
+    pub fn uca(options: &UcaOptions) -> Result<Self, CollationError> {
+        let uri = uca_uri(options);
+        let collator = uca_collator(&uri, options)?;
+        Ok(Collation {
+            uri: Arc::from(uri),
+            kind: Kind::Uca(Arc::new(collator)),
+        })
+    }
+
+    /// Resolves an absolute collation URI. Relative URIs must be resolved
+    /// against the static base URI by the caller first.
+    ///
+    /// ```
+    /// use urdr_collation::Collation;
+    /// let cs = Collation::from_uri("http://www.w3.org/2013/collation/UCA?lang=cs").unwrap();
+    /// assert!(cs.compare("hrad", "chata").is_lt()); // ch comes after h in Czech
+    /// ```
+    pub fn from_uri(uri: &str) -> Result<Self, CollationError> {
+        if uri == CODEPOINT_URI {
+            return Ok(Collation::codepoint());
+        }
+        if uri == HTML_ASCII_CASE_INSENSITIVE_URI {
+            return Ok(Collation::html_ascii_case_insensitive());
+        }
+        let query = match uri.strip_prefix(UCA_URI) {
+            Some("") => "",
+            Some(rest) => match rest.strip_prefix('?') {
+                Some(query) => query,
+                None => return Err(not_known(uri)),
+            },
+            None => return Err(not_known(uri)),
+        };
+        let options = uri::parse_uca_params(uri, query)?;
+        let collator = uca_collator(uri, &options)?;
+        Ok(Collation {
+            uri: Arc::from(uri),
+            kind: Kind::Uca(Arc::new(collator)),
+        })
+    }
+
+    /// The collation's URI, as given to [`Collation::from_uri`].
+    pub fn uri(&self) -> &str {
+        &self.uri
+    }
+
+    /// Whether this is the code point collation, where comparing strings is
+    /// comparing their UTF-8 bytes.
+    pub fn is_codepoint(&self) -> bool {
+        matches!(self.kind, Kind::Codepoint)
+    }
+
+    /// Compares two strings.
+    pub fn compare(&self, a: &str, b: &str) -> Ordering {
+        match &self.kind {
+            // UTF-8 byte order is code point order.
+            Kind::Codepoint => a.cmp(b),
+            Kind::HtmlAsciiCaseInsensitive => a
+                .bytes()
+                .map(|b| b.to_ascii_lowercase())
+                .cmp(b.bytes().map(|b| b.to_ascii_lowercase())),
+            Kind::Uca(c) => c.compare(a, b),
+        }
+    }
+
+    /// Whether two strings are equal under this collation.
+    pub fn equals(&self, a: &str, b: &str) -> bool {
+        self.compare(a, b) == Ordering::Equal
+    }
+
+    /// The sort key of `s`: comparing two keys byte by byte gives the same
+    /// result as [`Collation::compare`] on the strings.
+    pub fn sort_key(&self, s: &str) -> Vec<u8> {
+        let mut key = Vec::with_capacity(s.len() * 2);
+        self.write_sort_key(s, &mut key);
+        key
+    }
+
+    /// Appends the sort key of `s` to `out`.
+    pub fn write_sort_key(&self, s: &str, out: &mut Vec<u8>) {
+        match &self.kind {
+            Kind::Codepoint => out.extend_from_slice(s.as_bytes()),
+            Kind::HtmlAsciiCaseInsensitive => {
+                out.extend(s.bytes().map(|b| b.to_ascii_lowercase()));
+            }
+            Kind::Uca(c) => {
+                // Writing into a Vec cannot fail.
+                let Ok(()) = c.write_sort_key_to(s, out);
+            }
+        }
+    }
+}
+
+impl PartialEq for Collation {
+    /// Two collations are equal if they were made from the same URI.
+    fn eq(&self, other: &Self) -> bool {
+        self.uri == other.uri
+    }
+}
+
+impl Eq for Collation {}
+
+fn not_known(uri: &str) -> CollationError {
+    CollationError::Unsupported {
+        uri: uri.to_owned(),
+        reason: "not a known collation URI".to_owned(),
+    }
+}
+
+fn uca_collator(
+    uri: &str,
+    options: &UcaOptions,
+) -> Result<CollatorBorrowed<'static>, CollationError> {
+    let mut prefs = match &options.lang {
+        Some(lang) => {
+            let locale = icu_locale_core::Locale::try_from_str(lang).map_err(|e| {
+                CollationError::Unsupported {
+                    uri: uri.to_owned(),
+                    reason: format!("`lang={lang}` is not a language tag: {e}"),
+                }
+            })?;
+            CollatorPreferences::from(&locale)
+        }
+        None => CollatorPreferences::default(),
+    };
+    if options.case_first.is_some() {
+        prefs.case_first = options.case_first;
+    }
+    if options.numeric.is_some() {
+        prefs.numeric_ordering = options.numeric;
+    }
+    let mut icu_options = CollatorOptions::default();
+    icu_options.strength = options.strength;
+    icu_options.alternate_handling = options.alternate;
+    icu_options.max_variable = options.max_variable;
+    icu_options.case_level = options.case_level;
+    CollatorBorrowed::try_new(prefs, icu_options).map_err(|e| CollationError::Unsupported {
+        uri: uri.to_owned(),
+        reason: e.to_string(),
+    })
+}
+
+/// The canonical URI for a set of UCA options.
+fn uca_uri(options: &UcaOptions) -> String {
+    use icu_collator::options::{AlternateHandling, CaseLevel, MaxVariable, Strength};
+    use icu_collator::preferences::{CollationCaseFirst, CollationNumericOrdering};
+
+    let mut params: Vec<String> = Vec::new();
+    if let Some(lang) = &options.lang {
+        params.push(format!("lang={lang}"));
+    }
+    if let Some(s) = options.strength {
+        params.push(
+            match s {
+                Strength::Primary => "strength=primary",
+                Strength::Secondary => "strength=secondary",
+                Strength::Quaternary => "strength=quaternary",
+                Strength::Identical => "strength=identical",
+                _ => "strength=tertiary",
+            }
+            .to_owned(),
+        );
+    }
+    if let Some(a) = options.alternate {
+        params.push(
+            match a {
+                AlternateHandling::Shifted => "alternate=shifted",
+                _ => "alternate=non-ignorable",
+            }
+            .to_owned(),
+        );
+    }
+    if let Some(m) = options.max_variable {
+        params.push(
+            match m {
+                MaxVariable::Space => "maxVariable=space",
+                MaxVariable::Symbol => "maxVariable=symbol",
+                MaxVariable::Currency => "maxVariable=currency",
+                _ => "maxVariable=punct",
+            }
+            .to_owned(),
+        );
+    }
+    if let Some(c) = options.case_level {
+        params.push(
+            match c {
+                CaseLevel::On => "caseLevel=yes",
+                _ => "caseLevel=no",
+            }
+            .to_owned(),
+        );
+    }
+    if let Some(c) = options.case_first {
+        match c {
+            CollationCaseFirst::Upper => params.push("caseFirst=upper".to_owned()),
+            CollationCaseFirst::Lower => params.push("caseFirst=lower".to_owned()),
+            _ => {}
+        }
+    }
+    if let Some(n) = options.numeric {
+        params.push(
+            match n {
+                CollationNumericOrdering::True => "numeric=yes",
+                _ => "numeric=no",
+            }
+            .to_owned(),
+        );
+    }
+    if params.is_empty() {
+        UCA_URI.to_owned()
+    } else {
+        format!("{UCA_URI}?{}", params.join(";"))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_uris_resolve() {
+        assert!(Collation::from_uri(CODEPOINT_URI).unwrap().is_codepoint());
+        assert!(Collation::from_uri(HTML_ASCII_CASE_INSENSITIVE_URI).is_ok());
+        assert!(Collation::from_uri(UCA_URI).is_ok());
+        assert!(Collation::from_uri(&format!("{UCA_URI}?lang=cs;strength=primary")).is_ok());
+    }
+
+    #[test]
+    fn unknown_uris_fail_with_foch0002() {
+        for uri in [
+            "http://example.com/collation",
+            "http://www.w3.org/2013/collation/UCAX",
+            "http://www.w3.org/2013/collation/UCA?fallback=no;version=1.0",
+            "http://www.w3.org/2013/collation/UCA?lang=cs;lang=de",
+        ] {
+            let err = Collation::from_uri(uri).unwrap_err();
+            assert_eq!(err.code(), "FOCH0002", "{uri}");
+        }
+    }
+
+    #[test]
+    fn html_ascii_case_insensitive_folds_only_ascii() {
+        let c = Collation::html_ascii_case_insensitive();
+        assert!(c.equals("HeLLo", "hello"));
+        assert!(!c.equals("É", "é"));
+        assert!(c.compare("a", "B").is_lt());
+        assert_eq!(c.sort_key("ABC"), b"abc");
+    }
+
+    #[test]
+    fn uca_options_round_trip_through_their_uri() {
+        let options = UcaOptions {
+            lang: Some("cs".to_owned()),
+            strength: Some(icu_collator::options::Strength::Primary),
+            ..UcaOptions::default()
+        };
+        let c = Collation::uca(&options).unwrap();
+        assert_eq!(c.uri(), format!("{UCA_URI}?lang=cs;strength=primary"));
+        assert_eq!(Collation::from_uri(c.uri()).unwrap(), c);
+    }
+}
