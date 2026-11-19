@@ -56,13 +56,13 @@ fn write(e: &El, out: &mut String) {
     for (a, ns) in &e.attrs {
         if seen.insert((a, ns)) {
             let p = if *ns == 1 { "n:" } else { "" };
-            out.push_str(&format!(" {p}{}='v'", ATTRS[*a as usize]));
+            out.push_str(&format!(" {p}{}='v{}'", ATTRS[*a as usize], a + ns));
         }
     }
     out.push('>');
     for k in &e.kids {
         write(k, out);
-        out.push_str(" t ");
+        out.push_str(&format!("t{}", k.name.0));
     }
     out.push_str(&format!("</{pre}{}>", NAMES[e.name.0 as usize]));
 }
@@ -81,6 +81,25 @@ fn op() -> impl Strategy<Value = Op> {
 }
 
 type Scan = BTreeMap<Vec<PathStep>, BTreeSet<Posting>>;
+type Values = BTreeMap<(Vec<PathStep>, String), BTreeSet<Posting>>;
+
+/// Every element and attribute by path and string value.
+async fn scan_values(cat: &Catalog<SimFs>, s: &Snapshot, by_path: &Scan) -> Values {
+    let mut out = Values::new();
+    let mut docs = BTreeMap::new();
+    for d in cat.documents(s, "c").await.unwrap() {
+        let doc = cat.read_xml(s, "c", &d.name).await.unwrap().unwrap();
+        docs.insert(doc.doc_id(), doc);
+    }
+    for (path, postings) in by_path {
+        for p in postings {
+            let doc = &docs[&p.doc];
+            let v = doc.string_value(doc.find(&p.label).unwrap());
+            out.entry((path.clone(), v)).or_default().insert(p.clone());
+        }
+    }
+    out
+}
 
 /// Every element and attribute of every document, by path, read directly.
 async fn scan(cat: &Catalog<SimFs>, s: &Snapshot) -> Scan {
@@ -142,6 +161,23 @@ async fn check(cat: &Catalog<SimFs>, s: &Snapshot) -> Result<(), String> {
     }
     if got != expected {
         return Err(format!("index differs from scan:\n{got:#?}\n{expected:#?}"));
+    }
+    // Value lookups equal the scan for every (path, value).
+    let ids: BTreeMap<Vec<PathStep>, u32> = paths
+        .path_ids()
+        .into_iter()
+        .map(|id| (paths.path(id).unwrap(), id))
+        .collect();
+    for ((path, value), postings) in scan_values(cat, s, &expected).await {
+        let hits = cat
+            .values()
+            .eq(s, &[ids[&path]], &value, None)
+            .await
+            .unwrap();
+        let got: BTreeSet<Posting> = hits.iter().map(|h| h.posting.clone()).collect();
+        if got != postings || !hits.iter().all(|h| h.certain) {
+            return Err(format!("value index differs for {path:?} = {value:?}"));
+        }
     }
     // Name queries: //b and //n:a/@x merge several paths.
     let all = |kind, uri: &str, local: &str| -> BTreeSet<Posting> {

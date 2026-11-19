@@ -45,3 +45,4 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 39 | Database directory names | The database name, with capitals and characters other than `a`–`z`, `0`–`9`, `_`, `-` and inner `.` escaped as `%XX` |
 | 40 | Storage failures on the wire | New non-fatal error `urdr:STOR0001` |
 | 41 | Path and name index layout | One index entry per element and attribute, filed under its full path in a path summary; name lookups merge the paths ending in the name (no separate name index) |
+| 42 | Path-value index keys | Every element and attribute is indexed by its string value; keys hold the first 200 bytes, and lookups re-check longer values in the document |

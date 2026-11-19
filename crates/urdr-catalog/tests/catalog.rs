@@ -132,6 +132,25 @@ fn collections_and_documents_are_transactional() {
             .await
             .unwrap();
         assert!(lemmas.len() > 100, "{}", lemmas.len());
+        // The value index answers //lemma[. = 'všemír'] in one lookup.
+        let hits = cat
+            .values()
+            .find_eq(
+                &s,
+                cat.paths(),
+                &[Step {
+                    axis: StepAxis::Descendant,
+                    kind: NodeTest::Element,
+                    name: NameTest::local("lemma"),
+                }],
+                "všemír",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].certain);
+        assert!(lemmas.iter().any(|p| *p == hits[0].posting));
         for p in &lemmas {
             let k = doc.find(&p.label).unwrap();
             assert_eq!(TreeSource::name(&*doc, k).unwrap().local_name(), "lemma");
@@ -232,4 +251,51 @@ fn collections_and_documents_are_transactional() {
         t.commit().await.unwrap();
     })
     .unwrap();
+}
+
+#[test]
+fn value_index_can_be_turned_off_per_collection() {
+    let sim = Sim::new(12);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let (db, cat) = open(&fs, true).await;
+            let t = db.begin().await.unwrap();
+            let off = CollectionSettings {
+                path_index: false,
+                ..CollectionSettings::default()
+            };
+            cat.create_collection(&t, "on", CollectionSettings::default())
+                .await
+                .unwrap();
+            cat.create_collection(&t, "off", off).await.unwrap();
+            cat.store_xml(&t, "on", "a.xml", b"<r><k>x</k></r>")
+                .await
+                .unwrap();
+            cat.store_xml(&t, "off", "a.xml", b"<r><k>x</k></r>")
+                .await
+                .unwrap();
+            t.commit().await.unwrap();
+            let s = db.snapshot();
+            let k = [Step {
+                axis: StepAxis::Descendant,
+                kind: NodeTest::Element,
+                name: NameTest::local("k"),
+            }];
+            // The path index is always on; the value index only where asked.
+            assert_eq!(cat.paths().find(&s, &k, None).await.unwrap().len(), 2);
+            let hits = cat
+                .values()
+                .find_eq(&s, cat.paths(), &k, "x", None)
+                .await
+                .unwrap();
+            let on = cat.document(&s, "on", "a.xml").await.unwrap().unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].posting.doc, on.id);
+            // Deleting from the opted-out collection is fine.
+            let t = db.begin().await.unwrap();
+            cat.drop_collection(&t, "off").await.unwrap();
+            t.commit().await.unwrap();
+        })
+        .unwrap();
 }

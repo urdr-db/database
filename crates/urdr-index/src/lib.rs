@@ -17,7 +17,9 @@
 #![forbid(unsafe_code)]
 
 mod path;
+mod value;
 
 pub use path::{
     IndexError, NameTest, NodeTest, PathId, PathIndex, PathStep, Posting, Result, Step, StepAxis,
 };
+pub use value::{KeyForm, MAX_KEY_VALUE, ValueHit, ValueIndex};
