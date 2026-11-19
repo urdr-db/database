@@ -4,6 +4,7 @@
 # artifacts stay the record; the charts are only a view.
 #
 #   scripts/chartbook.sh bench <results.json>       # from urdr-bench-collect
+#   scripts/chartbook.sh dictionary <dictionary.json>  # from urdr-dictbench --out
 #   scripts/chartbook.sh qt3 <report-dir> [<holdout-dir>]
 #
 # Environment:
@@ -115,6 +116,59 @@ bench() {
   done < "$tmp/rows"
 }
 
+# chart <identifier> <title> <y-label> <run> <label> <value-name> <value>:
+# one point on one line of one chart. Skipped when the value is null.
+chart() {
+  jq -n --arg x "$x" --arg run "$4" --arg label "$5" --arg name "$6" \
+    --argjson v "$7" --arg title "$2" --arg y "$3" '{
+      run: $run,
+      meta: { label: $label },
+      points: [{ x: $x, values: { ($name): $v } }],
+      chart: { title: $title, yLabel: $y }
+    }' > "$tmp/body" || { warn "cannot build $1 for $4"; return 0; }
+  if [ "$7" != null ]; then
+    send "$1" "$tmp/body"
+  fi
+}
+
+dictionary() {
+  local results="$1" size xml n i name target p99 part bytes
+  if ! jq -e '.corpus_bytes > 0 and (.queries | length > 0)' "$results" >/dev/null 2>&1; then
+    warn "no dictionary results in $results"
+    return 0
+  fi
+  # One line per corpus size (100MB nightly, 1GB weekly), so the two never
+  # mix on one line.
+  size="$(jq -r '.size // "\(.corpus_bytes / 1e6 | round)MB"' "$results")"
+  xml="$(jq '.corpus_bytes' "$results")"
+  n="$(jq '.queries | length' "$results")"
+  for ((i = 0; i < n; i++)); do
+    name="$(jq -r ".queries[$i].name" "$results")"
+    target="$(jq ".queries[$i].target_ms" "$results")"
+    p99="$(jq ".queries[$i].p99_ms * 1000 | round / 1000" "$results")"
+    chart dict-lookup-p99 "Dictionary lookups: p99 latency (lower is better)" ms \
+      "$name, $size" "$name, $size" p99 "$p99"
+    chart dict-lookup-vs-target "Dictionary lookups: p99 as % of the target (under 100 meets it)" "%" \
+      "$name, $size" "$name, $size (target $target ms)" "% of target" \
+      "$(jq -n "$p99 / $target * 100 | . * 10 | round / 10")"
+  done
+  chart dict-load-time "Dictionary bulk load, indexes included (target 3 min at 1 GB)" s \
+    "$size" "$size" s "$(jq '.load_seconds * 10 | round / 10' "$results")"
+  chart dict-size-ratio "Database size on disk ÷ XML size (target 3×)" "× XML" \
+    "$size" "$size" "× XML" "$(jq ".database_bytes / $xml * 100 | round / 100" "$results")"
+  chart dict-log-ratio "Log written during the dictionary load ÷ XML size" "× XML" \
+    "$size" "$size" "× XML" "$(jq "if .log_written_bytes then .log_written_bytes / $xml * 100 | round / 100 else null end" "$results")"
+  chart dict-memory "Resident memory after the dictionary benchmark (target 2 GB at 1 GB)" MB \
+    "$size" "$size" MB "$(jq '.resident_mb | round' "$results")"
+  n="$(jq '.parts // [] | length' "$results")"
+  for ((i = 0; i < n; i++)); do
+    part="$(jq -r ".parts[$i].name" "$results")"
+    bytes="$(jq ".parts[$i].bytes" "$results")"
+    chart dict-size-parts "Where the disk space goes, per byte of XML" "× XML" \
+      "$part, $size" "$part, $size" "× XML" "$(jq -n "$bytes / $xml * 100 | round / 100")"
+  done
+}
+
 qt3() {
   local dir index spec selection
   for dir in "$@"; do
@@ -169,7 +223,8 @@ qt3() {
 
 case "${1:-}" in
   bench) [ $# -eq 2 ] && bench "$2" || warn "usage: chartbook.sh bench <results.json>" ;;
+  dictionary) [ $# -eq 2 ] && dictionary "$2" || warn "usage: chartbook.sh dictionary <dictionary.json>" ;;
   qt3) shift; [ $# -ge 1 ] && qt3 "$@" || warn "usage: chartbook.sh qt3 <report-dir> [<holdout-dir>]" ;;
-  *) warn "usage: chartbook.sh bench|qt3 ..." ;;
+  *) warn "usage: chartbook.sh bench|dictionary|qt3 ..." ;;
 esac
 exit 0

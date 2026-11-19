@@ -74,6 +74,8 @@ fn parse_size(s: &str) -> Option<u64> {
 
 struct Args {
     size: u64,
+    /// The size as given, for labels: `100MB`.
+    size_label: String,
     work: PathBuf,
     out: Option<PathBuf>,
     samples: usize,
@@ -83,10 +85,12 @@ struct Args {
 
 fn args() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
-    let size = it.next().and_then(|s| parse_size(&s)).ok_or(USAGE)?;
+    let size_label = it.next().ok_or(USAGE)?;
+    let size = parse_size(&size_label).ok_or(USAGE)?;
     let work = PathBuf::from(it.next().ok_or(USAGE)?);
     let mut a = Args {
         size,
+        size_label,
         work,
         out: None,
         samples: 1000,
@@ -179,6 +183,59 @@ fn dir_size(dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// Bytes in `dir` held by the log (`wal*` files) and by everything else.
+fn log_and_data_size(dir: &Path) -> (u64, u64) {
+    let mut log = 0;
+    let mut data = 0;
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let len = e.metadata().map_or(0, |m| m.len());
+        if e.file_name().to_string_lossy().starts_with("wal") {
+            log += len;
+        } else {
+            data += len;
+        }
+    }
+    (log, data)
+}
+
+/// The named trees that make up the database, grouped into the parts the
+/// size breakdown reports.
+const PARTS: &[(&str, &[&str])] = &[
+    ("documents", &["nodes.chunks", "nodes.dir"]),
+    ("path index", &["idx.path"]),
+    ("value index", &["idx.value", "idx.value.meta"]),
+    (
+        "range index",
+        &["idx.range", "idx.range.docs", "idx.range.meta"],
+    ),
+    ("catalog", &["catalog", "catalog.blobs"]),
+];
+
+/// Bytes a page spends on each entry besides its key and value: the slot
+/// (`urdr-storage-page`).
+const SLOT_BYTES: u64 = 12;
+
+/// Bytes the entries of the named trees take in their pages: keys, values
+/// with their version headers, and slots. Keys are counted whole, though a
+/// page stores the prefix its keys share only once. Old versions, undo
+/// pages, free pages and the unused space in pages are not in any part.
+async fn part_bytes(db: &Database<PoolFs>, names: &[&str]) -> Result<u64, String> {
+    let mut total = 0u64;
+    for name in names {
+        let tree = urdr_txn::VTree::named(db, name)
+            .await
+            .map_err(|e| e.to_string())?
+            .tree();
+        tree.scan(db.trees(), &[], |k, v| {
+            total += (k.len() + v.len()) as u64 + SLOT_BYTES;
+            true
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(total)
+}
+
 fn rss_mb() -> Option<f64> {
     let s = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = s.lines().find(|l| l.starts_with("VmRSS:"))?;
@@ -252,6 +309,7 @@ fn run(a: &Args) -> Result<(), String> {
         t.commit().await.map_err(|e| e.to_string())?;
 
         // Bulk load: one transaction per file, as an import would.
+        let log_start = db.trees().wal().end_lsn().0;
         let start = Instant::now();
         let mut checkpoints = 0u32;
         for (i, f) in files.iter().enumerate() {
@@ -283,6 +341,7 @@ fn run(a: &Args) -> Result<(), String> {
         db.checkpoint().await.map_err(|e| e.to_string())?;
         let load = start.elapsed();
         let disk = dir_size(&db_dir);
+        let log_written = db.trees().wal().end_lsn().0 - log_start;
         let pages = db.trees().buffers().backend().page_count();
         eprintln!(
             "load: {:.1} s ({:.1} MB/s), database {:.1} MB ({pages} pages), {checkpoints} checkpoints during the load",
@@ -290,6 +349,33 @@ fn run(a: &Args) -> Result<(), String> {
             corpus_bytes as f64 / 1e6 / load.as_secs_f64(),
             disk as f64 / 1e6
         );
+
+        // Where the space goes. What the trees' entries do not account for
+        // in the data file is slack: unused space in pages, old versions,
+        // undo and free pages.
+        let (log_file, data_file) = log_and_data_size(&db_dir);
+        let mut parts = Vec::new();
+        for (name, trees) in PARTS {
+            parts.push((name.to_string(), part_bytes(&db, trees).await?));
+        }
+        let in_trees: u64 = parts.iter().map(|(_, b)| b).sum();
+        parts.push((
+            "page slack and old versions".into(),
+            data_file.saturating_sub(in_trees),
+        ));
+        parts.push(("log file".into(), log_file));
+        eprintln!(
+            "log: {:.1} MB written during the load ({:.2}x the XML)",
+            log_written as f64 / 1e6,
+            log_written as f64 / corpus_bytes as f64
+        );
+        for (name, bytes) in &parts {
+            eprintln!(
+                "  {name:28} {:8.1} MB  {:5.2}x the XML",
+                *bytes as f64 / 1e6,
+                *bytes as f64 / corpus_bytes as f64
+            );
+        }
 
         let mut rng = Rng(0x5EED);
         let n = a.samples.min(words.len().max(1));
@@ -415,8 +501,15 @@ fn run(a: &Args) -> Result<(), String> {
                 "checkpoint_mb": a.checkpoint_mb,
                 "corpus_bytes": corpus_bytes,
                 "files": files.len(),
+                "size": a.size_label,
                 "load_seconds": load.as_secs_f64(),
+                "checkpoints": checkpoints,
                 "database_bytes": disk,
+                "log_written_bytes": log_written,
+                "parts": parts.iter().map(|(name, bytes)| serde_json::json!({
+                    "name": name,
+                    "bytes": bytes,
+                })).collect::<Vec<_>>(),
                 "resident_mb": rss,
                 "queries": results.iter().map(|r| serde_json::json!({
                     "name": r.name,
