@@ -8,9 +8,9 @@ use std::rc::Rc;
 
 use urdr_bufmgr::BufferConfig;
 use urdr_catalog::{Catalog, CatalogError, CollectionSettings, DocumentKind};
-use urdr_index::{NameTest, NodeTest, Step, StepAxis};
+use urdr_index::{KeyForm, NameTest, NodeTest, Step, StepAxis};
 use urdr_sim::{Sim, SimFs};
-use urdr_txn::{Database, DbConfig, WallClock};
+use urdr_txn::{Database, DbConfig, VTree, WallClock};
 use urdr_wal::WalConfig;
 use urdr_xdm::TreeSource;
 use urdr_xml_parse::{ParseOptions, parse_to_events};
@@ -144,6 +144,7 @@ fn collections_and_documents_are_transactional() {
                     name: NameTest::local("lemma"),
                 }],
                 "všemír",
+                KeyForm::Exact,
                 None,
             )
             .await
@@ -151,6 +152,29 @@ fn collections_and_documents_are_transactional() {
         assert_eq!(hits.len(), 1);
         assert!(hits[0].certain);
         assert!(lemmas.iter().any(|p| *p == hits[0].posting));
+        // Folded, it is found without accents and in capitals too.
+        let folded = cat
+            .values()
+            .find_eq(
+                &s,
+                cat.paths(),
+                &[Step {
+                    axis: StepAxis::Descendant,
+                    kind: NodeTest::Element,
+                    name: NameTest::local("lemma"),
+                }],
+                "VSEMIR",
+                KeyForm::Folded,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(folded.contains(&hits[0]), "{folded:?}");
+        for h in &folded {
+            assert!(h.certain);
+            let k = doc.find(&h.posting.label).unwrap();
+            assert_eq!(urdr_collation::fold(&doc.string_value(k)), "vsemir");
+        }
         for p in &lemmas {
             let k = doc.find(&p.label).unwrap();
             assert_eq!(TreeSource::name(&*doc, k).unwrap().local_name(), "lemma");
@@ -286,7 +310,7 @@ fn value_index_can_be_turned_off_per_collection() {
             assert_eq!(cat.paths().find(&s, &k, None).await.unwrap().len(), 2);
             let hits = cat
                 .values()
-                .find_eq(&s, cat.paths(), &k, "x", None)
+                .find_eq(&s, cat.paths(), &k, "x", KeyForm::Exact, None)
                 .await
                 .unwrap();
             let on = cat.document(&s, "on", "a.xml").await.unwrap().unwrap();
@@ -298,4 +322,74 @@ fn value_index_can_be_turned_off_per_collection() {
             t.commit().await.unwrap();
         })
         .unwrap();
+}
+
+#[test]
+fn value_index_is_rebuilt_when_its_fold_version_is_missing() {
+    let sim = Sim::new(13);
+    let fs = sim.fs();
+    let h = sim.handle();
+    let k = [Step {
+        axis: StepAxis::Descendant,
+        kind: NodeTest::Element,
+        name: NameTest::local("k"),
+    }];
+    h.block_on(async {
+        let (db, cat) = open(&fs, true).await;
+        let t = db.begin().await.unwrap();
+        cat.create_collection(&t, "c", CollectionSettings::default())
+            .await
+            .unwrap();
+        cat.store_xml(&t, "c", "a.xml", "<r><k>Žluť</k><k>zlut</k></r>".as_bytes())
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        let s = db.snapshot();
+        assert!(cat.values().is_current(&s).await.unwrap());
+        let found = |s| {
+            let cat = &cat;
+            let k = &k;
+            async move {
+                cat.values()
+                    .find_eq(&s, cat.paths(), k, "zluť", KeyForm::Folded, None)
+                    .await
+                    .unwrap()
+                    .len()
+            }
+        };
+        assert_eq!(found(s).await, 2);
+        // Simulate an index built by an older version: no entries and no
+        // recorded fold version.
+        let t = db.begin().await.unwrap();
+        cat.values().clear(&t).await.unwrap();
+        VTree::named(&db, "idx.value.meta")
+            .await
+            .unwrap()
+            .delete(&t, b"fold-version")
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        assert_eq!(found(db.snapshot()).await, 0);
+        db.checkpoint().await.unwrap();
+    })
+    .unwrap();
+    sim.crash();
+    h.block_on(async {
+        let (db, cat) = open(&fs, false).await;
+        let s = db.snapshot();
+        assert!(cat.values().is_current(&s).await.unwrap());
+        let hits = cat
+            .values()
+            .find_eq(&s, cat.paths(), &k, "ZLUT", KeyForm::Folded, None)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 2);
+        let exact = cat
+            .values()
+            .find_eq(&s, cat.paths(), &k, "Žluť", KeyForm::Exact, None)
+            .await
+            .unwrap();
+        assert_eq!(exact.len(), 1);
+    })
+    .unwrap();
 }

@@ -5,9 +5,17 @@
 //! read. Keys hold at most [`MAX_KEY_VALUE`] bytes of the value; an entry
 //! whose value was longer is marked, and a lookup that reaches it reports
 //! it as a candidate the caller must re-check against the document.
+//!
+//! Beside the exact value, each node is findable by its folded value
+//! ([`urdr_collation::fold`], decision 43: accents removed, case folded),
+//! so `vsemir` finds `všemír`. A node whose value is already its own fold
+//! has no second entry; its exact entry is marked and serves both forms.
+//! The fold version is stored with the index, and the catalog rebuilds the
+//! index when it changes.
 
 use std::fmt;
 
+use urdr_collation::{FOLD_VERSION, fold};
 use urdr_io::Fs;
 use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_txn::{Database, Snapshot, Txn, VTree, prefix_end};
@@ -23,15 +31,29 @@ pub const MAX_KEY_VALUE: usize = 200;
 pub enum KeyForm {
     /// The string value as stored.
     Exact,
+    /// The value folded by [`urdr_collation::fold`]: accents removed and
+    /// case folded. Lookups fold their input the same way.
+    Folded,
 }
 
 impl KeyForm {
     fn byte(self) -> u8 {
         match self {
             Self::Exact => 0,
+            Self::Folded => 1,
         }
     }
 }
+
+/// Entry value flag: the key holds only the first [`MAX_KEY_VALUE`] bytes.
+const TRUNCATED: u8 = 1;
+/// Entry value flag (exact entries only): the value is its own fold, so
+/// the exact entry also answers folded lookups.
+const SELF_FOLDED: u8 = 2;
+
+/// Key in the meta tree holding the fold version the entries were built
+/// with.
+const FOLD_VERSION_KEY: &[u8] = b"fold-version";
 
 /// One node found by a value lookup.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -107,10 +129,23 @@ fn tail(k: &[u8]) -> Result<(u64, OrdPath)> {
     Err(corrupt("value index key has no terminator"))
 }
 
+/// Which entries a range read keeps.
+#[derive(Clone, Copy)]
+struct Filter {
+    /// Only this document.
+    doc: Option<u64>,
+    /// `Some(true)`: only entries holding the whole value; `Some(false)`:
+    /// only truncated ones.
+    require_full: Option<bool>,
+    /// Only exact entries whose value is its own fold.
+    require_self_folded: bool,
+}
+
 /// The path-value index of one database.
 pub struct ValueIndex<F: Fs + Clone> {
     db: Database<F>,
     entries: VTree,
+    meta: VTree,
 }
 
 impl<F: Fs + Clone> fmt::Debug for ValueIndex<F> {
@@ -125,24 +160,67 @@ impl<F: Fs + Clone> ValueIndex<F> {
         Ok(Self {
             db: db.clone(),
             entries: VTree::named(db, "idx.value").await?,
+            meta: VTree::named(db, "idx.value.meta").await?,
         })
+    }
+
+    /// Whether the entries visible in `snapshot` were built with the
+    /// current [`FOLD_VERSION`]. When not (a new database, or a new fold),
+    /// the caller rebuilds: [`clear`](Self::clear), [`add`](Self::add)
+    /// every indexed document, then [`mark_current`](Self::mark_current),
+    /// all in one transaction.
+    pub async fn is_current(&self, snapshot: &Snapshot) -> Result<bool> {
+        let v = self.meta.get(&self.db, snapshot, FOLD_VERSION_KEY).await?;
+        Ok(v.as_deref() == Some(&FOLD_VERSION.to_le_bytes()[..]))
+    }
+
+    /// Records in `txn` that the entries match the current fold version.
+    pub async fn mark_current(&self, txn: &Txn<F>) -> Result<()> {
+        self.meta
+            .put(txn, FOLD_VERSION_KEY, &FOLD_VERSION.to_le_bytes())
+            .await?;
+        Ok(())
+    }
+
+    /// Deletes every entry in `txn`.
+    pub async fn clear(&self, txn: &Txn<F>) -> Result<()> {
+        for (k, _) in self
+            .entries
+            .range(&self.db, txn.snapshot(), &[], None)
+            .await?
+        {
+            self.entries.delete(txn, &k).await?;
+        }
+        Ok(())
     }
 
     async fn entries_of(
         &self,
         paths: &PathIndex<F>,
         doc: &StoredDocument,
-    ) -> Result<Vec<(Vec<u8>, bool)>> {
+    ) -> Result<Vec<(Vec<u8>, u8)>> {
         let mut out = Vec::new();
+        let id = doc.doc_id();
         for (path, label) in paths.postings_of(doc).await? {
             let node = doc
                 .find(&label)
                 .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
             let value = doc.string_value(node);
+            let folded = fold(&value);
             let (v, truncated) = cut(&value);
+            let mut flags = if truncated { TRUNCATED } else { 0 };
+            if folded == value {
+                flags |= SELF_FOLDED;
+            } else {
+                let (f, truncated) = cut(&folded);
+                out.push((
+                    entry_key(path, KeyForm::Folded, f.as_bytes(), id, &label),
+                    if truncated { TRUNCATED } else { 0 },
+                ));
+            }
             out.push((
-                entry_key(path, KeyForm::Exact, v.as_bytes(), doc.doc_id(), &label),
-                truncated,
+                entry_key(path, KeyForm::Exact, v.as_bytes(), id, &label),
+                flags,
             ));
         }
         out.sort();
@@ -156,8 +234,8 @@ impl<F: Fs + Clone> ValueIndex<F> {
         paths: &PathIndex<F>,
         doc: &StoredDocument,
     ) -> Result<()> {
-        for (k, truncated) in self.entries_of(paths, doc).await? {
-            self.entries.put(txn, &k, &[u8::from(truncated)]).await?;
+        for (k, flags) in self.entries_of(paths, doc).await? {
+            self.entries.put(txn, &k, &[flags]).await?;
         }
         Ok(())
     }
@@ -181,13 +259,21 @@ impl<F: Fs + Clone> ValueIndex<F> {
         snapshot: &Snapshot,
         from: &[u8],
         to: Option<&[u8]>,
-        doc: Option<u64>,
         out: &mut Vec<ValueHit>,
-        require_full: Option<bool>,
+        filter: Filter,
     ) -> Result<()> {
+        let Filter {
+            doc,
+            require_full,
+            require_self_folded,
+        } = filter;
         for (k, v) in self.entries.range(&self.db, snapshot, from, to).await? {
-            let truncated = v.first().copied().unwrap_or(0) != 0;
+            let flags = v.first().copied().unwrap_or(0);
+            let truncated = flags & TRUNCATED != 0;
             if require_full.is_some_and(|full| full == truncated) {
+                continue;
+            }
+            if require_self_folded && flags & SELF_FOLDED == 0 {
                 continue;
             }
             let (d, label) = tail(&k)?;
@@ -202,52 +288,99 @@ impl<F: Fs + Clone> ValueIndex<F> {
         Ok(())
     }
 
+    /// The key forms to read for a lookup in `form`, with whether hits
+    /// must be self-folded exact entries.
+    fn forms(form: KeyForm) -> &'static [(KeyForm, bool)] {
+        match form {
+            KeyForm::Exact => &[(KeyForm::Exact, false)],
+            KeyForm::Folded => &[(KeyForm::Folded, false), (KeyForm::Exact, true)],
+        }
+    }
+
     /// Nodes on `paths` whose string value equals `value`, sorted by
-    /// document and document order.
+    /// document and document order. With [`KeyForm::Folded`], `value` is
+    /// folded and compared with the folded node values.
     pub async fn eq(
         &self,
         snapshot: &Snapshot,
         paths: &[PathId],
         value: &str,
+        form: KeyForm,
         doc: Option<u64>,
     ) -> Result<Vec<ValueHit>> {
+        let folded;
+        let value = match form {
+            KeyForm::Exact => value,
+            KeyForm::Folded => {
+                folded = fold(value);
+                &folded
+            }
+        };
         let (v, long) = cut(value);
         let mut out = Vec::new();
         for &p in paths {
-            let mut from = value_prefix(p, KeyForm::Exact, v.as_bytes());
-            from.extend_from_slice(&[0, 0]);
-            let to = prefix_end(&from);
-            // A short value only matches untruncated entries; a long one
-            // only truncated ones, which the caller re-checks.
-            self.scan(snapshot, &from, to.as_deref(), doc, &mut out, Some(!long))
+            for &(f, self_folded) in Self::forms(form) {
+                let mut from = value_prefix(p, f, v.as_bytes());
+                from.extend_from_slice(&[0, 0]);
+                let to = prefix_end(&from);
+                // A short value only matches untruncated entries; a long one
+                // only truncated ones, which the caller re-checks.
+                self.scan(
+                    snapshot,
+                    &from,
+                    to.as_deref(),
+                    &mut out,
+                    Filter {
+                        doc,
+                        require_full: Some(!long),
+                        require_self_folded: self_folded,
+                    },
+                )
                 .await?;
+            }
         }
         out.sort();
         Ok(out)
     }
 
-    /// Nodes on `paths` whose string value starts with `prefix`.
+    /// Nodes on `paths` whose string value starts with `prefix`. With
+    /// [`KeyForm::Folded`], the folded value must start with the folded
+    /// `prefix`.
     pub async fn starts_with(
         &self,
         snapshot: &Snapshot,
         paths: &[PathId],
         prefix: &str,
+        form: KeyForm,
         doc: Option<u64>,
     ) -> Result<Vec<ValueHit>> {
+        let folded;
+        let prefix = match form {
+            KeyForm::Exact => prefix,
+            KeyForm::Folded => {
+                folded = fold(prefix);
+                &folded
+            }
+        };
         let (v, long) = cut(prefix);
         let mut out = Vec::new();
         for &p in paths {
-            let from = value_prefix(p, KeyForm::Exact, v.as_bytes());
-            let to = prefix_end(&from);
-            self.scan(
-                snapshot,
-                &from,
-                to.as_deref(),
-                doc,
-                &mut out,
-                long.then_some(false),
-            )
-            .await?;
+            for &(f, self_folded) in Self::forms(form) {
+                let from = value_prefix(p, f, v.as_bytes());
+                let to = prefix_end(&from);
+                self.scan(
+                    snapshot,
+                    &from,
+                    to.as_deref(),
+                    &mut out,
+                    Filter {
+                        doc,
+                        require_full: long.then_some(false),
+                        require_self_folded: self_folded,
+                    },
+                )
+                .await?;
+            }
         }
         if long {
             for h in &mut out {
@@ -258,17 +391,19 @@ impl<F: Fs + Clone> ValueIndex<F> {
         Ok(out)
     }
 
-    /// Nodes matching the path `steps` whose value equals `value`.
+    /// Nodes matching the path `steps` whose value equals `value` in
+    /// `form`.
     pub async fn find_eq(
         &self,
         snapshot: &Snapshot,
         paths: &PathIndex<F>,
         steps: &[Step],
         value: &str,
+        form: KeyForm,
         doc: Option<u64>,
     ) -> Result<Vec<ValueHit>> {
         let ids = paths.match_paths(steps);
-        self.eq(snapshot, &ids, value, doc).await
+        self.eq(snapshot, &ids, value, form, doc).await
     }
 }
 

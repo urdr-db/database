@@ -27,3 +27,4 @@ proptest = "1.11.0"
 urdr-index = { path = "../urdr-index" }
 urdr-nodestore = { path = "../urdr-nodestore" }
 urdr-xdm = { path = "../urdr-xdm" }
+urdr-collation = { path = "../urdr-collation" }
