@@ -194,7 +194,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 login_secret: loaded.login_secret,
                 limits: Limits::default(),
             };
-            let runtime = tokio::runtime::Runtime::new()?;
+            // Queries run on the runtime's blocking threads. Their default
+            // 2 MiB stack fits the deepest query the parser accepts only
+            // in release builds; a stack overflow aborts the server.
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(urdr_server::QUERY_THREAD_STACK)
+                .build()?;
             runtime.block_on(async {
                 let server = Server::bind(listen, tls, shared).await?;
                 println!(
