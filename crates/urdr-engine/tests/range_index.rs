@@ -1,6 +1,6 @@
 //! Declared range indexes in queries (P1-02 with P1-14c): key expressions
 //! run on the XQuery evaluator (decision 51), and a query that uses an
-//! index gives the same result as one that does not (decision 53).
+//! index gives the same result as one that does not (decision 56).
 #![allow(clippy::unwrap_used)]
 
 use std::sync::Arc;

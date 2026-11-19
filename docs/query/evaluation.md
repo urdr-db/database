@@ -115,7 +115,7 @@ The filters stay, so the index only has to find every node that could
 match. The scan's fallback is the path scan, which the evaluator runs when
 the host has no range result.
 
-**When an index is used (decision 53).** The maintainer chose to use an
+**When an index is used (decision 56).** The maintainer chose to use an
 index only when it gives exactly the answer of walking the document. In
 a general comparison XPath converts an untyped node value to the type of
 the other side, so an index answers only when its key type is that type:

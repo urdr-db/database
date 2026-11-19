@@ -24,7 +24,7 @@
 //! filtered path whose predicates compare an index's key expressions with
 //! a literal or an external variable reads one slice of the index
 //! ([`OpKind::RangeScan`]), but only where the index's typed keys compare
-//! exactly as the query does (decision 53). [`range_scans`] lists them.
+//! exactly as the query does (decision 56). [`range_scans`] lists them.
 //!
 //! [`explain`] writes a plan as indented text.
 //!

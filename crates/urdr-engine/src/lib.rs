@@ -18,7 +18,7 @@
 //! [`Session::create_index`] declares a range index on a collection; its
 //! key expressions run on the XQuery evaluator (decision 51), and queries
 //! with that collection's documents as context use it where its answer is
-//! exact (decision 53).
+//! exact (decision 56).
 //!
 //! Every operation is checked against the users, roles and grants in an
 //! [`AccessControl`] (P1-21, decision 46); a refused one fails with
@@ -142,7 +142,7 @@ impl Session {
     /// attribute and `//` steps with name tests), keyed by `fields`. The
     /// index is built for the documents already stored, and kept up to
     /// date as documents change. Queries use it where its answer is exact
-    /// (decision 53).
+    /// (decision 56).
     ///
     /// # Errors
     /// `urdr:INDX0001` if the target or a key expression is invalid, or a

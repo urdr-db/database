@@ -64,7 +64,7 @@ pub(crate) struct Prepared {
 }
 
 /// The values of a range bound, if each is a literal or a supplied
-/// variable that compares like its key field (decision 53).
+/// variable that compares like its key field (decision 56).
 fn bound_values(
     bound: &RangeBound,
     spec: &RangeIndexSpec,
