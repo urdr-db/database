@@ -43,6 +43,11 @@ const META_CLOCK: &[u8] = b"c";
 const META_ROOT_PREFIX: u8 = b'r';
 const META_STATUS_PREFIX: u8 = b's';
 const META_UNDO_PREFIX: u8 = b'u';
+/// Meta key prefix marking a named tree as versioned (a [`VTree`]), so
+/// compaction knows to copy its newest versions rather than its bytes.
+///
+/// [`VTree`]: crate::VTree
+const META_VERSIONED_PREFIX: u8 = b'v';
 
 /// Settings for opening or creating a database.
 #[derive(Debug, Clone, Copy, Default)]
@@ -123,6 +128,9 @@ pub(crate) struct State {
     /// Where the log ended after the last checkpoint of this process.
     checkpoint_end: u64,
     pub(crate) orphans: Vec<Orphan>,
+    /// A compaction copied (or is copying) the database: it takes no new
+    /// transactions until it is opened again.
+    pub(crate) retired: bool,
 }
 
 /// A future that is pending once, letting other tasks run.
@@ -200,6 +208,7 @@ impl<F: Fs + Clone> Database<F> {
     /// replays the log, then rolls back every transaction that had not
     /// committed.
     pub async fn open(fs: &F, dir: &Path, config: DbConfig) -> Result<Self> {
+        crate::compact::finish_swap(fs, dir).await?;
         let data = dir.join(DATA_FILE);
         let database_id = PageStore::open(fs, &data).await?.header().database_id;
         let (wal, recovered) = Wal::open(fs.clone(), dir, database_id).await?;
@@ -232,6 +241,11 @@ impl<F: Fs + Clone> Database<F> {
                 readers: Rc::default(),
             }),
         }
+    }
+
+    /// The database's directory.
+    pub fn dir(&self) -> &Path {
+        &self.inner.dir
     }
 
     /// The B+trees, buffer manager and log.
@@ -445,6 +459,58 @@ impl<F: Fs + Clone> Database<F> {
             .put(trees, &key, &tree.root().0.to_le_bytes())
             .await?;
         Ok(tree)
+    }
+
+    /// Records in the meta tree that the named tree `name` is versioned.
+    pub(crate) async fn mark_versioned(&self, name: &str) -> Result<()> {
+        let mut key = vec![META_VERSIONED_PREFIX];
+        key.extend_from_slice(name.as_bytes());
+        let trees = &self.inner.trees;
+        if self.inner.meta.get(trees, &key).await?.is_none() {
+            self.inner.meta.put(trees, &key, &[]).await?;
+        }
+        Ok(())
+    }
+
+    /// Every named tree: its name, root and whether it is versioned.
+    pub(crate) async fn named_trees(&self) -> Result<Vec<(String, PageId, bool)>> {
+        let mut roots = Vec::new();
+        let mut versioned = HashSet::new();
+        self.inner
+            .meta
+            .scan(&self.inner.trees, &[], |k, v| {
+                match k.first() {
+                    Some(&META_ROOT_PREFIX) if v.len() == 8 => {
+                        roots.push((k[1..].to_vec(), PageId(u64_at(v, 0))));
+                    }
+                    Some(&META_VERSIONED_PREFIX) => {
+                        versioned.insert(k[1..].to_vec());
+                    }
+                    _ => {}
+                }
+                true
+            })
+            .await?;
+        roots
+            .into_iter()
+            .map(|(name, root)| {
+                let v = versioned.contains(&name);
+                String::from_utf8(name)
+                    .map(|n| (n, root, v))
+                    .map_err(|_| corrupt("a tree name is not UTF-8"))
+            })
+            .collect()
+    }
+
+    /// Commits `writer`, a transaction ID whose records were written
+    /// directly, without undo records: compaction's single writer.
+    pub(crate) async fn commit_writer(&self, writer: u64) -> Result<()> {
+        let cts = self.tick().await?;
+        self.commit_pending(cts);
+        self.set_outcome(writer, cts).await?;
+        self.trees().flush_log().await?;
+        self.commit_done(cts);
+        Ok(())
     }
 
     /// Hands out the next clock value (a transaction ID or a commit

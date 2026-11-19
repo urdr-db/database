@@ -65,7 +65,9 @@ impl VTree {
 
     /// The versioned tree stored under `name`, created on first use.
     pub async fn named<F: Fs + Clone>(db: &Database<F>, name: &str) -> Result<Self> {
-        Ok(Self::new(db.named_tree(name).await?))
+        let tree = db.named_tree(name).await?;
+        db.mark_versioned(name).await?;
+        Ok(Self::new(tree))
     }
 
     /// The underlying B+tree.

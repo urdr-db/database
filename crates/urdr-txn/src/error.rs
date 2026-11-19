@@ -24,6 +24,12 @@ pub enum TxnError {
     Finished,
     /// Data on disk does not have the expected shape.
     Corrupt(String),
+    /// The operation needs the database to itself, and something is
+    /// running: for example a compaction while transactions run.
+    Busy(String),
+    /// The database was compacted into a copy (`Database::compact_into`)
+    /// and takes no new transactions; open it again to use the copy.
+    Retired,
 }
 
 impl fmt::Display for TxnError {
@@ -38,6 +44,10 @@ impl fmt::Display for TxnError {
             }
             Self::Finished => f.write_str("the transaction already finished"),
             Self::Corrupt(what) => write!(f, "corrupt transaction data: {what}"),
+            Self::Busy(what) => write!(f, "database busy: {what}"),
+            Self::Retired => f.write_str(
+                "the database was compacted and takes no new transactions; open it again",
+            ),
         }
     }
 }
