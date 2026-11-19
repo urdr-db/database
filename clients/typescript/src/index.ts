@@ -13,36 +13,6 @@
  * db.close();
  * ```
  */
-export * from "./frame.js";
-export * from "./errors.js";
-export {
-  ScramClient,
-  ScramError,
-  SCRAM_SHA_256,
-  SCRAM_SHA_256_PLUS,
-  MIN_PASSWORD_LENGTH,
-  deriveCredential,
-  scramCredential,
-  type ScramCredential,
-} from "./scram.js";
-export {
-  Client,
-  CLIENT_NAME,
-  CLIENT_VERSION,
-  ResultItem,
-  type Credentials,
-  type DocumentRef,
-  type Grant,
-  type GrantHolder,
-  type ItemKind,
-  type OutputMethod,
-  type QueryOptions,
-  type QueryResult,
-  type RoleInfo,
-  type StoreMode,
-  type Transport,
-  type UserInfo,
-  type VariableItem,
-  type VariableValue,
-} from "./client.js";
+export * from "./common.js";
 export { connect, ALPN, DEFAULT_PORT, type ConnectOptions } from "./node.js";
+export { connectWebSocket, websocketUrl, SUBPROTOCOL, WEBSOCKET_PATH, type WebSocketConnectOptions } from "./websocket.js";

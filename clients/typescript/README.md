@@ -42,11 +42,27 @@ db.close();
 - Manages users, roles and grants (`createUser`, `setPassword`, `createRole`, `addRole`, `grant({ role }, { privilege: "read", database: "dict" })`, `listUsers`, `listRoles` and so on). A new password is turned into a SCRAM credential in the client; only that travels, never the password. Passwords need at least 8 characters.
 - Server errors are `UrdrError`s with the W3C or Urdr code (`err:XPST0003`, `urdr:RES0001`), the message and, for query errors, the source span.
 
-Still to come (P1-24): WebSocket transport and browser build, transactions, prepared queries.
+## In a browser
+
+Browsers cannot open raw TLS connections, so the client speaks the same protocol over WebSocket on the same port (spec/protocol §1 "WebSocket"). Bundlers such as Vite, webpack or esbuild pick the browser entry point through the `browser` condition of the package's `exports` (or import `@urdr/client/browser` directly); it loads no Node.js module.
+
+```ts
+import { connectWebSocket } from "@urdr/client";
+
+const db = await connectWebSocket({ url: "wss://db.example.org:7878", username, password });
+console.log(await db.queryJson("//entry/@num/string()", { context: { database: "dict", path: "haller/1.xml" } }));
+db.close();
+```
+
+- A URL without a path gets `/ratatoskr`, the server's WebSocket endpoint. The browser checks the server's certificate itself, so a server with a self-signed certificate must be trusted by the browser first.
+- A browser cannot reach the TLS session's keying material, so the login uses SCRAM-SHA-256 without channel binding. The password still never leaves the client, and the client still checks the server's SCRAM signature; what it loses is the protection against a man in the middle who holds a certificate the browser trusts.
+- Everything else is the same `Client`: queries, documents, users. `connectWebSocket` also works in Node.js 22, which has a built-in `WebSocket`.
+
+Still to come (P1-24): transactions, prepared queries.
 
 ## Development
 
 The message types in `src/gen` are generated from `spec/protocol/proto`; after changing the schema, run `npm run generate` and commit the result.
 
 - `npm test`: codec against the shared test vectors in `spec/protocol/test-vectors`, and SCRAM against the RFC 7677 example.
-- `npm run test:live`: the client against a real server. Build it first with `cargo build -p urdr-server`, or point `URDR_BIN` at a binary.
+- `npm run test:live`: the client against a real server, over TLS and over WebSocket. Build it first with `cargo build -p urdr-server`, or point `URDR_BIN` at a binary.
