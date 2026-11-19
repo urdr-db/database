@@ -1796,6 +1796,12 @@ version = "0.0.0"
 [[package]]
 name = "urdr-difftest"
 version = "0.0.0"
+dependencies = [
+ "quick-xml",
+ "serde_json",
+ "urdr-bench",
+ "urdr-engine",
+]
 
 [[package]]
 name = "urdr-engine"
