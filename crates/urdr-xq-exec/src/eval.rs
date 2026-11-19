@@ -74,6 +74,19 @@ fn eval<'a>(op: &'a Op, focus: Option<Focus>, ctx: &'a DynamicContext) -> Items<
             }
             Err(e) => fail(e),
         },
+        OpKind::IndexScan { id, fallback, .. } => {
+            let root = match context_node(focus.as_ref(), span) {
+                Ok(n) => n.root(),
+                Err(e) => return fail(e),
+            };
+            if root.kind() == NodeKind::Document
+                && let Some(index) = &ctx.index
+                && let Some(nodes) = index.scan(*id, &root)
+            {
+                return Box::new(nodes.map(|n| Ok(Item::Node(n))));
+            }
+            eval(fallback, focus, ctx)
+        }
         OpKind::AxisStep {
             axis,
             test,

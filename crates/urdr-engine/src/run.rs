@@ -2,11 +2,13 @@
 
 use std::sync::Arc;
 
-use urdr_xdm::{Item, NodeHandle, NodeKind, Sequence, TreeSource};
+use std::collections::HashMap;
+
+use urdr_xdm::{Item, NodeHandle, NodeKey, NodeKind, Sequence, TreeId, TreeSource};
 use urdr_xml_serialize::{Method, Params, serialize};
 use urdr_xq_analyze::{ExpandedName, NoModules, StaticContext, analyze_query};
-use urdr_xq_exec::{DynamicContext, evaluate_to_sequence};
-use urdr_xq_plan::lower;
+use urdr_xq_exec::{DynamicContext, IndexResults, evaluate_to_sequence};
+use urdr_xq_plan::{IndexPath, index_scans, lower, use_path_index};
 use urdr_xq_syntax::{Language, Version};
 
 use crate::error::{EngineError, ErrorCode};
@@ -56,8 +58,26 @@ pub(crate) fn execute(
     let plan = lower(&module).map_err(|e| {
         EngineError::query(e.namespace, e.code, e.message, (e.span.start, e.span.end))
     })?;
+    // Every path the path index can answer uses it (maintainer's choice).
+    let plan = use_path_index(plan);
+    let scans: Vec<(usize, Vec<urdr_index::Step>)> = index_scans(&plan)
+        .into_iter()
+        .map(|(id, path)| (id, index_steps(path)))
+        .collect();
 
+    let mut index = None;
     let context_item = match &request.context {
+        Some(doc) if !scans.is_empty() => {
+            let (doc, results) = resources.document_with_scans(&doc.database, &doc.path, scans)?;
+            let root = doc.root();
+            let source: Arc<dyn TreeSource> = doc;
+            index = Some(Arc::new(Prefetched {
+                tree: source.tree_id(),
+                source: Arc::clone(&source),
+                results: results.into_iter().collect(),
+            }) as Arc<dyn IndexResults>);
+            Some(Item::Node(NodeHandle::new(source, root)))
+        }
         Some(doc) => {
             let doc = resources.document(&doc.database, &doc.path)?;
             let root = doc.root();
@@ -68,6 +88,7 @@ pub(crate) fn execute(
     let dynamic = DynamicContext {
         context_item,
         variables,
+        index,
         ..DynamicContext::default()
     };
     if cancel.is_cancelled() {
@@ -87,6 +108,54 @@ pub(crate) fn execute(
         }
         serialize_item(item, &params)
     })))
+}
+
+/// The plan's path in the index's terms.
+fn index_steps(path: &IndexPath) -> Vec<urdr_index::Step> {
+    path.steps
+        .iter()
+        .map(|s| urdr_index::Step {
+            axis: if s.descendant {
+                urdr_index::StepAxis::Descendant
+            } else {
+                urdr_index::StepAxis::Child
+            },
+            kind: if s.kind == NodeKind::Attribute {
+                urdr_index::NodeTest::Attribute
+            } else {
+                urdr_index::NodeTest::Element
+            },
+            name: urdr_index::NameTest {
+                uri: s.namespace.as_deref().map(str::to_owned),
+                local: s.local.as_deref().map(str::to_owned),
+            },
+        })
+        .collect()
+}
+
+/// Index scan results read with the context document.
+#[derive(Debug)]
+struct Prefetched {
+    tree: TreeId,
+    source: Arc<dyn TreeSource>,
+    results: HashMap<usize, Vec<NodeKey>>,
+}
+
+impl IndexResults for Prefetched {
+    fn scan(
+        &self,
+        id: usize,
+        root: &NodeHandle,
+    ) -> Option<Box<dyn Iterator<Item = NodeHandle> + '_>> {
+        if root.tree().tree_id() != self.tree {
+            return None;
+        }
+        let keys = self.results.get(&id)?;
+        Some(Box::new(
+            keys.iter()
+                .map(|k| NodeHandle::new(Arc::clone(&self.source), *k)),
+        ))
+    }
 }
 
 fn serialize_item(item: Item, params: &Params) -> Result<SerializedItem, EngineError> {

@@ -25,10 +25,11 @@ mod eval;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 pub use urdr_xq_plan::{ERR_NAMESPACE, Span, URDR_NAMESPACE, VarName};
 
-use urdr_xdm::{Item, Sequence, XdmError};
+use urdr_xdm::{Item, NodeHandle, Sequence, XdmError};
 use urdr_xq_plan::{Op, PlanError};
 
 /// An error raised while running a query.
@@ -105,6 +106,27 @@ pub struct DynamicContext {
     /// variable with no entry here takes its default value, or raises
     /// `XPDY0002` if it has none.
     pub variables: HashMap<VarName, Sequence>,
+    /// Results of the plan's index scans, looked up by the host before
+    /// the query runs; `None` evaluates every scan's fallback path.
+    pub index: Option<Arc<dyn IndexResults>>,
+}
+
+/// Index scan results the host supplies (the path index hook of P1-02).
+///
+/// The host looks up the scans that `urdr_xq_plan::index_scans` lists
+/// before evaluation starts, because the evaluator never waits for storage.
+/// Results come as an iterator, so a host may later hand them out in
+/// batches.
+pub trait IndexResults: fmt::Debug + Send + Sync {
+    /// The nodes of scan `id` in the document whose document node is
+    /// `root`, in document order without duplicates; `None` if the host
+    /// has no result for that scan and document, in which case the
+    /// evaluator walks the document instead.
+    fn scan(
+        &self,
+        id: usize,
+        root: &NodeHandle,
+    ) -> Option<Box<dyn Iterator<Item = NodeHandle> + '_>>;
 }
 
 /// A lazy stream of result items. Errors end the stream.

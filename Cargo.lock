@@ -1588,6 +1588,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "urdr-catalog",
+ "urdr-index",
  "urdr-io",
  "urdr-nodestore",
  "urdr-txn",
