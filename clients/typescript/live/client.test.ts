@@ -60,6 +60,24 @@ test("stores, queries and fetches the Haller fixture", async () => {
   );
 });
 
+test("passes external variables", async () => {
+  const query = "declare variable $word as xs:string external; //lemma[. = $word]/ancestor::entry/@num";
+  assert.deepEqual(await db.queryJson(query, { context, variables: { word: "všemír" } }), ["1"]);
+  // Input is a value, never query text.
+  const attack = "'] | //entry | //lemma['";
+  assert.deepEqual(await db.queryJson(query, { context, variables: { word: attack } }), []);
+  const typed = await db.queryJson(
+    "declare variable $n external; declare variable $d as xs:date external; declare variable $j external; ($n, $d, $j)",
+    { variables: { n: [1, 2], d: { type: "xs:date", lexical: "2026-11-19" }, j: { json: '{"a": true}' } } },
+  );
+  assert.deepEqual(typed, [1, 2, "2026-11-19", { a: true }]);
+  await assert.rejects(db.queryJson("declare variable $n external; $n"), (e: unknown) => {
+    assert.ok(e instanceof UrdrError);
+    assert.equal(e.code, "err:XPDY0002");
+    return true;
+  });
+});
+
 test("streams result items", async () => {
   const kinds: string[] = [];
   for await (const item of db.stream("//lemma[. = 'všemír']", { context })) {

@@ -36,7 +36,7 @@ pub use lower::lower;
 pub use urdr_xq_syntax::Span;
 pub use urdr_xsd_types::Comparison;
 
-use urdr_xdm::{AtomicValue, NodeKind};
+use urdr_xdm::{AtomicType, AtomicValue, NodeKind};
 
 /// The namespace of W3C error codes (`err:` prefix).
 pub const ERR_NAMESPACE: &str = "http://www.w3.org/2005/xqt-errors";
@@ -208,6 +208,108 @@ pub enum OpKind {
     And(Box<Op>, Box<Op>),
     /// `lhs or rhs`.
     Or(Box<Op>, Box<Op>),
+    /// A reference to a global variable (`$name`).
+    Variable {
+        /// The variable's name.
+        name: VarName,
+        /// Where its value comes from.
+        source: VarSource,
+    },
+}
+
+/// The expanded name of a variable.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct VarName {
+    /// The namespace URI; empty for none.
+    pub namespace: Arc<str>,
+    /// The local name.
+    pub local: Arc<str>,
+}
+
+impl fmt::Display for VarName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.namespace.is_empty() {
+            write!(f, "${}", self.local)
+        } else {
+            write!(f, "$Q{{{}}}{}", self.namespace, self.local)
+        }
+    }
+}
+
+/// Where a global variable gets its value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VarSource {
+    /// An external variable (`declare variable $x external`, or a variable
+    /// the host declares for a query without a prolog). Its value is the
+    /// one the host supplies; without one, `default` evaluated with the
+    /// initial context item; without that, `XPDY0002`.
+    External {
+        /// The declared type, which a supplied value must match.
+        ty: Option<SeqType>,
+        /// The default value.
+        default: Option<Box<Op>>,
+    },
+    /// A variable with an initializing expression, evaluated with the
+    /// initial context item.
+    Declared {
+        /// The declared type, which the value must match.
+        ty: Option<SeqType>,
+        /// The initializing expression.
+        value: Box<Op>,
+    },
+}
+
+/// A sequence type, for checking variable values (`XPTY0004` if a value
+/// does not match).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeqType {
+    /// The item type; `None` for `empty-sequence()`.
+    pub item: Option<ItemTest>,
+    /// How many items.
+    pub occurrence: Occurrence,
+}
+
+/// An item type.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ItemTest {
+    /// `item()`
+    Any,
+    /// An atomic type: matches values of that type or a subtype.
+    Atomic(AtomicType),
+    /// A node kind test.
+    Node(NodeTest),
+    /// `map(*)`
+    AnyMap,
+    /// `array(*)`
+    AnyArray,
+    /// `function(*)`
+    AnyFunction,
+}
+
+/// An occurrence indicator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Occurrence {
+    /// Exactly one item.
+    One,
+    /// `?`
+    Optional,
+    /// `*`
+    ZeroOrMore,
+    /// `+`
+    OneOrMore,
+}
+
+impl Occurrence {
+    /// Whether a sequence of `n` items has this occurrence.
+    #[must_use]
+    pub fn allows(self, n: usize) -> bool {
+        match self {
+            Self::One => n == 1,
+            Self::Optional => n <= 1,
+            Self::ZeroOrMore => true,
+            Self::OneOrMore => n >= 1,
+        }
+    }
 }
 
 impl OpKind {

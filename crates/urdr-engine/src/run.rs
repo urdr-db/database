@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use urdr_xdm::{Item, NodeHandle, NodeKind, Sequence, TreeSource};
 use urdr_xml_serialize::{Method, Params, serialize};
-use urdr_xq_analyze::{NoModules, StaticContext, analyze_query};
+use urdr_xq_analyze::{ExpandedName, NoModules, StaticContext, analyze_query};
 use urdr_xq_exec::{DynamicContext, evaluate_to_sequence};
 use urdr_xq_plan::lower;
 use urdr_xq_syntax::{Language, Version};
@@ -23,9 +23,6 @@ pub(crate) fn execute(
     request: &QueryRequest,
     cancel: &CancelToken,
 ) -> Result<ItemIter, EngineError> {
-    if !request.variables.is_empty() {
-        return Err(not_implemented("external variables"));
-    }
     if !(request.language_version.is_empty() || request.language_version == "3.1") {
         return Err(not_implemented(&format!(
             "language version {}",
@@ -38,7 +35,16 @@ pub(crate) fn execute(
     };
     let params = params(request)?;
 
-    let static_context = StaticContext::new(language, Version::V3_1);
+    let variables = crate::vars::convert(&request.variables)?;
+    let mut static_context = StaticContext::new(language, Version::V3_1);
+    if language == Language::XPath {
+        // XPath has no prolog: the host declares the variables it binds.
+        // An XQuery query declares them with `declare variable ... external`.
+        static_context.variables = variables
+            .keys()
+            .map(|n| ExpandedName::new(&*n.namespace, &*n.local))
+            .collect();
+    }
     let module = analyze_query(&request.query, &static_context, &NoModules).map_err(|e| {
         EngineError::query(
             crate::W3C_ERRORS,
@@ -61,6 +67,7 @@ pub(crate) fn execute(
     };
     let dynamic = DynamicContext {
         context_item,
+        variables,
         ..DynamicContext::default()
     };
     if cancel.is_cancelled() {

@@ -3,7 +3,9 @@
 use std::iter;
 
 use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, NodeKind, Payload};
-use urdr_xq_plan::{Axis, Comparison, NodeTest, Op, OpKind, Span};
+use urdr_xq_plan::{
+    Axis, Comparison, ItemTest, NodeTest, Op, OpKind, SeqType, Span, VarName, VarSource,
+};
 use urdr_xsd_types::NoPrefixes;
 
 use crate::{DynamicContext, DynamicError, Items, axis};
@@ -106,6 +108,60 @@ fn eval<'a>(op: &'a Op, focus: Option<Focus>, ctx: &'a DynamicContext) -> Items<
                 ebv(eval(b, focus, ctx), b.span)
             }
         })),
+        OpKind::Variable { name, source } => match variable(name, source, ctx, span) {
+            Ok(items) => Box::new(items.into_iter().map(Ok)),
+            Err(e) => fail(e),
+        },
+    }
+}
+
+/// The value of a global variable. Initializers and defaults run with the
+/// initial context item as focus; they are deterministic, so evaluating
+/// them at each reference gives the same value.
+fn variable(name: &VarName, source: &VarSource, ctx: &DynamicContext, span: Span) -> R<Vec<Item>> {
+    let (ty, value) = match source {
+        VarSource::External { ty, default } => match (ctx.variables.get(name), default) {
+            (Some(v), _) => (ty, v.iter().cloned().collect()),
+            (None, Some(d)) => (ty, run(d, ctx).collect::<R<Vec<_>>>()?),
+            (None, None) => {
+                return Err(DynamicError::w3c(
+                    "XPDY0002",
+                    format!("no value was supplied for the external variable {name}"),
+                    span,
+                ));
+            }
+        },
+        VarSource::Declared { ty, value } => (ty, run(value, ctx).collect::<R<Vec<_>>>()?),
+    };
+    if let Some(ty) = ty {
+        if !matches_type(&value, ty) {
+            return Err(DynamicError::w3c(
+                "XPTY0004",
+                format!("the value of {name} does not match its declared type"),
+                span,
+            ));
+        }
+    }
+    Ok(value)
+}
+
+/// SequenceType matching.
+fn matches_type(items: &[Item], ty: &SeqType) -> bool {
+    let Some(test) = &ty.item else {
+        return items.is_empty();
+    };
+    ty.occurrence.allows(items.len()) && items.iter().all(|i| matches_item(i, test))
+}
+
+fn matches_item(item: &Item, test: &ItemTest) -> bool {
+    match (test, item) {
+        (ItemTest::Any, _) => true,
+        (ItemTest::Atomic(t), Item::Atomic(a)) => a.type_annotation().is_subtype_of(*t),
+        (ItemTest::Node(t), Item::Node(n)) => matches(n, t),
+        (ItemTest::AnyMap, Item::Map(_)) | (ItemTest::AnyArray, Item::Array(_)) => true,
+        // Maps and arrays are functions too.
+        (ItemTest::AnyFunction, i) => i.is_function(),
+        _ => false,
     }
 }
 

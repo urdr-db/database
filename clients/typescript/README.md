@@ -23,6 +23,10 @@ await db.storeDocument("dict", "haller/1.xml", readFileSync("haller.xml"));
 const context = { database: "dict", path: "haller/1.xml" };
 console.log(await db.queryJson("//lemma[. = 'všemír']/ancestor::entry/@num", { context })); // ["1"]
 
+// User input goes in as a variable, never into the query text.
+const search = "declare variable $word as xs:string external; //lemma[. = $word]/ancestor::entry/@num";
+console.log(await db.queryJson(search, { context, variables: { word: "všemír" } })); // ["1"]
+
 for await (const item of db.stream("//lemma", { context })) console.log(item.text());
 
 const bytes = await db.retrieveDocument("dict", "haller/1.xml"); // the stored document (architecture invariant 21)
@@ -32,7 +36,7 @@ db.close();
 ## What it does
 
 - Connects over TLS 1.3 (`node:tls`, ALPN `ratatoskr/1`) and logs in with SCRAM-SHA-256-PLUS: the password never leaves the client, and channel binding ties the login to this TLS session so a man in the middle cannot relay it. The client also checks the server's SCRAM signature before it sends anything else.
-- Runs queries with `query` (all items), `queryJson` (items parsed as JSON) or `stream` (items as they arrive). Each item carries its kind and, for atomic values, its type. Options: language, output method and serialization parameters, external variables, time limit, context document, and an `AbortSignal` that cancels the query on the server.
+- Runs queries with `query` (all items), `queryJson` (items parsed as JSON) or `stream` (items as they arrive). Each item carries its kind and, for atomic values, its type. Options: language, output method and serialization parameters, external variables (strings, numbers, `bigint`, booleans, `{ type: "xs:date", lexical: "2026-11-19" }`, `{ xml }`, `{ json }`, or an array of these for a sequence; a whole `number` is sent as `xs:integer`, any other as `xs:double`), time limit, context document, and an `AbortSignal` that cancels the query on the server.
 - Creates and drops databases and collections; stores, fetches and deletes documents. Large documents travel in pieces both ways.
 - Server errors are `UrdrError`s with the W3C or Urdr code (`err:XPST0003`, `urdr:RES0001`), the message and, for query errors, the source span.
 
