@@ -1,0 +1,42 @@
+/** Errors reported by the server, with W3C or Urdr error codes. */
+
+export const W3C_ERRORS = "http://www.w3.org/2005/xqt-errors";
+export const URDR_ERRORS = "urn:urdr:errors";
+
+/** Where in the query an error was raised. Lines and columns start at 1. */
+export interface SourceSpan {
+  moduleUri: string;
+  startLine: number;
+  startColumn: number;
+  endLine: number;
+  endColumn: number;
+}
+
+/**
+ * An error the server reported. `code` is the prefixed code, for example
+ * `err:XPST0003` or `urdr:RES0001`.
+ */
+export class UrdrError extends Error {
+  readonly code: string;
+  constructor(
+    readonly namespaceUri: string,
+    readonly prefix: string,
+    readonly localName: string,
+    message: string,
+    readonly span: SourceSpan | undefined,
+    /** True if the server closed the connection after this error. */
+    readonly fatal: boolean,
+  ) {
+    super(`${prefix}:${localName}: ${message}`);
+    this.name = "UrdrError";
+    this.code = `${prefix}:${localName}`;
+  }
+}
+
+/** The connection is closed or failed; pending requests end with this. */
+export class ConnectionClosedError extends Error {
+  constructor(message = "connection closed") {
+    super(message);
+    this.name = "ConnectionClosedError";
+  }
+}

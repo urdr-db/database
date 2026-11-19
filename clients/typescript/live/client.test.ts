@@ -1,0 +1,102 @@
+// The client against a live `urdr` server: TLS, SCRAM-SHA-256-PLUS login,
+// documents, queries and errors.
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { connect, UrdrError, type Client } from "../src/index.js";
+import { PASSWORD, cleanup, init, serve, type LiveServer } from "./server.js";
+
+const fixture = readFileSync(
+  fileURLToPath(new URL("../../../../testdata/fixtures/haller1_0001-0017.xml", import.meta.url)),
+);
+const context = { database: "dict", path: "haller/haller1_0001-0017.xml" };
+
+let server: LiveServer;
+let db: Client;
+
+before(async () => {
+  server = await serve(init());
+  db = await connect({ port: server.port, ca: server.ca, username: "admin", password: PASSWORD });
+});
+
+after(async () => {
+  db?.close();
+  await server?.stop();
+  if (server) cleanup(server.dataDir);
+});
+
+test("logs in with channel binding", () => {
+  assert.equal(db.user, "admin");
+  assert.equal(db.welcome?.authMechanisms[0], "SCRAM-SHA-256-PLUS");
+  assert.equal(db.sessionId.length, 16);
+});
+
+test("a wrong password is refused", async () => {
+  await assert.rejects(
+    connect({ port: server.port, ca: server.ca, username: "admin", password: "nope nope" }),
+    (e: unknown) => e instanceof UrdrError && e.code === "urdr:AUTH0001" && e.fatal,
+  );
+});
+
+test("an untrusted certificate is refused", async () => {
+  await assert.rejects(connect({ port: server.port, username: "admin", password: PASSWORD }));
+});
+
+test("stores, queries and fetches the Haller fixture", async () => {
+  await db.createDatabase("dict");
+  await db.createCollection("dict", "haller");
+  await db.storeDocument(context.database, context.path, fixture, { mode: "create" });
+
+  const values = await db.queryJson("//lemma[. = 'všemír']/ancestor::entry/@num", { context });
+  assert.deepEqual(values, ["1"]);
+
+  const fetched = await db.retrieveDocument(context.database, context.path);
+  assert.ok(Buffer.from(fetched).equals(fixture), "byte-exact round trip");
+});
+
+test("streams result items", async () => {
+  const kinds: string[] = [];
+  for await (const item of db.stream("//lemma[. = 'všemír']", { context })) {
+    kinds.push(item.kind);
+    assert.match(item.text(), /^<lemma[^>]*>všemír<\/lemma>$/);
+  }
+  assert.deepEqual(kinds, ["element"]);
+});
+
+test("errors carry codes and spans", async () => {
+  await assert.rejects(db.query("//lemma[", { context }), (e: unknown) => {
+    assert.ok(e instanceof UrdrError);
+    assert.equal(e.code, "err:XPST0003");
+    assert.equal(e.fatal, false);
+    assert.ok(e.span && e.span.startLine === 1);
+    return true;
+  });
+  await assert.rejects(
+    db.retrieveDocument("dict", "haller/missing.xml"),
+    (e: unknown) => e instanceof UrdrError && e.code === "urdr:RES0001",
+  );
+  await assert.rejects(
+    db.storeDocument("dict", "haller/bad.xml", "<a>"),
+    (e: unknown) => e instanceof UrdrError && e.code === "urdr:DOC0001",
+  );
+  // The connection survives request errors.
+  assert.deepEqual(await db.queryJson("//entry[@num = '1']/@num", { context }), ["1"]);
+});
+
+test("large documents travel in pieces", async () => {
+  const big = `<r>${"<x>všemír</x>".repeat(200_000)}</r>`;
+  const small = await connect({
+    port: server.port,
+    ca: server.ca,
+    username: "admin",
+    password: PASSWORD,
+    maxFrameSize: 64 * 1024,
+  });
+  try {
+    await small.storeDocument("dict", "haller/big.xml", big);
+    assert.equal(await small.retrieveDocumentText("dict", "haller/big.xml"), big);
+  } finally {
+    small.close();
+  }
+});
