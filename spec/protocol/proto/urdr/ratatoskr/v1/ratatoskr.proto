@@ -265,6 +265,10 @@ message Execute {
   // needs one).
   string context_database = 7;
   string context_path = 8;
+  // True to compile the query without running it and answer with its plan:
+  // one ResultItem of kind ATOMIC and type "xs:string" whose data is the
+  // plan as indented text, UTF-8 encoded. Nothing is read or changed.
+  bool explain = 9;
 }
 
 enum ItemKind {

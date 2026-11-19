@@ -1,0 +1,1 @@
+- `spec/protocol`: `Execute.explain` asks the server for a query's plan, as one `xs:string` item, instead of running it (P1-22, decision 56).

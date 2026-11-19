@@ -58,3 +58,4 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 53 | Rust client | A crate of its own, `urdr-client`, used by the shell and by Rust programs and tests |
 | 54 | Shell input | Anything typed is an XQuery query, run when a line ends with `;` outside brackets, strings, comments and prolog declarations; commands start with `\` (`\context`, `\store`, `\help`), like psql |
 | 55 | Shell line editor | `rustyline`, for history, completion and multi-line input; BSL-1.0 (its Windows dependencies) joins the license allowlist |
+| 56 | How clients get a query plan | A flag on `Execute`: the server plans the query without running it and answers with the plan as one `xs:string` item; the text is for people, not for parsing |
