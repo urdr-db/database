@@ -79,7 +79,7 @@ fn eval<'a>(op: &'a Op, focus: Option<Focus>, ctx: &'a DynamicContext) -> Items<
             test,
             predicates,
         } => match context_node(focus.as_ref(), span) {
-            Ok(n) => axis_step(&n, *axis, test, predicates, ctx),
+            Ok(n) => axis_step(&n, *axis, test, predicates, ctx, span),
             Err(e) => fail(e),
         },
         OpKind::Path { input, step } => path(input, step, focus, ctx, span),
@@ -205,11 +205,15 @@ fn axis_step<'a>(
     test: &'a NodeTest,
     predicates: &'a [Op],
     ctx: &'a DynamicContext,
+    span: Span,
 ) -> Items<'a> {
+    // Every node visited is a chance to stop: a cancelled or timed-out
+    // query ends here, whatever operator is pulling.
     let mut items: Items<'a> = Box::new(
         axis::axis(node, ax)
-            .filter(move |n| matches(n, test))
-            .map(|n| Ok(Item::Node(n))),
+            .map(move |n| ctx.interrupt.check(span).map(|()| n))
+            .filter(move |r| r.as_ref().is_ok_and(|n| matches(n, test)) || r.is_err())
+            .map(|r| r.map(Item::Node)),
     );
     for p in predicates {
         items = filter(items, p, ctx);
