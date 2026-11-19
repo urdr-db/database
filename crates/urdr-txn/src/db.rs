@@ -38,6 +38,9 @@ const CLOCK_STEP: u64 = 4096;
 /// The first clock value of a new database. Values 0 and 1 are status slot
 /// markers, never transaction IDs or commit timestamps.
 const CLOCK_START: u64 = 16;
+/// The commit timestamp of settled records: after "aborted" (1) and before
+/// every snapshot (the first sees timestamp 15).
+pub(crate) const SETTLED_TS: u64 = 2;
 
 const META_CLOCK: &[u8] = b"c";
 const META_ROOT_PREFIX: u8 = b'r';
@@ -502,17 +505,6 @@ impl<F: Fs + Clone> Database<F> {
             .collect()
     }
 
-    /// Commits `writer`, a transaction ID whose records were written
-    /// directly, without undo records: compaction's single writer.
-    pub(crate) async fn commit_writer(&self, writer: u64) -> Result<()> {
-        let cts = self.tick().await?;
-        self.commit_pending(cts);
-        self.set_outcome(writer, cts).await?;
-        self.trees().flush_log().await?;
-        self.commit_done(cts);
-        Ok(())
-    }
-
     /// Hands out the next clock value (a transaction ID or a commit
     /// timestamp). Values are reserved in the meta tree in steps, and a
     /// value is handed out only after its reservation is logged, so after a
@@ -553,6 +545,9 @@ impl<F: Fs + Clone> Database<F> {
     /// The recorded outcome of `txn`: [`STATUS_NONE`], [`STATUS_ABORTED`]
     /// or its commit timestamp.
     pub(crate) async fn outcome(&self, txn: u64) -> Result<u64> {
+        if txn == crate::vtree::SETTLED {
+            return Ok(SETTLED_TS);
+        }
         let page = self
             .inner
             .state

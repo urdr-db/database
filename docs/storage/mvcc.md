@@ -23,8 +23,20 @@ value is handed out only after its reservation is logged; after a crash
 the clock restarts above the last reservation, so an ID is never reused.
 
 **Records.** Every record of a versioned tree (`VTree`) starts with a
-17-byte header: a tombstone flag, the writer's transaction ID and a
-pointer to the undo record of the older version.
+17-byte header: a flag byte (bit 0: tombstone), the writer's transaction
+ID and a pointer to the undo record of the older version.
+
+**Settled records** (decision 76). A record that every snapshot sees, with
+no older version anyone could need, has a 1-byte header instead: the flag
+byte `0x80`, then the value. Its writer is taken to be transaction 0,
+which no transaction ever is (IDs start at 16) and whose commit
+timestamp is 2, before every snapshot, so reads, write conflicts, undo
+and garbage collection treat it like any record committed long ago. A
+writer that changes a settled record moves it to an undo record as usual
+(older writer 0, no older version) and writes a full header; rolling that
+writer back restores the 1-byte form. Compaction writes every record
+settled. With about 800,000 index entries per 10 MB of dictionary XML,
+the 16 bytes saved per record come to about 1.3 times the XML.
 
 **Undo pages** (page type 7). Each undo record holds the older version of
 one record: who changed it (`by_txn`), who wrote the older version, the
@@ -139,9 +151,8 @@ database with the same database ID. Every named tree is copied in key
 order, so its pages come out about 90% full (keys in order split near
 the end, see `btree.md`). A versioned tree (one opened through
 `VTree::named`, which records this in the meta tree) gets only the newest
-committed version of each record, read from one snapshot. Each record is
-written with a 17-byte header naming one writer transaction and no undo
-pointer, and that transaction commits once every record is in. Other
+committed version of each record, read from one snapshot, and writes it
+settled, with a 1-byte header (see Records). Other
 named trees (the catalog's ID counters, the path summary, the name
 dictionary) are copied byte for byte. The copy carries no old versions,
 undo pages or free pages, and its clock starts afresh.

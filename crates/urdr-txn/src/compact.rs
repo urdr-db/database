@@ -32,7 +32,7 @@ use urdr_wal::Wal;
 
 use crate::db::{DATA_FILE, Database, DbConfig};
 use crate::error::{Result, TxnError, corrupt};
-use crate::vtree::{VTree, Version};
+use crate::vtree::{SETTLED, VTree, Version};
 
 /// Marker file: the copy is complete and durable; the old log goes next.
 pub const COMPACT_READY: &str = "compact.ready";
@@ -230,9 +230,6 @@ impl<F: Fs + Clone> Database<F> {
         };
         let database_id = self.trees().buffers().backend().header().database_id;
         let copy = Database::create(fs, target, database_id, config).await?;
-        // Every versioned record of the copy is written by one transaction
-        // that commits at the end, so a copy cut short shows nothing.
-        let writer = copy.tick().await?;
         let snapshot = self.snapshot();
         for (name, root, versioned) in self.named_trees().await? {
             stats.trees += 1;
@@ -263,7 +260,7 @@ impl<F: Fs + Clone> Database<F> {
                     let stored = if versioned {
                         Version {
                             tombstone: false,
-                            writer,
+                            writer: SETTLED,
                             undo: 0,
                             value: v.clone(),
                         }
@@ -281,7 +278,6 @@ impl<F: Fs + Clone> Database<F> {
             }
         }
         drop(snapshot);
-        copy.commit_writer(writer).await?;
         copy.checkpoint().await?;
         stats.pages_after = copy.trees().buffers().backend().page_count();
         let mut names = vec![DATA_FILE.to_owned()];

@@ -157,6 +157,87 @@ fn compaction_keeps_newest_records_in_fewer_pages() {
     .unwrap();
 }
 
+/// A compacted record is settled: a 1-byte header (decision 76). Writers
+/// change and delete settled records like any other, a snapshot taken
+/// before still reads the settled value, and an abort restores it.
+#[test]
+fn settled_records_behave_like_old_commits() {
+    let sim = Sim::new(9);
+    let fs = sim.fs();
+    let h = sim.handle();
+    h.block_on(async {
+        let db = Database::create(&fs, Path::new(DIR), ID, config())
+            .await
+            .unwrap();
+        let a = VTree::named(&db, "a").await.unwrap();
+        let w = db.begin().await.unwrap();
+        for i in 0..50u32 {
+            a.put(&w, &i.to_be_bytes(), b"old").await.unwrap();
+        }
+        w.commit().await.unwrap();
+        db.compact_into(&fs, Path::new(COPY), config())
+            .await
+            .unwrap();
+        drop(db);
+        let db = Database::open(&fs, Path::new(DIR), config()).await.unwrap();
+        let a = VTree::named(&db, "a").await.unwrap();
+        // Each record is its 1-byte header and the value.
+        let mut raw = Vec::new();
+        a.tree()
+            .scan(db.trees(), b"", |_, v| {
+                raw.push(v.to_vec());
+                true
+            })
+            .await
+            .unwrap();
+        assert_eq!(raw.len(), 50);
+        assert!(raw.iter().all(|v| v == &[&[0x80u8][..], b"old"].concat()));
+
+        let before = db.snapshot();
+        let k = 7u32.to_be_bytes();
+        let w = db.begin().await.unwrap();
+        a.put(&w, &k, b"new").await.unwrap();
+        assert!(a.delete(&w, &8u32.to_be_bytes()).await.unwrap());
+        w.commit().await.unwrap();
+        let after = db.snapshot();
+        assert_eq!(
+            a.get(&db, &before, &k).await.unwrap(),
+            Some(b"old".to_vec())
+        );
+        assert_eq!(a.get(&db, &after, &k).await.unwrap(), Some(b"new".to_vec()));
+        assert_eq!(
+            a.get(&db, &before, &8u32.to_be_bytes()).await.unwrap(),
+            Some(b"old".to_vec())
+        );
+        assert_eq!(a.get(&db, &after, &8u32.to_be_bytes()).await.unwrap(), None);
+
+        // An abort puts the settled record back as it was.
+        let k = 9u32.to_be_bytes();
+        let w = db.begin().await.unwrap();
+        a.put(&w, &k, b"discarded").await.unwrap();
+        w.abort().await.unwrap();
+        let back = a.tree().get(db.trees(), &k).await.unwrap().unwrap();
+        assert_eq!(back, [&[0x80u8][..], b"old"].concat());
+
+        // A writer that started before another changed a settled record
+        // conflicts with it, as with any newer commit.
+        let late = db.begin().await.unwrap();
+        let w = db.begin().await.unwrap();
+        a.put(&w, &10u32.to_be_bytes(), b"first").await.unwrap();
+        w.commit().await.unwrap();
+        assert!(matches!(
+            a.put(&late, &10u32.to_be_bytes(), b"second").await,
+            Err(TxnError::WriteConflict)
+        ));
+        late.abort().await.unwrap();
+        drop((before, after));
+        db.checkpoint().await.unwrap();
+        let s = db.snapshot();
+        assert_eq!(a.range(&db, &s, b"", None).await.unwrap().len(), 49);
+    })
+    .unwrap();
+}
+
 #[test]
 fn compaction_waits_for_running_transactions() {
     let sim = Sim::new(8);

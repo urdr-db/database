@@ -11,11 +11,24 @@ use crate::pages::{STATUS_ABORTED, STATUS_NONE, u64_at};
 use crate::txn::{Snapshot, Txn};
 use crate::undo::{FLAG_ABSENT, FLAG_TOMBSTONE, UndoRecord};
 
-/// Bytes of version header in front of every stored value.
+/// Bytes of version header in front of a stored value, at most. A settled
+/// record has a 1-byte header instead (decision 76).
 pub const VERSION_HEADER: usize = 17;
 
-/// The newest version of a record, as stored in place:
-/// flags (1), writer (8), undo pointer (8), value.
+/// The writer of a *settled* record: one every snapshot sees and no
+/// snapshot needs an older version of. Transaction IDs start at 16, so no
+/// transaction has this ID; its commit timestamp is
+/// [`SETTLED_TS`](crate::db::SETTLED_TS), before every snapshot.
+pub(crate) const SETTLED: u64 = 0;
+
+/// Header flag of a settled record: the header is this one byte, and the
+/// value follows.
+pub(crate) const FLAG_SETTLED: u8 = 0x80;
+
+/// The newest version of a record, as stored in place: flags (1), writer
+/// (8), undo pointer (8), value; or, for a settled record (writer
+/// [`SETTLED`], no older version, not a deletion), the flag byte
+/// [`FLAG_SETTLED`] and the value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Version {
     pub(crate) tombstone: bool,
@@ -26,6 +39,12 @@ pub(crate) struct Version {
 
 impl Version {
     pub(crate) fn encode(&self) -> Vec<u8> {
+        if self.writer == SETTLED && self.undo == 0 && !self.tombstone {
+            let mut out = Vec::with_capacity(1 + self.value.len());
+            out.push(FLAG_SETTLED);
+            out.extend_from_slice(&self.value);
+            return out;
+        }
         let mut out = Vec::with_capacity(VERSION_HEADER + self.value.len());
         out.push(if self.tombstone { FLAG_TOMBSTONE } else { 0 });
         out.extend_from_slice(&self.writer.to_le_bytes());
@@ -35,6 +54,14 @@ impl Version {
     }
 
     pub(crate) fn decode(b: &[u8]) -> Result<Self> {
+        if b.first() == Some(&FLAG_SETTLED) {
+            return Ok(Self {
+                tombstone: false,
+                writer: SETTLED,
+                undo: 0,
+                value: b[1..].to_vec(),
+            });
+        }
         if b.len() < VERSION_HEADER || b[0] & !FLAG_TOMBSTONE != 0 {
             return Err(corrupt("record has no valid version header"));
         }
