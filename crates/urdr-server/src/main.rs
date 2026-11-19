@@ -81,12 +81,22 @@ enum Command {
     /// or input that is not a terminal, the statements run once and the
     /// shell exits with 1 at the first error.
     Shell(urdr_shell::ShellArgs),
+    /// Import a file or a folder of XML documents into a running server.
+    ///
+    /// A folder's .xml files are stored in COLLECTION and each sub-folder
+    /// becomes a sub-collection; documents that exist are replaced. The
+    /// password comes from URDR_PASSWORD or is asked for. Exits with 1 if
+    /// some files failed, listing them.
+    Import(urdr_shell::ImportArgs),
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     if let Command::Shell(args) = &cli.command {
         return ExitCode::from(u8::try_from(urdr_shell::main(args)).unwrap_or(2));
+    }
+    if let Command::Import(args) = &cli.command {
+        return ExitCode::from(u8::try_from(urdr_shell::import_main(args)).unwrap_or(2));
     }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
@@ -185,7 +195,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 Ok::<(), Box<dyn std::error::Error>>(())
             })
         }
-        Command::Shell(_) => Ok(()),
+        Command::Shell(_) | Command::Import(_) => Ok(()),
     }
 }
 

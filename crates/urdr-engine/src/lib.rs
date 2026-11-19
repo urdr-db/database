@@ -45,6 +45,7 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod import;
 mod keys;
 mod names;
 mod query;
@@ -54,6 +55,7 @@ mod vars;
 mod worker;
 
 pub use error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
+pub use import::ImportReport;
 pub use query::{
     CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest,
     SerializedItem, Value,

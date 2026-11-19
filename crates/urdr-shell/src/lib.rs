@@ -19,11 +19,12 @@ mod split;
 use std::io::{IsTerminal as _, Read as _};
 use std::path::PathBuf;
 
-use urdr_client::{Client, ClientError, ConnectOptions, Query, v1};
+use urdr_client::{Client, ClientError, ConnectOptions, ImportReport, Query, v1};
 
-/// Command-line options of `urdr shell`.
+/// How to reach and log in to the server, for `urdr shell` and
+/// `urdr import`. The password comes from `URDR_PASSWORD` or is asked for.
 #[derive(Clone, Debug, clap::Args)]
-pub struct ShellArgs {
+pub struct ConnectArgs {
     /// Server address, `host` or `host:port`.
     #[arg(long, short = 'H', default_value = "localhost:7878")]
     pub host: String,
@@ -37,6 +38,37 @@ pub struct ShellArgs {
     /// Name the server certificate must carry, if not the host's.
     #[arg(long)]
     pub server_name: Option<String>,
+}
+
+impl ConnectArgs {
+    /// Connects and logs in, asking for the password if needed.
+    fn connect(&self, client_name: &str) -> Result<(tokio::runtime::Runtime, Client), ClientError> {
+        let password = password(&self.user)?;
+        let mut options = ConnectOptions::new(&self.host, &self.user, &password);
+        options.client_name = client_name.into();
+        if let Some(ca) = &self.ca {
+            options.ca_pem = Some(
+                std::fs::read(ca)
+                    .map_err(|e| ClientError::Config(format!("{}: {e}", ca.display())))?,
+            );
+        }
+        if let Some(name) = &self.server_name {
+            options.server_name.clone_from(name);
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let client = runtime.block_on(Client::connect(&options))?;
+        Ok((runtime, client))
+    }
+}
+
+/// Command-line options of `urdr shell`.
+#[derive(Clone, Debug, clap::Args)]
+pub struct ShellArgs {
+    /// The server to connect to.
+    #[command(flatten)]
+    pub connect: ConnectArgs,
     /// Run these statements and exit (repeatable). Each is one query or
     /// command; a query needs no `;`.
     #[arg(long, short = 'c')]
@@ -174,21 +206,7 @@ fn start(args: &ShellArgs) -> Result<i32, ClientError> {
     })?;
     let one_shot =
         !args.command.is_empty() || args.file.is_some() || !std::io::stdin().is_terminal();
-    let password = password(&args.user)?;
-    let mut options = ConnectOptions::new(&args.host, &args.user, &password);
-    options.client_name = "urdr-shell".into();
-    if let Some(ca) = &args.ca {
-        options.ca_pem = Some(
-            std::fs::read(ca).map_err(|e| ClientError::Config(format!("{}: {e}", ca.display())))?,
-        );
-    }
-    if let Some(name) = &args.server_name {
-        options.server_name.clone_from(name);
-    }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let client = runtime.block_on(Client::connect(&options))?;
+    let (runtime, client) = args.connect.connect("urdr-shell")?;
     let mut shell = Shell {
         runtime,
         client,
@@ -224,6 +242,62 @@ fn start(args: &ShellArgs) -> Result<i32, ClientError> {
         statements.extend(split::split_script(&text));
     }
     Ok(run_script(&mut shell, &statements, &mut std::io::stdout()))
+}
+
+/// Command-line options of `urdr import`.
+#[derive(Clone, Debug, clap::Args)]
+pub struct ImportArgs {
+    /// The server to import into.
+    #[command(flatten)]
+    pub connect: ConnectArgs,
+    /// A file, or a folder whose `.xml` files are imported, with each
+    /// sub-folder as a sub-collection.
+    pub source: PathBuf,
+    /// The database.
+    pub database: String,
+    /// The collection to import into; created if it does not exist.
+    pub collection: String,
+}
+
+/// Runs `urdr import`; returns the process exit code: 0 if everything was
+/// imported, 1 if some files or folders failed, 2 if the import could
+/// not run.
+pub fn import_main(args: &ImportArgs) -> i32 {
+    let run = || -> Result<i32, ClientError> {
+        let (runtime, mut client) = args.connect.connect("urdr-import")?;
+        let report =
+            runtime.block_on(client.import(&args.source, &args.database, &args.collection))?;
+        print_report(&report, &mut std::io::stdout())?;
+        for (path, e) in &report.failed {
+            eprintln!("urdr import: {}: {e}", path.display());
+        }
+        let _ = runtime.block_on(client.close());
+        Ok(i32::from(!report.failed.is_empty()))
+    };
+    match run() {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("urdr import: {e}");
+            2
+        }
+    }
+}
+
+/// One line on what an import did.
+pub(crate) fn print_report(
+    report: &ImportReport,
+    out: &mut dyn std::io::Write,
+) -> std::io::Result<()> {
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    writeln!(
+        out,
+        "stored {}, created {}, skipped {}, {} failed",
+        plural(report.stored, "document", "documents"),
+        plural(report.collections, "collection", "collections"),
+        plural(report.skipped.len(), "file", "files"),
+        report.failed.len()
+    )
 }
 
 /// Runs statements in order and stops at the first error; returns the

@@ -60,6 +60,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "print a stored document, or save it to FILE",
     ),
     ("delete", "DB PATH", "delete a document"),
+    (
+        "import",
+        "SOURCE DB COLLECTION",
+        "store a file, or a folder's .xml files with sub-folders as sub-collections",
+    ),
     ("users", "", "list users with their roles and own grants"),
     ("roles", "", "list roles with their grants"),
     (
@@ -181,6 +186,17 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
             std::fs::write(file, data).map_err(|e| ClientError::Config(format!("{file}: {e}")))?;
         }
         ("delete", [d, p]) => rt.block_on(client.delete_document(d, p))?,
+        ("import", [source, d, c]) => {
+            let report = rt.block_on(client.import(std::path::Path::new(source), d, c))?;
+            crate::print_report(&report, out)?;
+            if let Some((path, e)) = report.failed.first() {
+                return Err(ClientError::Config(format!(
+                    "{} of the files or folders failed, the first {}: {e}",
+                    report.failed.len(),
+                    path.display()
+                )));
+            }
+        }
         ("users", []) => {
             for u in rt.block_on(client.list_users())? {
                 let grants: Vec<String> = u.grants.iter().map(ToString::to_string).collect();

@@ -229,3 +229,74 @@ fn scripts_queries_errors_and_users() {
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("urdr:AUTH0001"));
 }
+
+#[test]
+fn urdr_import_loads_a_folder() {
+    let (dir, data) = init();
+    let live = serve(&data);
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(src.join("haller")).unwrap();
+    std::fs::copy(FIXTURE, src.join("haller/haller1.xml")).unwrap();
+    std::fs::write(src.join("broken.xml"), "<r>").unwrap();
+    stdout(&shell(
+        &data,
+        live.port,
+        &["-c", r"\create-database dict"],
+        None,
+    ));
+
+    let import = |source: &Path| {
+        Command::new(BIN)
+            .arg("import")
+            .args(["--host", &format!("localhost:{}", live.port)])
+            .arg("--ca")
+            .arg(data.join("tls").join("server.crt"))
+            .arg(source)
+            .args(["dict", "lex"])
+            .env("URDR_PASSWORD", PASSWORD)
+            .output()
+            .unwrap()
+    };
+    // One file fails: exit code 1, the failure on stderr.
+    let o = import(&src);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout).trim(),
+        "stored 1 document, created 2 collections, skipped 0 files, 1 failed"
+    );
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("broken.xml") && err.contains("urdr:DOC0001"),
+        "{err}"
+    );
+
+    // The imported document answers queries.
+    let out = stdout(&shell(
+        &data,
+        live.port,
+        &[
+            "--format",
+            "json",
+            "-c",
+            r"\context dict lex/haller/haller1.xml",
+            "-c",
+            "//lemma[. = 'všemír']/ancestor::entry/@num",
+        ],
+        None,
+    ));
+    assert_eq!(out, "\"1\"\n");
+
+    // A clean folder: exit code 0; the same through the shell command.
+    std::fs::remove_file(src.join("broken.xml")).unwrap();
+    assert_eq!(import(&src).status.code(), Some(0));
+    let out = stdout(&shell(
+        &data,
+        live.port,
+        &["-c", &format!(r"\import {} dict lex", src.display())],
+        None,
+    ));
+    assert_eq!(
+        out.trim(),
+        "stored 1 document, created 0 collections, skipped 0 files, 0 failed"
+    );
+}
