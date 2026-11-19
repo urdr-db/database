@@ -1,0 +1,1 @@
+- `urdr-protocol`: fuzz target `frame_decoder` for the Ratatoskr frame decoder, run 10 minutes nightly; it checks that decoding never panics and that re-encoding is stable (P1-22).
