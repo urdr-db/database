@@ -126,13 +126,24 @@ fn run_model(ops: Vec<Op>) -> Result<(), String> {
                 }
             }
             // With every snapshot dropped, collection reclaims all but the
-            // page being written, and no deleted record is left.
+            // page being written.
             drop(held);
             db.collect_garbage().await.unwrap();
             let left = db.collect_garbage().await.unwrap().undo_pages_left;
             if left > 1 {
                 return Err(format!("{left} undo pages left with no reader"));
             }
+            // Move the undo tail on with changes elsewhere; then no deleted
+            // record of `t` is left.
+            let pad = VTree::named(&db, "pad").await.unwrap();
+            for i in 0..2u8 {
+                let w = db.begin().await.unwrap();
+                for k in 0..40u8 {
+                    pad.put(&w, &[k], &[i; 500]).await.unwrap();
+                }
+                w.commit().await.unwrap();
+            }
+            db.collect_garbage().await.unwrap();
             let mut raw = 0;
             t.tree()
                 .scan(db.trees(), b"", |_, _| {
@@ -141,8 +152,7 @@ fn run_model(ops: Vec<Op>) -> Result<(), String> {
                 })
                 .await
                 .unwrap();
-            // Tombstones on the last undo page may remain.
-            if raw > model.len() + 6 {
+            if raw != model.len() {
                 return Err(format!(
                     "{raw} stored records for {} live keys",
                     model.len()
