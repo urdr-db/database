@@ -70,3 +70,4 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 65 | Bulk import | `urdr import` goes through a running server like the shell, with the user's permissions; `.xml` files of a folder tree, sub-folders as sub-collections, existing documents replaced, links not followed; `Session::import` does the same for embedders |
 | 66 | Full-text index storage | Own inverted index in B+trees on the buffer manager, in the same transactions, log and version chains as the data; no Tantivy |
 | 67 | Full-text query interface | Function API first (`ft:search`, `ft:score`, `ft:snippet` with a search-box query syntax); W3C XQuery Full Text in Phase 3 on the same index |
+| 68 | Full-text timing | Basic search (terms, phrases, prefixes, folding, snippets: FT-01 to FT-03) in Phase 1; proximity, fuzzy, milestones and headword lemmas in Phase 2; W3C Full Text and lemmatized running text in Phase 3 |

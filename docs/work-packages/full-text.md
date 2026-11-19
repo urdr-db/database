@@ -10,7 +10,7 @@ This track runs across phases. Its first part is in Phase 1, because the diction
 | --- | --- | --- |
 | FT-D1 | What the full-text index is built on | Decided (decision 66): Urdr's own inverted index in B+trees on the buffer manager, versioned and logged like all other data; ranking and fuzzy matching built on it, reusing analysis and automaton crates where they fit |
 | FT-D2 | How queries ask for full text | Decided (decision 67): a function API first (`ft:search` and friends), the W3C XQuery Full Text syntax later on the same engine |
-| FT-D3 | When the first part ships | Pending; recommended: basic search in Phase 1, the rest in Phases 2 and 3 |
+| FT-D3 | When the first part ships | Decided (decision 68): basic search (FT-01 to FT-03) in Phase 1, the rest in Phases 2 and 3 |
 
 Settled earlier and binding here: analyzers per inherited `xml:lang` with Czech, Latin and English first; accent- and case-folding as in decision 43; Rust lemmatizer with pluggable word lists (decision 21); lemma search on headwords in Phase 2 and lemmatized full text in Phase 3 (decision 22); index rules match on namespace URI and local name (invariant 22); indexes change in the same transaction as the data (invariant 9).
 
