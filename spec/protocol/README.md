@@ -219,6 +219,8 @@ Every message below needs the `MANAGE_USERS` privilege, except `SetCredential` f
 | `urdr:AUTH0002` | Mechanism not offered | yes |
 | `urdr:CANC0001` | Request cancelled by the client | no |
 | `urdr:TIME0001` | Request exceeded its time limit | no |
+| `urdr:LIMT0001` | Query exceeded the server's memory limit | no |
+| `urdr:LIMT0002` | Query results exceeded the server's result-size limit; results already sent stand | no |
 | `urdr:RES0001` | Database, collection, document, user or role not found | no |
 | `urdr:RES0002` | Database, collection, document, user or role already exists | no |
 | `urdr:RES0003` | Invalid name or credential, or an attempt to change the built-in administrator | no |
