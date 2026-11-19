@@ -26,8 +26,11 @@ The built-in `admin` user has the built-in `admin` role, which allows everything
 | Create a database | `create-database` |
 | Drop a database | `manage` on the database |
 | Create or drop a collection | `manage` on the collection or above it |
-| Store, replace or delete a document | `write` on its collection or above |
-| Fetch a document | `read` on its collection or above |
+| Store, replace or delete a document or binary resource | `write` on its collection or above |
+| Fetch a document or binary resource | `read` on its collection or above |
+| List a collection's documents and binary resources | `read` on the collection or above |
+| List a database's collections | `manage` on the database, or `read` on at least one of its collections; only readable collections are listed |
+| List databases | nothing; only databases whose collections the user could list are shown |
 | Run a query with a context document | `read` on the document's collection or above |
 | Create, change or drop users and roles; grant and revoke | `manage-users` |
 | Change your own password | nothing |

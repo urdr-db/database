@@ -12,7 +12,7 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use urdr_catalog::{CatalogError, CollectionSettings};
+use urdr_catalog::{CatalogError, CollectionSettings, DocumentKind};
 use urdr_index::{IndexError, RangeIndexDef};
 use urdr_io::PoolFs;
 use urdr_nodestore::{NodeStoreError, OrdPath, StoredDocument};
@@ -40,6 +40,37 @@ pub enum StoreMode {
     /// Create the document, or replace it.
     #[default]
     Upsert,
+}
+
+/// Whether a stored resource is an XML document or a binary resource.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResourceKind {
+    /// An XML document.
+    Xml,
+    /// A binary resource: bytes kept as stored (architecture invariant 7).
+    Binary,
+}
+
+/// A document or binary resource in a collection, as
+/// [`crate::Session::list`] gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceInfo {
+    /// Its name in the collection.
+    pub name: String,
+    /// XML or binary.
+    pub kind: ResourceKind,
+    /// Size in bytes: as stored for XML, the content for binary.
+    pub size: u64,
+    /// When it was first stored, in microseconds since the Unix epoch.
+    pub created: i64,
+    /// When its content or name last changed, likewise.
+    pub changed: i64,
+}
+
+/// What [`Resources::resource`] found.
+pub(crate) enum Found {
+    Xml(Arc<StoredDocument>),
+    Binary(Vec<u8>),
 }
 
 /// Threads of the I/O pool shared by all databases.
@@ -107,6 +138,24 @@ pub(crate) struct Resources {
 
 fn not_found(what: &str, name: &str) -> EngineError {
     EngineError::new(ErrorCode::RES0001, format!("{what} {name:?} not found"))
+}
+
+/// Why an XML document could not be read: missing, or a binary resource.
+async fn not_xml(
+    ctx: &Ctx,
+    snapshot: &urdr_txn::Snapshot,
+    collection: &str,
+    name: &str,
+    path: &str,
+) -> EngineError {
+    match ctx.catalog.document(snapshot, collection, name).await {
+        Ok(Some(d)) if d.kind == DocumentKind::Binary => EngineError::new(
+            ErrorCode::RES0001,
+            format!("{path:?} is a binary resource, not an XML document"),
+        ),
+        Ok(_) => not_found("document", path),
+        Err(e) => catalog_error(e),
+    }
 }
 
 fn exists(what: &str, name: &str) -> EngineError {
@@ -433,6 +482,32 @@ impl Resources {
         mode: StoreMode,
         data: Vec<u8>,
     ) -> Result<(), EngineError> {
+        self.store(user, database, path, mode, data, DocumentKind::Xml)
+    }
+
+    /// Stores a binary resource (architecture invariant 7): any bytes,
+    /// kept as they are. Like [`Resources::store_document`] otherwise; a
+    /// binary resource and an XML document share one name space.
+    pub(crate) fn store_binary(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+        mode: StoreMode,
+        data: Vec<u8>,
+    ) -> Result<(), EngineError> {
+        self.store(user, database, path, mode, data, DocumentKind::Binary)
+    }
+
+    fn store(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+        mode: StoreMode,
+        data: Vec<u8>,
+        kind: DocumentKind,
+    ) -> Result<(), EngineError> {
         let (collection, name) = split_document(path)?;
         names::database(database)?;
         self.check(
@@ -461,10 +536,17 @@ impl Resources {
                     StoreMode::Replace if !present => return Err(not_found("document", &path)),
                     _ => {}
                 }
-                ctx.catalog
-                    .store_xml(txn, &collection, &name, &data)
-                    .await
-                    .map_err(catalog_error)?;
+                match kind {
+                    DocumentKind::Xml => {
+                        ctx.catalog.store_xml(txn, &collection, &name, &data).await
+                    }
+                    DocumentKind::Binary => {
+                        ctx.catalog
+                            .store_binary(txn, &collection, &name, &data)
+                            .await
+                    }
+                }
+                .map_err(catalog_error)?;
                 Ok(())
             }))
         })
@@ -490,11 +572,166 @@ impl Resources {
         self.call(database, move |ctx| {
             Box::pin(async move {
                 let snapshot = ctx.db.snapshot();
-                ctx.catalog
-                    .read_xml(&snapshot, &collection, &name)
-                    .await
+                match ctx.catalog.read_xml(&snapshot, &collection, &name).await {
+                    Ok(Some(doc)) => Ok(doc),
+                    Ok(None) => Err(not_xml(ctx, &snapshot, &collection, &name, &path).await),
+                    Err(e) => Err(catalog_error(e)),
+                }
+            })
+        })
+    }
+
+    /// A stored XML document or binary resource, whichever `path` names.
+    pub(crate) fn resource(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+    ) -> Result<Found, EngineError> {
+        let (collection, name) = split_document(path)?;
+        names::database(database)?;
+        self.check(
+            user,
+            &Action::Read {
+                database,
+                collection: &collection,
+            },
+        )?;
+        let path = path.to_owned();
+        self.call(database, move |ctx| {
+            Box::pin(async move {
+                let snapshot = ctx.db.snapshot();
+                let info = ctx.catalog.document(&snapshot, &collection, &name).await;
+                let kind = info
                     .map_err(catalog_error)?
-                    .ok_or_else(|| not_found("document", &path))
+                    .ok_or_else(|| not_found("document", &path))?
+                    .kind;
+                let found = match kind {
+                    DocumentKind::Xml => ctx
+                        .catalog
+                        .read_xml(&snapshot, &collection, &name)
+                        .await
+                        .map_err(catalog_error)?
+                        .map(Found::Xml),
+                    DocumentKind::Binary => ctx
+                        .catalog
+                        .read_binary(&snapshot, &collection, &name)
+                        .await
+                        .map_err(catalog_error)?
+                        .map(Found::Binary),
+                };
+                found.ok_or_else(|| not_found("document", &path))
+            })
+        })
+    }
+
+    /// The databases `user` can see: all of them for a user who may
+    /// manage them or read any of their collections.
+    pub(crate) fn databases(&self, user: &str) -> Result<Vec<String>, EngineError> {
+        let all: Vec<String> = self.lock().keys().cloned().collect();
+        let mut out = Vec::new();
+        for name in all {
+            // A database dropped meanwhile, or one with nothing to read,
+            // is left out.
+            if self.collections(user, &name).is_ok() {
+                out.push(name);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The paths of the collections of `database` that `user` may read,
+    /// in path order (a collection before the ones inside it).
+    ///
+    /// A user who may not manage the database and can read none of its
+    /// collections gets `urdr:PERM0001`, whether or not it exists, so the
+    /// answer does not reveal database names.
+    pub(crate) fn collections(
+        &self,
+        user: &str,
+        database: &str,
+    ) -> Result<Vec<String>, EngineError> {
+        names::database(database)?;
+        let manager = self.access.allowed(user, &Action::DropDatabase(database));
+        let denied = || {
+            self.check(user, &Action::DropDatabase(database))
+                .map(|()| Vec::new())
+        };
+        if !manager && self.database(database).is_err() {
+            return denied();
+        }
+        let all = self.call(database, move |ctx| {
+            Box::pin(async move {
+                let snapshot = ctx.db.snapshot();
+                let all = ctx.catalog.collections(&snapshot).await;
+                Ok(all
+                    .map_err(catalog_error)?
+                    .into_iter()
+                    .map(|c| c.name)
+                    .collect::<Vec<_>>())
+            })
+        })?;
+        let mut out: Vec<String> = all
+            .into_iter()
+            .filter(|c| {
+                self.access.allowed(
+                    user,
+                    &Action::Read {
+                        database,
+                        collection: c,
+                    },
+                )
+            })
+            .collect();
+        if out.is_empty() && !manager {
+            return denied();
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    /// The documents and binary resources directly in `collection`, by
+    /// name. Needs read access to it.
+    pub(crate) fn contents(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+    ) -> Result<Vec<ResourceInfo>, EngineError> {
+        names::path("collection", collection)?;
+        names::database(database)?;
+        self.check(
+            user,
+            &Action::Read {
+                database,
+                collection,
+            },
+        )?;
+        let collection = collection.to_owned();
+        self.call(database, move |ctx| {
+            Box::pin(async move {
+                let snapshot = ctx.db.snapshot();
+                let found = ctx.catalog.collection(&snapshot, &collection).await;
+                if found.map_err(catalog_error)?.is_none() {
+                    return Err(not_found("collection", &collection));
+                }
+                let docs = ctx.catalog.documents(&snapshot, &collection).await;
+                let mut out: Vec<ResourceInfo> = docs
+                    .map_err(catalog_error)?
+                    .into_iter()
+                    .map(|d| ResourceInfo {
+                        name: d.name,
+                        kind: match d.kind {
+                            DocumentKind::Xml => ResourceKind::Xml,
+                            DocumentKind::Binary => ResourceKind::Binary,
+                        },
+                        size: d.size,
+                        created: d.created,
+                        changed: d.changed,
+                    })
+                    .collect();
+                out.sort_by(|a, b| a.name.cmp(&b.name));
+                Ok(out)
             })
         })
     }
