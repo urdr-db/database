@@ -34,6 +34,7 @@ async fn start() -> TestServer {
             chunk_size: 64 << 10,
             ..Limits::default()
         },
+        http: None,
     };
     let server = Server::bind("127.0.0.1:0".parse().unwrap(), config, shared)
         .await

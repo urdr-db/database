@@ -53,10 +53,21 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     B: Backend,
 {
-    let upgrade = tokio::time::timeout(shared.limits.handshake_timeout, upgrade(&mut stream));
-    let Ok(Ok(Some(rest))) = upgrade.await else {
-        let _ = stream.shutdown().await;
-        return;
+    let upgrade = upgrade(&mut stream, shared.http.is_some());
+    let rest = match tokio::time::timeout(shared.limits.handshake_timeout, upgrade).await {
+        Ok(Ok(Outcome::WebSocket(rest))) => rest,
+        Ok(Ok(Outcome::Http(read))) => {
+            // Anything but the WebSocket path is the HTTP API (decision
+            // 74), which reads the request again from the start.
+            if let Some(http) = &shared.http {
+                http.serve(Rewind::new(read, stream)).await;
+            }
+            return;
+        }
+        _ => {
+            let _ = stream.shutdown().await;
+            return;
+        }
     };
     // The frame limit is checked by the frame reader, which answers with
     // `urdr:PROT0004`; the WebSocket limit only stops anything larger
@@ -81,10 +92,22 @@ where
     connection::serve_halves(reader, writer, ChannelBinding::None, shared).await;
 }
 
+/// How a connection's first request is answered.
+enum Outcome {
+    /// Upgraded to WebSocket; the bytes read past the request head.
+    WebSocket(Vec<u8>),
+    /// For the HTTP API; everything read so far.
+    Http(Vec<u8>),
+    /// Answered with an error, or closed.
+    Closed,
+}
+
 /// What a request head asks for.
 enum Head {
     /// A valid upgrade, with its `Sec-WebSocket-Key`.
     Upgrade(String),
+    /// Another path, for the HTTP API.
+    Http,
     /// Anything else: the status line and extra headers of the answer.
     Refuse(&'static str, &'static str),
 }
@@ -94,23 +117,29 @@ const UPGRADE_REQUIRED: Head = Head::Refuse(
     "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n",
 );
 
-/// Reads the request head and answers it. Returns the bytes read past the
-/// head after a successful upgrade, or `None` if the connection got an
-/// error response or closed.
-async fn upgrade<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) -> io::Result<Option<Vec<u8>>> {
+/// Reads the request head and answers it, unless it is for the HTTP API
+/// (`http`, if the server has one).
+async fn upgrade<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    http: bool,
+) -> io::Result<Outcome> {
     let mut buf = Vec::with_capacity(1024);
     let (head, used) = loop {
         let mut chunk = [0u8; 1024];
         let n = stream.read(&mut chunk).await?;
         if n == 0 {
-            return Ok(None);
+            return Ok(Outcome::Closed);
         }
         buf.extend_from_slice(&chunk[..n]);
         let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
         let mut request = httparse::Request::new(&mut headers);
         match request.parse(&buf) {
-            Ok(httparse::Status::Complete(used)) => break (check(&request), used),
+            Ok(httparse::Status::Complete(used)) => break (check(&request, http), used),
             Ok(httparse::Status::Partial) if buf.len() < MAX_HEAD => {}
+            // The HTTP API has its own limits and answers.
+            Ok(httparse::Status::Partial) | Err(_) if http && !is_websocket_path(&buf) => {
+                break (Head::Http, 0);
+            }
             Ok(httparse::Status::Partial) | Err(httparse::Error::TooManyHeaders) => {
                 break (Head::Refuse("431 Request Header Fields Too Large", ""), 0);
             }
@@ -129,25 +158,39 @@ async fn upgrade<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) -> io::Resul
             );
             stream.write_all(response.as_bytes()).await?;
             stream.flush().await?;
-            Ok(Some(buf.split_off(used)))
+            Ok(Outcome::WebSocket(buf.split_off(used)))
         }
+        Head::Http => Ok(Outcome::Http(buf)),
         Head::Refuse(status, headers) => {
             let response = format!(
                 "HTTP/1.1 {status}\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
             );
             stream.write_all(response.as_bytes()).await?;
             stream.flush().await?;
-            Ok(None)
+            Ok(Outcome::Closed)
         }
     }
 }
 
+/// Whether the request line in `buf` asks for the WebSocket path, as far
+/// as it has arrived.
+fn is_websocket_path(buf: &[u8]) -> bool {
+    let line = buf.split(|&b| b == b'\n').next().unwrap_or_default();
+    let target = line.split(|&b| b == b' ').nth(1).unwrap_or_default();
+    let path = target.split(|&b| b == b'?').next().unwrap_or_default();
+    path == PATH.as_bytes()
+}
+
 /// Decides how to answer a complete request head.
-fn check(request: &httparse::Request<'_, '_>) -> Head {
+fn check(request: &httparse::Request<'_, '_>, http: bool) -> Head {
     let path = request.path.unwrap_or_default();
     let path = path.split_once('?').map_or(path, |(p, _)| p);
     if path != PATH {
-        return Head::Refuse("404 Not Found", "");
+        return if http {
+            Head::Http
+        } else {
+            Head::Refuse("404 Not Found", "")
+        };
     }
     if request.method != Some("GET") {
         return Head::Refuse("405 Method Not Allowed", "Allow: GET\r\n");
@@ -172,6 +215,58 @@ fn check(request: &httparse::Request<'_, '_>) -> Head {
     match tokens("Sec-WebSocket-Key").as_slice() {
         [key] if upgrade && !key.is_empty() => Head::Upgrade((*key).to_owned()),
         _ => UPGRADE_REQUIRED,
+    }
+}
+
+/// A stream that first gives back bytes already read from it.
+struct Rewind<S> {
+    read: Vec<u8>,
+    at: usize,
+    inner: S,
+}
+
+impl<S> Rewind<S> {
+    fn new(read: Vec<u8>, inner: S) -> Self {
+        Self { read, at: 0, inner }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Rewind<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.at < self.read.len() {
+            let n = buf.remaining().min(self.read.len() - self.at);
+            let at = self.at;
+            buf.put_slice(&self.read[at..at + n]);
+            self.at += n;
+            if self.at == self.read.len() {
+                self.read = Vec::new();
+                self.at = 0;
+            }
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Rewind<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 

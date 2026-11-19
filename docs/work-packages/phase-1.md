@@ -72,6 +72,15 @@ These packages need no storage: the evaluator runs on in-memory trees first, so 
 - **Do:** codepoint, HTML ASCII case-insensitive and UCA collations with URI parameters (strength, alternate, numeric) on ICU4X; a Czech tailoring (`ch` after `h`); sort keys and accent- and case-folded keys for index use.
 - **Done when:** QT3 collation tests pass at 90%+; Czech ordering tests from the fixtures pass; folded keys make `vesmir` equal `VESMÍR`; sort keys order like the collation under a property test.
 
+### P1-07 Direct XML-to-JSON mapping
+- **Crate:** `urdr-xml-serialize`, with the function in `urdr-xq-exec` and the option in `urdr-http-api`. **Depends on:** P1-04, P1-05.
+- **Do:** the mapping of decision 76, which turns any XML into plain JSON objects with no XML strings in them, as a function `urdr:to-json($nodes, $options)`, as an output option for the engine and protocol, and as `?json=direct&arrays=sense,example` on `POST /v1/query`:
+  - an element is a member named by its prefixed name; attributes are `"@name"` members; an element with only text is a string; an empty element without attributes is `""`;
+  - repeated sibling elements of one name become an array, and so does every element named in `arrays`, even when it occurs once;
+  - mixed content keeps both forms: `"#text"` is the whole text, `"#content"` the parts in order, strings and objects: `<example>Vidím <hi>nebe</hi> plné hvězd.</example>` gives `{"example": {"#text": "Vidím nebe plné hvězd.", "#content": ["Vidím ", {"hi": "nebe"}, " plné hvězd."]}}`;
+  - values stay strings; whitespace-only text between elements, comments, processing instructions and namespace declarations are left out.
+- **Done when:** both fixtures map without a single XML string, and a dictionary entry's senses read as `entry.sense[0]` with `arrays=sense`; mixed content gives `#text` equal to the element's string value; documented with examples in `docs/http-api.md`.
+
 ## Data services lane
 
 Every package here is **review** (`urdr-txn`, `urdr-nodestore`).

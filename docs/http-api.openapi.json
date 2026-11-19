@@ -1,0 +1,663 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Urdr HTTP API",
+    "version": "1",
+    "license": {
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
+    },
+    "description": "Databases, collections, XML documents, binary resources and queries over HTTPS (work package P1-23, decision 75). See docs/http-api.md."
+  },
+  "servers": [
+    {
+      "url": "https://localhost:7878"
+    }
+  ],
+  "security": [
+    {
+      "basic": []
+    },
+    {
+      "bearer": []
+    }
+  ],
+  "paths": {
+    "/v1/tokens": {
+      "post": {
+        "operationId": "createToken",
+        "summary": "Trade a password for a one-hour token",
+        "security": [
+          {
+            "basic": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Token"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/tokens/current": {
+      "delete": {
+        "operationId": "deleteToken",
+        "summary": "End the token this request uses",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Ended."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/databases": {
+      "get": {
+        "operationId": "listDatabases",
+        "summary": "The databases the caller can see",
+        "responses": {
+          "200": {
+            "description": "Database names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "<databases><database name=\"dict\"/></databases>"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "406": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/databases/{database}": {
+      "parameters": [
+        {
+          "name": "database",
+          "in": "path",
+          "required": true,
+          "description": "Database name.",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "createDatabase",
+        "summary": "Create a database",
+        "responses": {
+          "201": {
+            "description": "Created."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "dropDatabase",
+        "summary": "Drop a database and everything in it",
+        "responses": {
+          "204": {
+            "description": "Dropped."
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/databases/{database}/collections": {
+      "parameters": [
+        {
+          "name": "database",
+          "in": "path",
+          "required": true,
+          "description": "Database name.",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listCollections",
+        "summary": "Every collection the caller may read, in path order",
+        "responses": {
+          "200": {
+            "description": "Collection paths.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "<collections><collection path=\"haller\"/></collections>"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "406": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/databases/{database}/collections/{path}": {
+      "parameters": [
+        {
+          "name": "database",
+          "in": "path",
+          "required": true,
+          "description": "Database name.",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "path",
+          "in": "path",
+          "required": true,
+          "description": "Collection path such as `haller/1750`; may contain `/`.",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listCollection",
+        "summary": "A collection's sub-collections and resources",
+        "responses": {
+          "200": {
+            "description": "The collection's contents.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Collection"
+                }
+              },
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "<collection path=\"haller\"><collection path=\"haller/1750\"/><resource name=\"1.xml\" kind=\"xml\" size=\"120\" created=\"2026-11-19T23:40:49.123456Z\" changed=\"2026-11-19T23:40:49.123456Z\"/></collection>"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "406": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "operationId": "createCollection",
+        "summary": "Create a collection; its parent must exist",
+        "responses": {
+          "201": {
+            "description": "Created."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "dropCollection",
+        "summary": "Drop a collection and everything in it",
+        "responses": {
+          "204": {
+            "description": "Dropped."
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/databases/{database}/documents/{path}": {
+      "parameters": [
+        {
+          "name": "database",
+          "in": "path",
+          "required": true,
+          "description": "Database name.",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "path",
+          "in": "path",
+          "required": true,
+          "description": "Document path such as `haller/1.xml`: collection path, then name; may contain `/`.",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "retrieve",
+        "summary": "Fetch an XML document or binary resource",
+        "responses": {
+          "200": {
+            "description": "As stored: XML as application/xml, binary as application/octet-stream.",
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "application/octet-stream"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "operationId": "store",
+        "summary": "Store an XML document (XML content type) or a binary resource (any other)",
+        "parameters": [
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "description": "`create` fails if it exists, `replace` if it does not; `upsert` (the default) does either.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "create",
+                "replace",
+                "upsert"
+              ],
+              "default": "upsert"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/xml": {
+              "schema": {
+                "type": "string"
+              }
+            },
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "contentMediaType": "application/octet-stream"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Stored."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteResource",
+        "summary": "Delete an XML document or binary resource",
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/query": {
+      "post": {
+        "operationId": "query",
+        "summary": "Run an XQuery or XPath query",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Query"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The result items: a JSON array, or one XML document wrapping them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array"
+                }
+              },
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "<r:results xmlns:r=\"urn:urdr:results\"><r:item kind=\"element\"><lemma>všemír</lemma></r:item><r:item kind=\"atomic\" type=\"xs:integer\">3</r:item></r:results>"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "406": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "basic": {
+        "type": "http",
+        "scheme": "basic"
+      },
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "An error, with its code.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "examples": [
+              "urdr:RES0001"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "Token": {
+        "type": "object",
+        "required": [
+          "token",
+          "expires_in"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "expires_in": {
+            "type": "integer",
+            "description": "Seconds."
+          }
+        }
+      },
+      "Collection": {
+        "type": "object",
+        "required": [
+          "path",
+          "collections",
+          "resources"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Resource"
+            }
+          }
+        }
+      },
+      "Resource": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "size",
+          "created",
+          "changed"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "xml",
+              "binary"
+            ]
+          },
+          "size": {
+            "type": "integer"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "changed": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Query": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string",
+            "enum": [
+              "xquery",
+              "xpath"
+            ],
+            "default": "xquery"
+          },
+          "context": {
+            "type": "object",
+            "required": [
+              "database",
+              "path"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "database": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            }
+          },
+          "variables": {
+            "type": "object",
+            "description": "External variables by name (`word` or `Q{uri}word`): a string, number, boolean, array (a sequence), null (the empty sequence), {\"type\": \"xs:date\", \"value\": \"…\"}, {\"xml\": \"…\"} or {\"json\": \"…\"}."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0 for no limit."
+          }
+        }
+      }
+    }
+  }
+}

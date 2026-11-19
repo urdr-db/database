@@ -54,6 +54,7 @@ async fn start() -> TestServer {
             max_frame_size: MAX_FRAME,
             ..Limits::default()
         },
+        http: None,
     };
     let server = Server::bind("127.0.0.1:0".parse().unwrap(), config, shared)
         .await

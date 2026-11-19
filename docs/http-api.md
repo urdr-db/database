@@ -1,0 +1,116 @@
+# HTTP API
+
+`urdr serve` answers a REST-style API under `/v1` on its TLS port, next to the WebSocket path `/ratatoskr` (work package P1-23, decision 75). It is for scripts, `curl` and languages without a Urdr driver (decision 13). The routes are described in [`http-api.openapi.json`](http-api.openapi.json) (OpenAPI 3.1); a test checks that it matches the routes the server serves.
+
+> Pre-alpha. The API may change until 1.0. Queries run on the evaluator as far as it goes; unsupported constructs answer `urdr:NIMP0001` with status `501`.
+
+## Logging in
+
+Every request needs a user, sent in one of two ways:
+
+- **HTTP Basic:** `Authorization: Basic base64(user:password)`. TLS protects the password on the way, and the server checks it against the stored SCRAM credential (`docs/security/authentication.md`). Each check costs some milliseconds of CPU.
+- **A token:** `POST /v1/tokens` with Basic returns `{"token": "…", "expires_in": 3600}`. Send it as `Authorization: Bearer …` for an hour. Tokens live in the server's memory only. A restart, or `DELETE /v1/tokens/current` with the token, ends them.
+
+A missing or wrong login gets `401` with `WWW-Authenticate: Basic`. What a user may do is the same as over the wire protocol (`docs/security/permissions.md`). A refusal is `403`.
+
+```sh
+# With the self-signed certificate of `urdr init --self-signed`:
+CA=urdr-data/tls/server.crt
+curl --cacert $CA -u admin https://localhost:7878/v1/databases
+TOKEN=$(curl -s --cacert $CA -u admin -X POST https://localhost:7878/v1/tokens | jq -r .token)
+curl --cacert $CA -H "Authorization: Bearer $TOKEN" https://localhost:7878/v1/databases
+```
+
+## Routes
+
+| Method and path | Does | Success |
+| --- | --- | --- |
+| `POST /v1/tokens` | Make a token (Basic only) | `201`, JSON |
+| `DELETE /v1/tokens/current` | End the token of this request | `204` |
+| `GET /v1/databases` | Databases the user can see | `200`, list |
+| `PUT /v1/databases/{database}` | Create a database | `201` |
+| `DELETE /v1/databases/{database}` | Drop it, with everything in it | `204` |
+| `GET /v1/databases/{database}/collections` | All collections the user may read, in path order | `200`, list |
+| `GET /v1/databases/{database}/collections/{path}` | A collection's sub-collections and resources | `200` |
+| `PUT /v1/databases/{database}/collections/{path}` | Create a collection (its parent must exist) | `201` |
+| `DELETE /v1/databases/{database}/collections/{path}` | Drop it, with everything in it | `204` |
+| `GET /v1/databases/{database}/documents/{path}` | Fetch an XML document or binary resource | `200` |
+| `PUT /v1/databases/{database}/documents/{path}` | Store one | `204` |
+| `DELETE /v1/databases/{database}/documents/{path}` | Delete one | `204` |
+| `POST /v1/query` | Run a query | `200` |
+
+`{path}` may contain `/`: `haller/1750` is a collection, `haller/1750/12.xml` a document in it.
+
+**Storing.** A request body with an XML content type (`application/xml`, `text/xml` or any `…+xml`) is stored as an XML document. It must be well-formed, or the answer is `400` with `urdr:DOC0001`. Any other content type stores a binary resource, kept byte for byte. Documents and binary resources share one name space in a collection. `?mode=create` fails with `409` if the name exists; `?mode=replace` fails with `404` if it does not; the default, `upsert`, does either. Bodies may be as large as the server's document limit (512 MiB).
+
+**Fetching.** An XML document comes back as `application/xml`, as stored in the sense of architecture invariant 21; a binary resource as `application/octet-stream`.
+
+**Listings** answer in JSON, or in XML with `Accept: application/xml`:
+
+```json
+{"path": "haller",
+ "collections": ["haller/1750"],
+ "resources": [{"name": "1.xml", "kind": "xml", "size": 120,
+                "created": "2026-11-19T23:40:49.123456Z", "changed": "2026-11-19T23:40:49.123456Z"}]}
+```
+
+```xml
+<collection path="haller"><collection path="haller/1750"/><resource name="1.xml" kind="xml" size="120" created="…" changed="…"/></collection>
+```
+
+## Queries
+
+`POST /v1/query` takes a JSON body:
+
+```json
+{"query": "declare variable $word external; //lemma[. = $word]/ancestor::entry/@num",
+ "language": "xquery",
+ "context": {"database": "dict", "path": "haller/1.xml"},
+ "variables": {"word": "všemír"},
+ "timeout_ms": 5000}
+```
+
+Only `query` is required. `language` is `xquery` (the default) or `xpath`. `context` names the document that is the initial context item. `variables` binds external variables by local name, or `Q{uri}name`. A value can be:
+- a string, number or boolean;
+- an array, which is a sequence;
+- `null`, which is the empty sequence;
+- `{"type": "xs:date", "value": "2026-11-19"}` for another atomic type;
+- `{"xml": "<a/>"}` for a document;
+- `{"json": "…"}` for parsed JSON.
+
+User input belongs in variables, never in the query text.
+
+The answer depends on `Accept`:
+
+- **JSON** (the default, `application/json`) is a JSON array with one member per result item, each serialized with the JSON output method: `["1"]`, `[1, "x", true]`. An element or document is a string of its XML until the direct mapping of decision 76 arrives (P1-07).
+- **XML** (`application/xml`) is one well-formed document, whatever the query returns. Each item is wrapped in an `item` element in the namespace `urn:urdr:results`. Its `kind` says what the item is. Atomic values also carry `type`.
+
+  ```xml
+  <r:results xmlns:r="urn:urdr:results">
+    <r:item kind="element"><lemma>všemír</lemma></r:item>
+    <r:item kind="attribute">1</r:item>
+    <r:item kind="atomic" type="xs:integer">3</r:item>
+  </r:results>
+  ```
+
+  Elements, documents (without their XML declaration), text, comments and processing instructions are written as they are. Attributes give their value. Atomic values, maps and arrays become escaped text.
+
+The whole result is computed before the answer starts, under the server's memory and result-size limits (`docs/server.md`, "Limits").
+
+## Errors
+
+Errors answer with a status and a JSON body: `{"code": "urdr:RES0001", "message": "…"}`.
+
+| Status | Codes |
+| --- | --- |
+| `400` | query errors (`err:…`), `urdr:RES0003` (bad name), `urdr:DOC0001` (not well-formed), `urdr:HTTP0001` (bad request) |
+| `401` | `urdr:AUTH0001`: no or wrong login |
+| `403` | `urdr:PERM0001` |
+| `404` | `urdr:RES0001`, `urdr:HTTP0003` (no such route) |
+| `406` | `urdr:HTTP0002`: neither JSON nor XML is acceptable |
+| `409` | `urdr:RES0002` |
+| `413` | the request body is larger than the server accepts |
+| `422` | `urdr:LIMT0001`, `urdr:LIMT0002`: the query hit a server limit |
+| `500` | `urdr:STOR0001` |
+| `501` | `urdr:NIMP0001` |
+| `504` | `urdr:TIME0001`: the query ran out of time |

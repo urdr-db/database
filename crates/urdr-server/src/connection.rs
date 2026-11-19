@@ -63,6 +63,9 @@ pub struct Shared<B> {
     pub login_secret: Vec<u8>,
     /// Limits.
     pub limits: Limits,
+    /// The HTTP API, answered on every path but the WebSocket one
+    /// (decision 75); `None` answers those with `404`.
+    pub http: Option<urdr_http_api::HttpService>,
 }
 
 impl<B> std::fmt::Debug for Shared<B> {
