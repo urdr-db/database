@@ -1,0 +1,1 @@
+- `urdr-security`: `scram::verify_password` checks a clear-text password against a stored SCRAM credential, for HTTP Basic authentication (P1-23, decision 75).
