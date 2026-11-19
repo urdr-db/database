@@ -1,0 +1,299 @@
+//! WebSocket transport for browsers (spec/protocol §1 "WebSocket",
+//! decision 60).
+//!
+//! A TLS connection that did not choose the `ratatoskr/1` ALPN id speaks
+//! HTTP/1.1. [`serve`] reads one request head: `GET /ratatoskr` with a
+//! WebSocket upgrade for subprotocol `ratatoskr.v1` is answered with `101`
+//! and becomes a Ratatoskr session; anything else gets a short error
+//! response and the connection closes.
+//!
+//! After the upgrade each binary message carries exactly one frame,
+//! length prefix included. [`WsRead`] checks that and hands the bytes to
+//! the same frame reader as TCP, so a malformed message ends the session
+//! with `urdr:PROT0002`. [`WsWrite`] cuts the writer's byte stream back
+//! into frames and sends each as one binary message.
+
+use std::io;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, ready};
+
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt as _, StreamExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::error::{CapacityError, Error as WsError};
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+use tokio_tungstenite::tungstenite::{Bytes, Message};
+use urdr_security::scram::ChannelBinding;
+
+use crate::backend::Backend;
+use crate::connection::{self, Shared};
+
+/// The path of the WebSocket endpoint.
+pub const PATH: &str = "/ratatoskr";
+
+/// The WebSocket subprotocol of Ratatoskr 1.
+pub const SUBPROTOCOL: &str = "ratatoskr.v1";
+
+/// Longest request head the server reads, in bytes.
+const MAX_HEAD: usize = 8 << 10;
+
+/// Most headers a request head may have.
+const MAX_HEADERS: usize = 64;
+
+/// Bytes of a frame before its payload: length prefix and header.
+const FRAME_OVERHEAD: usize = 4 + 6;
+
+/// Serves one HTTP/1.1 connection: the WebSocket upgrade, then the
+/// Ratatoskr session over it.
+pub(crate) async fn serve<S, B>(mut stream: S, shared: Arc<Shared<B>>)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    B: Backend,
+{
+    let upgrade = tokio::time::timeout(shared.limits.handshake_timeout, upgrade(&mut stream));
+    let Ok(Ok(Some(rest))) = upgrade.await else {
+        let _ = stream.shutdown().await;
+        return;
+    };
+    // The frame limit is checked by the frame reader, which answers with
+    // `urdr:PROT0004`; the WebSocket limit only stops anything larger
+    // from being buffered first.
+    let limit = shared.limits.max_frame_size as usize + FRAME_OVERHEAD;
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(limit))
+        .max_frame_size(Some(limit));
+    let ws = WebSocketStream::from_partially_read(stream, rest, Role::Server, Some(config)).await;
+    let (sink, stream) = ws.split();
+    let reader = WsRead {
+        inner: stream,
+        pending: Bytes::new(),
+        done: false,
+    };
+    let writer = WsWrite {
+        inner: sink,
+        buf: Vec::new(),
+    };
+    // A browser cannot reach TLS keying material, so there is no channel
+    // binding and the server offers plain `SCRAM-SHA-256`.
+    connection::serve_halves(reader, writer, ChannelBinding::None, shared).await;
+}
+
+/// What a request head asks for.
+enum Head {
+    /// A valid upgrade, with its `Sec-WebSocket-Key`.
+    Upgrade(String),
+    /// Anything else: the status line and extra headers of the answer.
+    Refuse(&'static str, &'static str),
+}
+
+const UPGRADE_REQUIRED: Head = Head::Refuse(
+    "426 Upgrade Required",
+    "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n",
+);
+
+/// Reads the request head and answers it. Returns the bytes read past the
+/// head after a successful upgrade, or `None` if the connection got an
+/// error response or closed.
+async fn upgrade<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) -> io::Result<Option<Vec<u8>>> {
+    let mut buf = Vec::with_capacity(1024);
+    let (head, used) = loop {
+        let mut chunk = [0u8; 1024];
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(None);
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
+        let mut request = httparse::Request::new(&mut headers);
+        match request.parse(&buf) {
+            Ok(httparse::Status::Complete(used)) => break (check(&request), used),
+            Ok(httparse::Status::Partial) if buf.len() < MAX_HEAD => {}
+            Ok(httparse::Status::Partial) | Err(httparse::Error::TooManyHeaders) => {
+                break (Head::Refuse("431 Request Header Fields Too Large", ""), 0);
+            }
+            Err(_) => break (Head::Refuse("400 Bad Request", ""), 0),
+        }
+    };
+    match head {
+        Head::Upgrade(key) => {
+            let response = format!(
+                "HTTP/1.1 101 Switching Protocols\r\n\
+                 Upgrade: websocket\r\n\
+                 Connection: Upgrade\r\n\
+                 Sec-WebSocket-Accept: {}\r\n\
+                 Sec-WebSocket-Protocol: {SUBPROTOCOL}\r\n\r\n",
+                derive_accept_key(key.as_bytes())
+            );
+            stream.write_all(response.as_bytes()).await?;
+            stream.flush().await?;
+            Ok(Some(buf.split_off(used)))
+        }
+        Head::Refuse(status, headers) => {
+            let response = format!(
+                "HTTP/1.1 {status}\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(response.as_bytes()).await?;
+            stream.flush().await?;
+            Ok(None)
+        }
+    }
+}
+
+/// Decides how to answer a complete request head.
+fn check(request: &httparse::Request<'_, '_>) -> Head {
+    let path = request.path.unwrap_or_default();
+    let path = path.split_once('?').map_or(path, |(p, _)| p);
+    if path != PATH {
+        return Head::Refuse("404 Not Found", "");
+    }
+    if request.method != Some("GET") {
+        return Head::Refuse("405 Method Not Allowed", "Allow: GET\r\n");
+    }
+    // All values of a header, split at commas and trimmed.
+    let tokens = |name: &str| {
+        request
+            .headers
+            .iter()
+            .filter(|h| h.name.eq_ignore_ascii_case(name))
+            .filter_map(|h| std::str::from_utf8(h.value).ok())
+            .flat_map(|v| v.split(','))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+    };
+    let has = |name: &str, token: &str| tokens(name).iter().any(|t| t.eq_ignore_ascii_case(token));
+    let upgrade = request.version == Some(1)
+        && has("Upgrade", "websocket")
+        && has("Connection", "upgrade")
+        && has("Sec-WebSocket-Version", "13")
+        && tokens("Sec-WebSocket-Protocol").contains(&SUBPROTOCOL);
+    match tokens("Sec-WebSocket-Key").as_slice() {
+        [key] if upgrade && !key.is_empty() => Head::Upgrade((*key).to_owned()),
+        _ => UPGRADE_REQUIRED,
+    }
+}
+
+fn malformed(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what.to_owned())
+}
+
+/// The length of the first frame in `buf`, prefix included, if all of
+/// it is there.
+fn whole_frame(buf: &[u8]) -> Option<usize> {
+    let prefix: [u8; 4] = buf.get(..4)?.try_into().ok()?;
+    let total = 4 + u32::from_be_bytes(prefix) as usize;
+    (buf.len() >= total).then_some(total)
+}
+
+/// The client's messages as one byte stream of frames.
+struct WsRead<S> {
+    inner: SplitStream<WebSocketStream<S>>,
+    /// The rest of the current message.
+    pending: Bytes,
+    /// The client closed the WebSocket.
+    done: bool,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for WsRead<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = &mut *self;
+        loop {
+            if !this.pending.is_empty() {
+                let n = this.pending.len().min(buf.remaining());
+                buf.put_slice(&this.pending.split_to(n));
+                return Poll::Ready(Ok(()));
+            }
+            if this.done {
+                return Poll::Ready(Ok(()));
+            }
+            match ready!(this.inner.poll_next_unpin(cx)) {
+                None | Some(Ok(Message::Close(_))) => this.done = true,
+                Some(Ok(Message::Binary(message))) => {
+                    if whole_frame(&message) != Some(message.len()) {
+                        return Poll::Ready(Err(malformed(
+                            "a WebSocket message must hold exactly one frame",
+                        )));
+                    }
+                    this.pending = message;
+                }
+                Some(Ok(Message::Text(_))) => {
+                    return Poll::Ready(Err(malformed("text WebSocket message")));
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+                Some(Err(WsError::Capacity(CapacityError::MessageTooLong { size, .. }))) => {
+                    // Too large to buffer: hand on a length prefix of that
+                    // size, which the frame reader refuses with
+                    // `urdr:PROT0004` as it would on TCP.
+                    let length = u32::try_from(size.saturating_sub(4)).unwrap_or(u32::MAX);
+                    this.pending = Bytes::copy_from_slice(&length.to_be_bytes());
+                }
+                Some(Err(e)) => return Poll::Ready(Err(io::Error::other(e))),
+            }
+        }
+    }
+}
+
+/// Sends the writer's frames, one binary message each.
+struct WsWrite<S> {
+    inner: SplitSink<WebSocketStream<S>, Message>,
+    /// Bytes written but not yet sent; at most one frame in practice,
+    /// since the connection writes whole frames.
+    buf: Vec<u8>,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> WsWrite<S> {
+    /// Hands every whole frame in the buffer to the WebSocket.
+    fn poll_send_frames(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        while let Some(total) = whole_frame(&self.buf) {
+            ready!(self.inner.poll_ready_unpin(cx)).map_err(io::Error::other)?;
+            let rest = self.buf.split_off(total);
+            let frame = std::mem::replace(&mut self.buf, rest);
+            self.inner
+                .start_send_unpin(Message::Binary(frame.into()))
+                .map_err(io::Error::other)?;
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for WsWrite<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        ready!(self.poll_send_frames(cx))?;
+        self.buf.extend_from_slice(data);
+        Poll::Ready(Ok(data.len()))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        ready!(self.poll_send_frames(cx))?;
+        self.inner.poll_flush_unpin(cx).map_err(io::Error::other)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        ready!(self.as_mut().poll_flush(cx))?;
+        self.inner.poll_close_unpin(cx).map_err(io::Error::other)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_frames() {
+        assert_eq!(whole_frame(&[]), None);
+        assert_eq!(whole_frame(&[0, 0, 0]), None);
+        assert_eq!(whole_frame(&[0, 0, 0, 2, 9]), None);
+        assert_eq!(whole_frame(&[0, 0, 0, 2, 9, 9]), Some(6));
+        assert_eq!(whole_frame(&[0, 0, 0, 2, 9, 9, 1]), Some(6));
+    }
+}

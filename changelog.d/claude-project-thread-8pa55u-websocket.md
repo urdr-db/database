@@ -1,0 +1,1 @@
+- `urdr-server`: browsers can connect over WebSocket on the Ratatoskr port (`wss://HOST:7878/ratatoskr`, subprotocol `ratatoskr.v1`), chosen by ALPN in the TLS handshake (P1-22, decision 60).

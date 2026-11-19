@@ -277,6 +277,24 @@ where
     B: Backend,
 {
     let (read_half, write_half) = tokio::io::split(stream);
+    serve_halves(read_half, write_half, binding, shared).await;
+}
+
+/// Like [`serve_connection`], with the two directions of the connection
+/// given separately. The reader yields the client's frames as bytes; a
+/// read error is a malformed stream (`urdr:PROT0002`). The writer receives
+/// whole frames, one `write_all` each, and is flushed when the queue runs
+/// empty.
+pub(crate) async fn serve_halves<R, W, B>(
+    read_half: R,
+    write_half: W,
+    binding: ChannelBinding,
+    shared: Arc<Shared<B>>,
+) where
+    R: AsyncRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send + 'static,
+    B: Backend,
+{
     let peer_max = Arc::new(AtomicU32::new(HANDSHAKE_MAX_FRAME_SIZE));
     let (tx, rx) = mpsc::channel(shared.limits.write_queue.max(1));
     let writer = tokio::spawn(write_frames(write_half, rx, Arc::clone(&peer_max)));
