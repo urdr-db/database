@@ -19,7 +19,9 @@ const SLOW: &str = ".//*//*//*//*//*//*";
 
 fn setup() -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
-    let session = Engine::open(dir.path()).unwrap().session("admin");
+    let session = Engine::open(dir.path(), admin_only())
+        .unwrap()
+        .session("admin");
     session.create_database("dict").unwrap();
     session.create_collection("dict", "haller").unwrap();
     session
@@ -95,4 +97,9 @@ fn cancel_stops_a_running_query() {
         "{:?}",
         started.elapsed()
     );
+}
+
+fn admin_only() -> std::sync::Arc<urdr_engine::AccessControl> {
+    let admin = urdr_engine::ScramCredential::new("admin password", 4096).unwrap();
+    std::sync::Arc::new(urdr_engine::AccessControl::in_memory(admin))
 }

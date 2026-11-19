@@ -17,10 +17,10 @@ use urdr_engine::{
 };
 use urdr_protocol::v1;
 use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, Message};
+use urdr_security::access::AccessControl;
 use urdr_security::scram::{
     ChannelBinding, ScramClient, ScramCredential, TLS_EXPORTER_LABEL, TLS_EXPORTER_LEN,
 };
-use urdr_security::users::UserDirectory;
 use urdr_server::backend::ItemStream;
 use urdr_server::{Backend, Limits, Server, Shared, tls};
 
@@ -102,9 +102,14 @@ async fn start() -> TestServer {
     std::fs::write(&cert_path, &cert_pem).unwrap();
     std::fs::write(&key_path, &key_pem).unwrap();
     let config = tls::server_config(&cert_path, &key_path).unwrap();
+    let users = Arc::new(AccessControl::in_memory(
+        ScramCredential::new(PASSWORD, 4096).unwrap(),
+    ));
     let shared = Shared {
-        backend: Arc::new(TestBackend(Engine::open(dir.path().join("db")).unwrap())),
-        users: UserDirectory::with_admin(ScramCredential::new(PASSWORD, 4096).unwrap()),
+        backend: Arc::new(TestBackend(
+            Engine::open(dir.path().join("db"), users.clone()).unwrap(),
+        )),
+        users,
         login_secret: vec![1; 32],
         limits: Limits {
             chunk_size: 64 << 10,

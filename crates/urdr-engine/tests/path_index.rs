@@ -61,7 +61,9 @@ fn in_memory(xml: &[u8], q: &str) -> Vec<String> {
 #[test]
 fn indexed_queries_match_in_memory_walks() {
     let dir = tempfile::tempdir().unwrap();
-    let session = Engine::open(dir.path()).unwrap().session("admin");
+    let session = Engine::open(dir.path(), admin_only())
+        .unwrap()
+        .session("admin");
     session.create_database("d").unwrap();
     session.create_collection("d", "c").unwrap();
     for (name, file) in FIXTURES {
@@ -92,4 +94,9 @@ fn indexed_queries_match_in_memory_walks() {
             assert_eq!(got, want, "{q} on {name}");
         }
     }
+}
+
+fn admin_only() -> std::sync::Arc<urdr_engine::AccessControl> {
+    let admin = urdr_engine::ScramCredential::new("admin password", 4096).unwrap();
+    std::sync::Arc::new(urdr_engine::AccessControl::in_memory(admin))
 }

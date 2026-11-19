@@ -102,7 +102,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let key = key.unwrap_or_else(|| datadir::key_file(&data_dir));
             let tls = tls::server_config(&cert, &key)?;
             let shared = Shared {
-                backend: std::sync::Arc::new(Engine::open(datadir::databases_dir(&data_dir))?),
+                backend: std::sync::Arc::new(Engine::open(
+                    datadir::databases_dir(&data_dir),
+                    loaded.users.clone(),
+                )?),
                 users: loaded.users,
                 login_secret: loaded.login_secret,
                 limits: Limits::default(),

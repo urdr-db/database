@@ -1796,6 +1796,12 @@ version = "0.0.0"
 [[package]]
 name = "urdr-difftest"
 version = "0.0.0"
+dependencies = [
+ "quick-xml",
+ "serde_json",
+ "urdr-bench",
+ "urdr-engine",
+]
 
 [[package]]
 name = "urdr-engine"
@@ -1808,6 +1814,7 @@ dependencies = [
  "urdr-index",
  "urdr-io",
  "urdr-nodestore",
+ "urdr-security",
  "urdr-txn",
  "urdr-xdm",
  "urdr-xml-parse",
@@ -1903,7 +1910,10 @@ dependencies = [
  "getrandom 0.3.4",
  "hmac",
  "pbkdf2",
+ "serde",
+ "serde_json",
  "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

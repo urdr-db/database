@@ -73,7 +73,7 @@ pub struct QueryRequest {
     /// Further serialization parameters, in order; later ones win.
     pub output_parameters: Vec<(String, String)>,
     /// Time limit for evaluating the query, in milliseconds; 0 for none
-    /// (decision 41). A query that runs longer fails with `urdr:TIME0001`.
+    /// (decision 45). A query that runs longer fails with `urdr:TIME0001`.
     /// Serializing results, and waiting for the caller to pull them, does
     /// not count.
     pub timeout_ms: u32,
