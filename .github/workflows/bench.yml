@@ -128,3 +128,13 @@ jobs:
             sleep $((attempt * 10))
           done
           exit 1
+      # The same live view as the nightly job: lookups, load time, size on
+      # disk and its breakdown. Optional, and never fails the job.
+      - name: Send to chart notebook
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CHARTBOOK_URL: https://workspaces.rocek.dev/api/data/6afe07a3daab77a0829f9d83
+          CHARTBOOK_TOKEN: ${{ secrets.CHARTBOOK_TOKEN }}
+        run: bash scripts/chartbook.sh dictionary "$RUNNER_TEMP/dictionary.json"

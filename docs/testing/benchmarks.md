@@ -65,7 +65,7 @@ It generates the corpus under the work directory (reused across runs), creates a
 | Lemma prefix, first 50 in Czech order | `RangeIndex::first` on the first three letters of the headword |
 | Undeclared path | `ValueIndex::find_eq` on `//subEntry/@search` |
 
-Each lookup also reads the found nodes with a partial read of their documents (`NodeStore::read_partial`, decision 61), as a query returning them would. Queries go through the index APIs, not XQuery, until the query planner uses indexes (P1-02). The output is a Markdown table with p50, p95 and p99 latencies, the load time, the database size on disk and resident memory; `--out` also writes them as JSON. The "index part" column is the time spent in the index alone, before reading the nodes. `--cache-mb` sets the buffer pool size (default 1024). `--checkpoint-mb` checkpoints after a file once that many MB were logged since the last checkpoint (default 256, as the server does between requests; 0 for only at the end), so old versions are reclaimed during the load.
+Each lookup also reads the found nodes with a partial read of their documents (`NodeStore::read_partial`, decision 61), as a query returning them would. Queries go through the index APIs, not XQuery, until the query planner uses indexes (P1-02). The output is a Markdown table with p50, p95 and p99 latencies, the load time, the database size on disk and resident memory; `--out` also writes them as JSON. Before the lookups it prints how many bytes of log the load wrote, and where the disk space goes: the bytes the entries of each part take in their pages (documents, path index, value index, range index and catalog; keys, values with their version headers, and 12-byte slots; keys are counted whole, though a page stores the prefix its keys share only once), the rest of the data file as "page slack and old versions" (unused space in pages, old versions, undo and free pages), and the log file. The JSON has these as `log_written_bytes` and `parts`, with `size` (the size argument as given) and `checkpoints`. The "index part" column is the time spent in the index alone, before reading the nodes. `--cache-mb` sets the buffer pool size (default 1024). `--checkpoint-mb` checkpoints after a file once that many MB were logged since the last checkpoint (default 256, as the server does between requests; 0 for only at the end), so old versions are reclaimed during the load.
 
 ## Nightly archive
 
@@ -83,6 +83,18 @@ After the archive step, the nightly job on `main` also sends each result to the 
 | --- | --- |
 | `parse-throughput` | MB/s (10^6 bytes per second) over the mean time |
 | `parse-time` | Mean time in ms, with whiskers at ± one standard deviation |
+
+The `dictionary` job sends its JSON the same way (`scripts/chartbook.sh dictionary`), on `main` only, with one line per corpus size (`100MB` nightly, `1GB` weekly):
+
+| Identifier | Lines | Value |
+| --- | --- | --- |
+| `dict-lookup-p99` | one per lookup and size | p99 latency in ms |
+| `dict-lookup-vs-target` | one per lookup and size | p99 as % of the lookup's target; under 100 meets it |
+| `dict-load-time` | one per size | Bulk load time in s, indexes included (target 3 min at 1 GB) |
+| `dict-size-ratio` | one per size | Database size on disk ÷ XML size (target 3×, decided by Martin) |
+| `dict-log-ratio` | one per size | Log bytes written during the load ÷ XML size |
+| `dict-memory` | one per size | Resident memory in MB after the run (target 2 GB at 1 GB) |
+| `dict-size-parts` | one per part and size | Each part's bytes ÷ XML size, as printed by `urdr-dictbench` |
 
 Nothing is sent without the `CHARTBOOK_TOKEN` repository secret. A send that fails only prints a warning and never fails the job. The script retries `429` and `503` responses, waiting as long as `Retry-After` asks (at most 60 s).
 
