@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use urdr_engine::{
-    CancelToken, DocumentRef, Engine, EngineError, ItemKind, OutputMethod, QueryRequest, StoreMode,
+    AccessControl, CancelToken, DocumentRef, Engine, EngineError, ItemKind, OutputMethod,
+    QueryRequest, ScramCredential, StoreMode,
 };
 
 use crate::{Doc, Item, Job, Outcome, Processor, ProcessorError, canonical};
@@ -40,7 +41,12 @@ impl Processor for Urdr {
         if self.dir.exists() {
             std::fs::remove_dir_all(&self.dir)?;
         }
-        let session = Engine::open(&self.dir)
+        // Sessions act as the built-in administrator, which needs no
+        // login; the credential is never used.
+        let admin = ScramCredential::new("difftest administrator", 4096)
+            .map_err(|e| ProcessorError(format!("Urdr: {e}")))?;
+        let access = std::sync::Arc::new(AccessControl::in_memory(admin));
+        let session = Engine::open(&self.dir, access)
             .map_err(|e| engine_err(&e))?
             .session("admin");
         session
