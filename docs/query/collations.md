@@ -50,7 +50,7 @@ expanded. `VESMÍR`, `vesmír` and `vesmir` all fold to `vesmir`, and
 `všemír` folds to `vsemir`. The value index (P1-14b) stores the folded key
 beside the exact value and folds the search input the same way.
 
-The fold ignores language rules on purpose. Czech collation treats `č`, `ř`,
+The fold ignores language rules on purpose (decision 42). Czech collation treats `č`, `ř`,
 `š` and `ž` as separate letters, so a Czech primary-strength comparison would
 keep `všemír` and `vsemir` apart; the fold does not. Punctuation and spaces
 are kept, so `e-mail` and `email` differ. Stored folded keys carry
