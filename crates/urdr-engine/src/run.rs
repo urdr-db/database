@@ -62,7 +62,7 @@ pub(crate) fn execute(
     })?;
     // Every path the path index can answer uses it (maintainer's choice);
     // declared range indexes are added with the context document's
-    // collection, where only exact answers use them (decision 52).
+    // collection, where only exact answers use them (decision 53).
     let mut plan = use_path_index(plan);
 
     let mut index = None;

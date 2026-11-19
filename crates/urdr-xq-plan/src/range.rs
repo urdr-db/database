@@ -2,7 +2,7 @@
 //!
 //! A declared range index holds, for every node of a target path, its key
 //! values already cast to a type (decision 51). A query uses one only where
-//! that gives exactly the result of walking the document (decision 52).
+//! that gives exactly the result of walking the document (decision 53).
 //! In a general comparison an untyped node value is cast to the type of the
 //! other operand (to `xs:double` when that is numeric), so an index answers
 //! a predicate exactly when its key type is the type the query compares in:

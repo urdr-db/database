@@ -1,6 +1,6 @@
 //! Declared range indexes on the engine side: key expressions run by the
 //! XQuery evaluator (decision 51), and index definitions described to the
-//! planner (decision 52).
+//! planner (decision 53).
 
 use std::cell::RefCell;
 use std::collections::HashMap;

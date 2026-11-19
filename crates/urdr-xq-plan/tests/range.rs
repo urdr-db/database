@@ -1,4 +1,4 @@
-//! The range index rule (P1-02 with P1-14c, decision 52): which predicates
+//! The range index rule (P1-02 with P1-14c, decision 53): which predicates
 //! a declared range index answers, and the `EXPLAIN` output for them.
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 

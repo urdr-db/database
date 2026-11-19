@@ -1,4 +1,4 @@
-- `urdr-xq-plan`: `use_range_indexes` answers filters that compare a declared range index's keys with a literal or an external variable from a `RangeScan`, only where the result is exactly that of walking the document (decision 52); `range_scans` lists them and `EXPLAIN` shows them (P1-02, P1-14c).
+- `urdr-xq-plan`: `use_range_indexes` answers filters that compare a declared range index's keys with a literal or an external variable from a `RangeScan`, only where the result is exactly that of walking the document (decision 53); `range_scans` lists them and `EXPLAIN` shows them (P1-02, P1-14c).
 - `urdr-xq-exec`: evaluate `RangeScan`s from the host's index results, and `evaluate_atomized` for index keys (P1-02).
 - `urdr-engine`: key expressions of declared indexes run on the XQuery evaluator (decision 51); `Session::create_index` and `drop_index`; queries read range indexes with the context document; new error `urdr:INDX0001` (P1-14c).
 - `urdr-index`: `KeyEvaluator::evaluate` takes the document as `&Arc<StoredDocument>`, so an evaluator can hand out its nodes (P1-14c).

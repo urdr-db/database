@@ -21,3 +21,4 @@ urdr-wal = { path = "../urdr-wal" }
 [dev-dependencies]
 urdr-wal = { path = "../urdr-wal" }
 urdr-sim = { path = "../urdr-sim" }
+proptest = "1.11.0"

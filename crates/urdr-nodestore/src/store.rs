@@ -193,7 +193,7 @@ impl<F: Fs + Clone> NodeStore<F> {
 
     /// Deletes document `doc`; returns whether `txn` saw it.
     pub async fn delete(&self, txn: &Txn<F>, doc: u64) -> Result<bool> {
-        let snap = *txn.snapshot();
+        let snap = txn.snapshot().clone();
         let prefix = doc_key(doc);
         let dir = self.dir.prefix(&self.db, &snap, &prefix).await?;
         for (k, _) in &dir {
