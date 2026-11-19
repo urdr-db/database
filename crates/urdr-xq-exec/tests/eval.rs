@@ -376,3 +376,39 @@ fn external_variables() {
         r#"["1",2]"#
     );
 }
+
+#[test]
+fn interrupts_stop_evaluation() {
+    use urdr_xq_exec::{Interrupt, StopReason};
+    let op = plan("//*//*//*");
+    for (reason, code) in [
+        (StopReason::Cancelled, "urdr:CANC0001"),
+        (StopReason::TimedOut, "urdr:TIME0001"),
+    ] {
+        let ctx = DynamicContext {
+            context_item: Some(Item::Node(haller())),
+            interrupt: Interrupt::new(),
+            ..DynamicContext::default()
+        };
+        ctx.interrupt.stop(reason);
+        // The first reason wins.
+        ctx.interrupt.stop(StopReason::Cancelled);
+        let err = evaluate_to_sequence(&op, &ctx).unwrap_err();
+        assert_eq!(err.prefixed_code(), code);
+    }
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let ctx = DynamicContext {
+        context_item: Some(Item::Node(haller())),
+        interrupt: Interrupt::with(None, Some(flag)),
+        ..DynamicContext::default()
+    };
+    let err = evaluate_to_sequence(&op, &ctx).unwrap_err();
+    assert_eq!(err.prefixed_code(), "urdr:CANC0001");
+    let ctx = DynamicContext {
+        context_item: Some(Item::Node(haller())),
+        interrupt: Interrupt::with(Some(std::time::Instant::now()), None),
+        ..DynamicContext::default()
+    };
+    let err = evaluate_to_sequence(&op, &ctx).unwrap_err();
+    assert_eq!(err.prefixed_code(), "urdr:TIME0001");
+}

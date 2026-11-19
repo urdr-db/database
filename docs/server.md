@@ -48,5 +48,8 @@ A document comes back as stored in the sense of architecture invariant 21: canon
 | Largest frame payload accepted | 16 MiB |
 | Largest stored document | 512 MiB |
 | Time from connect to login | 30 s |
+| Time a query may run | No limit, unless the client sets one (decision 41) |
+
+A client sets a query's time limit with `Execute.timeout_ms`. A query still evaluating when it runs out stops with `urdr:TIME0001`; the connection stays open. The limit covers evaluating the query, not sending the results: a client that reads slowly does not use up its own limit. `Cancel` stops a query the same way, with `urdr:CANC0001`, even one that has not produced a result yet.
 
 Results and retrieved documents are sent in frames of at most 256 KiB, or the client's own limit if smaller. Each connection queues at most 32 outgoing frames; a client that stops reading slows its own requests instead of filling the server's memory.

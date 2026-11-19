@@ -91,6 +91,13 @@ and the result must be in document order without duplicates, so that step
 collects, sorts and removes duplicates. Paths that start from one node and
 step along a forward axis (`/a/b`, `//a`) are already in order and stream.
 
+A running query can be stopped from outside through
+`DynamicContext::interrupt`: the client cancels it (`urdr:CANC0001`) or
+its time limit passes (`urdr:TIME0001`). Every axis step checks the
+interrupt at each node it visits, so even a query that has not produced a
+result yet stops within a few hundred nodes. The check is one atomic
+read; the clock is read once every 256 checks.
+
 Navigation calls `TreeSource` methods, which never wait for storage: a
 stored document is opened (asynchronously) before the query runs, and the
 query then walks it in memory (maintainer's decision, Phase 1).

@@ -25,6 +25,9 @@ mod eval;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::time::Instant;
 
 pub use urdr_xq_plan::{ERR_NAMESPACE, Span, URDR_NAMESPACE, VarName};
 
@@ -50,6 +53,21 @@ impl DynamicError {
     pub fn w3c(code: &'static str, message: impl Into<String>, span: Span) -> Self {
         Self {
             namespace: ERR_NAMESPACE,
+            code,
+            message: message.into(),
+            span,
+        }
+    }
+
+    /// `urdr:CANC0001` or `urdr:TIME0001`.
+    #[must_use]
+    pub fn stopped(reason: StopReason, span: Span) -> Self {
+        let (code, message) = match reason {
+            StopReason::Cancelled => ("CANC0001", "the query was cancelled"),
+            StopReason::TimedOut => ("TIME0001", "the query exceeded its time limit"),
+        };
+        Self {
+            namespace: URDR_NAMESPACE,
             code,
             message: message.into(),
             span,
@@ -105,6 +123,119 @@ pub struct DynamicContext {
     /// variable with no entry here takes its default value, or raises
     /// `XPDY0002` if it has none.
     pub variables: HashMap<VarName, Sequence>,
+    /// Lets another thread stop the query, or stops it at a deadline. The
+    /// time it takes to pull result items out of [`evaluate`] counts, so a
+    /// caller that waits between items should not use a deadline here.
+    pub interrupt: Interrupt,
+}
+
+/// Why a query was stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// The client cancelled it: `urdr:CANC0001`.
+    Cancelled,
+    /// It ran past its time limit: `urdr:TIME0001`.
+    TimedOut,
+}
+
+const RUNNING: u8 = 0;
+const CANCELLED: u8 = 1;
+const TIMED_OUT: u8 = 2;
+
+/// How often [`Interrupt::check`] reads the clock: once every this many
+/// calls, so a check stays a single atomic load most of the time.
+const CLOCK_EVERY: u32 = 256;
+
+#[derive(Debug, Default)]
+struct InterruptState {
+    stop: AtomicU8,
+    calls: AtomicU32,
+    deadline: Option<Instant>,
+    /// A flag set elsewhere that means "cancelled".
+    cancelled: Option<Arc<AtomicBool>>,
+}
+
+/// A stop signal for a running query, shared between the evaluator and
+/// whoever may stop it. The evaluator checks it at every node an axis step
+/// visits, so even a query that returns nothing for a long time stops
+/// promptly.
+#[derive(Debug, Clone, Default)]
+pub struct Interrupt(Arc<InterruptState>);
+
+impl Interrupt {
+    /// An interrupt that never fires on its own.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// An interrupt that fires when `deadline` passes, if there is one,
+    /// or when `cancelled` becomes true, if given. Both are looked at once
+    /// every few hundred checks.
+    #[must_use]
+    pub fn with(deadline: Option<Instant>, cancelled: Option<Arc<AtomicBool>>) -> Self {
+        Self(Arc::new(InterruptState {
+            deadline,
+            cancelled,
+            ..InterruptState::default()
+        }))
+    }
+
+    /// Stops the query. The first reason given wins.
+    pub fn stop(&self, reason: StopReason) {
+        let code = match reason {
+            StopReason::Cancelled => CANCELLED,
+            StopReason::TimedOut => TIMED_OUT,
+        };
+        let _ = self
+            .0
+            .stop
+            .compare_exchange(RUNNING, code, Ordering::Relaxed, Ordering::Relaxed);
+    }
+
+    /// Why the query was stopped, if it was. Reads the clock.
+    #[must_use]
+    pub fn reason(&self) -> Option<StopReason> {
+        if self
+            .0
+            .cancelled
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+        {
+            self.stop(StopReason::Cancelled);
+        }
+        if let Some(deadline) = self.0.deadline {
+            if Instant::now() >= deadline {
+                self.stop(StopReason::TimedOut);
+            }
+        }
+        match self.0.stop.load(Ordering::Relaxed) {
+            CANCELLED => Some(StopReason::Cancelled),
+            TIMED_OUT => Some(StopReason::TimedOut),
+            _ => None,
+        }
+    }
+
+    /// `Err` with `urdr:CANC0001` or `urdr:TIME0001` once the query should
+    /// stop.
+    ///
+    /// # Errors
+    /// The stop reason, as an error raised at `span`.
+    pub fn check(&self, span: Span) -> Result<(), DynamicError> {
+        let stopped = if self.0.calls.fetch_add(1, Ordering::Relaxed) % CLOCK_EVERY == 0 {
+            self.reason()
+        } else {
+            match self.0.stop.load(Ordering::Relaxed) {
+                RUNNING => None,
+                CANCELLED => Some(StopReason::Cancelled),
+                _ => Some(StopReason::TimedOut),
+            }
+        };
+        match stopped {
+            None => Ok(()),
+            Some(reason) => Err(DynamicError::stopped(reason, span)),
+        }
+    }
 }
 
 /// A lazy stream of result items. Errors end the stream.
