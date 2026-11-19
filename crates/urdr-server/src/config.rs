@@ -1,0 +1,356 @@
+//! The configuration file, `urdr.toml` (decision 66).
+//!
+//! `urdr serve` reads `<data-dir>/urdr.toml` if it exists, or the file
+//! named with `--config`. Every setting has a command-line flag of the
+//! same meaning; a flag given on the command line wins over the file, and
+//! a list given there (such as `--allow-folder`) replaces the file's list.
+//! Relative paths in the file are relative to the file's folder.
+//!
+//! ```toml
+//! listen = "0.0.0.0:7878"
+//! cert = "tls/server.crt"
+//! key = "tls/server.key"
+//!
+//! [limits]
+//! query_memory = "1GiB"
+//! result_size = "256MiB"
+//!
+//! [sandbox]
+//! folders = ["/srv/urdr/import"]
+//! hosts = ["*.example.org"]
+//! programs = []
+//! ```
+//!
+//! Unknown keys are refused, so a misspelled setting is not silently
+//! ignored.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::ServerError;
+
+/// Name of the configuration file in the data directory.
+pub const FILE_NAME: &str = "urdr.toml";
+
+/// Default address to listen on.
+pub const DEFAULT_LISTEN: &str = "127.0.0.1:7878";
+/// Default memory limit of a query.
+pub const DEFAULT_QUERY_MEMORY: u64 = 1 << 30;
+/// Default result-size limit of a query.
+pub const DEFAULT_RESULT_SIZE: u64 = 256 << 20;
+
+/// The file as written.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    listen: Option<String>,
+    cert: Option<PathBuf>,
+    key: Option<PathBuf>,
+    #[serde(default)]
+    limits: FileLimits,
+    #[serde(default)]
+    sandbox: FileSandbox,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileLimits {
+    query_memory: Option<Size>,
+    result_size: Option<Size>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileSandbox {
+    folders: Option<Vec<PathBuf>>,
+    hosts: Option<Vec<String>>,
+    programs: Option<Vec<PathBuf>>,
+}
+
+/// A size written as a number of bytes or a string such as `"256MiB"`.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Size {
+    Bytes(u64),
+    Text(String),
+}
+
+impl Size {
+    fn bytes(&self) -> Result<u64, String> {
+        match self {
+            Size::Bytes(n) => Ok(*n),
+            Size::Text(t) => parse_size(t),
+        }
+    }
+}
+
+/// Settings given on the command line; `None` or empty where not given.
+#[derive(Debug, Default, Clone)]
+pub struct Overrides {
+    /// `--listen`.
+    pub listen: Option<SocketAddr>,
+    /// `--cert`.
+    pub cert: Option<PathBuf>,
+    /// `--key`.
+    pub key: Option<PathBuf>,
+    /// `--max-query-memory`.
+    pub query_memory: Option<u64>,
+    /// `--max-result-size`.
+    pub result_size: Option<u64>,
+    /// `--allow-folder`.
+    pub folders: Vec<PathBuf>,
+    /// `--allow-host`.
+    pub hosts: Vec<String>,
+    /// `--allow-program`.
+    pub programs: Vec<PathBuf>,
+}
+
+/// The settings `urdr serve` runs with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// Address to listen on.
+    pub listen: SocketAddr,
+    /// TLS certificate chain (PEM).
+    pub cert: PathBuf,
+    /// TLS private key (PEM).
+    pub key: PathBuf,
+    /// Memory limit of a query in bytes; 0 for none.
+    pub query_memory: u64,
+    /// Result-size limit of a query in bytes; 0 for none.
+    pub result_size: u64,
+    /// Folders open to queries.
+    pub folders: Vec<PathBuf>,
+    /// Hosts open to queries.
+    pub hosts: Vec<String>,
+    /// Programs open to queries.
+    pub programs: Vec<PathBuf>,
+    /// The file the settings came from, if any.
+    pub file: Option<PathBuf>,
+}
+
+/// Works out the settings for the data directory `data_dir`: the
+/// command-line `overrides`, then the file (`config`, or
+/// `<data-dir>/urdr.toml` if it exists), then the defaults.
+///
+/// # Errors
+/// `config` names a file that cannot be read, or the file is not valid.
+pub fn load(
+    data_dir: &Path,
+    config: Option<&Path>,
+    overrides: Overrides,
+) -> Result<Config, ServerError> {
+    let default_file = data_dir.join(FILE_NAME);
+    let path = match config {
+        Some(p) => Some(p.to_owned()),
+        None => default_file.exists().then_some(default_file),
+    };
+    let (file, base) = match &path {
+        Some(p) => {
+            let text = std::fs::read_to_string(p)
+                .map_err(|e| ServerError::Config(format!("{}: {e}", p.display())))?;
+            let file: File = toml::from_str(&text)
+                .map_err(|e| ServerError::Config(format!("{}: {e}", p.display())))?;
+            let base = p.parent().map(Path::to_owned).unwrap_or_default();
+            (file, base)
+        }
+        None => (File::default(), PathBuf::new()),
+    };
+    let bad = |what: &str, e: String| {
+        let at = path
+            .as_deref()
+            .map_or(String::new(), |p| format!("{}: ", p.display()));
+        ServerError::Config(format!("{at}{what}: {e}"))
+    };
+    let relative = |p: PathBuf| if p.is_absolute() { p } else { base.join(p) };
+
+    let listen = match (overrides.listen, &file.listen) {
+        (Some(a), _) => a,
+        (None, Some(text)) => text
+            .parse()
+            .map_err(|e: std::net::AddrParseError| bad("listen", e.to_string()))?,
+        (None, None) => DEFAULT_LISTEN
+            .parse()
+            .map_err(|e: std::net::AddrParseError| bad("listen", e.to_string()))?,
+    };
+    let cert = overrides
+        .cert
+        .or_else(|| file.cert.map(relative))
+        .unwrap_or_else(|| crate::datadir::certificate_file(data_dir));
+    let key = overrides
+        .key
+        .or_else(|| file.key.map(relative))
+        .unwrap_or_else(|| crate::datadir::key_file(data_dir));
+    let size = |flag: Option<u64>, written: Option<&Size>, default, what| match (flag, written) {
+        (Some(n), _) => Ok(n),
+        (None, Some(s)) => s.bytes().map_err(|e| bad(what, e)),
+        (None, None) => Ok(default),
+    };
+    let query_memory = size(
+        overrides.query_memory,
+        file.limits.query_memory.as_ref(),
+        DEFAULT_QUERY_MEMORY,
+        "limits.query_memory",
+    )?;
+    let result_size = size(
+        overrides.result_size,
+        file.limits.result_size.as_ref(),
+        DEFAULT_RESULT_SIZE,
+        "limits.result_size",
+    )?;
+    let list = |flag: Vec<PathBuf>, written: Option<Vec<PathBuf>>| {
+        if flag.is_empty() {
+            written
+                .unwrap_or_default()
+                .into_iter()
+                .map(relative)
+                .collect()
+        } else {
+            flag
+        }
+    };
+    let folders = list(overrides.folders, file.sandbox.folders);
+    let programs = list(overrides.programs, file.sandbox.programs);
+    let hosts = if overrides.hosts.is_empty() {
+        file.sandbox.hosts.unwrap_or_default()
+    } else {
+        overrides.hosts
+    };
+    Ok(Config {
+        listen,
+        cert,
+        key,
+        query_memory,
+        result_size,
+        folders,
+        hosts,
+        programs,
+        file: path,
+    })
+}
+
+/// A size such as `1048576`, `512KiB`, `256MiB` or `1GiB`.
+///
+/// # Errors
+/// The text is not a whole number with one of those units, or too large.
+pub fn parse_size(text: &str) -> Result<u64, String> {
+    let text = text.trim();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let shift = match unit.trim() {
+        "" | "B" => 0,
+        "KiB" => 10,
+        "MiB" => 20,
+        "GiB" => 30,
+        other => return Err(format!("unknown unit {other:?}; use KiB, MiB or GiB")),
+    };
+    let number: u64 = number
+        .parse()
+        .map_err(|_| format!("{text:?} is not a size"))?;
+    number
+        .checked_mul(1 << shift)
+        .ok_or_else(|| format!("{text:?} is too large"))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn sizes() {
+        assert_eq!(parse_size("0"), Ok(0));
+        assert_eq!(parse_size("1500"), Ok(1500));
+        assert_eq!(parse_size("512KiB"), Ok(512 << 10));
+        assert_eq!(parse_size("256 MiB"), Ok(256 << 20));
+        assert_eq!(parse_size("1GiB"), Ok(1 << 30));
+        for bad in ["", "MiB", "1GB", "1.5GiB", "-1", "99999999999GiB"] {
+            assert!(parse_size(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn defaults_without_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = load(dir.path(), None, Overrides::default()).unwrap();
+        assert_eq!(c.listen, DEFAULT_LISTEN.parse().unwrap());
+        assert_eq!(c.cert, crate::datadir::certificate_file(dir.path()));
+        assert_eq!(c.query_memory, DEFAULT_QUERY_MEMORY);
+        assert_eq!(c.result_size, DEFAULT_RESULT_SIZE);
+        assert!(c.folders.is_empty() && c.hosts.is_empty() && c.file.is_none());
+    }
+
+    #[test]
+    fn the_file_then_flags_win() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE_NAME),
+            r#"
+listen = "0.0.0.0:9000"
+cert = "certs/a.pem"
+key = "/etc/urdr/a.key"
+
+[limits]
+query_memory = "64MiB"
+result_size = 0
+
+[sandbox]
+folders = ["import"]
+hosts = ["*.example.org"]
+"#,
+        )
+        .unwrap();
+        let c = load(dir.path(), None, Overrides::default()).unwrap();
+        assert_eq!(c.listen, "0.0.0.0:9000".parse().unwrap());
+        assert_eq!(c.cert, dir.path().join("certs/a.pem"));
+        assert_eq!(c.key, PathBuf::from("/etc/urdr/a.key"));
+        assert_eq!((c.query_memory, c.result_size), (64 << 20, 0));
+        assert_eq!(c.folders, [dir.path().join("import")]);
+        assert_eq!(c.hosts, ["*.example.org"]);
+        assert_eq!(c.file, Some(dir.path().join(FILE_NAME)));
+
+        let c = load(
+            dir.path(),
+            None,
+            Overrides {
+                listen: Some("127.0.0.1:1".parse().unwrap()),
+                query_memory: Some(5),
+                hosts: vec!["api.test".into()],
+                ..Overrides::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(c.listen, "127.0.0.1:1".parse().unwrap());
+        assert_eq!(c.query_memory, 5);
+        assert_eq!(c.hosts, ["api.test"]);
+        // Not overridden: still the file's.
+        assert_eq!(c.folders, [dir.path().join("import")]);
+    }
+
+    #[test]
+    fn mistakes_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.toml");
+        for (text, what) in [
+            ("lisen = \"1.2.3.4:5\"", "unknown field"),
+            ("listen = \"nowhere\"", "listen"),
+            ("[limits]\nquery_memory = \"1GB\"", "limits.query_memory"),
+            ("listen = ", "c.toml"),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let e = load(dir.path(), Some(&path), Overrides::default())
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains(what), "{text}: {e}");
+        }
+        let e = load(
+            dir.path(),
+            Some(&dir.path().join("missing.toml")),
+            Overrides::default(),
+        );
+        assert!(e.is_err());
+    }
+}

@@ -300,3 +300,35 @@ fn urdr_import_loads_a_folder() {
         "stored 1 document, created 0 collections, skipped 0 files, 0 failed"
     );
 }
+
+#[test]
+fn urdr_toml_sets_the_limits() {
+    let (_dir, data) = init();
+    // `--listen` on the command line wins over the file's address.
+    std::fs::write(
+        data.join("urdr.toml"),
+        "listen = \"127.0.0.1:1\"\n\n[limits]\nresult_size = \"1KiB\"\n",
+    )
+    .unwrap();
+    let live = serve(&data);
+    let o = shell(
+        &data,
+        live.port,
+        &[
+            "-c",
+            r"\create-database dict",
+            "-c",
+            r"\create-collection dict haller",
+            "-c",
+            &format!(r"\store dict haller/haller.xml {FIXTURE}"),
+            "-c",
+            r"\context dict haller/haller.xml",
+            "-c",
+            "//entry",
+        ],
+        None,
+    );
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("urdr:LIMT0002"), "{err}");
+}
