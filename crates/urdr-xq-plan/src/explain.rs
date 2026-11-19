@@ -129,6 +129,9 @@ fn write(op: &Op, depth: usize, out: &mut String) {
             write(a, depth + 1, out);
             write(b, depth + 1, out);
         }
+        OpKind::IndexScan { id, path, .. } => {
+            line(&format!("IndexScan #{id} path-index {}", path.text()));
+        }
         OpKind::Variable { name, source } => match source {
             VarSource::External { default, .. } => {
                 line(&format!("Variable {name} external"));

@@ -767,12 +767,14 @@ async fn slice_1_query_over_the_wire() {
         assert_eq!(items.len() as u64, expected);
     }
 
-    // A time limit stops a long query; the connection carries on.
+    // A time limit stops a long query; the connection carries on. The
+    // query starts from the context item, so the path index cannot answer
+    // it and the evaluator walks.
     let answer = c
         .request(
             7,
             Message::Execute(v1::Execute {
-                query: "//*//*//*//*//*//*".into(),
+                query: ".//*//*//*//*//*//*".into(),
                 timeout_ms: 100,
                 context_database: "dict".into(),
                 context_path: "haller/haller1.xml".into(),

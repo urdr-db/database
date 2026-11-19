@@ -20,6 +20,39 @@ Rewrites applied today:
   child of each parent", not "the first `x` in the document".
 - Literals are parsed once, at planning time.
 
+### The path index hook
+
+`use_path_index` rewrites a plan to use the always-on path index
+(P1-14a). Think of the index as the index at the back of a book: for each
+path, such as `/TEI/text/body/entry/@num`, it lists where those nodes are.
+Instead of reading a whole document to find every `lemma`, the query
+looks the path up.
+
+The rewrite takes the longest start of a path that the index can answer:
+a path from the document node (`/` or `//`) made of child, attribute and
+`//` steps with name tests (`lemma`, `*`, `*:p`, `Q{uri}x`). It stops at:
+
+- a step with a predicate that might be positional, such as `[1]` or
+  `[@n]`. Only plain true/false tests such as `[@page = '3']` are kept, and
+  they run on the index's nodes afterwards;
+- an attribute step (attributes have no children);
+- a kind test (`text()`, `comment()`) or another axis (`ancestor::`).
+
+The steps after that run as before on the index's nodes. Relative paths
+(`a/b`, `.//a`) depend on the context node, so they are not rewritten.
+
+Each scan keeps the original steps as a fallback. When the host has no
+index result for a scan, such as for an in-memory document, the evaluator
+walks the document instead, so a rewritten plan always gives the same
+answer.
+
+The maintainer chose to use the index **whenever a path fits**, with no
+cost model yet, and to **read the index before the query starts**. The
+engine reads the document and the entries of every scan in one snapshot,
+then runs the query, which never waits for storage. Results reach the
+evaluator as an iterator (`IndexResults`), so they could later come in
+batches for queries that stop early on huge documents.
+
 `explain` prints the plan, one operator per line:
 
 ```text
@@ -32,6 +65,20 @@ Path
           GeneralComparison =
             ContextItem
             Literal xs:string "všemír"
+    AxisStep ancestor::entry
+  AxisStep attribute::num
+```
+
+With the path index, the first steps become one scan:
+
+```text
+Path
+  Path
+    Filter
+      IndexScan #0 path-index //lemma
+      GeneralComparison =
+        ContextItem
+        Literal xs:string "všemír"
     AxisStep ancestor::entry
   AxisStep attribute::num
 ```
