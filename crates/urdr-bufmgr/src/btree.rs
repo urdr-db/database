@@ -26,7 +26,7 @@
 //!   crash is rebuilt from its image and the notes after it;
 //! - a split is one [`RecordKind::BTREE_SPLIT`] record that describes the
 //!   cut and the parent's new entries and holds only the new page's bytes;
-//!   recovery cuts the page again from its state before (decision 66);
+//!   recovery cuts the page again from its state before (decision 71);
 //! - a root split or the removal of an empty leaf logs the next state of
 //!   every page it changes in one [`RecordKind::BTREE_PAGES`] record.
 //!

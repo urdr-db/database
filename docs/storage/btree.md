@@ -84,7 +84,7 @@ one image per page, a crash could keep the new child but not the new
 parent, and walks would restart forever. One record is kept whole or not
 at all. (The crash suite found this.)
 
-**Why a split is described, not copied** (decision 66). Splits used to log
+**Why a split is described, not copied** (decision 71). Splits used to log
 images of all three pages, half of the log of a dictionary load. Now a
 `BTREE_SPLIT` record holds only the new page's bytes: recovery cuts the
 split page again from its state before the split (cutting is
