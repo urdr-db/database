@@ -1,0 +1,18 @@
+# cargo-nextest settings (https://nexte.st). CI runs `cargo nextest run
+# --profile ci`; plain `cargo test` keeps working as before.
+
+[profile.default]
+# Flag a test as slow after 60 s. Nothing is killed.
+slow-timeout = "60s"
+
+# The long simulations start first, so the short tests fill the other
+# cores around them instead of the run ending with one long test alone.
+[[profile.default.overrides]]
+filter = "binary(crash) | binary(btree) | binary(load) | binary(partial) | binary(permissions)"
+priority = 100
+
+[profile.ci]
+# Run every test and report every failure, not just the first.
+fail-fast = false
+# Print the output of failing tests at the end, after the summary.
+failure-output = "immediate-final"
