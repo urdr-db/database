@@ -152,10 +152,52 @@ which it reads the document.
 
 Constructs that are not supported yet fail with `urdr:NIMP0001` (not
 implemented). So far: literals, `.`, sequences, path expressions on every
-axis except `namespace`, name and kind tests (`prefix:*` excepted),
-predicates, `and`, `or`, general and value comparisons, and global
-variables (below). Functions, FLWOR and the rest arrive as P1-03 and P1-05
-widen.
+axis except `namespace`, name and kind tests, predicates, `and`, `or`,
+general, value and node comparisons (`is`, `<<`, `>>`), global and local
+variables, FLWOR expressions without window clauses, `if`, `some` and
+`every`, arithmetic on numbers, unary `-` and `+`, `to`, `||`, `union`,
+`intersect`, `except`, `!`, `instance of`, `treat as`, `cast as`,
+`castable as`, `switch`, `typeswitch` and `try`/`catch`. Function calls,
+constructors, maps and arrays, and arithmetic on dates and durations
+arrive as P1-03 and P1-05 widen. A collation other than the codepoint
+collation (in `order by`, `group by` or `declare default collation`) is
+not supported yet either.
+
+### Local variables and FLWOR
+
+A FLWOR expression (`for`, `let`, `where`, `order by`, `group by`, `count`,
+`return`) works like a small pipeline of rows, much as a SQL query does.
+Each row ("tuple") is a set of variable values. `for $x in (1, 2, 3)` turns
+one row into three, one per value of `$x`; `let` adds a column; `where`
+drops rows; `return` turns each row into results.
+
+Lowering gives every local variable (from FLWOR clauses, `some`/`every`,
+`typeswitch` cases and `catch` clauses) a number that is unique within the
+plan, so the evaluator never has to compare names, and an inner variable
+with the same name simply has another number. At run time the variables
+in scope are a linked list that is never changed, only extended: binding
+`$x` for the next row adds one link in front of the shared rest, so making
+a row costs one small allocation.
+
+`for`, `let`, `where` and `count` pass rows on one at a time, so a FLWOR
+whose result is only partly read does only part of the work. `order by`
+and `group by` need every row first and collect them. `order by` is always
+stable. `group by` compares keys like `fn:deep-equal` (NaN equals NaN,
+values of types that cannot be compared are different keys); after
+grouping, every other variable of the FLWOR holds the values of all rows
+of its group.
+
+`try`/`catch` runs the whole guarded expression before returning anything,
+so an error anywhere in it is caught. Only W3C errors are caught: Urdr's
+own errors (a cancelled or timed-out query, a limit, a feature that is not
+implemented yet) pass through every `catch`, so a query cannot hide them.
+`$err:code` and `$err:description` are bound; `$err:value`, `$err:module`
+and the line and column are empty for now.
+
+Arithmetic follows Functions and Operators 3.1 and lives in
+`urdr-xq-functions` (`ops`), which the evaluator calls. Integers have no
+size limit. A decimal division that does not end, such as `1 div 3`, keeps
+18 more digits than its operands (`0.333333333333333333`).
 
 ### Variables
 
@@ -181,8 +223,8 @@ declare variable $word as xs:string external;
   static context (`StaticContext::variables`); the engine does that for
   every variable an XPath request carries.
 - Initializers and defaults are evaluated with the initial context item,
-  again at each reference. They are deterministic, so the value does not
-  change.
+  once per query, when first used. A variable may refer to one declared
+  after it; a variable that depends on itself fails with `XQDY0054`.
 
 The plan shows a reference as `Variable $name external` or
 `Variable $name`, with its default or initializer below it.

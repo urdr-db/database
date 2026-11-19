@@ -28,11 +28,12 @@
 //!
 //! [`explain`] writes a plan as indented text.
 //!
-//! So far lowering covers what Phase 1 slice 1 needs: literals, the context
-//! item, sequences, path expressions on every axis but `namespace`, name
-//! and kind tests, predicates and filters, `and`, `or`, and general and
-//! value comparisons. Everything else is reported as
-//! [`PlanError::not_implemented`] (`urdr:NIMP0001`).
+//! Lowering covers paths, comparisons, variables (global and local), FLWOR
+//! expressions without window clauses, conditionals, quantifiers,
+//! arithmetic, sequence, set and node operators, type expressions,
+//! `switch`, `typeswitch` and `try`/`catch`. Everything else is reported
+//! as [`PlanError::not_implemented`] (`urdr:NIMP0001`). Local variables get
+//! numbers unique within the plan ([`LocalVar`]).
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -40,6 +41,7 @@ mod explain;
 mod index;
 mod lower;
 mod range;
+mod visit;
 
 use std::fmt;
 use std::sync::Arc;
@@ -51,6 +53,7 @@ pub use range::{
     KeyKind, RangeBound, RangeField, RangeIndexSpec, RangeScanRef, operand_fits, range_scans,
     same_expression, use_range_indexes,
 };
+pub use urdr_xq_functions::ops::ArithOp;
 pub use urdr_xq_syntax::Span;
 pub use urdr_xsd_types::Comparison;
 
@@ -265,6 +268,265 @@ pub enum OpKind {
         /// Where its value comes from.
         source: VarSource,
     },
+    /// A reference to a local variable: one bound by a FLWOR clause, a
+    /// quantifier, a `typeswitch` case or a `catch` clause.
+    LocalVariable(LocalVar),
+    /// `if (cond) then a else b`.
+    If {
+        /// The condition, by its effective boolean value.
+        cond: Box<Op>,
+        /// The `then` branch.
+        then: Box<Op>,
+        /// The `else` branch.
+        otherwise: Box<Op>,
+    },
+    /// A FLWOR expression: a stream of variable bindings ("tuples") made
+    /// by the clauses, and `ret` evaluated once per tuple.
+    Flwor {
+        /// The clauses, in order.
+        clauses: Vec<Clause>,
+        /// The `return` expression.
+        ret: Box<Op>,
+    },
+    /// `some` or `every $x in e, ... satisfies c`.
+    Quantified {
+        /// `true` for `every`.
+        every: bool,
+        /// The variables and the sequences they range over, in order.
+        bindings: Vec<(LocalVar, Option<SeqType>, Op)>,
+        /// The condition.
+        satisfies: Box<Op>,
+    },
+    /// An arithmetic operator on single atomized operands.
+    Arithmetic {
+        /// The operator.
+        op: ArithOp,
+        /// Left operand.
+        lhs: Box<Op>,
+        /// Right operand.
+        rhs: Box<Op>,
+    },
+    /// Unary `-` (`negate`) or `+`.
+    Unary {
+        /// `true` for minus.
+        negate: bool,
+        /// The operand.
+        operand: Box<Op>,
+    },
+    /// `lhs to rhs`: the integers from one to the other.
+    Range(Box<Op>, Box<Op>),
+    /// `a || b || ...`: the string values joined.
+    Concat(Vec<Op>),
+    /// `union`, `intersect` or `except` on node sequences.
+    SetOperation {
+        /// The operator.
+        op: SetOp,
+        /// Left operand.
+        lhs: Box<Op>,
+        /// Right operand.
+        rhs: Box<Op>,
+    },
+    /// `is`, `<<` or `>>` on single nodes.
+    NodeComparison {
+        /// The comparison.
+        op: NodeOrder,
+        /// Left operand.
+        lhs: Box<Op>,
+        /// Right operand.
+        rhs: Box<Op>,
+    },
+    /// `input ! mapping`: `mapping` evaluated with each item of `input` as
+    /// context item, results concatenated in order.
+    SimpleMap {
+        /// The items to map.
+        input: Box<Op>,
+        /// The expression evaluated for each.
+        mapping: Box<Op>,
+    },
+    /// `e instance of T`.
+    InstanceOf {
+        /// The operand.
+        input: Box<Op>,
+        /// The type.
+        ty: SeqType,
+    },
+    /// `e treat as T`: the value, or `XPDY0050` if it does not match.
+    TreatAs {
+        /// The operand.
+        input: Box<Op>,
+        /// The type.
+        ty: SeqType,
+    },
+    /// `e cast as T` (`castable` set: `e castable as T`).
+    Cast {
+        /// The operand.
+        input: Box<Op>,
+        /// The target type.
+        target: AtomicType,
+        /// `T?`: the empty sequence is allowed.
+        optional: bool,
+        /// `castable as` rather than `cast as`.
+        castable: bool,
+    },
+    /// `switch (operand) case ... return ... default return ...`.
+    Switch {
+        /// The operand, atomized to at most one value.
+        operand: Box<Op>,
+        /// The cases: operands compared with `fn:deep-equal`, and results.
+        cases: Vec<(Vec<Op>, Op)>,
+        /// The default result.
+        default: Box<Op>,
+    },
+    /// `typeswitch (operand) case ... default ...`.
+    Typeswitch {
+        /// The operand.
+        operand: Box<Op>,
+        /// The cases, tried in order.
+        cases: Vec<TypeCase>,
+        /// The default case's variable.
+        default_var: Option<LocalVar>,
+        /// The default result.
+        default: Box<Op>,
+    },
+    /// `try { body } catch ...`.
+    TryCatch {
+        /// The guarded expression.
+        body: Box<Op>,
+        /// The catch clauses, tried in order.
+        catches: Vec<Catch>,
+    },
+}
+
+/// A local variable: its name, for messages, and a number unique within
+/// the plan, by which the evaluator finds its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalVar {
+    /// Unique within one plan.
+    pub id: u32,
+    /// The variable's name.
+    pub name: VarName,
+}
+
+/// A clause of a FLWOR expression.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Clause {
+    /// `for $var at $position allowing empty in input`.
+    For {
+        /// The variable.
+        var: LocalVar,
+        /// The positional variable.
+        position: Option<LocalVar>,
+        /// `allowing empty`.
+        allowing_empty: bool,
+        /// The declared type of each item.
+        ty: Option<SeqType>,
+        /// The sequence iterated over.
+        input: Op,
+    },
+    /// `let $var := value`.
+    Let {
+        /// The variable.
+        var: LocalVar,
+        /// The declared type.
+        ty: Option<SeqType>,
+        /// The value.
+        value: Op,
+    },
+    /// `where cond`.
+    Where(Op),
+    /// `count $var`.
+    Count(LocalVar),
+    /// `order by ...`.
+    OrderBy {
+        /// `stable order by`. The sort is always stable.
+        stable: bool,
+        /// The sort keys, most significant first.
+        specs: Vec<OrderSpec>,
+    },
+    /// `group by`: grouping keys are local variables bound just before
+    /// (`group by $k := e` is lowered to `let $k := e group by $k`).
+    GroupBy {
+        /// The grouping variables, each with its collation.
+        keys: Vec<(LocalVar, Option<Arc<str>>)>,
+        /// The other variables bound by this FLWOR so far: after grouping,
+        /// each holds the concatenation of its values in the group.
+        others: Vec<LocalVar>,
+    },
+}
+
+/// One `order by` key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderSpec {
+    /// The key expression.
+    pub key: Op,
+    /// `descending`.
+    pub descending: bool,
+    /// Whether the empty sequence sorts after every value.
+    pub empty_greatest: bool,
+    /// The collation URI, if one is given.
+    pub collation: Option<Arc<str>>,
+}
+
+/// A `typeswitch` case.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeCase {
+    /// The case variable.
+    pub var: Option<LocalVar>,
+    /// The types; the case matches if any does.
+    pub types: Vec<SeqType>,
+    /// The result.
+    pub ret: Op,
+}
+
+/// A name test on error codes: `(namespace, local)`, `None` matching any.
+pub type ErrorTest = (Option<Arc<str>>, Option<Arc<str>>);
+
+/// A `catch` clause.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Catch {
+    /// The error names it catches: `(namespace, local)`, `None` matching
+    /// any.
+    pub tests: Vec<ErrorTest>,
+    /// The variables `$err:code`, `$err:description`, `$err:value`,
+    /// `$err:module`, `$err:line-number`, `$err:column-number` and
+    /// `$err:additional`, in that order.
+    pub vars: Vec<LocalVar>,
+    /// The handler.
+    pub body: Op,
+}
+
+/// The local names of the variables a `catch` clause binds, in the order
+/// of [`Catch::vars`].
+pub const CATCH_VARIABLES: [&str; 7] = [
+    "code",
+    "description",
+    "value",
+    "module",
+    "line-number",
+    "column-number",
+    "additional",
+];
+
+/// A set operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetOp {
+    /// `union` or `|`.
+    Union,
+    /// `intersect`.
+    Intersect,
+    /// `except`.
+    Except,
+}
+
+/// A node comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeOrder {
+    /// `is`.
+    Is,
+    /// `<<`.
+    Precedes,
+    /// `>>`.
+    Follows,
 }
 
 /// The expanded name of a variable.
@@ -373,6 +635,9 @@ impl OpKind {
                 | OpKind::ValueComparison { .. }
                 | OpKind::And(..)
                 | OpKind::Or(..)
+                | OpKind::Quantified { .. }
+                | OpKind::InstanceOf { .. }
+                | OpKind::NodeComparison { .. }
         )
     }
 }

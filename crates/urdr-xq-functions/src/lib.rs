@@ -4,10 +4,14 @@
 //!
 //! So far this crate holds the signature table of the built-in functions,
 //! which static analysis uses to resolve function calls and named function
-//! references (`XPST0017`). Implementations follow with the evaluator.
+//! references (`XPST0017`), and the arithmetic operators ([`ops`]). The
+//! evaluator (`urdr-xq-exec`) depends on this crate and calls in
+//! (maintainer's decision); function implementations follow family by
+//! family (P1-05).
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod ops;
 pub mod signatures;
 
 pub use signatures::{BuiltinFunction, Namespace, lookup};

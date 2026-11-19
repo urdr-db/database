@@ -2361,6 +2361,7 @@ dependencies = [
  "urdr-xml-parse",
  "urdr-xml-serialize",
  "urdr-xq-analyze",
+ "urdr-xq-functions",
  "urdr-xq-plan",
  "urdr-xq-syntax",
  "urdr-xsd-types",
@@ -2374,7 +2375,11 @@ version = "0.0.0"
 name = "urdr-xq-functions"
 version = "0.0.0"
 dependencies = [
+ "num-bigint",
+ "num-traits",
+ "urdr-xdm",
  "urdr-xq-syntax",
+ "urdr-xsd-types",
 ]
 
 [[package]]
@@ -2387,6 +2392,7 @@ version = "0.0.0"
 dependencies = [
  "urdr-xdm",
  "urdr-xq-analyze",
+ "urdr-xq-functions",
  "urdr-xq-syntax",
  "urdr-xsd-types",
 ]

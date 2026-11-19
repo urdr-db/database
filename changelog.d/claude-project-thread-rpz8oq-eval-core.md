@@ -1,0 +1,3 @@
+- `urdr-xq-exec`, `urdr-xq-plan`: evaluate local variables, FLWOR expressions (without window clauses), `if`, `some`/`every`, arithmetic, unary minus, `to`, `||`, `union`/`intersect`/`except`, node comparisons, `!`, `instance of`, `treat as`, `cast as`, `castable as`, `switch`, `typeswitch` and `try`/`catch`; global variables are computed once per query and may refer forwards (P1-03).
+- `urdr-xq-functions`: numeric arithmetic operators with unbounded integers and decimals (P1-05).
+- `urdr-xq-analyze`: resolve `prefix:*` name tests to their namespace URI.
