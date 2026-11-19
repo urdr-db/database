@@ -578,6 +578,18 @@
       "frame": "0000000f47000000000f0a0208041a03616461"
     },
     {
+      "name": "grant-files-to-role",
+      "requestId": 16,
+      "type": "FRAME_TYPE_GRANT",
+      "message": {
+        "grant": {
+          "privilege": "PRIVILEGE_FILES"
+        },
+        "role": "importers"
+      },
+      "frame": "000000154700000000100a0208061209696d706f7274657273"
+    },
+    {
       "name": "revoke",
       "requestId": 16,
       "type": "FRAME_TYPE_REVOKE",

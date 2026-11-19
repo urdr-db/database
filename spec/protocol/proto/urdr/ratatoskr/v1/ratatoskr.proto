@@ -495,6 +495,15 @@ enum Privilege {
   // On the server: create, change and drop users and roles, and grant and
   // revoke.
   PRIVILEGE_MANAGE_USERS = 5;
+  // On the server: let queries read and write files, in the folders the
+  // server opens to queries. Off by default (sandbox, §4b).
+  PRIVILEGE_FILES = 6;
+  // On the server: let queries connect to the hosts the server opens to
+  // queries.
+  PRIVILEGE_NETWORK = 7;
+  // On the server: let queries run the programs the server opens to
+  // queries.
+  PRIVILEGE_PROCESSES = 8;
 }
 
 // One privilege on one scope. Server privileges leave `database` and

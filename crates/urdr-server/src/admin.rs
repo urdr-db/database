@@ -111,6 +111,10 @@ pub(crate) fn from_wire(g: &v1::PermissionGrant) -> Result<Grant, EngineError> {
         P::Manage => data(Privilege::Manage),
         P::CreateDatabase => server(ServerPrivilege::CreateDatabase),
         P::ManageUsers => server(ServerPrivilege::ManageUsers),
+        // The sandbox (decision 59) arrives with its own pull request.
+        P::Files | P::Network | P::Processes => Err(invalid(
+            "files, network and processes are not supported by this server yet",
+        )),
         P::Unspecified => Err(invalid("the grant names no privilege")),
     }
 }
