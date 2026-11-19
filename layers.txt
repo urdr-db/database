@@ -32,6 +32,7 @@ urdr-security 6 safe
 urdr-protocol 7 safe
 urdr-server 7 safe
 urdr-http-api 7 safe
+urdr-client 7 safe
 urdr-shell 7 safe
 urdr-xq-lsp 8 safe
 urdr-xq-fmt 8 safe

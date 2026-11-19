@@ -15,6 +15,12 @@ urdr serve --data-dir ./urdr-data --listen 127.0.0.1:7878
 
 `urdr init` creates the built-in `admin` user (see `docs/security/authentication.md`, decision 29). Without `URDR_ADMIN_PASSWORD` it writes a random password to `urdr-data/security/initial-admin-password`, readable only by its owner.
 
+To try it, open the shell (see `docs/shell.md`):
+
+```sh
+urdr shell --ca urdr-data/tls/server.crt
+```
+
 ### Certificates
 
 TLS needs a certificate. For production, pass a certificate chain and key in PEM form:
