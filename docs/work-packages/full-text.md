@@ -8,7 +8,7 @@ This track runs across phases. Its first part is in Phase 1, because the diction
 
 | ID | Question | Status |
 | --- | --- | --- |
-| FT-D1 | What the full-text index is built on | Pending the maintainer's choice; recommended: Urdr's own inverted index in B+trees on the buffer manager, with analysis code reused from existing crates |
+| FT-D1 | What the full-text index is built on | Decided (decision 66): Urdr's own inverted index in B+trees on the buffer manager, versioned and logged like all other data; ranking and fuzzy matching built on it, reusing analysis and automaton crates where they fit |
 | FT-D2 | How queries ask for full text | Pending; recommended: a function API first (`ft:search` and friends), the W3C XQuery Full Text syntax later on the same engine |
 | FT-D3 | When the first part ships | Pending; recommended: basic search in Phase 1, the rest in Phases 2 and 3 |
 
@@ -30,8 +30,8 @@ Settled earlier and binding here: analyzers per inherited `xml:lang` with Czech,
 - **Done when:** golden tests over both fixtures give the expected tokens per language; folding matches `urdr-collation` folded keys under a property test; medieval Latin rules make `caelum` match `celum`.
 
 ### FT-02 Inverted index
-- **Crate:** `urdr-fulltext`. **Depends on:** FT-01, FT-D1. **Phase 1.**
-- **Do:** postings with positions per searchable unit, built as FT-D1 decides; term dictionary with prefix lookup; statistics for scoring; updated in the same transaction as the data and visible per snapshot; online build for existing collections; part of the index rules offered to `urdr-xq-plan`.
+- **Crate:** `urdr-fulltext`. **Depends on:** FT-01. **Phase 1.**
+- **Do:** postings with positions per searchable unit in B+trees on `urdr-bufmgr` (decision 66), under the same undo chains, WAL and garbage collection as other data; term dictionary with prefix lookup; statistics for scoring; updated in the same transaction as the data and visible per snapshot; online build for existing collections; part of the index rules offered to `urdr-xq-plan`.
 - **Done when:** a property test shows search results equal a brute-force scan of the data after random loads, edits and deletes, under concurrent snapshots; crash and simulation suites show the index never disagrees with committed data; the full-text row of the dictionary gate meets its target on the 1 GB data set.
 
 ### FT-03 Search functions
