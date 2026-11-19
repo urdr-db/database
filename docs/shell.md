@@ -46,6 +46,7 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\context DB PATH` | run queries against a stored document, so `//lemma` searches it; `\context off` clears it |
 | `\format xml\|json\|adaptive\|text` | output method |
 | `\raw on\|off` | indenting on or off |
+| `\explain QUERY` | show the plan QUERY would run with, one operator per line, without running it; uses the current `\context`, so it shows the indexes the query would use there (decision 58) |
 | `\timing on\|off` | show how long each query took |
 | `\timeout MS` | stop queries after MS milliseconds (0: no limit) |
 | `\create-database NAME`, `\drop-database NAME` | databases |

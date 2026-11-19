@@ -60,6 +60,12 @@ test("stores, queries and fetches the Haller fixture", async () => {
   );
 });
 
+test("explains a query without running it", async () => {
+  const plan = await db.explain("//lemma[. = 'všemír']/ancestor::entry/@num", { context });
+  assert.match(plan, /IndexScan|AxisStep/);
+  assert.ok(!plan.includes("<"), plan);
+});
+
 test("passes external variables", async () => {
   const query = "declare variable $word as xs:string external; //lemma[. = $word]/ancestor::entry/@num";
   assert.deepEqual(await db.queryJson(query, { context, variables: { word: "všemír" } }), ["1"]);

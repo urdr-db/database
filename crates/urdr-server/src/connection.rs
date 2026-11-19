@@ -926,8 +926,19 @@ fn spawn_query<B: Backend>(
         let started = Instant::now();
         let query = exec.query.clone();
         let result = tokio::task::spawn_blocking(move || {
+            let explain = exec.explain;
             let request = query_request(exec)?;
-            let items = backend.execute(&user, &request, &cancel)?;
+            let items = if explain {
+                // The plan, as one string item (decision 58).
+                let plan = backend.explain(&user, &request)?;
+                Box::new(std::iter::once(Ok(urdr_engine::SerializedItem {
+                    kind: urdr_engine::ItemKind::Atomic,
+                    type_name: Some("xs:string".to_owned()),
+                    data: plan.into_bytes(),
+                }))) as crate::backend::ItemStream
+            } else {
+                backend.execute(&user, &request, &cancel)?
+            };
             stream_items(rid, items, &cancel, &out, piece_size)
         })
         .await

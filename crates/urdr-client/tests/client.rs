@@ -84,6 +84,16 @@ async fn documents_and_queries() {
     assert_eq!(texts, ["<e n=\"1\">a</e>", "<e n=\"2\">b</e>"]);
     assert_eq!(r.items[0].kind, v1::ItemKind::Element);
 
+    // The plan comes back as one string item, and the query is not run.
+    let q = Query::new("//e").context("dict", "c/1.xml");
+    let r = db.query(&q.clone().explain(true)).await.unwrap();
+    assert_eq!(r.items.len(), 1);
+    assert_eq!(r.items[0].kind, v1::ItemKind::Atomic);
+    assert_eq!(r.items[0].type_name, "xs:string");
+    let plan = db.explain(&q).await.unwrap();
+    assert_eq!(plan, r.items[0].text());
+    assert!(plan.contains("IndexScan"), "{plan}");
+
     let r = db
         .query(
             &Query::new("declare variable $x external; $x")

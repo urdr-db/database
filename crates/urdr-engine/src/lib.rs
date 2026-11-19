@@ -239,6 +239,15 @@ impl Session {
         run::execute(&self.engine.resources, &self.user, request, cancel)
     }
 
+    /// The plan `request` would run with, as indented text, one operator
+    /// per line, without running it (decision 58). It shows the indexes
+    /// the query would use with its context document's collection. The
+    /// text is for people and may change between versions. Needs the same
+    /// read access as running the query; output options are ignored.
+    pub fn explain(&self, request: &QueryRequest) -> Result<String, EngineError> {
+        run::explain(&self.engine.resources, &self.user, request)
+    }
+
     fn manage_users(&self) -> Result<&AccessControl, EngineError> {
         let access = self.engine.resources.access();
         access

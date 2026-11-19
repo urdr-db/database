@@ -150,6 +150,14 @@ impl Query {
         self
     }
 
+    /// Asks for the query's plan instead of its result: see
+    /// [`Client::explain`].
+    #[must_use]
+    pub fn explain(mut self, on: bool) -> Self {
+        self.execute.explain = on;
+        self
+    }
+
     /// Binds an external variable with no namespace.
     #[must_use]
     pub fn variable(mut self, name: &str, items: Vec<v1::value_item::Kind>) -> Self {
@@ -432,6 +440,15 @@ impl Client {
         self.request(message, |m| Err(unexpected("ResourceDone", &m)))
             .await
             .map(drop)
+    }
+
+    /// The plan the server would run `query` with, as indented text, one
+    /// operator per line, without running it (decision 58). The text is
+    /// for people; its wording may change between server versions.
+    pub async fn explain(&mut self, query: &Query) -> Result<String, ClientError> {
+        let query = query.clone().explain(true);
+        let result = self.query(&query).await?;
+        Ok(result.items.iter().map(Item::text).collect())
     }
 
     /// Runs a query and collects its items.
