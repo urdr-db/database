@@ -12,4 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+num-bigint = "0.4"
+num-traits = "0.2"
+urdr-xdm = { path = "../urdr-xdm" }
+urdr-xsd-types = { path = "../urdr-xsd-types" }
 urdr-xq-syntax = { path = "../urdr-xq-syntax" }

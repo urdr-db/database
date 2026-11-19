@@ -5,7 +5,7 @@ use std::fmt::Write;
 use urdr_xdm::NodeKind;
 use urdr_xsd_types::Comparison;
 
-use crate::{NodeTest, Op, OpKind, RangeBound, VarSource};
+use crate::{Clause, NodeOrder, NodeTest, Op, OpKind, RangeBound, VarSource};
 
 /// Writes a plan as indented text, one operator per line.
 ///
@@ -167,5 +167,114 @@ fn write(op: &Op, depth: usize, out: &mut String) {
                 write(value, depth + 1, out);
             }
         },
+        OpKind::LocalVariable(v) => line(&format!("LocalVariable {}", v.name)),
+        OpKind::Flwor { clauses, ret } => {
+            line("Flwor");
+            for c in clauses {
+                clause(c, depth + 1, out);
+            }
+            let _ = writeln!(out, "{pad}  Return");
+            write(ret, depth + 2, out);
+        }
+        OpKind::Quantified {
+            every,
+            bindings,
+            satisfies,
+        } => {
+            line(if *every { "Every" } else { "Some" });
+            for (v, _, e) in bindings {
+                let _ = writeln!(out, "{pad}  In {}", v.name);
+                write(e, depth + 2, out);
+            }
+            let _ = writeln!(out, "{pad}  Satisfies");
+            write(satisfies, depth + 2, out);
+        }
+        other => {
+            line(&label(other));
+            for c in crate::visit::children(op) {
+                write(c, depth + 1, out);
+            }
+        }
+    }
+}
+
+/// The line for operators whose operands are simply listed below.
+fn label(kind: &OpKind) -> String {
+    match kind {
+        OpKind::If { .. } => "If".into(),
+        OpKind::Arithmetic { op, .. } => format!("Arithmetic {}", op.symbol()),
+        OpKind::Unary { negate, .. } => format!("Unary {}", if *negate { "-" } else { "+" }),
+        OpKind::Range(..) => "Range".into(),
+        OpKind::Concat(_) => "Concat".into(),
+        OpKind::SetOperation { op, .. } => format!("SetOperation {op:?}").to_lowercase(),
+        OpKind::NodeComparison { op, .. } => format!(
+            "NodeComparison {}",
+            match op {
+                NodeOrder::Is => "is",
+                NodeOrder::Precedes => "<<",
+                NodeOrder::Follows => ">>",
+            }
+        ),
+        OpKind::SimpleMap { .. } => "SimpleMap".into(),
+        OpKind::InstanceOf { .. } => "InstanceOf".into(),
+        OpKind::TreatAs { .. } => "TreatAs".into(),
+        OpKind::Cast {
+            target,
+            castable,
+            optional,
+            ..
+        } => format!(
+            "{} {target}{}",
+            if *castable { "Castable" } else { "Cast" },
+            if *optional { "?" } else { "" }
+        ),
+        OpKind::Switch { .. } => "Switch".into(),
+        OpKind::Typeswitch { .. } => "Typeswitch".into(),
+        OpKind::TryCatch { .. } => "TryCatch".into(),
+        other => format!("{other:?}")
+            .split([' ', '(', '{'])
+            .next()
+            .unwrap_or("?")
+            .to_owned(),
+    }
+}
+
+fn clause(c: &Clause, depth: usize, out: &mut String) {
+    let pad = "  ".repeat(depth);
+    let mut line = |s: &str| {
+        let _ = writeln!(out, "{pad}{s}");
+    };
+    match c {
+        Clause::For {
+            var,
+            position,
+            input,
+            ..
+        } => {
+            match position {
+                Some(p) => line(&format!("For {} at {}", var.name, p.name)),
+                None => line(&format!("For {}", var.name)),
+            }
+            write(input, depth + 1, out);
+        }
+        Clause::Let { var, value, .. } => {
+            line(&format!("Let {}", var.name));
+            write(value, depth + 1, out);
+        }
+        Clause::Where(e) => {
+            line("Where");
+            write(e, depth + 1, out);
+        }
+        Clause::Count(v) => line(&format!("Count {}", v.name)),
+        Clause::OrderBy { specs, .. } => {
+            line("OrderBy");
+            for s in specs {
+                write(&s.key, depth + 1, out);
+            }
+        }
+        Clause::GroupBy { keys, .. } => {
+            let names: Vec<String> = keys.iter().map(|(v, _)| v.name.to_string()).collect();
+            line(&format!("GroupBy {}", names.join(", ")));
+        }
     }
 }

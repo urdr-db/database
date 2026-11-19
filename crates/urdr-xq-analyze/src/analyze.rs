@@ -865,13 +865,15 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                 }
             }
             NameTest::Prefix(p) => {
-                if self.lookup_prefix(p).is_none_or(str::is_empty) {
+                let Some(uri) = self.lookup_prefix(p).filter(|u| !u.is_empty()) else {
                     return err(
                         "XPST0081",
                         Span::default(),
                         format!("namespace prefix '{p}' is not declared"),
                     );
-                }
+                };
+                // Resolved like every other name: `p:*` becomes `Q{uri}*`.
+                *test = NameTest::Uri(uri.to_owned());
             }
             NameTest::Any | NameTest::Local(_) | NameTest::Uri(_) => {}
         }

@@ -31,7 +31,8 @@ use std::sync::Arc;
 use urdr_xdm::AtomicType;
 use urdr_xsd_types::Comparison;
 
-use crate::index::{children, max_scan_id};
+use crate::index::max_scan_id;
+use crate::visit::children;
 use crate::{IndexPath, ItemTest, Op, OpKind, Span, VarSource};
 
 /// How a key field's values compare, as far as the rule is concerned.
@@ -139,7 +140,7 @@ pub fn same_expression(a: &Op, b: &Op) -> bool {
 }
 
 fn without_spans(op: &Op) -> Op {
-    crate::index::map_children(Op::new(op.kind.clone(), Span::default()), &mut |c| {
+    crate::visit::map_children(Op::new(op.kind.clone(), Span::default()), &mut |c| {
         without_spans(&c)
     })
 }
@@ -205,7 +206,7 @@ fn rewrite(op: Op, indexes: &[RangeIndexSpec], next: &mut usize) -> Op {
     {
         return scan;
     }
-    crate::index::map_children(op, &mut |c| rewrite(c, indexes, next))
+    crate::visit::map_children(op, &mut |c| rewrite(c, indexes, next))
 }
 
 /// The scan under a chain of filters, and the filters' predicates.

@@ -73,11 +73,12 @@ fn every_operator() {
 
 #[test]
 fn unsupported_constructs_are_reported() {
-    let e = plan("1 + 1").unwrap_err();
+    // Direct constructors arrive later in P1-03.
+    let e = plan("<a/>").unwrap_err();
     assert_eq!(e.prefixed_code(), "urdr:NIMP0001");
     let e = plan("declare function local:f() { 1 }; local:f()").unwrap_err();
     assert_eq!(e.code, "NIMP0001");
-    let e = plan("declare variable $x as xs:integer+ external := 1 + 1; $x").unwrap_err();
+    let e = plan("declare variable $x as xs:integer+ external := <a/>; $x").unwrap_err();
     assert_eq!(e.code, "NIMP0001");
     let e = plan_in(Language::XPath, "namespace::*").unwrap_err();
     assert_eq!(e.code, "NIMP0001");
@@ -107,4 +108,41 @@ Sequence
         explain(&lower(&module).unwrap()),
         "Variable $host external\n"
     );
+}
+
+#[test]
+fn flwor_and_operators() {
+    assert_eq!(
+        plan("for $x at $i in (1, 2) let $y := $x * 2 where $y > 2 order by $i descending return $x || $y")
+            .unwrap(),
+        "\
+Flwor
+  For $x at $i
+    Sequence
+      Literal xs:integer \"1\"
+      Literal xs:integer \"2\"
+  Let $y
+    Arithmetic *
+      LocalVariable $x
+      Literal xs:integer \"2\"
+  Where
+    GeneralComparison >
+      LocalVariable $y
+      Literal xs:integer \"2\"
+  OrderBy
+    LocalVariable $i
+  Return
+    Concat
+      LocalVariable $x
+      LocalVariable $y
+"
+    );
+}
+
+#[test]
+fn index_rewrites_reach_into_flwor() {
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    let module = analyze_query("for $l in //lemma return $l/@n", &ctx, &NoModules).unwrap();
+    let p = explain(&urdr_xq_plan::use_path_index(lower(&module).unwrap()));
+    assert!(p.contains("IndexScan #0 path-index //lemma"), "{p}");
 }

@@ -10,7 +10,9 @@ use urdr_xq_syntax::ast::{
 use urdr_xsd_types::{Comparison, NoPrefixes};
 
 use crate::{
-    Axis, ItemTest, NodeTest, Occurrence, Op, OpKind, PlanError, SeqType, Span, VarName, VarSource,
+    ArithOp, Axis, CATCH_VARIABLES, Catch, Clause, ErrorTest, ItemTest, LocalVar, NodeOrder,
+    NodeTest, Occurrence, Op, OpKind, OrderSpec, PlanError, SeqType, SetOp, Span, TypeCase,
+    VarName, VarSource,
 };
 
 type R<T = Op> = Result<T, PlanError>;
@@ -26,6 +28,13 @@ type R<T = Op> = Result<T, PlanError>;
 /// double literal).
 pub fn lower(module: &Module) -> R {
     let mut l = Lower::default();
+    // Global variables may refer to ones declared later (XQuery 3.0):
+    // each is lowered when first needed.
+    for decl in &module.prolog {
+        if let PrologDecl::Variable { name, .. } = decl {
+            l.declared.insert(var_name(name), decl);
+        }
+    }
     for decl in &module.prolog {
         l.declaration(decl)?;
     }
@@ -38,10 +47,21 @@ pub fn lower(module: &Module) -> R {
     }
 }
 
-/// Lowering state: the global variables declared so far.
+/// Lowering state: the global variables declared so far, the local
+/// variables in scope, and prolog settings.
 #[derive(Default)]
-struct Lower {
+struct Lower<'m> {
+    /// Global variable declarations of the prolog, by name.
+    declared: HashMap<VarName, &'m PrologDecl>,
+    /// Global variables being lowered, to find circular definitions.
+    in_progress: Vec<VarName>,
     globals: HashMap<VarName, VarSource>,
+    /// Local variables in scope, innermost last.
+    scope: Vec<LocalVar>,
+    /// The next local variable number.
+    next_local: u32,
+    /// `declare default order empty greatest`.
+    empty_greatest: bool,
 }
 
 fn var_name(n: &ast::Name) -> VarName {
@@ -51,11 +71,33 @@ fn var_name(n: &ast::Name) -> VarName {
     }
 }
 
-impl Lower {
-    fn declaration(&mut self, decl: &PrologDecl) -> R<()> {
+/// The codepoint collation, the only default collation supported so far.
+const CODEPOINT: &str = "http://www.w3.org/2005/xpath-functions/collation/codepoint";
+
+/// The namespace of `err:` variables in `catch` clauses.
+const ERR: &str = "http://www.w3.org/2005/xqt-errors";
+
+impl<'m> Lower<'m> {
+    fn declaration(&mut self, decl: &'m PrologDecl) -> R<()> {
         match decl {
-            // Resolved by the analyzer; nothing to do at run time.
-            PrologDecl::Namespace { .. } | PrologDecl::DefaultNamespace { .. } => Ok(()),
+            // Resolved by the analyzer, or with no effect on what the
+            // evaluator supports so far: ordering mode (results are always
+            // in order, which `unordered` allows), decimal formats and
+            // options (used by functions not implemented yet), the base URI.
+            PrologDecl::Namespace { .. }
+            | PrologDecl::DefaultNamespace { .. }
+            | PrologDecl::OrderingMode { .. }
+            | PrologDecl::DecimalFormat { .. }
+            | PrologDecl::Option { .. }
+            | PrologDecl::BaseUri { .. } => Ok(()),
+            PrologDecl::EmptyOrder { greatest, .. } => {
+                self.empty_greatest = *greatest;
+                Ok(())
+            }
+            PrologDecl::DefaultCollation { uri, span } if uri != CODEPOINT => Err(
+                PlanError::not_implemented(format!("the default collation {uri}"), *span),
+            ),
+            PrologDecl::DefaultCollation { .. } => Ok(()),
             PrologDecl::Variable {
                 annotations,
                 name,
@@ -70,8 +112,26 @@ impl Lower {
                         *span,
                     ));
                 }
-                let ty = ty.as_ref().map(|t| seq_type(t, *span)).transpose()?;
-                let value = value.as_ref().map(|v| self.boxed(v)).transpose()?;
+                let key = var_name(name);
+                if self.globals.contains_key(&key) {
+                    return Ok(());
+                }
+                if self.in_progress.contains(&key) {
+                    return Err(PlanError::w3c(
+                        "XQDY0054",
+                        format!("the variable {key} depends on itself"),
+                        *span,
+                    ));
+                }
+                self.in_progress.push(key);
+                // Initializers see only global names.
+                let scope = std::mem::take(&mut self.scope);
+                let ty = ty.as_ref().map(|t| seq_type(t, *span)).transpose();
+                let value =
+                    ty.and_then(|ty| Ok((ty, value.as_ref().map(|v| self.boxed(v)).transpose()?)));
+                self.scope = scope;
+                self.in_progress.pop();
+                let (ty, value) = value?;
                 let source = match (external, value) {
                     (true, default) => VarSource::External { ty, default },
                     (false, Some(value)) => VarSource::Declared { ty, value },
@@ -88,31 +148,65 @@ impl Lower {
         }
     }
 
-    fn boxed(&self, e: &Expr) -> R<Box<Op>> {
+    /// Brings a new local variable into scope.
+    fn bind(&mut self, name: &ast::Name) -> LocalVar {
+        self.bind_name(var_name(name))
+    }
+
+    fn bind_name(&mut self, name: VarName) -> LocalVar {
+        let v = LocalVar {
+            id: self.next_local,
+            name,
+        };
+        self.next_local += 1;
+        self.scope.push(v.clone());
+        v
+    }
+
+    fn boxed(&mut self, e: &Expr) -> R<Box<Op>> {
         self.expr(e).map(Box::new)
     }
 
-    fn expr(&self, e: &Expr) -> R {
+    fn exprs(&mut self, es: &[Expr]) -> R<Vec<Op>> {
+        es.iter().map(|e| self.expr(e)).collect()
+    }
+
+    fn optional(&mut self, e: Option<&Expr>, span: Span) -> R {
+        match e {
+            Some(e) => self.expr(e),
+            None => Ok(Op::new(OpKind::Empty, span)),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // One arm per kind of expression.
+    fn expr(&mut self, e: &Expr) -> R {
         let kind = match &e.kind {
             ExprKind::Sequence(items) if items.is_empty() => OpKind::Empty,
-            ExprKind::Sequence(items) => {
-                OpKind::Sequence(items.iter().map(|i| self.expr(i)).collect::<R<Vec<_>>>()?)
-            }
+            ExprKind::Sequence(items) => OpKind::Sequence(self.exprs(items)?),
             ExprKind::Literal(l) => OpKind::Literal(literal(l, e)?),
             ExprKind::ContextItem => OpKind::ContextItem,
             ExprKind::VarRef(n) => {
                 let name = var_name(n);
-                // A name the prolog does not declare was declared by the
-                // host in the static context (the analyzer checked it).
-                let source = self
-                    .globals
-                    .get(&name)
-                    .cloned()
-                    .unwrap_or(VarSource::External {
-                        ty: None,
-                        default: None,
-                    });
-                OpKind::Variable { name, source }
+                if let Some(local) = self.scope.iter().rev().find(|v| v.name == name) {
+                    OpKind::LocalVariable(local.clone())
+                } else {
+                    if !self.globals.contains_key(&name)
+                        && let Some(decl) = self.declared.get(&name).copied()
+                    {
+                        self.declaration(decl)?;
+                    }
+                    // A name the prolog does not declare was declared by the
+                    // host in the static context (the analyzer checked it).
+                    let source = self
+                        .globals
+                        .get(&name)
+                        .cloned()
+                        .unwrap_or(VarSource::External {
+                            ty: None,
+                            default: None,
+                        });
+                    OpKind::Variable { name, source }
+                }
             }
             ExprKind::Path { root, steps } => return self.path(*root, steps, e),
             ExprKind::Filter { base, predicate } => OpKind::Filter {
@@ -120,6 +214,129 @@ impl Lower {
                 predicate: self.boxed(predicate)?,
             },
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, e)?,
+            ExprKind::Unary { negate, expr } => OpKind::Unary {
+                negate: *negate,
+                operand: self.boxed(expr)?,
+            },
+            ExprKind::If {
+                cond,
+                then,
+                otherwise,
+            } => OpKind::If {
+                cond: self.boxed(cond)?,
+                then: self.boxed(then)?,
+                otherwise: self.boxed(otherwise)?,
+            },
+            ExprKind::Flwor { clauses, ret } => self.flwor(clauses, ret, e.span)?,
+            ExprKind::Quantified {
+                every,
+                bindings,
+                satisfies,
+            } => {
+                let mark = self.scope.len();
+                let mut out = Vec::new();
+                for (name, ty, input) in bindings {
+                    let input = self.expr(input)?;
+                    let ty = ty.as_ref().map(|t| seq_type(t, e.span)).transpose()?;
+                    out.push((self.bind(name), ty, input));
+                }
+                let satisfies = self.boxed(satisfies)?;
+                self.scope.truncate(mark);
+                OpKind::Quantified {
+                    every: *every,
+                    bindings: out,
+                    satisfies,
+                }
+            }
+            ExprKind::InstanceOf(input, ty) => OpKind::InstanceOf {
+                input: self.boxed(input)?,
+                ty: seq_type(ty, e.span)?,
+            },
+            ExprKind::TreatAs(input, ty) => OpKind::TreatAs {
+                input: self.boxed(input)?,
+                ty: seq_type(ty, e.span)?,
+            },
+            ExprKind::CastAs(input, ty) | ExprKind::CastableAs(input, ty) => OpKind::Cast {
+                input: self.boxed(input)?,
+                target: cast_target(&ty.name, e.span)?,
+                optional: ty.optional,
+                castable: matches!(e.kind, ExprKind::CastableAs(..)),
+            },
+            ExprKind::Switch {
+                operand,
+                cases,
+                default,
+            } => OpKind::Switch {
+                operand: self.boxed(operand)?,
+                cases: cases
+                    .iter()
+                    .map(|c| Ok((self.exprs(&c.operands)?, self.expr(&c.ret)?)))
+                    .collect::<R<Vec<_>>>()?,
+                default: self.boxed(default)?,
+            },
+            ExprKind::Typeswitch {
+                operand,
+                cases,
+                default_var,
+                default,
+            } => {
+                let operand = self.boxed(operand)?;
+                let mut out = Vec::new();
+                for c in cases {
+                    let types = c
+                        .types
+                        .iter()
+                        .map(|t| seq_type(t, e.span))
+                        .collect::<R<Vec<_>>>()?;
+                    let mark = self.scope.len();
+                    let var = c.var.as_ref().map(|v| self.bind(v));
+                    let ret = self.expr(&c.ret)?;
+                    self.scope.truncate(mark);
+                    out.push(TypeCase { var, types, ret });
+                }
+                let mark = self.scope.len();
+                let default_var = default_var.as_ref().map(|v| self.bind(v));
+                let default = self.boxed(default)?;
+                self.scope.truncate(mark);
+                OpKind::Typeswitch {
+                    operand,
+                    cases: out,
+                    default_var,
+                    default,
+                }
+            }
+            ExprKind::TryCatch { body, catches } => {
+                let body = Box::new(self.optional(body.as_deref(), e.span)?);
+                let mut out = Vec::new();
+                for c in catches {
+                    let tests = c
+                        .tests
+                        .iter()
+                        .map(|t| catch_test(t, e.span))
+                        .collect::<R<Vec<_>>>()?;
+                    let mark = self.scope.len();
+                    let vars = CATCH_VARIABLES
+                        .iter()
+                        .map(|local| {
+                            self.bind_name(VarName {
+                                namespace: Arc::from(ERR),
+                                local: Arc::from(*local),
+                            })
+                        })
+                        .collect();
+                    let body = self.expr(&c.body)?;
+                    self.scope.truncate(mark);
+                    out.push(Catch { tests, vars, body });
+                }
+                OpKind::TryCatch { body, catches: out }
+            }
+            ExprKind::Ordered(body) | ExprKind::Unordered(body) => {
+                return self.optional(body.as_deref(), e.span);
+            }
+            ExprKind::Extension { body, .. } => {
+                // No pragma is recognized, so the body runs as written.
+                return self.optional(body.as_deref(), e.span);
+            }
             _ => {
                 return Err(PlanError::not_implemented(
                     "this kind of expression",
@@ -130,13 +347,184 @@ impl Lower {
         Ok(Op::new(kind, e.span))
     }
 
-    fn binary(&self, op: BinaryOp, lhs: &Expr, rhs: &Expr, e: &Expr) -> R<OpKind> {
+    fn flwor(&mut self, clauses: &[ast::Clause], ret: &Expr, span: Span) -> R<OpKind> {
+        let mark = self.scope.len();
+        let mut out = Vec::new();
+        // Variables bound by this FLWOR so far, for `group by`.
+        let mut bound: Vec<LocalVar> = Vec::new();
+        for c in clauses {
+            match c {
+                ast::Clause::For(bindings) => {
+                    for b in bindings {
+                        let input = self.expr(&b.expr)?;
+                        let ty = b.ty.as_ref().map(|t| seq_type(t, span)).transpose()?;
+                        let var = self.bind(&b.var);
+                        let position = b.position.as_ref().map(|p| self.bind(p));
+                        bound.push(var.clone());
+                        bound.extend(position.clone());
+                        out.push(Clause::For {
+                            var,
+                            position,
+                            allowing_empty: b.allowing_empty,
+                            ty,
+                            input,
+                        });
+                    }
+                }
+                ast::Clause::Let(bindings) => {
+                    for b in bindings {
+                        let value = self.expr(&b.expr)?;
+                        let ty = b.ty.as_ref().map(|t| seq_type(t, span)).transpose()?;
+                        let var = self.bind(&b.var);
+                        bound.push(var.clone());
+                        out.push(Clause::Let { var, ty, value });
+                    }
+                }
+                ast::Clause::Where(cond) => out.push(Clause::Where(self.expr(cond)?)),
+                ast::Clause::Count(name) => {
+                    let var = self.bind(name);
+                    bound.push(var.clone());
+                    out.push(Clause::Count(var));
+                }
+                ast::Clause::OrderBy { stable, specs } => {
+                    let specs = specs
+                        .iter()
+                        .map(|s| {
+                            Ok(OrderSpec {
+                                key: self.expr(&s.expr)?,
+                                descending: s.descending.unwrap_or(false),
+                                empty_greatest: s.empty_greatest.unwrap_or(self.empty_greatest),
+                                collation: collation(s.collation.as_deref(), span)?,
+                            })
+                        })
+                        .collect::<R<Vec<_>>>()?;
+                    out.push(Clause::OrderBy {
+                        stable: *stable,
+                        specs,
+                    });
+                }
+                ast::Clause::GroupBy(specs) => {
+                    let mut keys = Vec::new();
+                    for g in specs {
+                        let name = var_name(&g.var);
+                        let var = match &g.expr {
+                            Some(value) => {
+                                let value = self.expr(value)?;
+                                let ty = g.ty.as_ref().map(|t| seq_type(t, span)).transpose()?;
+                                let var = self.bind(&g.var);
+                                out.push(Clause::Let {
+                                    var: var.clone(),
+                                    ty,
+                                    value,
+                                });
+                                var
+                            }
+                            None => self
+                                .scope
+                                .iter()
+                                .rev()
+                                .find(|v| v.name == name)
+                                .cloned()
+                                .ok_or_else(|| {
+                                    PlanError::w3c(
+                                        "XQST0094",
+                                        format!("the grouping variable {name} is not bound by this FLWOR"),
+                                        span,
+                                    )
+                                })?,
+                        };
+                        keys.push((var, collation(g.collation.as_deref(), span)?));
+                    }
+                    let others = bound
+                        .iter()
+                        .filter(|v| !keys.iter().any(|(k, _)| k.id == v.id))
+                        .cloned()
+                        .collect();
+                    for (k, _) in &keys {
+                        if !bound.iter().any(|v| v.id == k.id) {
+                            bound.push(k.clone());
+                        }
+                    }
+                    out.push(Clause::GroupBy { keys, others });
+                }
+                ast::Clause::Window(_) => {
+                    return Err(PlanError::not_implemented("window clauses", span));
+                }
+            }
+        }
+        let ret = self.boxed(ret)?;
+        self.scope.truncate(mark);
+        Ok(OpKind::Flwor { clauses: out, ret })
+    }
+
+    fn binary(&mut self, op: BinaryOp, lhs: &Expr, rhs: &Expr, e: &Expr) -> R<OpKind> {
+        if op == BinaryOp::Concat {
+            let mut parts = Vec::new();
+            self.concat_parts(lhs, &mut parts)?;
+            self.concat_parts(rhs, &mut parts)?;
+            return Ok(OpKind::Concat(parts));
+        }
         binary(op, self.boxed(lhs)?, self.boxed(rhs)?, e)
     }
 
-    fn path(&self, root: PathRoot, steps: &[ast::Step], e: &Expr) -> R {
-        path(root, steps, e, &|x| self.expr(x))
+    /// Flattens `a || b || c` into one list of operands.
+    fn concat_parts(&mut self, e: &Expr, out: &mut Vec<Op>) -> R<()> {
+        if let ExprKind::Binary {
+            op: BinaryOp::Concat,
+            lhs,
+            rhs,
+        } = &e.kind
+        {
+            self.concat_parts(lhs, out)?;
+            return self.concat_parts(rhs, out);
+        }
+        out.push(self.expr(e)?);
+        Ok(())
     }
+
+    fn path(&mut self, root: PathRoot, steps: &[ast::Step], e: &Expr) -> R {
+        path(root, steps, e, &mut |x| self.expr(x))
+    }
+}
+
+/// A collation named in the query: only the codepoint collation so far.
+fn collation(uri: Option<&str>, span: Span) -> R<Option<Arc<str>>> {
+    match uri {
+        None => Ok(None),
+        Some(CODEPOINT) => Ok(Some(Arc::from(CODEPOINT))),
+        Some(other) => Err(PlanError::not_implemented(
+            format!("the collation {other}"),
+            span,
+        )),
+    }
+}
+
+fn catch_test(t: &ast::NameTest, span: Span) -> R<ErrorTest> {
+    Ok(match t {
+        ast::NameTest::Name(n) => (
+            Some(Arc::from(n.uri.as_deref().unwrap_or(""))),
+            Some(Arc::from(n.local.as_str())),
+        ),
+        ast::NameTest::Any => (None, None),
+        ast::NameTest::Local(l) => (None, Some(Arc::from(l.as_str()))),
+        ast::NameTest::Uri(u) => (Some(Arc::from(u.as_str())), None),
+        ast::NameTest::Prefix(_) => {
+            return Err(PlanError::not_implemented("an unresolved prefix", span));
+        }
+    })
+}
+
+/// The atomic type of `cast as` and `castable as`.
+fn cast_target(name: &ast::Name, span: Span) -> R<AtomicType> {
+    if name.uri.as_deref() == Some(XS)
+        && let Some(t) = AtomicType::from_local_name(&name.local)
+    {
+        return Ok(t);
+    }
+    Err(PlanError::not_implemented(
+        format!("casting to {}", name.local),
+        span,
+    ))
 }
 
 fn literal(l: &Literal, e: &Expr) -> R<urdr_xdm::AtomicValue> {
@@ -160,7 +548,19 @@ fn literal(l: &Literal, e: &Expr) -> R<urdr_xdm::AtomicValue> {
     })
 }
 
-fn binary(op: BinaryOp, lhs: Box<Op>, rhs: Box<Op>, e: &Expr) -> R<OpKind> {
+fn arith(op: ArithOp, lhs: Box<Op>, rhs: Box<Op>) -> OpKind {
+    OpKind::Arithmetic { op, lhs, rhs }
+}
+
+fn set(op: SetOp, lhs: Box<Op>, rhs: Box<Op>) -> OpKind {
+    OpKind::SetOperation { op, lhs, rhs }
+}
+
+fn node_cmp(op: NodeOrder, lhs: Box<Op>, rhs: Box<Op>) -> OpKind {
+    OpKind::NodeComparison { op, lhs, rhs }
+}
+
+fn binary(op: BinaryOp, lhs: Box<Op>, rhs: Box<Op>, _e: &Expr) -> R<OpKind> {
     let (general, c) = match op {
         BinaryOp::And => return Ok(OpKind::And(lhs, rhs)),
         BinaryOp::Or => return Ok(OpKind::Or(lhs, rhs)),
@@ -176,12 +576,26 @@ fn binary(op: BinaryOp, lhs: Box<Op>, rhs: Box<Op>, e: &Expr) -> R<OpKind> {
         BinaryOp::ValLe => (false, Comparison::Le),
         BinaryOp::ValGt => (false, Comparison::Gt),
         BinaryOp::ValGe => (false, Comparison::Ge),
-        other => {
-            return Err(PlanError::not_implemented(
-                format!("the '{}' operator", other.symbol()),
-                e.span,
-            ));
+        BinaryOp::Add => return Ok(arith(ArithOp::Add, lhs, rhs)),
+        BinaryOp::Sub => return Ok(arith(ArithOp::Sub, lhs, rhs)),
+        BinaryOp::Mul => return Ok(arith(ArithOp::Mul, lhs, rhs)),
+        BinaryOp::Div => return Ok(arith(ArithOp::Div, lhs, rhs)),
+        BinaryOp::IDiv => return Ok(arith(ArithOp::IDiv, lhs, rhs)),
+        BinaryOp::Mod => return Ok(arith(ArithOp::Mod, lhs, rhs)),
+        BinaryOp::Range => return Ok(OpKind::Range(lhs, rhs)),
+        BinaryOp::Union => return Ok(set(SetOp::Union, lhs, rhs)),
+        BinaryOp::Intersect => return Ok(set(SetOp::Intersect, lhs, rhs)),
+        BinaryOp::Except => return Ok(set(SetOp::Except, lhs, rhs)),
+        BinaryOp::Is => return Ok(node_cmp(NodeOrder::Is, lhs, rhs)),
+        BinaryOp::Precedes => return Ok(node_cmp(NodeOrder::Precedes, lhs, rhs)),
+        BinaryOp::Follows => return Ok(node_cmp(NodeOrder::Follows, lhs, rhs)),
+        BinaryOp::SimpleMap => {
+            return Ok(OpKind::SimpleMap {
+                input: lhs,
+                mapping: rhs,
+            });
         }
+        BinaryOp::Concat => return Ok(OpKind::Concat(vec![*lhs, *rhs])),
     };
     Ok(if general {
         OpKind::GeneralComparison { op: c, lhs, rhs }
@@ -252,7 +666,7 @@ fn join(input: Option<Op>, step: Op) -> Op {
     )
 }
 
-fn path(root: PathRoot, steps: &[ast::Step], e: &Expr, expr: &dyn Fn(&Expr) -> R) -> R {
+fn path(root: PathRoot, steps: &[ast::Step], e: &Expr, expr: &mut dyn FnMut(&Expr) -> R) -> R {
     let root_span = Span::new(e.span.start as usize, e.span.start as usize + 1);
     let mut acc = match root {
         PathRoot::Relative => None,
@@ -278,7 +692,7 @@ fn path(root: PathRoot, steps: &[ast::Step], e: &Expr, expr: &dyn Fn(&Expr) -> R
                     OpKind::AxisStep {
                         axis,
                         test: node_test(test, axis, s.span)?,
-                        predicates: predicates.iter().map(expr).collect::<R<Vec<_>>>()?,
+                        predicates: predicates.iter().map(&mut *expr).collect::<R<Vec<_>>>()?,
                     },
                     s.span,
                 )
