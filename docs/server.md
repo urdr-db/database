@@ -33,6 +33,28 @@ urdr serve --data-dir ./urdr-data --cert /etc/urdr/fullchain.pem --key /etc/urdr
 
 For tests and local use, `urdr init --self-signed` writes `urdr-data/tls/server.crt` and `server.key`, which `urdr serve` uses by default. A self-signed certificate encrypts just as well, but clients do not trust it automatically: give them the `server.crt` file as their trusted CA (for the TypeScript client, the `ca` option).
 
+## Docker
+
+Each release pushes an image to `ghcr.io/silencesys/urdr` (decision 73). It holds only the static `urdr` binary on a distroless base, runs as an unprivileged user (uid 65532) and keeps its data in the `/data` volume. Initialise the volume once, then start the server:
+
+```sh
+docker volume create urdr-data
+docker run --rm -v urdr-data:/data -e URDR_ADMIN_PASSWORD='a long passphrase' \
+  ghcr.io/silencesys/urdr:VERSION init --data-dir /data --self-signed --hostname localhost
+docker run -d --name urdr -p 7878:7878 -v urdr-data:/data ghcr.io/silencesys/urdr:VERSION
+```
+
+The default command is `serve --data-dir /data --listen 0.0.0.0:7878`; arguments after the image name replace it, so `urdr.toml` in the volume works as usual, but give the whole command (`serve --data-dir /data ...`) when you want its `listen` setting, since the default command passes `--listen`. The image has no shell. To copy the self-signed certificate out for clients: `docker cp urdr:/data/tls/server.crt .`
+
+To bind-mount a host folder instead of a volume, create it owned by uid 65532 with mode `0700`, or run the container as the folder's owner with `--user`: the server refuses a data directory that other accounts can write.
+
+Building the image yourself takes the Linux binary first (the image does not compile anything):
+
+```sh
+cargo build --release --locked -p urdr-server --target x86_64-unknown-linux-musl
+docker build -t urdr .
+```
+
 ## Data directory
 
 | Path | Contents |

@@ -8,7 +8,7 @@ GitHub Actions bills macOS minutes at 10x and Windows minutes at 2x the Linux ra
 | `nightly.yml` | Daily at 01:41 UTC, or on demand | Linux | Fuzzing (`xq_lexer`, `xq_parser`, 10 minutes each) |
 | `bench.yml` | Daily at 02:17 UTC, or on demand | Linux | Benchmarks, archived to the `bench-results` branch |
 | `conflicts.yml` | Every push to `main`, and every push to a pull request | Linux, no build | Labels pull requests that conflict with their base branch (see below) |
-| `release.yml` | A pushed `v*` tag, or on demand | Linux, macOS, Windows | `cargo test --workspace` with the QT3 suite |
+| `release.yml` | A pushed `v*` tag, or on demand | Linux, macOS, Windows | `cargo test --workspace` with the QT3 suite; release binaries, the Docker image (tested with the slice 1 scenario) and the npm package; for a tag, a draft release and the image on GHCR (see `docs/releasing.md`) |
 
 ## Rules in `ci.yml`
 
@@ -22,4 +22,4 @@ GitHub Actions bills macOS minutes at 10x and Windows minutes at 2x the Linux ra
 
 The job does not check out or build anything; it only asks the GitHub API, so it costs well under a minute per run. It uses `pull_request_target`, so it runs the copy of the workflow on `main` and never runs code from the pull request.
 
-To run the macOS and Windows tests before a release, for example after changing `urdr-io`, start **Release tests** by hand from the Actions tab (`workflow_dispatch`).
+To run the macOS and Windows tests before a release, for example after changing `urdr-io`, start **Release** by hand from the Actions tab (`workflow_dispatch`).

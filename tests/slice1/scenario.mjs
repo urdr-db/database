@@ -13,7 +13,9 @@
 //
 //   node --test tests/slice1/scenario.mjs
 //
-// URDR_BIN overrides the server binary.
+// URDR_BIN overrides the server binary. URDR_DOCKER_IMAGE runs the server
+// from that Docker image instead (Linux only; P1-26): the data directory is
+// mounted at /data and the container shares the host network.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -29,11 +31,30 @@ const fixture = readFileSync(join(repo, "testdata", "fixtures", "haller1_0001-00
 const password = "slice one password";
 const context = { database: "dict", path: "haller/haller1_0001-0017.xml" };
 const query = "//lemma[. = 'všemír']/ancestor::entry/@num";
+const image = process.env.URDR_DOCKER_IMAGE;
+let containers = 0;
+
+/**
+ * The command that runs `urdr args…` on `dataDir`: the binary itself, or
+ * `docker run` of the image with `dataDir` as /data, as the current user so
+ * the files stay readable by the test.
+ */
+function urdr(dataDir, args, name) {
+  const at = (a) => (a === dataDir ? "/data" : a);
+  if (!image) return { file: bin, args };
+  const user = `${process.getuid()}:${process.getgid()}`;
+  const run = ["run", "--rm", "--network", "host", "--user", user, "-v", `${dataDir}:/data`];
+  if (name) run.push("--name", name);
+  // Passed on only where set, as for `urdr init`.
+  run.push("-e", "URDR_ADMIN_PASSWORD");
+  return { file: "docker", args: [...run, image, ...args.map(at)] };
+}
 
 function serve(dataDir) {
-  const child = spawn(bin, ["serve", "--data-dir", dataDir, "--listen", "127.0.0.1:0"], {
-    stdio: ["ignore", "pipe", "inherit"],
-  });
+  const name = image ? `urdr-slice1-${process.pid}-${++containers}` : undefined;
+  const cmd = urdr(dataDir, ["serve", "--data-dir", dataDir, "--listen", "127.0.0.1:0"], name);
+  const child = spawn(cmd.file, cmd.args, { stdio: ["ignore", "pipe", "inherit"] });
+  child.container = name;
   return new Promise((resolve, reject) => {
     let out = "";
     child.stdout.on("data", (b) => {
@@ -49,7 +70,9 @@ function kill(child) {
   return new Promise((resolve) => {
     if (child.exitCode !== null) return resolve();
     child.once("exit", () => resolve());
-    child.kill("SIGKILL");
+    // `docker kill` sends SIGKILL to the server inside the container.
+    if (child.container) execFileSync("docker", ["kill", child.container], { stdio: "ignore" });
+    else child.kill("SIGKILL");
   });
 }
 
@@ -69,10 +92,11 @@ async function queryAndFetch(port, ca) {
 }
 
 test("slice 1 scenario", async () => {
-  assert.ok(existsSync(bin), `server binary not found at ${bin}`);
+  if (!image) assert.ok(existsSync(bin), `server binary not found at ${bin}`);
   const dataDir = mkdtempSync(join(tmpdir(), "urdr-slice1-"));
   try {
-    execFileSync(bin, ["init", "--data-dir", dataDir, "--self-signed"], {
+    const init = urdr(dataDir, ["init", "--data-dir", dataDir, "--self-signed"]);
+    execFileSync(init.file, init.args, {
       env: { ...process.env, URDR_ADMIN_PASSWORD: password },
       stdio: "pipe",
     });

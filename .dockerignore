@@ -1,0 +1,4 @@
+# Only the prebuilt binary goes into the image (see Dockerfile).
+*
+!target/x86_64-unknown-linux-musl/release/urdr
+!dist/urdr

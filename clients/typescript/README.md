@@ -1,6 +1,10 @@
 # @urdr/client
 
-TypeScript client for Urdr, the only official driver (decision 13). Pre-alpha; not published yet. Licensed under Apache-2.0.
+TypeScript client for Urdr, the only official driver (decision 13). Pre-alpha. Licensed under Apache-2.0.
+
+```sh
+npm install @urdr/client
+```
 
 ```ts
 import { readFileSync } from "node:fs";
