@@ -1,0 +1,952 @@
+//! Declared range indexes (P1-14c, decisions 24 and 51).
+//!
+//! A declared index picks target nodes with a path (`//entry`) and computes
+//! one or more typed key fields for each, each from an XQuery expression
+//! evaluated with the target node as context item (`@date`,
+//! `substring-before(form, ' ')`). Keys are encoded so that byte order is
+//! the order of the typed values, so `entry[@date ge '1850-01-01' and
+//! @date lt '1860-01-01']` is one range read.
+//!
+//! The index layer cannot run XQuery itself (it sits below the language
+//! layer), so expressions are evaluated through a [`KeyEvaluator`] that the
+//! engine supplies. [`SimpleKeyEvaluator`] covers plain relative paths and
+//! is the default until the engine plugs in the full evaluator.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::ops::Bound;
+
+use urdr_collation::{Collation, SORT_KEY_VERSION};
+use urdr_io::Fs;
+use urdr_nodestore::{OrdPath, StoredDocument};
+use urdr_txn::{Database, Snapshot, Txn, VTree, prefix_end};
+use urdr_xdm::{AtomicType, AtomicValue, NodeKey, NodeKind, Payload, TreeSource};
+use urdr_xsd_types::{NoPrefixes, cast};
+
+use crate::path::{
+    IndexError, NameTest, NodeTest, PathIndex, Posting, Result, Step, StepAxis, corrupt,
+};
+use crate::value::ValueHit;
+
+/// Most bytes of one string key field; longer values are cut and lookups
+/// that touch the cut part report the node as uncertain.
+pub const MAX_STRING_KEY: usize = 200;
+
+/// Most key combinations one node may produce (the product of the number
+/// of values of each field). More is an error, so a runaway expression
+/// cannot flood the index.
+pub const MAX_KEYS_PER_NODE: usize = 1024;
+
+/// The type of one key field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyType {
+    /// `xs:string`, ordered by the collation (codepoint when `None`).
+    String {
+        /// Collation URI.
+        collation: Option<String>,
+    },
+    /// `xs:integer`.
+    Integer,
+    /// `xs:decimal`.
+    Decimal,
+    /// `xs:double`.
+    Double,
+    /// `xs:date`; values without a timezone are taken as UTC.
+    Date,
+    /// `xs:dateTime`; values without a timezone are taken as UTC.
+    DateTime,
+    /// `xs:boolean`.
+    Boolean,
+}
+
+impl KeyType {
+    fn atomic(&self) -> AtomicType {
+        match self {
+            Self::String { .. } => AtomicType::String,
+            Self::Integer => AtomicType::Integer,
+            Self::Decimal => AtomicType::Decimal,
+            Self::Double => AtomicType::Double,
+            Self::Date => AtomicType::Date,
+            Self::DateTime => AtomicType::DateTime,
+            Self::Boolean => AtomicType::Boolean,
+        }
+    }
+}
+
+/// One key field: an expression and the type its values are cast to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyField {
+    /// XQuery expression, evaluated with the target node as context item.
+    pub expr: String,
+    /// The key type.
+    pub ty: KeyType,
+}
+
+/// What a declared range index holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RangeIndexDef {
+    /// Which nodes are indexed, as a path from the document node.
+    pub target: Vec<Step>,
+    /// The key fields, most significant first (composite when more than
+    /// one).
+    pub fields: Vec<KeyField>,
+}
+
+/// Evaluates key expressions. The engine supplies one backed by the
+/// XQuery evaluator; the index layer cannot depend on it directly.
+pub trait KeyEvaluator {
+    /// Checks that `expr` compiles, when an index is declared.
+    fn check(&self, expr: &str) -> std::result::Result<(), String>;
+
+    /// The atomized result of `expr` with `node` of `doc` as context item.
+    /// An error makes the store of the document fail.
+    fn evaluate(
+        &self,
+        expr: &str,
+        doc: &StoredDocument,
+        node: NodeKey,
+    ) -> std::result::Result<Vec<AtomicValue>, String>;
+}
+
+/// Evaluates plain relative paths without the XQuery engine: `.`, child
+/// element names, `*`, and a final `@name` or `@*`, joined by `/`, with
+/// names in no namespace (`form/orth`, `@date`, `sense/@n`). Results are
+/// the string values as `xs:untypedAtomic`, like atomized nodes.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SimpleKeyEvaluator;
+
+enum SimpleStep<'a> {
+    Child(Option<&'a str>),
+    Attribute(Option<&'a str>),
+}
+
+fn simple_steps(expr: &str) -> std::result::Result<Vec<SimpleStep<'_>>, String> {
+    let expr = expr.trim();
+    if expr == "." {
+        return Ok(Vec::new());
+    }
+    let parts: Vec<&str> = expr.split('/').map(str::trim).collect();
+    let mut out = Vec::new();
+    for (i, p) in parts.iter().enumerate() {
+        let name = |n: &'_ str| -> std::result::Result<(), String> {
+            if n.is_empty()
+                || n.contains(':')
+                || !n
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            {
+                return Err(format!(
+                    "`{expr}` is not a simple path; key expressions beyond `.`, \
+                     names and `@name` need the query engine"
+                ));
+            }
+            Ok(())
+        };
+        if *p == "." && i == 0 {
+            continue;
+        }
+        if let Some(a) = p.strip_prefix('@') {
+            if i + 1 != parts.len() {
+                return Err(format!("`{expr}`: an attribute step must come last"));
+            }
+            if a != "*" {
+                name(a)?;
+            }
+            out.push(SimpleStep::Attribute((a != "*").then_some(a)));
+        } else {
+            if *p != "*" {
+                name(p)?;
+            }
+            out.push(SimpleStep::Child((*p != "*").then_some(*p)));
+        }
+    }
+    Ok(out)
+}
+
+fn local_matches(doc: &StoredDocument, k: NodeKey, want: Option<&str>) -> bool {
+    let Some(q) = TreeSource::name(doc, k) else {
+        return false;
+    };
+    q.namespace().is_none_or(str::is_empty) && want.is_none_or(|w| w == q.local_name())
+}
+
+impl KeyEvaluator for SimpleKeyEvaluator {
+    fn check(&self, expr: &str) -> std::result::Result<(), String> {
+        simple_steps(expr).map(|_| ())
+    }
+
+    fn evaluate(
+        &self,
+        expr: &str,
+        doc: &StoredDocument,
+        node: NodeKey,
+    ) -> std::result::Result<Vec<AtomicValue>, String> {
+        let mut nodes = vec![node];
+        for step in simple_steps(expr)? {
+            let mut next = Vec::new();
+            for n in nodes {
+                match step {
+                    SimpleStep::Child(want) => {
+                        let mut c = doc.first_child(n);
+                        while let Some(k) = c {
+                            if doc.kind(k) == NodeKind::Element && local_matches(doc, k, want) {
+                                next.push(k);
+                            }
+                            c = doc.next_sibling(k);
+                        }
+                    }
+                    SimpleStep::Attribute(want) => {
+                        let mut a = doc.first_attribute(n);
+                        while let Some(k) = a {
+                            if local_matches(doc, k, want) {
+                                next.push(k);
+                            }
+                            a = doc.next_attribute(k);
+                        }
+                    }
+                }
+            }
+            nodes = next;
+        }
+        Ok(nodes
+            .into_iter()
+            .map(|n| AtomicValue::untyped(doc.string_value(n)))
+            .collect())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Key encoding: byte order equals value order, and every field ends
+// unambiguously, so composite keys compare field by field.
+
+/// Appends `v` escaped (`0x00` → `0x00 0xFF`) and terminated (`0x00 0x00`).
+fn put_escaped(out: &mut Vec<u8>, v: &[u8]) {
+    for &b in v {
+        out.push(b);
+        if b == 0 {
+            out.push(0xFF);
+        }
+    }
+    out.extend_from_slice(&[0, 0]);
+}
+
+/// Most significant digits kept in a number key.
+const MAX_DIGITS: usize = 100;
+
+/// Appends a number given as its decimal digits `digits` (no sign, may
+/// have leading and trailing zeros) times `10^-scale`. Returns `true` when
+/// digits beyond [`MAX_DIGITS`] were cut.
+fn put_number(out: &mut Vec<u8>, negative: bool, digits: &str, scale: i64) -> bool {
+    let trimmed = digits.trim_start_matches('0');
+    let mut d = trimmed.trim_end_matches('0');
+    if d.is_empty() {
+        out.push(0x02);
+        return false;
+    }
+    // Value = 0.d × 10^e.
+    let e = trimmed.len() as i64 - scale;
+    let e = i32::try_from(e).unwrap_or(if e < 0 { i32::MIN } else { i32::MAX });
+    let mut body = Vec::with_capacity(d.len() + 5);
+    body.extend_from_slice(&((e as u32) ^ 0x8000_0000).to_be_bytes());
+    let cut = d.len() > MAX_DIGITS;
+    if cut {
+        d = &d[..MAX_DIGITS];
+    }
+    // Digits as bytes 1..=10 never collide with the terminator 0.
+    body.extend(d.bytes().map(|b| b - b'0' + 1));
+    body.push(0);
+    if negative {
+        out.push(0x01);
+        out.extend(body.iter().map(|b| !b));
+    } else {
+        out.push(0x03);
+        out.extend_from_slice(&body);
+    }
+    cut
+}
+
+/// Appends a double; `None` for NaN, else whether digits were cut.
+fn put_double(out: &mut Vec<u8>, f: f64) -> Option<bool> {
+    if f.is_nan() {
+        return None;
+    }
+    if f == f64::INFINITY {
+        out.push(0x04);
+    } else if f == f64::NEG_INFINITY {
+        out.push(0x00);
+    } else {
+        // Shortest round-trip form, e.g. "1.2345e-5".
+        let s = format!("{:e}", f.abs());
+        let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
+        let exp: i64 = exp.parse().unwrap_or(0);
+        let (int, frac) = mant.split_once('.').unwrap_or((mant, ""));
+        let digits = format!("{int}{frac}");
+        return Some(put_number(out, f < 0.0, &digits, frac.len() as i64 - exp));
+    }
+    Some(false)
+}
+
+/// A field encoder with its collation resolved.
+struct FieldCodec {
+    ty: KeyType,
+    collation: Option<Collation>,
+}
+
+impl FieldCodec {
+    fn new(ty: &KeyType) -> Result<Self> {
+        let collation = match ty {
+            KeyType::String {
+                collation: Some(uri),
+            } => Some(
+                Collation::from_uri(uri)
+                    .map_err(|e| IndexError::Definition(format!("collation {uri}: {e}")))?,
+            ),
+            _ => None,
+        };
+        Ok(Self {
+            ty: ty.clone(),
+            collation,
+        })
+    }
+
+    /// Appends the key of `v`, or returns `None` when `v` cannot be cast
+    /// to the field's type (or is NaN). The flag says the key was cut.
+    fn put(&self, out: &mut Vec<u8>, v: &AtomicValue) -> Option<bool> {
+        let v = cast(v, self.ty.atomic(), &NoPrefixes).ok()?;
+        match (v.payload(), &self.ty) {
+            (Payload::String(s), KeyType::String { .. }) => {
+                let key = match &self.collation {
+                    Some(c) if !c.is_codepoint() => c.sort_key(s),
+                    _ => s.as_bytes().to_vec(),
+                };
+                let cut = key.len() > MAX_STRING_KEY;
+                put_escaped(out, &key[..key.len().min(MAX_STRING_KEY)]);
+                Some(cut)
+            }
+            (Payload::Integer(i), _) => {
+                let s = i.to_bigint().to_string();
+                let (neg, digits) = match s.strip_prefix('-') {
+                    Some(d) => (true, d),
+                    None => (false, s.as_str()),
+                };
+                Some(put_number(out, neg, digits, 0))
+            }
+            (Payload::Decimal(d), _) => {
+                let s = d.mantissa().to_bigint().to_string();
+                let (neg, digits) = match s.strip_prefix('-') {
+                    Some(d) => (true, d),
+                    None => (false, s.as_str()),
+                };
+                Some(put_number(out, neg, digits, i64::from(d.scale())))
+            }
+            (Payload::Double(f), _) => put_double(out, *f),
+            (Payload::DateTime(t), _) => {
+                let (secs, nanos) = t.instant(0);
+                out.extend_from_slice(&((secs as u64) ^ (1 << 63)).to_be_bytes());
+                out.extend_from_slice(&nanos.to_be_bytes());
+                Some(false)
+            }
+            (Payload::Boolean(b), _) => {
+                out.push(u8::from(*b));
+                Some(false)
+            }
+            _ => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Definition storage format.
+
+fn put_str(out: &mut Vec<u8>, s: &str) {
+    out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn put_opt(out: &mut Vec<u8>, s: Option<&str>) {
+    match s {
+        Some(s) => {
+            out.push(1);
+            put_str(out, s);
+        }
+        None => out.push(0),
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn u8(&mut self) -> Result<u8> {
+        let (&b, rest) = self
+            .0
+            .split_first()
+            .ok_or_else(|| corrupt("short index definition"))?;
+        self.0 = rest;
+        Ok(b)
+    }
+    fn u32(&mut self) -> Result<u32> {
+        if self.0.len() < 4 {
+            return Err(corrupt("short index definition"));
+        }
+        let (a, rest) = self.0.split_at(4);
+        self.0 = rest;
+        let mut b = [0; 4];
+        b.copy_from_slice(a);
+        Ok(u32::from_le_bytes(b))
+    }
+    fn str(&mut self) -> Result<String> {
+        let n = self.u32()? as usize;
+        if self.0.len() < n {
+            return Err(corrupt("short index definition"));
+        }
+        let (a, rest) = self.0.split_at(n);
+        self.0 = rest;
+        String::from_utf8(a.to_vec()).map_err(|_| corrupt("index definition is not UTF-8"))
+    }
+    fn opt(&mut self) -> Result<Option<String>> {
+        match self.u8()? {
+            0 => Ok(None),
+            _ => self.str().map(Some),
+        }
+    }
+}
+
+impl RangeIndexDef {
+    /// The stored form of the definition.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = vec![1u8]; // format version
+        out.extend_from_slice(&(self.target.len() as u32).to_le_bytes());
+        for s in &self.target {
+            out.push(match s.axis {
+                StepAxis::Child => 0,
+                StepAxis::Descendant => 1,
+            });
+            out.push(match s.kind {
+                NodeTest::Element => 0,
+                NodeTest::Attribute => 1,
+            });
+            put_opt(&mut out, s.name.uri.as_deref());
+            put_opt(&mut out, s.name.local.as_deref());
+        }
+        out.extend_from_slice(&(self.fields.len() as u32).to_le_bytes());
+        for f in &self.fields {
+            put_str(&mut out, &f.expr);
+            match &f.ty {
+                KeyType::String { collation } => {
+                    out.push(0);
+                    put_opt(&mut out, collation.as_deref());
+                }
+                KeyType::Integer => out.push(1),
+                KeyType::Decimal => out.push(2),
+                KeyType::Double => out.push(3),
+                KeyType::Date => out.push(4),
+                KeyType::DateTime => out.push(5),
+                KeyType::Boolean => out.push(6),
+            }
+        }
+        out
+    }
+
+    /// Reads a definition written by [`encode`](Self::encode).
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let mut r = Reader(bytes);
+        if r.u8()? != 1 {
+            return Err(corrupt("unknown index definition version"));
+        }
+        let n = r.u32()?;
+        let mut target = Vec::new();
+        for _ in 0..n {
+            let axis = match r.u8()? {
+                0 => StepAxis::Child,
+                1 => StepAxis::Descendant,
+                _ => return Err(corrupt("bad axis in index definition")),
+            };
+            let kind = match r.u8()? {
+                0 => NodeTest::Element,
+                1 => NodeTest::Attribute,
+                _ => return Err(corrupt("bad node test in index definition")),
+            };
+            let uri = r.opt()?;
+            let local = r.opt()?;
+            target.push(Step {
+                axis,
+                kind,
+                name: NameTest { uri, local },
+            });
+        }
+        let n = r.u32()?;
+        let mut fields = Vec::new();
+        for _ in 0..n {
+            let expr = r.str()?;
+            let ty = match r.u8()? {
+                0 => KeyType::String {
+                    collation: r.opt()?,
+                },
+                1 => KeyType::Integer,
+                2 => KeyType::Decimal,
+                3 => KeyType::Double,
+                4 => KeyType::Date,
+                5 => KeyType::DateTime,
+                6 => KeyType::Boolean,
+                _ => return Err(corrupt("bad key type in index definition")),
+            };
+            fields.push(KeyField { expr, ty });
+        }
+        if !r.0.is_empty() {
+            return Err(corrupt("trailing bytes in index definition"));
+        }
+        Ok(Self { target, fields })
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+const TRUNCATED: u8 = 1;
+const SORT_KEY_VERSION_KEY: &[u8] = b"sort-key-version";
+
+/// A declared index ready for use: its ID, definition and encoders.
+pub struct RangeIndexHandle {
+    id: u64,
+    def: RangeIndexDef,
+    codecs: Vec<FieldCodec>,
+}
+
+impl fmt::Debug for RangeIndexHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RangeIndexHandle")
+            .field("id", &self.id)
+            .field("def", &self.def)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RangeIndexHandle {
+    /// Prepares index `id` with definition `def`; fails when `def` has no
+    /// fields or names an unknown collation.
+    pub fn new(id: u64, def: RangeIndexDef) -> Result<Self> {
+        if def.fields.is_empty() {
+            return Err(IndexError::Definition("an index needs a key field".into()));
+        }
+        if def.target.is_empty() {
+            return Err(IndexError::Definition(
+                "an index needs a target path".into(),
+            ));
+        }
+        let codecs = def
+            .fields
+            .iter()
+            .map(|f| FieldCodec::new(&f.ty))
+            .collect::<Result<_>>()?;
+        Ok(Self { id, def, codecs })
+    }
+
+    /// The index ID.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The definition.
+    pub fn def(&self) -> &RangeIndexDef {
+        &self.def
+    }
+
+    /// Encodes the bound values for the first `values.len()` fields; the
+    /// flag says some value was cut. Fails when a value does not cast.
+    fn bound(&self, values: &[AtomicValue]) -> Result<(Vec<u8>, bool)> {
+        if values.len() > self.codecs.len() {
+            return Err(IndexError::Definition(format!(
+                "{} bound values for {} key fields",
+                values.len(),
+                self.codecs.len()
+            )));
+        }
+        let mut k = self.id.to_be_bytes().to_vec();
+        let mut cut = false;
+        for (c, v) in self.codecs.iter().zip(values) {
+            cut |= c.put(&mut k, v).ok_or_else(|| {
+                IndexError::Definition(format!("bound value {v:?} is not a {:?}", c.ty))
+            })?;
+        }
+        Ok((k, cut))
+    }
+}
+
+/// The declared range indexes of one database, in one versioned tree.
+pub struct RangeIndex<F: Fs + Clone> {
+    db: Database<F>,
+    entries: VTree,
+    /// Index ID, document ID, then the entry key: finds a document's
+    /// entries for removal without evaluating its keys again.
+    by_doc: VTree,
+    meta: VTree,
+}
+
+impl<F: Fs + Clone> fmt::Debug for RangeIndex<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RangeIndex").finish_non_exhaustive()
+    }
+}
+
+/// One entry: key, flags and the node.
+type Entry = (Vec<u8>, u8, u64, OrdPath);
+
+impl<F: Fs + Clone> RangeIndex<F> {
+    /// The range indexes of `db`, creating their trees on first use.
+    pub async fn open(db: &Database<F>) -> Result<Self> {
+        Ok(Self {
+            db: db.clone(),
+            entries: VTree::named(db, "idx.range").await?,
+            by_doc: VTree::named(db, "idx.range.docs").await?,
+            meta: VTree::named(db, "idx.range.meta").await?,
+        })
+    }
+
+    /// Whether collated string keys visible in `snapshot` were built with
+    /// the current [`SORT_KEY_VERSION`]. When not, the caller clears and
+    /// rebuilds every index, then calls [`mark_current`](Self::mark_current).
+    pub async fn is_current(&self, snapshot: &Snapshot) -> Result<bool> {
+        let v = self
+            .meta
+            .get(&self.db, snapshot, SORT_KEY_VERSION_KEY)
+            .await?;
+        Ok(v.as_deref() == Some(&SORT_KEY_VERSION.to_le_bytes()[..]))
+    }
+
+    /// Records in `txn` that the entries match the current sort keys.
+    pub async fn mark_current(&self, txn: &Txn<F>) -> Result<()> {
+        self.meta
+            .put(txn, SORT_KEY_VERSION_KEY, &SORT_KEY_VERSION.to_le_bytes())
+            .await?;
+        Ok(())
+    }
+
+    /// Checks a definition before it is stored: the target, the
+    /// collations and that every expression compiles.
+    pub fn check(def: &RangeIndexDef, eval: &dyn KeyEvaluator) -> Result<()> {
+        RangeIndexHandle::new(0, def.clone())?;
+        for f in &def.fields {
+            eval.check(&f.expr)
+                .map_err(|e| IndexError::Definition(format!("key `{}`: {e}", f.expr)))?;
+        }
+        Ok(())
+    }
+
+    async fn entries_of(
+        &self,
+        index: &RangeIndexHandle,
+        eval: &dyn KeyEvaluator,
+        paths: &PathIndex<F>,
+        doc: &StoredDocument,
+    ) -> Result<Vec<Entry>> {
+        let targets = paths.match_paths(&index.def.target);
+        let mut out = Vec::new();
+        for (path, label) in paths.postings_of(doc).await? {
+            if !targets.contains(&path) {
+                continue;
+            }
+            let node = doc
+                .find(&label)
+                .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
+            // Each field's encoded values; the node is indexed under every
+            // combination.
+            let mut keys: Vec<(Vec<u8>, bool)> = vec![(index.id.to_be_bytes().to_vec(), false)];
+            for (f, codec) in index.def.fields.iter().zip(&index.codecs) {
+                let values = eval.evaluate(&f.expr, doc, node).map_err(|e| {
+                    IndexError::Evaluation(format!("key `{}` on node {label}: {e}", f.expr))
+                })?;
+                let mut encoded = Vec::new();
+                for v in &values {
+                    let mut b = Vec::new();
+                    if let Some(cut) = codec.put(&mut b, v) {
+                        encoded.push((b, cut));
+                    }
+                }
+                encoded.sort();
+                encoded.dedup();
+                if keys.len().saturating_mul(encoded.len()) > MAX_KEYS_PER_NODE {
+                    return Err(IndexError::Evaluation(format!(
+                        "node {label} has more than {MAX_KEYS_PER_NODE} keys"
+                    )));
+                }
+                keys = keys
+                    .iter()
+                    .flat_map(|(k, c)| {
+                        encoded.iter().map(move |(e, ec)| {
+                            let mut k = k.clone();
+                            k.extend_from_slice(e);
+                            (k, *c || *ec)
+                        })
+                    })
+                    .collect();
+            }
+            for (mut k, cut) in keys {
+                k.extend_from_slice(&doc.doc_id().to_be_bytes());
+                k.extend_from_slice(label.as_bytes());
+                out.push((
+                    k,
+                    if cut { TRUNCATED } else { 0 },
+                    doc.doc_id(),
+                    label.clone(),
+                ));
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    fn entry_value(flags: u8, label: &OrdPath) -> Vec<u8> {
+        let mut v = vec![flags];
+        v.extend_from_slice(label.as_bytes());
+        v
+    }
+
+    /// Adds the entries of `doc` to `index` in `txn`. Fails when a key
+    /// expression fails on one of its nodes.
+    pub async fn add(
+        &self,
+        txn: &Txn<F>,
+        index: &RangeIndexHandle,
+        eval: &dyn KeyEvaluator,
+        paths: &PathIndex<F>,
+        doc: &StoredDocument,
+    ) -> Result<()> {
+        for (k, flags, d, label) in self.entries_of(index, eval, paths, doc).await? {
+            self.entries
+                .put(txn, &k, &Self::entry_value(flags, &label))
+                .await?;
+            self.by_doc
+                .put(txn, &Self::by_doc_key(index.id, d, &k), &[])
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn by_doc_key(index: u64, doc: u64, entry: &[u8]) -> Vec<u8> {
+        let mut k = Vec::with_capacity(16 + entry.len());
+        k.extend_from_slice(&index.to_be_bytes());
+        k.extend_from_slice(&doc.to_be_bytes());
+        k.extend_from_slice(entry);
+        k
+    }
+
+    /// Removes the entries of `doc` from `index` in `txn`. It reads them
+    /// back rather than evaluating the keys again, so it works whatever
+    /// the expressions return now.
+    pub async fn remove(&self, txn: &Txn<F>, index: u64, doc: u64) -> Result<()> {
+        let mut prefix = index.to_be_bytes().to_vec();
+        prefix.extend_from_slice(&doc.to_be_bytes());
+        for (k, _) in self
+            .by_doc
+            .prefix(&self.db, txn.snapshot(), &prefix)
+            .await?
+        {
+            self.entries.delete(txn, &k[16..]).await?;
+            self.by_doc.delete(txn, &k).await?;
+        }
+        Ok(())
+    }
+
+    /// Deletes every entry of `index` in `txn`.
+    pub async fn clear(&self, txn: &Txn<F>, index: u64) -> Result<()> {
+        let prefix = index.to_be_bytes();
+        for tree in [&self.entries, &self.by_doc] {
+            for (k, _) in tree.prefix(&self.db, txn.snapshot(), &prefix).await? {
+                tree.delete(txn, &k).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Nodes whose key lies between `lower` and `upper`. Each bound gives
+    /// values for the first fields (fewer than all is a prefix bound);
+    /// values are cast to the field types, so strings like `"1850-01-01"`
+    /// work for a date field. Hits are sorted by document and document
+    /// order, each node once.
+    pub async fn range(
+        &self,
+        snapshot: &Snapshot,
+        index: &RangeIndexHandle,
+        lower: Bound<&[AtomicValue]>,
+        upper: Bound<&[AtomicValue]>,
+        doc: Option<u64>,
+    ) -> Result<Vec<ValueHit>> {
+        let id = index.id.to_be_bytes().to_vec();
+        let lo = match lower {
+            Bound::Included(v) | Bound::Excluded(v) => Some(index.bound(v)?),
+            Bound::Unbounded => None,
+        };
+        let hi = match upper {
+            Bound::Included(v) | Bound::Excluded(v) => Some(index.bound(v)?),
+            Bound::Unbounded => None,
+        };
+        let lo_excl = matches!(lower, Bound::Excluded(_));
+        let hi_excl = matches!(upper, Bound::Excluded(_));
+        let from = lo.as_ref().map_or(id.clone(), |(k, _)| k.clone());
+        let to = match &hi {
+            Some((k, _)) => prefix_end(k),
+            None => prefix_end(&id),
+        };
+        let mut hits: BTreeMap<Posting, bool> = BTreeMap::new();
+        for (k, v) in self
+            .entries
+            .range(&self.db, snapshot, &from, to.as_deref())
+            .await?
+        {
+            let flags = v.first().copied().unwrap_or(0);
+            let label = OrdPath::from_bytes(v.get(1..).unwrap_or_default())
+                .map_err(|e| corrupt(format!("bad label in range index: {e}")))?;
+            let tail = 8 + label.as_bytes().len();
+            if k.len() < tail + 8 {
+                return Err(corrupt("short range index key"));
+            }
+            let mut d = [0u8; 8];
+            d.copy_from_slice(&k[k.len() - tail..k.len() - tail + 8]);
+            let d = u64::from_be_bytes(d);
+            if doc.is_some_and(|x| x != d) {
+                continue;
+            }
+            // A key equal to a bound on the bound's fields is exact only
+            // when neither side was cut.
+            let mut certain = true;
+            let mut excluded = false;
+            let entry_cut = flags & TRUNCATED != 0;
+            for (b, excl) in [(&lo, lo_excl), (&hi, hi_excl)] {
+                if let Some((bk, bcut)) = b {
+                    if k.starts_with(bk) {
+                        if entry_cut || *bcut {
+                            certain = false;
+                        } else if excl {
+                            excluded = true;
+                        }
+                    }
+                }
+            }
+            if excluded {
+                continue;
+            }
+            let p = Posting { doc: d, label };
+            let c = hits.entry(p).or_insert(false);
+            *c |= certain;
+        }
+        Ok(hits
+            .into_iter()
+            .map(|(posting, certain)| ValueHit { posting, certain })
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use proptest::prelude::*;
+
+    fn key(ty: &KeyType, v: &str) -> Option<Vec<u8>> {
+        let c = FieldCodec::new(ty).unwrap();
+        let mut out = Vec::new();
+        c.put(&mut out, &AtomicValue::untyped(v)).map(|_| out)
+    }
+
+    #[test]
+    fn numbers_order_across_signs_and_scales() {
+        let vals = [
+            "-INF", "-1e10", "-1000", "-5.5", "-5", "-0.123", "-0.12", "0", "0.12", "0.123", "5",
+            "5.5", "1000", "1e10", "INF",
+        ];
+        let keys: Vec<_> = vals
+            .iter()
+            .map(|v| key(&KeyType::Double, v).unwrap())
+            .collect();
+        for w in keys.windows(2) {
+            assert!(w[0] < w[1], "{w:?}");
+        }
+        assert!(key(&KeyType::Double, "NaN").is_none());
+        // Integers, decimals and doubles share one encoding.
+        assert_eq!(
+            key(&KeyType::Integer, "120"),
+            key(&KeyType::Decimal, "120.0")
+        );
+        assert_eq!(
+            key(&KeyType::Decimal, "1.5"),
+            key(&KeyType::Double, "1.5e0")
+        );
+        assert_eq!(key(&KeyType::Integer, "-0"), key(&KeyType::Integer, "0"));
+        assert!(key(&KeyType::Integer, "1.5").is_none());
+    }
+
+    #[test]
+    fn dates_order_by_instant() {
+        let a = key(&KeyType::Date, "1850-01-01").unwrap();
+        let b = key(&KeyType::Date, "1850-01-02").unwrap();
+        let c = key(&KeyType::Date, "-0005-01-01").unwrap();
+        assert!(c < a && a < b);
+        assert_eq!(
+            key(&KeyType::DateTime, "2000-01-01T12:00:00+01:00"),
+            key(&KeyType::DateTime, "2000-01-01T11:00:00Z")
+        );
+        assert!(key(&KeyType::Date, "1850").is_none());
+    }
+
+    #[test]
+    fn definitions_round_trip() {
+        let def = RangeIndexDef {
+            target: vec![Step {
+                axis: StepAxis::Descendant,
+                kind: NodeTest::Element,
+                name: NameTest::local("entry"),
+            }],
+            fields: vec![
+                KeyField {
+                    expr: "form/orth".into(),
+                    ty: KeyType::String {
+                        collation: Some("http://www.w3.org/2013/collation/UCA?lang=cs".into()),
+                    },
+                },
+                KeyField {
+                    expr: "@n".into(),
+                    ty: KeyType::Integer,
+                },
+            ],
+        };
+        assert_eq!(RangeIndexDef::decode(&def.encode()).unwrap(), def);
+        assert!(RangeIndexDef::decode(&def.encode()[..10]).is_err());
+    }
+
+    #[test]
+    fn simple_evaluator_accepts_only_plain_paths() {
+        let e = SimpleKeyEvaluator;
+        for ok in [".", "@n", "form/orth", "./form", "*/@n", "sense/@xml-id"] {
+            assert!(e.check(ok).is_ok(), "{ok}");
+        }
+        for bad in ["substring(., 1)", "@n/x", "a:b", "", "a//b", "a[1]"] {
+            assert!(e.check(bad).is_err(), "{bad}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn number_keys_order_like_numbers(a in -1e12f64..1e12, b in -1e12f64..1e12) {
+            let ka = key(&KeyType::Double, &format!("{a:e}")).unwrap();
+            let kb = key(&KeyType::Double, &format!("{b:e}")).unwrap();
+            prop_assert_eq!(ka.cmp(&kb), a.partial_cmp(&b).unwrap());
+        }
+
+        #[test]
+        fn decimal_keys_order_like_decimals(a in -1_000_000i64..1_000_000, sa in 0u32..6,
+                                            b in -1_000_000i64..1_000_000, sb in 0u32..6) {
+            let s = |m: i64, sc: u32| {
+                let neg = m < 0;
+                let d = format!("{:0>width$}", m.unsigned_abs(), width = sc as usize + 1);
+                let (i, f) = d.split_at(d.len() - sc as usize);
+                format!("{}{i}.{f}", if neg { "-" } else { "" })
+            };
+            let (x, y) = (s(a, sa), s(b, sb));
+            let ka = key(&KeyType::Decimal, &x).unwrap();
+            let kb = key(&KeyType::Decimal, &y).unwrap();
+            // Compare exactly by scaling to a common scale.
+            let xa = i128::from(a) * 10i128.pow(6 - sa);
+            let yb = i128::from(b) * 10i128.pow(6 - sb);
+            prop_assert_eq!(ka.cmp(&kb), xa.cmp(&yb), "{} {}", x, y);
+        }
+    }
+}

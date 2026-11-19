@@ -95,8 +95,79 @@ folded value, each node once. `catalog.rs` finds the Haller headword
 `všemír` exactly and as `VSEMIR`, checks the per-collection opt-out, and
 checks the rebuild when the fold version is missing.
 
+## Declared range indexes (P1-14c)
+
+A declared index is one a user sets up on a collection so that the
+database knows what a value means: a date, a number, or a string in a
+collation's order. `entry[@date ge '1850-01-01' and @date lt '1860-01-01']`
+then reads one slice of the index in order.
+
+**Definition** (`RangeIndexDef`): a target path (`//entry`) and one or
+more key fields, each an XQuery expression and a type (`xs:string` with an
+optional collation, `xs:integer`, `xs:decimal`, `xs:double`, `xs:date`,
+`xs:dateTime`, `xs:boolean`). Several fields make a composite key, compared
+field by field. The catalog stores definitions per collection
+(`Catalog::create_index`, `drop_index`, `index`, `indexes`) and builds a new
+index for the documents already in the collection in the same transaction.
+
+**Computed keys** (decision 51). Each expression runs with the target node
+as context item, and its atomized values are cast to the field type. The
+index layer sits below the XQuery engine, so it calls a `KeyEvaluator`
+that the engine hands to the catalog with `Catalog::set_key_evaluator`.
+Until then the catalog uses `SimpleKeyEvaluator`, which accepts plain
+relative paths (`.`, `form/orth`, `@date`, `sense/@n`). A node with several
+values per field gets one entry per combination (at most
+`MAX_KEYS_PER_NODE`); a node with no value for a field, or a value that
+does not cast (`'x'` for an integer, NaN), is not indexed under that key.
+An expression that raises an error refuses the store of the document, and
+refuses the index if a stored document triggers it.
+
+**Keys** live in the versioned tree `idx.range`:
+
+| Bytes | Content |
+|-------|---------|
+| 8 | index ID, big-endian |
+| n | each field's key, self-delimiting |
+| 8 | document ID, big-endian |
+| rest | the node's ORDPATH label |
+
+Field keys sort like the typed values:
+
+- strings: the collation's sort key (UTF-8 bytes for codepoint), cut to
+  200 bytes, with `0x00` escaped as `0x00 0xFF` and ended by `0x00 0x00`;
+- numbers (all three numeric types share one form, so `120`, `120.0` and
+  `1.2E2` are equal): a sign byte, then a biased 4-byte decimal exponent
+  and the significant digits ending in `0x00`, all inverted for negative
+  numbers; `-INF` and `INF` sort first and last;
+- dates and date-times: the instant in UTC (a value without a timezone is
+  taken as UTC) as seconds and nanoseconds;
+- booleans: one byte.
+
+The entry value holds a flag (bit 0: a string field was cut) and the
+label. A side tree `idx.range.docs` (index ID, document ID, entry key)
+finds a document's entries when it is replaced or deleted, without running
+the key expressions again. `idx.range.meta` records `SORT_KEY_VERSION`;
+when the catalog opens a database built with another version, it rebuilds
+every declared index.
+
+**Lookups.** `RangeIndex::range(snapshot, handle, lower, upper, doc)` takes
+`std::ops::Bound`s over values for the first fields (fewer than all is a
+prefix bound) and returns each matching node once, in document order.
+Bound values are cast to the field types. A hit next to a bound whose key
+was cut is marked `certain: false` for the caller to re-check.
+
+**Tests.** `crates/urdr-catalog/tests/range_index.rs` stores, replaces and
+deletes random documents in random transactions, some aborted, declares an
+integer, a string and a composite index part way through, and after each
+step checks inclusive, exclusive, open and prefix ranges against a full
+scan, for the current snapshot and every older one. A second test plugs in
+its own evaluator, and checks that failing expressions refuse the index
+and the store, and that dropping the index removes its entries. Unit tests
+check that number and date keys sort like their values.
+
 ## Still to come
 
-- P1-14c: declared range indexes.
+- The engine plugging the XQuery evaluator into the catalog, and the
+  planner (P1-02) using range indexes.
 - Online builds for existing collections, and `EXPLAIN` showing an index
   for every dictionary query.
