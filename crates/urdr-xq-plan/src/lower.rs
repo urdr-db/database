@@ -1,14 +1,17 @@
 //! Lowering the analyzed syntax tree to plan operators.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use urdr_xdm::{AtomicType, NodeKind};
 use urdr_xq_syntax::ast::{
-    self, BinaryOp, Expr, ExprKind, KindTest, Literal, Module, PathRoot, StepKind,
+    self, BinaryOp, Expr, ExprKind, KindTest, Literal, Module, PathRoot, PrologDecl, StepKind,
 };
 use urdr_xsd_types::{Comparison, NoPrefixes};
 
-use crate::{Axis, NodeTest, Op, OpKind, PlanError, Span};
+use crate::{
+    Axis, ItemTest, NodeTest, Occurrence, Op, OpKind, PlanError, SeqType, Span, VarName, VarSource,
+};
 
 type R<T = Op> = Result<T, PlanError>;
 
@@ -22,12 +25,12 @@ type R<T = Op> = Result<T, PlanError>;
 /// the errors of literal parsing (such as `FOAR0002` for an out-of-range
 /// double literal).
 pub fn lower(module: &Module) -> R {
-    if let Some(decl) = module.prolog.first() {
-        let _ = decl;
-        return Err(PlanError::not_implemented("a query prolog", module.span));
+    let mut l = Lower::default();
+    for decl in &module.prolog {
+        l.declaration(decl)?;
     }
     match &module.body {
-        Some(body) => expr(body),
+        Some(body) => l.expr(body),
         None => Err(PlanError::not_implemented(
             "evaluating a library module",
             module.span,
@@ -35,32 +38,105 @@ pub fn lower(module: &Module) -> R {
     }
 }
 
-fn boxed(e: &Expr) -> R<Box<Op>> {
-    expr(e).map(Box::new)
+/// Lowering state: the global variables declared so far.
+#[derive(Default)]
+struct Lower {
+    globals: HashMap<VarName, VarSource>,
 }
 
-fn expr(e: &Expr) -> R {
-    let kind = match &e.kind {
-        ExprKind::Sequence(items) if items.is_empty() => OpKind::Empty,
-        ExprKind::Sequence(items) => {
-            OpKind::Sequence(items.iter().map(expr).collect::<R<Vec<_>>>()?)
+fn var_name(n: &ast::Name) -> VarName {
+    VarName {
+        namespace: Arc::from(n.uri.as_deref().unwrap_or("")),
+        local: Arc::from(n.local.as_str()),
+    }
+}
+
+impl Lower {
+    fn declaration(&mut self, decl: &PrologDecl) -> R<()> {
+        match decl {
+            // Resolved by the analyzer; nothing to do at run time.
+            PrologDecl::Namespace { .. } | PrologDecl::DefaultNamespace { .. } => Ok(()),
+            PrologDecl::Variable {
+                annotations,
+                name,
+                ty,
+                external,
+                value,
+                span,
+            } => {
+                if !annotations.is_empty() {
+                    return Err(PlanError::not_implemented(
+                        "annotations on a variable declaration",
+                        *span,
+                    ));
+                }
+                let ty = ty.as_ref().map(|t| seq_type(t, *span)).transpose()?;
+                let value = value.as_ref().map(|v| self.boxed(v)).transpose()?;
+                let source = match (external, value) {
+                    (true, default) => VarSource::External { ty, default },
+                    (false, Some(value)) => VarSource::Declared { ty, value },
+                    // The parser requires a value for a non-external declaration.
+                    (false, None) => VarSource::External { ty, default: None },
+                };
+                self.globals.insert(var_name(name), source);
+                Ok(())
+            }
+            _ => Err(PlanError::not_implemented(
+                "this prolog declaration",
+                prolog_span(decl),
+            )),
         }
-        ExprKind::Literal(l) => OpKind::Literal(literal(l, e)?),
-        ExprKind::ContextItem => OpKind::ContextItem,
-        ExprKind::Path { root, steps } => return path(*root, steps, e),
-        ExprKind::Filter { base, predicate } => OpKind::Filter {
-            input: boxed(base)?,
-            predicate: boxed(predicate)?,
-        },
-        ExprKind::Binary { op, lhs, rhs } => binary(*op, lhs, rhs, e)?,
-        _ => {
-            return Err(PlanError::not_implemented(
-                "this kind of expression",
-                e.span,
-            ));
-        }
-    };
-    Ok(Op::new(kind, e.span))
+    }
+
+    fn boxed(&self, e: &Expr) -> R<Box<Op>> {
+        self.expr(e).map(Box::new)
+    }
+
+    fn expr(&self, e: &Expr) -> R {
+        let kind = match &e.kind {
+            ExprKind::Sequence(items) if items.is_empty() => OpKind::Empty,
+            ExprKind::Sequence(items) => {
+                OpKind::Sequence(items.iter().map(|i| self.expr(i)).collect::<R<Vec<_>>>()?)
+            }
+            ExprKind::Literal(l) => OpKind::Literal(literal(l, e)?),
+            ExprKind::ContextItem => OpKind::ContextItem,
+            ExprKind::VarRef(n) => {
+                let name = var_name(n);
+                // A name the prolog does not declare was declared by the
+                // host in the static context (the analyzer checked it).
+                let source = self
+                    .globals
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or(VarSource::External {
+                        ty: None,
+                        default: None,
+                    });
+                OpKind::Variable { name, source }
+            }
+            ExprKind::Path { root, steps } => return self.path(*root, steps, e),
+            ExprKind::Filter { base, predicate } => OpKind::Filter {
+                input: self.boxed(base)?,
+                predicate: self.boxed(predicate)?,
+            },
+            ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, e)?,
+            _ => {
+                return Err(PlanError::not_implemented(
+                    "this kind of expression",
+                    e.span,
+                ));
+            }
+        };
+        Ok(Op::new(kind, e.span))
+    }
+
+    fn binary(&self, op: BinaryOp, lhs: &Expr, rhs: &Expr, e: &Expr) -> R<OpKind> {
+        binary(op, self.boxed(lhs)?, self.boxed(rhs)?, e)
+    }
+
+    fn path(&self, root: PathRoot, steps: &[ast::Step], e: &Expr) -> R {
+        path(root, steps, e, &|x| self.expr(x))
+    }
 }
 
 fn literal(l: &Literal, e: &Expr) -> R<urdr_xdm::AtomicValue> {
@@ -84,41 +160,34 @@ fn literal(l: &Literal, e: &Expr) -> R<urdr_xdm::AtomicValue> {
     })
 }
 
-fn binary(op: BinaryOp, lhs: &Expr, rhs: &Expr, e: &Expr) -> R<OpKind> {
-    let general = |c| -> R<OpKind> {
-        Ok(OpKind::GeneralComparison {
-            op: c,
-            lhs: boxed(lhs)?,
-            rhs: boxed(rhs)?,
-        })
+fn binary(op: BinaryOp, lhs: Box<Op>, rhs: Box<Op>, e: &Expr) -> R<OpKind> {
+    let (general, c) = match op {
+        BinaryOp::And => return Ok(OpKind::And(lhs, rhs)),
+        BinaryOp::Or => return Ok(OpKind::Or(lhs, rhs)),
+        BinaryOp::GenEq => (true, Comparison::Eq),
+        BinaryOp::GenNe => (true, Comparison::Ne),
+        BinaryOp::GenLt => (true, Comparison::Lt),
+        BinaryOp::GenLe => (true, Comparison::Le),
+        BinaryOp::GenGt => (true, Comparison::Gt),
+        BinaryOp::GenGe => (true, Comparison::Ge),
+        BinaryOp::ValEq => (false, Comparison::Eq),
+        BinaryOp::ValNe => (false, Comparison::Ne),
+        BinaryOp::ValLt => (false, Comparison::Lt),
+        BinaryOp::ValLe => (false, Comparison::Le),
+        BinaryOp::ValGt => (false, Comparison::Gt),
+        BinaryOp::ValGe => (false, Comparison::Ge),
+        other => {
+            return Err(PlanError::not_implemented(
+                format!("the '{}' operator", other.symbol()),
+                e.span,
+            ));
+        }
     };
-    let value = |c| -> R<OpKind> {
-        Ok(OpKind::ValueComparison {
-            op: c,
-            lhs: boxed(lhs)?,
-            rhs: boxed(rhs)?,
-        })
-    };
-    match op {
-        BinaryOp::And => Ok(OpKind::And(boxed(lhs)?, boxed(rhs)?)),
-        BinaryOp::Or => Ok(OpKind::Or(boxed(lhs)?, boxed(rhs)?)),
-        BinaryOp::GenEq => general(Comparison::Eq),
-        BinaryOp::GenNe => general(Comparison::Ne),
-        BinaryOp::GenLt => general(Comparison::Lt),
-        BinaryOp::GenLe => general(Comparison::Le),
-        BinaryOp::GenGt => general(Comparison::Gt),
-        BinaryOp::GenGe => general(Comparison::Ge),
-        BinaryOp::ValEq => value(Comparison::Eq),
-        BinaryOp::ValNe => value(Comparison::Ne),
-        BinaryOp::ValLt => value(Comparison::Lt),
-        BinaryOp::ValLe => value(Comparison::Le),
-        BinaryOp::ValGt => value(Comparison::Gt),
-        BinaryOp::ValGe => value(Comparison::Ge),
-        other => Err(PlanError::not_implemented(
-            format!("the '{}' operator", other.symbol()),
-            e.span,
-        )),
-    }
+    Ok(if general {
+        OpKind::GeneralComparison { op: c, lhs, rhs }
+    } else {
+        OpKind::ValueComparison { op: c, lhs, rhs }
+    })
 }
 
 fn any_node_step(axis: Axis, span: Span) -> Op {
@@ -183,7 +252,7 @@ fn join(input: Option<Op>, step: Op) -> Op {
     )
 }
 
-fn path(root: PathRoot, steps: &[ast::Step], e: &Expr) -> R {
+fn path(root: PathRoot, steps: &[ast::Step], e: &Expr, expr: &dyn Fn(&Expr) -> R) -> R {
     let root_span = Span::new(e.span.start as usize, e.span.start as usize + 1);
     let mut acc = match root {
         PathRoot::Relative => None,
@@ -292,4 +361,68 @@ fn kind_test(test: &KindTest, span: Span) -> R<NodeTest> {
         KindTest::NamespaceNode => NodeTest::Kind(NodeKind::Namespace),
         _ => return Err(PlanError::not_implemented("this kind test", span)),
     })
+}
+
+fn seq_type(t: &ast::SequenceType, span: Span) -> R<SeqType> {
+    Ok(match t {
+        ast::SequenceType::Empty => SeqType {
+            item: None,
+            occurrence: Occurrence::Optional,
+        },
+        ast::SequenceType::Item(item, occ) => SeqType {
+            item: Some(item_test(item, span)?),
+            occurrence: match occ {
+                ast::Occurrence::One => Occurrence::One,
+                ast::Occurrence::Optional => Occurrence::Optional,
+                ast::Occurrence::ZeroOrMore => Occurrence::ZeroOrMore,
+                ast::Occurrence::OneOrMore => Occurrence::OneOrMore,
+            },
+        },
+    })
+}
+
+fn item_test(t: &ast::ItemType, span: Span) -> R<ItemTest> {
+    Ok(match t {
+        ast::ItemType::AnyItem => ItemTest::Any,
+        ast::ItemType::Kind(k) => ItemTest::Node(kind_test(k, span)?),
+        ast::ItemType::Atomic(n) if n.uri.as_deref() == Some(XS) => {
+            match AtomicType::from_local_name(&n.local) {
+                Some(ty) => ItemTest::Atomic(ty),
+                None => {
+                    return Err(PlanError::not_implemented(
+                        format!("the type xs:{}", n.local),
+                        span,
+                    ));
+                }
+            }
+        }
+        ast::ItemType::AnyMap => ItemTest::AnyMap,
+        ast::ItemType::AnyArray => ItemTest::AnyArray,
+        ast::ItemType::AnyFunction(a) if a.is_empty() => ItemTest::AnyFunction,
+        _ => return Err(PlanError::not_implemented("this item type", span)),
+    })
+}
+
+/// The XML Schema namespace.
+const XS: &str = "http://www.w3.org/2001/XMLSchema";
+
+fn prolog_span(decl: &PrologDecl) -> Span {
+    match decl {
+        PrologDecl::DefaultNamespace { span, .. }
+        | PrologDecl::BoundarySpace { span, .. }
+        | PrologDecl::DefaultCollation { span, .. }
+        | PrologDecl::BaseUri { span, .. }
+        | PrologDecl::Construction { span, .. }
+        | PrologDecl::OrderingMode { span, .. }
+        | PrologDecl::EmptyOrder { span, .. }
+        | PrologDecl::CopyNamespaces { span, .. }
+        | PrologDecl::DecimalFormat { span, .. }
+        | PrologDecl::Namespace { span, .. }
+        | PrologDecl::SchemaImport { span, .. }
+        | PrologDecl::ModuleImport { span, .. }
+        | PrologDecl::ContextItem { span, .. }
+        | PrologDecl::Variable { span, .. }
+        | PrologDecl::Function { span, .. }
+        | PrologDecl::Option { span, .. } => *span,
+    }
 }

@@ -5,7 +5,7 @@ use std::fmt::Write;
 use urdr_xdm::NodeKind;
 use urdr_xsd_types::Comparison;
 
-use crate::{NodeTest, Op, OpKind};
+use crate::{NodeTest, Op, OpKind, VarSource};
 
 /// Writes a plan as indented text, one operator per line.
 ///
@@ -129,5 +129,18 @@ fn write(op: &Op, depth: usize, out: &mut String) {
             write(a, depth + 1, out);
             write(b, depth + 1, out);
         }
+        OpKind::Variable { name, source } => match source {
+            VarSource::External { default, .. } => {
+                line(&format!("Variable {name} external"));
+                if let Some(d) = default {
+                    let _ = writeln!(out, "{pad}  Default");
+                    write(d, depth + 2, out);
+                }
+            }
+            VarSource::Declared { value, .. } => {
+                line(&format!("Variable {name}"));
+                write(value, depth + 1, out);
+            }
+        },
     }
 }

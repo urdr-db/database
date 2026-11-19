@@ -719,4 +719,46 @@ async fn slice_1_query_over_the_wire() {
         panic!("expected ResultEnd");
     };
     assert_eq!(end.item_count, 1);
+
+    // The same search with the word as an external variable.
+    let word = |w: &str| v1::ExternalVariable {
+        namespace_uri: String::new(),
+        local_name: "word".into(),
+        value: Some(v1::Value {
+            items: vec![v1::ValueItem {
+                kind: Some(v1::value_item::Kind::String(w.into())),
+            }],
+        }),
+    };
+    let query = "declare variable $word as xs:string external;\n\
+                 //lemma[. = $word]/ancestor::entry/@num";
+    for (rid, w, expected) in [(5, "všemír", 1), (6, "'] | //entry | //lemma['", 0)] {
+        c.send(
+            rid,
+            Message::Execute(v1::Execute {
+                query: query.into(),
+                variables: vec![word(w)],
+                output: Some(v1::OutputOptions {
+                    method: v1::OutputMethod::Json as i32,
+                    parameters: Vec::new(),
+                }),
+                context_database: "dict".into(),
+                context_path: "haller/haller1.xml".into(),
+                ..Default::default()
+            }),
+        )
+        .await;
+        let mut items = Vec::new();
+        loop {
+            match c.recv().await.unwrap().message {
+                Message::ResultChunk(chunk) => items.extend(chunk.items),
+                Message::ResultEnd(end) => {
+                    assert_eq!(end.item_count, expected);
+                    break;
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(items.len() as u64, expected);
+    }
 }

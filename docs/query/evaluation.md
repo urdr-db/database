@@ -39,8 +39,42 @@ Path
 Constructs that are not supported yet fail with `urdr:NIMP0001` (not
 implemented). So far: literals, `.`, sequences, path expressions on every
 axis except `namespace`, name and kind tests (`prefix:*` excepted),
-predicates, `and`, `or`, and general and value comparisons. Functions,
-variables, FLWOR and the rest arrive as P1-03 and P1-05 widen.
+predicates, `and`, `or`, general and value comparisons, and global
+variables (below). Functions, FLWOR and the rest arrive as P1-03 and P1-05
+widen.
+
+### Variables
+
+A query can take values from the client instead of having them pasted
+into its text, much like parameters in SQL. That keeps user input from
+ever becoming query code, and saves quoting:
+
+```xquery
+declare variable $word as xs:string external;
+//lemma[. = $word]/ancestor::entry/@num
+```
+
+- `declare variable $x external;` takes the value the client sends
+  (`DynamicContext::variables`). Without one, the default after `:=` is
+  used if there is one, else the query fails with `XPDY0002`.
+- `declare variable $x := expr;` is computed by the query itself.
+- A declared type (`as xs:integer?`, `as document-node()`, `as map(*)`)
+  is checked: a value that does not match fails with `XPTY0004`. Types
+  supported so far: `item()`, the built-in atomic types, node kind tests,
+  `map(*)`, `array(*)`, `function(*)` and `empty-sequence()`, each with an
+  occurrence indicator.
+- XPath has no prolog, so the host declares the variables it binds in the
+  static context (`StaticContext::variables`); the engine does that for
+  every variable an XPath request carries.
+- Initializers and defaults are evaluated with the initial context item,
+  again at each reference. They are deterministic, so the value does not
+  change.
+
+The plan shows a reference as `Variable $name external` or
+`Variable $name`, with its default or initializer below it.
+
+Other prolog declarations except namespace declarations still fail with
+`urdr:NIMP0001`.
 
 ## Evaluation (P1-03, decision 27)
 

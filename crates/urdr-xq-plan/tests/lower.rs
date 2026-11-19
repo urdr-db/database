@@ -75,8 +75,36 @@ fn every_operator() {
 fn unsupported_constructs_are_reported() {
     let e = plan("1 + 1").unwrap_err();
     assert_eq!(e.prefixed_code(), "urdr:NIMP0001");
-    let e = plan("declare variable $x := 1; $x").unwrap_err();
+    let e = plan("declare function local:f() { 1 }; local:f()").unwrap_err();
+    assert_eq!(e.code, "NIMP0001");
+    let e = plan("declare variable $x as xs:integer+ external := 1 + 1; $x").unwrap_err();
     assert_eq!(e.code, "NIMP0001");
     let e = plan_in(Language::XPath, "namespace::*").unwrap_err();
     assert_eq!(e.code, "NIMP0001");
+}
+
+#[test]
+fn variables() {
+    assert_eq!(
+        plan("declare namespace t = 'urn:t'; declare variable $t:x external := 1; declare variable $y := $t:x; ($t:x, $y)")
+            .unwrap(),
+        "\
+Sequence
+  Variable $Q{urn:t}x external
+    Default
+      Literal xs:integer \"1\"
+  Variable $y
+    Variable $Q{urn:t}x external
+      Default
+        Literal xs:integer \"1\"
+"
+    );
+    let mut ctx = StaticContext::new(Language::XPath, Version::V3_1);
+    ctx.variables
+        .push(urdr_xq_analyze::ExpandedName::new("", "host"));
+    let module = analyze_query("$host", &ctx, &NoModules).unwrap();
+    assert_eq!(
+        explain(&lower(&module).unwrap()),
+        "Variable $host external\n"
+    );
 }

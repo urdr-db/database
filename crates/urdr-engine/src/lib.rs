@@ -36,6 +36,7 @@ mod names;
 mod query;
 mod resources;
 mod run;
+mod vars;
 mod worker;
 
 pub use error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
@@ -153,8 +154,11 @@ impl Session {
     /// serialized on its own with the requested output method.
     ///
     /// The query sees the document named by [`QueryRequest::context`] as
-    /// its initial context item. Constructs the evaluator does not support
-    /// yet fail with `urdr:NIMP0001`.
+    /// its initial context item, and [`QueryRequest::variables`] as the
+    /// values of its external variables: an XQuery query declares them
+    /// with `declare variable $name external;`, an XPath query uses them
+    /// directly. Constructs the evaluator does not support yet fail with
+    /// `urdr:NIMP0001`.
     pub fn execute(
         &self,
         request: &QueryRequest,

@@ -1585,6 +1585,7 @@ name = "urdr-engine"
 version = "0.0.0"
 dependencies = [
  "getrandom 0.3.4",
+ "serde_json",
  "tempfile",
  "urdr-catalog",
  "urdr-io",
@@ -1597,6 +1598,7 @@ dependencies = [
  "urdr-xq-exec",
  "urdr-xq-plan",
  "urdr-xq-syntax",
+ "urdr-xsd-types",
 ]
 
 [[package]]

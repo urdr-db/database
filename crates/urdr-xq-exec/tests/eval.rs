@@ -337,3 +337,42 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn external_variables() {
+    let q = "declare variable $w external; declare variable $n as xs:integer? external := (); \
+             (//lemma[. = $w]/ancestor::entry/@num, $n)";
+    let op = plan(q);
+    let mut ctx = DynamicContext {
+        context_item: Some(Item::Node(haller())),
+        ..DynamicContext::default()
+    };
+    let name = |l: &str| urdr_xq_exec::VarName {
+        namespace: "".into(),
+        local: l.into(),
+    };
+    let err = evaluate_to_sequence(&op, &ctx).unwrap_err();
+    assert_eq!(err.prefixed_code(), "err:XPDY0002");
+    ctx.variables.insert(
+        name("w"),
+        Sequence::one(Item::Atomic(urdr_xdm::AtomicValue::string("všemír"))),
+    );
+    assert_eq!(
+        json_items(&evaluate_to_sequence(&op, &ctx).unwrap()),
+        r#"["1"]"#
+    );
+    ctx.variables.insert(
+        name("n"),
+        Sequence::one(Item::Atomic(urdr_xdm::AtomicValue::string("2"))),
+    );
+    let err = evaluate_to_sequence(&op, &ctx).unwrap_err();
+    assert_eq!(err.prefixed_code(), "err:XPTY0004");
+    ctx.variables.insert(
+        name("n"),
+        Sequence::one(Item::Atomic(urdr_xdm::AtomicValue::integer(2))),
+    );
+    assert_eq!(
+        json_items(&evaluate_to_sequence(&op, &ctx).unwrap()),
+        r#"["1",2]"#
+    );
+}

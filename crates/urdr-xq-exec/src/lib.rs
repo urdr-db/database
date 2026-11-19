@@ -23,9 +23,10 @@
 mod axis;
 mod eval;
 
+use std::collections::HashMap;
 use std::fmt;
 
-pub use urdr_xq_plan::{ERR_NAMESPACE, Span, URDR_NAMESPACE};
+pub use urdr_xq_plan::{ERR_NAMESPACE, Span, URDR_NAMESPACE, VarName};
 
 use urdr_xdm::{Item, Sequence, XdmError};
 use urdr_xq_plan::{Op, PlanError};
@@ -100,6 +101,10 @@ pub struct DynamicContext {
     pub context_item: Option<Item>,
     /// The implicit timezone, in minutes east of UTC.
     pub implicit_timezone: i16,
+    /// Values of external variables, supplied by the host. An external
+    /// variable with no entry here takes its default value, or raises
+    /// `XPDY0002` if it has none.
+    pub variables: HashMap<VarName, Sequence>,
 }
 
 /// A lazy stream of result items. Errors end the stream.
