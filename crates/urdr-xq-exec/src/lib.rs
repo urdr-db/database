@@ -26,7 +26,7 @@ mod eval;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
 
 pub use urdr_xq_plan::{ERR_NAMESPACE, Span, URDR_NAMESPACE, VarName};
@@ -65,6 +65,7 @@ impl DynamicError {
         let (code, message) = match reason {
             StopReason::Cancelled => ("CANC0001", "the query was cancelled"),
             StopReason::TimedOut => ("TIME0001", "the query exceeded its time limit"),
+            StopReason::OutOfMemory => ("LIMT0001", "the query exceeded its memory limit"),
         };
         Self {
             namespace: URDR_NAMESPACE,
@@ -139,11 +140,14 @@ pub enum StopReason {
     Cancelled,
     /// It ran past its time limit: `urdr:TIME0001`.
     TimedOut,
+    /// It held more items than its memory limit allows: `urdr:LIMT0001`.
+    OutOfMemory,
 }
 
 const RUNNING: u8 = 0;
 const CANCELLED: u8 = 1;
 const TIMED_OUT: u8 = 2;
+const OUT_OF_MEMORY: u8 = 3;
 
 /// How often [`Interrupt::check`] reads the clock: once every this many
 /// calls, so a check stays a single atomic load most of the time.
@@ -156,6 +160,10 @@ struct InterruptState {
     deadline: Option<Instant>,
     /// A flag set elsewhere that means "cancelled".
     cancelled: Option<Arc<AtomicBool>>,
+    /// Most bytes the query may hold in materialized items, if limited.
+    memory_limit: Option<usize>,
+    /// Bytes currently held, by the estimate of [`item_size`].
+    memory_used: AtomicUsize,
 }
 
 /// A stop signal for a running query, shared between the evaluator and
@@ -177,11 +185,41 @@ impl Interrupt {
     /// every few hundred checks.
     #[must_use]
     pub fn with(deadline: Option<Instant>, cancelled: Option<Arc<AtomicBool>>) -> Self {
+        Self::with_memory_limit(deadline, cancelled, None)
+    }
+
+    /// Like [`Interrupt::with`], and also fires when the items the query
+    /// holds at once (sequences it materializes, such as a sorted path
+    /// result or a variable's value) exceed `memory_limit` bytes. The size
+    /// of an item is estimated by [`item_size`], so the limit is rough: it
+    /// stops a runaway query, it does not account for every byte.
+    #[must_use]
+    pub fn with_memory_limit(
+        deadline: Option<Instant>,
+        cancelled: Option<Arc<AtomicBool>>,
+        memory_limit: Option<usize>,
+    ) -> Self {
         Self(Arc::new(InterruptState {
             deadline,
             cancelled,
+            memory_limit,
             ..InterruptState::default()
         }))
+    }
+
+    /// Counts `bytes` more as held until the returned reservation is
+    /// dropped (or grown further with [`Reservation::grow`]).
+    ///
+    /// # Errors
+    /// `urdr:LIMT0001` at `span` if that takes the query over its memory
+    /// limit; the query is then stopped.
+    pub fn reserve(&self, bytes: usize, span: Span) -> Result<Reservation, DynamicError> {
+        let mut r = Reservation {
+            interrupt: self.clone(),
+            bytes: 0,
+        };
+        r.grow(bytes, span)?;
+        Ok(r)
     }
 
     /// Stops the query. The first reason given wins.
@@ -189,6 +227,7 @@ impl Interrupt {
         let code = match reason {
             StopReason::Cancelled => CANCELLED,
             StopReason::TimedOut => TIMED_OUT,
+            StopReason::OutOfMemory => OUT_OF_MEMORY,
         };
         let _ = self
             .0
@@ -215,6 +254,7 @@ impl Interrupt {
         match self.0.stop.load(Ordering::Relaxed) {
             CANCELLED => Some(StopReason::Cancelled),
             TIMED_OUT => Some(StopReason::TimedOut),
+            OUT_OF_MEMORY => Some(StopReason::OutOfMemory),
             _ => None,
         }
     }
@@ -231,7 +271,8 @@ impl Interrupt {
             match self.0.stop.load(Ordering::Relaxed) {
                 RUNNING => None,
                 CANCELLED => Some(StopReason::Cancelled),
-                _ => Some(StopReason::TimedOut),
+                TIMED_OUT => Some(StopReason::TimedOut),
+                _ => Some(StopReason::OutOfMemory),
             }
         };
         match stopped {
@@ -239,6 +280,64 @@ impl Interrupt {
             Some(reason) => Err(DynamicError::stopped(reason, span)),
         }
     }
+
+    /// `Err` once the query was stopped, without reading the clock.
+    fn check_stopped(&self, span: Span) -> Result<(), DynamicError> {
+        match self.0.stop.load(Ordering::Relaxed) {
+            RUNNING => Ok(()),
+            CANCELLED => Err(DynamicError::stopped(StopReason::Cancelled, span)),
+            TIMED_OUT => Err(DynamicError::stopped(StopReason::TimedOut, span)),
+            _ => Err(DynamicError::stopped(StopReason::OutOfMemory, span)),
+        }
+    }
+}
+
+/// Bytes counted against a query's memory limit, given back on drop.
+#[derive(Debug)]
+pub struct Reservation {
+    interrupt: Interrupt,
+    bytes: usize,
+}
+
+impl Reservation {
+    /// Counts `bytes` more.
+    ///
+    /// # Errors
+    /// `urdr:LIMT0001` at `span` if that takes the query over its memory
+    /// limit; the query is then stopped.
+    pub fn grow(&mut self, bytes: usize, span: Span) -> Result<(), DynamicError> {
+        let state = &self.interrupt.0;
+        let Some(limit) = state.memory_limit else {
+            return Ok(());
+        };
+        self.bytes += bytes;
+        let used = state.memory_used.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        if used > limit {
+            self.interrupt.stop(StopReason::OutOfMemory);
+        }
+        self.interrupt.check_stopped(span)
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.interrupt
+            .0
+            .memory_used
+            .fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+/// The estimated size of an item held in memory: the item itself plus the
+/// text of a string-like atomic value. Nodes count only their handle, since
+/// the tree they live in is held anyway.
+#[must_use]
+pub fn item_size(item: &Item) -> usize {
+    let text = match item {
+        Item::Atomic(a) => a.as_str().map_or(0, str::len),
+        _ => 0,
+    };
+    std::mem::size_of::<Item>() + text
 }
 
 /// Index scan results the host supplies (the index hook of P1-02).
@@ -287,7 +386,6 @@ pub fn evaluate_atomized(
 /// # Errors
 /// The first dynamic error.
 pub fn evaluate_to_sequence(plan: &Op, context: &DynamicContext) -> Result<Sequence, DynamicError> {
-    evaluate(plan, context)
-        .collect::<Result<Vec<_>, _>>()
-        .map(Sequence::from)
+    let (items, _held) = eval::collect(evaluate(plan, context), context, plan.span)?;
+    Ok(Sequence::from(items))
 }

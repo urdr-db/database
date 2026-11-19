@@ -8,9 +8,34 @@ use urdr_xq_plan::{
 };
 use urdr_xsd_types::NoPrefixes;
 
-use crate::{DynamicContext, DynamicError, Items, axis};
+use crate::{DynamicContext, DynamicError, Items, Reservation, axis, item_size};
 
 type R<T> = Result<T, DynamicError>;
+
+/// Collects `items`, counting each against the query's memory limit. The
+/// items stay counted while the returned reservation lives.
+pub(crate) fn collect(
+    items: Items<'_>,
+    ctx: &DynamicContext,
+    span: Span,
+) -> R<(Vec<Item>, Reservation)> {
+    let mut held = ctx.interrupt.reserve(0, span)?;
+    let mut out = Vec::new();
+    for item in items {
+        let item = item?;
+        held.grow(item_size(&item), span)?;
+        out.push(item);
+    }
+    Ok((out, held))
+}
+
+/// Hands out collected items, keeping them counted until it is dropped.
+fn held<'a>(items: impl Iterator<Item = Item> + 'a, reservation: Reservation) -> Items<'a> {
+    Box::new(items.map(move |i| {
+        let _ = &reservation;
+        Ok(i)
+    }))
+}
 
 /// The focus. Position and size join it with `fn:position` and `fn:last` (P1-05).
 #[derive(Clone)]
@@ -138,7 +163,7 @@ fn variable(name: &VarName, source: &VarSource, ctx: &DynamicContext, span: Span
     let (ty, value) = match source {
         VarSource::External { ty, default } => match (ctx.variables.get(name), default) {
             (Some(v), _) => (ty, v.iter().cloned().collect()),
-            (None, Some(d)) => (ty, run(d, ctx).collect::<R<Vec<_>>>()?),
+            (None, Some(d)) => (ty, collect(run(d, ctx), ctx, span)?.0),
             (None, None) => {
                 return Err(DynamicError::w3c(
                     "XPDY0002",
@@ -147,7 +172,7 @@ fn variable(name: &VarName, source: &VarSource, ctx: &DynamicContext, span: Span
                 ));
             }
         },
-        VarSource::Declared { ty, value } => (ty, run(value, ctx).collect::<R<Vec<_>>>()?),
+        VarSource::Declared { ty, value } => (ty, collect(run(value, ctx), ctx, span)?.0),
     };
     if let Some(ty) = ty {
         if !matches_type(&value, ty) {
@@ -236,10 +261,10 @@ fn axis_step<'a>(
     }
     if ax.is_reverse() {
         // Predicates number reverse axes backwards; results are in document order.
-        match items.collect::<R<Vec<_>>>() {
-            Ok(mut v) => {
+        match collect(items, ctx, span) {
+            Ok((mut v, reservation)) => {
                 v.reverse();
-                Box::new(v.into_iter().map(Ok))
+                held(v.into_iter(), reservation)
             }
             Err(e) => fail(e),
         }
@@ -279,13 +304,13 @@ fn path<'a>(
         return Box::new(results);
     }
     // Node results must come out in document order without duplicates.
-    let items = match results.collect::<R<Vec<_>>>() {
+    let (items, reservation) = match collect(Box::new(results), ctx, span) {
         Ok(v) => v,
         Err(e) => return fail(e),
     };
     let nodes = items.iter().filter(|i| matches!(i, Item::Node(_))).count();
     if nodes == 0 {
-        return Box::new(items.into_iter().map(Ok));
+        return held(items.into_iter(), reservation);
     }
     if nodes != items.len() {
         return fail(DynamicError::w3c(
@@ -303,7 +328,7 @@ fn path<'a>(
         .collect();
     nodes.sort();
     nodes.dedup();
-    Box::new(nodes.into_iter().map(|n| Ok(Item::Node(n))))
+    held(nodes.into_iter().map(Item::Node), reservation)
 }
 
 /// A positional predicate written as an integer literal: `[3]`.

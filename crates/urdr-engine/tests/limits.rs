@@ -1,10 +1,11 @@
-//! Time limits and cancellation stop a running query.
+//! Time, memory and result-size limits and cancellation stop a running
+//! query.
 #![allow(clippy::unwrap_used)]
 
 use std::time::{Duration, Instant};
 
 use urdr_engine::{
-    CancelToken, DocumentRef, Engine, OutputMethod, QueryRequest, Session, StoreMode,
+    CancelToken, DocumentRef, Engine, OutputMethod, QueryLimits, QueryRequest, Session, StoreMode,
 };
 
 const HALLER: &str = concat!(
@@ -18,9 +19,14 @@ const HALLER: &str = concat!(
 const SLOW: &str = ".//*//*//*//*//*//*";
 
 fn setup() -> (tempfile::TempDir, Session) {
+    limited(QueryLimits::default())
+}
+
+fn limited(limits: QueryLimits) -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
     let session = Engine::open(dir.path(), admin_only())
         .unwrap()
+        .with_limits(limits)
         .session("admin");
     session.create_database("dict").unwrap();
     session.create_collection("dict", "haller").unwrap();
@@ -102,4 +108,44 @@ fn cancel_stops_a_running_query() {
 fn admin_only() -> std::sync::Arc<urdr_engine::AccessControl> {
     let admin = urdr_engine::ScramCredential::new("admin password", 4096).unwrap();
     std::sync::Arc::new(urdr_engine::AccessControl::in_memory(admin))
+}
+
+#[test]
+fn a_memory_limit_stops_a_query_that_holds_too_much() {
+    // Collected and sorted: every element of the fixture held at once.
+    let query = ".//*/..";
+    let (_dir, s) = limited(QueryLimits {
+        memory: Some(64 << 10),
+        ..QueryLimits::default()
+    });
+    let started = Instant::now();
+    let err = s
+        .execute(&request(query, 0), &CancelToken::new())
+        .err()
+        .unwrap();
+    assert_eq!(err.code.to_string(), "urdr:LIMT0001");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // A small query fits.
+    let items = s
+        .execute(&request("//lemma[. = 'všemír']", 0), &CancelToken::new())
+        .unwrap()
+        .count();
+    assert_eq!(items, 1);
+}
+
+#[test]
+fn a_result_size_limit_ends_the_results() {
+    let (_dir, s) = limited(QueryLimits {
+        result_size: Some(10_000),
+        ..QueryLimits::default()
+    });
+    let results: Vec<_> = s
+        .execute(&request("//lemma", 0), &CancelToken::new())
+        .unwrap()
+        .collect();
+    let (last, ok) = results.split_last().unwrap();
+    assert_eq!(last.as_ref().unwrap_err().code.to_string(), "urdr:LIMT0002");
+    assert!(!ok.is_empty() && ok.iter().all(Result::is_ok));
+    let returned: usize = ok.iter().map(|r| r.as_ref().unwrap().data.len()).sum();
+    assert!(returned <= 10_000, "{returned}");
 }

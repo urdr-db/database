@@ -412,3 +412,30 @@ fn interrupts_stop_evaluation() {
     let err = evaluate_to_sequence(&op, &ctx).unwrap_err();
     assert_eq!(err.prefixed_code(), "urdr:TIME0001");
 }
+
+#[test]
+fn a_memory_limit_stops_a_query_that_holds_too_much() {
+    use urdr_xq_exec::Interrupt;
+    // A path that is not in document order on its own, so its result is
+    // collected and sorted: every element of the fixture, held at once.
+    let op = plan("//*/..");
+    let limited = |bytes| DynamicContext {
+        context_item: Some(Item::Node(haller())),
+        interrupt: Interrupt::with_memory_limit(None, None, Some(bytes)),
+        ..DynamicContext::default()
+    };
+    let err = evaluate_to_sequence(&op, &limited(10_000)).unwrap_err();
+    assert_eq!(err.prefixed_code(), "urdr:LIMT0001");
+    // Room for a few copies of all elements: enough for one run, not for
+    // ten unless each run gives its memory back.
+    let len = evaluate_to_sequence(&op, &limited(usize::MAX))
+        .unwrap()
+        .len();
+    let elements = evaluate_to_sequence(&plan("//*"), &limited(usize::MAX))
+        .unwrap()
+        .len();
+    let ctx = limited(4 * elements * std::mem::size_of::<Item>());
+    for _ in 0..10 {
+        assert_eq!(evaluate_to_sequence(&op, &ctx).unwrap().len(), len);
+    }
+}

@@ -144,3 +144,16 @@ impl CancelToken {
         self.0.load(Ordering::Relaxed)
     }
 }
+
+/// Limits that apply to every query of an engine, whatever the request
+/// asks (decision 64). `None` means no limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QueryLimits {
+    /// Most bytes a query may hold in items at once while it evaluates,
+    /// estimated roughly (see `urdr_xq_exec::item_size`). A query over it
+    /// fails with `urdr:LIMT0001`.
+    pub memory: Option<usize>,
+    /// Most bytes of serialized results a query may return. The item that
+    /// would take the total over it fails with `urdr:LIMT0002` instead.
+    pub result_size: Option<u64>,
+}
