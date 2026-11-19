@@ -1,4 +1,272 @@
 //! Interactive shell (`urdr shell`).
 //!
 //! Layer: 7. See `ARCHITECTURE.md` for what this crate may depend on.
+//!
+//! The shell connects with [`urdr_client`] and reads statements: XQuery
+//! queries, ended by `;` at the end of a line (see [`split`] for the exact
+//! rule), and backslash commands such as `\context dict haller/1.xml` or
+//! `\help`, one per line (decision 53, like psql). Interactively it keeps a history,
+//! completes commands and keywords with Tab and indents XML and JSON
+//! results. With `-c`, `-f` or input that is not a terminal it runs the
+//! statements once and stops at the first error, for scripts.
 #![forbid(unsafe_code)]
+
+mod commands;
+mod pretty;
+mod repl;
+mod split;
+
+use std::io::{IsTerminal as _, Read as _};
+use std::path::PathBuf;
+
+use urdr_client::{Client, ClientError, ConnectOptions, Query, v1};
+
+/// Command-line options of `urdr shell`.
+#[derive(Clone, Debug, clap::Args)]
+pub struct ShellArgs {
+    /// Server address, `host` or `host:port`.
+    #[arg(long, short = 'H', default_value = "localhost:7878")]
+    pub host: String,
+    /// User name.
+    #[arg(long, short = 'u', default_value = "admin")]
+    pub user: String,
+    /// PEM certificate to trust, such as the server's self-signed
+    /// `tls/server.crt`. Without it the system's roots are used.
+    #[arg(long)]
+    pub ca: Option<PathBuf>,
+    /// Name the server certificate must carry, if not the host's.
+    #[arg(long)]
+    pub server_name: Option<String>,
+    /// Run these statements and exit (repeatable). Each is one query or
+    /// command; a query needs no `;`.
+    #[arg(long, short = 'c')]
+    pub command: Vec<String>,
+    /// Run the statements in this file and exit.
+    #[arg(long, short = 'f')]
+    pub file: Option<PathBuf>,
+    /// Output method: xml, json, adaptive or text.
+    #[arg(long, default_value = "xml")]
+    pub format: String,
+    /// Print results exactly as the server sends them, without indenting.
+    #[arg(long)]
+    pub raw: bool,
+}
+
+/// Where the password comes from when not asked for on the terminal.
+pub const PASSWORD_ENV: &str = "URDR_PASSWORD";
+
+/// Settings a session can change with commands.
+#[derive(Clone, Debug)]
+pub(crate) struct Settings {
+    pub(crate) method: v1::OutputMethod,
+    pub(crate) context: Option<(String, String)>,
+    pub(crate) timing: bool,
+    pub(crate) timeout_ms: u32,
+    pub(crate) raw: bool,
+}
+
+/// What a statement asks the shell to do next.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Next {
+    Continue,
+    Quit,
+}
+
+/// A connected shell.
+pub(crate) struct Shell {
+    pub(crate) runtime: tokio::runtime::Runtime,
+    pub(crate) client: Client,
+    pub(crate) settings: Settings,
+}
+
+impl Shell {
+    /// Runs one statement and prints its result to `out`.
+    pub(crate) fn run(
+        &mut self,
+        statement: &str,
+        out: &mut dyn std::io::Write,
+    ) -> Result<Next, ClientError> {
+        let statement = statement.trim();
+        if let Some(command) = statement.strip_prefix('\\') {
+            return commands::run(self, command, out);
+        }
+        if statement.is_empty() {
+            return Ok(Next::Continue);
+        }
+        self.query(statement, out)?;
+        Ok(Next::Continue)
+    }
+
+    fn query(&mut self, text: &str, out: &mut dyn std::io::Write) -> Result<(), ClientError> {
+        let mut query = Query::new(text)
+            .output(self.settings.method)
+            .timeout_ms(self.settings.timeout_ms);
+        if let Some((db, path)) = &self.settings.context {
+            query = query.context(db, path);
+        }
+        let started = std::time::Instant::now();
+        let result = self.runtime.block_on(self.client.query(&query))?;
+        for item in &result.items {
+            let text = item.text();
+            let shown = if self.settings.raw {
+                text
+            } else if self.settings.method == v1::OutputMethod::Json {
+                pretty::json(&text)
+            } else if is_node(item.kind) {
+                pretty::xml(&text)
+            } else {
+                text
+            };
+            writeln!(out, "{shown}")?;
+        }
+        if self.settings.timing {
+            writeln!(
+                out,
+                "({} item{}, {:.1} ms on the server, {:.1} ms in all)",
+                result.items.len(),
+                if result.items.len() == 1 { "" } else { "s" },
+                result.elapsed_micros as f64 / 1000.0,
+                started.elapsed().as_secs_f64() * 1000.0
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn is_node(kind: v1::ItemKind) -> bool {
+    matches!(kind, v1::ItemKind::Document | v1::ItemKind::Element)
+}
+
+pub(crate) fn output_method(name: &str) -> Option<v1::OutputMethod> {
+    Some(match name {
+        "xml" => v1::OutputMethod::Xml,
+        "json" => v1::OutputMethod::Json,
+        "adaptive" => v1::OutputMethod::Adaptive,
+        "text" => v1::OutputMethod::Text,
+        _ => return None,
+    })
+}
+
+/// Runs `urdr shell`; returns the process exit code: 0 on success, 1 if a
+/// statement failed in one-shot mode, 2 if the shell could not start.
+pub fn main(args: &ShellArgs) -> i32 {
+    match start(args) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("urdr shell: {e}");
+            2
+        }
+    }
+}
+
+fn start(args: &ShellArgs) -> Result<i32, ClientError> {
+    let method = output_method(&args.format).ok_or_else(|| {
+        ClientError::Config(format!(
+            "unknown format {:?}; use xml, json, adaptive or text",
+            args.format
+        ))
+    })?;
+    let one_shot =
+        !args.command.is_empty() || args.file.is_some() || !std::io::stdin().is_terminal();
+    let password = password(&args.user)?;
+    let mut options = ConnectOptions::new(&args.host, &args.user, &password);
+    options.client_name = "urdr-shell".into();
+    if let Some(ca) = &args.ca {
+        options.ca_pem = Some(
+            std::fs::read(ca).map_err(|e| ClientError::Config(format!("{}: {e}", ca.display())))?,
+        );
+    }
+    if let Some(name) = &args.server_name {
+        options.server_name.clone_from(name);
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let client = runtime.block_on(Client::connect(&options))?;
+    let mut shell = Shell {
+        runtime,
+        client,
+        settings: Settings {
+            method,
+            context: None,
+            timing: false,
+            timeout_ms: 0,
+            raw: args.raw,
+        },
+    };
+    if !one_shot {
+        return Ok(repl::run(&mut shell));
+    }
+    let mut statements: Vec<String> = Vec::new();
+    for c in &args.command {
+        // A query given with -c needs no ';', but may have one.
+        statements.push(split::complete_query(c).unwrap_or(c).to_owned());
+    }
+    let script = match &args.file {
+        Some(path) => Some(
+            std::fs::read_to_string(path)
+                .map_err(|e| ClientError::Config(format!("{}: {e}", path.display())))?,
+        ),
+        None if args.command.is_empty() => {
+            let mut text = String::new();
+            std::io::stdin().read_to_string(&mut text)?;
+            Some(text)
+        }
+        None => None,
+    };
+    if let Some(text) = script {
+        statements.extend(split::split_script(&text));
+    }
+    Ok(run_script(&mut shell, &statements, &mut std::io::stdout()))
+}
+
+/// Runs statements in order and stops at the first error; returns the
+/// exit code.
+pub(crate) fn run_script(
+    shell: &mut Shell,
+    statements: &[String],
+    out: &mut dyn std::io::Write,
+) -> i32 {
+    for statement in statements {
+        match shell.run(statement, out) {
+            Ok(Next::Continue) => {}
+            Ok(Next::Quit) => break,
+            Err(e) => {
+                let _ = out.flush();
+                eprintln!("{}", describe(&e, statement));
+                return 1;
+            }
+        }
+    }
+    let _ = out.flush();
+    0
+}
+
+/// An error for people: the code, the message and, for query errors, the
+/// line and column.
+pub(crate) fn describe(e: &ClientError, statement: &str) -> String {
+    match e {
+        ClientError::Server(s) => {
+            let at = match s.span {
+                Some((line, col, ..)) if !statement.starts_with('\\') => {
+                    format!(" (line {line}, column {col})")
+                }
+                _ => String::new(),
+            };
+            format!("{}{at}: {}", s.code, s.message)
+        }
+        other => other.to_string(),
+    }
+}
+
+fn password(user: &str) -> Result<String, ClientError> {
+    if let Ok(p) = std::env::var(PASSWORD_ENV) {
+        return Ok(p);
+    }
+    if !std::io::stdin().is_terminal() && !std::io::stderr().is_terminal() {
+        return Err(ClientError::Config(format!(
+            "no password: set {PASSWORD_ENV} or run in a terminal"
+        )));
+    }
+    rpassword::prompt_password(format!("Password for {user}: ")).map_err(ClientError::from)
+}

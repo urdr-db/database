@@ -54,3 +54,6 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 49 | Access to a new database | Its creator gets `manage` on it as a grant of their own, outside any role; dropping the database removes it |
 | 50 | New passwords on the wire | The client sends a SCRAM credential (salt, iterations, StoredKey, ServerKey) derived from the password, so the server never sees a password; clients check the minimum length |
 | 51 | Keys of declared indexes | Any XQuery expression, evaluated with the target node as context item and cast to the key type; the engine supplies the evaluator to the index layer through a `KeyEvaluator` interface; a failing expression refuses the store |
+| 52 | Rust client | A crate of its own, `urdr-client`, used by the shell and by Rust programs and tests |
+| 53 | Shell input | Anything typed is an XQuery query, run when a line ends with `;` outside brackets, strings, comments and prolog declarations; commands start with `\` (`\context`, `\store`, `\help`), like psql |
+| 54 | Shell line editor | `rustyline`, for history, completion and multi-line input |

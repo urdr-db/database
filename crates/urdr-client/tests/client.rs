@@ -1,0 +1,184 @@
+//! The client against a real server over TLS.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::Arc;
+
+use urdr_client::{Client, ClientError, ConnectOptions, Grant, Holder, Privilege, Query, v1};
+use urdr_engine::{AccessControl, Engine, ScramCredential};
+use urdr_server::{Limits, Server, Shared, tls};
+
+const PASSWORD: &str = "correct horse battery";
+
+struct TestServer {
+    port: u16,
+    ca: Vec<u8>,
+    _dir: tempfile::TempDir,
+}
+
+async fn start() -> TestServer {
+    let dir = tempfile::tempdir().unwrap();
+    let (cert, key) = tls::generate_self_signed(&["localhost".into()]).unwrap();
+    let cert_path = dir.path().join("c.pem");
+    let key_path = dir.path().join("k.pem");
+    std::fs::write(&cert_path, &cert).unwrap();
+    std::fs::write(&key_path, &key).unwrap();
+    let config = tls::server_config(&cert_path, &key_path).unwrap();
+    let users = Arc::new(AccessControl::in_memory(
+        ScramCredential::new(PASSWORD, 4096).unwrap(),
+    ));
+    let shared = Shared {
+        backend: Arc::new(Engine::open(dir.path().join("db"), users.clone()).unwrap()),
+        users,
+        login_secret: vec![7; 32],
+        limits: Limits {
+            chunk_size: 64 << 10,
+            ..Limits::default()
+        },
+    };
+    let server = Server::bind("127.0.0.1:0".parse().unwrap(), config, shared)
+        .await
+        .unwrap();
+    let port = server.local_addr().unwrap().port();
+    tokio::spawn(server.run());
+    TestServer {
+        port,
+        ca: cert.into_bytes(),
+        _dir: dir,
+    }
+}
+
+fn options(server: &TestServer, user: &str, password: &str) -> ConnectOptions {
+    ConnectOptions {
+        ca_pem: Some(server.ca.clone()),
+        ..ConnectOptions::new(&format!("localhost:{}", server.port), user, password)
+    }
+}
+
+async fn admin(server: &TestServer) -> Client {
+    Client::connect(&options(server, "admin", PASSWORD))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn documents_and_queries() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    assert_eq!(db.user(), "admin");
+    db.create_database("dict").await.unwrap();
+    db.create_collection("dict", "c").await.unwrap();
+    let doc = "<r><e n=\"1\">a</e><e n=\"2\">b</e></r>";
+    db.store_document("dict", "c/1.xml", v1::StoreMode::Create, doc.as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(
+        db.retrieve_document("dict", "c/1.xml").await.unwrap(),
+        doc.as_bytes()
+    );
+
+    let r = db
+        .query(&Query::new("//e").context("dict", "c/1.xml"))
+        .await
+        .unwrap();
+    let texts: Vec<String> = r.items.iter().map(|i| i.text()).collect();
+    assert_eq!(texts, ["<e n=\"1\">a</e>", "<e n=\"2\">b</e>"]);
+    assert_eq!(r.items[0].kind, v1::ItemKind::Element);
+
+    let r = db
+        .query(
+            &Query::new("declare variable $x external; $x")
+                .variable("x", vec![v1::value_item::Kind::Integer(21)]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.items[0].text(), "21");
+    assert_eq!(r.items[0].type_name, "xs:integer");
+
+    let e = db.query(&Query::new("1 +")).await.unwrap_err();
+    assert_eq!(e.code(), Some("err:XPST0003"));
+    let ClientError::Server(e) = e else { panic!() };
+    assert!(e.span.is_some());
+    assert!(!e.fatal);
+
+    // A document bigger than a frame travels in pieces both ways.
+    let big = format!("<r>{}</r>", "<x>všemír</x>".repeat(20_000));
+    let mut small = Client::connect(&ConnectOptions {
+        max_frame_size: 64 * 1024,
+        ..options(&server, "admin", PASSWORD)
+    })
+    .await
+    .unwrap();
+    small
+        .store_document("dict", "c/big.xml", v1::StoreMode::Upsert, big.as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(
+        small.retrieve_document("dict", "c/big.xml").await.unwrap(),
+        big.as_bytes()
+    );
+    let r = small
+        .query(&Query::new("/r").context("dict", "c/big.xml"))
+        .await
+        .unwrap();
+    assert_eq!(r.items.len(), 1);
+    assert_eq!(r.items[0].data.len(), big.len());
+
+    db.delete_document("dict", "c/1.xml").await.unwrap();
+    let e = db.retrieve_document("dict", "c/1.xml").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"));
+    db.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn users_roles_and_grants() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("notes").await.unwrap();
+    db.create_user("ada", "ada's long password").await.unwrap();
+    db.create_role("readers").await.unwrap();
+    db.add_role("ada", "readers").await.unwrap();
+    let read = Grant::database(Privilege::Read, "notes");
+    db.grant(&Holder::Role("readers".into()), &read)
+        .await
+        .unwrap();
+    let users = db.list_users().await.unwrap();
+    assert_eq!(users[1].name, "ada");
+    assert_eq!(users[1].roles, ["readers"]);
+    let roles = db.list_roles().await.unwrap();
+    assert_eq!(roles[0].grants, std::slice::from_ref(&read));
+    assert_eq!(read.to_string(), "read on database notes");
+
+    let mut ada = Client::connect(&options(&server, "ada", "ada's long password"))
+        .await
+        .unwrap();
+    let e = ada.drop_database("notes").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"));
+    ada.set_password("ada", "ada's new password").await.unwrap();
+    assert!(matches!(
+        ada.set_password("ada", "short").await,
+        Err(ClientError::Config(_))
+    ));
+
+    let e = Client::connect(&options(&server, "ada", "ada's long password"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("urdr:AUTH0001"));
+    db.revoke(&Holder::Role("readers".into()), &read)
+        .await
+        .unwrap();
+    db.drop_role("readers").await.unwrap();
+    db.drop_user("ada").await.unwrap();
+}
+
+#[tokio::test]
+async fn untrusted_certificates_are_refused() {
+    let server = start().await;
+    let other = tls::generate_self_signed(&["localhost".into()]).unwrap().0;
+    let e = Client::connect(&ConnectOptions {
+        ca_pem: Some(other.into_bytes()),
+        ..options(&server, "admin", PASSWORD)
+    })
+    .await
+    .unwrap_err();
+    assert!(matches!(e, ClientError::Tls(_)), "{e:?}");
+}

@@ -51,10 +51,20 @@ enum Command {
         #[arg(long)]
         key: Option<PathBuf>,
     },
+    /// Connect to a server and run queries and commands.
+    ///
+    /// The password comes from URDR_PASSWORD or is asked for. With -c, -f
+    /// or input that is not a terminal, the statements run once and the
+    /// shell exits with 1 at the first error.
+    Shell(urdr_shell::ShellArgs),
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    if let Command::Shell(args) = &cli.command {
+        return ExitCode::from(u8::try_from(urdr_shell::main(args)).unwrap_or(2));
+    }
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("urdr: {e}");
@@ -125,5 +135,6 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 Ok::<(), Box<dyn std::error::Error>>(())
             })
         }
+        Command::Shell(_) => Ok(()),
     }
 }
