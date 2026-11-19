@@ -461,6 +461,187 @@
         "fatal": true
       },
       "frame": "000000457f00000000000a0f75726e3a757264723a6572726f72731204757264721a0850524f5430303031221a6e6f20636f6d6d6f6e2070726f746f636f6c2076657273696f6e3001"
+    },
+    {
+      "name": "create-user",
+      "requestId": 7,
+      "type": "FRAME_TYPE_CREATE_USER",
+      "message": {
+        "name": "ada",
+        "credential": {
+          "iterations": 4096,
+          "salt": "AAECAwQFBgcICQoLDA0ODw==",
+          "storedKey": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+          "serverKey": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8="
+        }
+      },
+      "frame": "000000664000000000070a0361646112590880201210000102030405060708090a0b0c0d0e0f1a20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f2220404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+    },
+    {
+      "name": "drop-user",
+      "requestId": 8,
+      "type": "FRAME_TYPE_DROP_USER",
+      "message": {
+        "name": "ada"
+      },
+      "frame": "0000000b4100000000080a03616461"
+    },
+    {
+      "name": "set-credential",
+      "requestId": 9,
+      "type": "FRAME_TYPE_SET_CREDENTIAL",
+      "message": {
+        "name": "ada",
+        "credential": {
+          "iterations": 4096,
+          "salt": "AAECAwQFBgcICQoLDA0ODw==",
+          "storedKey": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+          "serverKey": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8="
+        }
+      },
+      "frame": "000000664200000000090a0361646112590880201210000102030405060708090a0b0c0d0e0f1a20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f2220404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+    },
+    {
+      "name": "create-role",
+      "requestId": 10,
+      "type": "FRAME_TYPE_CREATE_ROLE",
+      "message": {
+        "name": "editors"
+      },
+      "frame": "0000000f43000000000a0a07656469746f7273"
+    },
+    {
+      "name": "drop-role",
+      "requestId": 11,
+      "type": "FRAME_TYPE_DROP_ROLE",
+      "message": {
+        "name": "editors"
+      },
+      "frame": "0000000f44000000000b0a07656469746f7273"
+    },
+    {
+      "name": "add-role",
+      "requestId": 12,
+      "type": "FRAME_TYPE_ADD_ROLE",
+      "message": {
+        "user": "ada",
+        "role": "editors"
+      },
+      "frame": "0000001445000000000c0a036164611207656469746f7273"
+    },
+    {
+      "name": "remove-role",
+      "requestId": 13,
+      "type": "FRAME_TYPE_REMOVE_ROLE",
+      "message": {
+        "user": "ada",
+        "role": "editors"
+      },
+      "frame": "0000001446000000000d0a036164611207656469746f7273"
+    },
+    {
+      "name": "grant-to-role",
+      "requestId": 14,
+      "type": "FRAME_TYPE_GRANT",
+      "message": {
+        "grant": {
+          "privilege": "PRIVILEGE_WRITE",
+          "database": "dict",
+          "collection": "haller"
+        },
+        "role": "editors"
+      },
+      "frame": "0000002147000000000e0a1008021204646963741a0668616c6c65721207656469746f7273"
+    },
+    {
+      "name": "grant-to-user",
+      "requestId": 15,
+      "type": "FRAME_TYPE_GRANT",
+      "message": {
+        "grant": {
+          "privilege": "PRIVILEGE_CREATE_DATABASE"
+        },
+        "user": "ada"
+      },
+      "frame": "0000000f47000000000f0a0208041a03616461"
+    },
+    {
+      "name": "revoke",
+      "requestId": 16,
+      "type": "FRAME_TYPE_REVOKE",
+      "message": {
+        "grant": {
+          "privilege": "PRIVILEGE_READ",
+          "database": "dict"
+        },
+        "role": "editors"
+      },
+      "frame": "000000194800000000100a0808011204646963741207656469746f7273"
+    },
+    {
+      "name": "list-users",
+      "requestId": 17,
+      "type": "FRAME_TYPE_LIST_USERS",
+      "message": {},
+      "frame": "00000006490000000011"
+    },
+    {
+      "name": "user-list",
+      "requestId": 17,
+      "type": "FRAME_TYPE_USER_LIST",
+      "message": {
+        "users": [
+          {
+            "name": "admin",
+            "roles": [
+              "admin"
+            ]
+          },
+          {
+            "name": "ada",
+            "roles": [
+              "editors"
+            ],
+            "grants": [
+              {
+                "privilege": "PRIVILEGE_MANAGE",
+                "database": "notes"
+              }
+            ]
+          }
+        ]
+      },
+      "frame": "000000314a00000000110a0e0a0561646d696e120561646d696e0a190a036164611207656469746f72731a09080312056e6f746573"
+    },
+    {
+      "name": "list-roles",
+      "requestId": 18,
+      "type": "FRAME_TYPE_LIST_ROLES",
+      "message": {},
+      "frame": "000000064b0000000012"
+    },
+    {
+      "name": "role-list",
+      "requestId": 18,
+      "type": "FRAME_TYPE_ROLE_LIST",
+      "message": {
+        "roles": [
+          {
+            "name": "editors",
+            "grants": [
+              {
+                "privilege": "PRIVILEGE_WRITE",
+                "database": "dict",
+                "collection": "haller"
+              },
+              {
+                "privilege": "PRIVILEGE_MANAGE_USERS"
+              }
+            ]
+          }
+        ]
+      },
+      "frame": "000000274c00000000120a1f0a07656469746f7273121008021204646963741a0668616c6c657212020805"
     }
   ]
 }

@@ -86,6 +86,32 @@ pub enum Message {
     DocumentData(v1::DocumentData),
     /// `FRAME_TYPE_RESOURCE_DONE`
     ResourceDone(v1::ResourceDone),
+    /// `FRAME_TYPE_CREATE_USER`
+    CreateUser(v1::CreateUser),
+    /// `FRAME_TYPE_DROP_USER`
+    DropUser(v1::DropUser),
+    /// `FRAME_TYPE_SET_CREDENTIAL`
+    SetCredential(v1::SetCredential),
+    /// `FRAME_TYPE_CREATE_ROLE`
+    CreateRole(v1::CreateRole),
+    /// `FRAME_TYPE_DROP_ROLE`
+    DropRole(v1::DropRole),
+    /// `FRAME_TYPE_ADD_ROLE`
+    AddRole(v1::AddRole),
+    /// `FRAME_TYPE_REMOVE_ROLE`
+    RemoveRole(v1::RemoveRole),
+    /// `FRAME_TYPE_GRANT`
+    Grant(v1::Grant),
+    /// `FRAME_TYPE_REVOKE`
+    Revoke(v1::Revoke),
+    /// `FRAME_TYPE_LIST_USERS`
+    ListUsers(v1::ListUsers),
+    /// `FRAME_TYPE_USER_LIST`
+    UserList(v1::UserList),
+    /// `FRAME_TYPE_LIST_ROLES`
+    ListRoles(v1::ListRoles),
+    /// `FRAME_TYPE_ROLE_LIST`
+    RoleList(v1::RoleList),
     /// `FRAME_TYPE_ERROR`
     Error(v1::Error),
 }
@@ -114,6 +140,19 @@ impl Message {
             Message::DeleteDocument(_) => FrameType::DeleteDocument,
             Message::DocumentData(_) => FrameType::DocumentData,
             Message::ResourceDone(_) => FrameType::ResourceDone,
+            Message::CreateUser(_) => FrameType::CreateUser,
+            Message::DropUser(_) => FrameType::DropUser,
+            Message::SetCredential(_) => FrameType::SetCredential,
+            Message::CreateRole(_) => FrameType::CreateRole,
+            Message::DropRole(_) => FrameType::DropRole,
+            Message::AddRole(_) => FrameType::AddRole,
+            Message::RemoveRole(_) => FrameType::RemoveRole,
+            Message::Grant(_) => FrameType::Grant,
+            Message::Revoke(_) => FrameType::Revoke,
+            Message::ListUsers(_) => FrameType::ListUsers,
+            Message::UserList(_) => FrameType::UserList,
+            Message::ListRoles(_) => FrameType::ListRoles,
+            Message::RoleList(_) => FrameType::RoleList,
             Message::Error(_) => FrameType::Error,
         }
     }
@@ -143,6 +182,19 @@ impl Message {
             Message::DeleteDocument(m) => m.encode_raw(buf),
             Message::DocumentData(m) => m.encode_raw(buf),
             Message::ResourceDone(m) => m.encode_raw(buf),
+            Message::CreateUser(m) => m.encode_raw(buf),
+            Message::DropUser(m) => m.encode_raw(buf),
+            Message::SetCredential(m) => m.encode_raw(buf),
+            Message::CreateRole(m) => m.encode_raw(buf),
+            Message::DropRole(m) => m.encode_raw(buf),
+            Message::AddRole(m) => m.encode_raw(buf),
+            Message::RemoveRole(m) => m.encode_raw(buf),
+            Message::Grant(m) => m.encode_raw(buf),
+            Message::Revoke(m) => m.encode_raw(buf),
+            Message::ListUsers(m) => m.encode_raw(buf),
+            Message::UserList(m) => m.encode_raw(buf),
+            Message::ListRoles(m) => m.encode_raw(buf),
+            Message::RoleList(m) => m.encode_raw(buf),
             Message::Error(m) => m.encode_raw(buf),
         }
     }
@@ -170,6 +222,19 @@ impl Message {
             Message::DeleteDocument(m) => m.encoded_len(),
             Message::DocumentData(m) => m.encoded_len(),
             Message::ResourceDone(m) => m.encoded_len(),
+            Message::CreateUser(m) => m.encoded_len(),
+            Message::DropUser(m) => m.encoded_len(),
+            Message::SetCredential(m) => m.encoded_len(),
+            Message::CreateRole(m) => m.encoded_len(),
+            Message::DropRole(m) => m.encoded_len(),
+            Message::AddRole(m) => m.encoded_len(),
+            Message::RemoveRole(m) => m.encoded_len(),
+            Message::Grant(m) => m.encoded_len(),
+            Message::Revoke(m) => m.encoded_len(),
+            Message::ListUsers(m) => m.encoded_len(),
+            Message::UserList(m) => m.encoded_len(),
+            Message::ListRoles(m) => m.encoded_len(),
+            Message::RoleList(m) => m.encoded_len(),
             Message::Error(m) => m.encoded_len(),
         }
     }
@@ -232,6 +297,31 @@ impl Message {
             FrameType::ResourceDone => {
                 Message::ResourceDone(v1::ResourceDone::decode(payload).map_err(bad)?)
             }
+            FrameType::CreateUser => {
+                Message::CreateUser(v1::CreateUser::decode(payload).map_err(bad)?)
+            }
+            FrameType::DropUser => Message::DropUser(v1::DropUser::decode(payload).map_err(bad)?),
+            FrameType::SetCredential => {
+                Message::SetCredential(v1::SetCredential::decode(payload).map_err(bad)?)
+            }
+            FrameType::CreateRole => {
+                Message::CreateRole(v1::CreateRole::decode(payload).map_err(bad)?)
+            }
+            FrameType::DropRole => Message::DropRole(v1::DropRole::decode(payload).map_err(bad)?),
+            FrameType::AddRole => Message::AddRole(v1::AddRole::decode(payload).map_err(bad)?),
+            FrameType::RemoveRole => {
+                Message::RemoveRole(v1::RemoveRole::decode(payload).map_err(bad)?)
+            }
+            FrameType::Grant => Message::Grant(v1::Grant::decode(payload).map_err(bad)?),
+            FrameType::Revoke => Message::Revoke(v1::Revoke::decode(payload).map_err(bad)?),
+            FrameType::ListUsers => {
+                Message::ListUsers(v1::ListUsers::decode(payload).map_err(bad)?)
+            }
+            FrameType::UserList => Message::UserList(v1::UserList::decode(payload).map_err(bad)?),
+            FrameType::ListRoles => {
+                Message::ListRoles(v1::ListRoles::decode(payload).map_err(bad)?)
+            }
+            FrameType::RoleList => Message::RoleList(v1::RoleList::decode(payload).map_err(bad)?),
             FrameType::Error => Message::Error(v1::Error::decode(payload).map_err(bad)?),
         })
     }
