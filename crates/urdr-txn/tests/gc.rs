@@ -37,12 +37,20 @@ async fn create(fs: &SimFs) -> Database<SimFs> {
 type Model = BTreeMap<u8, Vec<u8>>;
 
 async fn read_all(db: &Database<SimFs>, t: &VTree, s: &Snapshot) -> Model {
-    t.range(db, s, b"", None)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|(k, v)| (k[0], v))
-        .collect()
+    let all = t.range(db, s, b"", None).await.unwrap();
+    // A limited read gives the first records of the same order, skipping
+    // records the snapshot does not see.
+    for (from, limit) in [(0u8, 1usize), (0, 3), (4, 2), (0, 20)] {
+        let want: Vec<_> = all
+            .iter()
+            .filter(|(k, _)| k[0] >= from)
+            .take(limit)
+            .cloned()
+            .collect();
+        let got = t.range_limit(db, s, &[from], None, limit).await.unwrap();
+        assert_eq!(got, want, "range_limit from {from} limit {limit}");
+    }
+    all.into_iter().map(|(k, v)| (k[0], v)).collect()
 }
 
 #[derive(Debug, Clone)]

@@ -119,6 +119,52 @@ impl VTree {
         Ok(out)
     }
 
+    /// The first `limit` records with a key in `from..to` (to the end when
+    /// `to` is `None`) as `snapshot` sees them, in key order. Reads only as
+    /// far as it needs to.
+    pub async fn range_limit<F: Fs + Clone>(
+        &self,
+        db: &Database<F>,
+        snapshot: &Snapshot,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let mut out = Vec::new();
+        let mut start = from.to_vec();
+        while out.len() < limit {
+            // Read a batch, then resolve it; invisible records make the
+            // next batch necessary.
+            let batch = ((limit - out.len()) * 2).clamp(16, 1024);
+            let mut raw = Vec::new();
+            self.tree
+                .scan(db.trees(), &start, |k, v| {
+                    if to.is_some_and(|to| k >= to) {
+                        return false;
+                    }
+                    raw.push((k.to_vec(), v.to_vec()));
+                    raw.len() < batch
+                })
+                .await?;
+            let done = raw.len() < batch;
+            for (k, v) in raw {
+                start.clear();
+                start.extend_from_slice(&k);
+                start.push(0);
+                if let Some(v) = resolve(db, snapshot, Version::decode(&v)?).await? {
+                    out.push((k, v));
+                    if out.len() == limit {
+                        break;
+                    }
+                }
+            }
+            if done {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     /// Every record whose key starts with `prefix`, in key order.
     pub async fn prefix<F: Fs + Clone>(
         &self,

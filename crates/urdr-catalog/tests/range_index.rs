@@ -204,6 +204,35 @@ async fn query(
     assert!(hits.iter().all(|h| h.certain));
     let set: BTreeSet<Posting> = hits.iter().map(|h| h.posting.clone()).collect();
     assert_eq!(set.len(), hits.len(), "a node came back twice");
+    // `first` returns the same nodes in key order; a smaller limit gives
+    // a prefix of that order.
+    let first = |limit: usize| {
+        cat.ranges().first(
+            s,
+            &h,
+            lo.as_ref().map(Vec::as_slice),
+            hi.as_ref().map(Vec::as_slice),
+            None,
+            limit,
+        )
+    };
+    let all: Vec<Posting> = first(usize::MAX)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|h| h.posting)
+        .collect();
+    assert_eq!(all.iter().cloned().collect::<BTreeSet<_>>(), set);
+    assert_eq!(all.len(), set.len(), "a node came back twice from first");
+    for limit in [0, 1, 2, 17, set.len()] {
+        let some: Vec<Posting> = first(limit)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|h| h.posting)
+            .collect();
+        assert_eq!(some, all[..limit.min(all.len())], "first({limit})");
+    }
     set
 }
 
@@ -226,6 +255,24 @@ async fn check(cat: &Catalog<SimFs>, s: &Snapshot) -> Result<(), String> {
                 return Err(format!("n in {lo:?}..{hi:?}: {got:?} != {want:?}"));
             }
         }
+    }
+    // `first` walks the index in key order: `n` never goes down.
+    let info = cat.index(s, "c", "n").await.unwrap().unwrap();
+    let h = cat.range_handle(&info).unwrap();
+    let order: Vec<Option<i64>> = cat
+        .ranges()
+        .first(s, &h, Bound::Unbounded, Bound::Unbounded, None, usize::MAX)
+        .await
+        .unwrap()
+        .iter()
+        .map(|hit| {
+            rows.iter()
+                .find(|(p, _, _)| *p == hit.posting)
+                .and_then(|r| r.1)
+        })
+        .collect();
+    if order.windows(2).any(|w| w[0] > w[1]) || order.contains(&None) {
+        return Err(format!("first is not in key order: {order:?}"));
     }
     for (a, b) in [("alfa", "b"), ("Alfa", "beta"), ("b", "b"), ("", "z")] {
         let (a, b) = (a.to_owned(), b.to_owned());
