@@ -1,11 +1,12 @@
 //! Running a query: analyze, plan, evaluate, serialize each item.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use urdr_xdm::{Item, NodeHandle, NodeKind, Sequence, TreeSource};
 use urdr_xml_serialize::{Method, Params, serialize};
 use urdr_xq_analyze::{ExpandedName, NoModules, StaticContext, analyze_query};
-use urdr_xq_exec::{DynamicContext, evaluate_to_sequence};
+use urdr_xq_exec::{DynamicContext, Interrupt, evaluate_to_sequence};
 use urdr_xq_plan::lower;
 use urdr_xq_syntax::{Language, Version};
 
@@ -65,9 +66,12 @@ pub(crate) fn execute(
         }
         None => None,
     };
+    let deadline = (request.timeout_ms > 0)
+        .then(|| Instant::now() + Duration::from_millis(u64::from(request.timeout_ms)));
     let dynamic = DynamicContext {
         context_item,
         variables,
+        interrupt: Interrupt::with(deadline, Some(cancel.flag())),
         ..DynamicContext::default()
     };
     if cancel.is_cancelled() {

@@ -67,7 +67,11 @@ export interface QueryOptions {
   parameters?: Record<string, string>;
   /** External variables by local name (no namespace). */
   variables?: Record<string, VariableValue>;
-  /** Server-side time limit in milliseconds. */
+  /**
+   * Time limit for evaluating the query on the server, in milliseconds.
+   * Without one the query runs until it is done or cancelled. A query that
+   * runs out fails with `urdr:TIME0001`.
+   */
   timeoutMs?: number;
   /** The stored document the query starts from (`//x` searches it). */
   context?: DocumentRef;

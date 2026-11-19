@@ -1,0 +1,2 @@
+- `urdr-xq-exec`: `Interrupt` stops a running query from outside, checked at every node an axis step visits (P1-03).
+- `urdr-engine`: enforce a query's `timeout_ms` with `urdr:TIME0001`, and let `CancelToken` stop a query mid-evaluation; no limit unless the client sets one (decision 41, P1-20).
