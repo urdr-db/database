@@ -1765,6 +1765,7 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "urdr-bufmgr",
+ "urdr-collation",
  "urdr-index",
  "urdr-io",
  "urdr-nodestore",
@@ -1832,6 +1833,7 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "urdr-bufmgr",
+ "urdr-collation",
  "urdr-io",
  "urdr-nodestore",
  "urdr-sim",

@@ -43,7 +43,7 @@ each step checks that every path's entries and two name queries equal a
 full scan of the stored documents, for the current snapshot and every
 older one.
 
-## Path-value index (P1-14b, exact keys)
+## Path-value index (P1-14b)
 
 The value index answers "which nodes on this path have this value", for
 queries such as `//lemma[. = "všemír"]` or `//@xml:id = "h12"`. Every
@@ -53,15 +53,26 @@ from the path summary, in the versioned tree `idx.value`. The key is:
 | Bytes | Content |
 |-------|---------|
 | 4 | path ID, big-endian |
-| 1 | key form: `0` exact (accent-folded keys come with P1-06 collations) |
+| 1 | key form: `0` exact, `1` folded |
 | n | the string value, cut to at most 200 bytes on a character boundary, with `0x00` written as `0x00 0xFF` |
 | 2 | terminator `0x00 0x00` |
 | 8 | document ID, big-endian |
 | rest | the node's ORDPATH label |
 
+**Folded keys.** A node is also findable by its folded value
+(`urdr_collation::fold`, decision 43): accents removed and case folded,
+so `vsemir` and `VŠEMÍR` find `všemír`. When the value is already its own
+fold (`vsemir`, `12`), there is no second entry; the exact entry carries a
+flag saying it also answers folded lookups. A folded lookup folds its input
+and reads both the folded entries and the flagged exact ones, so each node
+is found once. The index records the `FOLD_VERSION` it was built with in
+the tree `idx.value.meta`; when the catalog opens a database whose index
+was built with another version (or before folded keys existed), it
+rebuilds the whole value index in one transaction.
+
 The escaping keeps keys in value order, so a value that is a prefix of
-another sorts first. The entry's one-byte value says whether the value was
-cut. A lookup for a value of 200 bytes or less only matches entries that
+another sorts first. The entry's one-byte value holds flags: bit 0 says the
+value was cut, bit 1 (exact entries) says the value is its own fold. A lookup for a value of 200 bytes or less only matches entries that
 were not cut, and is exact. A longer lookup value only matches cut entries
 with the same first 200 bytes; those hits are marked `certain: false`, and
 the caller re-checks the node in the document.
@@ -70,21 +81,22 @@ Like the path index, entries change in the same transaction as the
 document. Collections can turn the value index off with the existing
 `path_index` setting; the path index itself stays on.
 
-**API.** `ValueIndex::eq(snapshot, paths, value, doc)` and
-`starts_with(snapshot, paths, prefix, doc)` return `ValueHit`s (posting
-plus `certain`); `find_eq(snapshot, path_index, steps, value, doc)` first
-matches the steps against the path summary.
+**API.** `ValueIndex::eq(snapshot, paths, value, form, doc)` and
+`starts_with(snapshot, paths, prefix, form, doc)` return `ValueHit`s
+(posting plus `certain`), where `form` is `KeyForm::Exact` or
+`KeyForm::Folded`; `find_eq(snapshot, path_index, steps, value, form, doc)`
+first matches the steps against the path summary.
 
 **Tests.** `crates/urdr-catalog/tests/path_index.rs` also checks, after
 each random step and for every snapshot, that `eq` for every path and value
-equals a full scan of the stored documents. `catalog.rs` finds the Haller
-headword `všemír` through `find_eq` and checks the per-collection opt-out.
+equals a full scan of the stored documents, and that folded `eq` (in
+lower and upper case) and folded prefix searches equal the scan grouped by
+folded value, each node once. `catalog.rs` finds the Haller headword
+`všemír` exactly and as `VSEMIR`, checks the per-collection opt-out, and
+checks the rebuild when the fold version is missing.
 
 ## Still to come
 
-- Accent-folded value keys (P1-14b, second part): `urdr_collation::fold`
-  makes them and `FOLD_VERSION` versions them; see
-  `docs/query/collations.md`.
 - P1-14c: declared range indexes.
 - Online builds for existing collections, and `EXPLAIN` showing an index
   for every dictionary query.

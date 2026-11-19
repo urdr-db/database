@@ -10,7 +10,8 @@ use std::rc::Rc;
 use proptest::prelude::*;
 use urdr_bufmgr::BufferConfig;
 use urdr_catalog::{Catalog, CollectionSettings};
-use urdr_index::{NameTest, NodeTest, PathStep, Posting, Step, StepAxis};
+use urdr_collation::fold;
+use urdr_index::{KeyForm, NameTest, NodeTest, PathStep, Posting, Step, StepAxis};
 use urdr_sim::{Sim, SimFs};
 use urdr_txn::{Database, DbConfig, Snapshot, SystemClock};
 use urdr_wal::WalConfig;
@@ -45,6 +46,10 @@ fn el() -> impl Strategy<Value = El> {
 
 const NAMES: [&str; 3] = ["a", "b", "c"];
 const ATTRS: [&str; 2] = ["x", "y"];
+// Values that differ only in accents and case, so folded lookups merge
+// some of them; "ve" is already its own fold.
+const ATTR_VALUES: [&str; 3] = ["ve", "Vé", "vě"];
+const TEXTS: [&str; 3] = ["t", "Tě", "ť"];
 
 fn write(e: &El, out: &mut String) {
     let pre = if e.name.1 == 1 { "n:" } else { "" };
@@ -56,13 +61,17 @@ fn write(e: &El, out: &mut String) {
     for (a, ns) in &e.attrs {
         if seen.insert((a, ns)) {
             let p = if *ns == 1 { "n:" } else { "" };
-            out.push_str(&format!(" {p}{}='v{}'", ATTRS[*a as usize], a + ns));
+            out.push_str(&format!(
+                " {p}{}='{}'",
+                ATTRS[*a as usize],
+                ATTR_VALUES[(a + ns) as usize]
+            ));
         }
     }
     out.push('>');
     for k in &e.kids {
         write(k, out);
-        out.push_str(&format!("t{}", k.name.0));
+        out.push_str(TEXTS[k.name.0 as usize]);
     }
     out.push_str(&format!("</{pre}{}>", NAMES[e.name.0 as usize]));
 }
@@ -168,15 +177,51 @@ async fn check(cat: &Catalog<SimFs>, s: &Snapshot) -> Result<(), String> {
         .into_iter()
         .map(|id| (paths.path(id).unwrap(), id))
         .collect();
+    let mut folded: Values = BTreeMap::new();
     for ((path, value), postings) in scan_values(cat, s, &expected).await {
         let hits = cat
             .values()
-            .eq(s, &[ids[&path]], &value, None)
+            .eq(s, &[ids[&path]], &value, KeyForm::Exact, None)
             .await
             .unwrap();
         let got: BTreeSet<Posting> = hits.iter().map(|h| h.posting.clone()).collect();
         if got != postings || !hits.iter().all(|h| h.certain) {
             return Err(format!("value index differs for {path:?} = {value:?}"));
+        }
+        folded
+            .entry((path.clone(), fold(&value)))
+            .or_default()
+            .extend(postings);
+    }
+    // Folded lookups, by any spelling, equal the scan grouped by fold.
+    for ((path, f), postings) in &folded {
+        for query in [f.clone(), f.to_uppercase()] {
+            let hits = cat
+                .values()
+                .eq(s, &[ids[path]], &query, KeyForm::Folded, None)
+                .await
+                .unwrap();
+            let got: BTreeSet<Posting> = hits.iter().map(|h| h.posting.clone()).collect();
+            if &got != postings || got.len() != hits.len() || !hits.iter().all(|h| h.certain) {
+                return Err(format!("folded lookup differs for {path:?} = {query:?}"));
+            }
+        }
+        // Prefix search on the first character finds every value starting
+        // with it after folding.
+        let first: String = f.chars().take(1).collect();
+        let expect: BTreeSet<Posting> = folded
+            .iter()
+            .filter(|((p, g), _)| p == path && g.starts_with(&first))
+            .flat_map(|(_, v)| v.iter().cloned())
+            .collect();
+        let hits = cat
+            .values()
+            .starts_with(s, &[ids[path]], &first, KeyForm::Folded, None)
+            .await
+            .unwrap();
+        let got: BTreeSet<Posting> = hits.iter().map(|h| h.posting.clone()).collect();
+        if got != expect || got.len() != hits.len() {
+            return Err(format!("folded prefix {first:?} differs for {path:?}"));
         }
     }
     // Name queries: //b and //n:a/@x merge several paths.

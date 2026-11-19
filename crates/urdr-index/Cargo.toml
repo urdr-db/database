@@ -18,6 +18,7 @@ urdr-nodestore = { path = "../urdr-nodestore" }
 urdr-storage-api = { path = "../urdr-storage-api" }
 urdr-txn = { path = "../urdr-txn" }
 urdr-xdm = { path = "../urdr-xdm" }
+urdr-collation = { path = "../urdr-collation" }
 
 [dev-dependencies]
 proptest = "1.11.0"

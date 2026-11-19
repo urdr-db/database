@@ -331,7 +331,7 @@ impl<F: Fs + Clone> Catalog<F> {
             ),
             None => 1,
         };
-        Ok(Self {
+        let cat = Self {
             db: db.clone(),
             meta: VTree::named(db, "catalog").await?,
             blobs: VTree::named(db, "catalog.blobs").await?,
@@ -344,7 +344,37 @@ impl<F: Fs + Clone> Catalog<F> {
             next_id: Cell::new(bound),
             id_bound: Cell::new(bound),
             id_extending: Cell::new(false),
-        })
+        };
+        cat.refresh_values().await?;
+        Ok(cat)
+    }
+
+    /// Rebuilds the value index in one transaction when it was built with
+    /// another fold version (or before folded keys existed). A new
+    /// database only records the version.
+    async fn refresh_values(&self) -> Result<()> {
+        if self.values.is_current(&self.db.snapshot()).await? {
+            return Ok(());
+        }
+        let txn = self.db.begin().await?;
+        let s = *txn.snapshot();
+        self.values.clear(&txn).await?;
+        for c in self.collections(&s).await? {
+            if !c.settings.path_index {
+                continue;
+            }
+            for d in self.documents(&s, &c.name).await? {
+                if d.kind != DocumentKind::Xml {
+                    continue;
+                }
+                if let Some(doc) = self.nodes.read(&s, d.id).await? {
+                    self.values.add(&txn, &self.paths, &doc).await?;
+                }
+            }
+        }
+        self.values.mark_current(&txn).await?;
+        txn.commit().await?;
+        Ok(())
     }
 
     /// The node store holding the XML documents.
