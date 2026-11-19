@@ -23,6 +23,7 @@ use urdr_protocol::{
 use urdr_security::access::AccessControl;
 use urdr_security::scram::{self, ChannelBinding, SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramServer};
 
+use crate::admin;
 use crate::backend::Backend;
 
 /// Server limits that apply to every connection.
@@ -544,6 +545,12 @@ async fn dispatch<B: Backend>(
             b.delete_document(u, &m.database, &m.path)
         }),
         Message::RetrieveDocument(m) => spawn_retrieve(rid, m, started, ctx),
+        Message::ListUsers(_) => spawn_list(rid, started, ctx, |b, u, budget| {
+            b.list_users(u).map(|l| admin::user_lists(&l, budget))
+        }),
+        Message::ListRoles(_) => spawn_list(rid, started, ctx, |b, u, budget| {
+            b.list_roles(u).map(|l| admin::role_lists(&l, budget))
+        }),
         Message::StoreDocument(m) => {
             let upload = Upload {
                 database: m.database,
@@ -562,7 +569,13 @@ async fn dispatch<B: Backend>(
                 spawn_store(rid, upload, ctx);
             }
         }
-        _ => {}
+        other => match admin::command(other) {
+            Some(Ok(command)) => {
+                spawn_resource(rid, started, ctx, move |b, u| b.manage_users(u, command));
+            }
+            Some(Err(e)) => finish(rid, ctx, Err(e)).await,
+            None => {}
+        },
     }
     Ok(true)
 }
@@ -578,6 +591,17 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::StoreDocument
             | FrameType::RetrieveDocument
             | FrameType::DeleteDocument
+            | FrameType::CreateUser
+            | FrameType::DropUser
+            | FrameType::SetCredential
+            | FrameType::CreateRole
+            | FrameType::DropRole
+            | FrameType::AddRole
+            | FrameType::RemoveRole
+            | FrameType::Grant
+            | FrameType::Revoke
+            | FrameType::ListUsers
+            | FrameType::ListRoles
     )
 }
 
@@ -698,6 +722,35 @@ fn spawn_resource<B: Backend>(
             .await
             .unwrap_or_else(|_| Err(internal()));
         finish(rid, &ctx, result.map(|()| started)).await;
+    });
+}
+
+/// Runs a listing on a blocking thread, sends the frames it returns, then
+/// `ResourceDone`.
+fn spawn_list<B: Backend>(
+    rid: u32,
+    started: Instant,
+    ctx: &RequestContext<B>,
+    op: impl FnOnce(&B, &str, usize) -> Result<Vec<Message>, EngineError> + Send + 'static,
+) {
+    let backend = Arc::clone(&ctx.backend);
+    let user = Arc::clone(&ctx.user);
+    let budget = ctx.piece_size();
+    let ctx = ctx.detach();
+    tokio::spawn(async move {
+        let listed = tokio::task::spawn_blocking(move || op(&backend, &user, budget))
+            .await
+            .unwrap_or_else(|_| Err(internal()));
+        let frames = match listed {
+            Ok(f) => f,
+            Err(e) => return finish(rid, &ctx, Err(e)).await,
+        };
+        for frame in frames {
+            if !ctx.out.send(rid, frame).await {
+                return;
+            }
+        }
+        finish(rid, &ctx, Ok(started)).await;
     });
 }
 

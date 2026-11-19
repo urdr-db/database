@@ -1,0 +1,274 @@
+//! Users, roles and grants on the wire (spec/protocol §4b): conversions
+//! between protocol messages and engine types.
+
+use urdr_engine::{
+    EngineError, ErrorCode, Grant, Privilege, ScramCredential, ServerPrivilege, UserInfo,
+};
+use urdr_protocol::{Message, v1};
+
+use crate::backend::{Holder, UserCommand};
+
+fn invalid(message: impl Into<String>) -> EngineError {
+    EngineError::new(ErrorCode::RES0003, message)
+}
+
+/// The command a request asks for, or `None` if `message` is not one of
+/// the user-changing requests.
+pub(crate) fn command(message: Message) -> Option<Result<UserCommand, EngineError>> {
+    Some(match message {
+        Message::CreateUser(m) => {
+            credential(m.credential).map(|credential| UserCommand::CreateUser {
+                name: m.name,
+                credential,
+            })
+        }
+        Message::DropUser(m) => Ok(UserCommand::DropUser(m.name)),
+        Message::SetCredential(m) => {
+            credential(m.credential).map(|credential| UserCommand::SetCredential {
+                name: m.name,
+                credential,
+            })
+        }
+        Message::CreateRole(m) => Ok(UserCommand::CreateRole(m.name)),
+        Message::DropRole(m) => Ok(UserCommand::DropRole(m.name)),
+        Message::AddRole(m) => Ok(UserCommand::AddRole {
+            user: m.user,
+            role: m.role,
+        }),
+        Message::RemoveRole(m) => Ok(UserCommand::RemoveRole {
+            user: m.user,
+            role: m.role,
+        }),
+        Message::Grant(m) => holder_and_grant(
+            m.holder.map(|h| match h {
+                v1::grant::Holder::Role(r) => Holder::Role(r),
+                v1::grant::Holder::User(u) => Holder::User(u),
+            }),
+            m.grant,
+        )
+        .map(|(holder, grant)| UserCommand::Grant { holder, grant }),
+        Message::Revoke(m) => holder_and_grant(
+            m.holder.map(|h| match h {
+                v1::revoke::Holder::Role(r) => Holder::Role(r),
+                v1::revoke::Holder::User(u) => Holder::User(u),
+            }),
+            m.grant,
+        )
+        .map(|(holder, grant)| UserCommand::Revoke { holder, grant }),
+        _ => return None,
+    })
+}
+
+fn credential(c: Option<v1::ScramCredential>) -> Result<ScramCredential, EngineError> {
+    let c = c.ok_or_else(|| invalid("the request carries no credential"))?;
+    ScramCredential::from_parts(c.iterations, &c.salt, &c.stored_key, &c.server_key).map_err(|_| {
+        invalid(
+            "invalid SCRAM credential: it needs at least 4096 iterations, \
+                 a salt of 16 to 1024 bytes and 32-byte keys",
+        )
+    })
+}
+
+fn holder_and_grant(
+    holder: Option<Holder>,
+    grant: Option<v1::PermissionGrant>,
+) -> Result<(Holder, Grant), EngineError> {
+    let holder = holder.ok_or_else(|| invalid("the request names no role or user"))?;
+    let grant = grant.ok_or_else(|| invalid("the request carries no grant"))?;
+    Ok((holder, from_wire(&grant)?))
+}
+
+/// A grant from its wire form; the fields that are set give its scope.
+pub(crate) fn from_wire(g: &v1::PermissionGrant) -> Result<Grant, EngineError> {
+    use v1::Privilege as P;
+    let privilege = P::try_from(g.privilege).unwrap_or(P::Unspecified);
+    let data = |p| match (g.database.is_empty(), g.collection.is_empty()) {
+        (false, true) => Ok(Grant::Database {
+            database: g.database.clone(),
+            privilege: p,
+        }),
+        (false, false) => Ok(Grant::Collection {
+            database: g.database.clone(),
+            collection: g.collection.clone(),
+            privilege: p,
+        }),
+        _ => Err(invalid(
+            "read, write and manage need a database, and a collection only with it",
+        )),
+    };
+    let server = |p| {
+        if g.database.is_empty() && g.collection.is_empty() {
+            Ok(Grant::Server { privilege: p })
+        } else {
+            Err(invalid(
+                "create-database and manage-users apply to the whole server",
+            ))
+        }
+    };
+    match privilege {
+        P::Read => data(Privilege::Read),
+        P::Write => data(Privilege::Write),
+        P::Manage => data(Privilege::Manage),
+        P::CreateDatabase => server(ServerPrivilege::CreateDatabase),
+        P::ManageUsers => server(ServerPrivilege::ManageUsers),
+        P::Unspecified => Err(invalid("the grant names no privilege")),
+    }
+}
+
+/// The wire form of a grant.
+pub(crate) fn to_wire(g: &Grant) -> v1::PermissionGrant {
+    use v1::Privilege as P;
+    let data = |p: &Privilege| match p {
+        Privilege::Read => P::Read,
+        Privilege::Write => P::Write,
+        Privilege::Manage => P::Manage,
+    };
+    let (privilege, database, collection) = match g {
+        Grant::Server { privilege } => (
+            match privilege {
+                ServerPrivilege::CreateDatabase => P::CreateDatabase,
+                ServerPrivilege::ManageUsers => P::ManageUsers,
+            },
+            String::new(),
+            String::new(),
+        ),
+        Grant::Database {
+            database,
+            privilege,
+        } => (data(privilege), database.clone(), String::new()),
+        Grant::Collection {
+            database,
+            collection,
+            privilege,
+        } => (data(privilege), database.clone(), collection.clone()),
+    };
+    v1::PermissionGrant {
+        privilege: privilege.into(),
+        database,
+        collection,
+    }
+}
+
+/// `UserList` frames for `users`, each at most about `budget` bytes.
+pub(crate) fn user_lists(users: &[UserInfo], budget: usize) -> Vec<Message> {
+    let items = users.iter().map(|u| v1::UserInfo {
+        name: u.name.clone(),
+        roles: u.roles.clone(),
+        grants: u.grants.iter().map(to_wire).collect(),
+    });
+    split(items, budget, |users| {
+        Message::UserList(v1::UserList { users })
+    })
+}
+
+/// `RoleList` frames for `roles`, each at most about `budget` bytes.
+pub(crate) fn role_lists(roles: &[(String, Vec<Grant>)], budget: usize) -> Vec<Message> {
+    let items = roles.iter().map(|(name, grants)| v1::RoleInfo {
+        name: name.clone(),
+        grants: grants.iter().map(to_wire).collect(),
+    });
+    split(items, budget, |roles| {
+        Message::RoleList(v1::RoleList { roles })
+    })
+}
+
+/// Groups `items` into messages of about `budget` bytes, at least one
+/// message and at least one item per non-empty message.
+fn split<T: prost::Message>(
+    items: impl Iterator<Item = T>,
+    budget: usize,
+    wrap: impl Fn(Vec<T>) -> Message,
+) -> Vec<Message> {
+    let mut out = Vec::new();
+    let mut batch = Vec::new();
+    let mut size = 0;
+    for item in items {
+        // Each entry costs its length, a tag and a length prefix.
+        let len = item.encoded_len() + 6;
+        if !batch.is_empty() && size + len > budget {
+            out.push(wrap(std::mem::take(&mut batch)));
+            size = 0;
+        }
+        size += len;
+        batch.push(item);
+    }
+    if !batch.is_empty() || out.is_empty() {
+        out.push(wrap(batch));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn wire(privilege: v1::Privilege, database: &str, collection: &str) -> v1::PermissionGrant {
+        v1::PermissionGrant {
+            privilege: privilege.into(),
+            database: database.into(),
+            collection: collection.into(),
+        }
+    }
+
+    #[test]
+    fn grants_round_trip_and_bad_scopes_are_refused() {
+        use v1::Privilege as P;
+        for g in [
+            wire(P::Read, "dict", ""),
+            wire(P::Manage, "dict", "haller/1750"),
+            wire(P::CreateDatabase, "", ""),
+            wire(P::ManageUsers, "", ""),
+        ] {
+            assert_eq!(to_wire(&from_wire(&g).unwrap()), g);
+        }
+        for g in [
+            wire(P::Read, "", ""),
+            wire(P::Write, "", "c"),
+            wire(P::CreateDatabase, "dict", ""),
+            wire(P::Unspecified, "dict", ""),
+        ] {
+            let e = from_wire(&g).unwrap_err();
+            assert_eq!(e.code.to_string(), "urdr:RES0003", "{g:?}");
+        }
+    }
+
+    #[test]
+    fn lists_split_by_size() {
+        let roles: Vec<(String, Vec<Grant>)> = (0..100)
+            .map(|i| (format!("role{i:03}"), Vec::new()))
+            .collect();
+        let frames = role_lists(&roles, 200);
+        assert!(frames.len() > 5);
+        let names: Vec<String> = frames
+            .iter()
+            .flat_map(|m| match m {
+                Message::RoleList(l) => l.roles.iter().map(|r| r.name.clone()).collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(names.len(), 100);
+        assert_eq!(names[0], "role000");
+        assert_eq!(role_lists(&[], 200).len(), 1);
+    }
+
+    #[test]
+    fn bad_credentials_are_refused() {
+        let message = Message::CreateUser(v1::CreateUser {
+            name: "ada".into(),
+            credential: Some(v1::ScramCredential {
+                iterations: 1,
+                salt: vec![0; 16],
+                stored_key: vec![0; 32],
+                server_key: vec![0; 32],
+            }),
+        });
+        let e = command(message).unwrap().unwrap_err();
+        assert_eq!(e.code.to_string(), "urdr:RES0003");
+        let none = Message::SetCredential(v1::SetCredential {
+            name: "ada".into(),
+            credential: None,
+        });
+        assert!(command(none).unwrap().is_err());
+    }
+}

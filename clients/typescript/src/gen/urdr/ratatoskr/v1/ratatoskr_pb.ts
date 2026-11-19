@@ -900,9 +900,10 @@ export const ResourceDoneSchema: GenMessage<ResourceDone> = /*@__PURE__*/
  * SaltedPassword = Hi(password, salt, iterations),
  * StoredKey = SHA-256(HMAC(SaltedPassword, "Client Key")),
  * ServerKey = HMAC(SaltedPassword, "Server Key"). The password is
- * normalized with SASLprep first, as at login. The server refuses
- * (urdr:RES0003) fewer than 4096 iterations, a salt shorter than 16 bytes
- * or keys that are not 32 bytes long. Clients SHOULD refuse passwords
+ * prepared exactly as at login: in 1.0, its UTF-8 bytes, without SASLprep.
+ * The server refuses (urdr:RES0003) fewer than 4096 iterations, a salt of
+ * fewer than 16 or more than 1024 bytes, or keys that are not 32 bytes
+ * long. Clients SHOULD refuse passwords
  * shorter than 8 characters; the server cannot check this.
  *
  * @generated from message urdr.ratatoskr.v1.ScramCredential

@@ -135,3 +135,49 @@ test("large documents travel in pieces", async () => {
     small.close();
   }
 });
+
+test("manages users, roles and grants", async () => {
+  await db.createDatabase("notes");
+  await db.createUser("ada", "ada's long password");
+  await db.createRole("readers");
+  await db.addRole("ada", "readers");
+  await db.grant({ role: "readers" }, { privilege: "read", database: "notes" });
+  await db.grant({ user: "ada" }, { privilege: "create-database" });
+
+  const users = await db.listUsers();
+  assert.deepEqual(
+    users.map((u) => u.name),
+    ["admin", "ada"],
+  );
+  assert.deepEqual(users[1], {
+    name: "ada",
+    roles: ["readers"],
+    grants: [{ privilege: "create-database" }],
+  });
+  assert.deepEqual(await db.listRoles(), [
+    { name: "readers", grants: [{ privilege: "read", database: "notes" }] },
+  ]);
+
+  const ada = await connect({ port: server.port, ca: server.ca, username: "ada", password: "ada's long password" });
+  try {
+    await assert.rejects(
+      ada.dropDatabase("notes"),
+      (e: unknown) => e instanceof UrdrError && e.code === "urdr:PERM0001",
+    );
+    // Creating a database gives its creator manage on it.
+    await ada.createDatabase("ada");
+    await ada.createCollection("ada", "drafts");
+    await ada.setPassword("ada", "ada's new password");
+    await assert.rejects(ada.listUsers(), (e: unknown) => e instanceof UrdrError && e.code === "urdr:PERM0001");
+  } finally {
+    ada.close();
+  }
+  await assert.rejects(
+    connect({ port: server.port, ca: server.ca, username: "ada", password: "ada's long password" }),
+    (e: unknown) => e instanceof UrdrError && e.code === "urdr:AUTH0001",
+  );
+  await db.revoke({ role: "readers" }, { privilege: "read", database: "notes" });
+  await db.dropRole("readers");
+  await db.dropUser("ada");
+  assert.deepEqual(await db.listRoles(), []);
+});
