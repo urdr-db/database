@@ -164,9 +164,11 @@ Users log in (§3). A **role** is a named set of grants, and a user may do whate
 
 | Scope | `PermissionGrant` fields | Privileges |
 | --- | --- | --- |
-| the server | `database` and `collection` empty | `CREATE_DATABASE`, `MANAGE_USERS` |
+| the server | `database` and `collection` empty | `CREATE_DATABASE`, `MANAGE_USERS`, `FILES`, `NETWORK`, `PROCESSES` |
 | a database | `database` set, `collection` empty | `READ`, `WRITE`, `MANAGE` |
 | a collection and everything under it | both set | `READ`, `WRITE`, `MANAGE` |
+
+**Sandbox.** A query works on the database only. `FILES`, `NETWORK` and `PROCESSES` let it read and write files, open connections and run programs, but only those the server's administrator has opened to queries in the server's configuration (folders, hosts and programs). Both are needed, and both are empty by default, so a query reaches nothing outside the database unless the administrator and a grant allow it. The server's own files are never reachable. A query that is refused fails with `urdr:PERM0001`.
 
 `MANAGE` includes `WRITE`, which includes `READ`. A user who creates a database gets `MANAGE` on it as a grant of their own. Dropping a database or collection removes every grant on it. The built-in user `admin` and role `admin` allow everything and cannot be dropped or changed through these messages.
 

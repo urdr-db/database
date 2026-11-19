@@ -1,0 +1,1 @@
+- `spec/protocol`: privileges `FILES`, `NETWORK` and `PROCESSES` for the query sandbox: a query reaches files, hosts and programs only with the grant and only those the server opens (P1-21, decision 59).
