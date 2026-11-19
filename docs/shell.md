@@ -1,6 +1,6 @@
 # The shell
 
-`urdr shell` (crate `urdr-shell`, work package P1-25) connects to a server and runs XQuery queries and commands. It uses the Rust client `urdr-client` (decision 52), so it logs in with SCRAM-SHA-256-PLUS over TLS 1.3 like every other client.
+`urdr shell` (crate `urdr-shell`, work package P1-25) connects to a server and runs XQuery queries and commands. It uses the Rust client `urdr-client` (decision 53), so it logs in with SCRAM-SHA-256-PLUS over TLS 1.3 like every other client.
 
 ```sh
 export URDR_PASSWORD='a long passphrase'        # or leave unset to be asked
@@ -22,7 +22,7 @@ The password comes from `URDR_PASSWORD`, or the shell asks for it without echoin
 
 ## Typing statements
 
-Anything you type is an XQuery query. It runs when a line ends with `;`, so a query can span lines (decision 53):
+Anything you type is an XQuery query. It runs when a line ends with `;`, so a query can span lines (decision 54):
 
 ```
 urdr> for $e in //entry

@@ -5,7 +5,7 @@
 //! The shell connects with [`urdr_client`] and reads statements: XQuery
 //! queries, ended by `;` at the end of a line (see [`split`] for the exact
 //! rule), and backslash commands such as `\context dict haller/1.xml` or
-//! `\help`, one per line (decision 53, like psql). Interactively it keeps a history,
+//! `\help`, one per line (decision 54, like psql). Interactively it keeps a history,
 //! completes commands and keywords with Tab and indents XML and JSON
 //! results. With `-c`, `-f` or input that is not a terminal it runs the
 //! statements once and stops at the first error, for scripts.

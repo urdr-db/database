@@ -82,8 +82,10 @@ pub(crate) struct Inner<F: Fs + Clone> {
     dir: PathBuf,
     pub(crate) trees: Rc<Trees<Store<F>, F>>,
     pub(crate) log: PageLog<Store<F>, F>,
-    meta: BTree,
+    pub(crate) meta: BTree,
     pub(crate) state: RefCell<State>,
+    /// Snapshots in use, for garbage collection.
+    pub(crate) readers: crate::txn::Readers,
 }
 
 /// A transaction that was dropped without commit or abort; it is rolled
@@ -113,9 +115,11 @@ pub(crate) struct State {
     pub(crate) locks: HashMap<(u64, Vec<u8>), u64>,
     status_pages: HashMap<u64, PageId>,
     status_creating: bool,
-    undo_tail: Option<PageId>,
+    pub(crate) undo_tail: Option<PageId>,
     undo_seq: u64,
-    undo_extending: bool,
+    pub(crate) undo_extending: bool,
+    /// Garbage collection is running.
+    pub(crate) collecting: bool,
     pub(crate) orphans: Vec<Orphan>,
 }
 
@@ -223,6 +227,7 @@ impl<F: Fs + Clone> Database<F> {
                 trees,
                 meta,
                 state: RefCell::new(State::default()),
+                readers: Rc::default(),
             }),
         }
     }
@@ -232,9 +237,11 @@ impl<F: Fs + Clone> Database<F> {
         &self.inner.trees
     }
 
-    /// Writes every changed page, logs a checkpoint and drops the log
+    /// Collects garbage (see [`collect_garbage`](Self::collect_garbage)),
+    /// then writes every changed page, logs a checkpoint and drops the log
     /// before it, so the next recovery starts here.
     pub async fn checkpoint(&self) -> Result<()> {
+        self.collect_garbage().await?;
         self.inner.trees.checkpoint().await?;
         Ok(())
     }
@@ -277,6 +284,16 @@ impl<F: Fs + Clone> Database<F> {
 
     /// The undo pages, oldest first.
     async fn undo_pages(&self) -> Result<Vec<PageId>> {
+        Ok(self
+            .undo_page_entries()
+            .await?
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect())
+    }
+
+    /// The undo pages with their meta tree keys, oldest first.
+    pub(crate) async fn undo_page_entries(&self) -> Result<Vec<(Vec<u8>, PageId)>> {
         let mut out = Vec::new();
         self.inner
             .meta
@@ -285,7 +302,7 @@ impl<F: Fs + Clone> Database<F> {
                     return false;
                 }
                 if v.len() == 8 {
-                    out.push(PageId(u64_at(v, 0)));
+                    out.push((k.to_vec(), PageId(u64_at(v, 0))));
                 }
                 true
             })
@@ -293,32 +310,43 @@ impl<F: Fs + Clone> Database<F> {
         Ok(out)
     }
 
+    /// The records of undo page `page`: (offset, record).
+    pub(crate) async fn undo_records(&self, page: PageId) -> Result<Vec<(usize, UndoRecord)>> {
+        let raw = self
+            .inner
+            .trees
+            .buffers()
+            .read(page, |b| {
+                let used = usize::from(u16_at(b, UNDO_USED_AT)).min(PAGE_SIZE);
+                let mut at = UNDO_RECORDS_AT;
+                let mut found = Vec::new();
+                while at + 2 <= used {
+                    let len = usize::from(u16_at(b, at));
+                    if len == 0 || at + 2 + len > used {
+                        break;
+                    }
+                    found.push((at, b[at + 2..at + 2 + len].to_vec()));
+                    at += 2 + len;
+                }
+                found
+            })
+            .await?;
+        raw.into_iter()
+            .map(|(at, body)| Ok((at, UndoRecord::decode(&body)?)))
+            .collect()
+    }
+
     /// Rolls back the changes of every transaction that has undo records
     /// but no outcome: it was running when the process stopped.
     async fn roll_back_unfinished(&self) -> Result<()> {
         let mut unfinished: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for page in self.undo_pages().await? {
-            let records = self
-                .inner
-                .trees
-                .buffers()
-                .read(page, |b| {
-                    let used = usize::from(u16_at(b, UNDO_USED_AT)).min(PAGE_SIZE);
-                    let mut at = UNDO_RECORDS_AT;
-                    let mut found = Vec::new();
-                    while at + 2 <= used {
-                        let len = usize::from(u16_at(b, at));
-                        if len == 0 || at + 2 + len > used {
-                            break;
-                        }
-                        if let Ok(r) = UndoRecord::decode(&b[at + 2..at + 2 + len]) {
-                            found.push((r.by_txn, ptr_of(page, at)));
-                        }
-                        at += 2 + len;
-                    }
-                    found
-                })
-                .await?;
+            let records: Vec<(u64, u64)> = self
+                .undo_records(page)
+                .await?
+                .into_iter()
+                .map(|(at, r)| (r.by_txn, ptr_of(page, at)))
+                .collect();
             for (txn, ptr) in records {
                 if !unfinished.contains_key(&txn) && self.outcome(txn).await? != STATUS_NONE {
                     continue;

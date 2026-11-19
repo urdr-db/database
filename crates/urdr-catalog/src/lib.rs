@@ -419,7 +419,7 @@ impl<F: Fs + Clone> Catalog<F> {
             return Ok(());
         }
         let txn = self.db.begin().await?;
-        let s = *txn.snapshot();
+        let s = txn.snapshot().clone();
         for c in self.collections(&s).await? {
             for i in self.indexes(&s, &c.name).await? {
                 self.ranges.clear(&txn, i.id).await?;
@@ -462,7 +462,7 @@ impl<F: Fs + Clone> Catalog<F> {
     ) -> Result<()> {
         let h = self.range_handle(index)?;
         let eval = self.evaluator.borrow().clone();
-        let s = *txn.snapshot();
+        let s = txn.snapshot().clone();
         for d in self.documents(&s, &coll.name).await? {
             if d.kind != DocumentKind::Xml {
                 continue;
@@ -565,7 +565,7 @@ impl<F: Fs + Clone> Catalog<F> {
             return Ok(());
         }
         let txn = self.db.begin().await?;
-        let s = *txn.snapshot();
+        let s = txn.snapshot().clone();
         self.values.clear(&txn).await?;
         for c in self.collections(&s).await? {
             if !c.settings.path_index {
