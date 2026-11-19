@@ -12,8 +12,8 @@
 //! go to stdout as a table and, with `--out`, to a JSON file.
 //!
 //! Queries go through the index APIs, not XQuery: the query planner does
-//! not use indexes yet (P1-02). Each lookup also opens the matching
-//! documents and reads the found nodes, as a query would.
+//! not use indexes yet (P1-02). Each lookup also reads the found nodes
+//! (a partial read of their documents), as a query returning them would.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -91,7 +91,7 @@ fn args() -> Result<Args, String> {
         out: None,
         samples: 1000,
         cache_mb: 1024,
-        checkpoint_mb: 64,
+        checkpoint_mb: 256,
     };
     while let Some(flag) = it.next() {
         let v = it.next().ok_or(USAGE)?;
@@ -253,6 +253,7 @@ fn run(a: &Args) -> Result<(), String> {
 
         // Bulk load: one transaction per file, as an import would.
         let start = Instant::now();
+        let mut checkpoints = 0u32;
         for (i, f) in files.iter().enumerate() {
             let xml = std::fs::read(f).map_err(|e| e.to_string())?;
             let t = db.begin().await.map_err(|e| e.to_string())?;
@@ -263,10 +264,13 @@ fn run(a: &Args) -> Result<(), String> {
             t.commit().await.map_err(|e| e.to_string())?;
             // Checkpoints reclaim old versions during the load, as the
             // server's do between requests.
-            if a.checkpoint_mb > 0 {
-                db.checkpoint_if_due(a.checkpoint_mb * 1024 * 1024)
+            if a.checkpoint_mb > 0
+                && db
+                    .checkpoint_if_due(a.checkpoint_mb * 1024 * 1024)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| e.to_string())?
+            {
+                checkpoints += 1;
             }
             if i % 500 == 499 {
                 eprintln!(
@@ -281,7 +285,7 @@ fn run(a: &Args) -> Result<(), String> {
         let disk = dir_size(&db_dir);
         let pages = db.trees().buffers().backend().page_count();
         eprintln!(
-            "load: {:.1} s ({:.1} MB/s), database {:.1} MB ({pages} pages)",
+            "load: {:.1} s ({:.1} MB/s), database {:.1} MB ({pages} pages), {checkpoints} checkpoints during the load",
             load.as_secs_f64(),
             corpus_bytes as f64 / 1e6 / load.as_secs_f64(),
             disk as f64 / 1e6
@@ -436,8 +440,9 @@ fn run(a: &Args) -> Result<(), String> {
     })
 }
 
-/// Opens the documents of `hits` and reads each node's string value, as a
-/// query returning them would.
+/// Reads the found nodes of each document (only the parts holding them,
+/// decision 60) and each node's string value, as a query returning them
+/// would.
 async fn read_hits(
     cat: &Catalog<PoolFs>,
     s: &urdr_txn::Snapshot,
@@ -451,9 +456,10 @@ async fn read_hits(
     }
     for (doc, hs) in by_doc {
         seen.borrow_mut().insert(doc);
+        let labels: Vec<_> = hs.iter().map(|h| h.posting.label.clone()).collect();
         let d = cat
             .nodes()
-            .read(s, doc)
+            .read_partial(s, doc, &labels)
             .await
             .map_err(|e| e.to_string())?
             .ok_or("document vanished")?;

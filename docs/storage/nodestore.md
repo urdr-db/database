@@ -51,6 +51,35 @@ synchronous with this async open step; queries run on the storage thread,
 so the `Send + Sync` bounds may be dropped later if chunks are loaded
 lazily during navigation.
 
+## Partial reads (decision 60)
+
+A lookup through an index usually needs one entry of a large document,
+not all of it: the dictionary's files hold 17 entries (about 170 KB), and
+decoding a whole one costs about 4 ms. `NodeStore::read_partial(snapshot,
+doc, targets)` reads only what the nodes labeled `targets` need:
+
+- each target's subtree, with the markers inside it;
+- each ancestor of a target, with the ancestor's attributes.
+
+Only the chunks holding those are read. The chunk directory is keyed by
+each chunk's last label, so the target's chunk is the first entry at or
+after its label, and the subtree ends in the chunk holding the label
+`target + 0xFF`, which sorts after every descendant. An ancestor's
+attributes follow it and may run on into the next chunk; reading goes on
+while a chunk ends inside them.
+
+The result is a `StoredDocument` with `is_partial()` set. Navigating from
+a target down, or up its ancestors, gives the same nodes, names, values
+and namespaces as the full document; ancestors' siblings and everything
+outside the targets are missing, so an ancestor's string value and the
+sibling and following axes would be wrong. Martin chose this over
+loading chunks during navigation (which would make every `TreeSource`
+call able to wait for the disk) and over caching decoded documents
+(slow first reads, several GB of memory for the 1 GB dictionary). The
+query planner may use a partial read only when the rest of the query
+stays inside the found nodes, for example returning or serializing them;
+otherwise it reads the whole document.
+
 ## Not yet (when P1-12 widens)
 
 - Careting for inserts between siblings, and edits that rewrite, split and

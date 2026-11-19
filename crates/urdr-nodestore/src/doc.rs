@@ -35,6 +35,7 @@ pub struct StoredDocument {
     names: HashMap<u32, Arc<Name>>,
     nodes: Vec<Links>,
     document_uri: Option<Arc<str>>,
+    partial: bool,
 }
 
 impl StoredDocument {
@@ -101,7 +102,20 @@ impl StoredDocument {
             names,
             nodes,
             document_uri: None,
+            partial: false,
         })
+    }
+
+    pub(crate) fn into_partial(mut self) -> Self {
+        self.partial = true;
+        self
+    }
+
+    /// Whether this holds only part of the document, as read by
+    /// [`NodeStore::read_partial`](crate::NodeStore::read_partial): the
+    /// target nodes' subtrees and ancestors, without the other nodes.
+    pub fn is_partial(&self) -> bool {
+        self.partial
     }
 
     /// Sets the document URI reported for the document node.

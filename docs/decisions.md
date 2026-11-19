@@ -62,3 +62,5 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 57 | Index errors | New code `urdr:INDX0001` for an invalid index definition, and for a store refused because a key expression failed |
 | 58 | How clients get a query plan | A flag on `Execute`: the server plans the query without running it and answers with the plan as one `xs:string` item; the text is for people, not for parsing |
 | 59 | Query sandbox | Server grants `files`, `network` and `processes`, plus the folders, hosts and programs the server opens (`--allow-*` flags); both needed, both empty by default; the server's own files never reachable |
+| 60 | How a lookup reads part of a document | `NodeStore::read_partial`: only the chunks holding the found nodes' subtrees and their ancestors (with attributes); the result is marked partial, and the planner uses it only when the query stays inside the found nodes, else reads the whole document |
+| 61 | How often the server checkpoints | After a request once 256 MB were logged since the last checkpoint, and after 30 s idle when anything changed; lower thresholds multiply full-page images in the log |
