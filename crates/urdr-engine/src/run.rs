@@ -9,7 +9,7 @@ use urdr_xdm::{Item, NodeHandle, NodeKey, NodeKind, Sequence, TreeId, TreeSource
 use urdr_xml_serialize::{Method, Params, serialize};
 use urdr_xq_analyze::{ExpandedName, NoModules, StaticContext, analyze_query};
 use urdr_xq_exec::{DynamicContext, IndexResults, Interrupt, evaluate_to_sequence};
-use urdr_xq_plan::{lower, use_path_index};
+use urdr_xq_plan::{Op, VarName, lower, use_path_index};
 use urdr_xq_syntax::{Language, Version};
 
 use crate::error::{EngineError, ErrorCode};
@@ -27,43 +27,11 @@ pub(crate) fn execute(
     request: &QueryRequest,
     cancel: &CancelToken,
 ) -> Result<ItemIter, EngineError> {
-    if !(request.language_version.is_empty() || request.language_version == "3.1") {
-        return Err(not_implemented(&format!(
-            "language version {}",
-            request.language_version
-        )));
-    }
-    let language = match request.language {
-        QueryLanguage::XQuery => Language::XQuery,
-        QueryLanguage::XPath => Language::XPath,
-    };
+    let language = check_language(request)?;
     let params = params(request)?;
 
     let variables = crate::vars::convert(&request.variables)?;
-    let mut static_context = StaticContext::new(language, Version::V3_1);
-    if language == Language::XPath {
-        // XPath has no prolog: the host declares the variables it binds.
-        // An XQuery query declares them with `declare variable ... external`.
-        static_context.variables = variables
-            .keys()
-            .map(|n| ExpandedName::new(&*n.namespace, &*n.local))
-            .collect();
-    }
-    let module = analyze_query(&request.query, &static_context, &NoModules).map_err(|e| {
-        EngineError::query(
-            crate::W3C_ERRORS,
-            e.code(),
-            e.message(),
-            (e.span().start, e.span().end),
-        )
-    })?;
-    let plan = lower(&module).map_err(|e| {
-        EngineError::query(e.namespace, e.code, e.message, (e.span.start, e.span.end))
-    })?;
-    // Every path the path index can answer uses it (maintainer's choice);
-    // declared range indexes are added with the context document's
-    // collection, where only exact answers use them (decision 56).
-    let mut plan = use_path_index(plan);
+    let mut plan = plan(request, language, &variables)?;
 
     let mut index = None;
     let context_item = match &request.context {
@@ -116,6 +84,67 @@ pub(crate) fn execute(
         }
         serialize_item(item, &params)
     })))
+}
+
+/// Analyzes and plans the query: everything up to reading storage.
+fn plan(
+    request: &QueryRequest,
+    language: Language,
+    variables: &HashMap<VarName, Sequence>,
+) -> Result<Op, EngineError> {
+    let mut static_context = StaticContext::new(language, Version::V3_1);
+    if language == Language::XPath {
+        // XPath has no prolog: the host declares the variables it binds.
+        // An XQuery query declares them with `declare variable ... external`.
+        static_context.variables = variables
+            .keys()
+            .map(|n| ExpandedName::new(&*n.namespace, &*n.local))
+            .collect();
+    }
+    let module = analyze_query(&request.query, &static_context, &NoModules).map_err(|e| {
+        EngineError::query(
+            crate::W3C_ERRORS,
+            e.code(),
+            e.message(),
+            (e.span().start, e.span().end),
+        )
+    })?;
+    let plan = lower(&module).map_err(|e| {
+        EngineError::query(e.namespace, e.code, e.message, (e.span.start, e.span.end))
+    })?;
+    // Every path the path index can answer uses it (maintainer's choice);
+    // declared range indexes are added with the context document's
+    // collection, where only exact answers use them (decision 56).
+    Ok(use_path_index(plan))
+}
+
+/// The plan the query would run with, as indented text, without running
+/// it (decision 58). Output options are ignored.
+pub(crate) fn explain(
+    resources: &Resources,
+    user: &str,
+    request: &QueryRequest,
+) -> Result<String, EngineError> {
+    let language = check_language(request)?;
+    let variables = crate::vars::convert(&request.variables)?;
+    let mut plan = plan(request, language, &variables)?;
+    if let Some(doc) = &request.context {
+        plan = resources.plan_for(user, &doc.database, &doc.path, plan)?;
+    }
+    Ok(urdr_xq_plan::explain(&plan))
+}
+
+fn check_language(request: &QueryRequest) -> Result<Language, EngineError> {
+    if !(request.language_version.is_empty() || request.language_version == "3.1") {
+        return Err(not_implemented(&format!(
+            "language version {}",
+            request.language_version
+        )));
+    }
+    Ok(match request.language {
+        QueryLanguage::XQuery => Language::XQuery,
+        QueryLanguage::XPath => Language::XPath,
+    })
 }
 
 /// Index scan results read with the context document.

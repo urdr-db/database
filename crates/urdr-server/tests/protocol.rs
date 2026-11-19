@@ -93,6 +93,9 @@ impl Backend for TestBackend {
     fn list_users(&self, u: &str) -> Result<Vec<UserInfo>, EngineError> {
         self.0.list_users(u)
     }
+    fn explain(&self, u: &str, r: &QueryRequest) -> Result<String, EngineError> {
+        self.0.explain(u, r)
+    }
     fn list_roles(&self, u: &str) -> Result<Vec<(String, Vec<Grant>)>, EngineError> {
         self.0.list_roles(u)
     }

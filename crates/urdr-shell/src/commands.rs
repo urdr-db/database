@@ -26,6 +26,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "[on | off]",
         "print results exactly as sent, without indenting",
     ),
+    (
+        "explain",
+        "QUERY",
+        "show the plan QUERY would run with, without running it",
+    ),
     ("timing", "[on | off]", "show how long each query took"),
     (
         "timeout",
@@ -107,6 +112,19 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
     let Some((&name, args)) = words.split_first() else {
         return Err(ClientError::Config("empty command; try \\help".into()));
     };
+    if name == "explain" {
+        // The rest of the line is the query, with or without a final ';'.
+        let rest = line.trim_start()[name.len()..].trim();
+        let query = crate::split::complete_query(rest).unwrap_or(rest);
+        if query.is_empty() {
+            return Err(usage("explain"));
+        }
+        let plan = shell
+            .runtime
+            .block_on(shell.client.explain(&shell.query_for(query)))?;
+        writeln!(out, "{}", plan.trim_end())?;
+        return Ok(Next::Continue);
+    }
     let rt = &shell.runtime;
     let client = &mut shell.client;
     let s = &mut shell.settings;

@@ -616,6 +616,18 @@ export class Client {
     return { items, ...end };
   }
 
+  /**
+   * The plan the server would run `query` with, as indented text, one
+   * operator per line, without running it (decision 58). The text is for
+   * people; its wording may change between server versions. Output options
+   * are ignored.
+   */
+  async explain(query: string, options: QueryOptions = {}): Promise<string> {
+    const items: ResultItem[] = [];
+    await this.run(query, options, (item) => items.push(item), true);
+    return items.map((i) => i.text()).join("");
+  }
+
   /** Runs a query with JSON output and returns each item parsed. */
   async queryJson(query: string, options: Omit<QueryOptions, "output"> = {}): Promise<unknown[]> {
     const result = await this.query(query, { ...options, output: "json" });
@@ -659,6 +671,7 @@ export class Client {
     query: string,
     options: QueryOptions,
     onItem: (item: ResultItem) => void,
+    explain = false,
   ): Promise<{ itemCount: number; elapsedMicros: number }> {
     return new Promise((resolve, reject) => {
       if (options.signal?.aborted) return reject(options.signal.reason);
@@ -667,7 +680,7 @@ export class Client {
       const cleanup = () => {
         if (onAbort) options.signal?.removeEventListener("abort", onAbort);
       };
-      const id = this.request(v1.FrameType.EXECUTE, executeInit(query, options), {
+      const id = this.request(v1.FrameType.EXECUTE, { ...executeInit(query, options), explain }, {
         onFrame: (f) => {
           if (f.type === v1.FrameType.RESULT_CHUNK) {
             for (const piece of (f.message as v1.ResultChunk).items) {

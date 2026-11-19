@@ -97,13 +97,19 @@ impl Shell {
         Ok(Next::Continue)
     }
 
-    fn query(&mut self, text: &str, out: &mut dyn std::io::Write) -> Result<(), ClientError> {
+    /// `text` as a query with the session's settings.
+    pub(crate) fn query_for(&self, text: &str) -> Query {
         let mut query = Query::new(text)
             .output(self.settings.method)
             .timeout_ms(self.settings.timeout_ms);
         if let Some((db, path)) = &self.settings.context {
             query = query.context(db, path);
         }
+        query
+    }
+
+    fn query(&mut self, text: &str, out: &mut dyn std::io::Write) -> Result<(), ClientError> {
+        let query = self.query_for(text);
         let started = std::time::Instant::now();
         let result = self.runtime.block_on(self.client.query(&query))?;
         for item in &result.items {

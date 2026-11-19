@@ -499,6 +499,40 @@ impl Resources {
         })
     }
 
+    /// A query's plan as [`Resources::prepare_query`] would make it for a
+    /// document in `path`'s collection, without reading the document or
+    /// any index: only the collection's declared range indexes are looked
+    /// up, so `EXPLAIN` shows the plan the query would run with. Needs read
+    /// access, as running the query does.
+    pub(crate) fn plan_for(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+        plan: Op,
+    ) -> Result<Op, EngineError> {
+        let (collection, _) = split_document(path)?;
+        names::database(database)?;
+        self.check(
+            user,
+            &Action::Read {
+                database,
+                collection: &collection,
+            },
+        )?;
+        self.call(database, move |ctx| {
+            Box::pin(async move {
+                let snapshot = ctx.db.snapshot();
+                let indexes = ctx
+                    .catalog
+                    .indexes(&snapshot, &collection)
+                    .await
+                    .map_err(catalog_error)?;
+                Ok(use_range_indexes(plan, &keys::specs(&indexes)))
+            })
+        })
+    }
+
     /// Reads the context document of a query and prepares its plan, all
     /// in one snapshot before the query runs (the maintainer's choice: the
     /// evaluator never waits for storage). The plan is rewritten for the

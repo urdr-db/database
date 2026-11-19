@@ -85,6 +85,8 @@ pub trait Backend: Send + Sync + 'static {
         request: &QueryRequest,
         cancel: &CancelToken,
     ) -> Result<ItemStream, EngineError>;
+    /// The query's plan as text, without running it (decision 58).
+    fn explain(&self, user: &str, request: &QueryRequest) -> Result<String, EngineError>;
     fn manage_users(&self, user: &str, command: UserCommand) -> Result<(), EngineError>;
     fn list_users(&self, user: &str) -> Result<Vec<UserInfo>, EngineError>;
     fn list_roles(&self, user: &str) -> Result<Vec<(String, Vec<Grant>)>, EngineError>;
@@ -175,6 +177,10 @@ impl Backend for Engine {
         cancel: &CancelToken,
     ) -> Result<ItemStream, EngineError> {
         self.session(user).execute(request, cancel)
+    }
+
+    fn explain(&self, user: &str, request: &QueryRequest) -> Result<String, EngineError> {
+        self.session(user).explain(request)
     }
 
     fn manage_users(&self, user: &str, command: UserCommand) -> Result<(), EngineError> {

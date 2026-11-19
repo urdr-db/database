@@ -197,6 +197,19 @@ fn scripts_queries_errors_and_users() {
         err.contains("err:XPST0003") && err.contains("line 1"),
         "{err}"
     );
+    // \explain prints the plan instead of the result.
+    let o = shell(
+        &data,
+        live.port,
+        &["-c", "\\context d c/a.xml", "-c", "\\explain /r/a;"],
+        None,
+    );
+    let plan = stdout(&o);
+    assert!(
+        plan.contains("child::a") || plan.contains("IndexScan"),
+        "{plan}"
+    );
+    assert!(!plan.contains("<a>"), "{plan}");
     let o = shell(&data, live.port, &["-c", "\\create-database later"], None);
     assert_eq!(stdout(&o), "");
 
