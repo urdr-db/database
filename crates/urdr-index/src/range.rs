@@ -770,6 +770,39 @@ impl<F: Fs + Clone> RangeIndex<F> {
         upper: Bound<&[AtomicValue]>,
         doc: Option<u64>,
     ) -> Result<Vec<ValueHit>> {
+        let mut hits = self
+            .scan(snapshot, index, lower, upper, doc, usize::MAX)
+            .await?;
+        hits.sort();
+        Ok(hits)
+    }
+
+    /// The first `limit` nodes in key order (the index's sort order, for
+    /// example Czech collation order) whose key lies between `lower` and
+    /// `upper`, each node once: "top 50 headwords starting with `vš`".
+    /// Reads only as much of the index as it needs.
+    pub async fn first(
+        &self,
+        snapshot: &Snapshot,
+        index: &RangeIndexHandle,
+        lower: Bound<&[AtomicValue]>,
+        upper: Bound<&[AtomicValue]>,
+        doc: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<ValueHit>> {
+        self.scan(snapshot, index, lower, upper, doc, limit).await
+    }
+
+    /// Hits in key order, at most `limit` distinct nodes.
+    async fn scan(
+        &self,
+        snapshot: &Snapshot,
+        index: &RangeIndexHandle,
+        lower: Bound<&[AtomicValue]>,
+        upper: Bound<&[AtomicValue]>,
+        doc: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<ValueHit>> {
         let id = index.id.to_be_bytes().to_vec();
         let lo = match lower {
             Bound::Included(v) | Bound::Excluded(v) => Some(index.bound(v)?),
@@ -781,57 +814,86 @@ impl<F: Fs + Clone> RangeIndex<F> {
         };
         let lo_excl = matches!(lower, Bound::Excluded(_));
         let hi_excl = matches!(upper, Bound::Excluded(_));
-        let from = lo.as_ref().map_or(id.clone(), |(k, _)| k.clone());
+        let mut from = lo.as_ref().map_or(id.clone(), |(k, _)| k.clone());
         let to = match &hi {
             Some((k, _)) => prefix_end(k),
             None => prefix_end(&id),
         };
-        let mut hits: BTreeMap<Posting, bool> = BTreeMap::new();
-        for (k, v) in self
-            .entries
-            .range(&self.db, snapshot, &from, to.as_deref())
-            .await?
-        {
-            let flags = v.first().copied().unwrap_or(0);
-            let label = OrdPath::from_bytes(v.get(1..).unwrap_or_default())
-                .map_err(|e| corrupt(format!("bad label in range index: {e}")))?;
-            let tail = 8 + label.as_bytes().len();
-            if k.len() < tail + 8 {
-                return Err(corrupt("short range index key"));
-            }
-            let mut d = [0u8; 8];
-            d.copy_from_slice(&k[k.len() - tail..k.len() - tail + 8]);
-            let d = u64::from_be_bytes(d);
-            if doc.is_some_and(|x| x != d) {
-                continue;
-            }
-            // A key equal to a bound on the bound's fields is exact only
-            // when neither side was cut.
-            let mut certain = true;
-            let mut excluded = false;
-            let entry_cut = flags & TRUNCATED != 0;
-            for (b, excl) in [(&lo, lo_excl), (&hi, hi_excl)] {
-                if let Some((bk, bcut)) = b {
-                    if k.starts_with(bk) {
-                        if entry_cut || *bcut {
-                            certain = false;
-                        } else if excl {
-                            excluded = true;
+        let mut out: Vec<ValueHit> = Vec::new();
+        // Position of each node in `out`.
+        let mut seen: BTreeMap<Posting, usize> = BTreeMap::new();
+        loop {
+            let want = if limit == usize::MAX {
+                usize::MAX
+            } else {
+                (limit - out.len()).max(16)
+            };
+            let entries = if want == usize::MAX {
+                self.entries
+                    .range(&self.db, snapshot, &from, to.as_deref())
+                    .await?
+            } else {
+                self.entries
+                    .range_limit(&self.db, snapshot, &from, to.as_deref(), want)
+                    .await?
+            };
+            let exhausted = want == usize::MAX || entries.len() < want;
+            for (k, v) in &entries {
+                let flags = v.first().copied().unwrap_or(0);
+                let label = OrdPath::from_bytes(v.get(1..).unwrap_or_default())
+                    .map_err(|e| corrupt(format!("bad label in range index: {e}")))?;
+                let tail = 8 + label.as_bytes().len();
+                if k.len() < tail + 8 {
+                    return Err(corrupt("short range index key"));
+                }
+                let mut d = [0u8; 8];
+                d.copy_from_slice(&k[k.len() - tail..k.len() - tail + 8]);
+                let d = u64::from_be_bytes(d);
+                if doc.is_some_and(|x| x != d) {
+                    continue;
+                }
+                // A key equal to a bound on the bound's fields is exact
+                // only when neither side was cut.
+                let mut certain = true;
+                let mut excluded = false;
+                let entry_cut = flags & TRUNCATED != 0;
+                for (b, excl) in [(&lo, lo_excl), (&hi, hi_excl)] {
+                    if let Some((bk, bcut)) = b {
+                        if k.starts_with(bk) {
+                            if entry_cut || *bcut {
+                                certain = false;
+                            } else if excl {
+                                excluded = true;
+                            }
                         }
                     }
                 }
+                if excluded {
+                    continue;
+                }
+                let p = Posting { doc: d, label };
+                match seen.get(&p) {
+                    Some(&i) => out[i].certain |= certain,
+                    None => {
+                        if out.len() == limit {
+                            return Ok(out);
+                        }
+                        seen.insert(p.clone(), out.len());
+                        out.push(ValueHit {
+                            posting: p,
+                            certain,
+                        });
+                    }
+                }
             }
-            if excluded {
-                continue;
+            if exhausted {
+                return Ok(out);
             }
-            let p = Posting { doc: d, label };
-            let c = hits.entry(p).or_insert(false);
-            *c |= certain;
+            if let Some((k, _)) = entries.last() {
+                from = k.clone();
+                from.push(0);
+            }
         }
-        Ok(hits
-            .into_iter()
-            .map(|(posting, certain)| ValueHit { posting, certain })
-            .collect())
     }
 }
 

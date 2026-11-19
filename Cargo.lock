@@ -1741,8 +1741,14 @@ dependencies = [
  "quick-xml",
  "serde_json",
  "urdr-bufmgr",
+ "urdr-catalog",
+ "urdr-index",
+ "urdr-io",
  "urdr-storage-api",
  "urdr-storage-mem",
+ "urdr-txn",
+ "urdr-wal",
+ "urdr-xdm",
 ]
 
 [[package]]
