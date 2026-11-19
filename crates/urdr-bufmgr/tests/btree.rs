@@ -269,6 +269,22 @@ fn simulation_with_8_page_cache() {
         .run(|sim| sim_workload(sim, 8));
 }
 
+/// Seeds that once failed with "buffer pool exhausted": the clock hand
+/// counted write-backs of pages other tasks kept changing as idle steps and
+/// gave up while it could still make room.
+#[test]
+fn eviction_does_not_give_up_while_writing_back() {
+    for seed in [0x323d_1811_be3c_b6fd, 0xca4d_5108_7a02_5c97] {
+        if let Err(f) =
+            urdr_sim::runner::run_seed("btree_sim_8", seed, &FaultConfig::default(), |sim| {
+                sim_workload(sim, 8)
+            })
+        {
+            panic!("{f}");
+        }
+    }
+}
+
 #[test]
 fn simulation_with_64_page_cache() {
     Runner::new("btree_sim_64")

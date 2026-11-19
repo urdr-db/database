@@ -330,6 +330,13 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
                 MARKED => {
                     if self.inner.borrow().dirty.contains(&id.0) {
                         self.write_back(id).await?;
+                        // A write-back is progress, even when another task
+                        // changed the page meanwhile: the hand gives up only
+                        // after sweeps that found nothing to write or evict.
+                        // Counting write-backs as idle made a pool of dirty
+                        // pages that other tasks kept changing fail while
+                        // there was still room to make.
+                        idle_steps = 0;
                         // The page may have been used or changed meanwhile;
                         // the next pass decides again.
                         continue;
