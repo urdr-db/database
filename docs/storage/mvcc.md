@@ -13,6 +13,7 @@ never wait for writers and writers never wait for readers (invariant 10).
 | Where old versions live (D1-2) | Newest version in place, older ones in an undo chain (decision 26) | Decided by Martin |
 | Where the undo chain and commit status are stored | Purpose-built undo pages and a transaction status array, not ordinary B+trees | Decided by Martin |
 | One database per directory, each with its own log | Yes | Decided by Martin |
+| How garbage collection knows which versions readers need (decision 52) | Readers register their snapshot while reading | Decided by Martin |
 
 ## The pieces
 
@@ -73,12 +74,50 @@ its changes are rolled back and it is marked aborted. Rolling back twice
 is harmless: a record is restored only while its newest version is still
 the transaction's.
 
+## Garbage collection
+
+**Registered snapshots.** A `Snapshot` (from `Database::snapshot` or a
+transaction) is registered with its database for as long as it or a clone
+lives. The *horizon* (`Database::horizon`) is the oldest registered
+snapshot, or what new snapshots see when there is none. A snapshot that is
+never dropped holds collection back, so readers drop theirs when the read
+ends.
+
+**What can go.** An undo record holds the version that transaction
+`by_txn` replaced. Only a snapshot that does not see `by_txn`'s change can
+need it. Once `by_txn` aborted (its rollback is complete when the outcome
+is recorded) or committed at or before the horizon, no snapshot in use or
+taken later will read the record. Undo pages fill in order, so
+`Database::collect_garbage` walks them oldest first and frees each page
+whose records are all of that kind; it stops at the first page that still
+holds a needed record, and never touches the page being written.
+
+**Deleted records.** For each committed record on a freed page, the
+collector looks at the current record of that key. If it is a deletion
+marker written at or before the horizon, every snapshot in use and every
+later one sees the key as deleted, so the record is removed from the
+B+tree. The collector holds the key's write lock meanwhile; a writer that
+hits that lock gets `WriteConflict`, as with any other writer.
+
+**When.** `Database::checkpoint` collects garbage first. A page is
+unlisted from the meta tree before it is freed, so a crash in between
+leaks at most one page; both changes are logged like any other. Freeing
+old undo pages also bounds the scan for unfinished transactions at
+startup.
+
+**Safety check.** A version's undo pointer always leads to a record written
+by that version's writer. Reading follows a pointer only for a snapshot
+that does not see the writer, which collection never leaves without its
+records; a record of another transaction there is reported as corrupt
+rather than read.
+
 ## Not yet (when P1-10 widens)
 
 - Serializable isolation (SSI).
-- Garbage collection: undo pages and tombstones are kept for now, and
-  startup scans every undo page. GC will drop undo pages no snapshot can
-  reach, which also bounds the startup scan.
+- The transaction status array keeps one slot per transaction for ever
+  (8 bytes each). Freezing old transaction IDs would let it be trimmed.
+- A limit on how old a registered snapshot may get, and reporting of the
+  oldest one.
 - The Elle-style isolation checker over 10,000 seeds.
 
 ## Tests
@@ -89,3 +128,12 @@ transaction, and a crash suite: a worker commits and aborts random
 writes, a crash at a random moment drops, tears and reorders unsynced
 writes, three times per seed; every acknowledged commit must survive and
 nothing of an unfinished transaction may.
+
+`crates/urdr-txn/tests/gc.rs`: a property test runs random transactions
+(writes, deletes, aborts), holds and drops snapshots and collects garbage
+at random; after every step each held snapshot must still read exactly its
+data, and at the end, with no reader left, at most one undo page remains.
+Other tests show that a held snapshot holds collection back, that deleted
+records are removed, that a database under steady updates stops growing,
+and that crashes during collection (with checkpoints at random) leave a
+database that opens, reads correct values and collects again.

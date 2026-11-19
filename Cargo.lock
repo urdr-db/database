@@ -1978,6 +1978,7 @@ dependencies = [
 name = "urdr-txn"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "urdr-bufmgr",
  "urdr-io",
  "urdr-sim",

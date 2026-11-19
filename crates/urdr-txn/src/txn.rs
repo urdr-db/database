@@ -1,7 +1,9 @@
 //! Transactions and snapshots.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::collections::hash_map::Entry;
+use std::rc::Rc;
 
 use urdr_io::Fs;
 
@@ -9,13 +11,69 @@ use crate::db::{Database, Orphan};
 use crate::error::{Result, TxnError};
 use crate::pages::STATUS_ABORTED;
 
+/// Snapshots in use: timestamp -> number of registrations. Garbage
+/// collection keeps every old version the oldest of them may need.
+pub(crate) type Readers = Rc<RefCell<BTreeMap<u64, usize>>>;
+
+/// One registration in [`Readers`]; dropping the last clone of a snapshot
+/// drops it.
+struct Registration {
+    ts: u64,
+    readers: Readers,
+}
+
+impl Registration {
+    fn new(readers: &Readers, ts: u64) -> Rc<Self> {
+        *readers.borrow_mut().entry(ts).or_insert(0) += 1;
+        Rc::new(Self {
+            ts,
+            readers: Rc::clone(readers),
+        })
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let mut r = self.readers.borrow_mut();
+        if let Some(n) = r.get_mut(&self.ts) {
+            *n -= 1;
+            if *n == 0 {
+                r.remove(&self.ts);
+            }
+        }
+    }
+}
+
 /// A point in commit order: a reader with a snapshot sees exactly the
 /// commits with a timestamp at or below it, plus its own changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// A snapshot is registered with its database for as long as it (or a
+/// clone) lives, so garbage collection keeps the old versions it reads
+/// (decision 52). Drop it when the read is done: a snapshot kept forever
+/// stops the database from reclaiming space.
+#[derive(Clone)]
 pub struct Snapshot {
     ts: u64,
     own: Option<u64>,
+    _reg: Rc<Registration>,
 }
+
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("ts", &self.ts)
+            .field("own", &self.own)
+            .finish()
+    }
+}
+
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.ts == other.ts && self.own == other.own
+    }
+}
+
+impl Eq for Snapshot {}
 
 impl Snapshot {
     /// The newest commit timestamp the snapshot sees.
@@ -37,9 +95,11 @@ impl<F: Fs + Clone> Database<F> {
     /// A snapshot of every commit made durable so far. Taking one never
     /// waits and never blocks a writer.
     pub fn snapshot(&self) -> Snapshot {
+        let ts = self.inner.state.borrow().visible;
         Snapshot {
-            ts: self.inner.state.borrow().visible,
+            ts,
             own: None,
+            _reg: Registration::new(&self.inner.readers, ts),
         }
     }
 
@@ -55,7 +115,11 @@ impl<F: Fs + Clone> Database<F> {
         Ok(Txn {
             db: self.clone(),
             id,
-            snapshot: Snapshot { ts, own: Some(id) },
+            snapshot: Snapshot {
+                ts,
+                own: Some(id),
+                _reg: Registration::new(&self.inner.readers, ts),
+            },
             undo: RefCell::new(Vec::new()),
             locks: RefCell::new(Vec::new()),
             done: Cell::new(false),
