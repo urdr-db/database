@@ -208,3 +208,70 @@ async fn untrusted_certificates_are_refused() {
     .unwrap_err();
     assert!(matches!(e, ClientError::Tls(_)), "{e:?}");
 }
+
+#[tokio::test]
+async fn import_a_folder_tree() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let root = src.path();
+    std::fs::create_dir_all(root.join("a/b")).unwrap();
+    std::fs::write(root.join("1.xml"), "<r>1</r>").unwrap();
+    std::fs::write(root.join("notes.txt"), "not xml").unwrap();
+    std::fs::write(root.join("broken.xml"), "<r>").unwrap();
+    std::fs::write(root.join("a/2.XML"), "<r>2</r>").unwrap();
+    std::fs::write(root.join("a/b/3.xml"), "<r>3</r>").unwrap();
+
+    let report = db.import(root, "dict", "new").await.unwrap();
+    assert_eq!(report.stored, 3);
+    // `new`, `new/a` and `new/a/b`.
+    assert_eq!(report.collections, 3);
+    assert_eq!(report.skipped, [root.join("notes.txt")]);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].0, root.join("broken.xml"));
+    assert_eq!(report.failed[0].1.code(), Some("urdr:DOC0001"));
+    assert_eq!(
+        db.retrieve_document("dict", "new/a/b/3.xml").await.unwrap(),
+        b"<r>3</r>"
+    );
+
+    // Again, with a changed file: collections are reused and documents
+    // replaced.
+    std::fs::write(root.join("1.xml"), "<r>one</r>").unwrap();
+    let again = db.import(root, "dict", "new").await.unwrap();
+    assert_eq!((again.stored, again.collections), (3, 0));
+    assert_eq!(
+        db.retrieve_document("dict", "new/1.xml").await.unwrap(),
+        b"<r>one</r>"
+    );
+
+    // A single file goes into the collection.
+    let one = db
+        .import(&root.join("a/2.XML"), "dict", "new/a/b")
+        .await
+        .unwrap();
+    assert_eq!(one.stored, 1);
+    assert!(db.retrieve_document("dict", "new/a/b/2.XML").await.is_ok());
+
+    // A collection whose parent is missing cannot be created.
+    let e = db.import(root, "dict", "missing/child").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"), "{e:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn import_does_not_follow_links() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.xml"), "<s/>").unwrap();
+    std::os::unix::fs::symlink(outside.path(), src.path().join("out")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("secret.xml"), src.path().join("s.xml"))
+        .unwrap();
+    let report = db.import(src.path(), "dict", "c").await.unwrap();
+    assert_eq!(report.stored, 0);
+    assert_eq!(report.skipped.len(), 2);
+}

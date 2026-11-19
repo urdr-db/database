@@ -30,6 +30,7 @@
 
 mod error;
 mod grant;
+mod import;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,6 +49,7 @@ use urdr_security::scram::{
 
 pub use error::{ClientError, ServerError};
 pub use grant::{Grant, Holder, Privilege, RoleInfo, UserInfo};
+pub use import::ImportReport;
 pub use urdr_protocol::v1;
 
 /// ALPN protocol id of Ratatoskr 1.
