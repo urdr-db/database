@@ -47,35 +47,58 @@ older one.
 
 The value index answers "which nodes on this path have this value", for
 queries such as `//lemma[. = "všemír"]` or `//@xml:id = "h12"`. Every
-element and attribute gets one entry (decision 42), filed under its path
-from the path summary, in the versioned tree `idx.value`. The key is:
+element and attribute is filed under its path from the path summary, in
+the versioned tree `idx.value` (decisions 42 and 74).
+
+**One entry per node, keyed by the folded value.** A node is findable by
+its folded value (`urdr_collation::fold`, decision 43): accents removed and
+case folded, so `vsemir` and `VŠEMÍR` find `všemír`. The key is:
 
 | Bytes | Content |
 |-------|---------|
 | 4 | path ID, big-endian |
-| 1 | key form: `0` exact, `1` folded |
-| n | the string value, cut to at most 200 bytes on a character boundary, with `0x00` written as `0x00 0xFF` |
+| 1 | `1` (a value entry) |
+| n | the folded value, cut to at most 200 bytes on a character boundary, with `0x00` written as `0x00 0xFF` |
 | 2 | terminator `0x00 0x00` |
 | 8 | document ID, big-endian |
 | rest | the node's ORDPATH label |
 
-**Folded keys.** A node is also findable by its folded value
-(`urdr_collation::fold`, decision 43): accents removed and case folded,
-so `vsemir` and `VŠEMÍR` find `všemír`. When the value is already its own
-fold (`vsemir`, `12`), there is no second entry; the exact entry carries a
-flag saying it also answers folded lookups. A folded lookup folds its input
-and reads both the folded entries and the flagged exact ones, so each node
-is found once. The index records the `FOLD_VERSION` it was built with in
-the tree `idx.value.meta`; when the catalog opens a database whose index
-was built with another version (or before folded keys existed), it
-rebuilds the whole value index in one transaction.
+The entry's value starts with a flag byte: bit 0 says the folded value was
+cut, bit 1 says the exact value differs from the folded one and follows the
+flag byte (cut to 200 bytes too), and bit 2 says that stored exact value was
+cut. A node whose value is already its own fold (`vsemir`, `12`) stores
+only the flag byte. Before decision 74, a node with accents or capitals had
+two entries, one exact and one folded; one entry with the exact value
+beside the key takes about a fifth less space.
+
+**Lookups.** A folded lookup folds its input and reads the keys equal to it.
+An exact lookup reads the same keys and compares the stored exact value,
+so `Všemír` and `všemír` are told apart. An exact prefix search reads the
+keys starting with `fold_prefix(prefix)` (the folded prefix without its
+last character, because canonical composition can change the end of a
+folded prefix) and compares the exact values. A lookup whose value fits in
+200 bytes is decided by the index. When only the first 200 bytes of a value
+are stored and the query is longer, matching nodes are returned with
+`certain: false`, and the caller re-checks them in the document.
+
+**Wrapper elements.** An element whose children include an element and
+whose own text is only whitespace (`entry`, `form` or `division` in a
+dictionary) has no value entry. Its string value is all its descendants'
+text run together with the indentation, which nobody looks up, and in the
+10 MB test dictionary these entries took about 45% of the index. It gets a
+marker instead: path ID, the byte `2`, document ID and label, with an
+empty value. Every lookup on its path returns the markers on that path as
+`certain: false`, so answers stay complete once the caller re-checks them;
+only lookups on wrapper paths get slower. Elements with their own text,
+including mixed content such as `<lemma><usg>zř.</usg> prospůst</lemma>`,
+keep their value entries.
 
 The escaping keeps keys in value order, so a value that is a prefix of
-another sorts first. The entry's one-byte value holds flags: bit 0 says the
-value was cut, bit 1 (exact entries) says the value is its own fold. A lookup for a value of 200 bytes or less only matches entries that
-were not cut, and is exact. A longer lookup value only matches cut entries
-with the same first 200 bytes; those hits are marked `certain: false`, and
-the caller re-checks the node in the document.
+another sorts first. The tree `idx.value.meta` records the `FOLD_VERSION`
+and the entry layout version (2) the index was built with; when the catalog
+opens a database whose index was built with another fold, another layout,
+or before folded keys existed, it rebuilds the whole value index in one
+transaction.
 
 Like the path index, entries change in the same transaction as the
 document. Collections can turn the value index off with the existing
@@ -89,9 +112,14 @@ first matches the steps against the path summary.
 
 **Tests.** `crates/urdr-catalog/tests/path_index.rs` also checks, after
 each random step and for every snapshot, that `eq` for every path and value
-equals a full scan of the stored documents, and that folded `eq` (in
-lower and upper case) and folded prefix searches equal the scan grouped by
-folded value, each node once. `catalog.rs` finds the Haller headword
+equals a full scan of the stored documents, and that exact prefix search,
+folded `eq` (in lower and upper case) and folded prefix searches equal the
+scan grouped by folded value, each node once. Uncertain hits are re-checked
+in the document the way a caller would, and the test fails if one is not a
+wrapper or a value longer than a key, or if a wrapper is reported as
+certain; the random documents put whitespace between children for some
+elements so that wrappers occur. `urdr-collation/tests/fold.rs` checks that
+`fold_prefix` gives a prefix of the folded whole for any Unicode string. `catalog.rs` finds the Haller headword
 `všemír` exactly and as `VSEMIR`, checks the per-collection opt-out, and
 checks the rebuild when the fold version is missing.
 

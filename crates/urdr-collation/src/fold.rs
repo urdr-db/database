@@ -29,7 +29,7 @@
 use icu_casemap::CaseMapperBorrowed;
 use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 use icu_properties::CodePointMapData;
-use icu_properties::props::GeneralCategory;
+use icu_properties::props::{CanonicalCombiningClass, GeneralCategory};
 
 /// Version of the folding rules. Stored folded keys are valid only for the
 /// version that made them: an index records this number and rebuilds its
@@ -49,6 +49,35 @@ pub const FOLD_VERSION: u32 = 1;
 pub fn fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     fold_into(s, &mut out);
+    out
+}
+
+/// Returns a prefix of `fold(s)` for every string `s` that starts with
+/// `prefix`, in any script.
+///
+/// Folding a prefix does not always give a prefix of the folded whole:
+/// the last step, canonical composition, can merge the end of `prefix`
+/// with what follows it (Hangul `ᄀ` followed by `ᅡ` composes to `가`).
+/// Only the end can change, from the last character that starts a
+/// composition (a character of canonical combining class 0) onwards, so
+/// this function folds `prefix` and drops that character and everything
+/// after it. An exact prefix search reads the folded keys starting with
+/// this string and then compares the exact values.
+///
+/// ```
+/// use urdr_collation::{fold, fold_prefix};
+/// assert_eq!(fold_prefix("Vše"), "vs");
+/// assert!(fold("Všemír").starts_with(&fold_prefix("Vše")));
+/// ```
+pub fn fold_prefix(prefix: &str) -> String {
+    let mut out = fold(prefix);
+    let ccc = CodePointMapData::<CanonicalCombiningClass>::new();
+    let cut = out
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| ccc.get(c) == CanonicalCombiningClass::NotReordered)
+        .map_or(0, |(i, _)| i);
+    out.truncate(cut);
     out
 }
 

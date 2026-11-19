@@ -1,17 +1,23 @@
 //! P1-14a: the path index always equals a full scan of the stored data,
 //! after random loads, replacements, deletes and aborts, for the current
-//! snapshot and for older ones.
+//! snapshot and for older ones. So does the value index, once its
+//! uncertain hits (wrapper elements, decision 74) are re-checked in the
+//! document.
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use proptest::prelude::*;
 use urdr_bufmgr::BufferConfig;
 use urdr_catalog::{Catalog, CollectionSettings};
 use urdr_collation::fold;
-use urdr_index::{KeyForm, NameTest, NodeTest, PathStep, Posting, Step, StepAxis};
+use urdr_index::{
+    KeyForm, MAX_KEY_VALUE, NameTest, NodeTest, PathStep, Posting, Step, StepAxis, ValueHit,
+};
+use urdr_nodestore::StoredDocument;
 use urdr_sim::{Sim, SimFs};
 use urdr_txn::{Database, DbConfig, Snapshot, SystemClock};
 use urdr_wal::WalConfig;
@@ -22,6 +28,9 @@ struct El {
     name: (u8, u8),
     attrs: Vec<(u8, u8)>,
     kids: Vec<El>,
+    /// Whitespace instead of text between the children, which makes an
+    /// element with children a wrapper.
+    wrap: bool,
 }
 
 fn el() -> impl Strategy<Value = El> {
@@ -33,14 +42,21 @@ fn el() -> impl Strategy<Value = El> {
             name,
             attrs,
             kids: vec![],
+            wrap: false,
         });
     leaf.prop_recursive(4, 30, 4, |inner| {
         (
             (0u8..3, 0u8..2),
             proptest::collection::vec((0u8..2, 0u8..2), 0..3),
             proptest::collection::vec(inner, 0..4),
+            proptest::bool::weighted(0.3),
         )
-            .prop_map(|(name, attrs, kids)| El { name, attrs, kids })
+            .prop_map(|(name, attrs, kids, wrap)| El {
+                name,
+                attrs,
+                kids,
+                wrap,
+            })
     })
 }
 
@@ -71,7 +87,11 @@ fn write(e: &El, out: &mut String) {
     out.push('>');
     for k in &e.kids {
         write(k, out);
-        out.push_str(TEXTS[k.name.0 as usize]);
+        out.push_str(if e.wrap {
+            "\n  "
+        } else {
+            TEXTS[k.name.0 as usize]
+        });
     }
     out.push_str(&format!("</{pre}{}>", NAMES[e.name.0 as usize]));
 }
@@ -91,6 +111,59 @@ fn op() -> impl Strategy<Value = Op> {
 
 type Scan = BTreeMap<Vec<PathStep>, BTreeSet<Posting>>;
 type Values = BTreeMap<(Vec<PathStep>, String), BTreeSet<Posting>>;
+type Docs = BTreeMap<u64, Arc<StoredDocument>>;
+
+async fn load_docs(cat: &Catalog<SimFs>, s: &Snapshot) -> Docs {
+    let mut docs = BTreeMap::new();
+    for d in cat.documents(s, "c").await.unwrap() {
+        let doc = cat.read_xml(s, "c", &d.name).await.unwrap().unwrap();
+        docs.insert(doc.doc_id(), doc);
+    }
+    docs
+}
+
+/// Whether `n` only wraps elements: it has an element child, and all its
+/// text children are whitespace.
+fn is_wrapper(doc: &StoredDocument, n: NodeKey) -> bool {
+    let mut has_element = false;
+    let mut c = doc.first_child(n);
+    while let Some(k) = c {
+        match doc.kind(k) {
+            NodeKind::Element => has_element = true,
+            NodeKind::Text if !doc.string_value(k).trim().is_empty() => return false,
+            _ => {}
+        }
+        c = doc.next_sibling(k);
+    }
+    has_element && doc.kind(n) == NodeKind::Element
+}
+
+/// The nodes `hits` stand for, resolved the way a caller does: a certain
+/// hit counts as it is, and an uncertain one counts when `keep` accepts
+/// its value in the document. Only wrappers and values longer than a key
+/// may be uncertain, and no node may be found twice.
+fn resolve(
+    docs: &Docs,
+    hits: &[ValueHit],
+    keep: impl Fn(&str) -> bool,
+) -> Result<BTreeSet<Posting>, String> {
+    let mut out = BTreeSet::new();
+    for h in hits {
+        let doc = &docs[&h.posting.doc];
+        let n = doc.find(&h.posting.label).unwrap();
+        let value = doc.string_value(n);
+        if !h.certain && !is_wrapper(doc, n) && value.len() <= MAX_KEY_VALUE {
+            return Err(format!("uncertain hit {h:?} is not a wrapper"));
+        }
+        if h.certain && is_wrapper(doc, n) {
+            return Err(format!("wrapper {h:?} reported as certain"));
+        }
+        if (h.certain || keep(&value)) && !out.insert(h.posting.clone()) {
+            return Err(format!("{h:?} found twice"));
+        }
+    }
+    Ok(out)
+}
 
 /// Every element and attribute by path and string value.
 async fn scan_values(cat: &Catalog<SimFs>, s: &Snapshot, by_path: &Scan) -> Values {
@@ -160,6 +233,7 @@ async fn scan(cat: &Catalog<SimFs>, s: &Snapshot) -> Scan {
 
 async fn check(cat: &Catalog<SimFs>, s: &Snapshot) -> Result<(), String> {
     let expected = scan(cat, s).await;
+    let docs = load_docs(cat, s).await;
     let paths = cat.paths();
     let mut got: Scan = BTreeMap::new();
     for id in paths.path_ids() {
@@ -184,9 +258,30 @@ async fn check(cat: &Catalog<SimFs>, s: &Snapshot) -> Result<(), String> {
             .eq(s, &[ids[&path]], &value, KeyForm::Exact, None)
             .await
             .unwrap();
-        let got: BTreeSet<Posting> = hits.iter().map(|h| h.posting.clone()).collect();
-        if got != postings || !hits.iter().all(|h| h.certain) {
+        let got = resolve(&docs, &hits, |v| v == value)?;
+        if got != postings {
             return Err(format!("value index differs for {path:?} = {value:?}"));
+        }
+        // Exact prefix search on the first character finds every value on
+        // the path starting with it.
+        let first: String = value.chars().take(1).collect();
+        let hits = cat
+            .values()
+            .starts_with(s, &[ids[&path]], &first, KeyForm::Exact, None)
+            .await
+            .unwrap();
+        let got = resolve(&docs, &hits, |v| v.starts_with(&first))?;
+        let expect: BTreeSet<Posting> = expected[&path]
+            .iter()
+            .filter(|p| {
+                let doc = &docs[&p.doc];
+                doc.string_value(doc.find(&p.label).unwrap())
+                    .starts_with(&first)
+            })
+            .cloned()
+            .collect();
+        if got != expect {
+            return Err(format!("exact prefix {first:?} differs for {path:?}"));
         }
         folded
             .entry((path.clone(), fold(&value)))
@@ -201,8 +296,8 @@ async fn check(cat: &Catalog<SimFs>, s: &Snapshot) -> Result<(), String> {
                 .eq(s, &[ids[path]], &query, KeyForm::Folded, None)
                 .await
                 .unwrap();
-            let got: BTreeSet<Posting> = hits.iter().map(|h| h.posting.clone()).collect();
-            if &got != postings || got.len() != hits.len() || !hits.iter().all(|h| h.certain) {
+            let got = resolve(&docs, &hits, |v| fold(v) == fold(&query))?;
+            if &got != postings {
                 return Err(format!("folded lookup differs for {path:?} = {query:?}"));
             }
         }
@@ -219,8 +314,8 @@ async fn check(cat: &Catalog<SimFs>, s: &Snapshot) -> Result<(), String> {
             .starts_with(s, &[ids[path]], &first, KeyForm::Folded, None)
             .await
             .unwrap();
-        let got: BTreeSet<Posting> = hits.iter().map(|h| h.posting.clone()).collect();
-        if got != expect || got.len() != hits.len() {
+        let got = resolve(&docs, &hits, |v| fold(v).starts_with(&fold(&first)))?;
+        if got != expect {
             return Err(format!("folded prefix {first:?} differs for {path:?}"));
         }
     }
