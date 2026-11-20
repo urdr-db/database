@@ -73,10 +73,11 @@ curl --cacert $CA -H "Authorization: Bearer $TOKEN" https://localhost:7878/v1/da
  "language": "xquery",
  "context": {"database": "dict", "path": "haller/1.xml"},
  "variables": {"word": "všemír"},
- "timeout_ms": 5000}
+ "timeout_ms": 5000,
+ "timezone": "+01:00"}
 ```
 
-Only `query` is required. `language` is `xquery` (the default) or `xpath`. `context` names the document that is the initial context item. `variables` binds external variables by local name, or `Q{uri}name`. A value can be:
+Only `query` is required. `language` is `xquery` (the default) or `xpath`. `context` names the document that is the initial context item. `timezone` is the implicit timezone for this query, an offset such as `+01:00`, `-05:00` or `Z`: dates and times written without a timezone are taken to be in it, and `current-dateTime()` reports it. Without it the server's `timezone` setting holds, which is UTC unless configured (decision `implicit-timezone`). `variables` binds external variables by local name, or `Q{uri}name`. A value can be:
 - a string, number or boolean;
 - an array, which is a sequence;
 - `null`, which is the empty sequence;

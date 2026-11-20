@@ -17,8 +17,9 @@ lands on the last day of February; adding "30 days" is plain counting.
 
 A value may carry a **timezone** (`Z`, `+01:00`) or not. When a value
 without one has to be compared with, or subtracted from, a value with one,
-the query uses the **implicit timezone**: UTC unless the host sets another
-(decision `implicit-timezone`).
+the query uses the **implicit timezone**: UTC unless the server's
+`timezone` setting or the query's own `timezone` option says otherwise, as
+a fixed offset such as `+01:00` (decision `implicit-timezone`).
 
 ## Arithmetic
 

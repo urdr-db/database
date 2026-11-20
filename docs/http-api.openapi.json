@@ -715,6 +715,10 @@
             "type": "integer",
             "minimum": 0,
             "description": "0 for no limit."
+          },
+          "timezone": {
+            "type": "string",
+            "description": "The implicit timezone for this query: an offset such as +01:00, -05:00 or Z. Without it, the server's setting holds (UTC unless configured)."
           }
         }
       }
