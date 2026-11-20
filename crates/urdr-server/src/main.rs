@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use urdr_engine::{Engine, QueryLimits, Sandbox, SandboxConfig};
+use urdr_http_api::Api;
 use urdr_security::users::ADMIN_PASSWORD_ENV;
 use urdr_server::config::{self, Overrides, parse_size};
 use urdr_server::datadir::{self, InitOptions};
@@ -180,19 +181,29 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let (max_query_memory, max_result_size) = (settings.query_memory, settings.result_size);
             let listen = settings.listen;
             let sandbox_summary = sandbox.to_string();
+            let engine = Engine::open(datadir::databases_dir(&data_dir), loaded.users.clone())?
+                .with_sandbox(sandbox)
+                .with_limits(QueryLimits {
+                    memory: (max_query_memory > 0)
+                        .then(|| usize::try_from(max_query_memory).unwrap_or(usize::MAX)),
+                    result_size: (max_result_size > 0).then_some(max_result_size),
+                });
+            let limits = Limits::default();
+            // The HTTP API takes request bodies up to the size of a stored
+            // document (decision 75).
+            let http = Api::new(
+                engine.clone(),
+                loaded.users.clone(),
+                loaded.login_secret.clone(),
+                limits.max_document_size,
+            )
+            .service();
             let shared = Shared {
-                backend: std::sync::Arc::new(
-                    Engine::open(datadir::databases_dir(&data_dir), loaded.users.clone())?
-                        .with_sandbox(sandbox)
-                        .with_limits(QueryLimits {
-                            memory: (max_query_memory > 0)
-                                .then(|| usize::try_from(max_query_memory).unwrap_or(usize::MAX)),
-                            result_size: (max_result_size > 0).then_some(max_result_size),
-                        }),
-                ),
+                backend: std::sync::Arc::new(engine),
                 users: loaded.users,
                 login_secret: loaded.login_secret,
-                limits: Limits::default(),
+                limits,
+                http: Some(http),
             };
             // Queries run on the runtime's blocking threads. Their default
             // 2 MiB stack fits the deepest query the parser accepts only

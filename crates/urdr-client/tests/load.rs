@@ -43,6 +43,7 @@ async fn a_thousand_idle_connections_and_fifty_active_streams() {
             chunk_size: 16 << 10,
             ..Limits::default()
         },
+        http: None,
     };
     let server = Server::bind("127.0.0.1:0".parse().unwrap(), config, shared)
         .await

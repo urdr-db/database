@@ -7,6 +7,7 @@ cargo build -p urdr-server
 npm --prefix clients/typescript ci
 npm --prefix clients/typescript run build
 node --test tests/slice1/scenario.mjs
+node --test tests/slice1/http.mjs   # the same steps over the HTTP API
 ```
 
 Status: all five steps pass. The restart kills the server with `SIGKILL`, so step 5 also checks crash recovery. CI runs this scenario in the `TypeScript client` job, and `release.yml` runs it against the Docker image: with `URDR_DOCKER_IMAGE=IMAGE` the scenario runs the server with `docker run` (Linux only), mounting the data directory at `/data`.

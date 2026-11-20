@@ -81,3 +81,5 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 76 | What `manage-users` may hand out | Only grants the manager holds, and roles whose every grant they hold; only administrators give the `admin` role. Changing another user's password or dropping them needs every privilege that user has |
 | 77 | Compaction | `Database::compact_into` copies the newest committed records of every tree, in key order, into a new database in another directory, and the next open swaps it in, crash-safely through marker files; writes pause during the copy. Chosen over repacking inside the same file, which would not make the file smaller |
 | 78 | Bookkeeping for settled records | A record every snapshot sees (all compacted records) is stored as a 1-byte header and its value instead of the full 17-byte version header; writers change, delete and undo it like any old commit. Chosen over leaving headers as they are (17 bytes per entry) and over dropping versioning for whole trees (would block later writes) |
+
+Decisions after 78 are one file each in [`decisions/`](decisions/README.md), named by slug (decision `decision-files`).

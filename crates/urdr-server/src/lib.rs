@@ -101,7 +101,7 @@ impl<B: Backend> Server<B> {
     /// Accepts connections until the task is dropped.
     pub async fn run(self) {
         loop {
-            let Ok((tcp, _peer)) = self.listener.accept().await else {
+            let Ok((tcp, peer)) = self.listener.accept().await else {
                 // Out of file descriptors or similar: back off briefly.
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 continue;
@@ -119,7 +119,7 @@ impl<B: Backend> Server<B> {
                 if stream.get_ref().1.alpn_protocol() != Some(tls::ALPN) {
                     // `http/1.1` or no ALPN: HTTP, so far only the
                     // WebSocket upgrade.
-                    websocket::serve(stream, shared).await;
+                    websocket::serve(stream, peer.ip(), shared).await;
                     return;
                 }
                 let mut exporter = [0u8; TLS_EXPORTER_LEN];
