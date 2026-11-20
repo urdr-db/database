@@ -106,7 +106,6 @@ Details: [`docs/testing/qt3.md`](../testing/qt3.md).
 - **Speed and size next to BaseX and eXist-db:** the same dictionary is
   loaded into all three every Saturday, and load time, size on disk and
   lookup latency are compared, with the same indexes and over each server's
-  network interface. Urdr runs the path lookup and the fetch of one entry
-  so far; the accent-insensitive and full-text lookups follow with the
-  fold collation and FT-03
+  network interface. Urdr runs every lookup except phrase search, which
+  follows with full-text search in XQuery (FT-03)
   ([`docs/testing/comparison.md`](../testing/comparison.md)).

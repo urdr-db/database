@@ -94,6 +94,14 @@ pub fn dir_size(dir: &Path) -> u64 {
         .sum()
 }
 
+/// An XQuery function folding a value the way Urdr's `fold` collation
+/// does for this corpus: lower case and accents removed, spaces and
+/// punctuation kept. BaseX and eXist-db check their full-text candidates
+/// for `exact` and `prefix` against it, so all three compare a lemma's
+/// whole string value the same way.
+pub const VALUE_FOLD: &str = "declare function local:fold-value($s as xs:string?) as xs:string { \
+replace(normalize-unicode(lower-case($s), 'NFD'), '\\p{Mn}', '') };";
+
 /// `s` as an XQuery string literal, in double quotes.
 #[must_use]
 pub fn string_literal(s: &str) -> String {

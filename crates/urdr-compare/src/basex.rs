@@ -20,7 +20,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::workload::{Kind, Lookup};
-use crate::{Answer, Database, Error, string_literal};
+use crate::{Answer, Database, Error, VALUE_FOLD, string_literal};
 
 /// The Czech collation for ordering prefix results.
 const CZECH: &str = "http://www.w3.org/2013/collation/UCA?lang=cs";
@@ -188,14 +188,26 @@ impl Database for BaseX {
     fn query_text(&self, lookup: &Lookup, count: bool) -> Option<String> {
         let v = string_literal(&lookup.value);
         let db = self.db();
+        let mut prolog = "";
         let body = match lookup.kind {
-            Kind::Exact => format!("{db}//lemma[text() contains text {v} entire content]"),
-            Kind::Prefix => format!(
-                "(for $l in {db}//lemma[text() contains text {} using wildcards at start] \
-                 order by string($l) collation {} return $l)[position() le 50]",
-                string_literal(&format!("{}.*", lookup.value)),
-                string_literal(CZECH)
-            ),
+            // Candidates from the full-text index (any text below the
+            // lemma), then the lemma's whole value compared folded.
+            Kind::Exact => {
+                prolog = VALUE_FOLD;
+                format!(
+                    "{db}//lemma[.//text() contains text {v}][local:fold-value(string(.)) = {v}]"
+                )
+            }
+            Kind::Prefix => {
+                prolog = VALUE_FOLD;
+                format!(
+                    "(for $l in {db}//lemma[.//text() contains text {} using wildcards]\
+                     [starts-with(local:fold-value(string(.)), {v})] \
+                     order by string($l) collation {} return $l)[position() le 50]",
+                    string_literal(&format!("{}.*", lookup.value)),
+                    string_literal(CZECH)
+                )
+            }
             Kind::Path => format!("{db}//subEntry[@search = {v}]"),
             Kind::Phrase => format!(
                 "(for $x score $s in {db}//(lemma | example)[text() contains text {v}] \
@@ -208,9 +220,9 @@ impl Database for BaseX {
             ),
         };
         Some(if count {
-            format!("count({body})")
+            format!("{prolog} count({body})")
         } else {
-            body
+            format!("{prolog} {body}")
         })
     }
 
