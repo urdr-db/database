@@ -35,6 +35,7 @@ jobs:
   changes:
     name: Detect code changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
     steps:
@@ -64,12 +65,15 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo xtask check-layers
@@ -78,12 +82,15 @@ jobs:
     name: Changelog fragment
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo xtask changelog-check origin/${{ github.base_ref }}
 
   # Compiles and lints the Windows- and macOS-only code paths (for example
@@ -94,6 +101,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -106,6 +114,7 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: ${{ matrix.target }}
       # Crates that link ring (TLS) need the target's C headers, which a
       # Linux runner lacks; release.yml builds and tests them natively.
@@ -116,10 +125,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cache QT3 suite
         uses: actions/cache@v4
         with:
@@ -144,10 +156,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cache QT3 suite
         uses: actions/cache@v4
         with:
@@ -158,12 +173,19 @@ jobs:
       # With the holdout seed (pushes and same-repository pull requests):
       # visible set in full, holdout as counts only. Without it (forks):
       # the whole suite.
+      #
+      # A query that builds a huge sequence used to fill the runner's 7 GB
+      # of memory; the machine then swapped so hard that the job, and its
+      # cancellation, hung for tens of minutes. The memory cap makes such a
+      # run fail within seconds instead, and the step timeout bounds the rest.
       - name: Run QT3
+        timeout-minutes: 10
         env:
           URDR_QT3_HOLDOUT_SEED: ${{ secrets.QT3_HOLDOUT_SEED }}
         run: |
           set -euo pipefail
           cargo build --release -p urdr-qt3-runner --bin urdr-qt3
+          ulimit -v 5000000 # KiB of address space per process, about 5 GB
           for spec in XQ31 XP31; do
             if [ -n "$URDR_QT3_HOLDOUT_SEED" ]; then
               target/release/urdr-qt3 --spec "$spec" --select visible --out "target/qt3-report/$spec"
@@ -176,10 +198,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: qt3-report
+          retention-days: ${{ github.event_name == 'push' && 90 || 7 }}
           path: target/qt3-report
       - uses: actions/upload-artifact@v4
         with:
           name: qt3-holdout-totals
+          retention-days: ${{ github.event_name == 'push' && 90 || 7 }}
           path: target/qt3-holdout
           if-no-files-found: ignore
       # Totals only, for the maintainer's chart notebook, after merges to
@@ -198,10 +222,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --workspace
 
   deny:
@@ -209,6 +236,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
@@ -218,6 +246,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: clients/typescript
@@ -232,6 +261,8 @@ jobs:
       # Live tests: the client against a real `urdr` server.
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build -p urdr-server
         working-directory: .
       - run: npm run test:live
