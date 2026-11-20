@@ -69,7 +69,8 @@ impl DateTime {
 
 /// Days from 0000-03-01 to the given proleptic Gregorian date, using Howard
 /// Hinnant's `days_from_civil` algorithm. Works for any year in the `i32` range.
-fn days_from_civil(year: i64, month: u8, day: u8) -> i64 {
+#[must_use]
+pub fn days_from_civil(year: i64, month: u8, day: u8) -> i64 {
     let m = i64::from(month);
     let y = if m <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
@@ -78,6 +79,22 @@ fn days_from_civil(year: i64, month: u8, day: u8) -> i64 {
     let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe
+}
+
+/// The proleptic Gregorian date (year, month, day) `days` days after
+/// 0000-03-01: the inverse of [`days_from_civil`].
+#[must_use]
+pub fn civil_from_days(days: i64) -> (i64, u8, u8) {
+    let era = days.div_euclid(146_097);
+    let doe = days.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    // The ranges above keep month in 1..=12 and day in 1..=31.
+    (year, month as u8, day as u8)
 }
 
 impl fmt::Debug for DateTime {
@@ -207,6 +224,18 @@ mod tests {
         );
         assert_eq!(days_from_civil(0, 3, 1), 0);
         assert_eq!(days_from_civil(1, 3, 1), 365);
+    }
+
+    #[test]
+    fn civil_round_trips() {
+        for days in [
+            -1_000_000, -146_097, -1, 0, 1, 59, 60, 365, 730_000, 5_000_000,
+        ] {
+            let (y, m, d) = civil_from_days(days);
+            assert_eq!(days_from_civil(y, m, d), days, "{days}");
+        }
+        assert_eq!(civil_from_days(0), (0, 3, 1));
+        assert_eq!(civil_from_days(-1), (0, 2, 29));
     }
 
     #[test]

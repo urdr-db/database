@@ -261,7 +261,7 @@ pub(crate) fn builtin(
         return r;
     }
     let args: Vec<Sequence> = args.into_iter().map(Sequence::from).collect();
-    let out = urdr_xq_functions::builtins::call(f, &args, &FunctionContext(cx.q.ctx))
+    let out = urdr_xq_functions::builtins::call(f, &args, &FunctionContext(&cx.q))
         .map_err(|e| xdm_error(&e, span))?;
     Ok(out.iter().cloned().collect())
 }
