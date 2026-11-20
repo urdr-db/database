@@ -116,6 +116,18 @@ pub enum Message {
     ListRoles(v1::ListRoles),
     /// `FRAME_TYPE_ROLE_LIST`
     RoleList(v1::RoleList),
+    /// `FRAME_TYPE_BACKUP_DATABASE`
+    BackupDatabase(v1::BackupDatabase),
+    /// `FRAME_TYPE_DATABASE_BACKED_UP`
+    DatabaseBackedUp(v1::DatabaseBackedUp),
+    /// `FRAME_TYPE_LIST_BACKUPS`
+    ListBackups(v1::ListBackups),
+    /// `FRAME_TYPE_BACKUP_LIST`
+    BackupList(v1::BackupList),
+    /// `FRAME_TYPE_RESTORE_DATABASE`
+    RestoreDatabase(v1::RestoreDatabase),
+    /// `FRAME_TYPE_DELETE_BACKUP`
+    DeleteBackup(v1::DeleteBackup),
     /// `FRAME_TYPE_ERROR`
     Error(v1::Error),
 }
@@ -159,6 +171,12 @@ impl Message {
             Message::UserList(_) => FrameType::UserList,
             Message::ListRoles(_) => FrameType::ListRoles,
             Message::RoleList(_) => FrameType::RoleList,
+            Message::BackupDatabase(_) => FrameType::BackupDatabase,
+            Message::DatabaseBackedUp(_) => FrameType::DatabaseBackedUp,
+            Message::ListBackups(_) => FrameType::ListBackups,
+            Message::BackupList(_) => FrameType::BackupList,
+            Message::RestoreDatabase(_) => FrameType::RestoreDatabase,
+            Message::DeleteBackup(_) => FrameType::DeleteBackup,
             Message::Error(_) => FrameType::Error,
         }
     }
@@ -203,6 +221,12 @@ impl Message {
             Message::UserList(m) => m.encode_raw(buf),
             Message::ListRoles(m) => m.encode_raw(buf),
             Message::RoleList(m) => m.encode_raw(buf),
+            Message::BackupDatabase(m) => m.encode_raw(buf),
+            Message::DatabaseBackedUp(m) => m.encode_raw(buf),
+            Message::ListBackups(m) => m.encode_raw(buf),
+            Message::BackupList(m) => m.encode_raw(buf),
+            Message::RestoreDatabase(m) => m.encode_raw(buf),
+            Message::DeleteBackup(m) => m.encode_raw(buf),
             Message::Error(m) => m.encode_raw(buf),
         }
     }
@@ -245,6 +269,12 @@ impl Message {
             Message::UserList(m) => m.encoded_len(),
             Message::ListRoles(m) => m.encoded_len(),
             Message::RoleList(m) => m.encoded_len(),
+            Message::BackupDatabase(m) => m.encoded_len(),
+            Message::DatabaseBackedUp(m) => m.encoded_len(),
+            Message::ListBackups(m) => m.encoded_len(),
+            Message::BackupList(m) => m.encoded_len(),
+            Message::RestoreDatabase(m) => m.encoded_len(),
+            Message::DeleteBackup(m) => m.encoded_len(),
             Message::Error(m) => m.encoded_len(),
         }
     }
@@ -338,6 +368,24 @@ impl Message {
                 Message::ListRoles(v1::ListRoles::decode(payload).map_err(bad)?)
             }
             FrameType::RoleList => Message::RoleList(v1::RoleList::decode(payload).map_err(bad)?),
+            FrameType::BackupDatabase => {
+                Message::BackupDatabase(v1::BackupDatabase::decode(payload).map_err(bad)?)
+            }
+            FrameType::DatabaseBackedUp => {
+                Message::DatabaseBackedUp(v1::DatabaseBackedUp::decode(payload).map_err(bad)?)
+            }
+            FrameType::ListBackups => {
+                Message::ListBackups(v1::ListBackups::decode(payload).map_err(bad)?)
+            }
+            FrameType::BackupList => {
+                Message::BackupList(v1::BackupList::decode(payload).map_err(bad)?)
+            }
+            FrameType::RestoreDatabase => {
+                Message::RestoreDatabase(v1::RestoreDatabase::decode(payload).map_err(bad)?)
+            }
+            FrameType::DeleteBackup => {
+                Message::DeleteBackup(v1::DeleteBackup::decode(payload).map_err(bad)?)
+            }
             FrameType::Error => Message::Error(v1::Error::decode(payload).map_err(bad)?),
         })
     }

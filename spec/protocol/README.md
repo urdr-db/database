@@ -88,9 +88,15 @@ Frame types:
 | 74 | `UserList` | server → client | that of the `ListUsers` |
 | 75 | `ListRoles` | client → server | client-chosen, non-zero |
 | 76 | `RoleList` | server → client | that of the `ListRoles` |
+| 77 | `BackupDatabase` | client → server | client-chosen, non-zero |
+| 78 | `DatabaseBackedUp` | server → client | that of the `BackupDatabase` |
+| 79 | `ListBackups` | client → server | client-chosen, non-zero |
+| 80 | `BackupList` | server → client | that of the `ListBackups` |
+| 81 | `RestoreDatabase` | client → server | client-chosen, non-zero |
+| 82 | `DeleteBackup` | client → server | client-chosen, non-zero |
 | 127 | `Error` | server → client | that of the failed request, or 0 |
 
-Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 59–63 (more resource messages: listing, binary resources, metadata), 77–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
+Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 59–63 (more resource messages: listing, binary resources, metadata), 83–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
 
 A receiver MUST treat these as protocol errors: a length below 6, an unknown type, a set flag, a payload that does not decode as the message for its type, and a payload larger than the limit it announced.
 
@@ -205,6 +211,23 @@ Every message below needs the `MANAGE_USERS` privilege, except `SetCredential` f
 - **Names** of users and roles are 1–64 bytes of letters, digits, `_`, `-`, `.` and `@`. Any other name is refused with `urdr:RES0003`, as is an attempt to change the built-in `admin` user or role.
 - **Lists** come in name order. Only the user list includes the built-in `admin`, which comes first. A long list may be split over several frames, and the client concatenates them.
 
+## 4c. Backups
+
+A **backup** is a packed copy of one database's newest committed data, taken at one moment, like the copy compaction makes (§4a). The server keeps it in its own backups folder (decision `database-backup`), where it stays when the database is dropped, until it is deleted. Each request below runs like those in §4a and ends with exactly one `Error` or the answer below.
+
+| Request | Needs | Answer on success |
+| --- | --- | --- |
+| `BackupDatabase` | `MANAGE` on the database | `DatabaseBackedUp` |
+| `ListBackups` | nothing; see below | one or more `BackupList`, then `ResourceDone` |
+| `RestoreDatabase` | `MANAGE_USERS` | `ResourceDone` |
+| `DeleteBackup` | `MANAGE_USERS` | `ResourceDone` |
+
+- **Backing up.** Writes to the database wait while the copy is made; reads go on. `DatabaseBackedUp` is sent once the backup is durable and carries its `BackupInfo`. A failed backup leaves nothing behind and the database as it was. `Cancel` does not stop a backup once it has started.
+- **Ids.** The server names each backup with an `id` that is unique among the backups of that database and sorts in the order they were made. Clients treat it as opaque. A backup is addressed by the database name and its id.
+- **Listing.** A user with `MANAGE_USERS` sees every backup; any other user sees the backups of the databases they may currently manage. With `ListBackups.database` set, only that database's backups are listed. The list is ordered by database name, then id; a long list may be split over several frames, and the client concatenates them.
+- **Restoring** creates the database `RestoreDatabase.name` from the backup, as it was when the copy was taken. The name must not exist (`urdr:RES0002`): a restore never replaces a database, so to put a backup in place of a database, drop the database first. Grants are not part of a backup: the caller gets `MANAGE` on the restored database, as on any database they create, and nobody else gets anything. Only `MANAGE_USERS` may restore or delete backups, because a backup can hold data whose grants were since removed.
+- **Errors.** An unknown database or backup id fails with `urdr:RES0001`, a malformed name with `urdr:RES0003`.
+
 ## 5. Errors
 
 `Error` carries the error code as a namespace URI, a conventional prefix and a local name, plus a message, an optional source span and a `fatal` flag.
@@ -225,7 +248,7 @@ Every message below needs the `MANAGE_USERS` privilege, except `SetCredential` f
 | `urdr:TIME0001` | Request exceeded its time limit | no |
 | `urdr:LIMT0001` | Query exceeded the server's memory limit | no |
 | `urdr:LIMT0002` | Query results exceeded the server's result-size limit; results already sent stand | no |
-| `urdr:RES0001` | Database, collection, document, user or role not found | no |
+| `urdr:RES0001` | Database, collection, document, user, role or backup not found | no |
 | `urdr:RES0002` | Database, collection, document, user or role already exists | no |
 | `urdr:RES0003` | Invalid name or credential, or an attempt to change the built-in administrator | no |
 | `urdr:DOC0001` | Document is not well-formed XML or breaks a parser limit | no |

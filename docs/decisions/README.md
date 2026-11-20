@@ -12,14 +12,17 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | --- | --- | --- |
 | [`chunk-compression`](chunk-compression.md) | 2026-11-20 | Stored document chunks are compressed with LZ4 when that makes them smaller |
 | [`compaction-schedule`](compaction-schedule.md) | 2026-11-20 | Compact on request and after imports of 16 MB of XML or more |
+| [`database-backup`](database-backup.md) | 2026-11-20 | Backups are packed server-side copies; restore creates a new database and needs `MANAGE_USERS` |
 | [`decision-files`](decision-files.md) | 2026-11-20 | New decisions are one file each, named by slug |
 | [`fulltext-choice-readings`](fulltext-choice-readings.md) | 2026-11-20 | Full-text units read one reading of a TEI choice, the editor's by default |
 | [`fulltext-default-inline`](fulltext-default-inline.md) | 2026-11-20 | Full-text indexes start with TEI elements that sit inside words as inline, in the TEI namespace or none |
 | [`fulltext-inline-elements`](fulltext-inline-elements.md) | 2026-11-20 | Words break at every element in full-text units, except listed inline elements |
 | [`fulltext-shared-records`](fulltext-shared-records.md) | 2026-11-20 | Full-text postings are packed into records shared by many documents before compaction |
 | [`fulltext-stop-words`](fulltext-stop-words.md) | 2026-11-20 | The full-text index keeps stop words; searches ignore them when ranking |
+| [`implicit-timezone`](implicit-timezone.md) | 2026-11-20 | Queries take UTC as the implicit timezone, configurable per server and query |
 | [`medieval-latin-rules`](medieval-latin-rules.md) | 2026-11-20 | Medieval Latin spelling rules are on for Latin text by default, switchable per collection |
 | [`path-index-lists`](path-index-lists.md) | 2026-11-20 | Path index entries are lists per path and document |
 | [`range-index-removal`](range-index-removal.md) | 2026-11-20 | Range index entries are found again by recomputing, checked by a count and checksum |
+| [`user-guide`](user-guide.md) | 2026-11-20 | User docs live in `docs/guide/` as plain Markdown, refreshed daily |
 | [`value-index-lists`](value-index-lists.md) | 2026-11-20 | Value index entries are shared per path, folded value and document |
 | [`xml-to-json`](xml-to-json.md) | 2026-11-20 | A direct XML-to-JSON mapping with no XML strings |

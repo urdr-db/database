@@ -11,6 +11,7 @@
 //! `urdr:NIMP0001`.
 
 mod arrays;
+mod datetime;
 mod deep_equal;
 mod maps;
 mod nodes;
@@ -25,6 +26,7 @@ use urdr_xsd_types::{NoPrefixes, cast};
 
 use crate::signatures::{BuiltinFunction, Namespace};
 
+pub use datetime::datetime_from_unix_nanos;
 pub use deep_equal::deep_equal;
 pub use sequences::subsequence_bounds;
 
@@ -32,6 +34,10 @@ pub use sequences::subsequence_bounds;
 pub trait Context {
     /// The implicit timezone, in minutes east of UTC.
     fn implicit_timezone(&self) -> i16;
+
+    /// The current date and time, with the implicit timezone. It must
+    /// stay the same for the whole query (`fn:current-dateTime`).
+    fn current_datetime(&self) -> urdr_xdm::DateTime;
 }
 
 /// The Unicode codepoint collation, the only collation supported so far.
@@ -102,6 +108,9 @@ fn not_implemented(f: &BuiltinFunction, arity: usize) -> XdmError {
 }
 
 fn fn_namespace(local: &str, args: &[Sequence], cx: &dyn Context) -> Option<XdmResult<Sequence>> {
+    if let Some(result) = datetime::call(local, args, cx) {
+        return Some(result);
+    }
     let tz = cx.implicit_timezone();
     Some(match local {
         "true" => Ok(boolean(true)),

@@ -1,0 +1,118 @@
+# Full-text search
+
+Full-text search finds words inside running text: a word in a dictionary
+example, a phrase in an edition, ranked best match first. It differs from
+the [value index](indexes.md), which matches whole values.
+
+> **Where to set this today.** Full-text indexes are declared with the
+> Rust API (`Catalog::create_fulltext_index` with a `FullTextDef`). Queries
+> cannot use them from XQuery yet; that arrives with work package FT-03.
+
+## How text becomes searchable words
+
+Before text is indexed, and again when you search, an **analyzer** turns
+it into words in one "search form". A search finds a word when both
+sides end up with the same form. Think of it as filing every word under a
+normalised spelling, the way a librarian files "MacDonald" and
+"McDonald" together.
+
+1. **Cut into words** at Unicode word boundaries. Punctuation and spaces
+   go; `Rakousko-Uhersko` is two words, `1850` and `don't` are one each.
+2. **Fold**: accents removed, case ignored. `Země` becomes `zeme`.
+3. **Spelling rules** for the language (Latin, below).
+4. **Mark stop words** (below).
+
+Each word keeps its position, so phrases can be checked, and its place in
+the text, so search results can show a snippet with the words marked.
+
+**Language** comes from the nearest `xml:lang` attribute: `cs`/`cze`/`ces`
+for Czech, `la`/`lat` for Latin, `en`/`eng` for English. Text with another
+language or none uses the index's default language. A unit can mix
+languages; each part is analysed with its own rules.
+
+## Options of a full-text index
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `units` | (required) | Paths of the nodes to find and rank, such as `//entry` or `//sense/example`. Each match is one search result, ranked on its own. |
+| `inline` | TEI inline elements, see below | Elements whose text joins the words around them. At every other element, a word ends. |
+| `skip` | none | Elements left out entirely, such as `note`. |
+| `choice` | TEI `choice` | Elements whose children are alternative readings of the same text. |
+| `prefer` | `expan`, `reg`, `corr` | Which reading of a `choice` to index, most preferred first; else the first child. |
+| `language` | other (no rules) | Language for text without `xml:lang`. |
+| `latin_rules` | on | Medieval Latin spelling rules for Latin text. |
+
+The whole definition must fit in 640 bytes; the defaults use about 300.
+
+### Inline elements
+
+Why this matters: in `<w>Pra<hi>g</hi>ue</w>`, the `hi` sits *inside* a
+word. If Urdr broke words at every element, it would index `Pra`, `g`,
+`ue` and nobody could find "Prague". But in
+`<lemma>dům</lemma><gloss>house</gloss>`, the elements *separate* words,
+and joining them would index one word, `dumhouse`. So words break at every element
+except those listed as inline (decision `fulltext-inline-elements`).
+
+The default list holds TEI elements that often sit inside a word: `hi`,
+`emph`, `abbr`, `expan`, `ex`, `am`, `supplied`, `unclear`, `orig`, `reg`,
+`sic`, `corr`, `add`, `del`, `subst`, `restore`, `damage`, `g`, `c`,
+`choice`, in the TEI namespace or no namespace (decision
+`fulltext-default-inline`). Add your own project's in-word elements; remove
+one that your data uses between words.
+
+### TEI `choice` readings
+
+`<choice><abbr>Dns</abbr><expan>Dominus</expan></choice>` holds two
+readings of one word. Indexing both would count the word twice and break
+phrases, so one reading is kept: the first of `prefer` present, by default
+the editor's (`expan`, `reg`, `corr`), else the first child (decision
+`fulltext-choice-readings`).
+
+### Latin spelling rules
+
+Medieval scribes spelled the same word many ways. With `latin_rules` on
+(the default, decision `medieval-latin-rules`), Latin text is normalised so
+variants find each other:
+
+| Rule | Brings together |
+| --- | --- |
+| `ae`, `oe` → `e` | `caelum`, `coelum`, `celum` |
+| `j` → `i` | `Jesus`, `Iesus` |
+| `v` → `u` | `invidia`, `inuidia` |
+| `y` → `i` | `hymnus`, `himnus` |
+| `ti` → `ci` before a vowel | `ratio`, `racio` (but `tibi` stays apart from `cibi`) |
+
+Turn it off for a classical edition where these spellings must stay apart.
+Changing it means the index files words differently, so it is rebuilt.
+
+### Stop words
+
+Stop words are the most common words of a language: Czech `a`, `v`, `se`;
+Latin `et`, `in`; English `the`, `of`. Urdr **keeps** them in the index and
+only ignores them when ranking a plain word search (decision
+`fulltext-stop-words`). Dropping them would make the index about a quarter
+smaller, but the phrase "v nebi" would then also match "nebi" alone. The
+lists are fixed for now (`crates/urdr-fulltext/src/analysis/stop.rs`);
+words that are also real terms, such as Czech `byt` ("flat"), are left off.
+
+## Searching and ranking
+
+- A word, or several words as a **phrase** (next to each other, in order).
+- A **prefix**: words starting with `neb` (at most 10,000 different words).
+- **And**, **Or**, and **Not** inside And.
+
+The query text is analysed with every language's rules, so a Latin
+`caelum` also finds `celum`. Results are ranked with **BM25**, the standard
+ranking of search engines: a word counts more when it appears more often
+in a result (with diminishing returns), less when the result is long, and
+more when few results contain it. Parameters are k1 = 1.2, b = 0.75.
+
+## Disk space
+
+Each new document's words are first stored in records of its own, so
+parallel loads never block each other. Before compaction they are packed
+into records shared by all documents (decision `fulltext-shared-records`),
+which took the dictionary benchmark's full-text index from 0.80 to 0.35
+times the size of the XML. See [Compaction](compaction.md).
+
+Full reference: [`docs/query/full-text.md`](../query/full-text.md).

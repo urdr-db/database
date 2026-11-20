@@ -155,10 +155,11 @@ implemented). So far: literals, `.`, sequences, path expressions on every
 axis except `namespace`, name and kind tests, predicates, `and`, `or`,
 general, value and node comparisons (`is`, `<<`, `>>`), global and local
 variables, FLWOR expressions without window clauses, `if`, `some` and
-`every`, arithmetic on numbers, unary `-` and `+`, `to`, `||`, `union`,
+`every`, arithmetic on numbers, dates, times and durations (see
+[dates-and-times.md](dates-and-times.md)), unary `-` and `+`, `to`, `||`, `union`,
 `intersect`, `except`, `!`, `instance of`, `treat as`, `cast as`,
 `castable as`, `switch`, `typeswitch` and `try`/`catch`. Function calls,
-constructors, maps and arrays, and arithmetic on dates and durations
+constructors, maps and arrays
 arrive as P1-03 and P1-05 widen. A collation other than the codepoint
 collation (in `order by`, `group by` or `declare default collation`) is
 not supported yet either.

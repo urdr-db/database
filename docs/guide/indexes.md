@@ -1,0 +1,90 @@
+# Indexes
+
+An **index** is a lookup table the database keeps next to your data, like
+the index at the back of a book: instead of reading every page to find
+"Prague", you look it up and jump straight to the pages. Indexes make
+queries fast, and they cost disk space and some time on every write,
+because each stored document updates them in the same transaction.
+
+Urdr has four kinds. Two are automatic and need no setup; two you declare.
+
+| Index | On by default | Answers | You configure |
+| --- | --- | --- | --- |
+| Path index | always | "which nodes are at `//entry/lemma`?" | nothing |
+| Value index | yes, per collection | "which `lemma` equals `všemír`?" | on or off per collection |
+| Range index | no, declared | "which entries are dated 1850 to 1859?", sorted lookups | target, key fields, types, collation |
+| Full-text index | no, declared | "which examples contain the phrase *v nebi*?" | see [Full-text search](full-text.md) |
+
+> **Where to set these today.** Collection settings and declared indexes
+> are set through the Rust API (`urdr-catalog`) by programs that embed
+> Urdr. The server, shell and HTTP API cannot create indexes yet. This
+> page will say so when that changes.
+
+To see whether a query uses an index, ask for its plan: `\explain QUERY`
+in the shell (the HTTP API has no plan route yet).
+
+## Path index (always on)
+
+Urdr lists every distinct route from a document's root to an element or
+attribute, such as `TEI/text/body/entry/@num`, and files every node under
+its route. A query such as `//entry/lemma` then reads only the nodes it
+needs instead of walking whole documents. Names are matched by namespace
+and local name, never by prefix.
+
+There is nothing to configure. Cost: about 0.13 times the XML's size in
+the dictionary benchmark.
+
+## Value index (automatic, can be switched off)
+
+Every element and attribute value is indexed under its path, so a lookup
+on any path, even one nobody declared, is fast. This is what lets
+`//lemma[. = "vsemir"]` find `VŠEMÍR`: values are stored in a **folded**
+form, meaning accents removed and case ignored, and an exact lookup then
+re-checks the original spelling when the query asks for it.
+
+Details worth knowing:
+
+- Values longer than 200 bytes are indexed by their first 200 bytes; a
+  longer query value is double-checked against the document.
+- "Wrapper" elements, which hold only other elements and whitespace (such
+  as `entry` or `form` in a dictionary), are not indexed by value. Nobody
+  looks up the whole indented text of an entry, and in a test dictionary
+  these entries took 45% of the index.
+
+**Setting:** `CollectionSettings::path_index` (default `true`). Turning it
+off removes the value index for that collection; the path index stays.
+Turn it off for a collection you only ever fetch whole documents from, to
+save disk space and load time.
+
+**Also per collection:** `CollectionSettings::collation`, the default
+sort order for the collection's indexes (see
+[`docs/query/collations.md`](../query/collations.md)).
+
+## Range indexes (declared)
+
+A range index knows what a value *means*: a date, a number, or a word in
+a language's alphabetical order. That lets it answer "between" and
+"sorted" questions by reading one slice in order, like a phone book.
+
+A definition has:
+
+- **Target:** the nodes to index, such as `//entry`.
+- **Key fields:** one or more, each an expression relative to the target
+  (`@date`, `form/orth`, `sense/@n`) and a type: `xs:string` (with an
+  optional collation, for example Czech order, where `ch` sorts after
+  `h`), `xs:integer`, `xs:decimal`, `xs:double`, `xs:date`,
+  `xs:dateTime` or `xs:boolean`. Several fields make a composite key,
+  compared field by field.
+
+A node whose value does not fit the type (`'x'` for an integer) is simply
+left out of that index. An expression that raises an error refuses the
+store of the document, so a broken definition cannot silently miss data.
+
+**API:** `Catalog::create_index`, `drop_index`, `indexes`. Full reference:
+[`docs/storage/indexes.md`](../storage/indexes.md).
+
+## Rebuilds
+
+You never rebuild an index by hand. Each index records the version of its
+layout and of its folding rules; when you open a database built by an
+older Urdr, the out-of-date indexes are rebuilt in one transaction.

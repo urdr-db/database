@@ -62,6 +62,21 @@ pub(crate) struct Query<'a> {
     pub(crate) functions: Arc<[urdr_xq_plan::UserFunction]>,
     /// How deeply function calls are nested right now.
     depth: std::cell::Cell<usize>,
+    /// The current date and time, fixed for the whole query.
+    pub(crate) now: urdr_xdm::DateTime,
+}
+
+/// The current date and time for a query: the host's value, or the system
+/// clock read now, as local time in the implicit timezone.
+fn query_now(ctx: &DynamicContext) -> urdr_xdm::DateTime {
+    if let Some(now) = ctx.current_datetime {
+        return now;
+    }
+    let since_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i128::try_from(d.as_nanos()).unwrap_or(0));
+    urdr_xq_functions::builtins::datetime_from_unix_nanos(since_epoch, ctx.implicit_timezone)
+        .unwrap_or(urdr_xdm::DateTime::REFERENCE)
 }
 
 /// The default of [`DynamicContext::max_call_depth`].
@@ -148,11 +163,15 @@ fn focuses<'a>(items: Items<'a>, inner: &Op, cx: &Cx<'a>, span: Span) -> R<Focus
 type FocusIter<'a> = Box<dyn Iterator<Item = R<Focus>> + 'a>;
 
 /// The dynamic context as built-in functions see it.
-pub(crate) struct FunctionContext<'a>(pub(crate) &'a DynamicContext);
+pub(crate) struct FunctionContext<'a>(pub(crate) &'a Query<'a>);
 
 impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     fn implicit_timezone(&self) -> i16 {
-        self.0.implicit_timezone
+        self.0.ctx.implicit_timezone
+    }
+
+    fn current_datetime(&self) -> urdr_xdm::DateTime {
+        self.0.now
     }
 }
 
@@ -243,6 +262,7 @@ pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
         globals: RefCell::new(HashMap::new()),
         functions,
         depth: std::cell::Cell::new(0),
+        now: query_now(ctx),
     });
     let cx = Cx {
         q,
@@ -1037,7 +1057,7 @@ fn arithmetic(
     let Some(b) = single_atom(eval(rhs, cx.clone()), rhs.span)? else {
         return Ok(None);
     };
-    ops::arithmetic(o, &a, &b)
+    ops::arithmetic_with_timezone(o, &a, &b, cx.ctx().implicit_timezone)
         .map(Some)
         .map_err(|e| xdm_error(&e, span))
 }

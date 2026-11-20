@@ -149,6 +149,12 @@ Every package here is **review** (`urdr-txn`, `urdr-nodestore`).
 - **Do:** static `urdr` binaries for Linux (musl), macOS and Windows; a Docker image; release workflow attaches them.
 - **Done when:** a release dry run produces all artifacts and the Docker image passes the scenario suite.
 
+### P1-27 Backup and restore
+- **Crates:** `urdr-txn`, `urdr-engine`, `urdr-server`, `urdr-protocol`; `clients/typescript`. **Depends on:** P1-10 compaction, P1-22, P1-24. **Review** (`urdr-txn`, `spec/protocol`).
+- **Do:** back up a database into the server's `backups/` folder with the compaction copy, without swapping it in; list, restore under a new name and delete backups (decision `database-backup`); the `BackupDatabase`, `ListBackups`, `RestoreDatabase` and `DeleteBackup` requests (spec/protocol §4c); the same in the engine API and the TypeScript client. The spec goes in first, in its own pull request.
+- **Done when:** a database backed up while another connection writes to it restores to exactly the data committed before the backup began; a crash at any step of a backup or restore leaves no half-made backup or database; the permission rules of §4c hold for a manager, a reader and an administrator; the TypeScript client backs up, lists, restores and deletes against a live server.
+- **Must not touch:** the on-disk format; a backup's files are an ordinary database directory.
+
 ## Benchmark lane
 
 ### P1-30 Dictionary and TEI data generator

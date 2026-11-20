@@ -262,7 +262,7 @@ fn try_catch() {
 fn missing_features_are_never_caught() {
     // A feature that is not implemented must not look like a caught error.
     assert_eq!(
-        error("try { xs:date('2020-01-01') - xs:date('2019-01-01') } catch * { 'caught' }"),
+        error("try { collation-key('a') } catch * { 'caught' }"),
         "urdr:NIMP0001"
     );
 }
