@@ -2374,6 +2374,12 @@ dependencies = [
 [[package]]
 name = "urdr-fulltext"
 version = "0.0.0"
+dependencies = [
+ "proptest",
+ "unicode-segmentation",
+ "urdr-collation",
+ "urdr-xml-parse",
+]
 
 [[package]]
 name = "urdr-http-api"

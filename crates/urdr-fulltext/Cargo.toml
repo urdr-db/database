@@ -1,6 +1,6 @@
 [package]
 name = "urdr-fulltext"
-description = "Full-text indexing on Tantivy, mapping for W3C XQuery Full Text 3.0."
+description = "Full-text search: analyzers and Urdr's own inverted index."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,3 +12,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+unicode-segmentation = "1.13.3"
+urdr-collation = { path = "../urdr-collation" }
+
+[dev-dependencies]
+proptest = "1.11.0"
+urdr-xml-parse = { path = "../urdr-xml-parse" }

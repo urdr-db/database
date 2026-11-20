@@ -1,0 +1,7 @@
+[cs] 7782 words, 1594 stop words, 2910 distinct
+  (a) vesmir svet kolem nas (i) obloha (a) zemske ovzdusi
+  (a) obloha (a) nebeska telesa 1 1 vesmir zr vsehomir
+  vsemir clovek (je) casti vsehomira vsemiru splynuti (se) (v) em
+  zast vsimmirem kniz kosmos filos makrokosmos nebe (a) zeme ridc
+  svet cely veskery velky nesmirny vesmirny zr vsehomirny mirovy vsemirny
+  nekonecny hvezdny (nad) e hvezdny kniz astralni (s) (s) kolem
