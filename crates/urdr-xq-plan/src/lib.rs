@@ -627,6 +627,12 @@ pub enum FunctionRef {
     Builtin(&'static urdr_xq_functions::BuiltinFunction, usize),
     /// A declared function, by index into the program's functions.
     User(usize),
+    /// A built-in function that reads the focus (`fn:name#0`,
+    /// `fn:position#0`): the function item keeps the focus where the
+    /// reference is evaluated.
+    Focused(&'static urdr_xq_functions::BuiltinFunction, usize),
+    /// The constructor function `xs:T#1`.
+    Constructor(AtomicType),
 }
 
 /// A local variable: its name, for messages, and a number unique within

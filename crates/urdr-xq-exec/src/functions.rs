@@ -22,6 +22,9 @@ use urdr_xq_plan::{FunctionRef, InlineFunction, ItemTest, LookupKey, Op, Param, 
 use urdr_xsd_types::NoPrefixes;
 
 use crate::DynamicError;
+use crate::eval::Focus;
+
+const XS: &str = "http://www.w3.org/2001/XMLSchema";
 use crate::eval::{
     Cx, Env, FunctionContext, R, atomize_all, eval, matches_type, values, xdm_error,
 };
@@ -37,6 +40,11 @@ pub(crate) enum Callable {
     /// A partial application: the function and its fixed arguments,
     /// `None` where a placeholder takes the next call argument.
     Partial(Item, Vec<Option<Vec<Item>>>),
+    /// A built-in function that reads the focus, with the focus where the
+    /// function item was made (`None`: absent).
+    Focused(&'static BuiltinFunction, Option<Focus>),
+    /// The constructor function of an atomic type.
+    Constructor(AtomicType),
 }
 
 fn type_error(message: impl Into<String>, span: Span) -> DynamicError {
@@ -54,6 +62,16 @@ pub(crate) fn reference(r: FunctionRef, cx: &Cx<'_>) -> Item {
             Callable::Builtin(f),
             QName::new(Some(namespace_uri(f.namespace)), None, f.local),
             arity,
+        ),
+        FunctionRef::Focused(f, arity) => (
+            Callable::Focused(f, cx.focus.clone()),
+            QName::new(Some(namespace_uri(f.namespace)), None, f.local),
+            arity,
+        ),
+        FunctionRef::Constructor(t) => (
+            Callable::Constructor(t),
+            QName::new(Some(XS), Some("xs"), t.local_name()),
+            1,
         ),
         FunctionRef::User(i) => {
             let f = &cx.q.functions[i];
@@ -194,6 +212,8 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
             match func.body().downcast_ref::<Callable>() {
                 Some(Callable::Builtin(b)) => builtin(b, args, cx, span),
                 Some(Callable::User(i)) => call_user(*i, args, cx, span),
+                Some(Callable::Focused(f, focus)) => focused(f, focus.as_ref(), args, cx, span),
+                Some(Callable::Constructor(t)) => construct_atomic(*t, args, span),
                 Some(Callable::Partial(base, fixed)) => {
                     let mut args = args.into_iter();
                     let full = fixed
@@ -240,6 +260,59 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
         }
         _ => Err(type_error(
             "only functions, maps and arrays can be called",
+            span,
+        )),
+    }
+}
+
+/// Calls a focus function with the focus its function item keeps.
+fn focused(
+    f: &'static BuiltinFunction,
+    focus: Option<&Focus>,
+    mut args: Vec<Vec<Item>>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Vec<Item>> {
+    let absent = || {
+        DynamicError::w3c(
+            "XPDY0002",
+            format!("fn:{} needs a context item, and there is none", f.local),
+            span,
+        )
+    };
+    let focus = focus.ok_or_else(absent)?;
+    match (f.local, args.len()) {
+        ("position", 0) => Ok(vec![Item::Atomic(AtomicValue::integer(
+            i64::try_from(focus.position).unwrap_or(i64::MAX),
+        ))]),
+        ("last", 0) => match focus.size {
+            Some(n) => Ok(vec![Item::Atomic(AtomicValue::integer(
+                i64::try_from(n).unwrap_or(i64::MAX),
+            ))]),
+            None => Err(DynamicError::w3c(
+                "XPDY0002",
+                "the context size is not known here",
+                span,
+            )),
+        },
+        _ => {
+            args.push(vec![focus.item.clone()]);
+            builtin(f, args, cx, span)
+        }
+    }
+}
+
+/// `xs:T($v)` called through a function item: `$v cast as T?`.
+fn construct_atomic(target: AtomicType, args: Vec<Vec<Item>>, span: Span) -> R<Vec<Item>> {
+    let arg = args.into_iter().next().unwrap_or_default();
+    let atoms = atomize_all(Box::new(arg.into_iter().map(Ok)), span)?;
+    match atoms.as_slice() {
+        [] => Ok(Vec::new()),
+        [v] => urdr_xsd_types::cast(v, target, &NoPrefixes)
+            .map(|v| vec![Item::Atomic(v)])
+            .map_err(|e| DynamicError::from_xdm(&e, span)),
+        _ => Err(type_error(
+            format!("xs:{} takes at most one value", target.local_name()),
             span,
         )),
     }
@@ -713,14 +786,29 @@ fn function_lookup(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> 
     }) {
         return Ok(vec![reference(FunctionRef::User(i), cx)]);
     }
-    let found = urdr_xq_functions::lookup(ns, name.local_name(), urdr_xq_syntax::Version::V4_0)
-        .filter(|f| {
-            f.accepts(arity)
-                && !urdr_xq_functions::builtins::takes_context_item(f, arity)
-                && !matches!(f.local, "position" | "last")
+    if ns == XS {
+        return Ok(match AtomicType::from_local_name(name.local_name()) {
+            Some(t)
+                if arity == 1 && !matches!(t, AtomicType::AnyAtomicType | AtomicType::Notation) =>
+            {
+                vec![reference(FunctionRef::Constructor(t), cx)]
+            }
+            _ => Vec::new(),
         });
+    }
+    let found = urdr_xq_functions::lookup(ns, name.local_name(), urdr_xq_syntax::Version::V4_0)
+        .filter(|f| f.accepts(arity));
     Ok(found
-        .map(|f| vec![reference(FunctionRef::Builtin(f, arity), cx)])
+        .map(|f| {
+            let focus = urdr_xq_functions::builtins::takes_context_item(f, arity)
+                || (arity == 0 && matches!(f.local, "position" | "last"));
+            let r = if focus {
+                FunctionRef::Focused(f, arity)
+            } else {
+                FunctionRef::Builtin(f, arity)
+            };
+            vec![reference(r, cx)]
+        })
         .unwrap_or_default())
 }
 

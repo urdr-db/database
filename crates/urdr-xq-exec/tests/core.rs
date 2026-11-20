@@ -691,3 +691,20 @@ fn parse_json() {
         "err:FOER0000"
     );
 }
+
+#[test]
+fn focus_and_constructor_function_items() {
+    assert_eq!(eval("xs:int#1('12') + 1"), "13");
+    assert_eq!(eval("xs:date#1(()) => empty()"), "true");
+    assert_eq!(eval("function-name(xs:double#1)"), "xs:double");
+    assert_eq!(eval("function-lookup(xs:QName('xs:integer'), 1)('7')"), "7");
+    assert_eq!(error("xs:integer#1('x')"), "err:FORG0001");
+    // A focus function keeps the focus where its item is made.
+    assert_eq!(eval("(<a/>, <b/>) ! (let $f := name#0 return $f())"), "a b");
+    assert_eq!(eval("(1 to 3)[position#0() = last#0()]"), "3");
+    assert_eq!(
+        eval("(<a/>, <b/>)[function-lookup(xs:QName('fn:last'), 0)() = 2] ! name()"),
+        "a b"
+    );
+    assert_eq!(error("let $f := name#0 return $f()"), "err:XPDY0002");
+}
