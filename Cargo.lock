@@ -1087,6 +1087,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
+
+[[package]]
 name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2368,6 +2374,12 @@ dependencies = [
 [[package]]
 name = "urdr-fulltext"
 version = "0.0.0"
+dependencies = [
+ "proptest",
+ "unicode-segmentation",
+ "urdr-collation",
+ "urdr-xml-parse",
+]
 
 [[package]]
 name = "urdr-http-api"
@@ -2424,6 +2436,7 @@ dependencies = [
 name = "urdr-nodestore"
 version = "0.0.0"
 dependencies = [
+ "lz4_flex",
  "proptest",
  "urdr-bufmgr",
  "urdr-io",
