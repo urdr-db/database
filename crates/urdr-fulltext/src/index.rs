@@ -1,0 +1,1065 @@
+//! The inverted index (FT-02, decision 66).
+//!
+//! An inverted index is the index at the back of a book turned into data:
+//! for each word, the places it occurs. Here a place is a *unit* (a node
+//! such as a dictionary entry) and the word positions inside it, so a
+//! phrase can be checked by looking for positions that follow each other.
+//!
+//! Four versioned B+trees hold it, so it lives under the same undo chains,
+//! log and garbage collection as the documents, and every snapshot sees
+//! the index exactly as it was when the snapshot's data was committed:
+//!
+//! - `ft.post`, the postings: key = index ID, term, document, first unit
+//!   and first position of the record; value = the units of that document
+//!   with that term, each with its word positions, until the record is
+//!   about 640 bytes.
+//! - `ft.units`: the number of words of every unit, for ranking.
+//! - `ft.stats`: per document, its number of units and words. The totals
+//!   over all documents give the averages ranking needs; keeping them per
+//!   document means two transactions loading different documents never
+//!   write the same record.
+//! - `ft.meta`: the fold, analyzer and layout versions the entries were
+//!   built with.
+//!
+//! `docs/storage/fulltext.md` describes the bytes.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
+use std::ops::Range;
+
+use urdr_collation::FOLD_VERSION;
+use urdr_index::{IndexError, PathIndex, Result};
+use urdr_io::Fs;
+use urdr_nodestore::{OrdPath, StoredDocument};
+use urdr_txn::{Database, Snapshot, Txn, VTree, prefix_end};
+use urdr_xdm::NodeKey;
+
+use crate::analysis::{ANALYZER_VERSION, AnalysisConfig, Language};
+use crate::def::{FullTextDef, corrupt};
+use crate::unit::{UnitText, read_unit};
+
+/// Most bytes of a term in the index. Longer words are cut, on a character
+/// boundary, both when indexed and when searched for.
+pub const MAX_TERM: usize = 100;
+
+/// Most distinct words a prefix search may expand to.
+pub const MAX_PREFIX_TERMS: usize = 10_000;
+
+/// Target size of one postings or units record's value.
+const RECORD_BYTES: usize = 640;
+/// Most positions written in one piece of a postings record.
+const PIECE_POSITIONS: usize = 64;
+/// Version of the entry layout.
+const LAYOUT_VERSION: u32 = 1;
+const VERSION_KEY: &[u8] = b"version";
+
+/// BM25 term-frequency saturation.
+const K1: f64 = 1.2;
+/// BM25 length normalization.
+const B: f64 = 0.75;
+
+/// What `is_current` compares: the fold, analyzer and layout versions.
+fn built_with() -> [u8; 12] {
+    let mut v = [0u8; 12];
+    v[..4].copy_from_slice(&FOLD_VERSION.to_le_bytes());
+    v[4..8].copy_from_slice(&ANALYZER_VERSION.to_le_bytes());
+    v[8..].copy_from_slice(&LAYOUT_VERSION.to_le_bytes());
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Encoding helpers.
+
+fn put_varint(mut v: usize, out: &mut Vec<u8>) {
+    while v >= 0x80 {
+        out.push((v as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn varint(b: &[u8], at: &mut usize) -> Result<usize> {
+    let mut v = 0usize;
+    for shift in (0..64).step_by(7) {
+        let byte = *b
+            .get(*at)
+            .ok_or_else(|| corrupt("full-text record is cut short"))?;
+        *at += 1;
+        v |= usize::from(byte & 0x7F) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(v);
+        }
+    }
+    Err(corrupt("full-text record has a bad number"))
+}
+
+/// Appends `label` as its shared prefix with `prev` and the rest.
+fn put_label(prev: &[u8], label: &[u8], out: &mut Vec<u8>) {
+    let shared = prev.iter().zip(label).take_while(|(a, b)| a == b).count();
+    put_varint(shared, out);
+    put_varint(label.len() - shared, out);
+    out.extend_from_slice(&label[shared..]);
+}
+
+/// Reads a label written by [`put_label`] against `prev`, which it
+/// becomes.
+fn read_label(b: &[u8], at: &mut usize, prev: &mut Vec<u8>) -> Result<()> {
+    let shared = varint(b, at)?;
+    let len = varint(b, at)?;
+    let rest = b
+        .get(*at..*at + len)
+        .ok_or_else(|| corrupt("full-text record is cut short"))?;
+    if shared > prev.len() {
+        return Err(corrupt("full-text label shares more than its neighbour"));
+    }
+    prev.truncate(shared);
+    prev.extend_from_slice(rest);
+    *at += len;
+    Ok(())
+}
+
+fn label_of(b: &[u8]) -> Result<OrdPath> {
+    OrdPath::from_bytes(b).map_err(|e| corrupt(format!("bad label in full-text index: {e}")))
+}
+
+/// Appends `v` escaped (`0x00` → `0x00 0xFF`), without a terminator, so
+/// that the escaped form of a prefix is a prefix of the escaped word.
+fn put_escaped(out: &mut Vec<u8>, v: &[u8]) {
+    for &b in v {
+        out.push(b);
+        if b == 0 {
+            out.push(0xFF);
+        }
+    }
+}
+
+/// Splits an escaped, terminated term off the front of `b`.
+fn split_term(b: &[u8]) -> Result<(Vec<u8>, &[u8])> {
+    let mut term = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == 0 {
+            match b.get(i + 1) {
+                Some(0) => return Ok((term, &b[i + 2..])),
+                Some(0xFF) => {
+                    term.push(0);
+                    i += 2;
+                    continue;
+                }
+                _ => return Err(corrupt("bad escape in full-text term")),
+            }
+        }
+        term.push(b[i]);
+        i += 1;
+    }
+    Err(corrupt("full-text term has no end"))
+}
+
+/// Appends a document ID as its length and its significant big-endian
+/// bytes: short, and still ordered like the numbers.
+fn put_doc(out: &mut Vec<u8>, doc: u64) {
+    let n = 8 - (doc.leading_zeros() / 8) as usize;
+    out.push(n as u8);
+    out.extend_from_slice(&doc.to_be_bytes()[8 - n..]);
+}
+
+fn read_doc(b: &[u8]) -> Result<(u64, &[u8])> {
+    let n = usize::from(*b.first().ok_or_else(|| corrupt("short full-text key"))?);
+    if n > 8 || b.len() < 1 + n {
+        return Err(corrupt("bad document in full-text key"));
+    }
+    let mut d = [0u8; 8];
+    d[8 - n..].copy_from_slice(&b[1..=n]);
+    Ok((u64::from_be_bytes(d), &b[1 + n..]))
+}
+
+/// `term` cut to [`MAX_TERM`] bytes on a character boundary.
+fn cut_term(term: &str) -> &str {
+    if term.len() <= MAX_TERM {
+        return term;
+    }
+    let mut end = MAX_TERM;
+    while !term.is_char_boundary(end) {
+        end -= 1;
+    }
+    &term[..end]
+}
+
+/// The start of every postings key of index `id`: its ID, short.
+fn post_id(id: u64) -> Vec<u8> {
+    let mut k = Vec::with_capacity(9);
+    put_doc(&mut k, id);
+    k
+}
+
+/// The key prefix of `term` in index `id`: ID, escaped term, terminator.
+fn term_key(id: u64, term: &str) -> Vec<u8> {
+    let mut k = post_id(id);
+    put_escaped(&mut k, cut_term(term).as_bytes());
+    k.extend_from_slice(&[0, 0]);
+    k
+}
+
+fn doc_key(id: u64, doc: u64) -> [u8; 16] {
+    let mut k = [0u8; 16];
+    k[..8].copy_from_slice(&id.to_be_bytes());
+    k[8..].copy_from_slice(&doc.to_be_bytes());
+    k
+}
+
+/// Records whose values are lists of pieces, each starting with a label
+/// written against the previous one (the first in full). A new record
+/// starts when the next piece would pass the size limit. The first record
+/// of a list has the shortest key, the list's prefix; later ones add
+/// what keeps them apart.
+struct Records {
+    out: Vec<(Vec<u8>, Vec<u8>)>,
+    prev: Vec<u8>,
+}
+
+impl Records {
+    fn new() -> Self {
+        Self {
+            out: Vec::new(),
+            prev: Vec::new(),
+        }
+    }
+
+    /// Adds a piece for `label`: `body` follows the label. `key` gives the
+    /// key of a new record, told whether it is the first.
+    fn add(&mut self, label: &[u8], body: &[u8], key: impl FnOnce(bool) -> Vec<u8>) {
+        let mut piece = Vec::with_capacity(body.len() + 8);
+        if let Some((k, v)) = self.out.last_mut() {
+            put_label(&self.prev, label, &mut piece);
+            piece.extend_from_slice(body);
+            let limit = RECORD_BYTES.min(VTree::max_value(k.len()));
+            if v.len() + piece.len() <= limit {
+                v.extend_from_slice(&piece);
+                self.prev.clear();
+                self.prev.extend_from_slice(label);
+                return;
+            }
+            piece.clear();
+        }
+        put_label(&[], label, &mut piece);
+        piece.extend_from_slice(body);
+        self.out.push((key(self.out.is_empty()), piece));
+        self.prev.clear();
+        self.prev.extend_from_slice(label);
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+/// A full-text index ready for use: its ID, definition and analyzers.
+pub struct FullTextHandle {
+    id: u64,
+    def: FullTextDef,
+    config: AnalysisConfig,
+}
+
+impl fmt::Debug for FullTextHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FullTextHandle")
+            .field("id", &self.id)
+            .field("def", &self.def)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FullTextHandle {
+    /// Prepares index `id` with definition `def`; fails when `def` has no
+    /// unit path.
+    pub fn new(id: u64, def: FullTextDef) -> Result<Self> {
+        def.check()?;
+        let config = def.analysis();
+        Ok(Self { id, def, config })
+    }
+
+    /// The index ID.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The definition.
+    pub fn def(&self) -> &FullTextDef {
+        &self.def
+    }
+
+    /// The analyzers.
+    pub fn analysis(&self) -> &AnalysisConfig {
+        &self.config
+    }
+
+    /// The text and words of unit `node` of `doc`, as the index reads it.
+    pub fn read(&self, doc: &StoredDocument, node: NodeKey) -> UnitText {
+        read_unit(doc, node, &self.def, &self.config)
+    }
+
+    /// The term sequences `text` stands for: one per analyzer, without
+    /// repeats, so a word is looked up in the search form of every
+    /// language the index holds (Latin `caelum` as `celum` too).
+    fn forms(&self, text: &str) -> Vec<Vec<(String, bool)>> {
+        let mut out: Vec<Vec<(String, bool)>> = Vec::new();
+        for l in Language::ALL {
+            let a = self.config.analyzer(l);
+            let seq: Vec<(String, bool)> = a
+                .analyze(text)
+                .into_iter()
+                .map(|t| (cut_term(&t.term).to_owned(), t.stop))
+                .collect();
+            if !seq.is_empty() && !out.iter().any(|s| same_terms(s, &seq)) {
+                out.push(seq);
+            }
+        }
+        out
+    }
+
+    /// The search forms of prefix `text`, without repeats.
+    fn prefix_forms(&self, text: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for l in Language::ALL {
+            let p = self.config.analyzer(l).normalize(text.trim());
+            let p = cut_term(&p).to_owned();
+            if !p.is_empty() && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// The words of `query` to highlight in a snippet.
+    pub fn highlight_terms(&self, query: &FtQuery) -> HighlightTerms {
+        let mut out = HighlightTerms::default();
+        self.collect_terms(query, &mut out);
+        out
+    }
+
+    fn collect_terms(&self, query: &FtQuery, out: &mut HighlightTerms) {
+        match query {
+            FtQuery::Words(text) => {
+                for seq in self.forms(text) {
+                    out.exact.extend(seq.into_iter().map(|(t, _)| t));
+                }
+            }
+            FtQuery::Prefix(text) => out.prefixes.extend(self.prefix_forms(text)),
+            FtQuery::And(qs) | FtQuery::Or(qs) => {
+                for q in qs {
+                    self.collect_terms(q, out);
+                }
+            }
+            FtQuery::Not(_) => {}
+        }
+    }
+}
+
+fn same_terms(a: &[(String, bool)], b: &[(String, bool)]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.0 == y.0)
+}
+
+/// A full-text search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FtQuery {
+    /// Words: one word, or a phrase whose words must follow each other.
+    Words(String),
+    /// Every word starting with this text (`neb*`).
+    Prefix(String),
+    /// Units matching every part; [`Not`](Self::Not) parts exclude.
+    And(Vec<FtQuery>),
+    /// Units matching any part.
+    Or(Vec<FtQuery>),
+    /// Units not matching the part; only inside [`And`](Self::And) with at
+    /// least one part that is not a `Not`.
+    Not(Box<FtQuery>),
+}
+
+/// One unit found by a search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FtHit {
+    /// The document ID.
+    pub doc: u64,
+    /// The unit's label.
+    pub label: OrdPath,
+    /// Its BM25 score: higher is better.
+    pub score: f64,
+}
+
+/// The words a snippet highlights: exact search forms and prefixes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HighlightTerms {
+    /// Search forms highlighted when equal.
+    pub exact: BTreeSet<String>,
+    /// Search forms highlighted when a word starts with them.
+    pub prefixes: Vec<String>,
+}
+
+impl HighlightTerms {
+    fn matches(&self, term: &str) -> bool {
+        self.exact.contains(term) || self.prefixes.iter().any(|p| term.starts_with(p.as_str()))
+    }
+}
+
+/// A piece of a unit's text around its first matching word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snippet {
+    /// The text.
+    pub text: String,
+    /// Byte ranges of the matching words in [`text`](Self::text).
+    pub highlights: Vec<Range<usize>>,
+    /// Whether text before the snippet was left out.
+    pub cut_before: bool,
+    /// Whether text after the snippet was left out.
+    pub cut_after: bool,
+}
+
+/// A snippet of about `width` bytes of `unit`, around its first word that
+/// `terms` match (the start of the text when none does), with every
+/// matching word in it highlighted.
+pub fn snippet(unit: &UnitText, terms: &HighlightTerms, width: usize) -> Snippet {
+    let text = &unit.text;
+    let hits: Vec<Range<usize>> = unit
+        .tokens
+        .iter()
+        .filter(|t| terms.matches(&t.term))
+        .map(|t| t.start..t.end)
+        .collect();
+    let mut start = hits
+        .first()
+        .map_or(0, |h| h.start.saturating_sub(width / 3));
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    // Start at a word: after a space, or at the start.
+    if start > 0 {
+        start = text[..start]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| c.is_whitespace())
+            .map_or(0, |(i, c)| i + c.len_utf8());
+    }
+    let mut end = (start + width).min(text.len());
+    while !text.is_char_boundary(end) {
+        end += 1;
+    }
+    if end < text.len() {
+        if let Some(i) = text[start..end].rfind(char::is_whitespace) {
+            if i > 0 {
+                end = start + i;
+            }
+        }
+    }
+    let highlights = hits
+        .into_iter()
+        .filter(|h| h.start >= start && h.end <= end)
+        .map(|h| h.start - start..h.end - start)
+        .collect();
+    Snippet {
+        text: text[start..end].to_owned(),
+        highlights,
+        cut_before: start > 0,
+        cut_after: end < text.len(),
+    }
+}
+
+/// A unit: document and label.
+type UnitKey = (u64, OrdPath);
+/// The units one part of a query matches, each with how often each leaf
+/// (word, phrase or prefix) occurs in it.
+type Matches = BTreeMap<UnitKey, Vec<(usize, u32)>>;
+
+/// A leaf of a query: how many units it occurs in, and whether it is a
+/// stop word, which does not count when ranking.
+struct Leaf {
+    df: usize,
+    stop: bool,
+}
+
+/// The entries one document makes in one index.
+struct DocEntries {
+    post: Vec<(Vec<u8>, Vec<u8>)>,
+    units: Vec<(Vec<u8>, Vec<u8>)>,
+    stats: [u8; 12],
+}
+
+/// The full-text indexes of one database.
+pub struct FullTextIndex<F: Fs + Clone> {
+    db: Database<F>,
+    post: VTree,
+    units: VTree,
+    stats: VTree,
+    meta: VTree,
+}
+
+impl<F: Fs + Clone> fmt::Debug for FullTextIndex<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FullTextIndex").finish_non_exhaustive()
+    }
+}
+
+impl<F: Fs + Clone> FullTextIndex<F> {
+    /// The full-text indexes of `db`, creating their trees on first use.
+    pub async fn open(db: &Database<F>) -> Result<Self> {
+        Ok(Self {
+            db: db.clone(),
+            post: VTree::named(db, "ft.post").await?,
+            units: VTree::named(db, "ft.units").await?,
+            stats: VTree::named(db, "ft.stats").await?,
+            meta: VTree::named(db, "ft.meta").await?,
+        })
+    }
+
+    /// Whether the entries visible in `snapshot` were built with the
+    /// current fold, analyzer and layout versions. When not, the caller
+    /// clears and rebuilds every index, then calls
+    /// [`mark_current`](Self::mark_current).
+    pub async fn is_current(&self, snapshot: &Snapshot) -> Result<bool> {
+        let v = self.meta.get(&self.db, snapshot, VERSION_KEY).await?;
+        Ok(v.as_deref() == Some(&built_with()[..]))
+    }
+
+    /// Records in `txn` that the entries match the current versions.
+    pub async fn mark_current(&self, txn: &Txn<F>) -> Result<()> {
+        self.meta.put(txn, VERSION_KEY, &built_with()).await?;
+        Ok(())
+    }
+
+    async fn entries_of(
+        &self,
+        index: &FullTextHandle,
+        paths: &PathIndex<F>,
+        doc: &StoredDocument,
+    ) -> Result<DocEntries> {
+        let id = index.id;
+        let labels = paths.nodes_matching(doc, &index.def.units).await?;
+        // Term → (unit, positions), units in document order.
+        let mut terms: BTreeMap<String, Vec<(usize, Vec<u32>)>> = BTreeMap::new();
+        let mut units = Records::new();
+        let mut total = 0u64;
+        let mut unit_prefix = id.to_be_bytes().to_vec();
+        unit_prefix.extend_from_slice(&doc.doc_id().to_be_bytes());
+        for (i, label) in labels.iter().enumerate() {
+            let node = doc
+                .find(label)
+                .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
+            let unit = index.read(doc, node);
+            total += unit.tokens.len() as u64;
+            let mut body = Vec::new();
+            put_varint(unit.tokens.len(), &mut body);
+            units.add(label.as_bytes(), &body, |first| {
+                let mut k = unit_prefix.clone();
+                if !first {
+                    k.extend_from_slice(label.as_bytes());
+                }
+                k
+            });
+            for t in unit.tokens {
+                let list = terms.entry(cut_term(&t.term).to_owned()).or_default();
+                match list.last_mut() {
+                    Some((u, ps)) if *u == i => ps.push(t.position),
+                    _ => list.push((i, vec![t.position])),
+                }
+            }
+        }
+        let mut post = Vec::new();
+        for (term, list) in terms {
+            let mut prefix = term_key(id, &term);
+            put_doc(&mut prefix, doc.doc_id());
+            let mut recs = Records::new();
+            for (i, positions) in list {
+                let label = labels[i].as_bytes();
+                for piece in positions.chunks(PIECE_POSITIONS) {
+                    let mut body = Vec::new();
+                    put_varint(piece.len(), &mut body);
+                    let mut prev = 0u32;
+                    for &p in piece {
+                        put_varint((p - prev) as usize, &mut body);
+                        prev = p;
+                    }
+                    recs.add(label, &body, |first| {
+                        let mut k = prefix.clone();
+                        if !first {
+                            // The unit and the first position: unique,
+                            // and in order within one unit.
+                            put_doc(&mut k, label.len() as u64);
+                            k.extend_from_slice(label);
+                            put_doc(&mut k, u64::from(piece[0]));
+                        }
+                        k
+                    });
+                }
+            }
+            post.extend(recs.out);
+        }
+        let mut stats = [0u8; 12];
+        stats[..4].copy_from_slice(&(labels.len() as u32).to_le_bytes());
+        stats[4..].copy_from_slice(&total.to_le_bytes());
+        Ok(DocEntries {
+            post,
+            units: units.out,
+            stats,
+        })
+    }
+
+    /// Adds the units of `doc` to `index` in `txn`.
+    pub async fn add(
+        &self,
+        txn: &Txn<F>,
+        index: &FullTextHandle,
+        paths: &PathIndex<F>,
+        doc: &StoredDocument,
+    ) -> Result<()> {
+        let e = self.entries_of(index, paths, doc).await?;
+        for (k, v) in &e.post {
+            self.post.put(txn, k, v).await?;
+        }
+        for (k, v) in &e.units {
+            self.units.put(txn, k, v).await?;
+        }
+        self.stats
+            .put(txn, &doc_key(index.id, doc.doc_id()), &e.stats)
+            .await?;
+        Ok(())
+    }
+
+    /// Removes the units of `doc` from `index` in `txn`. Reading text is
+    /// deterministic for one definition and one set of versions, so the
+    /// entries are computed again and their keys deleted.
+    pub async fn remove(
+        &self,
+        txn: &Txn<F>,
+        index: &FullTextHandle,
+        paths: &PathIndex<F>,
+        doc: &StoredDocument,
+    ) -> Result<()> {
+        let key = doc_key(index.id, doc.doc_id());
+        if !self.stats.delete(txn, &key).await? {
+            return Ok(());
+        }
+        let e = self.entries_of(index, paths, doc).await?;
+        for (k, _) in &e.post {
+            self.post.delete(txn, k).await?;
+        }
+        for (k, _) in &e.units {
+            self.units.delete(txn, k).await?;
+        }
+        Ok(())
+    }
+
+    /// Deletes every entry of index `id` in `txn`.
+    pub async fn clear(&self, txn: &Txn<F>, id: u64) -> Result<()> {
+        let short = post_id(id);
+        let long = id.to_be_bytes();
+        for (tree, prefix) in [
+            (&self.post, &short[..]),
+            (&self.units, &long[..]),
+            (&self.stats, &long[..]),
+        ] {
+            for (k, _) in tree.prefix(&self.db, txn.snapshot(), prefix).await? {
+                tree.delete(txn, &k).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The number of units in `index` and their total number of words.
+    pub async fn totals(&self, snapshot: &Snapshot, index: &FullTextHandle) -> Result<(u64, u64)> {
+        let (mut units, mut words) = (0u64, 0u64);
+        for (_, v) in self
+            .stats
+            .prefix(&self.db, snapshot, &index.id.to_be_bytes())
+            .await?
+        {
+            if v.len() != 12 {
+                return Err(corrupt("full-text statistics are not 12 bytes"));
+            }
+            let mut u = [0u8; 4];
+            u.copy_from_slice(&v[..4]);
+            let mut w = [0u8; 8];
+            w.copy_from_slice(&v[4..]);
+            units += u64::from(u32::from_le_bytes(u));
+            words += u64::from_le_bytes(w);
+        }
+        Ok((units, words))
+    }
+
+    /// The number of words of each unit of `doc`, by label.
+    async fn unit_lengths(
+        &self,
+        snapshot: &Snapshot,
+        index: &FullTextHandle,
+        doc: u64,
+    ) -> Result<HashMap<OrdPath, u32>> {
+        let prefix = doc_key(index.id, doc);
+        let mut out = HashMap::new();
+        for (_, v) in self.units.prefix(&self.db, snapshot, &prefix).await? {
+            let mut prev = Vec::new();
+            let mut at = 0;
+            while at < v.len() {
+                read_label(&v, &mut at, &mut prev)?;
+                let len = varint(&v, &mut at)?;
+                out.insert(label_of(&prev)?, len as u32);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Decodes postings records into `out`: unit → positions.
+    fn decode_postings(
+        records: &[(Vec<u8>, Vec<u8>)],
+        out: &mut BTreeMap<UnitKey, Vec<u32>>,
+    ) -> Result<()> {
+        for (k, v) in records {
+            let (_, rest) = read_doc(k)?;
+            let (_, rest) = split_term(rest)?;
+            let (doc, _) = read_doc(rest)?;
+            let mut prev = Vec::new();
+            let mut at = 0;
+            while at < v.len() {
+                read_label(v, &mut at, &mut prev)?;
+                let n = varint(v, &mut at)?;
+                let ps = out.entry((doc, label_of(&prev)?)).or_default();
+                let mut p = 0u32;
+                for _ in 0..n {
+                    p = p
+                        .checked_add(varint(v, &mut at)? as u32)
+                        .ok_or_else(|| corrupt("full-text position overflows"))?;
+                    ps.push(p);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Every unit containing `term`, with its positions in order.
+    async fn postings(
+        &self,
+        snapshot: &Snapshot,
+        index: &FullTextHandle,
+        term: &str,
+    ) -> Result<BTreeMap<UnitKey, Vec<u32>>> {
+        let prefix = term_key(index.id, term);
+        let records = self.post.prefix(&self.db, snapshot, &prefix).await?;
+        let mut out = BTreeMap::new();
+        Self::decode_postings(&records, &mut out)?;
+        Ok(out)
+    }
+
+    /// Every unit containing a word that starts with `prefix`, with how
+    /// often such words occur in it.
+    async fn prefix_postings(
+        &self,
+        snapshot: &Snapshot,
+        index: &FullTextHandle,
+        prefix: &str,
+        terms: &mut HashSet<Vec<u8>>,
+        out: &mut BTreeMap<UnitKey, Vec<u32>>,
+    ) -> Result<()> {
+        let mut from = post_id(index.id);
+        put_escaped(&mut from, prefix.as_bytes());
+        let to = prefix_end(&from);
+        let records = self
+            .post
+            .range(&self.db, snapshot, &from, to.as_deref())
+            .await?;
+        for (k, _) in &records {
+            let (term, _) = split_term(read_doc(k)?.1)?;
+            terms.insert(term);
+            if terms.len() > MAX_PREFIX_TERMS {
+                return Err(IndexError::Definition(format!(
+                    "`{prefix}*` matches more than {MAX_PREFIX_TERMS} words"
+                )));
+            }
+        }
+        Self::decode_postings(&records, out)
+    }
+
+    /// Evaluates `query`, adding its leaves to `leaves`.
+    fn eval<'a>(
+        &'a self,
+        snapshot: &'a Snapshot,
+        index: &'a FullTextHandle,
+        query: &'a FtQuery,
+        leaves: &'a mut Vec<Leaf>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Matches>> + 'a>> {
+        Box::pin(async move {
+            match query {
+                FtQuery::Words(text) => {
+                    let mut units: BTreeMap<UnitKey, u32> = BTreeMap::new();
+                    let mut stop = true;
+                    let mut cache: HashMap<String, BTreeMap<UnitKey, Vec<u32>>> = HashMap::new();
+                    for seq in index.forms(text) {
+                        stop &= seq.len() == 1 && seq[0].1;
+                        for (t, _) in &seq {
+                            if !cache.contains_key(t) {
+                                let p = self.postings(snapshot, index, t).await?;
+                                cache.insert(t.clone(), p);
+                            }
+                        }
+                        let lists: Vec<&BTreeMap<UnitKey, Vec<u32>>> =
+                            seq.iter().map(|(t, _)| &cache[t]).collect();
+                        for (unit, first) in lists[0] {
+                            let tf = if lists.len() == 1 {
+                                first.len() as u32
+                            } else {
+                                phrase_count(first, unit, &lists[1..])
+                            };
+                            if tf > 0 {
+                                *units.entry(unit.clone()).or_default() += tf;
+                            }
+                        }
+                    }
+                    Ok(leaf(leaves, units, stop))
+                }
+                FtQuery::Prefix(text) => {
+                    let mut found = BTreeMap::new();
+                    let mut terms = HashSet::new();
+                    for p in index.prefix_forms(text) {
+                        let mut one = BTreeMap::new();
+                        self.prefix_postings(snapshot, index, &p, &mut terms, &mut one)
+                            .await?;
+                        // Two forms can share words (`ca` and `cae`): count
+                        // each position once.
+                        for (u, ps) in one {
+                            let all: &mut Vec<u32> = found.entry(u).or_default();
+                            all.extend(ps);
+                        }
+                    }
+                    let units = found
+                        .into_iter()
+                        .map(|(u, mut ps)| {
+                            ps.sort_unstable();
+                            ps.dedup();
+                            (u, ps.len() as u32)
+                        })
+                        .collect();
+                    Ok(leaf(leaves, units, false))
+                }
+                FtQuery::Or(parts) => {
+                    let mut out = Matches::new();
+                    for p in parts {
+                        if matches!(p, FtQuery::Not(_)) {
+                            return Err(not_alone());
+                        }
+                        for (u, ls) in self.eval(snapshot, index, p, leaves).await? {
+                            out.entry(u).or_default().extend(ls);
+                        }
+                    }
+                    Ok(out)
+                }
+                FtQuery::And(parts) => {
+                    let mut out: Option<Matches> = None;
+                    let mut excluded: BTreeSet<UnitKey> = BTreeSet::new();
+                    for p in parts {
+                        if let FtQuery::Not(inner) = p {
+                            let m = self.eval(snapshot, index, inner, leaves).await?;
+                            excluded.extend(m.into_keys());
+                            continue;
+                        }
+                        let m = self.eval(snapshot, index, p, leaves).await?;
+                        out = Some(match out {
+                            None => m,
+                            Some(mut acc) => {
+                                acc.retain(|u, _| m.contains_key(u));
+                                for (u, ls) in m {
+                                    if let Some(a) = acc.get_mut(&u) {
+                                        a.extend(ls);
+                                    }
+                                }
+                                acc
+                            }
+                        });
+                    }
+                    let mut out = out.ok_or_else(not_alone)?;
+                    out.retain(|u, _| !excluded.contains(u));
+                    Ok(out)
+                }
+                FtQuery::Not(_) => Err(not_alone()),
+            }
+        })
+    }
+
+    /// The units of `index` matching `query` as `snapshot` sees them, best
+    /// first by BM25 score (ties in document order), at most `limit`.
+    pub async fn search(
+        &self,
+        snapshot: &Snapshot,
+        index: &FullTextHandle,
+        query: &FtQuery,
+        limit: usize,
+    ) -> Result<Vec<FtHit>> {
+        let mut leaves = Vec::new();
+        let found = self.eval(snapshot, index, query, &mut leaves).await?;
+        if found.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (n, words) = self.totals(snapshot, index).await?;
+        let n = n.max(1) as f64;
+        let avgdl = (words as f64 / n).max(1.0);
+        let idf: Vec<f64> = leaves
+            .iter()
+            .map(|l| {
+                let df = l.df as f64;
+                (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
+            })
+            .collect();
+        // Units come grouped by document: read each document's lengths
+        // once.
+        let mut lengths: (u64, HashMap<OrdPath, u32>) = (0, HashMap::new());
+        let mut hits = Vec::with_capacity(found.len());
+        for (i, ((doc, label), ls)) in found.into_iter().enumerate() {
+            if i == 0 || lengths.0 != doc {
+                lengths = (doc, self.unit_lengths(snapshot, index, doc).await?);
+            }
+            let len = f64::from(lengths.1.get(&label).copied().unwrap_or(0));
+            let mut score = 0.0;
+            for (leaf, tf) in ls {
+                if leaves[leaf].stop {
+                    continue;
+                }
+                let tf = f64::from(tf);
+                score += idf[leaf] * tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * len / avgdl));
+            }
+            hits.push(FtHit { doc, label, score });
+        }
+        hits.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then(a.doc.cmp(&b.doc))
+                .then_with(|| a.label.cmp(&b.label))
+        });
+        hits.truncate(limit);
+        Ok(hits)
+    }
+}
+
+fn not_alone() -> IndexError {
+    IndexError::Definition("NOT needs a part to subtract from, joined with AND".into())
+}
+
+/// Registers a leaf matching `units` and returns its matches.
+fn leaf(leaves: &mut Vec<Leaf>, units: BTreeMap<UnitKey, u32>, stop: bool) -> Matches {
+    let i = leaves.len();
+    leaves.push(Leaf {
+        df: units.len(),
+        stop,
+    });
+    units
+        .into_iter()
+        .map(|(u, tf)| (u, vec![(i, tf)]))
+        .collect()
+}
+
+/// How often the phrase whose first word occurs at `first` in `unit`, and
+/// whose following words have postings `rest`, occurs there.
+fn phrase_count(first: &[u32], unit: &UnitKey, rest: &[&BTreeMap<UnitKey, Vec<u32>>]) -> u32 {
+    let mut lists = Vec::with_capacity(rest.len());
+    for r in rest {
+        match r.get(unit) {
+            Some(ps) => lists.push(ps),
+            None => return 0,
+        }
+    }
+    let mut count = 0;
+    'start: for &p in first {
+        for (i, ps) in lists.iter().enumerate() {
+            let want = p + 1 + i as u32;
+            if ps.binary_search(&want).is_err() {
+                continue 'start;
+            }
+        }
+        count += 1;
+    }
+    count
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn terms_escape_and_split() {
+        let mut k = 7u64.to_be_bytes().to_vec();
+        put_escaped(&mut k, b"a\0b");
+        k.extend_from_slice(&[0, 0]);
+        put_doc(&mut k, 300);
+        let (t, rest) = split_term(&k[8..]).unwrap();
+        assert_eq!(t, b"a\0b");
+        assert_eq!(read_doc(rest).unwrap(), (300, &[][..]));
+        assert!(split_term(b"ab").is_err());
+    }
+
+    #[test]
+    fn document_ids_order_like_numbers() {
+        let enc = |d: u64| {
+            let mut v = Vec::new();
+            put_doc(&mut v, d);
+            v
+        };
+        let ds = [0u64, 1, 255, 256, 65_535, 1 << 40, u64::MAX];
+        for w in ds.windows(2) {
+            assert!(enc(w[0]) < enc(w[1]));
+            assert_eq!(read_doc(&enc(w[1])).unwrap().0, w[1]);
+        }
+    }
+
+    #[test]
+    fn long_terms_are_cut_on_a_character_boundary() {
+        let t = "č".repeat(80);
+        let c = cut_term(&t);
+        assert!(c.len() <= MAX_TERM && c.len() >= MAX_TERM - 1);
+        assert!(t.starts_with(c));
+    }
+
+    #[test]
+    fn records_split_at_the_size_limit() {
+        let mut r = Records::new();
+        for i in 0..200u32 {
+            let label = [1, (i / 256) as u8, i as u8];
+            r.add(&label, &[0; 20], |_| label.to_vec());
+        }
+        assert!(r.out.len() > 1);
+        for (_, v) in &r.out {
+            assert!(v.len() <= RECORD_BYTES);
+        }
+    }
+
+    #[test]
+    fn snippets_start_at_a_word_and_highlight_matches() {
+        let a = crate::Analyzer::new(Language::English);
+        let text = "one two three four five six seven eight nine ten eleven twelve";
+        let unit = UnitText {
+            text: text.into(),
+            tokens: a.analyze(text),
+        };
+        let mut terms = HighlightTerms::default();
+        terms.exact.insert("nine".into());
+        let s = snippet(&unit, &terms, 24);
+        assert!(s.cut_before && s.cut_after);
+        assert_eq!(s.highlights.len(), 1);
+        assert_eq!(&s.text[s.highlights[0].clone()], "nine");
+        assert!(!s.text.starts_with(' '));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn snippets_never_split_a_character(
+            words in proptest::collection::vec("[a-zčřžě\u{3000}\u{a0} ]{0,8}", 0..30),
+            pick in 0usize..30,
+            width in 0usize..60,
+        ) {
+            let text = words.join(" ");
+            let a = crate::Analyzer::new(Language::Czech);
+            let unit = UnitText { tokens: a.analyze(&text), text };
+            let mut terms = HighlightTerms::default();
+            if let Some(t) = unit.tokens.get(pick) {
+                terms.exact.insert(t.term.clone());
+            }
+            let s = snippet(&unit, &terms, width);
+            proptest::prop_assert!(unit.text.contains(&s.text));
+            for h in &s.highlights {
+                proptest::prop_assert!(s.text.get(h.clone()).is_some());
+            }
+        }
+    }
+}

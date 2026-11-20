@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 urdr-bufmgr = { path = "../urdr-bufmgr" }
+urdr-fulltext = { path = "../urdr-fulltext" }
 urdr-index = { path = "../urdr-index" }
 urdr-io = { path = "../urdr-io" }
 urdr-storage-api = { path = "../urdr-storage-api" }

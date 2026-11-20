@@ -30,12 +30,13 @@ use std::time::{Duration, Instant};
 use urdr_bench::{Corpus, corpus_dir};
 use urdr_bufmgr::BufferConfig;
 use urdr_catalog::{Catalog, CollectionSettings};
+use urdr_fulltext::{FtQuery, FullTextDef, FullTextHandle, Language, snippet};
 use urdr_index::{KeyField, KeyForm, KeyType, NameTest, NodeTest, RangeIndexDef, Step, StepAxis};
 use urdr_io::PoolFs;
 use urdr_storage_api::{PAGE_SIZE, StorageBackend};
 use urdr_txn::{Database, DbConfig, SystemClock};
 use urdr_wal::WalConfig;
-use urdr_xdm::{AtomicValue, TreeSource};
+use urdr_xdm::{AtomicValue, NodeKind, TreeSource};
 
 const USAGE: &str = "usage: urdr-dictbench <size> <work-dir> [--out results.json] [--samples N] [--cache-mb M] [--checkpoint-mb M] [--compact yes|no]";
 
@@ -218,6 +219,10 @@ const PARTS: &[(&str, &[&str])] = &[
         "range index",
         &["idx.range", "idx.range.docs", "idx.range.meta"],
     ),
+    (
+        "full-text index",
+        &["ft.post", "ft.units", "ft.stats", "ft.meta"],
+    ),
     ("catalog", &["catalog", "catalog.blobs"]),
 ];
 
@@ -316,6 +321,15 @@ fn run(a: &Args) -> Result<(), String> {
         )
         .await
         .map_err(|e| e.to_string())?;
+        // Full text over lemmas and examples, each ranked on its own.
+        let mut text = FullTextDef::new(vec![
+            lemma.clone(),
+            vec![step(StepAxis::Descendant, NodeTest::Element, "example")],
+        ]);
+        text.language = Language::Czech;
+        cat.create_fulltext_index(&t, "dict", "text", text)
+            .await
+            .map_err(|e| e.to_string())?;
         t.commit().await.map_err(|e| e.to_string())?;
 
         // Bulk load: one transaction per file, as an import would.
@@ -430,6 +444,13 @@ fn run(a: &Args) -> Result<(), String> {
             .ok_or("index lost")?;
         let lemma_cs = cat.range_handle(&lemma_cs).map_err(|e| e.to_string())?;
         let docs = RefCell::new(BTreeSet::new());
+        let text = cat
+            .fulltext_index(&db.snapshot(), "dict", "text")
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("full-text index lost")?;
+        let text = cat.fulltext_handle(&text).map_err(|e| e.to_string())?;
+        let phrases = phrases(&cat, &db.snapshot(), &files, n, &mut rng).await?;
 
         let mut results: Vec<Timings> = Vec::new();
         for pass in 0..2 {
@@ -449,6 +470,25 @@ fn run(a: &Args) -> Result<(), String> {
                 target_ms: 50.0,
                 ..Timings::default()
             };
+            let mut full = Timings {
+                name: "phrase in lemmas and examples, top 20 with snippets",
+                target_ms: 50.0,
+                ..Timings::default()
+            };
+            for p in &phrases {
+                let s = db.snapshot();
+                let q = FtQuery::Words(p.clone());
+                let t0 = Instant::now();
+                let hits = cat
+                    .fulltext()
+                    .search(&s, &text, &q, 20)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                full.index.push(t0.elapsed());
+                snippets(&cat, &s, &text, &q, &hits).await?;
+                full.samples.push(t0.elapsed());
+                full.hits += hits.len();
+            }
             for w in &picks {
                 let s = db.snapshot();
                 // `vesmir` finds `VESMÍR`: the headword in capitals, folded.
@@ -500,7 +540,7 @@ fn run(a: &Args) -> Result<(), String> {
                 path.hits += hits.len();
             }
             if pass == 1 {
-                results = vec![exact, prefix, path];
+                results = vec![exact, prefix, path, full];
             }
         }
 
@@ -608,6 +648,86 @@ async fn read_hits(
         for h in hs {
             let k = d.find(&h.posting.label).ok_or("node vanished")?;
             std::hint::black_box(d.string_value(k));
+        }
+    }
+    Ok(())
+}
+
+/// Up to `n` two-word phrases from the `example` elements of the stored
+/// documents, picked at random places.
+async fn phrases(
+    cat: &Catalog<PoolFs>,
+    s: &urdr_txn::Snapshot,
+    files: &[PathBuf],
+    n: usize,
+    rng: &mut Rng,
+) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for f in files {
+        if out.len() >= n {
+            break;
+        }
+        let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("x");
+        let Some(doc) = cat
+            .read_xml(s, "dict", name)
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            continue;
+        };
+        let mut stack = vec![doc.root()];
+        while let Some(k) = stack.pop() {
+            let mut c = doc.first_child(k);
+            while let Some(x) = c {
+                stack.push(x);
+                c = doc.next_sibling(x);
+            }
+            if doc.kind(k) != NodeKind::Element
+                || TreeSource::name(&*doc, k).is_none_or(|q| q.local_name() != "example")
+            {
+                continue;
+            }
+            let text = doc.string_value(k);
+            let words: Vec<&str> = text
+                .split_whitespace()
+                .filter(|w| w.chars().all(char::is_alphabetic))
+                .collect();
+            if words.len() >= 2 && out.len() < n {
+                let i = rng.below(words.len() - 1);
+                out.push(format!("{} {}", words[i], words[i + 1]));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Reads the units found (only the parts of their documents holding them)
+/// and cuts a snippet of each, as a search page would.
+async fn snippets(
+    cat: &Catalog<PoolFs>,
+    s: &urdr_txn::Snapshot,
+    index: &FullTextHandle,
+    query: &FtQuery,
+    hits: &[urdr_fulltext::FtHit],
+) -> Result<(), String> {
+    let terms = index.highlight_terms(query);
+    let mut by_doc: std::collections::BTreeMap<u64, Vec<&urdr_fulltext::FtHit>> =
+        std::collections::BTreeMap::new();
+    for h in hits {
+        by_doc.entry(h.doc).or_default().push(h);
+    }
+    for (doc, hs) in by_doc {
+        let labels: Vec<_> = hs.iter().map(|h| h.label.clone()).collect();
+        let d = cat
+            .nodes()
+            .read_partial(s, doc, &labels)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("document vanished")?;
+        for h in hs {
+            let k = d.find(&h.label).ok_or("node vanished")?;
+            let unit = index.read(&d, k);
+            std::hint::black_box(snippet(&unit, &terms, 160));
         }
     }
     Ok(())
