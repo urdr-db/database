@@ -59,6 +59,11 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
             out.extend(args);
             out
         }
+        OpKind::PartialApply { function, args } => {
+            let mut out = vec![function.as_ref()];
+            out.extend(args.iter().flatten());
+            out
+        }
         OpKind::ElementConstructor { name, content, .. } => {
             let mut out: Vec<&Op> = name_op(name).into_iter().collect();
             out.extend(content);
@@ -212,6 +217,10 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
         OpKind::DynamicCall { function, args } => OpKind::DynamicCall {
             function: r!(function),
             args: args.into_iter().map(&mut *f).collect(),
+        },
+        OpKind::PartialApply { function, args } => OpKind::PartialApply {
+            function: r!(function),
+            args: args.into_iter().map(|a| a.map(&mut *f)).collect(),
         },
         OpKind::ElementConstructor {
             name,

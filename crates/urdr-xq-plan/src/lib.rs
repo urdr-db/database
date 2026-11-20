@@ -455,6 +455,14 @@ pub enum OpKind {
         /// The arguments.
         args: Vec<Op>,
     },
+    /// A partial function application (`f(?, 2)`): a function item whose
+    /// parameters are the placeholders (`None`).
+    PartialApply {
+        /// Gives the function item applied.
+        function: Box<Op>,
+        /// The arguments; `None` for a placeholder.
+        args: Vec<Option<Op>>,
+    },
     /// A direct or computed element constructor.
     ElementConstructor {
         /// The element name.

@@ -1,0 +1,1 @@
+- `urdr-xq-plan`, `urdr-xq-exec`: partial function application with `?` placeholders in static, dynamic and arrow calls (P1-03).

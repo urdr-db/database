@@ -121,6 +121,21 @@ const PREDECLARED: [(&str, &str); 9] = [
     ("err", ERR),
 ];
 
+/// A dynamic call, or a partial application if an argument is `?`.
+fn dynamic(function: Op, args: Vec<Option<Op>>) -> OpKind {
+    if args.iter().all(Option::is_some) {
+        OpKind::DynamicCall {
+            function: Box::new(function),
+            args: args.into_iter().flatten().collect(),
+        }
+    } else {
+        OpKind::PartialApply {
+            function: Box::new(function),
+            args,
+        }
+    }
+}
+
 /// Resolves prefixes with the statically known namespaces.
 struct StaticPrefixes<'a>(&'a [(Arc<str>, Arc<str>)]);
 
@@ -378,6 +393,14 @@ impl<'m> Lower<'m> {
         result
     }
 
+    /// The function item `name#arity`, for a partial application.
+    fn named_function(&mut self, name: &ast::Name, arity: usize, span: Span) -> R<Op> {
+        Ok(Op::new(
+            self.function_ref(name, &arity.to_string(), span)?,
+            span,
+        ))
+    }
+
     /// `name#arity`.
     fn function_ref(&mut self, name: &ast::Name, arity: &str, span: Span) -> R<OpKind> {
         let arity: usize = arity.parse().map_err(|_| {
@@ -419,16 +442,31 @@ impl<'m> Lower<'m> {
         })
     }
 
-    fn arguments(&mut self, args: &[ast::Argument]) -> R<Vec<Op>> {
+    /// Lowers call arguments; a placeholder `?` gives `None`.
+    fn arguments(&mut self, args: &[ast::Argument]) -> R<Vec<Option<Op>>> {
         args.iter()
             .map(|a| match a {
-                ast::Argument::Expr(e) => self.expr(e),
-                ast::Argument::Placeholder(span) => Err(PlanError::not_implemented(
-                    "partial function application",
-                    *span,
-                )),
+                ast::Argument::Expr(e) => self.expr(e).map(Some),
+                ast::Argument::Placeholder(_) => Ok(None),
             })
             .collect()
+    }
+
+    /// A call: a partial application if any argument is a placeholder,
+    /// otherwise what `call` makes of the arguments.
+    fn call_or_partial(
+        &mut self,
+        function: impl FnOnce(&mut Self, usize) -> R<Op>,
+        call: impl FnOnce(&mut Self, Vec<Op>) -> R<OpKind>,
+        args: Vec<Option<Op>>,
+    ) -> R<OpKind> {
+        if args.iter().all(Option::is_some) {
+            return call(self, args.into_iter().flatten().collect());
+        }
+        Ok(OpKind::PartialApply {
+            function: Box::new(function(self, args.len())?),
+            args,
+        })
     }
 
     /// A static call of the function `name`: a constructor function, a
@@ -478,7 +516,11 @@ impl<'m> Lower<'m> {
             ExprKind::ContextItem => OpKind::ContextItem,
             ExprKind::FunctionCall { name, args } => {
                 let args = self.arguments(args)?;
-                self.call(name, args, e.span)?
+                self.call_or_partial(
+                    |l, arity| l.named_function(name, arity, e.span),
+                    |l, args| l.call(name, args, e.span),
+                    args,
+                )?
             }
             ExprKind::NamedFunctionRef { name, arity } => self.function_ref(name, arity, e.span)?,
             ExprKind::InlineFunction {
@@ -506,30 +548,33 @@ impl<'m> Lower<'m> {
                 base: Some(self.boxed(base)?),
                 key: self.lookup_key(key, e.span)?,
             },
-            ExprKind::DynamicCall { base, args } => OpKind::DynamicCall {
-                function: self.boxed(base)?,
-                args: self.arguments(args)?,
-            },
+            ExprKind::DynamicCall { base, args } => {
+                let function = self.expr(base)?;
+                let args = self.arguments(args)?;
+                dynamic(function, args)
+            }
             ExprKind::Arrow {
                 base,
                 target: ast::ArrowTarget::Expr(target),
                 args,
             } => {
-                let mut all = vec![self.expr(base)?];
+                let mut all = vec![Some(self.expr(base)?)];
                 all.extend(self.arguments(args)?);
-                OpKind::DynamicCall {
-                    function: self.boxed(target)?,
-                    args: all,
-                }
+                let function = self.expr(target)?;
+                dynamic(function, all)
             }
             ExprKind::Arrow {
                 base,
                 target: ast::ArrowTarget::Name(name),
                 args,
             } => {
-                let mut all = vec![self.expr(base)?];
+                let mut all = vec![Some(self.expr(base)?)];
                 all.extend(self.arguments(args)?);
-                self.call(name, all, e.span)?
+                self.call_or_partial(
+                    |l, arity| l.named_function(name, arity, e.span),
+                    |l, args| l.call(name, args, e.span),
+                    all,
+                )?
             }
             ExprKind::VarRef(n) => {
                 let name = var_name(n);
