@@ -1,0 +1,1 @@
+- `urdr-xq-plan`, `urdr-xq-exec`, `urdr-xq-functions`: map and array constructors, `?` lookups, and the `map:` and `array:` functions (P1-03, P1-05).

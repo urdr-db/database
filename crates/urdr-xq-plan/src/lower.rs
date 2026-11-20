@@ -12,8 +12,8 @@ use urdr_xsd_types::{Comparison, NoPrefixes};
 
 use crate::{
     ArithOp, Axis, CATCH_VARIABLES, Catch, Clause, ErrorTest, FunctionRef, InlineFunction,
-    ItemTest, LocalVar, NodeOrder, NodeTest, Occurrence, Op, OpKind, OrderSpec, Param, PlanError,
-    SeqType, SetOp, Span, TypeCase, UserFunction, VarName, VarSource,
+    ItemTest, LocalVar, LookupKey, NodeOrder, NodeTest, Occurrence, Op, OpKind, OrderSpec, Param,
+    PlanError, SeqType, SetOp, Span, TypeCase, UserFunction, VarName, VarSource,
 };
 
 type R<T = Op> = Result<T, PlanError>;
@@ -324,6 +324,21 @@ impl<'m> Lower<'m> {
         }
     }
 
+    fn lookup_key(&mut self, key: &ast::KeySpecifier, span: Span) -> R<LookupKey> {
+        Ok(match key {
+            ast::KeySpecifier::Wildcard => LookupKey::Wildcard,
+            ast::KeySpecifier::Name(n) => LookupKey::Name(Arc::from(n.as_str())),
+            ast::KeySpecifier::Integer(i) => LookupKey::Integer(i.parse().map_err(|_| {
+                PlanError::w3c(
+                    "FOAY0001",
+                    format!("the array position {i} is too large"),
+                    span,
+                )
+            })?),
+            ast::KeySpecifier::Expr(e) => LookupKey::Expr(self.boxed(e)?),
+        })
+    }
+
     fn arguments(&mut self, args: &[ast::Argument]) -> R<Vec<Op>> {
         args.iter()
             .map(|a| match a {
@@ -389,6 +404,28 @@ impl<'m> Lower<'m> {
             ExprKind::InlineFunction {
                 params, ret, body, ..
             } => self.inline_function(params, ret.as_deref(), body.as_deref(), e.span)?,
+            ExprKind::Map(entries) => OpKind::MapConstructor(
+                entries
+                    .iter()
+                    .map(|(k, v)| Ok((self.expr(k)?, self.expr(v)?)))
+                    .collect::<R<Vec<_>>>()?,
+            ),
+            ExprKind::SquareArray(members) => OpKind::ArrayConstructor {
+                members: self.exprs(members)?,
+                curly: false,
+            },
+            ExprKind::CurlyArray(body) => OpKind::ArrayConstructor {
+                members: body.iter().map(|b| self.expr(b)).collect::<R<Vec<_>>>()?,
+                curly: true,
+            },
+            ExprKind::UnaryLookup(key) => OpKind::Lookup {
+                base: None,
+                key: self.lookup_key(key, e.span)?,
+            },
+            ExprKind::Lookup { base, key } => OpKind::Lookup {
+                base: Some(self.boxed(base)?),
+                key: self.lookup_key(key, e.span)?,
+            },
             ExprKind::DynamicCall { base, args } => OpKind::DynamicCall {
                 function: self.boxed(base)?,
                 args: self.arguments(args)?,
@@ -1040,6 +1077,14 @@ fn item_test(t: &ast::ItemType, span: Span) -> R<ItemTest> {
             }
         }
         ast::ItemType::AnyMap => ItemTest::AnyMap,
+        ast::ItemType::Map(key, value) => {
+            let key = match item_test(&ast::ItemType::Atomic(key.clone()), span)? {
+                ItemTest::Atomic(t) => t,
+                _ => return Err(PlanError::not_implemented("this map key type", span)),
+            };
+            ItemTest::Map(key, Box::new(seq_type(value, span)?))
+        }
+        ast::ItemType::Array(member) => ItemTest::Array(Box::new(seq_type(member, span)?)),
         ast::ItemType::AnyArray => ItemTest::AnyArray,
         ast::ItemType::AnyFunction(_) => ItemTest::AnyFunction,
         ast::ItemType::Function { params, .. } => ItemTest::Function(params.len()),

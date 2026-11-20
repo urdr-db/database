@@ -87,8 +87,11 @@ fn clause<'a>(c: &'a Clause, tuples: Tuples<'a>, cx: &Cx<'a>) -> Tuples<'a> {
                 occurrence: urdr_xq_plan::Occurrence::One,
             });
             let mut seen = 0usize;
+            let interrupt = &cx.q.ctx.interrupt;
             Box::new(items.map(move |item| {
                 let item = item?;
+                // Each tuple is a chance to stop a long-running query.
+                interrupt.check(input.span)?;
                 seen += 1;
                 check(std::slice::from_ref(&item), item_ty.as_ref(), var, input)?;
                 let mut env = env.bind(var.id, Sequence::one(item));

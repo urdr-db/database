@@ -429,6 +429,24 @@ pub enum OpKind {
     /// An inline function expression: a function item that keeps the
     /// local variables in scope where it is written.
     InlineFunction(Arc<InlineFunction>),
+    /// `map { k: v, ... }`.
+    MapConstructor(Vec<(Op, Op)>),
+    /// `[a, b]` (each operand is one member) or `array { e }` (each item
+    /// of the single operand is a member).
+    ArrayConstructor {
+        /// The member expressions.
+        members: Vec<Op>,
+        /// `array { e }`.
+        curly: bool,
+    },
+    /// `base?key`, or `?key` with the context item as base (`base` is
+    /// `None`).
+    Lookup {
+        /// The maps or arrays looked into.
+        base: Option<Box<Op>>,
+        /// The key.
+        key: LookupKey,
+    },
     /// A dynamic function call (`$f(1, 2)`).
     DynamicCall {
         /// Gives the function item.
@@ -436,6 +454,19 @@ pub enum OpKind {
         /// The arguments.
         args: Vec<Op>,
     },
+}
+
+/// The key of a lookup.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LookupKey {
+    /// `?*`: every value.
+    Wildcard,
+    /// `?name`: a string key.
+    Name(Arc<str>),
+    /// `?3`: an integer key or array position.
+    Integer(i64),
+    /// `?(expr)`: each atomic value of the expression.
+    Expr(Box<Op>),
 }
 
 /// A parameter of a declared or inline function.
@@ -681,6 +712,10 @@ pub enum ItemTest {
     AnyFunction,
     /// `function(T1, ..., Tn) as R`: checked by arity only so far.
     Function(usize),
+    /// `map(K, V)`: every key is a `K`, every value a `V`.
+    Map(AtomicType, Box<SeqType>),
+    /// `array(T)`: every member is a `T`.
+    Array(Box<SeqType>),
 }
 
 /// An occurrence indicator.

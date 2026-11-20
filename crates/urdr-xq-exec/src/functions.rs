@@ -14,13 +14,17 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use urdr_xdm::{AtomicType, AtomicValue, FunctionItem, Item, Payload, QName, Sequence};
+use urdr_xdm::{
+    AtomicType, AtomicValue, FunctionItem, Item, Payload, QName, Sequence, XdmArray, XdmMap,
+};
 use urdr_xq_functions::{BuiltinFunction, Namespace};
-use urdr_xq_plan::{FunctionRef, InlineFunction, ItemTest, Op, Param, SeqType, Span};
+use urdr_xq_plan::{FunctionRef, InlineFunction, ItemTest, LookupKey, Op, Param, SeqType, Span};
 use urdr_xsd_types::NoPrefixes;
 
 use crate::DynamicError;
-use crate::eval::{Cx, Env, FunctionContext, R, atomize_all, matches_type, values, xdm_error};
+use crate::eval::{
+    Cx, Env, FunctionContext, R, atomize_all, eval, matches_type, values, xdm_error,
+};
 
 /// What a function item runs. Stored as the body of a [`FunctionItem`].
 pub(crate) enum Callable {
@@ -126,6 +130,8 @@ fn invoke_body(
     span: Span,
 ) -> R<Vec<Item>> {
     let _depth = cx.q.enter(span)?;
+    // Every call is a chance to stop a long-running query.
+    cx.q.ctx.interrupt.check(span)?;
     for (p, value) in params.iter().zip(args) {
         let value = convert(
             value,
@@ -255,9 +261,13 @@ pub(crate) fn builtin(
     cx: &Cx<'_>,
     span: Span,
 ) -> R<Vec<Item>> {
-    if f.namespace == Namespace::Fn
-        && let Some(r) = higher_order(f.local, &args, cx, span)
-    {
+    cx.q.ctx.interrupt.check(span)?;
+    let hof = match f.namespace {
+        Namespace::Fn => higher_order(f.local, &args, cx, span),
+        Namespace::Map | Namespace::Array => collection_higher_order(f, &args, cx, span),
+        Namespace::Math => None,
+    };
+    if let Some(r) = hof {
         return r;
     }
     let args: Vec<Sequence> = args.into_iter().map(Sequence::from).collect();
@@ -472,4 +482,255 @@ fn function_lookup(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> 
     Ok(found
         .map(|f| vec![reference(FunctionRef::Builtin(f, arity), cx)])
         .unwrap_or_default())
+}
+
+// ---- maps and arrays ----
+
+fn single_atomic(v: Vec<Item>, what: &str, span: Span) -> R<AtomicValue> {
+    let mut atoms = atomize_all(Box::new(v.into_iter().map(Ok)), span)?;
+    if atoms.len() == 1 {
+        Ok(atoms.remove(0))
+    } else {
+        Err(type_error(
+            format!("{what} must be a single atomic value"),
+            span,
+        ))
+    }
+}
+
+/// `map { k: v, ... }`: duplicate keys are `XQDY0137`.
+pub(crate) fn map_constructor(entries: &[(Op, Op)], cx: &Cx<'_>) -> R<Vec<Item>> {
+    let mut m = XdmMap::new();
+    for (k, v) in entries {
+        let key = single_atomic(values(k, cx)?, "a map key", k.span)?;
+        if m.contains_key(&key) {
+            return Err(DynamicError::w3c(
+                "XQDY0137",
+                "the map constructor has the same key twice",
+                k.span,
+            ));
+        }
+        m.insert(key, Sequence::from(values(v, cx)?));
+    }
+    Ok(vec![Item::Map(m)])
+}
+
+/// `[a, b]` or `array { e }`.
+pub(crate) fn array_constructor(members: &[Op], curly: bool, cx: &Cx<'_>) -> R<Vec<Item>> {
+    let mut out = Vec::new();
+    for m in members {
+        let v = values(m, cx)?;
+        if curly {
+            out.extend(v.into_iter().map(Sequence::one));
+        } else {
+            out.push(Sequence::from(v));
+        }
+    }
+    Ok(vec![Item::Array(XdmArray::from(out))])
+}
+
+/// `base?key` for each map or array in `bases`.
+pub(crate) fn lookup(bases: &[Item], key: &LookupKey, cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    let keys: Option<Vec<AtomicValue>> = match key {
+        LookupKey::Wildcard => None,
+        LookupKey::Name(n) => Some(vec![AtomicValue::string(&**n)]),
+        LookupKey::Integer(i) => Some(vec![AtomicValue::integer(*i)]),
+        LookupKey::Expr(e) => Some(atomize_all(eval(e, cx.clone()), e.span)?),
+    };
+    let mut out = Vec::new();
+    for base in bases {
+        match base {
+            Item::Map(m) => match &keys {
+                None => {
+                    for (_, v) in m.iter() {
+                        out.extend(v.iter().cloned());
+                    }
+                }
+                Some(keys) => {
+                    for k in keys {
+                        if let Some(v) = m.get(k) {
+                            out.extend(v.iter().cloned());
+                        }
+                    }
+                }
+            },
+            Item::Array(a) => match &keys {
+                None => {
+                    for m in a.members() {
+                        out.extend(m.iter().cloned());
+                    }
+                }
+                Some(keys) => {
+                    for k in keys {
+                        out.extend(apply(base, vec![vec![Item::Atomic(k.clone())]], cx, span)?);
+                    }
+                }
+            },
+            _ => {
+                return Err(type_error(
+                    "a lookup needs maps or arrays on its left",
+                    span,
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn one_map(v: &[Item], span: Span) -> R<XdmMap> {
+    match v {
+        [Item::Map(m)] => Ok(m.clone()),
+        _ => Err(type_error("expected a single map", span)),
+    }
+}
+
+fn one_array(v: &[Item], span: Span) -> R<XdmArray> {
+    match v {
+        [Item::Array(a)] => Ok(a.clone()),
+        _ => Err(type_error("expected a single array", span)),
+    }
+}
+
+fn members(a: &XdmArray) -> Vec<Vec<Item>> {
+    a.members()
+        .iter()
+        .map(|m| m.iter().cloned().collect())
+        .collect()
+}
+
+fn array_item(members: Vec<Vec<Item>>) -> Vec<Item> {
+    vec![Item::Array(XdmArray::from(
+        members.into_iter().map(Sequence::from).collect::<Vec<_>>(),
+    ))]
+}
+
+/// The `map:` and `array:` functions that call function items.
+fn collection_higher_order(
+    f: &BuiltinFunction,
+    args: &[Vec<Item>],
+    cx: &Cx<'_>,
+    span: Span,
+) -> Option<R<Vec<Item>>> {
+    let r = match (f.namespace, f.local) {
+        (Namespace::Map, "for-each") => (|| {
+            let m = one_map(&args[0], span)?;
+            let func = one_function(&args[1], span)?;
+            expect_arity(func, 2, span)?;
+            let mut out = Vec::new();
+            for (k, v) in m.iter() {
+                let v = v.iter().cloned().collect();
+                out.extend(apply(
+                    func,
+                    vec![vec![Item::Atomic(k.clone())], v],
+                    cx,
+                    span,
+                )?);
+            }
+            Ok(out)
+        })(),
+        (Namespace::Array, "for-each") => (|| {
+            let a = one_array(&args[0], span)?;
+            let func = one_function(&args[1], span)?;
+            expect_arity(func, 1, span)?;
+            let out = members(&a)
+                .into_iter()
+                .map(|m| apply(func, vec![m], cx, span))
+                .collect::<R<Vec<_>>>()?;
+            Ok(array_item(out))
+        })(),
+        (Namespace::Array, "filter") => (|| {
+            let a = one_array(&args[0], span)?;
+            let func = one_function(&args[1], span)?;
+            expect_arity(func, 1, span)?;
+            let mut out = Vec::new();
+            for m in members(&a) {
+                if boolean_result(&apply(func, vec![m.clone()], cx, span)?, span)? {
+                    out.push(m);
+                }
+            }
+            Ok(array_item(out))
+        })(),
+        (Namespace::Array, "fold-left" | "fold-right") => (|| {
+            let a = one_array(&args[0], span)?;
+            let func = one_function(&args[2], span)?;
+            expect_arity(func, 2, span)?;
+            let mut acc = args[1].clone();
+            if f.local == "fold-right" {
+                for m in members(&a).into_iter().rev() {
+                    acc = apply(func, vec![m, acc], cx, span)?;
+                }
+            } else {
+                for m in members(&a) {
+                    acc = apply(func, vec![acc, m], cx, span)?;
+                }
+            }
+            Ok(acc)
+        })(),
+        (Namespace::Array, "for-each-pair") => (|| {
+            let a = one_array(&args[0], span)?;
+            let b = one_array(&args[1], span)?;
+            let func = one_function(&args[2], span)?;
+            expect_arity(func, 2, span)?;
+            let out = members(&a)
+                .into_iter()
+                .zip(members(&b))
+                .map(|(x, y)| apply(func, vec![x, y], cx, span))
+                .collect::<R<Vec<_>>>()?;
+            Ok(array_item(out))
+        })(),
+        (Namespace::Array, "sort") => (|| {
+            let a = one_array(&args[0], span)?;
+            // Sort the members as one-item stand-ins: each member is
+            // wrapped in an array so `sort` keeps it whole.
+            let wrapped: Vec<Item> = a
+                .members()
+                .iter()
+                .map(|m| Item::Array(XdmArray::from(vec![m.clone()])))
+                .collect();
+            let mut sort_args = vec![wrapped];
+            sort_args.extend(args.iter().skip(1).cloned());
+            let key = args
+                .get(2)
+                .map(|k| one_function(k, span))
+                .transpose()?
+                .cloned();
+            let sorted = sort_members(sort_args, key.as_ref(), cx, span)?;
+            Ok(array_item(sorted))
+        })(),
+        _ => return None,
+    };
+    Some(r)
+}
+
+/// `array:sort`: sorts members (each wrapped in a one-member array) by
+/// the atomized member or by `key(member)`.
+fn sort_members(
+    args: Vec<Vec<Item>>,
+    key: Option<&Item>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Vec<Vec<Item>>> {
+    let mut rows = Vec::new();
+    for w in &args[0] {
+        let Item::Array(a) = w else { continue };
+        let member: Vec<Item> = a.members()[0].iter().cloned().collect();
+        let k = match key {
+            Some(f) => apply(f, vec![member.clone()], cx, span)?,
+            None => member.clone(),
+        };
+        let k = atomize_all(Box::new(k.into_iter().map(Ok)), span)?;
+        rows.push((k, member));
+    }
+    let tz = cx.q.ctx.implicit_timezone;
+    let rows = crate::flwor::try_sort(rows, |(a, _), (b, _)| {
+        for (x, y) in a.iter().zip(b) {
+            match crate::flwor::compare_keys(&Some(x.clone()), &Some(y.clone()), tz, false)? {
+                Ordering::Equal => {}
+                o => return Ok(o),
+            }
+        }
+        Ok(a.len().cmp(&b.len()))
+    })
+    .map_err(|m: String| type_error(format!("sort keys cannot be compared: {m}"), span))?;
+    Ok(rows.into_iter().map(|(_, m)| m).collect())
 }
