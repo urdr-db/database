@@ -120,18 +120,46 @@ jobs:
       # Linux runner lacks; release.yml builds and tests them natively.
       - run: cargo clippy --workspace --exclude urdr-server --exclude urdr-client --exclude urdr-shell --all-targets --target ${{ matrix.target }} -- -D warnings
 
-  test:
-    name: Test (ubuntu-latest)
+  # The tests need about 9 minutes of CPU on a 2-core runner, so they run
+  # on two runners: one job builds every test binary once into a nextest
+  # archive, two jobs each run half of the tests from it (split by a hash
+  # of the test name), and "Test (ubuntu-latest)" collects the result.
+  test-build:
+    name: Build tests
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest archive --workspace --archive-file nextest-archive.tar.zst
+      # nextest does not run documentation examples.
+      - run: cargo test --workspace --doc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nextest-archive
+          path: nextest-archive.tar.zst
+          retention-days: 1
+          compression-level: 0 # already compressed
+
+  test-run:
+    name: Test (ubuntu-latest, ${{ matrix.partition }}/2)
+    needs: test-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
       - name: Cache QT3 suite
         uses: actions/cache@v4
         with:
@@ -142,14 +170,38 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      # nextest runs tests from all crates side by side; `cargo test` runs
-      # one test binary at a time. Settings in .config/nextest.toml.
-      - run: cargo nextest run --workspace --profile ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: nextest-archive
+      # Extracted into the checkout (the archive holds target/), where the
+      # binaries were built, so paths compiled into tests (CARGO_BIN_EXE_*,
+      # CARGO_TARGET_TMPDIR) still point at the right files. Settings in
+      # .config/nextest.toml.
+      - run: |
+          cargo nextest run --profile ci \
+            --archive-file nextest-archive.tar.zst \
+            --workspace-remap . \
+            --extract-to . --extract-overwrite \
+            --partition hash:${{ matrix.partition }}/2
         env:
           # Tests that need fetched test data fail instead of skipping.
           URDR_REQUIRE_TESTDATA: "1"
-      # nextest does not run documentation examples.
-      - run: cargo test --workspace --doc
+
+  # Keeps the "Test (ubuntu-latest)" check that branch protection expects.
+  test:
+    name: Test (ubuntu-latest)
+    needs: [changes, test-build, test-run]
+    if: always() && needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Both test halves passed
+        env:
+          BUILD: ${{ needs.test-build.result }}
+          RUN: ${{ needs.test-run.result }}
+        run: |
+          echo "build: $BUILD, run: $RUN"
+          [ "$BUILD" = success ] && [ "$RUN" = success ]
 
   qt3-report:
     name: QT3 report

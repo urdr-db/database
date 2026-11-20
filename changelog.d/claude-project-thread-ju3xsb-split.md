@@ -1,0 +1,1 @@
+- CI: build the tests once and run them in two halves on two runners.
