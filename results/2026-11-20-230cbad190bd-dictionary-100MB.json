@@ -1,0 +1,79 @@
+{
+  "cache_mb": 1024,
+  "checkpoint_mb": 256,
+  "checkpoints": 18,
+  "commit": "230cbad190bdfc9140fe7707f85992529380b01f",
+  "corpus_bytes": 100000941,
+  "database_bytes": 919220224,
+  "files": 584,
+  "load_seconds": 169.792121708,
+  "log_written_bytes": 4894689200,
+  "parts": [
+    {
+      "bytes": 125397511,
+      "name": "documents"
+    },
+    {
+      "bytes": 149899318,
+      "name": "path index"
+    },
+    {
+      "bytes": 222613163,
+      "name": "value index"
+    },
+    {
+      "bytes": 171802628,
+      "name": "range index"
+    },
+    {
+      "bytes": 50418,
+      "name": "catalog"
+    },
+    {
+      "bytes": 182344226,
+      "name": "page slack and old versions"
+    },
+    {
+      "bytes": 67112960,
+      "name": "log file"
+    }
+  ],
+  "queries": [
+    {
+      "hits_per_query": 0.54,
+      "index_p50_ms": 0.06429499999999999,
+      "index_p99_ms": 0.082262,
+      "name": "exact lemma, accent- and case-insensitive",
+      "p50_ms": 0.326333,
+      "p95_ms": 0.762459,
+      "p99_ms": 0.812874,
+      "samples": 1000,
+      "target_ms": 5.0
+    },
+    {
+      "hits_per_query": 46.053,
+      "index_p50_ms": 0.06928200000000001,
+      "index_p99_ms": 0.09142600000000001,
+      "name": "lemma prefix, first 50 in Czech order",
+      "p50_ms": 27.110525,
+      "p95_ms": 29.999764000000003,
+      "p99_ms": 33.822051,
+      "samples": 1000,
+      "target_ms": 20.0
+    },
+    {
+      "hits_per_query": 1.0,
+      "index_p50_ms": 0.07493100000000001,
+      "index_p99_ms": 0.095642,
+      "name": "undeclared path: //subEntry/@search = value",
+      "p50_ms": 0.549255,
+      "p95_ms": 0.7774639999999999,
+      "p99_ms": 0.84421,
+      "samples": 1000,
+      "target_ms": 50.0
+    }
+  ],
+  "resident_mb": 852.484375,
+  "runner": "Linux",
+  "size": "100MB"
+}
