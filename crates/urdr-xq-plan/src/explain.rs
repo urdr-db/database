@@ -131,8 +131,36 @@ fn write(op: &Op, depth: usize, out: &mut String) {
             write(a, depth + 1, out);
             write(b, depth + 1, out);
         }
-        OpKind::IndexScan { id, path, .. } => {
+        OpKind::IndexScan {
+            id,
+            path,
+            source,
+            value,
+            ..
+        } => {
             line(&format!("IndexScan #{id} path-index {}", path.text()));
+            if let Some(source) = source {
+                let _ = writeln!(out, "{pad}  From");
+                write(source, depth + 2, out);
+            }
+            if let Some(v) = value {
+                let test = match v.test {
+                    crate::ValueTest::Equal => "equal to",
+                    crate::ValueTest::StartsWith => "starting with",
+                };
+                let on = v.step.as_ref().map_or_else(
+                    || ".".to_owned(),
+                    |s| {
+                        crate::IndexPath {
+                            steps: vec![s.clone()],
+                        }
+                        .text()[1..]
+                            .to_owned()
+                    },
+                );
+                let _ = writeln!(out, "{pad}  Value-index {on} {test}");
+                write(&v.value, depth + 2, out);
+            }
         }
         OpKind::RangeScan {
             id,

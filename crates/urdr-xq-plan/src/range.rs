@@ -329,7 +329,11 @@ fn bounds(spec: &RangeIndexSpec, conds: &[&Op]) -> Option<(RangeBound, RangeBoun
 
 fn try_range(op: &Op, indexes: &[RangeIndexSpec], next: &mut usize) -> Option<Op> {
     let (scan, predicates) = filter_chain(op)?;
-    let OpKind::IndexScan { path, .. } = &scan.kind else {
+    // Range scans read the context node's document only.
+    let OpKind::IndexScan {
+        path, source: None, ..
+    } = &scan.kind
+    else {
         return None;
     };
     let mut conds = Vec::new();

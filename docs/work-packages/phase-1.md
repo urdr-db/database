@@ -155,6 +155,12 @@ Every package here is **review** (`urdr-txn`, `urdr-nodestore`).
 - **Done when:** a database backed up while another connection writes to it restores to exactly the data committed before the backup began; a crash at any step of a backup or restore leaves no half-made backup or database; the permission rules of §4c hold for a manager, a reader and an administrator; the TypeScript client backs up, lists, restores and deletes against a live server.
 - **Must not touch:** the on-disk format; a backup's files are an ordinary database directory.
 
+### P1-34 Collections in queries
+- **Crates:** `urdr-xq-plan`, `urdr-xq-exec`, `urdr-engine`. **Depends on:** P1-14a, P1-14b, P1-20. Requested by the maintainer (20 Nov 2026) so that dictionary-wide lookups run over the server, for the comparison with BaseX and eXist-db (P1-32).
+- **Do:** (a) `fn:doc`, `fn:doc-available`, `fn:collection` and `fn:uri-collection` on stored documents, named as decision `collection-uris` says; index scans that start at them and value lookups (`=`, `eq`, `starts-with`) on the value index, reading only the documents with hits (decision `collection-reads`); `EXPLAIN` shows both. (b) The `fold` collation for accent- and case-insensitive `=`, `compare` and `starts-with`, answered by the value index's folded keys (decision `fold-collation`).
+- **Done when:** (a) engine tests show path order, sub-collections, identity of `doc` and context nodes, `FODC0002`/`FODC0004`/`FODC0005`, names from external variables, permissions that hide unreadable collections, and an indexed lookup that succeeds under a memory limit the whole collection would exceed; a server test runs a collection query with no context document. (b) The comparison's exact and prefix lookups give BaseX's answers.
+- **Must not touch:** the wire protocol; the on-disk format; QT3 catalogs.
+
 ## Benchmark lane
 
 ### P1-30 Dictionary and TEI data generator

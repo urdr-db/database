@@ -438,6 +438,21 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             }
             Err(e) => fail(e),
         },
+        OpKind::IndexScan {
+            id,
+            source: Some(_),
+            fallback,
+            ..
+        } => {
+            if let Some(index) = &ctx.index
+                && let Some(nodes) = index.scan_source(*id)
+            {
+                return Box::new(
+                    nodes.map(move |n| ctx.interrupt.check(span).map(|()| Item::Node(n))),
+                );
+            }
+            eval(fallback, cx)
+        }
         OpKind::IndexScan { id, fallback, .. } | OpKind::RangeScan { id, fallback, .. } => {
             let root = match context_node(cx.focus.as_ref(), span) {
                 Ok(n) => n.root(),

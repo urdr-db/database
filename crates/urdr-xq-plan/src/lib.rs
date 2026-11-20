@@ -48,7 +48,10 @@ use std::fmt;
 use std::sync::Arc;
 
 pub use explain::explain;
-pub use index::{IndexPath, IndexStep, index_scans, use_path_index};
+pub use index::{
+    DocumentCall, IndexPath, IndexStep, ScanRef, ValueKey, ValueTest, document_calls, index_scans,
+    use_path_index,
+};
 pub use lower::{lower, lower_in};
 pub use range::{
     KeyKind, RangeBound, RangeField, RangeIndexSpec, RangeScanRef, operand_fits, range_scans,
@@ -243,14 +246,23 @@ pub enum OpKind {
     And(Box<Op>, Box<Op>),
     /// `lhs or rhs`.
     Or(Box<Op>, Box<Op>),
-    /// The nodes a path index finds for `path` in the context node's
-    /// document, in document order. When the host has no index result for
-    /// this scan, `fallback` (the original path) is evaluated instead.
+    /// The nodes a path index finds for `path`, in document order: in the
+    /// context node's document, or in the documents of `source`. With a
+    /// `value`, the host may return only the nodes that can have it, and
+    /// possibly more: the predicate it came from stays above the scan as a
+    /// filter. When the host has no index result for this scan,
+    /// `fallback` (the original path) is evaluated instead.
     IndexScan {
         /// Identifies the scan within the plan, for the host's results.
         id: usize,
         /// The path to look up.
         path: IndexPath,
+        /// Where the path starts: `None` for the context node's document
+        /// (a leading `/`), or the call of `fn:doc` or `fn:collection` it
+        /// starts from (decision `collection-uris`).
+        source: Option<Box<Op>>,
+        /// A value the found nodes must have, for the value index.
+        value: Option<ValueKey>,
         /// The same path as ordinary steps.
         fallback: Box<Op>,
     },
@@ -894,9 +906,33 @@ impl OpKind {
                 | OpKind::Quantified { .. }
                 | OpKind::InstanceOf { .. }
                 | OpKind::NodeComparison { .. }
+        ) || matches!(
+            self,
+            OpKind::Call { function, .. }
+                if function.namespace == urdr_xq_functions::Namespace::Fn
+                    && BOOLEAN_FUNCTIONS.contains(&function.local)
         )
     }
 }
+
+/// Built-in functions that always return one `xs:boolean`.
+const BOOLEAN_FUNCTIONS: [&str; 15] = [
+    "boolean",
+    "contains",
+    "contains-token",
+    "deep-equal",
+    "doc-available",
+    "empty",
+    "ends-with",
+    "exists",
+    "false",
+    "has-children",
+    "lang",
+    "matches",
+    "not",
+    "starts-with",
+    "true",
+];
 
 /// An error found while lowering a query.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -312,3 +312,43 @@ async fn compact_on_request_and_after_imports() {
     let e = db.compact_database("missing").await.unwrap_err();
     assert_eq!(e.code(), Some("urdr:RES0001"), "{e:?}");
 }
+
+#[tokio::test]
+async fn queries_search_whole_collections() {
+    // Decision `collection-uris`: no context document needed.
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dictdb").await.unwrap();
+    db.create_collection("dictdb", "dict").await.unwrap();
+    for (name, word) in [("b.xml", "bratr"), ("a.xml", "auto")] {
+        let doc = format!("<dict><entry search=\"{word}\"><lemma>{word}</lemma></entry></dict>");
+        db.store_document(
+            "dictdb",
+            &format!("dict/{name}"),
+            v1::StoreMode::Create,
+            doc.as_bytes(),
+        )
+        .await
+        .unwrap();
+    }
+    let texts = |r: urdr_client::QueryResult| -> Vec<String> {
+        r.items.iter().map(urdr_client::Item::text).collect()
+    };
+    let r = db
+        .query(&Query::new("collection('dictdb/dict')//lemma/string()"))
+        .await
+        .unwrap();
+    assert_eq!(texts(r), ["auto", "bratr"]);
+    let r = db
+        .query(&Query::new(
+            "collection('dictdb/dict')//entry[@search = 'bratr']/lemma/string()",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(texts(r), ["bratr"]);
+    let r = db
+        .query(&Query::new("doc('dictdb/dict/a.xml')//lemma/string()"))
+        .await
+        .unwrap();
+    assert_eq!(texts(r), ["auto"]);
+}

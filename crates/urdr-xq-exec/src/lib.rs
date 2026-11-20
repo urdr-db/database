@@ -22,6 +22,7 @@
 
 mod axis;
 mod construct;
+mod documents;
 mod eval;
 mod flwor;
 mod functions;
@@ -183,6 +184,10 @@ pub struct DynamicContext {
     /// Results of the plan's index scans, looked up by the host before
     /// the query runs; `None` evaluates every scan's fallback path.
     pub index: Option<Arc<dyn IndexResults>>,
+    /// The available documents and collections that `fn:doc`,
+    /// `fn:collection` and their relatives return, read by the host before
+    /// the query runs; `None` makes every such call fail with `FODC0002`.
+    pub documents: Option<Arc<dyn AvailableDocuments>>,
     /// Lets another thread stop the query, or stops it at a deadline. The
     /// time it takes to pull result items out of [`evaluate`] counts, so a
     /// caller that waits between items should not use a deadline here.
@@ -424,6 +429,55 @@ pub trait IndexResults: fmt::Debug + Send + Sync {
         id: usize,
         root: &NodeHandle,
     ) -> Option<Box<dyn Iterator<Item = NodeHandle> + '_>>;
+
+    /// The nodes of scan `id`, a scan that starts at a call of `fn:doc` or
+    /// `fn:collection`, across all the documents that call returns, in
+    /// document order without duplicates (decision `collection-reads`).
+    /// `None` if the host has no result, in which case the evaluator runs
+    /// the scan's fallback, which calls the function. The default has
+    /// none.
+    fn scan_source(&self, id: usize) -> Option<Box<dyn Iterator<Item = NodeHandle> + '_>> {
+        let _ = id;
+        None
+    }
+}
+
+/// The available documents and collections of the dynamic context, as the
+/// host supplies them (XPath 3.1, section 2.1.2). URIs are compared as
+/// written; the host decides what they name (for the engine, decision
+/// `collection-uris`). Each method answers from what the host read before
+/// the query started: the evaluator never waits for storage.
+///
+/// Errors carry no source span; the evaluator adds the call's.
+pub trait AvailableDocuments: fmt::Debug + Send + Sync {
+    /// The document node `fn:doc(uri)` returns. The same URI must give the
+    /// same node every time within a query.
+    ///
+    /// # Errors
+    /// `FODC0002` if there is no such document or it cannot be read, or
+    /// `FODC0005` if `uri` is not a valid document name.
+    fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError>;
+
+    /// Whether `fn:doc(uri)` would return a document.
+    fn doc_available(&self, uri: &str) -> bool {
+        self.doc(uri).is_ok()
+    }
+
+    /// The nodes of collection `uri`, or of the default collection for
+    /// `None`, as `fn:collection` returns them, in document order.
+    ///
+    /// # Errors
+    /// `FODC0002` if there is no such collection, or no default one;
+    /// `FODC0004` if `uri` is not a valid collection name.
+    fn collection(&self, uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError>;
+
+    /// The URIs of the documents of collection `uri` (the default one for
+    /// `None`), as `fn:uri-collection` returns them: each one `fn:doc`
+    /// accepts.
+    ///
+    /// # Errors
+    /// As for [`AvailableDocuments::collection`].
+    fn uri_collection(&self, uri: Option<&str>) -> Result<Vec<String>, DynamicError>;
 }
 
 /// A lazy stream of result items. Errors end the stream.
