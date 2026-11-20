@@ -6,6 +6,10 @@ The name comes from Urðr, the Norn who tends Yggdrasil and carves what has been
 
 Status: pre-alpha, nothing usable yet.
 
+## Documentation
+
+To run Urdr and configure it, start with the user guide in [`docs/guide/`](docs/guide/README.md). The rest of `docs/` is the reference for people building Urdr.
+
 ## License
 
 The server is licensed under the Mozilla Public License 2.0 (see `LICENSE`). Client libraries and the protocol specification are licensed under Apache-2.0.

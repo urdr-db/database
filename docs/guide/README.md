@@ -1,0 +1,37 @@
+# Urdr user guide
+
+This guide is for people who run Urdr and store data in it: what you can
+configure, what each setting does, and how we measure whether Urdr is fast,
+small and correct enough. It is written in plain language; where a term
+needs explaining, the page explains it the first time it appears.
+
+The rest of `docs/` is for people building Urdr: work packages, storage
+layouts, decision records and test harnesses. This guide links there when
+you want the full detail, but you should not need to.
+
+> **Status: pre-alpha.** Urdr is not ready for production. Settings and the
+> file format can still change between builds. Each page says when a
+> feature can only be set from Rust code (for programs that embed Urdr) and
+> not yet from the server, shell or HTTP API.
+
+## Pages
+
+- [Getting started](getting-started.md): install, initialise, start, log in.
+- [Configuration reference](configuration.md): every server setting, flag,
+  config-file key and environment variable, with defaults.
+- [Indexes](indexes.md): which indexes exist, which are automatic, and what
+  you can switch or declare.
+- [Full-text search](full-text.md): how text becomes searchable words, and
+  the options per index: units, inline elements, skipped elements, TEI
+  `choice`, languages, Latin spelling rules and stop words.
+- [Compaction and disk space](compaction.md): why the database file grows,
+  how compaction shrinks it, and when it runs.
+- [Users, security and limits](security.md): logging in, users and roles,
+  the sandbox, login rate limits and query limits.
+- [How Urdr is measured](measurements.md): the disk size target, speed
+  benchmarks and W3C conformance pass rates, and where to see them.
+- [Keeping this guide current](maintaining.md): how the guide is updated as
+  features land.
+
+Read the pages in this order, or jump to the one you need. The guide is
+plain Markdown, meant to be read on GitHub (decision `user-guide`).
