@@ -559,8 +559,8 @@ impl<F: Fs + Clone> Catalog<F> {
     }
 
     /// Rebuilds the value index in one transaction when it was built with
-    /// another fold version (or before folded keys existed). A new
-    /// database only records the version.
+    /// another fold version or entry layout (or before folded keys
+    /// existed). A new database only records the version.
     async fn refresh_values(&self) -> Result<()> {
         if self.values.is_current(&self.db.snapshot()).await? {
             return Ok(());

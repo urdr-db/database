@@ -3,4 +3,4 @@
   administrators give the `admin` role. Changing another user's password
   or dropping them needs every privilege that user has. Before,
   `manage-users` could give itself `admin` or the sandbox's `files`,
-  `network` and `processes` (decision 74, security baseline finding H2).
+  `network` and `processes` (decision 75, security baseline finding H2).

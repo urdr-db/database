@@ -40,7 +40,7 @@ use std::sync::Arc;
 use icu_collator::options::CollatorOptions;
 use icu_collator::{CollatorBorrowed, CollatorPreferences};
 
-pub use fold::{FOLD_VERSION, fold, fold_into};
+pub use fold::{FOLD_VERSION, fold, fold_into, fold_prefix};
 pub use uri::UcaOptions;
 
 /// Option types used in [`UcaOptions`], re-exported so callers need no direct

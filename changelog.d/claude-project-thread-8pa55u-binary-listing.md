@@ -1,0 +1,1 @@
+- `urdr-engine`: binary resources (`Session::store_binary`, `Session::retrieve`) and listing of databases, collections and their contents, filtered by read access (P1-20, for P1-23).
