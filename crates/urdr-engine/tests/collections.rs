@@ -412,3 +412,95 @@ fn folded_lookups_read_only_the_documents_with_hits() {
         "urdr:LIMT0001"
     );
 }
+
+#[test]
+fn lookups_that_stay_inside_their_hits_give_whole_answers() {
+    // These read only the hits' subtrees and ancestors (decision
+    // `partial-reads`); the answers must be those of whole documents.
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    a.store_document(
+        "dict",
+        "dict/ns.xml",
+        StoreMode::Create,
+        r#"<d:dict xmlns:d="urn:d" xmlns="urn:x"><d:entry search="zebra"><d:lemma>zebra</d:lemma><sense n="1">pruhy</sense></d:entry><d:entry search="zeď"/></d:dict>"#
+            .as_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    // The whole subtree, serialized with the namespaces its ancestors
+    // declare.
+    assert_eq!(
+        one(
+            &a,
+            "declare namespace d = 'urn:d'; collection('dict/dict')//d:entry[@search = 'zebra']"
+        ),
+        r#"<d:entry xmlns:d="urn:d" xmlns="urn:x" search="zebra"><d:lemma>zebra</d:lemma><sense n="1">pruhy</sense></d:entry>"#
+    );
+    // Down the subtree, values, counts, ordering and positions.
+    assert_eq!(
+        one(
+            &a,
+            "declare namespace x = 'urn:x'; \
+             collection('dict/dict')//*:entry[@search = 'zebra']//x:sense/@n/string()"
+        ),
+        "1"
+    );
+    assert_eq!(
+        run(
+            &a,
+            "(for $l in collection('dict/dict')//lemma[starts-with(., 'b')] \
+             order by string($l) descending return string($l))[position() le 1]"
+        )
+        .unwrap(),
+        // Codepoint order: `á` sorts after `t`.
+        ["brána"]
+    );
+    assert_eq!(
+        one(
+            &a,
+            "count(doc('dict/dict/b.xml')//entry[@search = 'brána']/lemma)"
+        ),
+        "1"
+    );
+    // Hits from several documents come back in document order.
+    assert_eq!(
+        run(
+            &a,
+            "collection('dict/dict')//lemma[. = 'auto' or . = 'cesta' or . = 'brána']/string()"
+        )
+        .unwrap(),
+        ["auto", "brána", "cesta", "auto"]
+    );
+    // Queries that leave the hits still see whole documents.
+    assert_eq!(
+        one(
+            &a,
+            "count(collection('dict/dict')//lemma[. = 'bratr']/../preceding-sibling::entry)"
+        ),
+        "1"
+    );
+    assert_eq!(
+        one(
+            &a,
+            "count(root(collection('dict/dict')//lemma[. = 'bratr'])//entry)"
+        ),
+        "2"
+    );
+    assert_eq!(
+        one(
+            &a,
+            "let $f := function($n) { $n/ancestor::dict } \
+             return count($f(collection('dict/dict')//lemma[. = 'bratr'])/note)"
+        ),
+        "1"
+    );
+    // A document also named whole elsewhere in the query is read whole.
+    assert_eq!(
+        one(
+            &a,
+            "count(doc('dict/dict/b.xml')//entry[@search = 'bratr']) + count(doc('dict/dict/b.xml')/dict/note)"
+        ),
+        "2"
+    );
+}
