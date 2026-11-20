@@ -212,7 +212,7 @@ Constructs that are not supported yet fail with `urdr:NIMP0001` (not
 implemented). So far: literals, `.`, sequences, path expressions on every
 axis except `namespace`, name and kind tests, predicates, `and`, `or`,
 general, value and node comparisons (`is`, `<<`, `>>`), global and local
-variables, FLWOR expressions without window clauses, `if`, `some` and
+variables, FLWOR expressions (window clauses included), `if`, `some` and
 `every`, arithmetic on numbers, dates, times and durations (see
 [dates-and-times.md](dates-and-times.md)), unary `-` and `+`, `to`, `||`, `union`,
 `intersect`, `except`, `!`, `instance of`, `treat as`, `cast as`,
@@ -229,6 +229,11 @@ A FLWOR expression (`for`, `let`, `where`, `order by`, `group by`, `count`,
 Each row ("tuple") is a set of variable values. `for $x in (1, 2, 3)` turns
 one row into three, one per value of `$x`; `let` adds a column; `where`
 drops rows; `return` turns each row into results.
+
+Window clauses (`for tumbling window` and `for sliding window`) make one
+row per window, a run of consecutive items chosen by `start` and `end`
+conditions. The input sequence is collected first (counted against the
+memory limit), and each condition test checks the interrupt.
 
 Lowering gives every local variable (from FLWOR clauses, `some`/`every`,
 `typeswitch` cases and `catch` clauses) a number that is unique within the

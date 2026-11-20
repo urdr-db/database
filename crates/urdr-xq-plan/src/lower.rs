@@ -14,7 +14,7 @@ use crate::{
     ArithOp, Axis, CATCH_VARIABLES, Catch, Clause, CopyNamespaces, ErrorTest, FunctionRef,
     InlineFunction, ItemTest, LocalVar, LookupKey, NodeName, NodeOrder, NodeTest, Occurrence, Op,
     OpKind, OrderSpec, Param, PlanError, SeqType, SetOp, Span, TypeCase, UserFunction, VarName,
-    VarSource,
+    VarSource, Window, WindowCondition,
 };
 
 type R<T = Op> = Result<T, PlanError>;
@@ -1015,14 +1015,57 @@ impl<'m> Lower<'m> {
                     }
                     out.push(Clause::GroupBy { keys, others });
                 }
-                ast::Clause::Window(_) => {
-                    return Err(PlanError::not_implemented("window clauses", span));
+                ast::Clause::Window(w) => {
+                    let input = self.expr(&w.expr)?;
+                    let ty = w.ty.as_ref().map(|t| seq_type(t, span)).transpose()?;
+                    let start = self.window_condition(&w.start, &mut bound)?;
+                    let end = match &w.end {
+                        Some((only, c)) => Some((*only, self.window_condition(c, &mut bound)?)),
+                        None => None,
+                    };
+                    let var = self.bind(&w.var);
+                    bound.push(var.clone());
+                    out.push(Clause::Window(Box::new(Window {
+                        tumbling: w.tumbling,
+                        var,
+                        ty,
+                        input,
+                        start,
+                        end,
+                    })));
                 }
             }
         }
         let ret = self.boxed(ret)?;
         self.scope.truncate(mark);
         Ok(OpKind::Flwor { clauses: out, ret })
+    }
+
+    /// Binds a window condition's variables, then lowers its `when`
+    /// expression, which sees them.
+    fn window_condition(
+        &mut self,
+        c: &ast::WindowCondition,
+        bound: &mut Vec<LocalVar>,
+    ) -> R<WindowCondition> {
+        let mut var = |n: &Option<ast::Name>, l: &mut Self| {
+            n.as_ref().map(|n| {
+                let v = l.bind(n);
+                bound.push(v.clone());
+                v
+            })
+        };
+        let current = var(&c.current, self);
+        let position = var(&c.position, self);
+        let previous = var(&c.previous, self);
+        let next = var(&c.next, self);
+        Ok(WindowCondition {
+            current,
+            position,
+            previous,
+            next,
+            when: self.expr(&c.when)?,
+        })
     }
 
     fn binary(&mut self, op: BinaryOp, lhs: &Expr, rhs: &Expr, e: &Expr) -> R<OpKind> {
