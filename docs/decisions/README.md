@@ -12,6 +12,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | --- | --- | --- |
 | [`chunk-compression`](chunk-compression.md) | 2026-11-20 | Stored document chunks are compressed with LZ4 when that makes them smaller |
 | [`compaction-schedule`](compaction-schedule.md) | 2026-11-20 | Compact on request and after imports of 16 MB of XML or more |
+| [`database-backup`](database-backup.md) | 2026-11-20 | Backups are packed server-side copies; restore creates a new database and needs `MANAGE_USERS` |
 | [`decision-files`](decision-files.md) | 2026-11-20 | New decisions are one file each, named by slug |
 | [`fulltext-choice-readings`](fulltext-choice-readings.md) | 2026-11-20 | Full-text units read one reading of a TEI choice, the editor's by default |
 | [`fulltext-default-inline`](fulltext-default-inline.md) | 2026-11-20 | Full-text indexes start with TEI elements that sit inside words as inline, in the TEI namespace or none |

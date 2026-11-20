@@ -68,7 +68,15 @@ enum FrameType {
   FRAME_TYPE_USER_LIST = 74;       // server -> client
   FRAME_TYPE_LIST_ROLES = 75;      // client -> server
   FRAME_TYPE_ROLE_LIST = 76;       // server -> client
-  // 77-95 reserved for other admin commands.
+
+  // Backups (request id chosen by the client).
+  FRAME_TYPE_BACKUP_DATABASE = 77;     // client -> server
+  FRAME_TYPE_DATABASE_BACKED_UP = 78;  // server -> client
+  FRAME_TYPE_LIST_BACKUPS = 79;        // client -> server
+  FRAME_TYPE_BACKUP_LIST = 80;         // server -> client
+  FRAME_TYPE_RESTORE_DATABASE = 81;    // client -> server
+  FRAME_TYPE_DELETE_BACKUP = 82;       // client -> server
+  // 83-95 reserved for other admin commands.
   // 96-111 reserved for change streams (Subscribe, Event).
 
   FRAME_TYPE_ERROR = 127;         // server -> client
@@ -429,6 +437,74 @@ message DatabaseCompacted {
   uint64 bytes_after = 3;
   // Server-side execution time in microseconds.
   uint64 elapsed_micros = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Backups
+// ---------------------------------------------------------------------------
+//
+// A backup is a packed copy of one database's newest committed data, taken
+// at one moment and kept in the server's backups folder (decision
+// `database-backup`). Each request below is answered with exactly one Error
+// frame or the answer given in its comment.
+
+// Backs up a database. Writes to the database wait while the copy is made;
+// reads go on. Needs `manage` on the database. Answered with
+// DatabaseBackedUp.
+message BackupDatabase {
+  string name = 1;
+}
+
+message BackupInfo {
+  // The database that was backed up.
+  string database = 1;
+  // Chosen by the server, unique among the backups of that database. Clients
+  // treat it as opaque; it sorts in the order the backups were made.
+  string id = 2;
+  // When the copy was taken, in milliseconds since the Unix epoch, UTC.
+  int64 created_unix_millis = 3;
+  // Records copied, over all trees.
+  uint64 records = 4;
+  // Size of the backup's files, in bytes.
+  uint64 bytes = 5;
+}
+
+// A backup finished and is durable. Last frame for the request.
+message DatabaseBackedUp {
+  BackupInfo backup = 1;
+  // Server-side execution time in microseconds.
+  uint64 elapsed_micros = 2;
+}
+
+// Asks for backups: with `database` set, that database's only. A user with
+// MANAGE_USERS sees every backup; any other user sees the backups of the
+// databases they may manage. The server answers with one or more BackupList
+// frames, then ResourceDone.
+message ListBackups {
+  string database = 1;
+}
+
+// Backups ordered by database name, then id. A long list may be split over
+// several frames; the client concatenates them.
+message BackupList {
+  repeated BackupInfo backups = 1;
+}
+
+// Creates database `name` from a backup of `database`. `name` must not
+// exist: restore never replaces a database (drop it first). Grants on the
+// backed-up database are not restored; the caller gets `manage` on the new
+// one, as on any database they create. Needs MANAGE_USERS. Answered with
+// ResourceDone.
+message RestoreDatabase {
+  string database = 1;
+  string id = 2;
+  string name = 3;
+}
+
+// Deletes a backup. Needs MANAGE_USERS. Answered with ResourceDone.
+message DeleteBackup {
+  string database = 1;
+  string id = 2;
 }
 
 // ---------------------------------------------------------------------------

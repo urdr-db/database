@@ -57,6 +57,12 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.USER_LIST]: v1.UserListSchema,
   [v1.FrameType.LIST_ROLES]: v1.ListRolesSchema,
   [v1.FrameType.ROLE_LIST]: v1.RoleListSchema,
+  [v1.FrameType.BACKUP_DATABASE]: v1.BackupDatabaseSchema,
+  [v1.FrameType.DATABASE_BACKED_UP]: v1.DatabaseBackedUpSchema,
+  [v1.FrameType.LIST_BACKUPS]: v1.ListBackupsSchema,
+  [v1.FrameType.BACKUP_LIST]: v1.BackupListSchema,
+  [v1.FrameType.RESTORE_DATABASE]: v1.RestoreDatabaseSchema,
+  [v1.FrameType.DELETE_BACKUP]: v1.DeleteBackupSchema,
   [v1.FrameType.ERROR]: v1.ErrorSchema,
 } as const;
 
