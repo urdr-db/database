@@ -18,6 +18,11 @@ mod format_number;
 
 pub use format_number::{DecimalFormat, format_number};
 mod ietf_date;
+mod json;
+mod json_xml;
+
+pub use json::{Fallback, parse_json};
+pub use json_xml::{FN_NAMESPACE, json_to_xml, xml_to_json};
 mod maps;
 mod nodes;
 mod numeric;
@@ -143,7 +148,9 @@ fn fn_namespace(local: &str, args: &[Sequence], cx: &dyn Context) -> Option<XdmR
                 .or_else(|| nodes::call(local, args))
                 .or_else(|| format_datetime::call(local, args))
                 .or_else(|| format_number::call(local, args))
-                .or_else(|| ietf_date::call(local, args));
+                .or_else(|| ietf_date::call(local, args))
+                .or_else(|| json::call(local, args))
+                .or_else(|| json_xml::call(local, args));
         }
     })
 }
@@ -212,7 +219,7 @@ pub(crate) fn opt_atomic(seq: &Sequence) -> XdmResult<Option<AtomicValue>> {
     Ok(v.pop())
 }
 
-fn is_stringish(a: &AtomicValue) -> bool {
+pub(crate) fn is_stringish(a: &AtomicValue) -> bool {
     matches!(
         a.type_annotation().primitive(),
         AtomicType::String | AtomicType::UntypedAtomic | AtomicType::AnyUri

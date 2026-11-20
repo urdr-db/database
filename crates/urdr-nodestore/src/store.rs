@@ -289,7 +289,10 @@ impl<F: Fs + Clone> NodeStore<F> {
                 e.parts
             )));
         }
-        let bytes: Vec<u8> = found.into_iter().flat_map(|(_, p)| p).collect();
+        let mut bytes = Vec::with_capacity(e.len);
+        for (_, p) in &found {
+            bytes.extend_from_slice(p);
+        }
         if bytes.len() != e.len {
             return Err(corrupt(format!(
                 "chunk {} of document {doc} has the wrong size",

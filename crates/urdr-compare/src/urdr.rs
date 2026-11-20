@@ -20,6 +20,12 @@ use urdr_client::{Client, Compaction, ConnectOptions, Query};
 use crate::workload::{Kind, Lookup};
 use crate::{Answer, Database, Error, string_literal};
 
+/// Urdr's accent- and case-insensitive collation (decision `fold-collation`).
+const FOLD: &str = "\"urn:urdr:collation:fold\"";
+
+/// The Czech collation for ordering prefix results.
+const CZECH: &str = "\"http://www.w3.org/2013/collation/UCA?lang=cs\"";
+
 /// A logged-in Urdr connection.
 #[derive(Debug)]
 pub struct Urdr {
@@ -97,12 +103,11 @@ impl Database for Urdr {
     }
 
     fn query_text(&self, lookup: &Lookup, count: bool) -> Option<String> {
+        let coll = string_literal(&format!("{}/{}", self.database, self.collection));
+        let v = string_literal(&lookup.value);
+        let mut prolog = String::new();
         let body = match lookup.kind {
-            Kind::Path => format!(
-                "collection({})//subEntry[@search = {}]",
-                string_literal(&format!("{}/{}", self.database, self.collection)),
-                string_literal(&lookup.value)
-            ),
+            Kind::Path => format!("collection({coll})//subEntry[@search = {v}]"),
             Kind::Fetch => format!(
                 "doc({})//entry[@search = {}]",
                 string_literal(&format!(
@@ -113,14 +118,23 @@ impl Database for Urdr {
                 )),
                 string_literal(&lookup.value)
             ),
-            // Accent- and case-insensitive matching needs the fold
-            // collation; phrase search needs FT-03.
-            Kind::Exact | Kind::Prefix | Kind::Phrase => return None,
+            // The fold collation compares accent- and case-insensitively,
+            // on the value index's folded keys (P1-34 b).
+            Kind::Exact => {
+                prolog = format!("declare default collation {FOLD};");
+                format!("collection({coll})//lemma[. = {v}]")
+            }
+            Kind::Prefix => format!(
+                "(for $l in collection({coll})//lemma[starts-with(., {v}, {FOLD})] \
+                 order by string($l) collation {CZECH} return $l)[position() le 50]"
+            ),
+            // Full-text search from XQuery comes with FT-03.
+            Kind::Phrase => return None,
         };
         Some(if count {
-            format!("count({body})")
+            format!("{prolog} count({body})")
         } else {
-            body
+            format!("{prolog} {body}")
         })
     }
 

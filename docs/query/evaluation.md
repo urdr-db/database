@@ -359,6 +359,24 @@ literal format name with a prefix (`'p:f'`) is resolved while lowering.
 Integers and decimals are formatted from their exact digits; doubles and
 floats are scaled for `%` and `‰` in their own type.
 
+`fn:parse-json` lives in `urdr-xq-functions` (`builtins::parse_json`),
+with a strict RFC 7159 parser: `liberal` accepts nothing more, and
+nesting deeper than 1000 levels is rejected (`FOJS0001`). Numbers become
+`xs:double`. A character XML cannot hold (`\u0000`, a lone surrogate)
+becomes U+FFFD, or what the `fallback` option returns for its escape; the
+evaluator handles calls with a `fallback`, because it calls the function
+item. Option values are atomized, so `<d>use-last</d>` is accepted.
+
+`fn:json-to-xml` and `fn:xml-to-json` live in `urdr-xq-functions`
+(`builtins::json_to_xml`, `builtins::xml_to_json`) and use the same
+parser. `json-to-xml` builds a document in the
+`http://www.w3.org/2005/xpath-functions` namespace, keeping numbers as
+written; `validate: true()` raises `FOJS0004`, since Urdr is not
+schema-aware. `xml-to-json` checks the representation (`FOJS0006`) and
+the escapes of `escaped` strings and keys (`FOJS0007`); with
+`indent: true()` it starts each member on a new line, indented by two
+spaces.
+
 `lower_in` lowers a module whose static context declares namespaces
 beyond the prolog (a host's or a test environment's): lowering needs them
 for `xs:QName('p:n')`, computed constructor names and decimal-format

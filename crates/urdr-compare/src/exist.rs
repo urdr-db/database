@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::workload::{Kind, Lookup, corpus_files};
-use crate::{Answer, Database, Error, string_literal};
+use crate::{Answer, Database, Error, VALUE_FOLD, string_literal};
 
 /// The Czech collation for ordering prefix results.
 const CZECH: &str = "http://www.w3.org/2013/collation/UCA?lang=cs";
@@ -204,17 +204,15 @@ impl Database for Exist {
         let coll = format!("collection({})", string_literal(&self.base()));
         let (prolog, body) = match lookup.kind {
             Kind::Exact => (
-                FOLD,
-                format!(
-                    "{coll}//lemma[ft:query(., {v})][some $t in text() satisfies local:fold($t) = {v}]"
-                ),
+                VALUE_FOLD,
+                format!("{coll}//lemma[ft:query(., {v})][local:fold-value(string(.)) = {v}]"),
             ),
             // `filter-rewrite` matches a prefix with a filter instead of
             // one clause per matching word, which Lucene caps at 1,024.
             Kind::Prefix => (
-                FOLD,
+                VALUE_FOLD,
                 format!(
-                    "(for $l in {coll}//lemma[ft:query(., {}, map {{ 'filter-rewrite': 'yes' }})][some $t in text() satisfies starts-with(local:fold($t), {v})] \
+                    "(for $l in {coll}//lemma[ft:query(., {}, map {{ 'filter-rewrite': 'yes' }})][starts-with(local:fold-value(string(.)), {v})] \
                      order by string($l) collation {} return $l)[position() le 50]",
                     string_literal(&format!("{}*", lookup.value)),
                     string_literal(CZECH)

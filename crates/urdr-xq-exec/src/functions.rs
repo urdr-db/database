@@ -320,6 +320,12 @@ pub(crate) fn builtin(
         return format_number(&args, cx, span);
     }
     if f.namespace == Namespace::Fn
+        && matches!(f.local, "parse-json" | "json-to-xml")
+        && let Some(r) = json_with_fallback(f.local, &args, cx, span)
+    {
+        return r;
+    }
+    if f.namespace == Namespace::Fn
         && let Some(r) = crate::documents::call(f.local, &args, cx, span)
     {
         return r;
@@ -403,6 +409,67 @@ fn format_number(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     };
     let s = format_number(value.first(), &picture, &format).map_err(|e| xdm_error(&e, span))?;
     Ok(vec![Item::Atomic(AtomicValue::string(s))])
+}
+
+/// `fn:parse-json` or `fn:json-to-xml` with a `fallback` function in its
+/// options, which is called for each escape that XML cannot hold. `None`
+/// when there is no fallback, so the library handles the call.
+fn json_with_fallback(
+    local: &str,
+    args: &[Vec<Item>],
+    cx: &Cx<'_>,
+    span: Span,
+) -> Option<R<Vec<Item>>> {
+    let [Item::Map(options)] = args.get(1)?.as_slice() else {
+        return None;
+    };
+    let fallback = options.get(&AtomicValue::string("fallback"))?;
+    let f = match (fallback.get(0), fallback.len()) {
+        (Some(f @ Item::Function(_)), 1) => f.clone(),
+        _ => return None,
+    };
+    let text = match atomize_all(Box::new(args[0].iter().cloned().map(Ok)), span) {
+        Ok(t) => t,
+        Err(e) => return Some(Err(e)),
+    };
+    let text = match text.as_slice() {
+        [] => return Some(Ok(Vec::new())),
+        [t] => t.as_str().unwrap_or_default().to_owned(),
+        _ => return Some(Err(type_error("parse-json takes one string", span))),
+    };
+    let mut failure: Option<DynamicError> = None;
+    let mut call = |escape: &str| -> urdr_xdm::XdmResult<String> {
+        let arg = vec![Item::Atomic(AtomicValue::string(escape))];
+        let out = apply(&f, vec![arg], cx, span)
+            .and_then(|v| atomize_all(Box::new(v.into_iter().map(Ok)), span));
+        let out = out.and_then(|v| match v.as_slice() {
+            [a] if a.as_str().is_some() => Ok(a.as_str().unwrap_or_default().to_owned()),
+            _ => Err(type_error(
+                "the fallback function must return one string",
+                span,
+            )),
+        });
+        match out {
+            Ok(s) => Ok(s),
+            Err(e) => {
+                failure = Some(e);
+                Err(urdr_xdm::XdmError::new(
+                    "FOER0000",
+                    "the fallback function failed",
+                ))
+            }
+        }
+    };
+    let r = if local == "parse-json" {
+        urdr_xq_functions::builtins::parse_json(&text, Some(options), Some(&mut call))
+    } else {
+        urdr_xq_functions::builtins::json_to_xml(&text, Some(options), Some(&mut call))
+    };
+    Some(match (r, failure) {
+        (_, Some(e)) => Err(e),
+        (Ok(v), None) => Ok(v.iter().cloned().collect()),
+        (Err(e), None) => Err(xdm_error(&e, span)),
+    })
 }
 
 /// `fn:error`: an error with any QName as its code (`err:FOER0000` by
