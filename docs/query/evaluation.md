@@ -319,7 +319,7 @@ functions (`abs`, `floor`, `ceiling`, `round`, `round-half-to-even`,
 `number`) and the `math` namespace; and `name`, `local-name`,
 `namespace-uri`, `node-name`, `root` and `has-children`. Only the Unicode
 codepoint collation is accepted (`FOCH0002` otherwise). Any other
-function raises `urdr:NIMP0001`, as does partial application.
+function raises `urdr:NIMP0001`.
 
 ### Declared functions and function items
 
@@ -348,6 +348,12 @@ The built-ins that take functions (`for-each`, `filter`, `fold-left`,
 `function-name`, `function-arity`) are evaluated by the evaluator itself,
 since they call back into it. `function(T) as R` type tests check the
 arity only so far.
+
+A call with placeholders (`substring(?, 2)`, `$f(?, 10)`,
+`$x => f(?)`) is a partial application (`PartialApply`): its arguments are
+evaluated at once and give a new function item whose parameters are the
+placeholders, in order. Calling it fills them in and calls the original
+function, map or array.
 
 ### Maps and arrays
 

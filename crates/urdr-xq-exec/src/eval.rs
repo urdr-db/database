@@ -419,6 +419,12 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
         OpKind::DynamicCall { function, args } => {
             result(crate::functions::dynamic_call(function, args, &cx, span))
         }
+        OpKind::PartialApply { function, args } => {
+            match crate::functions::partial(function, args, &cx, span) {
+                Ok(f) => one(f),
+                Err(e) => fail(e),
+            }
+        }
         OpKind::ElementConstructor { .. }
         | OpKind::AttributeConstructor { .. }
         | OpKind::DocumentConstructor { .. }
