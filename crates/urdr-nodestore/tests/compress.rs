@@ -1,6 +1,6 @@
-//! Compressed chunks (decision 80): a chunk is stored as an LZ4 block when
-//! that makes it smaller, read back exactly, partially or whole, and a
-//! damaged one is reported as corruption, not a panic.
+//! Compressed chunks (decision `chunk-compression`): a chunk is stored as
+//! an LZ4 block when that makes it smaller, read back exactly, partially
+//! or whole, and a damaged one is reported as corruption, not a panic.
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use std::path::Path;

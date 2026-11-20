@@ -14,7 +14,8 @@
 //! | `nodes.chunks` | document ID (8) + chunk ID (4) + part (2), big-endian | part bytes |
 //!
 //! A chunk is compressed as one LZ4 block when that makes it smaller
-//! (decision 80); its directory entry then has the fourth field.
+//! (decision `chunk-compression`); its directory entry then has the
+//! fourth field.
 //!
 //! Both are versioned trees, so a document is stored, replaced and deleted
 //! inside a transaction. Because directory keys are the chunk's *last*

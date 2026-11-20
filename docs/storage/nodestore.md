@@ -37,9 +37,9 @@ at most 960 bytes (Martin's choice over a new chunk page type).
 | `nodes.chunks` | document ID + chunk ID + part number | part bytes |
 | `nodes.names` (not versioned) | name, or name ID | name ID, or name |
 
-**Compression** (decision 80). A chunk is compressed as one LZ4 block
-(the `lz4_flex` crate, safe Rust) before it is cut into parts, when that
-makes it smaller; its directory entry then also holds the size before
+**Compression** (decision `chunk-compression`). A chunk is compressed as
+one LZ4 block (the `lz4_flex` crate, safe Rust) before it is cut into
+parts, when that makes it smaller; its directory entry then also holds the size before
 compression, and reading decompresses it. Dictionary text squeezes to
 less than half: in the 10 MB dictionary benchmark documents went from
 1.23 to 0.57 times the XML size, and lookups that read documents got
