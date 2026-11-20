@@ -13,7 +13,9 @@
 //! catalog. Declared range indexes (P1-14c) are defined per collection and
 //! maintained here in the same transaction as the documents; their key
 //! expressions run through a [`KeyEvaluator`] that the engine supplies
-//! with [`Catalog::set_key_evaluator`].
+//! with [`Catalog::set_key_evaluator`]. Full-text indexes (FT-02) are
+//! declared per collection the same way and kept up to date in the same
+//! transaction.
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
@@ -23,6 +25,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use urdr_bufmgr::btree::BTree;
+use urdr_fulltext::{FullTextDef, FullTextHandle, FullTextIndex};
 use urdr_index::{
     IndexError, KeyEvaluator, PathIndex, RangeIndex, RangeIndexDef, RangeIndexHandle,
     SimpleKeyEvaluator, ValueIndex,
@@ -174,6 +177,7 @@ pub struct DocumentInfo {
 const COLL: u8 = b'C';
 const DOC: u8 = b'D';
 const INDEX: u8 = b'X';
+const FULLTEXT: u8 = b'T';
 const BLOB_PART: usize = 960;
 const ID_STEP: u64 = 1024;
 
@@ -206,6 +210,53 @@ fn index_key(coll: u64, name: &str) -> Vec<u8> {
     let mut k = index_prefix(coll);
     k.extend_from_slice(name.as_bytes());
     k
+}
+
+fn fulltext_prefix(coll: u64) -> Vec<u8> {
+    let mut k = vec![FULLTEXT];
+    k.extend_from_slice(&coll.to_be_bytes());
+    k
+}
+
+fn fulltext_key(coll: u64, name: &str) -> Vec<u8> {
+    let mut k = fulltext_prefix(coll);
+    k.extend_from_slice(name.as_bytes());
+    k
+}
+
+/// A full-text index of a collection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FullTextInfo {
+    /// The collection's ID.
+    pub collection: u64,
+    /// Its name within the collection.
+    pub name: String,
+    /// Its ID, which keys its entries.
+    pub id: u64,
+    /// What it indexes.
+    pub def: FullTextDef,
+}
+
+impl FullTextInfo {
+    fn encode(&self) -> Vec<u8> {
+        let mut v = self.id.to_le_bytes().to_vec();
+        v.extend_from_slice(&self.def.encode());
+        v
+    }
+
+    fn decode(collection: u64, name: String, v: &[u8]) -> Result<Self> {
+        if v.len() < 8 {
+            return Err(corrupt("short full-text index entry"));
+        }
+        let mut id = [0u8; 8];
+        id.copy_from_slice(&v[..8]);
+        Ok(Self {
+            collection,
+            name,
+            id: u64::from_le_bytes(id),
+            def: FullTextDef::decode(&v[8..])?,
+        })
+    }
 }
 
 /// A declared range index of a collection.
@@ -364,6 +415,9 @@ pub struct Catalog<F: Fs + Clone> {
     evaluator: RefCell<Rc<dyn KeyEvaluator>>,
     /// Prepared range indexes by ID (definitions never change under an ID).
     handles: RefCell<HashMap<u64, Rc<RangeIndexHandle>>>,
+    fulltext: FullTextIndex<F>,
+    /// Prepared full-text indexes by ID.
+    ft_handles: RefCell<HashMap<u64, Rc<FullTextHandle>>>,
     clock: Rc<dyn WallClock>,
     ids: BTree,
     next_id: Cell<u64>,
@@ -399,6 +453,8 @@ impl<F: Fs + Clone> Catalog<F> {
             ranges: RangeIndex::open(db).await?,
             evaluator: RefCell::new(Rc::new(SimpleKeyEvaluator)),
             handles: RefCell::new(HashMap::new()),
+            fulltext: FullTextIndex::open(db).await?,
+            ft_handles: RefCell::new(HashMap::new()),
             clock,
             ids,
             // IDs below the logged bound may have been used before a crash.
@@ -409,7 +465,154 @@ impl<F: Fs + Clone> Catalog<F> {
         cat.refresh_paths().await?;
         cat.refresh_values().await?;
         cat.refresh_ranges().await?;
+        cat.refresh_fulltext().await?;
         Ok(cat)
+    }
+
+    /// Rebuilds every full-text index in one transaction when its entries
+    /// were built with another fold, analyzer or layout version. A new
+    /// database only records the versions.
+    async fn refresh_fulltext(&self) -> Result<()> {
+        if self.fulltext.is_current(&self.db.snapshot()).await? {
+            return Ok(());
+        }
+        let txn = self.db.begin().await?;
+        let s = txn.snapshot().clone();
+        for c in self.collections(&s).await? {
+            for i in self.fulltexts_of(&s, c.id).await? {
+                self.fulltext.clear(&txn, i.id).await?;
+                self.build_fulltext(&txn, &c, &i).await?;
+            }
+        }
+        self.fulltext.mark_current(&txn).await?;
+        txn.commit().await?;
+        Ok(())
+    }
+
+    /// The full-text indexes.
+    pub fn fulltext(&self) -> &FullTextIndex<F> {
+        &self.fulltext
+    }
+
+    /// The prepared form of full-text index `index`, for
+    /// [`FullTextIndex::search`].
+    pub fn fulltext_handle(&self, index: &FullTextInfo) -> Result<Rc<FullTextHandle>> {
+        if let Some(h) = self.ft_handles.borrow().get(&index.id) {
+            return Ok(h.clone());
+        }
+        let h = Rc::new(FullTextHandle::new(index.id, index.def.clone())?);
+        self.ft_handles.borrow_mut().insert(index.id, h.clone());
+        Ok(h)
+    }
+
+    async fn build_fulltext(
+        &self,
+        txn: &Txn<F>,
+        coll: &CollectionInfo,
+        index: &FullTextInfo,
+    ) -> Result<()> {
+        let h = self.fulltext_handle(index)?;
+        let s = txn.snapshot().clone();
+        for d in self.documents(&s, &coll.name).await? {
+            if d.kind != DocumentKind::Xml {
+                continue;
+            }
+            if let Some(doc) = self.nodes.read(&s, d.id).await? {
+                self.fulltext.add(txn, &h, &self.paths, &doc).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Declares full-text index `name` on `collection` and builds it for
+    /// the documents already there, in `txn`. Fails when the definition
+    /// has no unit path or the name is taken.
+    pub async fn create_fulltext_index(
+        &self,
+        txn: &Txn<F>,
+        collection: &str,
+        name: &str,
+        def: FullTextDef,
+    ) -> Result<FullTextInfo> {
+        check_name(name, false)?;
+        let coll = self.need_collection(txn.snapshot(), collection).await?;
+        let key = fulltext_key(coll.id, name);
+        if self
+            .meta
+            .get(&self.db, txn.snapshot(), &key)
+            .await?
+            .is_some()
+        {
+            return Err(CatalogError::Exists(format!("full-text index {name}")));
+        }
+        def.check()?;
+        let info = FullTextInfo {
+            collection: coll.id,
+            name: name.to_owned(),
+            id: self.new_id().await?,
+            def,
+        };
+        self.build_fulltext(txn, &coll, &info).await?;
+        self.meta.put(txn, &key, &info.encode()).await?;
+        Ok(info)
+    }
+
+    /// Removes full-text index `name` of `collection` and its entries.
+    pub async fn drop_fulltext_index(
+        &self,
+        txn: &Txn<F>,
+        collection: &str,
+        name: &str,
+    ) -> Result<()> {
+        let coll = self.need_collection(txn.snapshot(), collection).await?;
+        let info = self
+            .fulltext_index(txn.snapshot(), collection, name)
+            .await?
+            .ok_or_else(|| CatalogError::NotFound(format!("full-text index {name}")))?;
+        self.fulltext.clear(txn, info.id).await?;
+        self.meta.delete(txn, &fulltext_key(coll.id, name)).await?;
+        Ok(())
+    }
+
+    /// Full-text index `name` of `collection`.
+    pub async fn fulltext_index(
+        &self,
+        snapshot: &Snapshot,
+        collection: &str,
+        name: &str,
+    ) -> Result<Option<FullTextInfo>> {
+        let Some(c) = self.collection(snapshot, collection).await? else {
+            return Ok(None);
+        };
+        match self
+            .meta
+            .get(&self.db, snapshot, &fulltext_key(c.id, name))
+            .await?
+        {
+            Some(v) => Ok(Some(FullTextInfo::decode(c.id, name.to_owned(), &v)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Every full-text index of `collection`, by name.
+    pub async fn fulltext_indexes(
+        &self,
+        snapshot: &Snapshot,
+        collection: &str,
+    ) -> Result<Vec<FullTextInfo>> {
+        let c = self.need_collection(snapshot, collection).await?;
+        self.fulltexts_of(snapshot, c.id).await
+    }
+
+    async fn fulltexts_of(&self, snapshot: &Snapshot, coll: u64) -> Result<Vec<FullTextInfo>> {
+        let prefix = fulltext_prefix(coll);
+        let mut out = Vec::new();
+        for (k, v) in self.meta.prefix(&self.db, snapshot, &prefix).await? {
+            let name = String::from_utf8(k[prefix.len()..].to_vec())
+                .map_err(|_| corrupt("name is not UTF-8"))?;
+            out.push(FullTextInfo::decode(coll, name, &v)?);
+        }
+        Ok(out)
     }
 
     /// Rebuilds every declared index in one transaction when collated keys
@@ -729,6 +932,12 @@ impl<F: Fs + Clone> Catalog<F> {
             self.ranges.clear(txn, i.id).await?;
             self.meta.delete(txn, &index_key(info.id, &i.name)).await?;
         }
+        for i in self.fulltexts_of(txn.snapshot(), info.id).await? {
+            self.fulltext.clear(txn, i.id).await?;
+            self.meta
+                .delete(txn, &fulltext_key(info.id, &i.name))
+                .await?;
+        }
         self.meta.delete(txn, &coll_key(name)).await?;
         Ok(())
     }
@@ -784,6 +993,10 @@ impl<F: Fs + Clone> Catalog<F> {
                                 .remove(txn, &h, &*eval, &self.paths, &doc)
                                 .await?;
                         }
+                    }
+                    for i in &self.fulltexts_of(txn.snapshot(), d.collection).await? {
+                        let h = self.fulltext_handle(i)?;
+                        self.fulltext.remove(txn, &h, &self.paths, &doc).await?;
                     }
                     self.values.remove(txn, &self.paths, &doc).await?;
                     self.paths.remove(txn, &doc).await?;
@@ -843,6 +1056,10 @@ impl<F: Fs + Clone> Catalog<F> {
         self.paths.add(txn, &doc).await?;
         if coll.settings.path_index {
             self.values.add(txn, &self.paths, &doc).await?;
+        }
+        for i in &self.fulltexts_of(txn.snapshot(), coll.id).await? {
+            let h = self.fulltext_handle(i)?;
+            self.fulltext.add(txn, &h, &self.paths, &doc).await?;
         }
         let indexes = self.indexes_of(txn.snapshot(), coll.id).await?;
         if !indexes.is_empty() {

@@ -558,6 +558,26 @@ impl<F: Fs + Clone> PathIndex<F> {
         Ok(out.into_iter().collect())
     }
 
+    /// The labels of the nodes of `doc` whose paths match any of
+    /// `targets`, in document order. Used by indexes that pick nodes by
+    /// path, such as the full-text index's units.
+    pub async fn nodes_matching(
+        &self,
+        doc: &StoredDocument,
+        targets: &[Vec<Step>],
+    ) -> Result<Vec<OrdPath>> {
+        let postings = self.postings_of(doc).await?;
+        let mut ids: HashSet<PathId> = HashSet::new();
+        for t in targets {
+            ids.extend(self.match_paths(t));
+        }
+        Ok(postings
+            .into_iter()
+            .filter(|(p, _)| ids.contains(p))
+            .map(|(_, l)| l)
+            .collect())
+    }
+
     /// The nodes matching `steps`, as `snapshot` sees them.
     pub async fn find(
         &self,

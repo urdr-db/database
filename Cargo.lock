@@ -2266,6 +2266,7 @@ dependencies = [
  "serde_json",
  "urdr-bufmgr",
  "urdr-catalog",
+ "urdr-fulltext",
  "urdr-index",
  "urdr-io",
  "urdr-storage-api",
@@ -2296,6 +2297,7 @@ dependencies = [
  "proptest",
  "urdr-bufmgr",
  "urdr-collation",
+ "urdr-fulltext",
  "urdr-index",
  "urdr-io",
  "urdr-nodestore",
@@ -2378,6 +2380,11 @@ dependencies = [
  "proptest",
  "unicode-segmentation",
  "urdr-collation",
+ "urdr-index",
+ "urdr-io",
+ "urdr-nodestore",
+ "urdr-txn",
+ "urdr-xdm",
  "urdr-xml-parse",
 ]
 
