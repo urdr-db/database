@@ -26,6 +26,10 @@ struct Links {
     next_attr: Option<u32>,
 }
 
+/// An element (or the document node) whose children are being linked:
+/// its label's bytes, node index, last child and last attribute.
+type Open<'a> = (&'a [u8], u32, Option<u32>, Option<u32>);
+
 /// A stored document, decoded. Node keys are positions in document order.
 #[derive(Debug)]
 pub struct StoredDocument {
@@ -44,23 +48,19 @@ impl StoredDocument {
         records: Vec<Record>,
         names: HashMap<u32, Arc<Name>>,
     ) -> Result<Self> {
-        let mut nodes: Vec<Links> = Vec::new();
+        let mut nodes: Vec<Links> = Vec::with_capacity(records.len());
         // Open ancestors: (label, node index, last child, last attribute).
-        let mut stack: Vec<(OrdPath, u32, Option<u32>, Option<u32>)> = Vec::new();
+        let mut stack: Vec<Open<'_>> = Vec::new();
+        let mut prev: Option<&OrdPath> = None;
         for (i, r) in records.iter().enumerate() {
             let Some(label) = &r.label else { continue };
             let idx = u32::try_from(nodes.len()).map_err(|_| corrupt("too many nodes"))?;
-            if let Some(last) = nodes.last() {
-                let prev = records[last.rec].label.as_ref();
-                if prev.is_some_and(|p| p >= label) {
-                    return Err(corrupt("labels out of document order"));
-                }
+            if prev.is_some_and(|p| p >= label) {
+                return Err(corrupt("labels out of document order"));
             }
-            let parent_label = label.parent();
-            while stack
-                .last()
-                .is_some_and(|(l, ..)| Some(l) != parent_label.as_ref())
-            {
+            prev = Some(label);
+            let parent_label = label.parent_len().map(|n| &label.as_bytes()[..n]);
+            while stack.last().is_some_and(|(l, ..)| Some(*l) != parent_label) {
                 stack.pop();
             }
             let mut links = Links {
@@ -89,7 +89,7 @@ impl StoredDocument {
             }
             nodes.push(links);
             if matches!(r.body, Body::Document | Body::Element { .. }) {
-                stack.push((label.clone(), idx, None, None));
+                stack.push((label.as_bytes(), idx, None, None));
             }
         }
         if nodes.is_empty() {

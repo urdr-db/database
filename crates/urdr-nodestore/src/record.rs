@@ -281,7 +281,11 @@ pub(crate) fn encode(rec: &Record, prev: Option<&OrdPath>, out: &mut Vec<u8>) {
 pub(crate) struct Reader<'a> {
     b: &'a [u8],
     at: usize,
-    prev: Option<OrdPath>,
+    /// The previous label's bytes, which the next label is written
+    /// relative to; `None` before the first label. Kept as a buffer that
+    /// each label is built in, so reading a label allocates only the
+    /// label itself.
+    prev: Option<Vec<u8>>,
 }
 
 impl<'a> Reader<'a> {
@@ -399,18 +403,18 @@ impl<'a> Reader<'a> {
         } else {
             let shared = self.len()?;
             let n = self.len()?;
-            let mut l = match &self.prev {
-                Some(p) => p
-                    .as_bytes()
-                    .get(..shared)
-                    .ok_or_else(|| corrupt("label shares more than its predecessor"))?
-                    .to_vec(),
-                None if shared == 0 => Vec::new(),
+            let rest = self.bytes(n)?;
+            let l = match &mut self.prev {
+                Some(p) if shared <= p.len() => {
+                    p.truncate(shared);
+                    p
+                }
+                Some(_) => return Err(corrupt("label shares more than its predecessor")),
+                None if shared == 0 => self.prev.insert(Vec::new()),
                 None => return Err(corrupt("first label of a chunk shares a prefix")),
             };
-            l.extend_from_slice(self.bytes(n)?);
-            let label = OrdPath::from_bytes(&l).map_err(|e| corrupt(format!("bad label: {e}")))?;
-            self.prev = Some(label.clone());
+            l.extend_from_slice(rest);
+            let label = OrdPath::from_bytes(l).map_err(|e| corrupt(format!("bad label: {e}")))?;
             Some(label)
         };
         let body = match kind {
