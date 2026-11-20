@@ -279,6 +279,7 @@ impl<F: Fs + Clone> Database<F> {
         }
         drop(snapshot);
         copy.checkpoint().await?;
+        copy.trees().buffers().backend().trim().await?;
         stats.pages_after = copy.trees().buffers().backend().page_count();
         let mut names = vec![DATA_FILE.to_owned()];
         names.extend(Wal::file_names(fs, target).await?);

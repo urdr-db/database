@@ -403,6 +403,28 @@ impl<F: Fs> PageStore<F> {
         self.header.checksum
     }
 
+    /// Shortens the file to the pages below the high-water mark, giving
+    /// back the room that growing in steps reserved ahead. No page above the
+    /// mark has ever been written, so nothing is lost; a crash during the
+    /// trim leaves the file at either length, and both open. Compaction
+    /// calls it on the finished copy.
+    pub async fn trim(&self) -> Result<()> {
+        let (len, current) = {
+            let inner = lock(&self.inner);
+            (inner.page_count() * PAGE_SIZE as u64, inner.file_len)
+        };
+        if len >= current {
+            return Ok(());
+        }
+        self.file.set_len(len).await?;
+        self.file.sync_data().await?;
+        let mut inner = lock(&self.inner);
+        if inner.file_len == current {
+            inner.file_len = len;
+        }
+        Ok(())
+    }
+
     /// Grows the file so that page `id` lies inside it.
     async fn ensure_len(&self, id: PageId) -> Result<()> {
         let needed = offset(id)? + PAGE_SIZE as u64;

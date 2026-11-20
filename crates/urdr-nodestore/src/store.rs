@@ -10,8 +10,12 @@
 //!
 //! | Tree | Key | Value |
 //! | --- | --- | --- |
-//! | `nodes.dir` | document ID (8, big-endian) + label of the chunk's last labeled record, or `0xFF` for the last chunk | chunk ID (4), parts (2), bytes (4) |
+//! | `nodes.dir` | document ID (8, big-endian) + label of the chunk's last labeled record, or `0xFF` for the last chunk | chunk ID (4), parts (2), stored bytes (4), and for a compressed chunk its bytes before compression (4) |
 //! | `nodes.chunks` | document ID (8) + chunk ID (4) + part (2), big-endian | part bytes |
+//!
+//! A chunk is compressed as one LZ4 block when that makes it smaller
+//! (decision `chunk-compression`); its directory entry then has the
+//! fourth field.
 //!
 //! Both are versioned trees, so a document is stored, replaced and deleted
 //! inside a transaction. Because directory keys are the chunk's *last*
@@ -54,6 +58,8 @@ pub struct DocStats {
     pub chunks: usize,
     /// Encoded bytes.
     pub bytes: usize,
+    /// Bytes stored, after compression.
+    pub stored: usize,
 }
 
 /// One entry of a document's chunk directory.
@@ -62,7 +68,10 @@ struct DirEntry {
     end: Vec<u8>,
     chunk: u32,
     parts: u16,
+    /// Bytes stored in the parts.
     len: usize,
+    /// Bytes before compression, for a compressed chunk.
+    raw: Option<usize>,
 }
 
 /// The node store of one database.
@@ -158,7 +167,8 @@ impl<F: Fs + Clone> NodeStore<F> {
             let last = i + 1 == records.len();
             if last || (chunk.len() >= CHUNK_TARGET && r.label.is_some()) {
                 let end = if last { None } else { prev.clone() };
-                self.write_chunk(txn, doc, chunk_id, end.as_ref(), &chunk)
+                stats.stored += self
+                    .write_chunk(txn, doc, chunk_id, end.as_ref(), &chunk)
                     .await?;
                 stats.chunks += 1;
                 stats.bytes += chunk.len();
@@ -173,6 +183,8 @@ impl<F: Fs + Clone> NodeStore<F> {
         Ok((stats, StoredDocument::new(doc, records, names)?))
     }
 
+    /// Writes one chunk, compressed when that makes it smaller; returns
+    /// the bytes stored.
     async fn write_chunk(
         &self,
         txn: &Txn<F>,
@@ -180,25 +192,35 @@ impl<F: Fs + Clone> NodeStore<F> {
         chunk: u32,
         last: Option<&OrdPath>,
         bytes: &[u8],
-    ) -> Result<()> {
-        let parts = bytes.chunks(PART_SIZE).count();
+    ) -> Result<usize> {
+        let packed = lz4_flex::block::compress(bytes);
+        let (stored, raw) = if packed.len() < bytes.len() {
+            (&packed[..], Some(bytes.len()))
+        } else {
+            (bytes, None)
+        };
+        let parts = stored.chunks(PART_SIZE).count();
         let parts16 = u16::try_from(parts).map_err(|_| corrupt("chunk has too many parts"))?;
+        let len = |n: usize| u32::try_from(n).map_err(|_| corrupt("chunk too large"));
         let mut dir_key = doc_key(doc).to_vec();
         match last {
             Some(l) => dir_key.extend_from_slice(l.as_bytes()),
             None => dir_key.push(AFTER_ALL),
         }
-        let mut v = Vec::with_capacity(10);
+        let mut v = Vec::with_capacity(14);
         v.extend_from_slice(&chunk.to_le_bytes());
         v.extend_from_slice(&parts16.to_le_bytes());
-        v.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        v.extend_from_slice(&len(stored.len())?.to_le_bytes());
+        if let Some(raw) = raw {
+            v.extend_from_slice(&len(raw)?.to_le_bytes());
+        }
         self.dir.put(txn, &dir_key, &v).await?;
-        for (i, part) in bytes.chunks(PART_SIZE).enumerate() {
+        for (i, part) in stored.chunks(PART_SIZE).enumerate() {
             self.chunks
                 .put(txn, &part_key(doc, chunk, i as u16), part)
                 .await?;
         }
-        Ok(())
+        Ok(stored.len())
     }
 
     /// Deletes document `doc`; returns whether `txn` saw it.
@@ -234,14 +256,17 @@ impl<F: Fs + Clone> NodeStore<F> {
         let dir = self.dir.prefix(&self.db, snapshot, &prefix).await?;
         dir.into_iter()
             .map(|(k, v)| {
-                if v.len() != 10 {
-                    return Err(corrupt("chunk directory entry is not 10 bytes"));
-                }
+                let raw = match v.len() {
+                    10 => None,
+                    14 => Some(u32::from_le_bytes([v[10], v[11], v[12], v[13]]) as usize),
+                    _ => return Err(corrupt("chunk directory entry is not 10 or 14 bytes")),
+                };
                 Ok(DirEntry {
                     end: k[prefix.len()..].to_vec(),
                     chunk: u32::from_le_bytes([v[0], v[1], v[2], v[3]]),
                     parts: u16::from_le_bytes([v[4], v[5]]),
                     len: u32::from_le_bytes([v[6], v[7], v[8], v[9]]) as usize,
+                    raw,
                 })
             })
             .collect()
@@ -268,6 +293,21 @@ impl<F: Fs + Clone> NodeStore<F> {
         if bytes.len() != e.len {
             return Err(corrupt(format!(
                 "chunk {} of document {doc} has the wrong size",
+                e.chunk
+            )));
+        }
+        let bytes = match e.raw {
+            None => bytes,
+            Some(raw) => lz4_flex::block::decompress(&bytes, raw).map_err(|err| {
+                corrupt(format!(
+                    "chunk {} of document {doc} does not decompress: {err}",
+                    e.chunk
+                ))
+            })?,
+        };
+        if e.raw.is_some_and(|raw| raw != bytes.len()) {
+            return Err(corrupt(format!(
+                "chunk {} of document {doc} decompresses to the wrong size",
                 e.chunk
             )));
         }

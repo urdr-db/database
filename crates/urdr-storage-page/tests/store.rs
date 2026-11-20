@@ -101,6 +101,45 @@ fn file_grows_in_steps() {
 }
 
 #[test]
+fn trim_gives_back_the_room_grown_ahead() {
+    let (sim, fs) = sim();
+    sim.handle()
+        .block_on(async {
+            let store = PageStore::create(&fs, Path::new(PATH), DB).await.unwrap();
+            let disk = fs.disk();
+            let mut ids = Vec::new();
+            for n in 0..300u32 {
+                let id = store.allocate_page().await.unwrap();
+                store.write_page(id, &mut page(n as u8)).await.unwrap();
+                ids.push(id);
+            }
+            store.sync().await.unwrap();
+            let used = store.page_count() * PAGE_SIZE as u64;
+            assert!(disk.len(PATH).unwrap() > used);
+            store.trim().await.unwrap();
+            assert_eq!(disk.len(PATH).unwrap(), used);
+            // Trimming again changes nothing; the file grows again when needed.
+            store.trim().await.unwrap();
+            assert_eq!(disk.len(PATH).unwrap(), used);
+            let id = store.allocate_page().await.unwrap();
+            store.write_page(id, &mut page(7)).await.unwrap();
+            store.sync().await.unwrap();
+            assert!(disk.len(PATH).unwrap() > used);
+            drop(store);
+
+            let store = PageStore::open(&fs, Path::new(PATH)).await.unwrap();
+            let mut buf = PageBuf::zeroed();
+            for (n, id) in ids.iter().enumerate() {
+                store.read_page(*id, &mut buf).await.unwrap();
+                assert_eq!(buf.payload()[0], n as u8);
+            }
+            store.read_page(id, &mut buf).await.unwrap();
+            assert_eq!(buf.payload()[0], 7);
+        })
+        .unwrap();
+}
+
+#[test]
 fn opening_a_damaged_or_foreign_file_fails() {
     let (sim, fs) = sim();
     sim.handle()

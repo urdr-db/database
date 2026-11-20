@@ -33,9 +33,19 @@ at most 960 bytes (Martin's choice over a new chunk page type).
 
 | Tree | Key | Value |
 | --- | --- | --- |
-| `nodes.dir` | document ID + label of the chunk's last labeled record (`0xFF` for the last chunk) | chunk ID, part count, size |
+| `nodes.dir` | document ID + label of the chunk's last labeled record (`0xFF` for the last chunk) | chunk ID, part count, stored size, and the size before compression for a compressed chunk |
 | `nodes.chunks` | document ID + chunk ID + part number | part bytes |
 | `nodes.names` (not versioned) | name, or name ID | name ID, or name |
+
+**Compression** (decision `chunk-compression`). A chunk is compressed as
+one LZ4 block (the `lz4_flex` crate, safe Rust) before it is cut into
+parts, when that makes it smaller; its directory entry then also holds the size before
+compression, and reading decompresses it. Dictionary text squeezes to
+less than half: in the 10 MB dictionary benchmark documents went from
+1.23 to 0.57 times the XML size, and lookups that read documents got
+slightly faster, since fewer pages are read. Chunks that would not shrink
+are stored as they are, and their entries keep the old form, so both
+kinds can sit side by side.
 
 Both chunk trees are versioned (`urdr-txn`), so storing, replacing and
 deleting a document is transactional. The chunk holding a label is the

@@ -64,6 +64,13 @@ The file grows when a page beyond its end is written, by at least 1 MiB
 and by one eighth of its size, up to 64 MiB at a time. Growing in steps
 keeps the file in few extents and makes `set_len` rare.
 
+`PageStore::trim` gives that room back: it shortens the file to the pages
+below the high-water mark, which have never been written beyond. Compaction
+calls it on the finished copy, so a compacted database holds no room
+reserved ahead (in the 10 MB test dictionary that room was a tenth of the
+data file). A crash during the trim leaves the file at either length, and
+both open.
+
 ## Durability and crash safety
 
 `write_page` writes the page at once. `sync` writes the changed map pages

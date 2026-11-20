@@ -35,7 +35,10 @@ renamed over `wal.ctl`, then the directory is synced.
 Each segment starts with a 4096-byte header block: magic `URDRWAL\n`,
 format version (1), database ID, segment size and segment index, with a
 CRC-32C over bytes 0..60 stored at 60..64. The default segment size is
-64 MiB; it must be a multiple of 4096 and at least 64 KiB.
+16 MiB, like PostgreSQL's: after a checkpoint one segment is left, so this is
+the log's size at rest. It must be a multiple of 4096 and at least 64 KiB.
+A database keeps the segment size it was created with; compaction writes
+the copy with the size it is given.
 
 ## LSNs
 
