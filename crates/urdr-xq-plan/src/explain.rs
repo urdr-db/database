@@ -313,6 +313,15 @@ fn clause(c: &Clause, depth: usize, out: &mut String) {
             write(e, depth + 1, out);
         }
         Clause::Count(v) => line(&format!("Count {}", v.name)),
+        Clause::Window(w) => {
+            let kind = if w.tumbling { "Tumbling" } else { "Sliding" };
+            line(&format!("{kind}Window {}", w.var.name));
+            write(&w.input, depth + 1, out);
+            write(&w.start.when, depth + 1, out);
+            if let Some((_, e)) = &w.end {
+                write(&e.when, depth + 1, out);
+            }
+        }
         Clause::OrderBy { specs, .. } => {
             line("OrderBy");
             for s in specs {

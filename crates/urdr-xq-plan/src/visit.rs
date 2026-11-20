@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::{
     Catch, Clause, InlineFunction, LookupKey, NodeName, Op, OpKind, OrderSpec, TypeCase,
-    UserFunction, VarSource,
+    UserFunction, VarSource, Window, WindowCondition,
 };
 
 fn name_op(name: &NodeName) -> Option<&Op> {
@@ -166,6 +166,11 @@ fn clause_children(c: &Clause) -> Vec<&Op> {
     match c {
         Clause::For { input: e, .. } | Clause::Let { value: e, .. } | Clause::Where(e) => vec![e],
         Clause::OrderBy { specs, .. } => specs.iter().map(|s| &s.key).collect(),
+        Clause::Window(w) => {
+            let mut out = vec![&w.input, &w.start.when];
+            out.extend(w.end.iter().map(|(_, e)| &e.when));
+            out
+        }
         Clause::Count(_) | Clause::GroupBy { .. } => Vec::new(),
     }
 }
@@ -423,6 +428,35 @@ fn map_clause(c: Clause, f: &mut impl FnMut(Op) -> Op) -> Clause {
             value: f(value),
         },
         Clause::Where(e) => Clause::Where(f(e)),
+        Clause::Window(w) => {
+            let Window {
+                tumbling,
+                var,
+                ty,
+                input,
+                start,
+                end,
+            } = *w;
+            Clause::Window(Box::new(Window {
+                tumbling,
+                var,
+                ty,
+                input: f(input),
+                start: WindowCondition {
+                    when: f(start.when),
+                    ..start
+                },
+                end: end.map(|(only, e)| {
+                    (
+                        only,
+                        WindowCondition {
+                            when: f(e.when),
+                            ..e
+                        },
+                    )
+                }),
+            }))
+        }
         Clause::OrderBy { stable, specs } => Clause::OrderBy {
             stable,
             specs: specs

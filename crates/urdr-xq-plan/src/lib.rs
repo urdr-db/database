@@ -29,7 +29,7 @@
 //! [`explain`] writes a plan as indented text.
 //!
 //! Lowering covers paths, comparisons, variables (global and local), FLWOR
-//! expressions without window clauses, conditionals, quantifiers,
+//! expressions (window clauses included), conditionals, quantifiers,
 //! arithmetic, sequence, set and node operators, type expressions,
 //! `switch`, `typeswitch`, `try`/`catch`, function calls and items, maps,
 //! arrays and node constructors. Everything else is reported
@@ -640,6 +640,8 @@ pub enum Clause {
         /// The sort keys, most significant first.
         specs: Vec<OrderSpec>,
     },
+    /// `for tumbling window` or `for sliding window`.
+    Window(Box<Window>),
     /// `group by`: grouping keys are local variables bound just before
     /// (`group by $k := e` is lowered to `let $k := e group by $k`).
     GroupBy {
@@ -649,6 +651,38 @@ pub enum Clause {
         /// each holds the concatenation of its values in the group.
         others: Vec<LocalVar>,
     },
+}
+
+/// A window clause.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Window {
+    /// `tumbling` rather than `sliding`.
+    pub tumbling: bool,
+    /// The window variable.
+    pub var: LocalVar,
+    /// Its declared type.
+    pub ty: Option<SeqType>,
+    /// The sequence the windows are taken from.
+    pub input: Op,
+    /// The start condition.
+    pub start: WindowCondition,
+    /// The end condition, and whether it is `only end`.
+    pub end: Option<(bool, WindowCondition)>,
+}
+
+/// The start or end condition of a window clause.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowCondition {
+    /// The current-item variable.
+    pub current: Option<LocalVar>,
+    /// `at $pos`.
+    pub position: Option<LocalVar>,
+    /// `previous $prev`.
+    pub previous: Option<LocalVar>,
+    /// `next $next`.
+    pub next: Option<LocalVar>,
+    /// The `when` expression.
+    pub when: Op,
 }
 
 /// One `order by` key.
