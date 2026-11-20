@@ -21,6 +21,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # Debug and test builds keep only file and line numbers (enough for
+  # backtraces), not full debugger info: faster linking, and a target
+  # directory about 40% smaller, so the cache saves and restores faster.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   # Decides whether anything besides documentation changed. Jobs that build
@@ -121,10 +125,17 @@ jobs:
           key: qt3-${{ hashFiles('crates/urdr-qt3-runner/qt3-commit.txt') }}
       - name: Fetch QT3 suite
         run: bash scripts/fetch-testdata.sh
-      - run: cargo test --workspace
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # nextest runs tests from all crates side by side; `cargo test` runs
+      # one test binary at a time. Settings in .config/nextest.toml.
+      - run: cargo nextest run --workspace --profile ci
         env:
           # Tests that need fetched test data fail instead of skipping.
           URDR_REQUIRE_TESTDATA: "1"
+      # nextest does not run documentation examples.
+      - run: cargo test --workspace --doc
 
   qt3-report:
     name: QT3 report
