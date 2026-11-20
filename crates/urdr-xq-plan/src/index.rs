@@ -3,9 +3,12 @@
 use std::sync::Arc;
 
 use urdr_xdm::NodeKind;
+use urdr_xq_functions::signatures::Namespace;
+use urdr_xsd_types::Comparison;
 
+use crate::range::{KeyKind, operand_fits};
 use crate::visit::{children, map_children};
-use crate::{Axis, NodeTest, Op, OpKind};
+use crate::{Axis, NodeTest, Op, OpKind, VarSource};
 
 /// One step of an [`IndexPath`], from the document node down.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,11 +54,68 @@ impl IndexPath {
     }
 }
 
-/// Replaces every path that starts at the document node (`/` or `//`) and
-/// continues with child, attribute or `//` name steps by a
-/// [`OpKind::IndexScan`] of the longest such prefix. Steps after the
-/// prefix, and boolean predicates on its last step, still run on the scan's
-/// result. Each scan gets a number, unique in the plan, starting at 0.
+/// How a [`ValueKey`] compares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueTest {
+    /// `node = value`, `node eq value`.
+    Equal,
+    /// `starts-with(node, value)`.
+    StartsWith,
+}
+
+/// A value the nodes of an [`OpKind::IndexScan`] must have, taken from
+/// one of the predicates on its last step: `[@search = 'x']`,
+/// `[. = $w]`, `[starts-with(lemma, 'vše')]`. Values compare as strings
+/// in codepoint order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValueKey {
+    /// The node whose string value is compared, from a scanned node:
+    /// `None` for the scanned node itself, or one child element or
+    /// attribute step (never `descendant`).
+    pub step: Option<IndexStep>,
+    /// The comparison.
+    pub test: ValueTest,
+    /// The value: a literal or an external variable, which the host
+    /// evaluates before the query. A host uses the key only for a single
+    /// value that compares as a string ([`operand_fits`] with
+    /// [`KeyKind::String`]), and for [`ValueTest::StartsWith`] only for a
+    /// non-empty one, since every string starts with `""`.
+    pub value: Box<Op>,
+}
+
+/// An index scan of a plan, as listed by [`index_scans`].
+#[derive(Debug, Clone, Copy)]
+pub struct ScanRef<'a> {
+    /// The scan's number.
+    pub id: usize,
+    /// The path to look up.
+    pub path: &'a IndexPath,
+    /// The `fn:doc` or `fn:collection` call the path starts from; `None`
+    /// for the context node's document.
+    pub source: Option<&'a Op>,
+    /// The value the nodes must have, if any.
+    pub value: Option<&'a ValueKey>,
+}
+
+/// A call of `fn:doc`, `fn:doc-available`, `fn:collection` or
+/// `fn:uri-collection` outside any index scan, as listed by
+/// [`document_calls`].
+#[derive(Debug, Clone, Copy)]
+pub struct DocumentCall<'a> {
+    /// The function's local name, such as `"collection"`.
+    pub function: &'static str,
+    /// Its argument, if it has one.
+    pub uri: Option<&'a Op>,
+}
+
+/// Replaces every path that starts at the document node (`/` or `//`), or
+/// at a call of `fn:doc` or `fn:collection` whose argument is a literal or
+/// an external variable, and continues with child, attribute or `//` name
+/// steps by a [`OpKind::IndexScan`] of the longest such prefix. Steps
+/// after the prefix, and boolean predicates on its last step, still run on
+/// the scan's result; the first predicate that compares a value the value
+/// index holds becomes the scan's [`ValueKey`]. Each scan gets a number,
+/// unique in the plan, starting at 0.
 ///
 /// The scan keeps the original operators as its fallback, so the rewritten
 /// plan gives the same result whether or not the host supplies index
@@ -68,18 +128,61 @@ pub fn use_path_index(op: Op) -> Op {
 
 /// The index scans of a plan, for the host to look up before evaluation.
 #[must_use]
-pub fn index_scans(op: &Op) -> Vec<(usize, &IndexPath)> {
+pub fn index_scans(op: &Op) -> Vec<ScanRef<'_>> {
     let mut out = Vec::new();
     collect(op, &mut out);
     out
 }
 
-fn collect<'a>(op: &'a Op, out: &mut Vec<(usize, &'a IndexPath)>) {
-    if let OpKind::IndexScan { id, path, .. } = &op.kind {
-        out.push((*id, path));
+fn collect<'a>(op: &'a Op, out: &mut Vec<ScanRef<'a>>) {
+    if let OpKind::IndexScan {
+        id,
+        path,
+        source,
+        value,
+        ..
+    } = &op.kind
+    {
+        out.push(ScanRef {
+            id: *id,
+            path,
+            source: source.as_deref(),
+            value: value.as_ref(),
+        });
     }
     for child in children(op) {
         collect(child, out);
+    }
+}
+
+/// The calls of the functions that read stored documents, outside index
+/// scans: the host must make their documents available before the query
+/// runs, because the evaluator never waits for storage. A scan's own
+/// source is not listed: the host answers it from the index and reads
+/// only the documents with hits, unless the same call is also made
+/// elsewhere.
+#[must_use]
+pub fn document_calls(op: &Op) -> Vec<DocumentCall<'_>> {
+    let mut out = Vec::new();
+    collect_calls(op, &mut out);
+    out
+}
+
+fn collect_calls<'a>(op: &'a Op, out: &mut Vec<DocumentCall<'a>>) {
+    if let OpKind::Call { function, args } = &op.kind
+        && function.namespace == Namespace::Fn
+        && matches!(
+            function.local,
+            "doc" | "doc-available" | "collection" | "uri-collection"
+        )
+    {
+        out.push(DocumentCall {
+            function: function.local,
+            uri: args.first(),
+        });
+    }
+    for child in children(op) {
+        collect_calls(child, out);
     }
 }
 
@@ -171,9 +274,11 @@ fn try_scan(op: &Op, next: &mut usize) -> Option<Op> {
         return None;
     }
     let (first, steps) = flatten(op);
-    if first.kind != OpKind::Root {
-        return None;
-    }
+    let source = match &first.kind {
+        OpKind::Root => None,
+        _ if is_source(first) => Some(Box::new(first.clone())),
+        _ => return None,
+    };
     // Take steps while they fit the index; stop after a step with
     // predicates (they apply to that step's nodes) or an attribute step.
     let mut path = Vec::new();
@@ -224,10 +329,13 @@ fn try_scan(op: &Op, next: &mut usize) -> Option<Op> {
     *next += 1;
     // Boolean predicates do not depend on position, so filtering the
     // scan's nodes gives what the step's predicates gave.
+    let value = predicates.iter().find_map(value_key);
     let mut result = Op::new(
         OpKind::IndexScan {
             id,
             path: IndexPath { steps: path },
+            source,
+            value,
             fallback: Box::new(fallback),
         },
         span,
@@ -254,4 +362,85 @@ fn try_scan(op: &Op, next: &mut usize) -> Option<Op> {
         );
     }
     Some(result)
+}
+
+/// Whether `op` is a call of `fn:doc` or `fn:collection` that a host can
+/// resolve before the query runs: no argument, a literal or an external
+/// variable.
+fn is_source(op: &Op) -> bool {
+    let OpKind::Call { function, args } = &op.kind else {
+        return false;
+    };
+    let fits = match function.local {
+        "doc" => args.len() == 1,
+        "collection" => args.len() <= 1,
+        _ => false,
+    };
+    function.namespace == Namespace::Fn && fits && args.iter().all(is_host_value)
+}
+
+/// A literal or an external variable: an operand the host can evaluate.
+fn is_host_value(op: &Op) -> bool {
+    match &op.kind {
+        OpKind::Literal(_) => true,
+        OpKind::Variable { source, .. } => matches!(source, VarSource::External { .. }),
+        _ => false,
+    }
+}
+
+/// A value operand of a [`ValueKey`]: an external variable, or a literal
+/// that compares as a string.
+fn value_operand(op: &Op) -> bool {
+    match &op.kind {
+        OpKind::Literal(v) => operand_fits(KeyKind::String, v.type_annotation()),
+        _ => is_host_value(op),
+    }
+}
+
+/// The compared node of a value predicate, relative to the scanned node:
+/// `Some(None)` for `.`, `Some(Some(step))` for one child or attribute
+/// name step without predicates.
+fn compared_node(op: &Op) -> Option<Option<IndexStep>> {
+    if op.kind == OpKind::ContextItem {
+        return Some(None);
+    }
+    match index_step(op, false) {
+        Some((step, [])) if !step.descendant => Some(Some(step)),
+        _ => None,
+    }
+}
+
+fn value_key(predicate: &Op) -> Option<ValueKey> {
+    let key = |node: &Op, value: &Op, test| {
+        let step = compared_node(node)?;
+        value_operand(value).then(|| ValueKey {
+            step,
+            test,
+            value: Box::new(value.clone()),
+        })
+    };
+    match &predicate.kind {
+        OpKind::And(a, b) => value_key(a).or_else(|| value_key(b)),
+        OpKind::GeneralComparison {
+            op: Comparison::Eq,
+            lhs,
+            rhs,
+        }
+        | OpKind::ValueComparison {
+            op: Comparison::Eq,
+            lhs,
+            rhs,
+        } => key(lhs, rhs, ValueTest::Equal).or_else(|| key(rhs, lhs, ValueTest::Equal)),
+        OpKind::Call { function, args }
+            if function.namespace == Namespace::Fn
+                && function.local == "starts-with"
+                && args.len() == 2 =>
+        {
+            let k = key(&args[0], &args[1], ValueTest::StartsWith)?;
+            // Every string starts with "": no index can narrow that.
+            let empty = matches!(&k.value.kind, OpKind::Literal(v) if v.as_str() == Some(""));
+            (!empty).then_some(k)
+        }
+        _ => None,
+    }
 }

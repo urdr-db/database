@@ -1,0 +1,323 @@
+//! `fn:collection`, `fn:uri-collection`, `fn:doc` and `fn:doc-available`
+//! over stored documents (decisions `collection-uris` and
+//! `collection-reads`).
+#![allow(clippy::unwrap_used)]
+
+use std::sync::Arc;
+
+use urdr_engine::{
+    AccessControl, CancelToken, DocumentRef, Engine, EngineError, Grant, Privilege, QueryLimits,
+    QueryRequest, ScramCredential, Session, StoreMode, Value,
+};
+
+const PASSWORD: &str = "a long enough password";
+
+/// About 4 KB of text that does not compress well, so that each
+/// document's stored size is mostly this.
+fn padding() -> String {
+    (0..800u64)
+        .map(|i| format!("{:x}", i.wrapping_mul(2_654_435_761) % 1_000_003))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Database `dict`: collection `dict` with three letters, sub-collection
+/// `dict/extra` with one more, and `other` with one document. Database
+/// `misc` with one document.
+fn setup(limits: QueryLimits) -> (tempfile::TempDir, Engine) {
+    let dir = tempfile::tempdir().unwrap();
+    let admin = ScramCredential::new(PASSWORD, 4096).unwrap();
+    let engine = Engine::open(dir.path(), Arc::new(AccessControl::in_memory(admin)))
+        .unwrap()
+        .with_limits(limits);
+    let a = engine.session("admin");
+    a.create_database("dict").unwrap();
+    a.create_database("misc").unwrap();
+    for c in ["dict", "dict/extra", "other"] {
+        a.create_collection("dict", c).unwrap();
+    }
+    a.create_collection("misc", "m").unwrap();
+    let store = |db: &str, path: &str, xml: String| {
+        a.store_document(db, path, StoreMode::Create, xml.into_bytes())
+            .unwrap();
+    };
+    for (name, words) in [
+        ("b.xml", ["brána", "bratr"]),
+        ("a.xml", ["auto", "abeceda"]),
+        ("c.xml", ["cesta", "celek"]),
+    ] {
+        let entries: String = words
+            .iter()
+            .map(|w| {
+                format!(
+                    "<entry search=\"{w}\"><lemma>{w}</lemma><subEntry search=\"{w}-sub\"/></entry>"
+                )
+            })
+            .collect();
+        store(
+            "dict",
+            &format!("dict/{name}"),
+            format!("<dict>{entries}<note>{}</note></dict>", padding()),
+        );
+    }
+    store(
+        "dict",
+        "dict/extra/x.xml",
+        format!(
+            "<dict><entry search=\"auto\"><lemma>auto</lemma></entry><note>{}</note></dict>",
+            padding()
+        ),
+    );
+    store(
+        "dict",
+        "other/o.xml",
+        "<other><entry search=\"auto\"/></other>".into(),
+    );
+    store("misc", "m/1.xml", "<misc/>".into());
+    (dir, engine)
+}
+
+fn run_with(s: &Session, request: &QueryRequest) -> Result<Vec<String>, EngineError> {
+    s.execute(request, &CancelToken::new())?
+        .map(|i| i.map(|i| String::from_utf8(i.data).unwrap()))
+        .collect()
+}
+
+fn run(s: &Session, query: &str) -> Result<Vec<String>, EngineError> {
+    run_with(
+        s,
+        &QueryRequest {
+            query: query.into(),
+            ..QueryRequest::default()
+        },
+    )
+}
+
+fn one(s: &Session, query: &str) -> String {
+    let mut items = run(s, query).unwrap();
+    assert_eq!(items.len(), 1, "{query}: {items:?}");
+    items.remove(0)
+}
+
+fn code(r: Result<Vec<String>, EngineError>) -> String {
+    r.err().unwrap().code.to_string()
+}
+
+#[test]
+fn a_collection_holds_its_documents_and_sub_collections_in_path_order() {
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    assert_eq!(
+        run(&a, "collection('dict/dict') ! string(*/entry[1]/@search)").unwrap(),
+        ["auto", "brána", "cesta", "auto"]
+    );
+    assert_eq!(
+        run(&a, "uri-collection('/dict/dict/')").unwrap(),
+        [
+            "/dict/dict/a.xml",
+            "/dict/dict/b.xml",
+            "/dict/dict/c.xml",
+            "/dict/dict/extra/x.xml"
+        ]
+    );
+    // The database alone: every collection.
+    assert_eq!(one(&a, "count(collection('dict'))"), "5");
+    // Path results come out in the same order.
+    assert_eq!(
+        one(&a, "string-join(collection('dict/dict')//lemma, ' ')"),
+        "auto abeceda brána bratr cesta celek auto"
+    );
+    // Another database in the same query.
+    assert_eq!(
+        one(&a, "count((collection('dict/other'), doc('misc/m/1.xml')))"),
+        "2"
+    );
+}
+
+#[test]
+fn doc_gives_one_document_and_the_same_node_each_time() {
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    assert_eq!(
+        one(&a, "doc('dict/dict/b.xml')/dict/entry[1]/@search/string()"),
+        "brána"
+    );
+    assert_eq!(
+        one(&a, "doc('dict/dict/b.xml') is doc('/dict/dict/b.xml')"),
+        "true"
+    );
+    assert_eq!(
+        one(&a, "doc('dict/dict/a.xml') is collection('dict/dict')[1]"),
+        "true"
+    );
+    assert_eq!(one(&a, "doc-available('dict/dict/a.xml')"), "true");
+    assert_eq!(one(&a, "doc-available('dict/dict/zzz.xml')"), "false");
+    assert!(run(&a, "doc(())").unwrap().is_empty());
+    // The context document is the same node as the one doc() names.
+    let request = QueryRequest {
+        query: "(. is doc('dict/dict/c.xml'), count(collection()))".into(),
+        context: Some(DocumentRef {
+            database: "dict".into(),
+            path: "dict/c.xml".into(),
+        }),
+        ..QueryRequest::default()
+    };
+    assert_eq!(run_with(&a, &request).unwrap(), ["true", "4"]);
+}
+
+#[test]
+fn missing_and_unreadable_documents_raise_fodc_errors() {
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    assert_eq!(code(run(&a, "doc('dict/dict/zzz.xml')")), "err:FODC0002");
+    assert_eq!(code(run(&a, "collection('dict/nope')")), "err:FODC0002");
+    assert_eq!(code(run(&a, "collection('nodb/x')")), "err:FODC0002");
+    assert_eq!(code(run(&a, "collection('dict/..')")), "err:FODC0004");
+    assert_eq!(code(run(&a, "doc('dict')")), "err:FODC0005");
+    // No context document: no default collection.
+    assert_eq!(code(run(&a, "collection()")), "err:FODC0002");
+    // A name the engine cannot know before the query runs.
+    assert_eq!(
+        code(run(&a, "collection(concat('dict/', 'dict'))")),
+        "err:FODC0002"
+    );
+    // A call that is never made does not fail the query.
+    assert_eq!(
+        one(&a, "if (1 = 2) then doc('dict/dict/zzz.xml') else 'ok'"),
+        "ok"
+    );
+}
+
+#[test]
+fn names_can_come_from_external_variables() {
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    let request = QueryRequest {
+        query: "declare variable $c external; declare variable $w external; \
+                collection($c)//entry[@search = $w]/lemma/string()"
+            .into(),
+        variables: vec![
+            (
+                String::new(),
+                "c".into(),
+                vec![Value::String("dict/dict".into())],
+            ),
+            (
+                String::new(),
+                "w".into(),
+                vec![Value::String("cesta".into())],
+            ),
+        ],
+        ..QueryRequest::default()
+    };
+    assert_eq!(run_with(&a, &request).unwrap(), ["cesta"]);
+}
+
+#[test]
+fn indexed_lookups_read_only_the_documents_with_hits() {
+    // Each letter is about 4 KB stored: the memory limit lets a query
+    // read one or two of them, not the whole collection.
+    let (_dir, engine) = setup(QueryLimits {
+        memory: Some(12_000),
+        ..QueryLimits::default()
+    });
+    let a = engine.session("admin");
+    // Exact value, through the value index.
+    assert_eq!(
+        run(
+            &a,
+            "collection('dict/dict')//entry[@search = 'bratr']/lemma/string()"
+        )
+        .unwrap(),
+        ["bratr"]
+    );
+    assert_eq!(
+        run(
+            &a,
+            "collection('dict/dict')//subEntry[@search = 'celek-sub']/../@search/string()"
+        )
+        .unwrap(),
+        ["celek"]
+    );
+    assert_eq!(
+        run(
+            &a,
+            "collection('dict/dict')//lemma[. = 'auto'] ! (root(.) is doc('dict/dict/a.xml'))"
+        )
+        .unwrap(),
+        ["true", "false"]
+    );
+    // Prefix.
+    assert_eq!(
+        run(
+            &a,
+            "collection('dict/dict')//entry[starts-with(lemma, 'ce')]/lemma/string()"
+        )
+        .unwrap(),
+        ["cesta", "celek"]
+    );
+    // fn:doc as a source too.
+    assert_eq!(
+        one(
+            &a,
+            "count(doc('dict/dict/c.xml')//entry[@search = 'celek'])"
+        ),
+        "1"
+    );
+    assert!(
+        run(&a, "collection('dict/dict')//entry[@search = 'nothing']")
+            .unwrap()
+            .is_empty()
+    );
+    // Without an index to narrow it, the whole collection would be read.
+    assert_eq!(
+        code(run(
+            &a,
+            "collection('dict/dict')//entry[contains(@search, 'r')]"
+        )),
+        "urdr:LIMT0001"
+    );
+}
+
+#[test]
+fn explain_shows_scans_over_collections() {
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    let plan = a
+        .explain(&QueryRequest {
+            query: "collection('dict/dict')//entry[@search = 'x']".into(),
+            ..QueryRequest::default()
+        })
+        .unwrap();
+    assert!(plan.contains("IndexScan #0 path-index //entry"), "{plan}");
+    assert!(plan.contains("From"), "{plan}");
+    assert!(plan.contains("Value-index @search equal to"), "{plan}");
+}
+
+#[test]
+fn collections_hold_only_what_the_user_may_read() {
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    a.create_user("u", PASSWORD).unwrap();
+    a.create_role("r").unwrap();
+    a.add_role("u", "r").unwrap();
+    a.grant(
+        "r",
+        Grant::Collection {
+            database: "dict".into(),
+            collection: "other".into(),
+            privilege: Privilege::Read,
+        },
+    )
+    .unwrap();
+    let u = engine.session("u");
+    assert_eq!(one(&u, "count(collection('dict/other'))"), "1");
+    assert_eq!(one(&u, "count(collection('dict'))"), "1");
+    assert_eq!(code(run(&u, "collection('dict/dict')")), "err:FODC0002");
+    assert_eq!(code(run(&u, "doc('dict/dict/a.xml')")), "err:FODC0002");
+    assert_eq!(
+        code(run(&u, "collection('dict/dict')//entry[@search = 'auto']")),
+        "err:FODC0002"
+    );
+    assert_eq!(code(run(&u, "doc('misc/m/1.xml')")), "err:FODC0002");
+}

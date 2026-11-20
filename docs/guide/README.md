@@ -21,6 +21,8 @@ you want the full detail, but you should not need to.
   config-file key and environment variable, with defaults.
 - [Indexes](indexes.md): which indexes exist, which are automatic, and what
   you can switch or declare.
+- [Searching collections](collections.md): querying many documents at
+  once with `collection()` and `doc()`, and which lookups stay fast.
 - [Full-text search](full-text.md): how text becomes searchable words, and
   the options per index: units, inline elements, skipped elements, TEI
   `choice`, languages, Latin spelling rules and stop words.
