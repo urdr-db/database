@@ -25,8 +25,10 @@ simulator in `urdr-sim` implements the same traits with a simulated disk.
 - **Direct I/O.** `DirectIo::Prefer` (the default) bypasses the page cache
   where the file system allows it and falls back to cached I/O otherwise;
   `File::is_direct` reports which. Linux uses `O_DIRECT`, Windows
-  `FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH`, macOS `F_NOCACHE`
-  (a caching hint, not true direct I/O).
+  `FILE_FLAG_NO_BUFFERING`, macOS `F_NOCACHE` (a caching hint, not true
+  direct I/O). None of them makes a write durable by itself; Windows does
+  not use `FILE_FLAG_WRITE_THROUGH`, which would wait for the disk on every
+  page write when `sync_data` at commit already covers durability.
 - **Async.** Futures need not be `Send`, so the simulator's single-threaded
   executor can drive them.
 

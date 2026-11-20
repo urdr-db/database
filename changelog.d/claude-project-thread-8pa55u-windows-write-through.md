@@ -1,0 +1,1 @@
+- `urdr-io`: open database files on Windows without `FILE_FLAG_WRITE_THROUGH`, so a page write no longer waits for the disk; `sync_data` at commit still makes changes durable, as on Linux and macOS.

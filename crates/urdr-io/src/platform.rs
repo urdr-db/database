@@ -57,11 +57,13 @@ fn open_direct(path: &Path, options: OpenOptions) -> io::Result<fs::File> {
 #[cfg(windows)]
 fn open_direct(path: &Path, options: OpenOptions) -> io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
-    // Documented values from winbase.h.
+    // Documented value from winbase.h. No FILE_FLAG_WRITE_THROUGH: like
+    // O_DIRECT on Linux, a write bypasses the cache but is durable only
+    // after `sync_data` (`FlushFileBuffers`). Write-through would wait for
+    // the disk on every page write.
     const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
-    const FILE_FLAG_WRITE_THROUGH: u32 = 0x8000_0000;
     let mut o = base_options(options);
-    o.custom_flags(FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH);
+    o.custom_flags(FILE_FLAG_NO_BUFFERING);
     o.open(path)
 }
 
