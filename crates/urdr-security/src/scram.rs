@@ -609,6 +609,35 @@ fn is_nonce(nonce: &str) -> bool {
             .all(|b| (0x21..=0x7e).contains(&b) && b != b',')
 }
 
+/// Checks a password sent in clear text, as with HTTP Basic
+/// authentication over TLS (decision 75), against a user's stored
+/// credential.
+///
+/// `credential` is the user's credential, or `None` if the user does not
+/// exist; an unknown user is checked against the same fake credential a
+/// SCRAM login would use (`fake_key`), so the answer takes as long either
+/// way and does not reveal whether the user exists. The password is
+/// prepared as at a SCRAM login: its UTF-8 bytes, without SASLprep.
+pub fn verify_password(
+    credential: Option<&ScramCredential>,
+    user: &str,
+    password: &str,
+    fake_key: &[u8],
+) -> bool {
+    let fake;
+    let (credential, known) = match credential {
+        Some(c) => (c, true),
+        None => {
+            fake = fake_credential(fake_key, user);
+            (&fake, false)
+        }
+    };
+    let salted = salted_password(password.as_bytes(), &credential.salt, credential.iterations);
+    let stored_key = sha256(&hmac(&salted, b"Client Key"));
+    let matches = constant_time_eq(&stored_key, &credential.stored_key);
+    matches && known
+}
+
 /// A stable, fake credential for an unknown user, so that the salt and
 /// iteration count look the same on every attempt.
 fn fake_credential(key: &[u8], user: &str) -> ScramCredential {
@@ -650,6 +679,25 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn clear_text_passwords() {
+        let c = ScramCredential::new("pencil and paper", 4096).unwrap();
+        assert!(verify_password(Some(&c), "user", "pencil and paper", b"k"));
+        assert!(!verify_password(Some(&c), "user", "pencil and pape", b"k"));
+        assert!(!verify_password(Some(&c), "user", "", b"k"));
+        // A credential parsed back from its text form works the same.
+        let parsed = ScramCredential::parse(&c.to_string()).unwrap();
+        assert!(verify_password(
+            Some(&parsed),
+            "user",
+            "pencil and paper",
+            b"k"
+        ));
+        // Unknown users never pass, whatever the password.
+        assert!(!verify_password(None, "user", "pencil and paper", b"k"));
+        assert!(!verify_password(None, "user", "", b""));
+    }
 
     // RFC 7677 section 3.
     const CLIENT_FIRST: &str = "n,,n=user,r=rOprNGfwEbeRWgbNEkqO";

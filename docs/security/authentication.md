@@ -14,6 +14,12 @@ An unknown user and a wrong password give the same error, and an unknown user ge
 
 Passwords are used as their UTF-8 bytes; SASLprep normalization (RFC 4013) is not applied yet.
 
+## HTTP API
+
+The HTTP API (`/v1` on the server's TLS port, decision 75) cannot run a SCRAM exchange over plain HTTP requests, so it takes the password itself, with HTTP Basic authentication (`Authorization: Basic …`). TLS protects it on the way; the server checks it with `scram::verify_password` against the same stored credential a SCRAM login uses, and keeps nothing of it. An unknown user is checked against the same fake credential as at a SCRAM login, so the answer and its timing do not reveal whether the user exists.
+
+Checking a password costs the full PBKDF2 work (4096 iterations or more) on every request. A client that makes many requests can trade its password for a token instead: `POST /v1/tokens` with Basic authentication returns a random 256-bit token, valid for one hour, which it then sends as `Authorization: Bearer …`. Tokens live only in the server's memory; a restart or `DELETE /v1/tokens/current` ends them.
+
 ## Stored credentials
 
 A credential is stored as text in the same layout PostgreSQL uses:
