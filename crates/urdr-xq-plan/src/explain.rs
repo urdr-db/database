@@ -82,6 +82,8 @@ fn write(op: &Op, depth: usize, out: &mut String) {
             urdr_xsd_types::to_string(v)
         )),
         OpKind::ContextItem => line("ContextItem"),
+        OpKind::Position => line("Position"),
+        OpKind::Last => line("Last"),
         OpKind::Root => line("Root"),
         OpKind::Sequence(items) => {
             line("Sequence");
@@ -202,6 +204,17 @@ fn write(op: &Op, depth: usize, out: &mut String) {
 fn label(kind: &OpKind) -> String {
     match kind {
         OpKind::If { .. } => "If".into(),
+        OpKind::Call { function, args } => format!(
+            "Call {}:{}#{}",
+            match function.namespace {
+                urdr_xq_functions::Namespace::Fn => "fn",
+                urdr_xq_functions::Namespace::Math => "math",
+                urdr_xq_functions::Namespace::Map => "map",
+                urdr_xq_functions::Namespace::Array => "array",
+            },
+            function.local,
+            args.len()
+        ),
         OpKind::Arithmetic { op, .. } => format!("Arithmetic {}", op.symbol()),
         OpKind::Unary { negate, .. } => format!("Unary {}", if *negate { "-" } else { "+" }),
         OpKind::Range(..) => "Range".into(),

@@ -1,0 +1,1 @@
+- CI: run the pull request tests with cargo-nextest, which runs every crate's tests side by side, and build tests with line-table debug info only, cutting the test job from about 7 minutes to about 3.

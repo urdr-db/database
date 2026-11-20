@@ -340,6 +340,44 @@ fn large_tree_grows_several_levels() {
         .unwrap();
 }
 
+/// Keys that arrive in order in several places of the tree at once, like
+/// the entries of each new document under every path of an index, leave
+/// the pages behind them nearly full: a page splits where they arrive, not
+/// in its middle.
+#[test]
+fn keys_arriving_in_order_in_many_places_fill_pages() {
+    use urdr_storage_api::{PAGE_SIZE, StorageBackend};
+    let sim = Sim::new(5);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let (t, tree) = create(&fs, ROOT, 256).await.unwrap();
+            let before = t.buffers().backend().page_count();
+            let mut model = BTreeMap::new();
+            let mut bytes = 0;
+            for n in 0..4_000u64 {
+                for stream in 0..16u8 {
+                    let mut k = vec![stream];
+                    k.extend_from_slice(&n.to_be_bytes());
+                    let v = value_of(n, u64::from(stream), 40);
+                    bytes += k.len() + v.len();
+                    tree.put(&t, &k, &v).await.unwrap();
+                    model.insert(k, v);
+                }
+            }
+            assert_eq!(contents(&t, &tree).await.unwrap(), model);
+            let pages = t.buffers().backend().page_count() - before;
+            // Entries take their bytes plus a 12-byte slot; at half-full
+            // pages this would need more than 1.6 times as many pages.
+            let full = (bytes + model.len() * 12) / PAGE_SIZE;
+            assert!(
+                (pages as usize) < full * 13 / 10,
+                "{pages} pages for {full} pages of entries"
+            );
+        })
+        .unwrap();
+}
+
 #[test]
 fn oversized_entry_is_an_error() {
     let sim = Sim::new(4);

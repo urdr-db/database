@@ -425,7 +425,7 @@ fn managers_hand_out_only_what_they_hold() {
 
 /// Taking over a more privileged account would also be a way up: a
 /// manager may only change the password of, or drop, users whose every
-/// privilege they hold (decision 75).
+/// privilege they hold (decision 76).
 #[test]
 fn managers_cannot_take_over_stronger_accounts() {
     let (_dir, engine) = setup(&server(ServerPrivilege::ManageUsers));

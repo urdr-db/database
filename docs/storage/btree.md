@@ -95,11 +95,26 @@ earlier state, so its bytes are logged; zero runs (`docs/storage/wal.md`)
 leave out its empty half. Recovery checks that the cut gives the logged
 separator and reports corruption otherwise.
 
-**Where a page is cut.** A full page is cut in the middle, except when the
-new key comes after every key on it: then 90% of the entries stay and the
-new page starts nearly empty. Keys that arrive in order (new documents,
-appended index entries) thus leave pages 90% full instead of half full,
-which also means fewer splits.
+**Where a page is cut.** A full page is cut in the middle, except in two
+cases where keys arrive in order:
+
+- When the new key comes after every key on the page, 90% of the entries
+  stay and the new page starts nearly empty. New documents and appended
+  index entries thus leave pages 90% full instead of half full, which also
+  means fewer splits.
+- When keys arrive in order in the middle of a leaf, the leaf is cut right
+  where the new key goes. `Trees` remembers the key last put into each leaf
+  (in memory, for up to 4096 leaves); when the new key's neighbour on the
+  left is that key, the leaf keeps everything up to it and the new key, and
+  the next keys in the run keep filling the same page. This is how indexes
+  grow during a load: each new document adds entries at the end of its run
+  under every path, and each run sits in the middle of a page with the
+  next path's entries after it. Cut in the middle, the half behind each run
+  stayed half full for good; in the 10 MB dictionary load this cut leaf
+  pages by 12%, and their average fill went from 61% to 69%.
+
+The cut point is not logged as a choice: the split record carries it, so
+recovery cuts the same way without the in-memory hint.
 
 **The checkpoint** (`Trees::checkpoint`): note the log's end LSN as the
 new redo start, *then* write every changed page and sync, log the
@@ -126,6 +141,8 @@ allocated but unused; a later space check can reclaim it.
   simulator fails a run if a task awaits while it holds a latch.
 - **Depth:** 20,000 keys build a three-level tree; deleting 90% of them
   frees leaves and keeps the rest.
+- **Fill:** keys arriving in order in 16 places at once take less than 1.3
+  times the pages their bytes need (middle cuts took about twice as many).
 - **Crashes:** a worker puts and deletes, sometimes flushes the log and
   sometimes checkpoints; a crash at a random moment drops, tears and
   reorders unsynced writes, three times per seed. After each recovery the

@@ -443,7 +443,7 @@ impl Session {
 
     /// Checks `manage-users`, and that the session's user holds every
     /// privilege `name` has: taking over or removing a more privileged
-    /// account would be a way to more privileges (decision 75).
+    /// account would be a way to more privileges (decision 76).
     fn manage_user(&self, name: &str) -> Result<&AccessControl, EngineError> {
         let access = self.manage_users()?;
         if access.holds_all_of_user(&self.user, name) {
@@ -457,7 +457,7 @@ impl Session {
     }
 
     /// Checks `manage-users`, and that the session's user holds `grant`
-    /// (decision 75).
+    /// (decision 76).
     fn hand_out(&self, grant: &Grant) -> Result<&AccessControl, EngineError> {
         let access = self.manage_users()?;
         if access.holds(&self.user, grant) {

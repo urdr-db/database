@@ -2421,6 +2421,7 @@ dependencies = [
  "num-traits",
  "urdr-xdm",
  "urdr-xq-syntax",
+ "urdr-xsd-regex",
  "urdr-xsd-types",
 ]
 

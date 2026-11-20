@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use urdr_xdm::{AtomicType, NodeKind};
+use urdr_xq_syntax::Version;
 use urdr_xq_syntax::ast::{
     self, BinaryOp, Expr, ExprKind, KindTest, Literal, Module, PathRoot, PrologDecl, StepKind,
 };
@@ -178,6 +179,54 @@ impl<'m> Lower<'m> {
         }
     }
 
+    fn arguments(&mut self, args: &[ast::Argument]) -> R<Vec<Op>> {
+        args.iter()
+            .map(|a| match a {
+                ast::Argument::Expr(e) => self.expr(e),
+                ast::Argument::Placeholder(span) => Err(PlanError::not_implemented(
+                    "partial function application",
+                    *span,
+                )),
+            })
+            .collect()
+    }
+
+    /// A static call of the function `name`: a constructor function, a
+    /// focus function or another built-in function.
+    #[allow(clippy::unused_self)] // User-declared functions will need the state.
+    fn call(&mut self, name: &ast::Name, mut args: Vec<Op>, span: Span) -> R<OpKind> {
+        let uri = name.uri.as_deref().unwrap_or_default();
+        if uri == XS && args.len() == 1 {
+            // xs:T($v) is $v cast as T? (XPath 3.1, section 3.1.5.2).
+            let target = cast_target(name, span)?;
+            return Ok(OpKind::Cast {
+                input: Box::new(args.remove(0)),
+                target,
+                optional: true,
+                castable: false,
+            });
+        }
+        let Some(function) = urdr_xq_functions::lookup(uri, &name.local, Version::V4_0)
+            .filter(|f| f.accepts(args.len()))
+        else {
+            return Err(PlanError::not_implemented(
+                format!("calling the function {}", name.local),
+                span,
+            ));
+        };
+        if function.namespace == urdr_xq_functions::Namespace::Fn && args.is_empty() {
+            match function.local {
+                "position" => return Ok(OpKind::Position),
+                "last" => return Ok(OpKind::Last),
+                _ => {}
+            }
+        }
+        if urdr_xq_functions::builtins::takes_context_item(function, args.len()) {
+            args.push(Op::new(OpKind::ContextItem, span));
+        }
+        Ok(OpKind::Call { function, args })
+    }
+
     #[allow(clippy::too_many_lines)] // One arm per kind of expression.
     fn expr(&mut self, e: &Expr) -> R {
         let kind = match &e.kind {
@@ -185,6 +234,19 @@ impl<'m> Lower<'m> {
             ExprKind::Sequence(items) => OpKind::Sequence(self.exprs(items)?),
             ExprKind::Literal(l) => OpKind::Literal(literal(l, e)?),
             ExprKind::ContextItem => OpKind::ContextItem,
+            ExprKind::FunctionCall { name, args } => {
+                let args = self.arguments(args)?;
+                self.call(name, args, e.span)?
+            }
+            ExprKind::Arrow {
+                base,
+                target: ast::ArrowTarget::Name(name),
+                args,
+            } => {
+                let mut all = vec![self.expr(base)?];
+                all.extend(self.arguments(args)?);
+                self.call(name, all, e.span)?
+            }
             ExprKind::VarRef(n) => {
                 let name = var_name(n);
                 if let Some(local) = self.scope.iter().rev().find(|v| v.name == name) {
