@@ -76,12 +76,19 @@ fn unsupported_constructs_are_reported() {
     // Direct constructors arrive later in P1-03.
     let e = plan("<a/>").unwrap_err();
     assert_eq!(e.prefixed_code(), "urdr:NIMP0001");
-    let e = plan("declare function local:f() { 1 }; local:f()").unwrap_err();
+    let e = plan("substring(?, 2)").unwrap_err();
     assert_eq!(e.code, "NIMP0001");
     let e = plan("declare variable $x as xs:integer+ external := <a/>; $x").unwrap_err();
     assert_eq!(e.code, "NIMP0001");
     let e = plan_in(Language::XPath, "namespace::*").unwrap_err();
     assert_eq!(e.code, "NIMP0001");
+}
+
+#[test]
+fn declared_functions_make_a_program() {
+    let p = plan("declare function local:f($x) { local:f($x) }; local:f(1)").unwrap();
+    assert!(p.starts_with("Program (1 functions)"), "{p}");
+    assert!(p.contains("UserCall #0/1"), "{p}");
 }
 
 #[test]

@@ -1,10 +1,13 @@
 //! Functions on nodes (Functions and Operators 3.1, section 13).
 
-use urdr_xdm::{AtomicValue, Item, NodeHandle, NodeKind, Sequence, XdmResult};
+use urdr_xdm::{AtomicValue, Item, NodeHandle, NodeKind, QName, Sequence, XdmError, XdmResult};
 
 use super::{boolean, opt, string, type_error};
 
 pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>> {
+    if local == "QName" && args.len() == 2 {
+        return Some(qname(args));
+    }
     let node = match opt_node(&args[0]) {
         Ok(n) => n,
         Err(e) => {
@@ -54,4 +57,30 @@ fn opt_node(arg: &Sequence) -> XdmResult<Option<NodeHandle>> {
         (Some(Item::Node(_)), _) => Err(type_error("expected at most one node")),
         _ => Err(type_error("expected a node")),
     }
+}
+
+/// `fn:QName($uri, $lexical)`.
+fn qname(args: &[Sequence]) -> XdmResult<Sequence> {
+    let uri = super::string_or_empty(&args[0])?;
+    let lexical = super::required_string(&args[1])?;
+    let (prefix, local) = match lexical.split_once(':') {
+        Some((p, l)) => (Some(p), l),
+        None => (None, &*lexical),
+    };
+    let invalid = || XdmError::new("FOCA0002", format!("'{lexical}' is not a valid QName"));
+    if !urdr_xsd_types::facets::is_ncname(local)
+        || prefix.is_some_and(|p| !urdr_xsd_types::facets::is_ncname(p))
+    {
+        return Err(invalid());
+    }
+    if uri.is_empty() && prefix.is_some() {
+        return Err(XdmError::new(
+            "FOCA0002",
+            "a QName with a prefix needs a namespace URI",
+        ));
+    }
+    let ns = (!uri.is_empty()).then_some(&*uri);
+    Ok(Sequence::one(AtomicValue::qname(QName::new(
+        ns, prefix, local,
+    ))))
 }

@@ -1,7 +1,11 @@
 //! Walking and rebuilding plans generically, so that rewrites (the index
 //! rules) reach every operand of every operator.
 
-use crate::{Catch, Clause, Op, OpKind, OrderSpec, TypeCase, VarSource};
+use std::sync::Arc;
+
+use crate::{
+    Catch, Clause, InlineFunction, Op, OpKind, OrderSpec, TypeCase, UserFunction, VarSource,
+};
 
 /// The operands of `op`, including a range scan's fallback (which holds
 /// a path scan) and a global variable's initializer.
@@ -14,7 +18,20 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
         | OpKind::Last
         | OpKind::Root
         | OpKind::IndexScan { .. }
-        | OpKind::LocalVariable(_) => Vec::new(),
+        | OpKind::LocalVariable(_)
+        | OpKind::FunctionRef(_) => Vec::new(),
+        OpKind::InlineFunction(f) => vec![&f.body],
+        OpKind::Program { functions, body } => {
+            let mut out: Vec<&Op> = functions.iter().filter_map(|f| f.body.as_deref()).collect();
+            out.push(body);
+            out
+        }
+        OpKind::UserCall { args, .. } => args.iter().collect(),
+        OpKind::DynamicCall { function, args } => {
+            let mut out = vec![function.as_ref()];
+            out.extend(args);
+            out
+        }
         OpKind::RangeScan { fallback, .. } => vec![fallback],
         OpKind::Sequence(ops) | OpKind::Concat(ops) | OpKind::Call { args: ops, .. } => {
             ops.iter().collect()
@@ -116,6 +133,28 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
         OpKind::Call { function, args } => OpKind::Call {
             function,
             args: args.into_iter().map(&mut *f).collect(),
+        },
+        OpKind::UserCall { function, args } => OpKind::UserCall {
+            function,
+            args: args.into_iter().map(&mut *f).collect(),
+        },
+        OpKind::DynamicCall { function, args } => OpKind::DynamicCall {
+            function: r!(function),
+            args: args.into_iter().map(&mut *f).collect(),
+        },
+        OpKind::InlineFunction(func) => OpKind::InlineFunction(Arc::new(InlineFunction {
+            body: Arc::new(f((*func.body).clone())),
+            ..(*func).clone()
+        })),
+        OpKind::Program { functions, body } => OpKind::Program {
+            functions: functions
+                .iter()
+                .map(|u| UserFunction {
+                    body: u.body.as_ref().map(|b| Arc::new(f((**b).clone()))),
+                    ..u.clone()
+                })
+                .collect(),
+            body: r!(body),
         },
         OpKind::AxisStep {
             axis,

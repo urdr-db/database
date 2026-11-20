@@ -408,6 +408,76 @@ pub enum OpKind {
         /// The catch clauses, tried in order.
         catches: Vec<Catch>,
     },
+    /// The root of a query that declares functions: the functions, which
+    /// [`OpKind::UserCall`] and [`FunctionRef::User`] name by index, and
+    /// the query body.
+    Program {
+        /// The declared functions.
+        functions: Arc<[UserFunction]>,
+        /// The query body.
+        body: Box<Op>,
+    },
+    /// A static call of a declared function.
+    UserCall {
+        /// Index into the program's functions.
+        function: usize,
+        /// The arguments.
+        args: Vec<Op>,
+    },
+    /// A named function reference (`fn:count#1`, `local:f#2`).
+    FunctionRef(FunctionRef),
+    /// An inline function expression: a function item that keeps the
+    /// local variables in scope where it is written.
+    InlineFunction(Arc<InlineFunction>),
+    /// A dynamic function call (`$f(1, 2)`).
+    DynamicCall {
+        /// Gives the function item.
+        function: Box<Op>,
+        /// The arguments.
+        args: Vec<Op>,
+    },
+}
+
+/// A parameter of a declared or inline function.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    /// The parameter variable.
+    pub var: LocalVar,
+    /// The declared type.
+    pub ty: Option<SeqType>,
+}
+
+/// A function declared in the prolog.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UserFunction {
+    /// The function name.
+    pub name: VarName,
+    /// The parameters.
+    pub params: Vec<Param>,
+    /// The declared return type.
+    pub ret: Option<SeqType>,
+    /// The body; `None` for an external function.
+    pub body: Option<Arc<Op>>,
+}
+
+/// An inline function expression.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InlineFunction {
+    /// The parameters.
+    pub params: Vec<Param>,
+    /// The declared return type.
+    pub ret: Option<SeqType>,
+    /// The body.
+    pub body: Arc<Op>,
+}
+
+/// What a named function reference names.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FunctionRef {
+    /// A built-in function with this arity.
+    Builtin(&'static urdr_xq_functions::BuiltinFunction, usize),
+    /// A declared function, by index into the program's functions.
+    User(usize),
 }
 
 /// A local variable: its name, for messages, and a number unique within
@@ -609,6 +679,8 @@ pub enum ItemTest {
     AnyArray,
     /// `function(*)`
     AnyFunction,
+    /// `function(T1, ..., Tn) as R`: checked by arity only so far.
+    Function(usize),
 }
 
 /// An occurrence indicator.

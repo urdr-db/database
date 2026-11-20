@@ -52,6 +52,10 @@ const TIME_LIMIT: Duration = Duration::from_secs(10);
 /// that test instead of exhausting the CI runner's memory.
 const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 
+/// How deeply function calls may nest: the runner's thread has a 512 MB
+/// stack, room for far more than the engine's default.
+const CALL_DEPTH: usize = 20_000;
+
 /// The engine's processor.
 #[derive(Debug, Default)]
 pub struct UrdrProcessor {
@@ -231,6 +235,7 @@ impl UrdrProcessor {
                 None,
                 Some(MEMORY_LIMIT),
             ),
+            max_call_depth: Some(CALL_DEPTH),
             ..DynamicContext::default()
         };
         for (name, value) in variables {
@@ -271,6 +276,7 @@ impl UrdrProcessor {
                 None,
                 Some(MEMORY_LIMIT),
             ),
+            max_call_depth: Some(CALL_DEPTH),
             ..DynamicContext::default()
         };
         if let Some(env) = env {

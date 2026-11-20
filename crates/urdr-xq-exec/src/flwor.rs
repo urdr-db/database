@@ -6,7 +6,6 @@
 //! does only part of the work. `order by` and `group by` must see every
 //! tuple first, so they collect the stream.
 
-use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::iter;
 
@@ -173,7 +172,12 @@ fn is_nan(v: &AtomicValue) -> bool {
 
 /// Orders two keys of one `order by` spec, ascending and with empty
 /// least; NaN sorts just above the empty sequence.
-fn compare_keys(a: &Key, b: &Key, tz: i16, empty_greatest: bool) -> Result<Ordering, String> {
+pub(crate) fn compare_keys(
+    a: &Key,
+    b: &Key,
+    tz: i16,
+    empty_greatest: bool,
+) -> Result<Ordering, String> {
     // Rank: empty, then NaN, then values (empty least); or values, NaN,
     // empty (empty greatest).
     let rank = |k: &Key| match k {
@@ -235,30 +239,25 @@ fn order_by<'a>(specs: &'a [OrderSpec], tuples: Tuples<'a>, cx: &Cx<'a>) -> R<Ve
             .collect::<R<Vec<_>>>()?;
         rows.push((keys, env));
     }
-    let error: RefCell<Option<String>> = RefCell::new(None);
     // A stable sort, as `stable order by` requires (and plain `order by`
     // allows).
-    rows.sort_by(|(a, _), (b, _)| {
+    let rows = try_sort(rows, |(a, _), (b, _)| {
         for (i, s) in specs.iter().enumerate() {
-            match compare_keys(&a[i], &b[i], tz, s.empty_greatest) {
-                Ok(Ordering::Equal) => {}
-                Ok(o) => return if s.descending { o.reverse() } else { o },
-                Err(m) => {
-                    error.borrow_mut().get_or_insert(m);
-                    return Ordering::Equal;
-                }
+            match compare_keys(&a[i], &b[i], tz, s.empty_greatest)? {
+                Ordering::Equal => {}
+                o => return Ok(if s.descending { o.reverse() } else { o }),
             }
         }
-        Ordering::Equal
-    });
-    if let Some(m) = error.into_inner() {
+        Ok(Ordering::Equal)
+    })
+    .map_err(|m: String| {
         let span = specs.first().map(|s| s.key.span).unwrap_or_default();
-        return Err(DynamicError::w3c(
+        DynamicError::w3c(
             "XPTY0004",
             format!("order by keys cannot be compared: {m}"),
             span,
-        ));
-    }
+        )
+    })?;
     Ok(rows.into_iter().map(|(_, env)| env).collect())
 }
 
@@ -322,4 +321,39 @@ fn group_by<'a>(
             env
         })
         .collect())
+}
+
+/// A stable merge sort whose comparison may fail. Unlike `sort_by`, an
+/// inconsistent comparison (values that cannot all be compared) never
+/// panics: the first error ends the sort.
+pub(crate) fn try_sort<T, E>(
+    v: Vec<T>,
+    mut cmp: impl FnMut(&T, &T) -> Result<Ordering, E>,
+) -> Result<Vec<T>, E> {
+    fn merge_sort<T, E>(
+        mut v: Vec<T>,
+        cmp: &mut impl FnMut(&T, &T) -> Result<Ordering, E>,
+    ) -> Result<Vec<T>, E> {
+        if v.len() <= 1 {
+            return Ok(v);
+        }
+        let right = v.split_off(v.len() / 2);
+        let left = merge_sort(v, cmp)?;
+        let right = merge_sort(right, cmp)?;
+        let mut out = Vec::with_capacity(left.len() + right.len());
+        let mut l = left.into_iter().peekable();
+        let mut r = right.into_iter().peekable();
+        while let (Some(a), Some(b)) = (l.peek(), r.peek()) {
+            // Take from the left on ties, which keeps the sort stable.
+            if cmp(b, a)? == Ordering::Less {
+                out.extend(r.next());
+            } else {
+                out.extend(l.next());
+            }
+        }
+        out.extend(l);
+        out.extend(r);
+        Ok(out)
+    }
+    merge_sort(v, &mut cmp)
 }

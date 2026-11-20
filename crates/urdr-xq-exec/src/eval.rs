@@ -58,6 +58,39 @@ pub(crate) struct Query<'a> {
     /// Values of global variables computed so far: each is evaluated once,
     /// so a constructed node keeps its identity.
     globals: RefCell<HashMap<VarName, Sequence>>,
+    /// The functions the query declares.
+    pub(crate) functions: Arc<[urdr_xq_plan::UserFunction]>,
+    /// How deeply function calls are nested right now.
+    depth: std::cell::Cell<usize>,
+}
+
+/// The default of [`DynamicContext::max_call_depth`].
+pub(crate) const DEFAULT_CALL_DEPTH: usize = 200;
+
+/// Marks one level of function call nesting until dropped.
+pub(crate) struct Depth<'q>(&'q std::cell::Cell<usize>);
+
+impl Drop for Depth<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
+}
+
+impl Query<'_> {
+    /// Enters a function call.
+    pub(crate) fn enter(&self, span: Span) -> R<Depth<'_>> {
+        let depth = self.depth.get() + 1;
+        if depth > self.ctx.max_call_depth.unwrap_or(DEFAULT_CALL_DEPTH) {
+            return Err(DynamicError {
+                namespace: crate::URDR_NAMESPACE,
+                code: "LIMT0002",
+                message: "function calls are nested too deeply".into(),
+                span,
+            });
+        }
+        self.depth.set(depth);
+        Ok(Depth(&self.depth))
+    }
 }
 
 /// The focus: the context item and its position (from 1) in the sequence
@@ -115,7 +148,7 @@ fn focuses<'a>(items: Items<'a>, inner: &Op, cx: &Cx<'a>, span: Span) -> R<Focus
 type FocusIter<'a> = Box<dyn Iterator<Item = R<Focus>> + 'a>;
 
 /// The dynamic context as built-in functions see it.
-struct FunctionContext<'a>(&'a DynamicContext);
+pub(crate) struct FunctionContext<'a>(pub(crate) &'a DynamicContext);
 
 impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     fn implicit_timezone(&self) -> i16 {
@@ -201,9 +234,15 @@ impl<'a> Cx<'a> {
 }
 
 pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
+    let (functions, op) = match &op.kind {
+        OpKind::Program { functions, body } => (Arc::clone(functions), &**body),
+        _ => (Arc::from(Vec::new()), op),
+    };
     let q = Rc::new(Query {
         ctx,
         globals: RefCell::new(HashMap::new()),
+        functions,
+        depth: std::cell::Cell::new(0),
     });
     let cx = Cx {
         q,
@@ -246,7 +285,7 @@ fn type_error(message: impl Into<String>, span: Span) -> DynamicError {
 
 /// A data model error raised by the expression at `span`. `NIMP0001`
 /// from a library marks a feature that is not implemented yet.
-fn xdm_error(e: &urdr_xdm::XdmError, span: Span) -> DynamicError {
+pub(crate) fn xdm_error(e: &urdr_xdm::XdmError, span: Span) -> DynamicError {
     if e.code() == "NIMP0001" {
         DynamicError {
             namespace: crate::URDR_NAMESPACE,
@@ -275,7 +314,7 @@ fn context_node(focus: Option<&Focus>, span: Span) -> R<NodeHandle> {
 ///
 /// The items count against the query's memory limit while they are
 /// collected, so a runaway value stops the query instead of the process.
-fn values(op: &Op, cx: &Cx<'_>) -> R<Vec<Item>> {
+pub(crate) fn values(op: &Op, cx: &Cx<'_>) -> R<Vec<Item>> {
     collect(eval(op, cx.clone()), cx.ctx(), op.span).map(|(v, _)| v)
 }
 
@@ -312,6 +351,18 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             Some(items) => items,
             None => result(call(function, args, &cx, span)),
         },
+        OpKind::Program { body, .. } => eval(body, cx),
+        OpKind::UserCall { function, args } => result(
+            args.iter()
+                .map(|a| values(a, &cx))
+                .collect::<R<Vec<_>>>()
+                .and_then(|args| crate::functions::call_user(*function, args, &cx, span)),
+        ),
+        OpKind::FunctionRef(r) => one(crate::functions::reference(*r, &cx)),
+        OpKind::InlineFunction(f) => one(crate::functions::closure(f, &cx)),
+        OpKind::DynamicCall { function, args } => {
+            result(crate::functions::dynamic_call(function, args, &cx, span))
+        }
         OpKind::Root => match context_node(cx.focus.as_ref(), span) {
             Ok(n) => {
                 let root = n.root();
@@ -532,6 +583,8 @@ pub(crate) fn matches_item(item: &Item, test: &ItemTest) -> bool {
         (ItemTest::AnyMap, Item::Map(_)) | (ItemTest::AnyArray, Item::Array(_)) => true,
         // Maps and arrays are functions too.
         (ItemTest::AnyFunction, i) => i.is_function(),
+        (ItemTest::Function(n), Item::Function(f)) => f.arity() == *n,
+        (ItemTest::Function(n), Item::Map(_) | Item::Array(_)) => *n == 1,
         _ => false,
     }
 }
@@ -1303,11 +1356,6 @@ fn call(
     cx: &Cx<'_>,
     span: Span,
 ) -> R<Vec<Item>> {
-    let args = args
-        .iter()
-        .map(|a| values(a, cx).map(Sequence::from))
-        .collect::<R<Vec<_>>>()?;
-    let out = urdr_xq_functions::builtins::call(function, &args, &FunctionContext(cx.ctx()))
-        .map_err(|e| xdm_error(&e, span))?;
-    Ok(out.iter().cloned().collect())
+    let args = args.iter().map(|a| values(a, cx)).collect::<R<Vec<_>>>()?;
+    crate::functions::builtin(function, args, cx, span)
 }

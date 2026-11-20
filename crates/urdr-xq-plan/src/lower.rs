@@ -11,9 +11,9 @@ use urdr_xq_syntax::ast::{
 use urdr_xsd_types::{Comparison, NoPrefixes};
 
 use crate::{
-    ArithOp, Axis, CATCH_VARIABLES, Catch, Clause, ErrorTest, ItemTest, LocalVar, NodeOrder,
-    NodeTest, Occurrence, Op, OpKind, OrderSpec, PlanError, SeqType, SetOp, Span, TypeCase,
-    VarName, VarSource,
+    ArithOp, Axis, CATCH_VARIABLES, Catch, Clause, ErrorTest, FunctionRef, InlineFunction,
+    ItemTest, LocalVar, NodeOrder, NodeTest, Occurrence, Op, OpKind, OrderSpec, Param, PlanError,
+    SeqType, SetOp, Span, TypeCase, UserFunction, VarName, VarSource,
 };
 
 type R<T = Op> = Result<T, PlanError>;
@@ -30,22 +30,49 @@ type R<T = Op> = Result<T, PlanError>;
 pub fn lower(module: &Module) -> R {
     let mut l = Lower::default();
     // Global variables may refer to ones declared later (XQuery 3.0):
-    // each is lowered when first needed.
+    // each is lowered when first needed. Functions are numbered first, so
+    // that any expression may call any of them.
+    let mut function_decls = Vec::new();
     for decl in &module.prolog {
-        if let PrologDecl::Variable { name, .. } = decl {
-            l.declared.insert(var_name(name), decl);
+        match decl {
+            PrologDecl::Variable { name, .. } => {
+                l.declared.insert(var_name(name), decl);
+            }
+            PrologDecl::Function { name, params, .. } => {
+                l.functions
+                    .insert((var_name(name), params.len()), function_decls.len());
+                function_decls.push(decl);
+            }
+            _ => {}
         }
     }
     for decl in &module.prolog {
         l.declaration(decl)?;
     }
-    match &module.body {
-        Some(body) => l.expr(body),
-        None => Err(PlanError::not_implemented(
-            "evaluating a library module",
-            module.span,
-        )),
+    let mut functions = Vec::with_capacity(function_decls.len());
+    for decl in function_decls {
+        functions.push(l.function(decl)?);
     }
+    let body = match &module.body {
+        Some(body) => l.expr(body)?,
+        None => {
+            return Err(PlanError::not_implemented(
+                "evaluating a library module",
+                module.span,
+            ));
+        }
+    };
+    if functions.is_empty() {
+        return Ok(body);
+    }
+    let span = body.span;
+    Ok(Op::new(
+        OpKind::Program {
+            functions: functions.into(),
+            body: Box::new(body),
+        },
+        span,
+    ))
 }
 
 /// Lowering state: the global variables declared so far, the local
@@ -63,6 +90,8 @@ struct Lower<'m> {
     next_local: u32,
     /// `declare default order empty greatest`.
     empty_greatest: bool,
+    /// Declared functions, by name and arity, to their index.
+    functions: HashMap<(VarName, usize), usize>,
 }
 
 fn var_name(n: &ast::Name) -> VarName {
@@ -99,6 +128,8 @@ impl<'m> Lower<'m> {
                 PlanError::not_implemented(format!("the default collation {uri}"), *span),
             ),
             PrologDecl::DefaultCollation { .. } => Ok(()),
+            // Lowered after the other declarations, by `function`.
+            PrologDecl::Function { .. } => Ok(()),
             PrologDecl::Variable {
                 annotations,
                 name,
@@ -179,6 +210,120 @@ impl<'m> Lower<'m> {
         }
     }
 
+    /// Lowers a function declaration. The body sees its parameters and
+    /// the global names only.
+    fn function(&mut self, decl: &PrologDecl) -> R<UserFunction> {
+        let PrologDecl::Function {
+            annotations,
+            name,
+            params,
+            ret,
+            body,
+            span,
+            ..
+        } = decl
+        else {
+            return Err(PlanError::not_implemented(
+                "this declaration",
+                prolog_span(decl),
+            ));
+        };
+        if annotations.iter().any(|a| a.name.local == "updating") {
+            return Err(PlanError::not_implemented("updating functions", *span));
+        }
+        let scope = std::mem::take(&mut self.scope);
+        let result = self.params(params, *span).and_then(|params| {
+            let ret = ret.as_ref().map(|t| seq_type(t, *span)).transpose()?;
+            let body = match body {
+                Some(b) => Some(Arc::new(self.expr(b)?)),
+                // `{}` is the empty sequence; `external` has no body.
+                None if matches!(
+                    decl,
+                    PrologDecl::Function {
+                        external: false,
+                        ..
+                    }
+                ) =>
+                {
+                    Some(Arc::new(Op::new(OpKind::Empty, *span)))
+                }
+                None => None,
+            };
+            Ok(UserFunction {
+                name: var_name(name),
+                params,
+                ret,
+                body,
+            })
+        });
+        self.scope = scope;
+        result
+    }
+
+    /// Brings function parameters into scope.
+    fn params(&mut self, params: &[ast::Param], span: Span) -> R<Vec<Param>> {
+        params
+            .iter()
+            .map(|p| {
+                let ty = p.ty.as_ref().map(|t| seq_type(t, span)).transpose()?;
+                Ok(Param {
+                    var: self.bind(&p.name),
+                    ty,
+                })
+            })
+            .collect()
+    }
+
+    fn inline_function(
+        &mut self,
+        params: &[ast::Param],
+        ret: Option<&ast::SequenceType>,
+        body: Option<&Expr>,
+        span: Span,
+    ) -> R<OpKind> {
+        let depth = self.scope.len();
+        let result = self.params(params, span).and_then(|params| {
+            let ret = ret.map(|t| seq_type(t, span)).transpose()?;
+            let body = match body {
+                Some(b) => self.expr(b)?,
+                None => Op::new(OpKind::Empty, span),
+            };
+            Ok(OpKind::InlineFunction(Arc::new(InlineFunction {
+                params,
+                ret,
+                body: Arc::new(body),
+            })))
+        });
+        self.scope.truncate(depth);
+        result
+    }
+
+    /// `name#arity`.
+    fn function_ref(&mut self, name: &ast::Name, arity: &str, span: Span) -> R<OpKind> {
+        let arity: usize = arity.parse().map_err(|_| {
+            PlanError::w3c("XPST0017", format!("no function with arity {arity}"), span)
+        })?;
+        if let Some(&i) = self.functions.get(&(var_name(name), arity)) {
+            return Ok(OpKind::FunctionRef(FunctionRef::User(i)));
+        }
+        let uri = name.uri.as_deref().unwrap_or_default();
+        match urdr_xq_functions::lookup(uri, &name.local, Version::V4_0)
+            .filter(|f| f.accepts(arity))
+        {
+            // Functions that read the focus would need it captured.
+            Some(f)
+                if !urdr_xq_functions::builtins::takes_context_item(f, arity)
+                    && !matches!(f.local, "position" | "last") =>
+            {
+                Ok(OpKind::FunctionRef(FunctionRef::Builtin(f, arity)))
+            }
+            _ => Err(PlanError::not_implemented(
+                format!("a reference to the function {}#{arity}", name.local),
+                span,
+            )),
+        }
+    }
+
     fn arguments(&mut self, args: &[ast::Argument]) -> R<Vec<Op>> {
         args.iter()
             .map(|a| match a {
@@ -193,8 +338,10 @@ impl<'m> Lower<'m> {
 
     /// A static call of the function `name`: a constructor function, a
     /// focus function or another built-in function.
-    #[allow(clippy::unused_self)] // User-declared functions will need the state.
     fn call(&mut self, name: &ast::Name, mut args: Vec<Op>, span: Span) -> R<OpKind> {
+        if let Some(&function) = self.functions.get(&(var_name(name), args.len())) {
+            return Ok(OpKind::UserCall { function, args });
+        }
         let uri = name.uri.as_deref().unwrap_or_default();
         if uri == XS && args.len() == 1 {
             // xs:T($v) is $v cast as T? (XPath 3.1, section 3.1.5.2).
@@ -237,6 +384,26 @@ impl<'m> Lower<'m> {
             ExprKind::FunctionCall { name, args } => {
                 let args = self.arguments(args)?;
                 self.call(name, args, e.span)?
+            }
+            ExprKind::NamedFunctionRef { name, arity } => self.function_ref(name, arity, e.span)?,
+            ExprKind::InlineFunction {
+                params, ret, body, ..
+            } => self.inline_function(params, ret.as_deref(), body.as_deref(), e.span)?,
+            ExprKind::DynamicCall { base, args } => OpKind::DynamicCall {
+                function: self.boxed(base)?,
+                args: self.arguments(args)?,
+            },
+            ExprKind::Arrow {
+                base,
+                target: ast::ArrowTarget::Expr(target),
+                args,
+            } => {
+                let mut all = vec![self.expr(base)?];
+                all.extend(self.arguments(args)?);
+                OpKind::DynamicCall {
+                    function: self.boxed(target)?,
+                    args: all,
+                }
             }
             ExprKind::Arrow {
                 base,
@@ -874,7 +1041,8 @@ fn item_test(t: &ast::ItemType, span: Span) -> R<ItemTest> {
         }
         ast::ItemType::AnyMap => ItemTest::AnyMap,
         ast::ItemType::AnyArray => ItemTest::AnyArray,
-        ast::ItemType::AnyFunction(a) if a.is_empty() => ItemTest::AnyFunction,
+        ast::ItemType::AnyFunction(_) => ItemTest::AnyFunction,
+        ast::ItemType::Function { params, .. } => ItemTest::Function(params.len()),
         _ => return Err(PlanError::not_implemented("this item type", span)),
     })
 }
