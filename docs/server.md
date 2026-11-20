@@ -100,6 +100,9 @@ timezone = "+01:00"                # --timezone; Z (UTC) by default
 query_memory = "1GiB"              # --max-query-memory; 0 for no limit
 result_size = "256MiB"             # --max-result-size; 0 for no limit
 
+[storage]
+cache = "1GiB"                     # --cache-size; per database
+
 [sandbox]
 folders = ["/srv/urdr/import"]     # --allow-folder
 hosts = ["*.example.org"]          # --allow-host
@@ -107,6 +110,8 @@ programs = []                      # --allow-program
 ```
 
 Sizes are bytes, or a string with `KiB`, `MiB` or `GiB`. `timezone` is the implicit timezone of queries, an offset such as `+01:00`, `-05:00` or `Z`: dates and times written without a timezone are taken to be in it, and `current-dateTime()` reports it (decision `implicit-timezone`). It is a fixed offset, so a server that should follow daylight saving needs it changed twice a year. A query sent over HTTP can ask for its own with `"timezone"`. The data directory itself is chosen with `--data-dir` only, since the file lives in it.
+
+`cache` is how much memory each database may keep its pages in (decision `page-cache-size`). The memory is taken only as pages are read, so a small database uses little of it, but every large open database can grow to the full amount. A cache smaller than a database slows bulk loads most: each new document adds value-index entries all over the index, and an entry whose page is not in memory waits for the disk. At 100 MB of dictionary XML, a 128 MiB cache made the load take 92 s and 1 GiB took 56 s. Values below 512 KiB count as 512 KiB.
 
 ## Limits
 

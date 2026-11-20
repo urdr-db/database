@@ -87,7 +87,13 @@ pub(crate) struct Worker {
 impl Worker {
     /// Starts a thread for the database in `dir` and waits until it is
     /// open.
-    pub(crate) fn start(fs: &PoolFs, dir: &Path, open: Open) -> Result<Self, EngineError> {
+    /// `cache_pages` is the most pages its buffer manager keeps in memory.
+    pub(crate) fn start(
+        fs: &PoolFs,
+        dir: &Path,
+        open: Open,
+        cache_pages: usize,
+    ) -> Result<Self, EngineError> {
         let (jobs_tx, jobs_rx) = mpsc::channel::<Msg>();
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), EngineError>>(1);
         let fs = fs.clone();
@@ -95,7 +101,7 @@ impl Worker {
         let thread = thread::Builder::new()
             .name(format!("urdr-db {}", dir.display()))
             .spawn(move || {
-                let mut ctx = match block_on(open_database(&fs, &thread_dir, open)) {
+                let mut ctx = match block_on(open_database(&fs, &thread_dir, open, cache_pages)) {
                     Ok(ctx) => {
                         let _ = ready_tx.send(Ok(()));
                         ctx
@@ -114,7 +120,8 @@ impl Worker {
                             let _ = block_on(ctx.db.checkpoint_if_due(CHECKPOINT_LOG_BYTES));
                         }
                         Ok(Msg::Compact(reply)) => {
-                            let (reopened, result) = block_on(compact(&fs, &thread_dir, ctx));
+                            let (reopened, result) =
+                                block_on(compact(&fs, &thread_dir, ctx, cache_pages));
                             let _ = reply.send(result);
                             match reopened {
                                 Some(c) => ctx = c,
@@ -209,8 +216,21 @@ impl Drop for Worker {
     }
 }
 
-async fn open_database(fs: &PoolFs, dir: &Path, open: Open) -> Result<Ctx, EngineError> {
-    let config = DbConfig::default();
+/// The settings a database is opened with: the buffer manager keeps at
+/// most `cache_pages` pages in memory.
+fn db_config(cache_pages: usize) -> DbConfig {
+    let mut config = DbConfig::default();
+    config.buffer.capacity = cache_pages;
+    config
+}
+
+async fn open_database(
+    fs: &PoolFs,
+    dir: &Path,
+    open: Open,
+    cache_pages: usize,
+) -> Result<Ctx, EngineError> {
+    let config = db_config(cache_pages);
     let db = match open {
         Open::Create(id) => Database::create(fs, dir, id, config).await,
         Open::Existing => Database::open(fs, dir, config).await,
@@ -243,6 +263,7 @@ async fn compact(
     fs: &PoolFs,
     dir: &Path,
     ctx: Ctx,
+    cache_pages: usize,
 ) -> (Option<Ctx>, Result<CompactStats, EngineError>) {
     let target = dir.join(COMPACT_DIR);
     let prepared = remove_copy(dir).and_then(|()| {
@@ -254,7 +275,7 @@ async fn compact(
     }
     let copied = ctx
         .db
-        .compact_into(fs, &target, DbConfig::default())
+        .compact_into(fs, &target, db_config(cache_pages))
         .await
         .map_err(|e| storage_error(format!("compacting {}: {e}", dir.display())));
     let stats = match copied {
@@ -267,7 +288,7 @@ async fn compact(
     };
     // Every file must be closed before the copy's files replace them.
     drop(ctx);
-    match open_database(fs, dir, Open::Existing).await {
+    match open_database(fs, dir, Open::Existing, cache_pages).await {
         Ok(ctx) => (Some(ctx), Ok(stats)),
         Err(e) => (None, Err(e)),
     }

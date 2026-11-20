@@ -80,6 +80,11 @@ enum Command {
         /// urdr:LIMT0002 [default: 256MiB].
         #[arg(long, value_name = "SIZE", value_parser = parse_size)]
         max_result_size: Option<u64>,
+        /// Most memory each database keeps its pages in: bytes, or with
+        /// KiB, MiB or GiB. Taken only as pages are read; a bigger cache
+        /// makes big loads and lookups faster [default: 1GiB].
+        #[arg(long, value_name = "SIZE", value_parser = parse_size)]
+        cache_size: Option<u64>,
         /// The timezone queries assume for dates and times written without
         /// one, and report from current-dateTime(): an offset such as
         /// +01:00, -05:00 or Z [default: Z, that is UTC].
@@ -169,6 +174,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             allow_programs,
             max_query_memory,
             max_result_size,
+            cache_size,
             timezone,
         } => {
             let loaded = datadir::load(&data_dir)?;
@@ -182,6 +188,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     timezone,
                     query_memory: max_query_memory,
                     result_size: max_result_size,
+                    cache: cache_size,
                     folders: allow_folders,
                     hosts: allow_hosts,
                     programs: allow_programs,
@@ -200,15 +207,19 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let (max_query_memory, max_result_size) = (settings.query_memory, settings.result_size);
             let listen = settings.listen;
             let sandbox_summary = sandbox.to_string();
-            let engine = Engine::open(datadir::databases_dir(&data_dir), loaded.users.clone())?
-                .with_backups(datadir::backups_dir(&data_dir))?
-                .with_sandbox(sandbox)
-                .with_limits(QueryLimits {
-                    memory: (max_query_memory > 0)
-                        .then(|| usize::try_from(max_query_memory).unwrap_or(usize::MAX)),
-                    result_size: (max_result_size > 0).then_some(max_result_size),
-                })
-                .with_implicit_timezone(settings.timezone)?;
+            let engine = Engine::open_with_cache(
+                datadir::databases_dir(&data_dir),
+                loaded.users.clone(),
+                settings.cache,
+            )?
+            .with_backups(datadir::backups_dir(&data_dir))?
+            .with_sandbox(sandbox)
+            .with_limits(QueryLimits {
+                memory: (max_query_memory > 0)
+                    .then(|| usize::try_from(max_query_memory).unwrap_or(usize::MAX)),
+                result_size: (max_result_size > 0).then_some(max_result_size),
+            })
+            .with_implicit_timezone(settings.timezone)?;
             let limits = Limits::default();
             // The HTTP API takes request bodies up to the size of a stored
             // document (decision 75).
