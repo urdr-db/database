@@ -42,3 +42,4 @@ urdr-sim test safe
 urdr-crashtest test safe
 urdr-bench test safe
 urdr-difftest test safe
+urdr-compare test safe

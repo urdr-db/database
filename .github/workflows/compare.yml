@@ -1,0 +1,107 @@
+name: Comparison
+
+# Speed and size against BaseX and eXist-db on the dictionary workload
+# (docs/testing/comparison.md, decision database-comparison). Weekly at
+# 100 MB, or on demand with any size.
+
+on:
+  schedule:
+    - cron: "17 3 * * 6" # Saturdays, 03:17 UTC
+  workflow_dispatch:
+    inputs:
+      size:
+        description: "Dictionary size (for example 10MB or 100MB)"
+        default: "100MB"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compare
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  compare:
+    name: Compare with BaseX and eXist-db
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      # Only to archive the results on the bench-results branch.
+      contents: write
+    env:
+      SIZE: ${{ inputs.size || '100MB' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Build
+        run: cargo build --release -p urdr-server --bin urdr -p urdr-compare
+      - name: Compare
+        id: compare
+        run: |
+          set -o pipefail
+          status=0
+          scripts/compare.sh "$SIZE" "$RUNNER_TEMP/compare" \
+            --out "$RUNNER_TEMP/compare.json" | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          # 1 means the databases disagree on some result counts: the
+          # numbers are still archived, and the last step fails the job.
+          if [ "$status" -gt 1 ]; then
+            exit "$status"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compare-${{ env.SIZE }}
+          retention-days: 1
+          path: ${{ runner.temp }}/compare.json
+      - name: Archive to the bench-results branch
+        run: |
+          set -euo pipefail
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          name="results/$(date -u +%Y-%m-%d)-${GITHUB_SHA::12}-compare-$SIZE.json"
+          # The benchmark jobs may push at the same time: retry on a fresh tip.
+          for attempt in 1 2 3 4; do
+            dest="$RUNNER_TEMP/archive-$attempt"
+            if git ls-remote --exit-code --heads origin bench-results >/dev/null; then
+              git fetch --depth 1 origin bench-results
+              git worktree add --detach "$dest" FETCH_HEAD
+            else
+              git worktree add --detach "$dest"
+              git -C "$dest" checkout -q --orphan bench-results
+              git -C "$dest" rm -rfq .
+            fi
+            mkdir -p "$dest/results"
+            cp "$RUNNER_TEMP/compare.json" "$dest/$name"
+            git -C "$dest" add results
+            git -C "$dest" commit -q -m "Comparison ($SIZE) for ${GITHUB_SHA::12}"
+            if git -C "$dest" push origin HEAD:refs/heads/bench-results; then
+              exit 0
+            fi
+            sleep $((attempt * 10))
+          done
+          exit 1
+      # A live view in the maintainer's chart notebook. Optional: skipped
+      # without the CHARTBOOK_TOKEN secret, and never fails the job.
+      - name: Send to chart notebook
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CHARTBOOK_URL: https://workspaces.rocek.dev/api/data/6afe07a3daab77a0829f9d83
+          CHARTBOOK_TOKEN: ${{ secrets.CHARTBOOK_TOKEN }}
+        run: bash scripts/chartbook.sh compare "$RUNNER_TEMP/compare.json"
+      - name: Fail if the databases disagree
+        if: steps.compare.outputs.status != '0'
+        run: |
+          echo "::error::The databases returned different result counts; see the job summary."
+          exit 1
