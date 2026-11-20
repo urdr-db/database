@@ -153,6 +153,8 @@ enum Op {
     Delete(u8, bool),
     /// Declare the index now (once), on whatever is stored.
     Declare,
+    /// Pack the postings into shared records, as before compacting.
+    Pack,
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -161,7 +163,8 @@ fn op() -> impl Strategy<Value = Op> {
         4 => (0u8..4, proptest::collection::vec(unit, 0..5), proptest::bool::weighted(0.2))
             .prop_map(|(d, us, a)| Op::Store(d, us, a)),
         1 => (0u8..4, proptest::bool::weighted(0.2)).prop_map(|(d, a)| Op::Delete(d, a)),
-        1 => Just(Op::Declare),
+        2 => Just(Op::Declare),
+        2 => Just(Op::Pack),
     ]
 }
 
@@ -260,6 +263,13 @@ fn run(ops: Vec<Op>) -> Result<(), String> {
             let mut snapshots = Vec::new();
             let mut declared = false;
             for op in ops.into_iter().chain([Op::Declare]) {
+                if let Op::Pack = op {
+                    cat.pack_fulltext().await.unwrap();
+                    let s = db.snapshot();
+                    check(&cat, &s, &model).await?;
+                    snapshots.push((s, model.clone()));
+                    continue;
+                }
                 let t = db.begin().await.unwrap();
                 let mut next = model.clone();
                 let abort = match op {
@@ -285,7 +295,7 @@ fn run(ops: Vec<Op>) -> Result<(), String> {
                             .unwrap();
                         false
                     }
-                    Op::Declare => false,
+                    Op::Declare | Op::Pack => false,
                 };
                 if abort {
                     t.abort().await.unwrap();
@@ -306,9 +316,9 @@ fn run(ops: Vec<Op>) -> Result<(), String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(32))]
+    #![proptest_config(ProptestConfig::with_cases(48))]
     #[test]
-    fn full_text_search_equals_a_brute_force_scan(ops in proptest::collection::vec(op(), 1..10)) {
+    fn full_text_search_equals_a_brute_force_scan(ops in proptest::collection::vec(op(), 1..14)) {
         run(ops).map_err(TestCaseError::fail)?;
     }
 }
@@ -554,6 +564,124 @@ fn long_postings_span_many_records() {
             );
             // The older snapshot still sees every unit.
             assert_eq!(count(s.clone(), w("pes")).await, 301);
+        })
+        .unwrap();
+}
+
+#[test]
+fn packed_postings_are_found_and_removed() {
+    let sim = Sim::new(8);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let (db, cat) = open(&fs, true).await;
+            let t = db.begin().await.unwrap();
+            cat.create_collection(&t, "c", CollectionSettings::default())
+                .await
+                .unwrap();
+            cat.create_fulltext_index(&t, "c", "ft", FullTextDef::elements("e"))
+                .await
+                .unwrap();
+            t.commit().await.unwrap();
+            // Many documents with a common word, so its shared records
+            // hold many documents each, and one long unit that spans
+            // several records.
+            for d in 0..40 {
+                let t = db.begin().await.unwrap();
+                let mut xml = String::from("<r>");
+                for u in 0..20 {
+                    xml.push_str(&format!("<e>pes w{d} u{u}</e>"));
+                }
+                if d == 20 {
+                    xml.push_str(&format!("<e>{}</e>", "pes ".repeat(600)));
+                }
+                xml.push_str("</r>");
+                cat.store_xml(&t, "c", &format!("d{d}"), xml.as_bytes())
+                    .await
+                    .unwrap();
+                t.commit().await.unwrap();
+            }
+            let info = cat
+                .fulltext_index(&db.snapshot(), "c", "ft")
+                .await
+                .unwrap()
+                .unwrap();
+            let h = cat.fulltext_handle(&info).unwrap();
+            let count = |s: Snapshot, q: &str| {
+                let h = h.clone();
+                let cat = &cat;
+                let q = FtQuery::Words(q.into());
+                async move {
+                    cat.fulltext()
+                        .search(&s, &h, &q, usize::MAX)
+                        .await
+                        .unwrap()
+                        .len()
+                }
+            };
+            let before = db.snapshot();
+            let ranked = cat
+                .fulltext()
+                .search(&before, &h, &FtQuery::Words("pes".into()), usize::MAX)
+                .await
+                .unwrap();
+            // Pack a term at a time, in its own transaction each.
+            let mut from = Vec::new();
+            let mut batches = 0;
+            loop {
+                let t = db.begin().await.unwrap();
+                let next = cat.fulltext().pack(&t, &h, &from, 1).await.unwrap();
+                t.commit().await.unwrap();
+                batches += 1;
+                match next {
+                    Some(k) => from = k,
+                    None => break,
+                }
+            }
+            assert!(batches > 40);
+            let s = db.snapshot();
+            // The same hits and scores, packed or not.
+            let packed = cat
+                .fulltext()
+                .search(&s, &h, &FtQuery::Words("pes".into()), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(packed, ranked);
+            assert_eq!(count(s.clone(), "pes pes").await, 1);
+            assert_eq!(count(s.clone(), "w7").await, 20);
+            // Removing packed documents rewrites the shared records.
+            let t = db.begin().await.unwrap();
+            cat.delete_document(&t, "c", "d20").await.unwrap();
+            cat.delete_document(&t, "c", "d0").await.unwrap();
+            t.commit().await.unwrap();
+            let after = db.snapshot();
+            assert_eq!(count(after.clone(), "pes").await, 38 * 20);
+            assert_eq!(count(after.clone(), "pes pes").await, 0);
+            assert_eq!(count(after.clone(), "w0").await, 0);
+            assert_eq!(count(after.clone(), "w39").await, 20);
+            // New documents after packing, packed again with the rest.
+            let t = db.begin().await.unwrap();
+            cat.store_xml(&t, "c", "d0", b"<r><e>pes w0</e></r>")
+                .await
+                .unwrap();
+            t.commit().await.unwrap();
+            cat.pack_fulltext().await.unwrap();
+            assert_eq!(count(db.snapshot(), "pes").await, 38 * 20 + 1);
+            assert_eq!(count(db.snapshot(), "w0").await, 1);
+            // Older snapshots still see what they saw.
+            assert_eq!(count(before.clone(), "pes").await, 40 * 20 + 1);
+            assert_eq!(count(s, "w0").await, 20);
+            // Dropping the index clears the shared records too.
+            let t = db.begin().await.unwrap();
+            cat.drop_fulltext_index(&t, "c", "ft").await.unwrap();
+            t.commit().await.unwrap();
+            let left = VTree::named(&db, "ft.shared")
+                .await
+                .unwrap()
+                .range(&db, &db.snapshot(), &[], None)
+                .await
+                .unwrap();
+            assert!(left.is_empty());
         })
         .unwrap();
 }

@@ -5,14 +5,16 @@
 //! such as a dictionary entry) and the word positions inside it, so a
 //! phrase can be checked by looking for positions that follow each other.
 //!
-//! Four versioned B+trees hold it, so it lives under the same undo chains,
+//! Five versioned B+trees hold it, so it lives under the same undo chains,
 //! log and garbage collection as the documents, and every snapshot sees
 //! the index exactly as it was when the snapshot's data was committed:
 //!
-//! - `ft.post`, the postings: key = index ID, term, document, first unit
-//!   and first position of the record; value = the units of that document
-//!   with that term, each with its word positions, until the record is
-//!   about 640 bytes.
+//! - `ft.post`, the postings of each document: key = index ID, term,
+//!   document (and for a further record, its first unit and position);
+//!   value = the units of that document with that term, by number, each
+//!   with its word positions, until the record is about 640 bytes.
+//! - `ft.shared`, postings of many documents per record, made by
+//!   [`FullTextIndex::pack`] before compaction (see `shared`).
 //! - `ft.units`: the number of words of every unit, for ranking.
 //! - `ft.stats`: per document, its number of units and words. The totals
 //!   over all documents give the averages ranking needs; keeping them per
@@ -36,6 +38,7 @@ use urdr_xdm::NodeKey;
 
 use crate::analysis::{ANALYZER_VERSION, AnalysisConfig, Language};
 use crate::def::{FullTextDef, corrupt};
+use crate::shared;
 use crate::unit::{UnitText, read_unit};
 
 /// Most bytes of a term in the index. Longer words are cut, on a character
@@ -46,7 +49,7 @@ pub const MAX_TERM: usize = 100;
 pub const MAX_PREFIX_TERMS: usize = 10_000;
 
 /// Target size of one postings or units record's value.
-const RECORD_BYTES: usize = 640;
+pub(crate) const RECORD_BYTES: usize = 640;
 /// Most positions written in one piece of a postings record.
 const PIECE_POSITIONS: usize = 64;
 /// Version of the entry layout.
@@ -70,7 +73,7 @@ fn built_with() -> [u8; 12] {
 // ---------------------------------------------------------------------------
 // Encoding helpers.
 
-fn put_varint(mut v: usize, out: &mut Vec<u8>) {
+pub(crate) fn put_varint(mut v: usize, out: &mut Vec<u8>) {
     while v >= 0x80 {
         out.push((v as u8) | 0x80);
         v >>= 7;
@@ -78,7 +81,7 @@ fn put_varint(mut v: usize, out: &mut Vec<u8>) {
     out.push(v as u8);
 }
 
-fn varint(b: &[u8], at: &mut usize) -> Result<usize> {
+pub(crate) fn varint(b: &[u8], at: &mut usize) -> Result<usize> {
     let mut v = 0usize;
     for shift in (0..64).step_by(7) {
         let byte = *b
@@ -157,7 +160,7 @@ fn split_term(b: &[u8]) -> Result<(Vec<u8>, &[u8])> {
 
 /// Appends a document ID as its length and its significant big-endian
 /// bytes: short, and still ordered like the numbers.
-fn put_doc(out: &mut Vec<u8>, doc: u64) {
+pub(crate) fn put_doc(out: &mut Vec<u8>, doc: u64) {
     let n = 8 - (doc.leading_zeros() / 8) as usize;
     out.push(n as u8);
     out.extend_from_slice(&doc.to_be_bytes()[8 - n..]);
@@ -486,6 +489,9 @@ struct DocEntries {
 pub struct FullTextIndex<F: Fs + Clone> {
     db: Database<F>,
     post: VTree,
+    /// Postings of many documents per record, made by
+    /// [`pack`](FullTextIndex::pack).
+    shared: VTree,
     units: VTree,
     stats: VTree,
     meta: VTree,
@@ -503,6 +509,7 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         Ok(Self {
             db: db.clone(),
             post: VTree::named(db, "ft.post").await?,
+            shared: VTree::named(db, "ft.shared").await?,
             units: VTree::named(db, "ft.units").await?,
             stats: VTree::named(db, "ft.stats").await?,
             meta: VTree::named(db, "ft.meta").await?,
@@ -652,8 +659,21 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             return Ok(());
         }
         let e = self.entries_of(index, paths, doc).await?;
+        let mut doc_enc = Vec::new();
+        put_doc(&mut doc_enc, doc.doc_id());
         for (k, _) in &e.post {
-            self.post.delete(txn, k).await?;
+            let gone = self.post.delete(txn, k).await?;
+            // A term's first record has the shortest key. When it is not
+            // there, the document's postings of the term were packed into
+            // shared records.
+            if !gone {
+                let (_, rest) = read_doc(k)?;
+                let (_, after) = split_term(rest)?;
+                if after == &doc_enc[..] {
+                    let term = &k[..k.len() - after.len()];
+                    self.remove_shared(txn, term, doc.doc_id()).await?;
+                }
+            }
         }
         for (k, _) in &e.units {
             self.units.delete(txn, k).await?;
@@ -667,6 +687,7 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         let long = id.to_be_bytes();
         for (tree, prefix) in [
             (&self.post, &short[..]),
+            (&self.shared, &short[..]),
             (&self.units, &long[..]),
             (&self.stats, &long[..]),
         ] {
@@ -749,6 +770,112 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         Ok(())
     }
 
+    /// Decodes shared records into `out`: unit → positions.
+    fn decode_shared(
+        records: &[(Vec<u8>, Vec<u8>)],
+        out: &mut BTreeMap<UnitKey, Vec<u32>>,
+    ) -> Result<()> {
+        for (_, v) in records {
+            shared::decode(v, |d, u, ps| out.entry((d, u)).or_default().extend(ps))?;
+        }
+        Ok(())
+    }
+
+    /// Takes document `doc` out of the shared records of the term whose
+    /// key prefix is `term`, in `txn`.
+    async fn remove_shared(&self, txn: &Txn<F>, term: &[u8], doc: u64) -> Result<()> {
+        // Keys end with their last document: the records holding `doc`
+        // start at the first key at or after it.
+        let mut from = term.to_vec();
+        put_doc(&mut from, doc);
+        let to = prefix_end(term);
+        loop {
+            let recs = self
+                .shared
+                .range_limit(&self.db, txn.snapshot(), &from, to.as_deref(), 4)
+                .await?;
+            let more = recs.len() == 4;
+            for (k, v) in &recs {
+                if shared::first_doc(v)? > doc {
+                    return Ok(());
+                }
+                let mut kept: Vec<shared::Posting> = Vec::new();
+                shared::decode(v, |d, u, ps| {
+                    if d != doc {
+                        kept.push((d, u, ps));
+                    }
+                })?;
+                self.shared.delete(txn, k).await?;
+                for (nk, nv) in shared::encode(term, &kept) {
+                    self.shared.put(txn, &nk, &nv).await?;
+                }
+                from.clone_from(k);
+                from.push(0);
+            }
+            if !more {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Packs postings of index `index` into shared records, in `txn`
+    /// (decision `fulltext-shared-records`): for up to `terms` terms from
+    /// `from` (a key of the postings tree; empty for the start), every
+    /// document's own records of the term and its shared records are
+    /// replaced by new shared records. Returns where to go on, or `None`
+    /// when every term is done. Run it before compacting, in as many
+    /// transactions as it takes.
+    pub async fn pack(
+        &self,
+        txn: &Txn<F>,
+        index: &FullTextHandle,
+        from: &[u8],
+        terms: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let id = post_id(index.id);
+        let mut start = if from.is_empty() {
+            id.clone()
+        } else {
+            from.to_vec()
+        };
+        let end = prefix_end(&id);
+        let mut done = 0;
+        while done < terms {
+            let first = self
+                .post
+                .range_limit(&self.db, txn.snapshot(), &start, end.as_deref(), 1)
+                .await?;
+            let Some((k, _)) = first.first() else {
+                return Ok(None);
+            };
+            let (_, rest) = read_doc(k)?;
+            let (_, after) = split_term(rest)?;
+            let term = k[..k.len() - after.len()].to_vec();
+            let own = self.post.prefix(&self.db, txn.snapshot(), &term).await?;
+            let old = self.shared.prefix(&self.db, txn.snapshot(), &term).await?;
+            let mut all: BTreeMap<UnitKey, Vec<u32>> = BTreeMap::new();
+            Self::decode_postings(&own, &mut all)?;
+            Self::decode_shared(&old, &mut all)?;
+            for (k, _) in &own {
+                self.post.delete(txn, k).await?;
+            }
+            for (k, _) in &old {
+                self.shared.delete(txn, k).await?;
+            }
+            let postings: Vec<shared::Posting> =
+                all.into_iter().map(|((d, u), ps)| (d, u, ps)).collect();
+            for (k, v) in shared::encode(&term, &postings) {
+                self.shared.put(txn, &k, &v).await?;
+            }
+            done += 1;
+            match prefix_end(&term) {
+                Some(next) => start = next,
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(start))
+    }
+
     /// Every unit containing `term`, with its positions in order.
     async fn postings(
         &self,
@@ -760,6 +887,8 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         let records = self.post.prefix(&self.db, snapshot, &prefix).await?;
         let mut out = BTreeMap::new();
         Self::decode_postings(&records, &mut out)?;
+        let records = self.shared.prefix(&self.db, snapshot, &prefix).await?;
+        Self::decode_shared(&records, &mut out)?;
         Ok(out)
     }
 
@@ -780,7 +909,11 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             .post
             .range(&self.db, snapshot, &from, to.as_deref())
             .await?;
-        for (k, _) in &records {
+        let packed = self
+            .shared
+            .range(&self.db, snapshot, &from, to.as_deref())
+            .await?;
+        for (k, _) in records.iter().chain(&packed) {
             let (term, _) = split_term(read_doc(k)?.1)?;
             terms.insert(term);
             if terms.len() > MAX_PREFIX_TERMS {
@@ -789,7 +922,8 @@ impl<F: Fs + Clone> FullTextIndex<F> {
                 )));
             }
         }
-        Self::decode_postings(&records, out)
+        Self::decode_postings(&records, out)?;
+        Self::decode_shared(&packed, out)
     }
 
     /// Evaluates `query`, adding its leaves to `leaves`.

@@ -221,7 +221,7 @@ const PARTS: &[(&str, &[&str])] = &[
     ),
     (
         "full-text index",
-        &["ft.post", "ft.units", "ft.stats", "ft.meta"],
+        &["ft.post", "ft.shared", "ft.units", "ft.stats", "ft.meta"],
     ),
     ("catalog", &["catalog", "catalog.blobs"]),
 ];
@@ -374,13 +374,18 @@ fn run(a: &Args) -> Result<(), String> {
             loaded_disk as f64 / 1e6
         );
 
-        // Compaction, as the server runs it after a big import: a packed
-        // copy that the next open swaps in (decisions 77 and `compaction-schedule`).
+        // Compaction, as the server runs it after a big import: full-text
+        // postings packed into shared records, then a packed copy that the
+        // next open swaps in (decisions 77, `compaction-schedule` and
+        // `fulltext-shared-records`).
         let (db, cat, compact_time) = if a.compact {
+            let t0 = Instant::now();
+            cat.pack_fulltext().await.map_err(|e| e.to_string())?;
+            db.checkpoint().await.map_err(|e| e.to_string())?;
+            eprintln!("full-text packing: {:.1} s", t0.elapsed().as_secs_f64());
             drop(cat);
             let target = db_dir.join("compact");
             std::fs::create_dir(&target).map_err(|e| e.to_string())?;
-            let t0 = Instant::now();
             db.compact_into(&fs, &target, config)
                 .await
                 .map_err(|e| e.to_string())?;

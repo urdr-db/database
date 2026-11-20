@@ -524,6 +524,40 @@ impl<F: Fs + Clone> Catalog<F> {
         Ok(())
     }
 
+    /// Packs the postings of every full-text index into shared records
+    /// (decision `fulltext-shared-records`), a batch of terms per
+    /// transaction, so the index takes far less room once the database is
+    /// compacted. The server runs it before compacting. Run it while no
+    /// other transaction drops a full-text index; edits of documents may
+    /// go on meanwhile, though one sharing words with a batch may fail
+    /// with a write conflict and need a retry.
+    pub async fn pack_fulltext(&self) -> Result<()> {
+        const TERMS_PER_TXN: usize = 2000;
+        let s = self.db.snapshot();
+        for c in self.collections(&s).await? {
+            for i in self.fulltexts_of(&s, c.id).await? {
+                let h = self.fulltext_handle(&i)?;
+                let mut from = Vec::new();
+                loop {
+                    let txn = self.db.begin().await?;
+                    let next = match self.fulltext.pack(&txn, &h, &from, TERMS_PER_TXN).await {
+                        Ok(next) => next,
+                        Err(e) => {
+                            txn.abort().await?;
+                            return Err(e.into());
+                        }
+                    };
+                    txn.commit().await?;
+                    match next {
+                        Some(k) => from = k,
+                        None => break,
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Declares full-text index `name` on `collection` and builds it for
     /// the documents already there, in `txn`. Fails when the definition
     /// has no unit path or the name is taken.
