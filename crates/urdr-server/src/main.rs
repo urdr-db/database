@@ -93,7 +93,16 @@ enum Command {
     /// becomes a sub-collection; documents that exist are replaced. The
     /// password comes from URDR_PASSWORD or is asked for. Exits with 1 if
     /// some files failed, listing them.
+    ///
+    /// An import of 16 MB or more then compacts the database, if the user
+    /// may; --compact and --no-compact decide otherwise.
     Import(urdr_shell::ImportArgs),
+    /// Compact a database of a running server: copy it, packed, into fresh
+    /// files that replace the old ones, so it takes less disk space.
+    ///
+    /// Writes to the database wait until it finishes, and the copy needs
+    /// free disk space while it is made. Needs `manage` on the database.
+    Compact(urdr_shell::CompactArgs),
 }
 
 fn main() -> ExitCode {
@@ -103,6 +112,9 @@ fn main() -> ExitCode {
     }
     if let Command::Import(args) = &cli.command {
         return ExitCode::from(u8::try_from(urdr_shell::import_main(args)).unwrap_or(2));
+    }
+    if let Command::Compact(args) = &cli.command {
+        return ExitCode::from(u8::try_from(urdr_shell::compact_main(args)).unwrap_or(2));
     }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
@@ -235,7 +247,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 Ok::<(), Box<dyn std::error::Error>>(())
             })
         }
-        Command::Shell(_) | Command::Import(_) => Ok(()),
+        Command::Shell(_) | Command::Import(_) | Command::Compact(_) => Ok(()),
     }
 }
 

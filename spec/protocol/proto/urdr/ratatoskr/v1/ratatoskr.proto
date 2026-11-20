@@ -50,7 +50,9 @@ enum FrameType {
   FRAME_TYPE_DELETE_DOCUMENT = 54;    // client -> server
   FRAME_TYPE_DOCUMENT_DATA = 55;      // either direction
   FRAME_TYPE_RESOURCE_DONE = 56;      // server -> client
-  // 57-63 reserved for listing, binary resources and metadata.
+  FRAME_TYPE_COMPACT_DATABASE = 57;   // client -> server
+  FRAME_TYPE_DATABASE_COMPACTED = 58; // server -> client
+  // 59-63 reserved for listing, binary resources and metadata.
 
   // Users, roles and grants (request id chosen by the client).
   FRAME_TYPE_CREATE_USER = 64;     // client -> server
@@ -407,6 +409,26 @@ message DocumentData {
 message ResourceDone {
   // Server-side execution time in microseconds.
   uint64 elapsed_micros = 1;
+}
+
+// Compacts a database: copies the newest version of every record, packed,
+// into fresh files that replace the old ones, so the files shrink to what
+// the data needs. Writes to the database wait meanwhile. Needs `manage` on
+// the database. Answered with DatabaseCompacted or Error.
+message CompactDatabase {
+  string name = 1;
+}
+
+// A compaction finished and the compacted files are in use. Last frame for
+// the request.
+message DatabaseCompacted {
+  // Records copied.
+  uint64 records = 1;
+  // Size of the data file before and after, in bytes.
+  uint64 bytes_before = 2;
+  uint64 bytes_after = 3;
+  // Server-side execution time in microseconds.
+  uint64 elapsed_micros = 4;
 }
 
 // ---------------------------------------------------------------------------

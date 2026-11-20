@@ -299,6 +299,56 @@ fn urdr_import_loads_a_folder() {
         out.trim(),
         "stored 1 document, created 0 collections, skipped 0 files, 0 failed"
     );
+
+    // Compacting: after an import when asked, on its own, and in the
+    // shell; the document still answers queries.
+    let compact = |args: &[&str]| {
+        Command::new(BIN)
+            .args(args)
+            .args(["--host", &format!("localhost:{}", live.port)])
+            .arg("--ca")
+            .arg(data.join("tls").join("server.crt"))
+            .env("URDR_PASSWORD", PASSWORD)
+            .output()
+            .unwrap()
+    };
+    let src_arg = src.display().to_string();
+    let o = compact(&["import", "--compact", &src_arg, "dict", "lex"]);
+    assert_eq!(o.status.code(), Some(0));
+    let lines = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(
+        lines
+            .lines()
+            .nth(1)
+            .unwrap()
+            .starts_with("compacted dict: "),
+        "{lines}"
+    );
+    let o = compact(&["compact", "dict"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&o.stdout).starts_with("compacted dict: "));
+    let o = compact(&["compact", "missing"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("urdr:RES0001"));
+    let out = stdout(&shell(
+        &data,
+        live.port,
+        &[
+            "--format",
+            "json",
+            "-c",
+            r"\compact dict",
+            "-c",
+            r"\context dict lex/haller/haller1.xml",
+            "-c",
+            "//lemma[. = 'všemír']/ancestor::entry/@num",
+        ],
+        None,
+    ));
+    assert!(
+        out.starts_with("compacted dict: ") && out.ends_with("\"1\"\n"),
+        "{out}"
+    );
 }
 
 #[test]

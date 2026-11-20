@@ -73,6 +73,8 @@ Frame types:
 | 54 | `DeleteDocument` | client → server | client-chosen, non-zero |
 | 55 | `DocumentData` | either | that of the `StoreDocument` or `RetrieveDocument` |
 | 56 | `ResourceDone` | server → client | that of the resource request |
+| 57 | `CompactDatabase` | client → server | client-chosen, non-zero |
+| 58 | `DatabaseCompacted` | server → client | that of the `CompactDatabase` |
 | 64 | `CreateUser` | client → server | client-chosen, non-zero |
 | 65 | `DropUser` | client → server | client-chosen, non-zero |
 | 66 | `SetCredential` | client → server | client-chosen, non-zero |
@@ -88,7 +90,7 @@ Frame types:
 | 76 | `RoleList` | server → client | that of the `ListRoles` |
 | 127 | `Error` | server → client | that of the failed request, or 0 |
 
-Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 57–63 (more resource messages: listing, binary resources, metadata), 77–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
+Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 59–63 (more resource messages: listing, binary resources, metadata), 77–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
 
 A receiver MUST treat these as protocol errors: a length below 6, an unknown type, a set flag, a payload that does not decode as the message for its type, and a payload larger than the limit it announced.
 
@@ -170,9 +172,11 @@ Each resource request runs in its own transaction, committed before the server a
 | `CreateDatabase`, `DropDatabase`, `CreateCollection`, `DropCollection`, `DeleteDocument` | `ResourceDone` |
 | `StoreDocument` | `ResourceDone`, after the last piece is stored |
 | `RetrieveDocument` | one or more `DocumentData`, then `ResourceDone` |
+| `CompactDatabase` | `DatabaseCompacted` |
 
 - **Storing.** `StoreDocument.data` carries the document's bytes exactly as they are to be stored. `mode` chooses between create only, replace only, and create-or-replace (the default). If the document does not fit in one frame, `StoreDocument` carries the first piece with `continued = true`, and `DocumentData` frames with the same request id carry the rest, the last one with `continued = false`. The client MUST NOT send other frames for that request id in between. The server parses the whole document under the same security limits as any stored document (architecture invariant 16) and stores nothing if it is not well-formed.
 - **Retrieving.** The server sends the document exactly as stored (architecture invariant 21), in `DocumentData` pieces no larger than the client's frame limit, the last with `continued = false`.
+- **Compacting.** `CompactDatabase` copies the newest version of every record of a database, packed, into fresh files that replace the old ones, so the files shrink to what the data needs (decision 77). It needs `manage` on the database. Writes to that database wait until it finishes; reads go on. `DatabaseCompacted` reports the records copied and the data file's size before and after. A failed compaction leaves the database as it was. `Cancel` does not stop a compaction once it has started.
 
 ## 4b. Users, roles and grants
 

@@ -37,7 +37,7 @@ use urdr_txn::{Database, DbConfig, SystemClock};
 use urdr_wal::WalConfig;
 use urdr_xdm::{AtomicValue, TreeSource};
 
-const USAGE: &str = "usage: urdr-dictbench <size> <work-dir> [--out results.json] [--samples N] [--cache-mb M] [--checkpoint-mb M]";
+const USAGE: &str = "usage: urdr-dictbench <size> <work-dir> [--out results.json] [--samples N] [--cache-mb M] [--checkpoint-mb M] [--compact yes|no]";
 
 /// Czech UCA collation for the headword order.
 const CZECH: &str = "http://www.w3.org/2013/collation/UCA?lang=cs";
@@ -81,6 +81,8 @@ struct Args {
     samples: usize,
     cache_mb: u64,
     checkpoint_mb: u64,
+    /// Compact after the load, as `urdr import` does after a big one.
+    compact: bool,
 }
 
 fn args() -> Result<Args, String> {
@@ -96,6 +98,7 @@ fn args() -> Result<Args, String> {
         samples: 1000,
         cache_mb: 1024,
         checkpoint_mb: 256,
+        compact: true,
     };
     while let Some(flag) = it.next() {
         let v = it.next().ok_or(USAGE)?;
@@ -104,6 +107,13 @@ fn args() -> Result<Args, String> {
             "--samples" => a.samples = v.parse().map_err(|_| USAGE)?,
             "--cache-mb" => a.cache_mb = v.parse().map_err(|_| USAGE)?,
             "--checkpoint-mb" => a.checkpoint_mb = v.parse().map_err(|_| USAGE)?,
+            "--compact" => {
+                a.compact = match v.as_str() {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return Err(USAGE.into()),
+                }
+            }
             _ => return Err(USAGE.into()),
         }
     }
@@ -340,15 +350,46 @@ fn run(a: &Args) -> Result<(), String> {
         }
         db.checkpoint().await.map_err(|e| e.to_string())?;
         let load = start.elapsed();
-        let disk = dir_size(&db_dir);
+        let loaded_disk = dir_size(&db_dir);
         let log_written = db.trees().wal().end_lsn().0 - log_start;
         let pages = db.trees().buffers().backend().page_count();
         eprintln!(
             "load: {:.1} s ({:.1} MB/s), database {:.1} MB ({pages} pages), {checkpoints} checkpoints during the load",
             load.as_secs_f64(),
             corpus_bytes as f64 / 1e6 / load.as_secs_f64(),
-            disk as f64 / 1e6
+            loaded_disk as f64 / 1e6
         );
+
+        // Compaction, as the server runs it after a big import: a packed
+        // copy that the next open swaps in (decisions 77 and `compaction-schedule`).
+        let (db, cat, compact_time) = if a.compact {
+            drop(cat);
+            let target = db_dir.join("compact");
+            std::fs::create_dir(&target).map_err(|e| e.to_string())?;
+            let t0 = Instant::now();
+            db.compact_into(&fs, &target, config)
+                .await
+                .map_err(|e| e.to_string())?;
+            drop(db);
+            let db = Database::open(&fs, &db_dir, config)
+                .await
+                .map_err(|e| e.to_string())?;
+            let took = t0.elapsed();
+            std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+            let cat = Catalog::open(&db, Rc::new(SystemClock))
+                .await
+                .map_err(|e| e.to_string())?;
+            let pages = db.trees().buffers().backend().page_count();
+            eprintln!(
+                "compaction: {:.1} s, database {:.1} MB ({pages} pages)",
+                took.as_secs_f64(),
+                dir_size(&db_dir) as f64 / 1e6
+            );
+            (db, cat, Some(took))
+        } else {
+            (db, cat, None)
+        };
+        let disk = dir_size(&db_dir);
 
         // Where the space goes. What the trees' entries do not account for
         // in the data file is slack: unused space in pages, old versions,
@@ -473,6 +514,12 @@ fn run(a: &Args) -> Result<(), String> {
             "| bulk load, indexes included | 3 min at 1 GB | {:.1} s total | | | | |",
             load.as_secs_f64()
         );
+        if let Some(t) = compact_time {
+            println!(
+                "| compaction after the load | | {:.1} s total | | | | |",
+                t.as_secs_f64()
+            );
+        }
         for r in &results {
             println!(
                 "| {} | {} ms | {:.2} | {:.2} | {:.2} | {:.2} / {:.2} | {:.1} |",
@@ -505,6 +552,8 @@ fn run(a: &Args) -> Result<(), String> {
                 "load_seconds": load.as_secs_f64(),
                 "checkpoints": checkpoints,
                 "database_bytes": disk,
+                "database_bytes_loaded": loaded_disk,
+                "compact_seconds": compact_time.map(|t| t.as_secs_f64()),
                 "log_written_bytes": log_written,
                 "parts": parts.iter().map(|(name, bytes)| serde_json::json!({
                     "name": name,

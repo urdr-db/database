@@ -19,7 +19,7 @@ mod split;
 use std::io::{IsTerminal as _, Read as _};
 use std::path::PathBuf;
 
-use urdr_client::{Client, ClientError, ConnectOptions, ImportReport, Query, v1};
+use urdr_client::{Client, ClientError, Compaction, ConnectOptions, ImportReport, Query, v1};
 
 /// How to reach and log in to the server, for `urdr shell` and
 /// `urdr import`. The password comes from `URDR_PASSWORD` or is asked for.
@@ -257,6 +257,74 @@ pub struct ImportArgs {
     pub database: String,
     /// The collection to import into; created if it does not exist.
     pub collection: String,
+    /// Compact the database afterwards, however little was imported.
+    /// Without this, an import of 16 MB or more compacts it.
+    #[arg(long, conflicts_with = "no_compact")]
+    pub compact: bool,
+    /// Do not compact the database afterwards.
+    #[arg(long)]
+    pub no_compact: bool,
+}
+
+impl ImportArgs {
+    fn compaction(&self) -> Compaction {
+        if self.compact {
+            Compaction::Always
+        } else if self.no_compact {
+            Compaction::Never
+        } else {
+            Compaction::Auto
+        }
+    }
+}
+
+/// Command-line options of `urdr compact`.
+#[derive(Clone, Debug, clap::Args)]
+pub struct CompactArgs {
+    /// The server.
+    #[command(flatten)]
+    pub connect: ConnectArgs,
+    /// The database to compact.
+    pub database: String,
+}
+
+/// Runs `urdr compact`; returns the process exit code: 0 if the database
+/// was compacted, 2 if not.
+pub fn compact_main(args: &CompactArgs) -> i32 {
+    let run = || -> Result<(), ClientError> {
+        let (runtime, mut client) = args.connect.connect("urdr-compact")?;
+        let report = runtime.block_on(client.compact_database(&args.database))?;
+        print_compacted(&args.database, &report, &mut std::io::stdout())?;
+        let _ = runtime.block_on(client.close());
+        Ok(())
+    };
+    match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("urdr compact: {e}");
+            2
+        }
+    }
+}
+
+/// One line on what a compaction did.
+pub(crate) fn print_compacted(
+    database: &str,
+    r: &v1::DatabaseCompacted,
+    out: &mut dyn std::io::Write,
+) -> std::io::Result<()> {
+    // Sizes in decimal megabytes, as file managers show them.
+    #[allow(clippy::cast_precision_loss)] // Shown to one decimal.
+    let mb = |b: u64| b as f64 / 1e6;
+    #[allow(clippy::cast_precision_loss)]
+    let seconds = r.elapsed_micros as f64 / 1e6;
+    writeln!(
+        out,
+        "compacted {database}: {} records, {:.1} MB -> {:.1} MB in {seconds:.1} s",
+        r.records,
+        mb(r.bytes_before),
+        mb(r.bytes_after),
+    )
 }
 
 /// Runs `urdr import`; returns the process exit code: 0 if everything was
@@ -265,9 +333,16 @@ pub struct ImportArgs {
 pub fn import_main(args: &ImportArgs) -> i32 {
     let run = || -> Result<i32, ClientError> {
         let (runtime, mut client) = args.connect.connect("urdr-import")?;
-        let report =
-            runtime.block_on(client.import(&args.source, &args.database, &args.collection))?;
+        let report = runtime.block_on(client.import_with(
+            &args.source,
+            &args.database,
+            &args.collection,
+            args.compaction(),
+        ))?;
         print_report(&report, &mut std::io::stdout())?;
+        if let Some(r) = &report.compacted {
+            print_compacted(&args.database, r, &mut std::io::stdout())?;
+        }
         for (path, e) in &report.failed {
             eprintln!("urdr import: {}: {e}", path.display());
         }

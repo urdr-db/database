@@ -433,6 +433,32 @@ export class Client {
     return this.resource(v1.FrameType.DROP_DATABASE, { name });
   }
 
+  /**
+   * Compacts a database: the server copies the newest version of every
+   * record, packed, into fresh files that replace the old ones, so the
+   * files shrink to what the data needs. Writes to the database wait
+   * meanwhile. Needs `manage` on the database. Resolves with the records
+   * copied and the data file's size before and after, in bytes.
+   */
+  compactDatabase(name: string): Promise<v1.DatabaseCompacted> {
+    return new Promise((resolve, reject) => {
+      this.request(
+        v1.FrameType.COMPACT_DATABASE,
+        { name },
+        {
+          onFrame: (f) => {
+            if (f.type === v1.FrameType.DATABASE_COMPACTED) {
+              resolve(f.message);
+              return true;
+            }
+            return false;
+          },
+          onError: reject,
+        },
+      );
+    });
+  }
+
   /** Creates a collection; `path` may be nested (`a/b`) if its parent exists. */
   createCollection(database: string, path: string): Promise<void> {
     return this.resource(v1.FrameType.CREATE_COLLECTION, { database, path });

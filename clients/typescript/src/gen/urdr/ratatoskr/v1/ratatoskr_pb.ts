@@ -26,7 +26,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file urdr/ratatoskr/v1/ratatoskr.proto.
  */
 export const file_urdr_ratatoskr_v1_ratatoskr: GenFile = /*@__PURE__*/
-  fileDesc("CiF1cmRyL3JhdGF0b3Nrci92MS9yYXRhdG9za3IucHJvdG8SEXVyZHIucmF0YXRvc2tyLnYxIi8KD1Byb3RvY29sVmVyc2lvbhINCgVtYWpvchgBIAEoDRINCgVtaW5vchgCIAEoDSKCAQoFSGVsbG8SNAoIdmVyc2lvbnMYASADKAsyIi51cmRyLnJhdGF0b3Nrci52MS5Qcm90b2NvbFZlcnNpb24SEwoLY2xpZW50X25hbWUYAiABKAkSFgoOY2xpZW50X3ZlcnNpb24YAyABKAkSFgoObWF4X2ZyYW1lX3NpemUYBCABKA0iwQEKB1dlbGNvbWUSMwoHdmVyc2lvbhgBIAEoCzIiLnVyZHIucmF0YXRvc2tyLnYxLlByb3RvY29sVmVyc2lvbhITCgtzZXJ2ZXJfbmFtZRgCIAEoCRIWCg5zZXJ2ZXJfdmVyc2lvbhgDIAEoCRIRCglsYW5ndWFnZXMYBCADKAkSEAoIZmVhdHVyZXMYBSADKAkSFwoPYXV0aF9tZWNoYW5pc21zGAYgAygJEhYKDm1heF9mcmFtZV9zaXplGAcgASgNIjgKCUF1dGhTdGFydBIRCgltZWNoYW5pc20YASABKAkSGAoQaW5pdGlhbF9yZXNwb25zZRgCIAEoDCIdCg1BdXRoQ2hhbGxlbmdlEgwKBGRhdGEYASABKAwiHAoMQXV0aFJlc3BvbnNlEgwKBGRhdGEYASABKAwiPQoFUmVhZHkSEgoKZmluYWxfZGF0YRgBIAEoDBIMCgR1c2VyGAIgASgJEhIKCnNlc3Npb25faWQYAyABKAkiTAoHR29vZGJ5ZRIwCgZyZWFzb24YASABKA4yIC51cmRyLnJhdGF0b3Nrci52MS5Hb29kYnllUmVhc29uEg8KB21lc3NhZ2UYAiABKAkiNQoWU2VyaWFsaXphdGlvblBhcmFtZXRlchIMCgRuYW1lGAEgASgJEg0KBXZhbHVlGAIgASgJIn8KDU91dHB1dE9wdGlvbnMSLwoGbWV0aG9kGAEgASgOMh8udXJkci5yYXRhdG9za3IudjEuT3V0cHV0TWV0aG9kEj0KCnBhcmFtZXRlcnMYAiADKAsyKS51cmRyLnJhdGF0b3Nrci52MS5TZXJpYWxpemF0aW9uUGFyYW1ldGVyIjEKC1R5cGVkQXRvbWljEhEKCXR5cGVfbmFtZRgBIAEoCRIPCgdsZXhpY2FsGAIgASgJIq4BCglWYWx1ZUl0ZW0SEAoGc3RyaW5nGAEgASgJSAASEQoHaW50ZWdlchgCIAEoEkgAEhAKBmRvdWJsZRgDIAEoAUgAEhEKB2Jvb2xlYW4YBCABKAhIABIwCgZhdG9taWMYBSABKAsyHi51cmRyLnJhdGF0b3Nrci52MS5UeXBlZEF0b21pY0gAEg0KA3htbBgGIAEoCUgAEg4KBGpzb24YByABKAlIAEIGCgRraW5kIjQKBVZhbHVlEisKBWl0ZW1zGAEgAygLMhwudXJkci5yYXRhdG9za3IudjEuVmFsdWVJdGVtImYKEEV4dGVybmFsVmFyaWFibGUSFQoNbmFtZXNwYWNlX3VyaRgBIAEoCRISCgpsb2NhbF9uYW1lGAIgASgJEicKBXZhbHVlGAMgASgLMhgudXJkci5yYXRhdG9za3IudjEuVmFsdWUipQIKB0V4ZWN1dGUSDQoFcXVlcnkYASABKAkSMgoIbGFuZ3VhZ2UYAiABKA4yIC51cmRyLnJhdGF0b3Nrci52MS5RdWVyeUxhbmd1YWdlEhgKEGxhbmd1YWdlX3ZlcnNpb24YAyABKAkSNgoJdmFyaWFibGVzGAQgAygLMiMudXJkci5yYXRhdG9za3IudjEuRXh0ZXJuYWxWYXJpYWJsZRIwCgZvdXRwdXQYBSABKAsyIC51cmRyLnJhdGF0b3Nrci52MS5PdXRwdXRPcHRpb25zEhIKCnRpbWVvdXRfbXMYBiABKA0SGAoQY29udGV4dF9kYXRhYmFzZRgHIAEoCRIUCgxjb250ZXh0X3BhdGgYCCABKAkSDwoHZXhwbGFpbhgJIAEoCCJrCgpSZXN1bHRJdGVtEikKBGtpbmQYASABKA4yGy51cmRyLnJhdGF0b3Nrci52MS5JdGVtS2luZBIRCgl0eXBlX25hbWUYAiABKAkSDAoEZGF0YRgDIAEoDBIRCgljb250aW51ZWQYBCABKAgiOwoLUmVzdWx0Q2h1bmsSLAoFaXRlbXMYASADKAsyHS51cmRyLnJhdGF0b3Nrci52MS5SZXN1bHRJdGVtIjcKCVJlc3VsdEVuZBISCgppdGVtX2NvdW50GAEgASgEEhYKDmVsYXBzZWRfbWljcm9zGAIgASgEIggKBkNhbmNlbCIeCg5DcmVhdGVEYXRhYmFzZRIMCgRuYW1lGAEgASgJIhwKDERyb3BEYXRhYmFzZRIMCgRuYW1lGAEgASgJIjIKEENyZWF0ZUNvbGxlY3Rpb24SEAoIZGF0YWJhc2UYASABKAkSDAoEcGF0aBgCIAEoCSIwCg5Ecm9wQ29sbGVjdGlvbhIQCghkYXRhYmFzZRgBIAEoCRIMCgRwYXRoGAIgASgJInwKDVN0b3JlRG9jdW1lbnQSEAoIZGF0YWJhc2UYASABKAkSDAoEcGF0aBgCIAEoCRIqCgRtb2RlGAMgASgOMhwudXJkci5yYXRhdG9za3IudjEuU3RvcmVNb2RlEgwKBGRhdGEYBCABKAwSEQoJY29udGludWVkGAUgASgIIjIKEFJldHJpZXZlRG9jdW1lbnQSEAoIZGF0YWJhc2UYASABKAkSDAoEcGF0aBgCIAEoCSIwCg5EZWxldGVEb2N1bWVudBIQCghkYXRhYmFzZRgBIAEoCRIMCgRwYXRoGAIgASgJIi8KDERvY3VtZW50RGF0YRIMCgRkYXRhGAEgASgMEhEKCWNvbnRpbnVlZBgCIAEoCCImCgxSZXNvdXJjZURvbmUSFgoOZWxhcHNlZF9taWNyb3MYASABKAQiWwoPU2NyYW1DcmVkZW50aWFsEhIKCml0ZXJhdGlvbnMYASABKA0SDAoEc2FsdBgCIAEoDBISCgpzdG9yZWRfa2V5GAMgASgMEhIKCnNlcnZlcl9rZXkYBCABKAwiUgoKQ3JlYXRlVXNlchIMCgRuYW1lGAEgASgJEjYKCmNyZWRlbnRpYWwYAiABKAsyIi51cmRyLnJhdGF0b3Nrci52MS5TY3JhbUNyZWRlbnRpYWwiGAoIRHJvcFVzZXISDAoEbmFtZRgBIAEoCSJVCg1TZXRDcmVkZW50aWFsEgwKBG5hbWUYASABKAkSNgoKY3JlZGVudGlhbBgCIAEoCzIiLnVyZHIucmF0YXRvc2tyLnYxLlNjcmFtQ3JlZGVudGlhbCIaCgpDcmVhdGVSb2xlEgwKBG5hbWUYASABKAkiGAoIRHJvcFJvbGUSDAoEbmFtZRgBIAEoCSIlCgdBZGRSb2xlEgwKBHVzZXIYASABKAkSDAoEcm9sZRgCIAEoCSIoCgpSZW1vdmVSb2xlEgwKBHVzZXIYASABKAkSDAoEcm9sZRgCIAEoCSJoCg9QZXJtaXNzaW9uR3JhbnQSLwoJcHJpdmlsZWdlGAEgASgOMhwudXJkci5yYXRhdG9za3IudjEuUHJpdmlsZWdlEhAKCGRhdGFiYXNlGAIgASgJEhIKCmNvbGxlY3Rpb24YAyABKAkiZAoFR3JhbnQSMQoFZ3JhbnQYASABKAsyIi51cmRyLnJhdGF0b3Nrci52MS5QZXJtaXNzaW9uR3JhbnQSDgoEcm9sZRgCIAEoCUgAEg4KBHVzZXIYAyABKAlIAEIICgZob2xkZXIiZQoGUmV2b2tlEjEKBWdyYW50GAEgASgLMiIudXJkci5yYXRhdG9za3IudjEuUGVybWlzc2lvbkdyYW50Eg4KBHJvbGUYAiABKAlIABIOCgR1c2VyGAMgASgJSABCCAoGaG9sZGVyIgsKCUxpc3RVc2VycyJbCghVc2VySW5mbxIMCgRuYW1lGAEgASgJEg0KBXJvbGVzGAIgAygJEjIKBmdyYW50cxgDIAMoCzIiLnVyZHIucmF0YXRvc2tyLnYxLlBlcm1pc3Npb25HcmFudCI2CghVc2VyTGlzdBIqCgV1c2VycxgBIAMoCzIbLnVyZHIucmF0YXRvc2tyLnYxLlVzZXJJbmZvIgsKCUxpc3RSb2xlcyJMCghSb2xlSW5mbxIMCgRuYW1lGAEgASgJEjIKBmdyYW50cxgCIAMoCzIiLnVyZHIucmF0YXRvc2tyLnYxLlBlcm1pc3Npb25HcmFudCI2CghSb2xlTGlzdBIqCgVyb2xlcxgBIAMoCzIbLnVyZHIucmF0YXRvc2tyLnYxLlJvbGVJbmZvInAKClNvdXJjZVNwYW4SEgoKbW9kdWxlX3VyaRgBIAEoCRISCgpzdGFydF9saW5lGAIgASgNEhQKDHN0YXJ0X2NvbHVtbhgDIAEoDRIQCghlbmRfbGluZRgEIAEoDRISCgplbmRfY29sdW1uGAUgASgNIo8BCgVFcnJvchIVCg1uYW1lc3BhY2VfdXJpGAEgASgJEg4KBnByZWZpeBgCIAEoCRISCgpsb2NhbF9uYW1lGAMgASgJEg8KB21lc3NhZ2UYBCABKAkSKwoEc3BhbhgFIAEoCzIdLnVyZHIucmF0YXRvc2tyLnYxLlNvdXJjZVNwYW4SDQoFZmF0YWwYBiABKAgqzAcKCUZyYW1lVHlwZRIaChZGUkFNRV9UWVBFX1VOU1BFQ0lGSUVEEAASFAoQRlJBTUVfVFlQRV9IRUxMTxABEhYKEkZSQU1FX1RZUEVfV0VMQ09NRRACEhkKFUZSQU1FX1RZUEVfQVVUSF9TVEFSVBADEh0KGUZSQU1FX1RZUEVfQVVUSF9DSEFMTEVOR0UQBBIcChhGUkFNRV9UWVBFX0FVVEhfUkVTUE9OU0UQBRIUChBGUkFNRV9UWVBFX1JFQURZEAYSFgoSRlJBTUVfVFlQRV9HT09EQllFEAcSFgoSRlJBTUVfVFlQRV9FWEVDVVRFEBASGwoXRlJBTUVfVFlQRV9SRVNVTFRfQ0hVTksQERIZChVGUkFNRV9UWVBFX1JFU1VMVF9FTkQQEhIVChFGUkFNRV9UWVBFX0NBTkNFTBATEh4KGkZSQU1FX1RZUEVfQ1JFQVRFX0RBVEFCQVNFEDASHAoYRlJBTUVfVFlQRV9EUk9QX0RBVEFCQVNFEDESIAocRlJBTUVfVFlQRV9DUkVBVEVfQ09MTEVDVElPThAyEh4KGkZSQU1FX1RZUEVfRFJPUF9DT0xMRUNUSU9OEDMSHQoZRlJBTUVfVFlQRV9TVE9SRV9ET0NVTUVOVBA0EiAKHEZSQU1FX1RZUEVfUkVUUklFVkVfRE9DVU1FTlQQNRIeChpGUkFNRV9UWVBFX0RFTEVURV9ET0NVTUVOVBA2EhwKGEZSQU1FX1RZUEVfRE9DVU1FTlRfREFUQRA3EhwKGEZSQU1FX1RZUEVfUkVTT1VSQ0VfRE9ORRA4EhoKFkZSQU1FX1RZUEVfQ1JFQVRFX1VTRVIQQBIYChRGUkFNRV9UWVBFX0RST1BfVVNFUhBBEh0KGUZSQU1FX1RZUEVfU0VUX0NSRURFTlRJQUwQQhIaChZGUkFNRV9UWVBFX0NSRUFURV9ST0xFEEMSGAoURlJBTUVfVFlQRV9EUk9QX1JPTEUQRBIXChNGUkFNRV9UWVBFX0FERF9ST0xFEEUSGgoWRlJBTUVfVFlQRV9SRU1PVkVfUk9MRRBGEhQKEEZSQU1FX1RZUEVfR1JBTlQQRxIVChFGUkFNRV9UWVBFX1JFVk9LRRBIEhkKFUZSQU1FX1RZUEVfTElTVF9VU0VSUxBJEhgKFEZSQU1FX1RZUEVfVVNFUl9MSVNUEEoSGQoVRlJBTUVfVFlQRV9MSVNUX1JPTEVTEEsSGAoURlJBTUVfVFlQRV9ST0xFX0xJU1QQTBIUChBGUkFNRV9UWVBFX0VSUk9SEH8qqwEKDUdvb2RieWVSZWFzb24SHgoaR09PREJZRV9SRUFTT05fVU5TUEVDSUZJRUQQABIZChVHT09EQllFX1JFQVNPTl9OT1JNQUwQARIbChdHT09EQllFX1JFQVNPTl9TSFVURE9XThACEh8KG0dPT0RCWUVfUkVBU09OX0lETEVfVElNRU9VVBADEiEKHUdPT0RCWUVfUkVBU09OX1BST1RPQ09MX0VSUk9SEAQqfQoNUXVlcnlMYW5ndWFnZRIeChpRVUVSWV9MQU5HVUFHRV9VTlNQRUNJRklFRBAAEhkKFVFVRVJZX0xBTkdVQUdFX1hRVUVSWRABEhgKFFFVRVJZX0xBTkdVQUdFX1hQQVRIEAISFwoTUVVFUllfTEFOR1VBR0VfWFNMVBADKsEBCgxPdXRwdXRNZXRob2QSHQoZT1VUUFVUX01FVEhPRF9VTlNQRUNJRklFRBAAEhUKEU9VVFBVVF9NRVRIT0RfWE1MEAESFgoST1VUUFVUX01FVEhPRF9KU09OEAISGgoWT1VUUFVUX01FVEhPRF9BREFQVElWRRADEhYKEk9VVFBVVF9NRVRIT0RfVEVYVBAEEhYKEk9VVFBVVF9NRVRIT0RfSFRNTBAFEhcKE09VVFBVVF9NRVRIT0RfWEhUTUwQBiqtAgoISXRlbUtpbmQSGQoVSVRFTV9LSU5EX1VOU1BFQ0lGSUVEEAASFgoSSVRFTV9LSU5EX0RPQ1VNRU5UEAESFQoRSVRFTV9LSU5EX0VMRU1FTlQQAhIXChNJVEVNX0tJTkRfQVRUUklCVVRFEAMSEgoOSVRFTV9LSU5EX1RFWFQQBBIVChFJVEVNX0tJTkRfQ09NTUVOVBAFEiQKIElURU1fS0lORF9QUk9DRVNTSU5HX0lOU1RSVUNUSU9OEAYSFwoTSVRFTV9LSU5EX05BTUVTUEFDRRAHEhQKEElURU1fS0lORF9BVE9NSUMQCBIRCg1JVEVNX0tJTkRfTUFQEAkSEwoPSVRFTV9LSU5EX0FSUkFZEAoSFgoSSVRFTV9LSU5EX0ZVTkNUSU9OEAsqbQoJU3RvcmVNb2RlEhoKFlNUT1JFX01PREVfVU5TUEVDSUZJRUQQABIVChFTVE9SRV9NT0RFX0NSRUFURRABEhYKElNUT1JFX01PREVfUkVQTEFDRRACEhUKEVNUT1JFX01PREVfVVBTRVJUEAMq5QEKCVByaXZpbGVnZRIZChVQUklWSUxFR0VfVU5TUEVDSUZJRUQQABISCg5QUklWSUxFR0VfUkVBRBABEhMKD1BSSVZJTEVHRV9XUklURRACEhQKEFBSSVZJTEVHRV9NQU5BR0UQAxIdChlQUklWSUxFR0VfQ1JFQVRFX0RBVEFCQVNFEAQSGgoWUFJJVklMRUdFX01BTkFHRV9VU0VSUxAFEhMKD1BSSVZJTEVHRV9GSUxFUxAGEhUKEVBSSVZJTEVHRV9ORVRXT1JLEAcSFwoTUFJJVklMRUdFX1BST0NFU1NFUxAIYgZwcm90bzM");
+  fileDesc("CiF1cmRyL3JhdGF0b3Nrci92MS9yYXRhdG9za3IucHJvdG8SEXVyZHIucmF0YXRvc2tyLnYxIi8KD1Byb3RvY29sVmVyc2lvbhINCgVtYWpvchgBIAEoDRINCgVtaW5vchgCIAEoDSKCAQoFSGVsbG8SNAoIdmVyc2lvbnMYASADKAsyIi51cmRyLnJhdGF0b3Nrci52MS5Qcm90b2NvbFZlcnNpb24SEwoLY2xpZW50X25hbWUYAiABKAkSFgoOY2xpZW50X3ZlcnNpb24YAyABKAkSFgoObWF4X2ZyYW1lX3NpemUYBCABKA0iwQEKB1dlbGNvbWUSMwoHdmVyc2lvbhgBIAEoCzIiLnVyZHIucmF0YXRvc2tyLnYxLlByb3RvY29sVmVyc2lvbhITCgtzZXJ2ZXJfbmFtZRgCIAEoCRIWCg5zZXJ2ZXJfdmVyc2lvbhgDIAEoCRIRCglsYW5ndWFnZXMYBCADKAkSEAoIZmVhdHVyZXMYBSADKAkSFwoPYXV0aF9tZWNoYW5pc21zGAYgAygJEhYKDm1heF9mcmFtZV9zaXplGAcgASgNIjgKCUF1dGhTdGFydBIRCgltZWNoYW5pc20YASABKAkSGAoQaW5pdGlhbF9yZXNwb25zZRgCIAEoDCIdCg1BdXRoQ2hhbGxlbmdlEgwKBGRhdGEYASABKAwiHAoMQXV0aFJlc3BvbnNlEgwKBGRhdGEYASABKAwiPQoFUmVhZHkSEgoKZmluYWxfZGF0YRgBIAEoDBIMCgR1c2VyGAIgASgJEhIKCnNlc3Npb25faWQYAyABKAkiTAoHR29vZGJ5ZRIwCgZyZWFzb24YASABKA4yIC51cmRyLnJhdGF0b3Nrci52MS5Hb29kYnllUmVhc29uEg8KB21lc3NhZ2UYAiABKAkiNQoWU2VyaWFsaXphdGlvblBhcmFtZXRlchIMCgRuYW1lGAEgASgJEg0KBXZhbHVlGAIgASgJIn8KDU91dHB1dE9wdGlvbnMSLwoGbWV0aG9kGAEgASgOMh8udXJkci5yYXRhdG9za3IudjEuT3V0cHV0TWV0aG9kEj0KCnBhcmFtZXRlcnMYAiADKAsyKS51cmRyLnJhdGF0b3Nrci52MS5TZXJpYWxpemF0aW9uUGFyYW1ldGVyIjEKC1R5cGVkQXRvbWljEhEKCXR5cGVfbmFtZRgBIAEoCRIPCgdsZXhpY2FsGAIgASgJIq4BCglWYWx1ZUl0ZW0SEAoGc3RyaW5nGAEgASgJSAASEQoHaW50ZWdlchgCIAEoEkgAEhAKBmRvdWJsZRgDIAEoAUgAEhEKB2Jvb2xlYW4YBCABKAhIABIwCgZhdG9taWMYBSABKAsyHi51cmRyLnJhdGF0b3Nrci52MS5UeXBlZEF0b21pY0gAEg0KA3htbBgGIAEoCUgAEg4KBGpzb24YByABKAlIAEIGCgRraW5kIjQKBVZhbHVlEisKBWl0ZW1zGAEgAygLMhwudXJkci5yYXRhdG9za3IudjEuVmFsdWVJdGVtImYKEEV4dGVybmFsVmFyaWFibGUSFQoNbmFtZXNwYWNlX3VyaRgBIAEoCRISCgpsb2NhbF9uYW1lGAIgASgJEicKBXZhbHVlGAMgASgLMhgudXJkci5yYXRhdG9za3IudjEuVmFsdWUipQIKB0V4ZWN1dGUSDQoFcXVlcnkYASABKAkSMgoIbGFuZ3VhZ2UYAiABKA4yIC51cmRyLnJhdGF0b3Nrci52MS5RdWVyeUxhbmd1YWdlEhgKEGxhbmd1YWdlX3ZlcnNpb24YAyABKAkSNgoJdmFyaWFibGVzGAQgAygLMiMudXJkci5yYXRhdG9za3IudjEuRXh0ZXJuYWxWYXJpYWJsZRIwCgZvdXRwdXQYBSABKAsyIC51cmRyLnJhdGF0b3Nrci52MS5PdXRwdXRPcHRpb25zEhIKCnRpbWVvdXRfbXMYBiABKA0SGAoQY29udGV4dF9kYXRhYmFzZRgHIAEoCRIUCgxjb250ZXh0X3BhdGgYCCABKAkSDwoHZXhwbGFpbhgJIAEoCCJrCgpSZXN1bHRJdGVtEikKBGtpbmQYASABKA4yGy51cmRyLnJhdGF0b3Nrci52MS5JdGVtS2luZBIRCgl0eXBlX25hbWUYAiABKAkSDAoEZGF0YRgDIAEoDBIRCgljb250aW51ZWQYBCABKAgiOwoLUmVzdWx0Q2h1bmsSLAoFaXRlbXMYASADKAsyHS51cmRyLnJhdGF0b3Nrci52MS5SZXN1bHRJdGVtIjcKCVJlc3VsdEVuZBISCgppdGVtX2NvdW50GAEgASgEEhYKDmVsYXBzZWRfbWljcm9zGAIgASgEIggKBkNhbmNlbCIeCg5DcmVhdGVEYXRhYmFzZRIMCgRuYW1lGAEgASgJIhwKDERyb3BEYXRhYmFzZRIMCgRuYW1lGAEgASgJIjIKEENyZWF0ZUNvbGxlY3Rpb24SEAoIZGF0YWJhc2UYASABKAkSDAoEcGF0aBgCIAEoCSIwCg5Ecm9wQ29sbGVjdGlvbhIQCghkYXRhYmFzZRgBIAEoCRIMCgRwYXRoGAIgASgJInwKDVN0b3JlRG9jdW1lbnQSEAoIZGF0YWJhc2UYASABKAkSDAoEcGF0aBgCIAEoCRIqCgRtb2RlGAMgASgOMhwudXJkci5yYXRhdG9za3IudjEuU3RvcmVNb2RlEgwKBGRhdGEYBCABKAwSEQoJY29udGludWVkGAUgASgIIjIKEFJldHJpZXZlRG9jdW1lbnQSEAoIZGF0YWJhc2UYASABKAkSDAoEcGF0aBgCIAEoCSIwCg5EZWxldGVEb2N1bWVudBIQCghkYXRhYmFzZRgBIAEoCRIMCgRwYXRoGAIgASgJIi8KDERvY3VtZW50RGF0YRIMCgRkYXRhGAEgASgMEhEKCWNvbnRpbnVlZBgCIAEoCCImCgxSZXNvdXJjZURvbmUSFgoOZWxhcHNlZF9taWNyb3MYASABKAQiHwoPQ29tcGFjdERhdGFiYXNlEgwKBG5hbWUYASABKAkiZwoRRGF0YWJhc2VDb21wYWN0ZWQSDwoHcmVjb3JkcxgBIAEoBBIUCgxieXRlc19iZWZvcmUYAiABKAQSEwoLYnl0ZXNfYWZ0ZXIYAyABKAQSFgoOZWxhcHNlZF9taWNyb3MYBCABKAQiWwoPU2NyYW1DcmVkZW50aWFsEhIKCml0ZXJhdGlvbnMYASABKA0SDAoEc2FsdBgCIAEoDBISCgpzdG9yZWRfa2V5GAMgASgMEhIKCnNlcnZlcl9rZXkYBCABKAwiUgoKQ3JlYXRlVXNlchIMCgRuYW1lGAEgASgJEjYKCmNyZWRlbnRpYWwYAiABKAsyIi51cmRyLnJhdGF0b3Nrci52MS5TY3JhbUNyZWRlbnRpYWwiGAoIRHJvcFVzZXISDAoEbmFtZRgBIAEoCSJVCg1TZXRDcmVkZW50aWFsEgwKBG5hbWUYASABKAkSNgoKY3JlZGVudGlhbBgCIAEoCzIiLnVyZHIucmF0YXRvc2tyLnYxLlNjcmFtQ3JlZGVudGlhbCIaCgpDcmVhdGVSb2xlEgwKBG5hbWUYASABKAkiGAoIRHJvcFJvbGUSDAoEbmFtZRgBIAEoCSIlCgdBZGRSb2xlEgwKBHVzZXIYASABKAkSDAoEcm9sZRgCIAEoCSIoCgpSZW1vdmVSb2xlEgwKBHVzZXIYASABKAkSDAoEcm9sZRgCIAEoCSJoCg9QZXJtaXNzaW9uR3JhbnQSLwoJcHJpdmlsZWdlGAEgASgOMhwudXJkci5yYXRhdG9za3IudjEuUHJpdmlsZWdlEhAKCGRhdGFiYXNlGAIgASgJEhIKCmNvbGxlY3Rpb24YAyABKAkiZAoFR3JhbnQSMQoFZ3JhbnQYASABKAsyIi51cmRyLnJhdGF0b3Nrci52MS5QZXJtaXNzaW9uR3JhbnQSDgoEcm9sZRgCIAEoCUgAEg4KBHVzZXIYAyABKAlIAEIICgZob2xkZXIiZQoGUmV2b2tlEjEKBWdyYW50GAEgASgLMiIudXJkci5yYXRhdG9za3IudjEuUGVybWlzc2lvbkdyYW50Eg4KBHJvbGUYAiABKAlIABIOCgR1c2VyGAMgASgJSABCCAoGaG9sZGVyIgsKCUxpc3RVc2VycyJbCghVc2VySW5mbxIMCgRuYW1lGAEgASgJEg0KBXJvbGVzGAIgAygJEjIKBmdyYW50cxgDIAMoCzIiLnVyZHIucmF0YXRvc2tyLnYxLlBlcm1pc3Npb25HcmFudCI2CghVc2VyTGlzdBIqCgV1c2VycxgBIAMoCzIbLnVyZHIucmF0YXRvc2tyLnYxLlVzZXJJbmZvIgsKCUxpc3RSb2xlcyJMCghSb2xlSW5mbxIMCgRuYW1lGAEgASgJEjIKBmdyYW50cxgCIAMoCzIiLnVyZHIucmF0YXRvc2tyLnYxLlBlcm1pc3Npb25HcmFudCI2CghSb2xlTGlzdBIqCgVyb2xlcxgBIAMoCzIbLnVyZHIucmF0YXRvc2tyLnYxLlJvbGVJbmZvInAKClNvdXJjZVNwYW4SEgoKbW9kdWxlX3VyaRgBIAEoCRISCgpzdGFydF9saW5lGAIgASgNEhQKDHN0YXJ0X2NvbHVtbhgDIAEoDRIQCghlbmRfbGluZRgEIAEoDRISCgplbmRfY29sdW1uGAUgASgNIo8BCgVFcnJvchIVCg1uYW1lc3BhY2VfdXJpGAEgASgJEg4KBnByZWZpeBgCIAEoCRISCgpsb2NhbF9uYW1lGAMgASgJEg8KB21lc3NhZ2UYBCABKAkSKwoEc3BhbhgFIAEoCzIdLnVyZHIucmF0YXRvc2tyLnYxLlNvdXJjZVNwYW4SDQoFZmF0YWwYBiABKAgqkAgKCUZyYW1lVHlwZRIaChZGUkFNRV9UWVBFX1VOU1BFQ0lGSUVEEAASFAoQRlJBTUVfVFlQRV9IRUxMTxABEhYKEkZSQU1FX1RZUEVfV0VMQ09NRRACEhkKFUZSQU1FX1RZUEVfQVVUSF9TVEFSVBADEh0KGUZSQU1FX1RZUEVfQVVUSF9DSEFMTEVOR0UQBBIcChhGUkFNRV9UWVBFX0FVVEhfUkVTUE9OU0UQBRIUChBGUkFNRV9UWVBFX1JFQURZEAYSFgoSRlJBTUVfVFlQRV9HT09EQllFEAcSFgoSRlJBTUVfVFlQRV9FWEVDVVRFEBASGwoXRlJBTUVfVFlQRV9SRVNVTFRfQ0hVTksQERIZChVGUkFNRV9UWVBFX1JFU1VMVF9FTkQQEhIVChFGUkFNRV9UWVBFX0NBTkNFTBATEh4KGkZSQU1FX1RZUEVfQ1JFQVRFX0RBVEFCQVNFEDASHAoYRlJBTUVfVFlQRV9EUk9QX0RBVEFCQVNFEDESIAocRlJBTUVfVFlQRV9DUkVBVEVfQ09MTEVDVElPThAyEh4KGkZSQU1FX1RZUEVfRFJPUF9DT0xMRUNUSU9OEDMSHQoZRlJBTUVfVFlQRV9TVE9SRV9ET0NVTUVOVBA0EiAKHEZSQU1FX1RZUEVfUkVUUklFVkVfRE9DVU1FTlQQNRIeChpGUkFNRV9UWVBFX0RFTEVURV9ET0NVTUVOVBA2EhwKGEZSQU1FX1RZUEVfRE9DVU1FTlRfREFUQRA3EhwKGEZSQU1FX1RZUEVfUkVTT1VSQ0VfRE9ORRA4Eh8KG0ZSQU1FX1RZUEVfQ09NUEFDVF9EQVRBQkFTRRA5EiEKHUZSQU1FX1RZUEVfREFUQUJBU0VfQ09NUEFDVEVEEDoSGgoWRlJBTUVfVFlQRV9DUkVBVEVfVVNFUhBAEhgKFEZSQU1FX1RZUEVfRFJPUF9VU0VSEEESHQoZRlJBTUVfVFlQRV9TRVRfQ1JFREVOVElBTBBCEhoKFkZSQU1FX1RZUEVfQ1JFQVRFX1JPTEUQQxIYChRGUkFNRV9UWVBFX0RST1BfUk9MRRBEEhcKE0ZSQU1FX1RZUEVfQUREX1JPTEUQRRIaChZGUkFNRV9UWVBFX1JFTU9WRV9ST0xFEEYSFAoQRlJBTUVfVFlQRV9HUkFOVBBHEhUKEUZSQU1FX1RZUEVfUkVWT0tFEEgSGQoVRlJBTUVfVFlQRV9MSVNUX1VTRVJTEEkSGAoURlJBTUVfVFlQRV9VU0VSX0xJU1QQShIZChVGUkFNRV9UWVBFX0xJU1RfUk9MRVMQSxIYChRGUkFNRV9UWVBFX1JPTEVfTElTVBBMEhQKEEZSQU1FX1RZUEVfRVJST1IQfyqrAQoNR29vZGJ5ZVJlYXNvbhIeChpHT09EQllFX1JFQVNPTl9VTlNQRUNJRklFRBAAEhkKFUdPT0RCWUVfUkVBU09OX05PUk1BTBABEhsKF0dPT0RCWUVfUkVBU09OX1NIVVRET1dOEAISHwobR09PREJZRV9SRUFTT05fSURMRV9USU1FT1VUEAMSIQodR09PREJZRV9SRUFTT05fUFJPVE9DT0xfRVJST1IQBCp9Cg1RdWVyeUxhbmd1YWdlEh4KGlFVRVJZX0xBTkdVQUdFX1VOU1BFQ0lGSUVEEAASGQoVUVVFUllfTEFOR1VBR0VfWFFVRVJZEAESGAoUUVVFUllfTEFOR1VBR0VfWFBBVEgQAhIXChNRVUVSWV9MQU5HVUFHRV9YU0xUEAMqwQEKDE91dHB1dE1ldGhvZBIdChlPVVRQVVRfTUVUSE9EX1VOU1BFQ0lGSUVEEAASFQoRT1VUUFVUX01FVEhPRF9YTUwQARIWChJPVVRQVVRfTUVUSE9EX0pTT04QAhIaChZPVVRQVVRfTUVUSE9EX0FEQVBUSVZFEAMSFgoST1VUUFVUX01FVEhPRF9URVhUEAQSFgoST1VUUFVUX01FVEhPRF9IVE1MEAUSFwoTT1VUUFVUX01FVEhPRF9YSFRNTBAGKq0CCghJdGVtS2luZBIZChVJVEVNX0tJTkRfVU5TUEVDSUZJRUQQABIWChJJVEVNX0tJTkRfRE9DVU1FTlQQARIVChFJVEVNX0tJTkRfRUxFTUVOVBACEhcKE0lURU1fS0lORF9BVFRSSUJVVEUQAxISCg5JVEVNX0tJTkRfVEVYVBAEEhUKEUlURU1fS0lORF9DT01NRU5UEAUSJAogSVRFTV9LSU5EX1BST0NFU1NJTkdfSU5TVFJVQ1RJT04QBhIXChNJVEVNX0tJTkRfTkFNRVNQQUNFEAcSFAoQSVRFTV9LSU5EX0FUT01JQxAIEhEKDUlURU1fS0lORF9NQVAQCRITCg9JVEVNX0tJTkRfQVJSQVkQChIWChJJVEVNX0tJTkRfRlVOQ1RJT04QCyptCglTdG9yZU1vZGUSGgoWU1RPUkVfTU9ERV9VTlNQRUNJRklFRBAAEhUKEVNUT1JFX01PREVfQ1JFQVRFEAESFgoSU1RPUkVfTU9ERV9SRVBMQUNFEAISFQoRU1RPUkVfTU9ERV9VUFNFUlQQAyrlAQoJUHJpdmlsZWdlEhkKFVBSSVZJTEVHRV9VTlNQRUNJRklFRBAAEhIKDlBSSVZJTEVHRV9SRUFEEAESEwoPUFJJVklMRUdFX1dSSVRFEAISFAoQUFJJVklMRUdFX01BTkFHRRADEh0KGVBSSVZJTEVHRV9DUkVBVEVfREFUQUJBU0UQBBIaChZQUklWSUxFR0VfTUFOQUdFX1VTRVJTEAUSEwoPUFJJVklMRUdFX0ZJTEVTEAYSFQoRUFJJVklMRUdFX05FVFdPUksQBxIXChNQUklWSUxFR0VfUFJPQ0VTU0VTEAhiBnByb3RvMw");
 
 /**
  * @generated from message urdr.ratatoskr.v1.ProtocolVersion
@@ -904,6 +904,69 @@ export const ResourceDoneSchema: GenMessage<ResourceDone> = /*@__PURE__*/
   messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 27);
 
 /**
+ * Compacts a database: copies the newest version of every record, packed,
+ * into fresh files that replace the old ones, so the files shrink to what
+ * the data needs. Writes to the database wait meanwhile. Needs `manage` on
+ * the database. Answered with DatabaseCompacted or Error.
+ *
+ * @generated from message urdr.ratatoskr.v1.CompactDatabase
+ */
+export type CompactDatabase = Message<"urdr.ratatoskr.v1.CompactDatabase"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.CompactDatabase.
+ * Use `create(CompactDatabaseSchema)` to create a new message.
+ */
+export const CompactDatabaseSchema: GenMessage<CompactDatabase> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 28);
+
+/**
+ * A compaction finished and the compacted files are in use. Last frame for
+ * the request.
+ *
+ * @generated from message urdr.ratatoskr.v1.DatabaseCompacted
+ */
+export type DatabaseCompacted = Message<"urdr.ratatoskr.v1.DatabaseCompacted"> & {
+  /**
+   * Records copied.
+   *
+   * @generated from field: uint64 records = 1;
+   */
+  records: bigint;
+
+  /**
+   * Size of the data file before and after, in bytes.
+   *
+   * @generated from field: uint64 bytes_before = 2;
+   */
+  bytesBefore: bigint;
+
+  /**
+   * @generated from field: uint64 bytes_after = 3;
+   */
+  bytesAfter: bigint;
+
+  /**
+   * Server-side execution time in microseconds.
+   *
+   * @generated from field: uint64 elapsed_micros = 4;
+   */
+  elapsedMicros: bigint;
+};
+
+/**
+ * Describes the message urdr.ratatoskr.v1.DatabaseCompacted.
+ * Use `create(DatabaseCompactedSchema)` to create a new message.
+ */
+export const DatabaseCompactedSchema: GenMessage<DatabaseCompacted> = /*@__PURE__*/
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 29);
+
+/**
  * A SCRAM-SHA-256 credential (RFC 5802, RFC 7677), computed by the client
  * from the new password so the server never sees the password itself:
  * SaltedPassword = Hi(password, salt, iterations),
@@ -944,7 +1007,7 @@ export type ScramCredential = Message<"urdr.ratatoskr.v1.ScramCredential"> & {
  * Use `create(ScramCredentialSchema)` to create a new message.
  */
 export const ScramCredentialSchema: GenMessage<ScramCredential> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 28);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 30);
 
 /**
  * Creates a user with the given credential, no roles and no grants. Fails
@@ -969,7 +1032,7 @@ export type CreateUser = Message<"urdr.ratatoskr.v1.CreateUser"> & {
  * Use `create(CreateUserSchema)` to create a new message.
  */
 export const CreateUserSchema: GenMessage<CreateUser> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 29);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 31);
 
 /**
  * Drops a user. Fails with urdr:RES0001 if the user does not exist.
@@ -988,7 +1051,7 @@ export type DropUser = Message<"urdr.ratatoskr.v1.DropUser"> & {
  * Use `create(DropUserSchema)` to create a new message.
  */
 export const DropUserSchema: GenMessage<DropUser> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 30);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 32);
 
 /**
  * Replaces a user's credential: a new password. Any user may change their
@@ -1013,7 +1076,7 @@ export type SetCredential = Message<"urdr.ratatoskr.v1.SetCredential"> & {
  * Use `create(SetCredentialSchema)` to create a new message.
  */
 export const SetCredentialSchema: GenMessage<SetCredential> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 31);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 33);
 
 /**
  * Creates a role with no grants. Fails with urdr:RES0002 if it exists.
@@ -1032,7 +1095,7 @@ export type CreateRole = Message<"urdr.ratatoskr.v1.CreateRole"> & {
  * Use `create(CreateRoleSchema)` to create a new message.
  */
 export const CreateRoleSchema: GenMessage<CreateRole> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 32);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 34);
 
 /**
  * Drops a role, taking it from every user who has it.
@@ -1051,7 +1114,7 @@ export type DropRole = Message<"urdr.ratatoskr.v1.DropRole"> & {
  * Use `create(DropRoleSchema)` to create a new message.
  */
 export const DropRoleSchema: GenMessage<DropRole> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 33);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 35);
 
 /**
  * Gives a user a role. Giving a role the user has is not an error.
@@ -1075,7 +1138,7 @@ export type AddRole = Message<"urdr.ratatoskr.v1.AddRole"> & {
  * Use `create(AddRoleSchema)` to create a new message.
  */
 export const AddRoleSchema: GenMessage<AddRole> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 34);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 36);
 
 /**
  * Takes a role from a user. Fails with urdr:RES0001 if the user does not
@@ -1100,7 +1163,7 @@ export type RemoveRole = Message<"urdr.ratatoskr.v1.RemoveRole"> & {
  * Use `create(RemoveRoleSchema)` to create a new message.
  */
 export const RemoveRoleSchema: GenMessage<RemoveRole> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 35);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 37);
 
 /**
  * One privilege on one scope. Server privileges leave `database` and
@@ -1132,7 +1195,7 @@ export type PermissionGrant = Message<"urdr.ratatoskr.v1.PermissionGrant"> & {
  * Use `create(PermissionGrantSchema)` to create a new message.
  */
 export const PermissionGrantSchema: GenMessage<PermissionGrant> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 36);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 38);
 
 /**
  * Adds a grant to a role, or to a user as a grant of their own. Granting
@@ -1169,7 +1232,7 @@ export type Grant = Message<"urdr.ratatoskr.v1.Grant"> & {
  * Use `create(GrantSchema)` to create a new message.
  */
 export const GrantSchema: GenMessage<Grant> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 37);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 39);
 
 /**
  * Removes a grant from a role or a user's own grants. Revoking what the
@@ -1206,7 +1269,7 @@ export type Revoke = Message<"urdr.ratatoskr.v1.Revoke"> & {
  * Use `create(RevokeSchema)` to create a new message.
  */
 export const RevokeSchema: GenMessage<Revoke> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 38);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 40);
 
 /**
  * Asks for every user. The server answers with one or more UserList frames,
@@ -1222,7 +1285,7 @@ export type ListUsers = Message<"urdr.ratatoskr.v1.ListUsers"> & {
  * Use `create(ListUsersSchema)` to create a new message.
  */
 export const ListUsersSchema: GenMessage<ListUsers> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 39);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 41);
 
 /**
  * @generated from message urdr.ratatoskr.v1.UserInfo
@@ -1251,7 +1314,7 @@ export type UserInfo = Message<"urdr.ratatoskr.v1.UserInfo"> & {
  * Use `create(UserInfoSchema)` to create a new message.
  */
 export const UserInfoSchema: GenMessage<UserInfo> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 40);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 42);
 
 /**
  * Users in name order, the built-in "admin" first. A long list may be split
@@ -1271,7 +1334,7 @@ export type UserList = Message<"urdr.ratatoskr.v1.UserList"> & {
  * Use `create(UserListSchema)` to create a new message.
  */
 export const UserListSchema: GenMessage<UserList> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 41);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 43);
 
 /**
  * Asks for every role. The server answers with one or more RoleList frames,
@@ -1287,7 +1350,7 @@ export type ListRoles = Message<"urdr.ratatoskr.v1.ListRoles"> & {
  * Use `create(ListRolesSchema)` to create a new message.
  */
 export const ListRolesSchema: GenMessage<ListRoles> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 42);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 44);
 
 /**
  * @generated from message urdr.ratatoskr.v1.RoleInfo
@@ -1309,7 +1372,7 @@ export type RoleInfo = Message<"urdr.ratatoskr.v1.RoleInfo"> & {
  * Use `create(RoleInfoSchema)` to create a new message.
  */
 export const RoleInfoSchema: GenMessage<RoleInfo> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 43);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 45);
 
 /**
  * Roles in name order, without the built-in "admin" role. A long list may be
@@ -1329,7 +1392,7 @@ export type RoleList = Message<"urdr.ratatoskr.v1.RoleList"> & {
  * Use `create(RoleListSchema)` to create a new message.
  */
 export const RoleListSchema: GenMessage<RoleList> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 44);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 46);
 
 /**
  * A position range in query source. Lines and columns start at 1; columns
@@ -1371,7 +1434,7 @@ export type SourceSpan = Message<"urdr.ratatoskr.v1.SourceSpan"> & {
  * Use `create(SourceSpanSchema)` to create a new message.
  */
 export const SourceSpanSchema: GenMessage<SourceSpan> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 45);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 47);
 
 /**
  * Ends a request (request id > 0) or reports a connection-level problem
@@ -1430,7 +1493,7 @@ export type Error = Message<"urdr.ratatoskr.v1.Error"> & {
  * Use `create(ErrorSchema)` to create a new message.
  */
 export const ErrorSchema: GenMessage<Error> = /*@__PURE__*/
-  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 46);
+  messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 48);
 
 /**
  * The value of the frame header's type byte. Values fit in a u8.
@@ -1588,6 +1651,20 @@ export enum FrameType {
    * @generated from enum value: FRAME_TYPE_RESOURCE_DONE = 56;
    */
   RESOURCE_DONE = 56,
+
+  /**
+   * client -> server
+   *
+   * @generated from enum value: FRAME_TYPE_COMPACT_DATABASE = 57;
+   */
+  COMPACT_DATABASE = 57,
+
+  /**
+   * server -> client
+   *
+   * @generated from enum value: FRAME_TYPE_DATABASE_COMPACTED = 58;
+   */
+  DATABASE_COMPACTED = 58,
 
   /**
    * Users, roles and grants (request id chosen by the client).
