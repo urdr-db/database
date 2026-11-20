@@ -321,3 +321,94 @@ fn collections_hold_only_what_the_user_may_read() {
     );
     assert_eq!(code(run(&u, "doc('misc/m/1.xml')")), "err:FODC0002");
 }
+
+const FOLD: &str = "urn:urdr:collation:fold";
+
+#[test]
+fn the_fold_collation_ignores_accents_and_case() {
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    assert_eq!(
+        one(&a, &format!("compare('VŠEMÍR', 'vsemir', '{FOLD}')")),
+        "0"
+    );
+    assert_eq!(
+        one(&a, &format!("starts-with('Brána', 'BRA', '{FOLD}')")),
+        "true"
+    );
+    assert_eq!(
+        one(&a, &format!("contains('Všemír', 'EMI', '{FOLD}')")),
+        "true"
+    );
+    assert_eq!(
+        one(
+            &a,
+            &format!(
+                "declare default collation '{FOLD}'; \
+                 string-join(('Brána' = 'BRANA', 'a' eq 'Á', 'a' lt 'B') ! string(.), ' ')"
+            )
+        ),
+        "true true true"
+    );
+    assert_eq!(
+        one(
+            &a,
+            &format!("declare default collation '{FOLD}'; count(distinct-values(('Á', 'a', 'b')))")
+        ),
+        "2"
+    );
+    // Czech order in order by.
+    assert_eq!(
+        one(
+            &a,
+            "string-join(for $w in ('chata', 'hrad', 'cesta', 'čas') \
+             order by $w collation 'http://www.w3.org/2013/collation/UCA?lang=cs' return $w, ' ')"
+        ),
+        "cesta čas hrad chata"
+    );
+    assert_eq!(
+        code(run(&a, "declare default collation 'urn:nope'; 1")),
+        "err:XQST0038"
+    );
+    assert_eq!(
+        code(run(
+            &a,
+            "contains('a', 'b', 'http://www.w3.org/2013/collation/UCA')"
+        )),
+        "err:FOCH0004"
+    );
+}
+
+#[test]
+fn folded_lookups_read_only_the_documents_with_hits() {
+    let (_dir, engine) = setup(QueryLimits {
+        memory: Some(12_000),
+        ..QueryLimits::default()
+    });
+    let a = engine.session("admin");
+    let exact = format!(
+        "declare default collation '{FOLD}'; \
+         collection('dict/dict')//lemma[. = 'BRANA']/string()"
+    );
+    assert_eq!(run(&a, &exact).unwrap(), ["brána"]);
+    let prefix = format!(
+        "collection('dict/dict')//entry[starts-with(lemma, 'CE', '{FOLD}')]/lemma/string()"
+    );
+    assert_eq!(run(&a, &prefix).unwrap(), ["cesta", "celek"]);
+    let plan = a
+        .explain(&QueryRequest {
+            query: exact,
+            ..QueryRequest::default()
+        })
+        .unwrap();
+    assert!(plan.contains("Value-index . folded equal to"), "{plan}");
+    // Another collation: no value key, so the whole collection is read.
+    assert_eq!(
+        code(run(
+            &a,
+            "collection('dict/dict')//entry[starts-with(lemma, 'ce', \
+             'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive')]"
+        )),
+        "urdr:LIMT0001"
+    );
+}

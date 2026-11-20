@@ -2655,6 +2655,7 @@ name = "urdr-xq-exec"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "urdr-collation",
  "urdr-xdm",
  "urdr-xml-parse",
  "urdr-xml-serialize",
@@ -2675,6 +2676,7 @@ version = "0.0.0"
 dependencies = [
  "num-bigint",
  "num-traits",
+ "urdr-collation",
  "urdr-xdm",
  "urdr-xml-parse",
  "urdr-xq-syntax",
@@ -2690,6 +2692,7 @@ version = "0.0.0"
 name = "urdr-xq-plan"
 version = "0.0.0"
 dependencies = [
+ "urdr-collation",
  "urdr-xdm",
  "urdr-xq-analyze",
  "urdr-xq-functions",

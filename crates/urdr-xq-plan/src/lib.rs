@@ -427,6 +427,10 @@ pub enum OpKind {
     Program {
         /// The declared functions.
         functions: Arc<[UserFunction]>,
+        /// The default collation the prolog declares, when it is not the
+        /// codepoint collation: comparisons of strings and functions
+        /// without a collation argument use it.
+        default_collation: Option<Arc<str>>,
         /// The declared decimal formats.
         decimal_formats: Arc<[DecimalFormatDecl]>,
         /// The static base URI, which relative URIs given to

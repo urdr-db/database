@@ -712,19 +712,26 @@ fn apply_array(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     apply(f, call_args, cx, span)
 }
 
-fn sort(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
-    if let Some(c) = args.get(1) {
-        let uri = atomize_all(Box::new(c.iter().cloned().map(Ok)), span)?;
-        if let Some(u) = uri.first()
-            && u.as_str() != Some(urdr_xq_functions::builtins::CODEPOINT_COLLATION)
-        {
-            return Err(DynamicError::w3c(
-                "FOCH0002",
-                "only the codepoint collation is supported",
-                span,
-            ));
-        }
+/// The collation argument of `fn:sort` and `array:sort`, or the default
+/// collation when it is absent or empty.
+fn sort_collation(
+    arg: Option<&Vec<Item>>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<urdr_collation::Collation> {
+    let uri = match arg {
+        Some(c) => atomize_all(Box::new(c.iter().cloned().map(Ok)), span)?,
+        None => Vec::new(),
+    };
+    match uri.first().and_then(AtomicValue::as_str) {
+        Some(u) => urdr_collation::Collation::from_uri(u)
+            .map_err(|e| DynamicError::w3c("FOCH0002", e.to_string(), span)),
+        None => Ok(cx.q.collation.clone()),
     }
+}
+
+fn sort(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    let collation = sort_collation(args.get(1), cx, span)?;
     let key_fn = match args.get(2) {
         Some(k) => {
             let f = one_function(k, span)?;
@@ -745,7 +752,13 @@ fn sort(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     let tz = cx.q.ctx.implicit_timezone;
     let rows = crate::flwor::try_sort(rows, |(a, _), (b, _)| {
         for (x, y) in a.iter().zip(b) {
-            match crate::flwor::compare_keys(&Some(x.clone()), &Some(y.clone()), tz, false)? {
+            match crate::flwor::compare_keys(
+                &Some(x.clone()),
+                &Some(y.clone()),
+                tz,
+                false,
+                &collation,
+            )? {
                 Ordering::Equal => {}
                 o => return Ok(o),
             }
@@ -1042,9 +1055,16 @@ fn sort_members(
         rows.push((k, member));
     }
     let tz = cx.q.ctx.implicit_timezone;
+    let collation = sort_collation(args.get(1), cx, span)?;
     let rows = crate::flwor::try_sort(rows, |(a, _), (b, _)| {
         for (x, y) in a.iter().zip(b) {
-            match crate::flwor::compare_keys(&Some(x.clone()), &Some(y.clone()), tz, false)? {
+            match crate::flwor::compare_keys(
+                &Some(x.clone()),
+                &Some(y.clone()),
+                tz,
+                false,
+                &collation,
+            )? {
                 Ordering::Equal => {}
                 o => return Ok(o),
             }

@@ -65,8 +65,9 @@ pub enum ValueTest {
 
 /// A value the nodes of an [`OpKind::IndexScan`] must have, taken from
 /// one of the predicates on its last step: `[@search = 'x']`,
-/// `[. = $w]`, `[starts-with(lemma, 'vše')]`. Values compare as strings
-/// in codepoint order.
+/// `[. = $w]`, `[starts-with(lemma, 'vše')]`. Values compare as strings,
+/// exactly under the codepoint collation or folded under Urdr's fold
+/// collation; comparisons under any other collation get no key.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValueKey {
     /// The node whose string value is compared, from a scanned node:
@@ -75,6 +76,10 @@ pub struct ValueKey {
     pub step: Option<IndexStep>,
     /// The comparison.
     pub test: ValueTest,
+    /// Whether values compare folded (accents and case ignored), under
+    /// Urdr's fold collation (decision `fold-collation`), rather than
+    /// exactly, under the codepoint collation.
+    pub folded: bool,
     /// The value: a literal or an external variable, which the host
     /// evaluates before the query. A host uses the key only for a single
     /// value that compares as a string ([`operand_fits`] with
@@ -122,8 +127,36 @@ pub struct DocumentCall<'a> {
 /// results.
 #[must_use]
 pub fn use_path_index(op: Op) -> Op {
-    let mut next = 0;
-    rewrite(op, &mut next)
+    let default = match &op.kind {
+        OpKind::Program {
+            default_collation, ..
+        } => default_collation.as_deref().map(str::to_owned),
+        _ => None,
+    };
+    let mut state = State {
+        next: 0,
+        default: form(default.as_deref()),
+    };
+    rewrite(op, &mut state)
+}
+
+/// Rewriting state: the next scan number, and how the default collation
+/// compares strings.
+struct State {
+    next: usize,
+    default: Option<bool>,
+}
+
+/// How the value index answers a comparison under collation `uri` (`None`
+/// for the codepoint collation): `Some(false)` with exact values,
+/// `Some(true)` with folded values (decision `fold-collation`), `None` not
+/// at all.
+fn form(uri: Option<&str>) -> Option<bool> {
+    match uri {
+        None | Some(urdr_collation::CODEPOINT_URI) => Some(false),
+        Some(urdr_collation::FOLD_URI) => Some(true),
+        Some(_) => None,
+    }
 }
 
 /// The index scans of a plan, for the host to look up before evaluation.
@@ -186,11 +219,11 @@ fn collect_calls<'a>(op: &'a Op, out: &mut Vec<DocumentCall<'a>>) {
     }
 }
 
-fn rewrite(op: Op, next: &mut usize) -> Op {
-    if let Some(scan) = try_scan(&op, next) {
+fn rewrite(op: Op, state: &mut State) -> Op {
+    if let Some(scan) = try_scan(&op, state) {
         return scan;
     }
-    map_children(op, &mut |c| rewrite(c, next))
+    map_children(op, &mut |c| rewrite(c, state))
 }
 
 /// The largest scan number in a plan, path or range.
@@ -269,7 +302,7 @@ fn index_step(op: &Op, descendant: bool) -> Option<(IndexStep, &[Op])> {
     ))
 }
 
-fn try_scan(op: &Op, next: &mut usize) -> Option<Op> {
+fn try_scan(op: &Op, state: &mut State) -> Option<Op> {
     if !matches!(op.kind, OpKind::Path { .. }) {
         return None;
     }
@@ -325,11 +358,12 @@ fn try_scan(op: &Op, next: &mut usize) -> Option<Op> {
         );
     }
     let span = fallback.span;
-    let id = *next;
-    *next += 1;
+    let id = state.next;
+    state.next += 1;
     // Boolean predicates do not depend on position, so filtering the
     // scan's nodes gives what the step's predicates gave.
-    let value = predicates.iter().find_map(value_key);
+    let default = state.default;
+    let value = predicates.iter().find_map(|p| value_key(p, default));
     let mut result = Op::new(
         OpKind::IndexScan {
             id,
@@ -341,7 +375,7 @@ fn try_scan(op: &Op, next: &mut usize) -> Option<Op> {
         span,
     );
     for p in predicates {
-        let p = rewrite(p.clone(), next);
+        let p = rewrite(p.clone(), state);
         result = Op::new(
             OpKind::Filter {
                 input: Box::new(result),
@@ -351,7 +385,7 @@ fn try_scan(op: &Op, next: &mut usize) -> Option<Op> {
         );
     }
     for s in &steps[used..] {
-        let s = rewrite((*s).clone(), next);
+        let s = rewrite((*s).clone(), state);
         let span = result.span.to(s.span);
         result = Op::new(
             OpKind::Path {
@@ -410,17 +444,21 @@ fn compared_node(op: &Op) -> Option<Option<IndexStep>> {
     }
 }
 
-fn value_key(predicate: &Op) -> Option<ValueKey> {
-    let key = |node: &Op, value: &Op, test| {
+/// The value key of a predicate. `default` says how the default
+/// collation compares (see [`form`]).
+fn value_key(predicate: &Op, default: Option<bool>) -> Option<ValueKey> {
+    let key = |node: &Op, value: &Op, test, folded: Option<bool>| {
+        let folded = folded?;
         let step = compared_node(node)?;
         value_operand(value).then(|| ValueKey {
             step,
             test,
+            folded,
             value: Box::new(value.clone()),
         })
     };
     match &predicate.kind {
-        OpKind::And(a, b) => value_key(a).or_else(|| value_key(b)),
+        OpKind::And(a, b) => value_key(a, default).or_else(|| value_key(b, default)),
         OpKind::GeneralComparison {
             op: Comparison::Eq,
             lhs,
@@ -430,13 +468,19 @@ fn value_key(predicate: &Op) -> Option<ValueKey> {
             op: Comparison::Eq,
             lhs,
             rhs,
-        } => key(lhs, rhs, ValueTest::Equal).or_else(|| key(rhs, lhs, ValueTest::Equal)),
+        } => key(lhs, rhs, ValueTest::Equal, default)
+            .or_else(|| key(rhs, lhs, ValueTest::Equal, default)),
         OpKind::Call { function, args }
             if function.namespace == Namespace::Fn
                 && function.local == "starts-with"
-                && args.len() == 2 =>
+                && (2..=3).contains(&args.len()) =>
         {
-            let k = key(&args[0], &args[1], ValueTest::StartsWith)?;
+            let folded = match args.get(2).map(|c| &c.kind) {
+                None => default,
+                Some(OpKind::Literal(uri)) => uri.as_str().and_then(|u| form(Some(u))),
+                Some(_) => None,
+            };
+            let k = key(&args[0], &args[1], ValueTest::StartsWith, folded)?;
             // Every string starts with "": no index can narrow that.
             let empty = matches!(&k.value.kind, OpKind::Literal(v) if v.as_str() == Some(""));
             (!empty).then_some(k)

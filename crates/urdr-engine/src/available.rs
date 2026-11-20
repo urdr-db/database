@@ -105,6 +105,8 @@ pub(crate) struct ValueLookup {
     /// node, rather than the node itself.
     pub(crate) up: bool,
     pub(crate) test: ValueTest,
+    /// Compare folded values (the fold collation), not exact ones.
+    pub(crate) folded: bool,
     pub(crate) value: String,
 }
 
@@ -208,6 +210,7 @@ impl Plan {
                 steps: keys::index_steps(&path),
                 up: v.step.is_some(),
                 test: v.test,
+                folded: v.folded,
                 value,
             })
         });
@@ -482,18 +485,23 @@ pub(crate) async fn read(
         let mut hits: BTreeMap<u64, BTreeSet<OrdPath>> = BTreeMap::new();
         match scan.value.as_ref().filter(|_| value_ok) {
             Some(v) => {
+                let form = if v.folded {
+                    KeyForm::Folded
+                } else {
+                    KeyForm::Exact
+                };
                 let paths = catalog.paths().match_paths(&v.steps);
                 let found = match v.test {
                     ValueTest::Equal => {
                         catalog
                             .values()
-                            .eq(&snapshot, &paths, &v.value, KeyForm::Exact, only)
+                            .eq(&snapshot, &paths, &v.value, form, only)
                             .await
                     }
                     ValueTest::StartsWith => {
                         catalog
                             .values()
-                            .starts_with(&snapshot, &paths, &v.value, KeyForm::Exact, only)
+                            .starts_with(&snapshot, &paths, &v.value, form, only)
                             .await
                     }
                 }

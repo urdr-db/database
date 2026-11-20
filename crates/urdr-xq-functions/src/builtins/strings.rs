@@ -7,11 +7,15 @@ use urdr_xdm::{AtomicValue, Item, Sequence, XdmError, XdmResult};
 use urdr_xsd_regex::{Regex, RegexError};
 
 use super::{
-    atomic_string, atomize, boolean, collation, integer, opt_atomic, opt_string, required_double,
-    required_string, string, string_or_empty, string_value,
+    Context, atomic_string, atomize, boolean, collation, integer, opt_atomic, opt_string,
+    required_double, required_string, string, string_or_empty, string_value,
 };
 
-pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>> {
+pub(super) fn call(
+    local: &str,
+    args: &[Sequence],
+    cx: &dyn Context,
+) -> Option<XdmResult<Sequence>> {
     Some(match local {
         "string" => match args[0].len() {
             0 => Ok(string("")),
@@ -25,11 +29,11 @@ pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>
         "concat" => concat(args),
         "string-join" => string_join(args),
         "substring" => substring(args),
-        "contains" => with_collation(args, |a, b| a.contains(b)),
-        "starts-with" => with_collation(args, |a, b| a.starts_with(b)),
-        "ends-with" => with_collation(args, |a, b| a.ends_with(b)),
-        "substring-before" => substring_around(args, true),
-        "substring-after" => substring_around(args, false),
+        "contains" => with_collation(args, cx, |a, b| a.contains(b)),
+        "starts-with" => with_collation(args, cx, |a, b| a.starts_with(b)),
+        "ends-with" => with_collation(args, cx, |a, b| a.ends_with(b)),
+        "substring-before" => substring_around(args, cx, true),
+        "substring-after" => substring_around(args, cx, false),
         "upper-case" => string_or_empty(&args[0]).map(|s| string(s.to_uppercase())),
         "lower-case" => string_or_empty(&args[0]).map(|s| string(s.to_lowercase())),
         "translate" => translate(args),
@@ -39,7 +43,7 @@ pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>
                 .map(|c| Item::Atomic(AtomicValue::integer(i64::from(u32::from(c)))))
                 .collect()
         }),
-        "compare" => compare(args),
+        "compare" => compare(args, cx),
         "codepoint-equal" => match (opt_string(&args[0]), opt_string(&args[1])) {
             (Ok(Some(a)), Ok(Some(b))) => Ok(boolean(a == b)),
             (Err(e), _) | (_, Err(e)) => Err(e),
@@ -119,15 +123,48 @@ fn round(d: f64) -> f64 {
     if d.is_finite() { (d + 0.5).floor() } else { d }
 }
 
-fn with_collation(args: &[Sequence], f: impl Fn(&str, &str) -> bool) -> XdmResult<Sequence> {
-    collation(args.get(2))?;
+/// The forms of two strings that substring matching compares under the
+/// function's collation: as they are for the codepoint collation, folded
+/// for the fold collation. `FOCH0004` for a collation without collation
+/// units (UCA, so far).
+fn match_forms(args: &[Sequence], cx: &dyn Context) -> XdmResult<(Arc<str>, Arc<str>)> {
+    let c = collation(args.get(2), cx)?;
     let a = string_or_empty(&args[0])?;
     let b = string_or_empty(&args[1])?;
+    if c.is_codepoint() {
+        return Ok((a, b));
+    }
+    match (c.match_form(&a), c.match_form(&b)) {
+        (Some(x), Some(y)) => Ok((Arc::from(x), Arc::from(y))),
+        _ => Err(XdmError::new(
+            "FOCH0004",
+            format!("the collation {} cannot match parts of strings", c.uri()),
+        )),
+    }
+}
+
+fn with_collation(
+    args: &[Sequence],
+    cx: &dyn Context,
+    f: impl Fn(&str, &str) -> bool,
+) -> XdmResult<Sequence> {
+    let (a, b) = match_forms(args, cx)?;
     Ok(boolean(f(&a, &b)))
 }
 
-fn substring_around(args: &[Sequence], before: bool) -> XdmResult<Sequence> {
-    collation(args.get(2))?;
+fn substring_around(args: &[Sequence], cx: &dyn Context, before: bool) -> XdmResult<Sequence> {
+    let c = collation(args.get(2), cx)?;
+    if !c.is_codepoint() {
+        // The match is found in the folded form, whose positions are not
+        // the original's.
+        return Err(XdmError::new(
+            "NIMP0001",
+            format!(
+                "fn:substring-before and fn:substring-after with the collation {} are not implemented yet",
+                c.uri()
+            ),
+        ));
+    }
     let a = string_or_empty(&args[0])?;
     let b = string_or_empty(&args[1])?;
     let out = match a.find(&*b) {
@@ -175,13 +212,12 @@ fn codepoints_to_string(arg: &Sequence) -> XdmResult<Sequence> {
     Ok(string(out))
 }
 
-fn compare(args: &[Sequence]) -> XdmResult<Sequence> {
-    collation(args.get(2))?;
+fn compare(args: &[Sequence], cx: &dyn Context) -> XdmResult<Sequence> {
+    let c = collation(args.get(2), cx)?;
     let (Some(a), Some(b)) = (opt_string(&args[0])?, opt_string(&args[1])?) else {
         return Ok(Sequence::empty());
     };
-    // UTF-8 byte order is codepoint order.
-    Ok(integer(match a.cmp(&b) {
+    Ok(integer(match c.compare(&a, &b) {
         std::cmp::Ordering::Less => -1,
         std::cmp::Ordering::Equal => 0,
         std::cmp::Ordering::Greater => 1,

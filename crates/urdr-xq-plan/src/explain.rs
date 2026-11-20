@@ -144,9 +144,11 @@ fn write(op: &Op, depth: usize, out: &mut String) {
                 write(source, depth + 2, out);
             }
             if let Some(v) = value {
-                let test = match v.test {
-                    crate::ValueTest::Equal => "equal to",
-                    crate::ValueTest::StartsWith => "starting with",
+                let test = match (v.test, v.folded) {
+                    (crate::ValueTest::Equal, false) => "equal to",
+                    (crate::ValueTest::StartsWith, false) => "starting with",
+                    (crate::ValueTest::Equal, true) => "folded equal to",
+                    (crate::ValueTest::StartsWith, true) => "folded starting with",
                 };
                 let on = v.step.as_ref().map_or_else(
                     || ".".to_owned(),

@@ -11,6 +11,7 @@ other languages sort it under `c`. Queries name a collation by URI.
 | --- | --- |
 | `http://www.w3.org/2005/xpath-functions/collation/codepoint` | Compares characters by their Unicode numbers. The default. |
 | `http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive` | Code point order, with `A`-`Z` treated as `a`-`z`. |
+| `urn:urdr:collation:fold` | Equal when the folds (below) are equal: ignores accents, case and compatibility forms. Orders by the fold. |
 | `http://www.w3.org/2013/collation/UCA?…` | The Unicode Collation Algorithm on ICU4X, with the parameters below. |
 
 UCA parameters (Functions and Operators 3.1, section 5.3.3), separated by
@@ -58,10 +59,23 @@ keep `všemír` and `vsemir` apart; the fold does not. Punctuation and spaces
 are kept, so `e-mail` and `email` differ. Stored folded keys carry
 `FOLD_VERSION`.
 
+## In queries (P1-34 b)
+
+`=`, `eq` and the other comparisons, `order by`, `group by`, `fn:compare`,
+`fn:sort`, `distinct-values`, `index-of`, `min` and `max` use the default
+collation (`declare default collation`) or the one named in the query.
+`contains`, `starts-with` and `ends-with` take the codepoint,
+HTML-case-insensitive and fold collations; a UCA collation raises
+`err:FOCH0004`, since UCA has no notion of substring that matches its
+notion of equal.
+
+The value index answers `=` and `starts-with` under the fold collation
+with its folded keys, so `starts-with(lemma, "vse", "urn:urdr:collation:fold")`
+on a collection reads only the documents with hits (decision
+`fold-collation`).
+
 ## Still to come
 
-- Wiring collations into `fn:compare`, `fn:sort`, `order by`, `distinct-values`
-  and the other collation-aware functions (P1-05d), which is where the QT3
-  collation test sets are measured.
-- Collation-aware substring functions (`contains`, `starts-with` and friends
-  with a UCA collation).
+- The QT3 collation test sets (P1-05d).
+- `substring-before`, `substring-after` and `deep-equal` with collations
+  other than the codepoint collation (`urdr:NIMP0001` today).

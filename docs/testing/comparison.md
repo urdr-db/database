@@ -23,11 +23,11 @@ They follow the dictionary workload in [`docs/benchmarks.md`](../benchmarks.md).
 | --- | --- | --- |
 | `exact` | Lemmas whose own text equals a headword, ignoring accents and case | not yet |
 | `prefix` | Lemmas whose own text starts with three letters, ignoring accents and case; the first 50 in Czech order | not yet |
-| `path` | `//subEntry[@search = value]` | not yet |
+| `path` | `//subEntry[@search = value]` | yes |
 | `phrase` | `lemma` and `example` elements whose own text contains a two-word phrase; the best 20 by relevance, with the words marked | not yet |
 | `fetch` | One whole `entry` by its `search` attribute, from a named document | yes |
 
-**Why Urdr answers only `fetch` for now.** A query to Urdr's server reads one stored document, named by the client (decision 32). Searching the whole dictionary needs `fn:collection`, which is not built yet. Until it is, the lookups that search the whole dictionary report "not supported yet" for Urdr, and their charts have lines for BaseX and eXist-db only. Full-text search from XQuery (`phrase`) also needs work package FT-03. When those land, `query_text` in `crates/urdr-compare/src/urdr.rs` gets the queries and Urdr's lines start.
+**What Urdr answers so far.** Urdr's lookups name their documents with `fn:collection("dict/dict")` and `fn:doc("dict/dict/<file>")` (work package P1-34), so `path` and `fetch` run in Urdr. `exact` and `prefix` ignore accents and case, which needs the `fold` collation (P1-34 b), and `phrase` needs full-text search from XQuery (FT-03). Until those land, they report "not supported yet" for Urdr, and their charts have lines for BaseX and eXist-db only. When they land, `query_text` in `crates/urdr-compare/src/urdr.rs` gets the queries and Urdr's lines start.
 
 ## Running it
 
@@ -74,12 +74,12 @@ A database that cannot answer a lookup sends no point for it.
 
 | | Urdr | BaseX | eXist-db |
 | --- | --- | --- | --- |
-| Bulk load | 91.9 s | 10.2 s | 51.2 s |
+| Bulk load | 89.8 s | 9.9 s | 51.1 s |
 | Size on disk ÷ XML size | 2.37× | 2.13× | 3.60× |
-| `fetch`, p99 | 9.6 ms | 3.7 ms | 7.4 ms |
-| `exact`, p99 | not yet | 5.1 ms | 56.5 ms |
-| `prefix`, p99 | not yet | 152.7 ms | 1,465 ms |
-| `path`, p99 | not yet | 3.4 ms | 11.7 ms |
-| `phrase`, p99 | not yet | 41.8 ms | 1,753 ms |
+| `path`, p99 | 8.0 ms | 2.8 ms | 6.2 ms |
+| `fetch`, p99 | 8.7 ms | 2.4 ms | 7.0 ms |
+| `exact`, p99 | not yet | 6.1 ms | 59.0 ms |
+| `prefix`, p99 | not yet | 141.8 ms | 1,372 ms |
+| `phrase`, p99 | not yet | 32.3 ms | 1,739 ms |
 
-Urdr's `fetch` time is nearly all spent in the server (9.5 ms of 9.6 ms at p99), so it comes from the engine, not the protocol. Urdr's load includes the compaction at its end.
+Urdr's lookup times are nearly all spent in the server (7.8 of 8.0 ms for `path`, 8.5 of 8.7 ms for `fetch`, at p99), so they come from the engine, not the protocol. Urdr's load includes the compaction at its end.
