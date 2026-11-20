@@ -1,0 +1,1 @@
+- CI: a merge to `main` cancels the older, still-running `main` CI run, as pull requests already did.

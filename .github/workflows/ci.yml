@@ -13,10 +13,12 @@ permissions:
   contents: read
 
 # A new push to a pull request cancels its older, still-running CI.
-# Pushes to main are never cancelled, so every main commit gets a result.
+# A new push to main cancels the older main run too: the newer run tests
+# the older commit's changes as well, so only the result for that exact
+# commit (and its QT3 chart point) is lost.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
