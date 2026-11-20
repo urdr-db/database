@@ -70,16 +70,16 @@ A database that cannot answer a lookup sends no point for it.
 
 ## First results
 
-10 MB dictionary, 20 Nov 2026, on a 4-core development container (not the CI runner), 100 samples:
+100 MB dictionary (566 files), 20 Nov 2026, on a 4-core, 16 GB development container (not the CI runner), 200 samples per lookup. All three databases returned the same number of results for every lookup.
 
 | | Urdr | BaseX | eXist-db |
 | --- | --- | --- | --- |
-| Bulk load | 4.6 s | 1.7 s | 5.7 s |
-| Size on disk ÷ XML size | 3.88× | 2.19× | 7.85× |
-| `fetch`, p99 | 9.5 ms | 3.6 ms | 9.2 ms |
-| `exact`, p99 | not yet | 4.9 ms | 21.2 ms |
-| `prefix`, p99 | not yet | 18.3 ms | 171.0 ms |
-| `path`, p99 | not yet | 4.0 ms | 5.8 ms |
-| `phrase`, p99 | not yet | 7.5 ms | 86.5 ms |
+| Bulk load | 91.9 s | 10.2 s | 51.2 s |
+| Size on disk ÷ XML size | 2.37× | 2.13× | 3.60× |
+| `fetch`, p99 | 9.6 ms | 3.7 ms | 7.4 ms |
+| `exact`, p99 | not yet | 5.1 ms | 56.5 ms |
+| `prefix`, p99 | not yet | 152.7 ms | 1,465 ms |
+| `path`, p99 | not yet | 3.4 ms | 11.7 ms |
+| `phrase`, p99 | not yet | 41.8 ms | 1,753 ms |
 
-Urdr's size includes its log file, 1.3× the XML; its data file alone is 2.2×. Urdr's `fetch` time is nearly all server-side (9.2 ms of 9.5 ms), so it is the engine, not the protocol.
+Urdr's `fetch` time is nearly all spent in the server (9.5 ms of 9.6 ms at p99), so it comes from the engine, not the protocol. Urdr's load includes the compaction at its end.

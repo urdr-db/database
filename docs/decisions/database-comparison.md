@@ -30,3 +30,11 @@ in the same run:
 Each query is written once per database, and the run checks that the
 three return the same number of results, so no database is timed doing
 less work than the others.
+
+The comparison starts before Urdr can answer every lookup over the
+network: a query reads one named document until `fn:collection` exists
+(decision 32), and full-text search from XQuery arrives with FT-03. Those
+lookups are reported as not supported yet and their charts show BaseX and
+eXist-db alone until then. Chosen over waiting for those features (nothing
+compared meanwhile, not even size) and over timing Urdr's missing lookups
+inside the process (not measured the same way as the rest).

@@ -209,10 +209,12 @@ impl Database for Exist {
                     "{coll}//lemma[ft:query(., {v})][some $t in text() satisfies local:fold($t) = {v}]"
                 ),
             ),
+            // `filter-rewrite` matches a prefix with a filter instead of
+            // one clause per matching word, which Lucene caps at 1,024.
             Kind::Prefix => (
                 FOLD,
                 format!(
-                    "(for $l in {coll}//lemma[ft:query(., {})][some $t in text() satisfies starts-with(local:fold($t), {v})] \
+                    "(for $l in {coll}//lemma[ft:query(., {}, map {{ 'filter-rewrite': 'yes' }})][some $t in text() satisfies starts-with(local:fold($t), {v})] \
                      order by string($l) collation {} return $l)[position() le 50]",
                     string_literal(&format!("{}*", lookup.value)),
                     string_literal(CZECH)
