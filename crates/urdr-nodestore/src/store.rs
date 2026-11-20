@@ -36,7 +36,7 @@ use crate::doc::StoredDocument;
 use crate::error::{Result, corrupt};
 use crate::names::Names;
 use crate::ordpath::{AFTER_ALL, OrdPath};
-use crate::record::{Body, Reader, Record, encode};
+use crate::record::{Body, Decoded, Reader, Record, encode};
 
 /// The size a chunk is cut at, in bytes.
 pub const CHUNK_TARGET: usize = 16 * 1024;
@@ -72,6 +72,14 @@ struct DirEntry {
     len: usize,
     /// Bytes before compression, for a compressed chunk.
     raw: Option<usize>,
+}
+
+/// A chunk as a partial read loads it: the records it wanted (and the
+/// markers), with the ones left out marked where they were, and the
+/// chunk's last labeled record's label and whether it is an attribute.
+struct LoadedChunk {
+    records: Vec<Decoded>,
+    last: Option<(OrdPath, bool)>,
 }
 
 /// The node store of one database.
@@ -274,6 +282,53 @@ impl<F: Fs + Clone> NodeStore<F> {
 
     /// Reads and decodes one chunk.
     async fn chunk(&self, snapshot: &Snapshot, doc: u64, e: &DirEntry) -> Result<Vec<Record>> {
+        let bytes = self.chunk_bytes(snapshot, doc, e).await?;
+        let mut reader = Reader::new(&bytes);
+        let mut records = Vec::new();
+        while let Some(r) = reader.next_record()? {
+            records.push(r);
+        }
+        Ok(records)
+    }
+
+    /// Reads one chunk and decodes only the labeled records `keep` wants
+    /// (and every marker); see [`Reader::next_filtered`]. Also returns the
+    /// chunk's last labeled record's label and whether it is an
+    /// attribute, wanted or not.
+    async fn chunk_filtered(
+        &self,
+        snapshot: &Snapshot,
+        doc: u64,
+        e: &DirEntry,
+        keep: &mut impl FnMut(&OrdPath, bool) -> bool,
+    ) -> Result<LoadedChunk> {
+        let bytes = self.chunk_bytes(snapshot, doc, e).await?;
+        let mut reader = Reader::new(&bytes);
+        let mut records = Vec::new();
+        let mut last = None;
+        while let Some(d) = reader.next_filtered(keep)? {
+            match &d {
+                Decoded::Kept(Record {
+                    label: Some(l),
+                    body,
+                }) => last = Some((l.clone(), matches!(body, Body::Attribute { .. }))),
+                Decoded::Skipped { label, attribute } => last = Some((label.clone(), *attribute)),
+                Decoded::Kept(_) => {}
+            }
+            // A skipped record matters only for where markers stop, and
+            // only when one follows: keep it then, drop runs of them.
+            if matches!(d, Decoded::Skipped { .. })
+                && matches!(records.last(), Some(Decoded::Skipped { .. }))
+            {
+                records.pop();
+            }
+            records.push(d);
+        }
+        Ok(LoadedChunk { records, last })
+    }
+
+    /// Reads one chunk's parts and decompresses them.
+    async fn chunk_bytes(&self, snapshot: &Snapshot, doc: u64, e: &DirEntry) -> Result<Vec<u8>> {
         let mut start = doc_key(doc).to_vec();
         start.extend_from_slice(&e.chunk.to_be_bytes());
         let end = prefix_end(&start);
@@ -314,12 +369,7 @@ impl<F: Fs + Clone> NodeStore<F> {
                 e.chunk
             )));
         }
-        let mut reader = Reader::new(&bytes);
-        let mut records = Vec::new();
-        while let Some(r) = reader.next_record()? {
-            records.push(r);
-        }
-        Ok(records)
+        Ok(bytes)
     }
 
     async fn document(&self, doc: u64, records: Vec<Record>) -> Result<StoredDocument> {
@@ -370,7 +420,16 @@ impl<F: Fs + Clone> NodeStore<F> {
             dir.partition_point(|e| e.end.as_slice() < label)
                 .min(dir.len() - 1)
         };
-        let mut loaded: BTreeMap<usize, Vec<Record>> = BTreeMap::new();
+        let wanted = |l: &OrdPath, attribute: bool| {
+            targets.iter().any(|t| {
+                l == t
+                    || l.is_ancestor_of(t)
+                    || t.is_ancestor_of(l)
+                    || (attribute && l.parent().is_some_and(|p| p.is_ancestor_of(t)))
+            })
+        };
+        let mut keep = |l: &OrdPath, attribute: bool| wanted(l, attribute);
+        let mut loaded: BTreeMap<usize, LoadedChunk> = BTreeMap::new();
         for t in targets {
             // The subtree: from the target's chunk to the chunk holding the
             // first label after all its descendants.
@@ -379,7 +438,7 @@ impl<F: Fs + Clone> NodeStore<F> {
             let (first, last) = (chunk_of(t.as_bytes()), chunk_of(&after));
             for (i, e) in dir.iter().enumerate().take(last + 1).skip(first) {
                 if let Entry::Vacant(v) = loaded.entry(i) {
-                    v.insert(self.chunk(snapshot, doc, e).await?);
+                    v.insert(self.chunk_filtered(snapshot, doc, e, &mut keep).await?);
                 }
             }
             // Each ancestor with its attributes, which may run on into the
@@ -389,15 +448,14 @@ impl<F: Fs + Clone> NodeStore<F> {
                 let mut i = chunk_of(anc.as_bytes());
                 loop {
                     if let Entry::Vacant(v) = loaded.entry(i) {
-                        v.insert(self.chunk(snapshot, doc, &dir[i]).await?);
+                        v.insert(
+                            self.chunk_filtered(snapshot, doc, &dir[i], &mut keep)
+                                .await?,
+                        );
                     }
-                    let ends_in_attributes = loaded[&i]
-                        .iter()
-                        .rev()
-                        .find_map(|r| r.label.as_ref().map(|l| (l, &r.body)))
-                        .is_some_and(|(l, body)| {
-                            *l == anc
-                                || (anc.is_parent_of(l) && matches!(body, Body::Attribute { .. }))
+                    let ends_in_attributes =
+                        loaded[&i].last.as_ref().is_some_and(|(l, attribute)| {
+                            *l == anc || (anc.is_parent_of(l) && *attribute)
                         });
                     if !ends_in_attributes || i + 1 >= dir.len() {
                         break;
@@ -407,26 +465,20 @@ impl<F: Fs + Clone> NodeStore<F> {
                 a = anc.parent();
             }
         }
-        let wanted = |l: &OrdPath, body: &Body| {
-            targets.iter().any(|t| {
-                l == t
-                    || l.is_ancestor_of(t)
-                    || t.is_ancestor_of(l)
-                    || (matches!(body, Body::Attribute { .. })
-                        && l.parent().is_some_and(|p| p.is_ancestor_of(t)))
-            })
-        };
         let mut records = Vec::new();
         // The target whose subtree the last kept record is in: markers
         // after it stay while they are inside that element.
         let mut inside: Option<usize> = None;
-        for r in loaded.into_values().flatten() {
+        for d in loaded.into_values().flat_map(|c| c.records) {
+            let r = match d {
+                Decoded::Skipped { .. } => {
+                    inside = None;
+                    continue;
+                }
+                Decoded::Kept(r) => r,
+            };
             match &r.label {
                 Some(l) => {
-                    if !wanted(l, &r.body) {
-                        inside = None;
-                        continue;
-                    }
                     inside = targets.iter().position(|t| t == l || t.is_ancestor_of(l));
                     records.push(r);
                 }
