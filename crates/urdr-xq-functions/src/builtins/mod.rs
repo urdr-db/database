@@ -14,6 +14,9 @@ mod arrays;
 mod datetime;
 mod deep_equal;
 mod format_datetime;
+mod format_number;
+
+pub use format_number::{DecimalFormat, format_number};
 mod ietf_date;
 mod maps;
 mod nodes;
@@ -130,6 +133,7 @@ fn fn_namespace(local: &str, args: &[Sequence], cx: &dyn Context) -> Option<XdmR
                 .or_else(|| numeric::call(local, args))
                 .or_else(|| nodes::call(local, args))
                 .or_else(|| format_datetime::call(local, args))
+                .or_else(|| format_number::call(local, args))
                 .or_else(|| ietf_date::call(local, args));
         }
     })

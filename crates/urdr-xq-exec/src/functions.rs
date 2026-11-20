@@ -316,6 +316,9 @@ pub(crate) fn builtin(
     if f.namespace == Namespace::Fn && f.local == "error" {
         return Err(raise(args, span));
     }
+    if f.namespace == Namespace::Fn && f.local == "format-number" {
+        return format_number(&args, cx, span);
+    }
     let hof = match f.namespace {
         Namespace::Fn => higher_order(f.local, &args, cx, span),
         Namespace::Map | Namespace::Array => collection_higher_order(f, &args, cx, span),
@@ -328,6 +331,73 @@ pub(crate) fn builtin(
     let out = urdr_xq_functions::builtins::call(f, &args, &FunctionContext(&cx.q))
         .map_err(|e| xdm_error(&e, span))?;
     Ok(out.iter().cloned().collect())
+}
+
+/// `fn:format-number`, with the query's declared decimal formats. A
+/// format name is `Q{uri}local` (lowering resolves literal prefixes) or
+/// an unprefixed local name.
+fn format_number(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    use urdr_xq_functions::builtins::{DecimalFormat, format_number};
+    let atoms = |v: &[Item]| atomize_all(Box::new(v.iter().cloned().map(Ok)), span);
+    let value = atoms(&args[0])?;
+    if value.len() > 1 {
+        return Err(type_error("format-number takes at most one number", span));
+    }
+    let picture = atoms(&args[1])?;
+    let picture = match picture.as_slice() {
+        [p] if matches!(
+            p.type_annotation().primitive(),
+            AtomicType::String | AtomicType::UntypedAtomic
+        ) =>
+        {
+            p.as_str().unwrap_or_default().to_owned()
+        }
+        _ => return Err(type_error("the picture must be one string", span)),
+    };
+    let name = match args.get(2).map(|a| atoms(a)).transpose()?.as_deref() {
+        None | Some([]) => None,
+        Some([n]) => {
+            let n = n.as_str().unwrap_or_default().trim().to_owned();
+            let (ns, local) = match n.strip_prefix("Q{").and_then(|r| r.split_once('}')) {
+                Some((ns, local)) => (ns.to_owned(), local.to_owned()),
+                None if !n.contains(':') => (String::new(), n.clone()),
+                None => {
+                    return Err(DynamicError::w3c(
+                        "FODF1280",
+                        format!("there is no decimal format named '{n}'"),
+                        span,
+                    ));
+                }
+            };
+            Some((ns, local, n))
+        }
+        Some(_) => return Err(type_error("the format name must be one string", span)),
+    };
+    let decl =
+        cx.q.decimal_formats
+            .iter()
+            .chain(&cx.q.ctx.decimal_formats)
+            .find(|d| match (&d.name, &name) {
+                (None, None) => true,
+                (Some(v), Some((ns, local, _))) => *v.namespace == **ns && *v.local == **local,
+                _ => false,
+            });
+    let format = match (decl, &name) {
+        (Some(d), _) => DecimalFormat::with_properties(
+            d.properties.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        )
+        .map_err(|e| xdm_error(&e, span))?,
+        (None, None) => DecimalFormat::default(),
+        (None, Some((_, _, n))) => {
+            return Err(DynamicError::w3c(
+                "FODF1280",
+                format!("there is no decimal format named '{n}'"),
+                span,
+            ));
+        }
+    };
+    let s = format_number(value.first(), &picture, &format).map_err(|e| xdm_error(&e, span))?;
+    Ok(vec![Item::Atomic(AtomicValue::string(s))])
 }
 
 /// `fn:error`: an error with any QName as its code (`err:FOER0000` by

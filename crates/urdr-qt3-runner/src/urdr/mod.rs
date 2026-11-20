@@ -28,7 +28,7 @@ use urdr_xml_parse::tree::{Tree, parse_tree};
 use urdr_xml_serialize::{Method, Params};
 use urdr_xq_analyze::{ExpandedName, ModuleResolver, StaticContext, analyze_query};
 use urdr_xq_exec::{DynamicContext, DynamicError, Interrupt, VarName, evaluate_to_sequence};
-use urdr_xq_plan::{Op, lower};
+use urdr_xq_plan::{Op, lower_in};
 use urdr_xq_syntax::{Language, Version};
 
 use crate::catalog::{Assertion, Environment, Expected};
@@ -211,7 +211,14 @@ impl UrdrProcessor {
     ) -> Result<Op, Failure> {
         let module = analyze_query(query, static_context, modules)
             .map_err(|e| Failure::Error(format!("err:{}", e.code()), e.message().to_owned()))?;
-        lower(&module).map_err(plan_error)
+        let mut namespaces = static_context.namespaces.clone();
+        if !static_context.default_element_namespace.is_empty() {
+            namespaces.push((
+                String::new(),
+                static_context.default_element_namespace.clone(),
+            ));
+        }
+        lower_in(&module, &namespaces).map_err(plan_error)
     }
 
     /// Evaluates an XPath expression of the catalog (a parameter value or
@@ -306,9 +313,25 @@ impl UrdrProcessor {
         sc.collations
             .extend(env.collations.iter().map(|c| c.uri.clone()));
         for f in &env.decimal_formats {
-            if let Some(n) = &f.name {
-                sc.decimal_formats.push(qname(n, &self.namespaces));
+            // A prefix may be declared on the decimal-format element itself.
+            let mut namespaces = self.namespaces.clone();
+            namespaces.extend(
+                f.properties.iter().filter_map(|(k, v)| {
+                    k.strip_prefix("xmlns:").map(|p| (p.to_owned(), v.clone()))
+                }),
+            );
+            let name = f.name.as_ref().map(|n| qname(n, &namespaces));
+            if let Some(n) = &name {
+                sc.decimal_formats.push(n.clone());
             }
+            dc.decimal_formats.push(urdr_xq_plan::DecimalFormatDecl {
+                name: name.as_ref().map(var_name),
+                properties: f
+                    .properties
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            });
         }
         if !env.collections.is_empty() || !env.resources.is_empty() {
             return Err(Failure::Unsupported(

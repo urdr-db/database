@@ -254,6 +254,19 @@ functions (`abs`, `floor`, `ceiling`, `round`, `round-half-to-even`,
 codepoint collation is accepted (`FOCH0002` otherwise). Any other
 function raises `urdr:NIMP0001`.
 
+`fn:format-number` lives in `urdr-xq-functions`
+(`builtins::format_number`) and runs through the evaluator, which knows
+the decimal formats: those the query declares (`declare decimal-format`),
+then those the host supplies in `DynamicContext::decimal_formats`. A
+literal format name with a prefix (`'p:f'`) is resolved while lowering.
+Integers and decimals are formatted from their exact digits; doubles and
+floats are scaled for `%` and `‰` in their own type.
+
+`lower_in` lowers a module whose static context declares namespaces
+beyond the prolog (a host's or a test environment's): lowering needs them
+for `xs:QName('p:n')`, computed constructor names and decimal-format
+names.
+
 ### Declared functions and function items
 
 Functions declared in the prolog (`declare function local:f(...)`) are

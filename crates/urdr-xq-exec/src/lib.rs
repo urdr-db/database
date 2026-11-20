@@ -193,6 +193,9 @@ pub struct DynamicContext {
     /// a debug build for a simple recursive function), so raise it only on
     /// a thread with a matching stack.
     pub max_call_depth: Option<usize>,
+    /// Decimal formats of the static context supplied by the host, for
+    /// `fn:format-number`. Formats the query declares take precedence.
+    pub decimal_formats: Vec<urdr_xq_plan::DecimalFormatDecl>,
 }
 
 /// Why a query was stopped.

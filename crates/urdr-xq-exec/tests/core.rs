@@ -631,3 +631,27 @@ fn partial_application() {
         "yx"
     );
 }
+
+#[test]
+fn format_number() {
+    assert_eq!(eval("format-number(1234.5, '#,##0.00')"), "1,234.50");
+    assert_eq!(eval("format-number(0.125, '0.0%')"), "12.5%");
+    assert_eq!(eval("format-number((), '0')"), "NaN");
+    assert_eq!(
+        eval(
+            "declare default decimal-format decimal-separator = ',' grouping-separator = '.'; \
+             format-number(1234.5, '#.##0,00')"
+        ),
+        "1.234,50"
+    );
+    assert_eq!(
+        eval(
+            "declare namespace d = 'urn:d'; \
+             declare decimal-format d:f minus-sign = '~' NaN = 'none'; \
+             (format-number(-1, '0', 'd:f'), format-number(xs:double('NaN'), '0', 'd:f'))"
+        ),
+        "~1 none"
+    );
+    assert_eq!(error("format-number(1, '0', 'nope')"), "err:FODF1280");
+    assert_eq!(error("format-number(1, '0.0.0')"), "err:FODF1310");
+}

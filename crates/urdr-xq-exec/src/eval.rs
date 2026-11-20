@@ -60,6 +60,8 @@ pub(crate) struct Query<'a> {
     globals: RefCell<HashMap<VarName, Sequence>>,
     /// The functions the query declares.
     pub(crate) functions: Arc<[urdr_xq_plan::UserFunction]>,
+    /// The decimal formats the query declares.
+    pub(crate) decimal_formats: Arc<[urdr_xq_plan::DecimalFormatDecl]>,
     /// How deeply function calls are nested right now.
     depth: std::cell::Cell<usize>,
     /// The current date and time, fixed for the whole query.
@@ -254,14 +256,19 @@ impl<'a> Cx<'a> {
 }
 
 pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
-    let (functions, op) = match &op.kind {
-        OpKind::Program { functions, body } => (Arc::clone(functions), &**body),
-        _ => (Arc::from(Vec::new()), op),
+    let (functions, decimal_formats, op) = match &op.kind {
+        OpKind::Program {
+            functions,
+            decimal_formats,
+            body,
+        } => (Arc::clone(functions), Arc::clone(decimal_formats), &**body),
+        _ => (Arc::from(Vec::new()), Arc::from(Vec::new()), op),
     };
     let q = Rc::new(Query {
         ctx,
         globals: RefCell::new(HashMap::new()),
         functions,
+        decimal_formats,
         depth: std::cell::Cell::new(0),
         now: query_now(ctx),
     });

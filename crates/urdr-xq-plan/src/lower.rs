@@ -11,10 +11,10 @@ use urdr_xq_syntax::ast::{
 use urdr_xsd_types::{Comparison, NoPrefixes};
 
 use crate::{
-    ArithOp, Axis, CATCH_VARIABLES, Catch, Clause, CopyNamespaces, ErrorTest, FunctionRef,
-    InlineFunction, ItemTest, LocalVar, LookupKey, NodeName, NodeOrder, NodeTest, Occurrence, Op,
-    OpKind, OrderSpec, Param, PlanError, SeqType, SetOp, Span, TypeCase, UserFunction, VarName,
-    VarSource, Window, WindowCondition,
+    ArithOp, Axis, CATCH_VARIABLES, Catch, Clause, CopyNamespaces, DecimalFormatDecl, ErrorTest,
+    FunctionRef, InlineFunction, ItemTest, LocalVar, LookupKey, NodeName, NodeOrder, NodeTest,
+    Occurrence, Op, OpKind, OrderSpec, Param, PlanError, SeqType, SetOp, Span, TypeCase,
+    UserFunction, VarName, VarSource, Window, WindowCondition,
 };
 
 type R<T = Op> = Result<T, PlanError>;
@@ -29,10 +29,26 @@ type R<T = Op> = Result<T, PlanError>;
 /// the errors of literal parsing (such as `FOAR0002` for an out-of-range
 /// double literal).
 pub fn lower(module: &Module) -> R {
+    lower_in(module, &[])
+}
+
+/// Lowers a main module whose static context binds `namespaces`, as
+/// `(prefix, uri)`, besides the predeclared prefixes: they resolve
+/// prefixes that only lowering sees, such as those in `xs:QName('p:n')`
+/// and in computed constructor names.
+///
+/// # Errors
+/// As [`lower`].
+pub fn lower_in(module: &Module, namespaces: &[(String, String)]) -> R {
     let mut l = Lower {
         namespaces: PREDECLARED
             .iter()
             .map(|(p, u)| (Arc::from(*p), Arc::from(*u)))
+            .chain(
+                namespaces
+                    .iter()
+                    .map(|(p, u)| (Arc::from(p.as_str()), Arc::from(u.as_str()))),
+            )
             .collect(),
         ..Lower::default()
     };
@@ -69,13 +85,27 @@ pub fn lower(module: &Module) -> R {
             ));
         }
     };
-    if functions.is_empty() {
+    let decimal_formats: Vec<DecimalFormatDecl> = module
+        .prolog
+        .iter()
+        .filter_map(|d| match d {
+            PrologDecl::DecimalFormat {
+                name, properties, ..
+            } => Some(DecimalFormatDecl {
+                name: name.as_ref().map(var_name),
+                properties: properties.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    if functions.is_empty() && decimal_formats.is_empty() {
         return Ok(body);
     }
     let span = body.span;
     Ok(Op::new(
         OpKind::Program {
             functions: functions.into(),
+            decimal_formats: decimal_formats.into(),
             body: Box::new(body),
         },
         span,
@@ -146,6 +176,12 @@ impl urdr_xsd_types::PrefixResolver for StaticPrefixes<'_> {
             None if prefix.is_empty() => Some(String::new()),
             None => None,
         }
+    }
+}
+
+impl StaticPrefixes<'_> {
+    fn resolve_prefix(&self, prefix: &str) -> Option<String> {
+        urdr_xsd_types::PrefixResolver::resolve(self, prefix)
     }
 }
 
@@ -504,6 +540,11 @@ impl<'m> Lower<'m> {
         if urdr_xq_functions::builtins::takes_context_item(function, args.len()) {
             args.push(Op::new(OpKind::ContextItem, span));
         }
+        if function.local == "format-number"
+            && let Some(name) = args.get_mut(2)
+        {
+            self.decimal_format_name(name);
+        }
         Ok(OpKind::Call { function, args })
     }
 
@@ -812,6 +853,25 @@ impl<'m> Lower<'m> {
             target,
             optional,
             castable,
+        }
+    }
+
+    /// Resolves the prefix of a literal decimal-format name now, as
+    /// `Q{uri}local`: the evaluator knows no prefixes.
+    fn decimal_format_name(&self, name: &mut Op) {
+        let OpKind::Literal(v) = &name.kind else {
+            return;
+        };
+        let Some(text) = v.as_str() else {
+            return;
+        };
+        let text = text.trim();
+        if let Some((prefix, local)) = text.split_once(':')
+            && !text.starts_with("Q{")
+            && let Some(uri) = StaticPrefixes(&self.namespaces).resolve_prefix(prefix)
+        {
+            name.kind =
+                OpKind::Literal(urdr_xdm::AtomicValue::string(format!("Q{{{uri}}}{local}")));
         }
     }
 
