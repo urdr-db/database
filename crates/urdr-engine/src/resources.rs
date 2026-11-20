@@ -298,7 +298,7 @@ impl Resources {
         self.databases.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn database(&self, name: &str) -> Result<Arc<Worker>, EngineError> {
+    pub(crate) fn worker(&self, name: &str) -> Result<Arc<Worker>, EngineError> {
         names::database(name)?;
         self.lock()
             .get(name)
@@ -312,7 +312,7 @@ impl Resources {
         T: Send + 'static,
         F: for<'a> FnOnce(&'a Ctx) -> LocalFuture<'a, Result<T, EngineError>> + Send + 'static,
     {
-        self.database(database)?.call(f)
+        self.worker(database)?.call(f)
     }
 
     /// `urdr:PERM0001` unless `user` may do `action`.
@@ -445,7 +445,7 @@ impl Resources {
         names::path("collection", path)?;
         names::database(database)?;
         self.check(user, &Action::ManageCollection { database, path })?;
-        self.database(database)?;
+        self.worker(database)?;
         self.access
             .forget(database, Some(path))
             .map_err(access_error)?;
@@ -657,7 +657,7 @@ impl Resources {
             self.check(user, &Action::DropDatabase(database))
                 .map(|()| Vec::new())
         };
-        if !manager && self.database(database).is_err() {
+        if !manager && self.worker(database).is_err() {
             return denied();
         }
         let all = self.call(database, move |ctx| {

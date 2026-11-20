@@ -444,6 +444,27 @@
       "frame": "00000006380000000008"
     },
     {
+      "name": "compact-database",
+      "requestId": 9,
+      "type": "FRAME_TYPE_COMPACT_DATABASE",
+      "message": {
+        "name": "dictionaries"
+      },
+      "frame": "000000143900000000090a0c64696374696f6e6172696573"
+    },
+    {
+      "name": "database-compacted",
+      "requestId": 9,
+      "type": "FRAME_TYPE_DATABASE_COMPACTED",
+      "message": {
+        "records": "120000",
+        "bytesBefore": "137363456",
+        "bytesAfter": "60817408",
+        "elapsedMicros": "4300000"
+      },
+      "frame": "000000193a000000000908c0a907108080c041188080801d20e0b98602"
+    },
+    {
       "name": "error-static",
       "requestId": 42,
       "type": "FRAME_TYPE_ERROR",

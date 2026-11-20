@@ -10,5 +10,9 @@ New decisions get a file here instead, so pull requests made in parallel never c
 
 | Decision | Date | Choice |
 | --- | --- | --- |
+| [`compaction-schedule`](compaction-schedule.md) | 2026-11-20 | Compact on request and after imports of 16 MB of XML or more |
 | [`decision-files`](decision-files.md) | 2026-11-20 | New decisions are one file each, named by slug |
+| [`path-index-lists`](path-index-lists.md) | 2026-11-20 | Path index entries are lists per path and document |
+| [`range-index-removal`](range-index-removal.md) | 2026-11-20 | Range index entries are found again by recomputing, checked by a count and checksum |
+| [`value-index-lists`](value-index-lists.md) | 2026-11-20 | Value index entries are shared per path, folded value and document |
 | [`xml-to-json`](xml-to-json.md) | 2026-11-20 | A direct XML-to-JSON mapping with no XML strings |

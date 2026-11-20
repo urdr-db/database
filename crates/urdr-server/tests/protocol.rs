@@ -13,8 +13,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_engine::{
-    CancelToken, Engine, EngineError, Grant, ItemKind, QueryRequest, SerializedItem, StoreMode,
-    UserInfo,
+    CancelToken, CompactReport, Engine, EngineError, Grant, ItemKind, QueryRequest, SerializedItem,
+    StoreMode, UserInfo,
 };
 use urdr_protocol::v1;
 use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, Message};
@@ -63,6 +63,9 @@ impl Backend for TestBackend {
     }
     fn delete_document(&self, u: &str, d: &str, p: &str) -> Result<(), EngineError> {
         self.0.delete_document(u, d, p)
+    }
+    fn compact_database(&self, u: &str, n: &str) -> Result<CompactReport, EngineError> {
+        self.0.compact_database(u, n)
     }
     fn execute(
         &self,
@@ -466,6 +469,37 @@ async fn store_and_retrieve_the_haller_fixture_in_pieces() {
         c.recv().await.unwrap().message,
         Message::ResourceDone(_)
     ));
+
+    // Compacting keeps the document.
+    let compacted = c
+        .request(
+            5,
+            Message::CompactDatabase(v1::CompactDatabase {
+                name: "dict".into(),
+            }),
+        )
+        .await;
+    let Message::DatabaseCompacted(report) = compacted else {
+        panic!("expected DatabaseCompacted, got {compacted:?}");
+    };
+    assert!(report.records > 0 && report.bytes_after > 0, "{report:?}");
+    c.send(
+        6,
+        Message::RetrieveDocument(v1::RetrieveDocument {
+            database: "dict".into(),
+            path: "haller/haller1.xml".into(),
+        }),
+    )
+    .await;
+    let mut again = Vec::new();
+    loop {
+        match c.recv().await.unwrap().message {
+            Message::DocumentData(d) => again.extend_from_slice(&d.data),
+            Message::ResourceDone(_) => break,
+            other => panic!("expected DocumentData, got {other:?}"),
+        }
+    }
+    assert_eq!(again, fetched);
 }
 
 #[tokio::test]
@@ -478,6 +512,15 @@ async fn resource_errors_carry_codes() {
             Message::RetrieveDocument(v1::RetrieveDocument {
                 database: "nope".into(),
                 path: "a/b.xml".into(),
+            }),
+        )
+        .await;
+    assert_eq!(error_code(&missing), "urdr:RES0001");
+    let missing = c
+        .request(
+            8,
+            Message::CompactDatabase(v1::CompactDatabase {
+                name: "nope".into(),
             }),
         )
         .await;

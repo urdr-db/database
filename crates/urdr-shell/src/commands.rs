@@ -65,6 +65,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "SOURCE DB COLLECTION",
         "store a file, or a folder's .xml files with sub-folders as sub-collections",
     ),
+    (
+        "compact",
+        "DB",
+        "copy a database, packed, into fresh files so it takes less disk space",
+    ),
     ("users", "", "list users with their roles and own grants"),
     ("roles", "", "list roles with their grants"),
     (
@@ -189,6 +194,9 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         ("import", [source, d, c]) => {
             let report = rt.block_on(client.import(std::path::Path::new(source), d, c))?;
             crate::print_report(&report, out)?;
+            if let Some(r) = &report.compacted {
+                crate::print_compacted(d, r, out)?;
+            }
             if let Some((path, e)) = report.failed.first() {
                 return Err(ClientError::Config(format!(
                     "{} of the files or folders failed, the first {}: {e}",
@@ -196,6 +204,10 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
                     path.display()
                 )));
             }
+        }
+        ("compact", [d]) => {
+            let report = rt.block_on(client.compact_database(d))?;
+            crate::print_compacted(d, &report, out)?;
         }
         ("users", []) => {
             for u in rt.block_on(client.list_users())? {

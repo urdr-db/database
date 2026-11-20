@@ -42,6 +42,8 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.DELETE_DOCUMENT]: v1.DeleteDocumentSchema,
   [v1.FrameType.DOCUMENT_DATA]: v1.DocumentDataSchema,
   [v1.FrameType.RESOURCE_DONE]: v1.ResourceDoneSchema,
+  [v1.FrameType.COMPACT_DATABASE]: v1.CompactDatabaseSchema,
+  [v1.FrameType.DATABASE_COMPACTED]: v1.DatabaseCompactedSchema,
   [v1.FrameType.CREATE_USER]: v1.CreateUserSchema,
   [v1.FrameType.DROP_USER]: v1.DropUserSchema,
   [v1.FrameType.SET_CREDENTIAL]: v1.SetCredentialSchema,
