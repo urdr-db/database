@@ -366,10 +366,13 @@ impl Client {
         let bytes = Frame::new(request_id, message)
             .to_bytes(self.server_max)
             .map_err(|e| ClientError::Protocol(e.to_string()))?;
-        self.stream
-            .write_all(&bytes)
-            .await
-            .map_err(|e| ClientError::Io(e.to_string()))
+        // TLS can keep the end of the frame buffered when the socket is
+        // full, and `write_all` returns once the plaintext is accepted:
+        // without the flush the server may never get the whole frame, and
+        // both sides wait (seen on Windows, whose socket buffers are small).
+        let io = |e: std::io::Error| ClientError::Io(e.to_string());
+        self.stream.write_all(&bytes).await.map_err(io)?;
+        self.stream.flush().await.map_err(io)
     }
 
     async fn recv(&mut self) -> Result<Frame, ClientError> {
