@@ -151,6 +151,9 @@ pub(crate) struct Scan {
     pub(crate) steps: Vec<Step>,
     /// The value its nodes must have, if the value index can say.
     pub(crate) value: Option<ValueLookup>,
+    /// How many of its hits the query can use, in what order, when it
+    /// uses them only through a top-N `order by` ([`crate::topn`]).
+    pub(crate) top: Option<crate::topn::TopN>,
 }
 
 /// A value index lookup for a scan.
@@ -247,8 +250,9 @@ impl Plan {
                 }
             }
         }
+        let tops = crate::topn::top_scans(plan);
         for scan in index_scans(plan) {
-            out.add_scan(&scan, values);
+            out.add_scan(&scan, values, tops.get(&scan.id).cloned());
         }
         let partial = stays_inside_hits(plan);
         for w in out.databases.values_mut() {
@@ -257,7 +261,12 @@ impl Plan {
         out
     }
 
-    fn add_scan(&mut self, scan: &ScanRef<'_>, values: &HashMap<VarName, AtomicValue>) {
+    fn add_scan(
+        &mut self,
+        scan: &ScanRef<'_>,
+        values: &HashMap<VarName, AtomicValue>,
+        top: Option<crate::topn::TopN>,
+    ) {
         let steps = keys::index_steps(scan.path);
         let value = scan.value.and_then(|v| {
             let value = string_value(&v.value, values)?;
@@ -304,6 +313,7 @@ impl Plan {
             over,
             steps,
             value,
+            top,
         });
     }
 }
@@ -357,6 +367,45 @@ pub(crate) fn join(db: &str, path: &str) -> String {
     } else {
         format!("/{db}/{path}")
     }
+}
+
+/// The hits a top-N query can use ([`crate::topn`]): when every
+/// hit is certain and its whole value is known, the first `top.n` in the
+/// query's order, ties in document order (by document path, then
+/// label, the order the evaluator gets them in); otherwise all of them.
+fn keep_top(
+    mut found: Vec<(urdr_index::ValueHit, Option<String>)>,
+    top: &crate::topn::TopN,
+    by_id: &HashMap<u64, &String>,
+) -> Vec<(urdr_index::ValueHit, Option<String>)> {
+    if found.len() <= top.n {
+        return found;
+    }
+    let Some(collation) = top.collation() else {
+        return found;
+    };
+    if !found
+        .iter()
+        .all(|(h, v)| h.certain && v.is_some() && by_id.contains_key(&h.posting.doc))
+    {
+        return found;
+    }
+    // A total order (ties broken by document path and label), so the
+    // first `n` are the same however they are found.
+    let order = |(a, va): &(urdr_index::ValueHit, Option<String>),
+                 (b, vb): &(urdr_index::ValueHit, Option<String>)| {
+        let (va, vb) = (va.as_deref().unwrap_or(""), vb.as_deref().unwrap_or(""));
+        top.compare(&collation, va, vb)
+            .then_with(|| by_id.get(&a.posting.doc).cmp(&by_id.get(&b.posting.doc)))
+            .then_with(|| a.posting.label.cmp(&b.posting.label))
+    };
+    if top.n == 0 {
+        found.clear();
+        return found;
+    }
+    found.select_nth_unstable_by(top.n - 1, order);
+    found.truncate(top.n);
+    found
 }
 
 /// A document of a collection, as the catalog lists it.
@@ -556,21 +605,26 @@ pub(crate) async fn read(
                     ValueTest::Equal => {
                         catalog
                             .values()
-                            .eq(&snapshot, &paths, &v.value, form, only)
+                            .eq_valued(&snapshot, &paths, &v.value, form, only)
                             .await
                     }
                     ValueTest::StartsWith => {
                         catalog
                             .values()
-                            .starts_with(&snapshot, &paths, &v.value, form, only)
+                            .starts_with_valued(&snapshot, &paths, &v.value, form, only)
                             .await
                     }
                 }
                 .map_err(|e| storage_error(format!("value index: {e}")))?;
-                for h in found {
-                    if !ids.contains(&h.posting.doc) {
-                        continue;
-                    }
+                let found: Vec<_> = found
+                    .into_iter()
+                    .filter(|(h, _)| ids.contains(&h.posting.doc))
+                    .collect();
+                let found = match scan.top.as_ref().filter(|_| !v.up) {
+                    Some(top) => keep_top(found, top, &by_id),
+                    None => found,
+                };
+                for (h, _) in found {
                     let label = if v.up {
                         match h.posting.label.parent() {
                             Some(p) => p,

@@ -91,6 +91,14 @@ sideways or up from a found node (`..`, `preceding-sibling::`,
 `root()`, `ancestor::`), or that uses its own functions, gets whole
 documents as before, so its answers never change.
 
+Sorting the hits and keeping the first few is fast too, as long as it
+is written as one `for` over the lookup, ordered by the found node's own
+value: `(for $l in collection("dictdb/dict")//lemma[starts-with(., "pro",
+"urn:urdr:collation:fold")] order by string($l) collation
+"http://www.w3.org/2013/collation/UCA?lang=cs" return
+$l)[position() le 50]`. The index already knows every lemma's text, so
+Urdr picks the first 50 from it and reads only those.
+
 Other queries still work, but read every document of the collection:
 `count(collection("dictdb/dict"))`, or a condition the indexes cannot
 answer such as `contains(@search, "r")`. If those documents would not fit

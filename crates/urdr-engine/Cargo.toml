@@ -15,6 +15,7 @@ workspace = true
 getrandom = "0.3"
 serde_json = "1"
 urdr-catalog = { path = "../urdr-catalog" }
+urdr-collation = { path = "../urdr-collation" }
 urdr-index = { path = "../urdr-index" }
 urdr-io = { path = "../urdr-io" }
 urdr-nodestore = { path = "../urdr-nodestore" }
