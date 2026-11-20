@@ -262,6 +262,21 @@ fn is_wrapper(doc: &StoredDocument, node: NodeKey) -> bool {
     has_element
 }
 
+/// A node's whole exact string value, from its entry: the stored exact
+/// value, or the folded key when the two are the same; `None` when the
+/// entry holds only the first [`MAX_KEY_VALUE`] bytes.
+fn whole_value(folded_key: &[u8], flags: u8, exact: &[u8]) -> Option<String> {
+    let (bytes, cut) = if flags & HAS_EXACT != 0 {
+        (exact, flags & EXACT_TRUNCATED != 0)
+    } else {
+        (folded_key, flags & TRUNCATED != 0)
+    };
+    if cut {
+        return None;
+    }
+    String::from_utf8(bytes.to_vec()).ok()
+}
+
 /// How a lookup compares a node's value.
 #[derive(Clone, Copy)]
 enum Test<'a> {
@@ -453,6 +468,8 @@ impl<F: Fs + Clone> ValueIndex<F> {
     /// Reads the entries of `path` whose folded key starts with `key`
     /// (followed by the terminator when `whole`), keeps those `test`
     /// accepts, and adds every wrapper marker on `path` as a candidate.
+    /// Each hit comes with the node's whole exact string value when the
+    /// entry holds all of it, or `None` (a cut value, or a marker).
     async fn lookup(
         &self,
         snapshot: &Snapshot,
@@ -461,7 +478,7 @@ impl<F: Fs + Clone> ValueIndex<F> {
         whole: bool,
         test: Test<'_>,
         doc: Option<u64>,
-    ) -> Result<Vec<ValueHit>> {
+    ) -> Result<Vec<(ValueHit, Option<String>)>> {
         let mut out = Vec::new();
         let mut from = value_prefix(path, key.as_bytes());
         if whole {
@@ -479,10 +496,13 @@ impl<F: Fs + Clone> ValueIndex<F> {
             }
             for (label, flags, exact) in nodes_of(first, &v, false)? {
                 if let Some(certain) = decide(test, &folded, flags, exact) {
-                    out.push(ValueHit {
-                        posting: Posting { doc: d, label },
-                        certain,
-                    });
+                    out.push((
+                        ValueHit {
+                            posting: Posting { doc: d, label },
+                            certain,
+                        },
+                        whole_value(&folded, flags, exact),
+                    ));
                 }
             }
         }
@@ -498,10 +518,13 @@ impl<F: Fs + Clone> ValueIndex<F> {
         {
             let (d, first) = take_doc(k.get(5..).unwrap_or_default())?;
             for (label, ..) in nodes_of(first, &v, true)? {
-                out.push(ValueHit {
-                    posting: Posting { doc: d, label },
-                    certain: false,
-                });
+                out.push((
+                    ValueHit {
+                        posting: Posting { doc: d, label },
+                        certain: false,
+                    },
+                    None,
+                ));
             }
         }
         Ok(out)
@@ -519,6 +542,21 @@ impl<F: Fs + Clone> ValueIndex<F> {
         form: KeyForm,
         doc: Option<u64>,
     ) -> Result<Vec<ValueHit>> {
+        let hits = self.eq_valued(snapshot, paths, value, form, doc).await?;
+        Ok(hits.into_iter().map(|(h, _)| h).collect())
+    }
+
+    /// [`eq`](Self::eq), with each hit's whole exact string value where
+    /// the index holds all of it (`None` for a value longer than
+    /// [`MAX_KEY_VALUE`] bytes and for wrapper markers).
+    pub async fn eq_valued(
+        &self,
+        snapshot: &Snapshot,
+        paths: &[PathId],
+        value: &str,
+        form: KeyForm,
+        doc: Option<u64>,
+    ) -> Result<Vec<(ValueHit, Option<String>)>> {
         let folded = fold(value);
         let (key, long) = cut(&folded);
         let test = match form {
@@ -547,6 +585,23 @@ impl<F: Fs + Clone> ValueIndex<F> {
         form: KeyForm,
         doc: Option<u64>,
     ) -> Result<Vec<ValueHit>> {
+        let hits = self
+            .starts_with_valued(snapshot, paths, prefix, form, doc)
+            .await?;
+        Ok(hits.into_iter().map(|(h, _)| h).collect())
+    }
+
+    /// [`starts_with`](Self::starts_with), with each hit's whole exact
+    /// string value where the index holds all of it, as
+    /// [`eq_valued`](Self::eq_valued).
+    pub async fn starts_with_valued(
+        &self,
+        snapshot: &Snapshot,
+        paths: &[PathId],
+        prefix: &str,
+        form: KeyForm,
+        doc: Option<u64>,
+    ) -> Result<Vec<(ValueHit, Option<String>)>> {
         let folded = match form {
             KeyForm::Exact => fold_prefix(prefix),
             KeyForm::Folded => fold(prefix),
@@ -584,6 +639,21 @@ impl<F: Fs + Clone> ValueIndex<F> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn whole_values_only_when_nothing_was_cut() {
+        assert_eq!(
+            whole_value(b"vsemir", HAS_EXACT, "všemír".as_bytes()).as_deref(),
+            Some("všemír")
+        );
+        assert_eq!(whole_value(b"auto", 0, b"").as_deref(), Some("auto"));
+        assert_eq!(whole_value(b"long", TRUNCATED, b""), None);
+        assert_eq!(
+            whole_value(b"long", HAS_EXACT | EXACT_TRUNCATED, b"Long"),
+            None
+        );
+        assert_eq!(whole_value(b"x", HAS_EXACT, &[0xFF]), None);
+    }
 
     #[test]
     fn keys_sort_like_values_and_split_back() {

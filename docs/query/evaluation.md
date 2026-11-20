@@ -151,6 +151,29 @@ The evaluator itself knows nothing of storage: `fn:doc`,
 `AvailableDocuments` the host put in the dynamic context, which answers
 from what was read. Without one, they raise `FODC0002`.
 
+### Top-N lookups
+
+A query that sorts an index scan's hits and keeps the first few,
+
+```xquery
+(for $l in collection("dictdb/dict")//lemma[starts-with(., "pro", "urn:urdr:collation:fold")]
+ order by string($l) collation "http://www.w3.org/2013/collation/UCA?lang=cs"
+ return $l)[position() le 50]
+```
+
+would read every hit's document to sort them all and keep 50. When the
+value index holds every hit's whole string value (values of up to 200
+bytes, not wrapper elements) and decides every hit, the engine sorts the
+hits by those values itself, in the `order by` collation, and reads only
+the first `N` (`crates/urdr-engine/src/topn.rs`). Ties are broken by
+document path and document order, which is the order the evaluator
+receives the hits in; its sort is stable, so it then gives the same
+first `N` it would have given from all of them. Only this exact shape
+counts: one `for` over a scan filtered by exactly the comparison the
+value key came from, one `order by` on `string($x)` or `$x`, `return
+$x`, and `[position() le N]` or `[position() lt N]` with an integer
+literal. Anything else reads every hit as before.
+
 ### Range indexes
 
 A declared range index (P1-14c, `Session::create_index`) knows what a value
