@@ -1,6 +1,6 @@
 # Accent- and case-insensitive matching
 
-Taken on 20 Nov 2026, for work package P1-33 (b).
+Taken on 20 Nov 2026, for work package P1-34 (b).
 
 Queries ask for accent- and case-insensitive matching with an Urdr
 collation whose equality is the value index's fold (`urdr_collation::fold`,

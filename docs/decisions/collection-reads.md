@@ -1,6 +1,6 @@
 # How queries read collections
 
-Taken on 20 Nov 2026, for work package P1-33.
+Taken on 20 Nov 2026, for work package P1-34.
 
 The engine reads everything a query needs before it runs, in one snapshot
 per database, so the evaluator still never waits for storage. A path that

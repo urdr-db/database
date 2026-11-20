@@ -1,6 +1,6 @@
 # Collection and document names in queries
 
-Taken on 20 Nov 2026, for work package P1-33.
+Taken on 20 Nov 2026, for work package P1-34.
 
 `fn:collection`, `fn:uri-collection`, `fn:doc` and `fn:doc-available` name
 stored data as the database, then the path in it, separated by `/`, as
