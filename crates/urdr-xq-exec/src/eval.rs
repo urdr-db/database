@@ -146,7 +146,13 @@ impl Focus {
 
 /// Whether evaluating `op` against a focus may read the context size.
 fn reads_size(op: &Op) -> bool {
-    urdr_xq_plan::any_operator(op, &|o| matches!(o.kind, OpKind::Last))
+    urdr_xq_plan::any_operator(op, &|o| match &o.kind {
+        OpKind::Last => true,
+        OpKind::FunctionRef(urdr_xq_plan::FunctionRef::Focused(f, 0)) => f.local == "last",
+        // `function-lookup(xs:QName('fn:last'), 0)` cannot be seen statically.
+        OpKind::Call { function, .. } => function.local == "function-lookup",
+        _ => false,
+    })
 }
 
 /// Items paired with the focus each gives the expression `inner`: the
