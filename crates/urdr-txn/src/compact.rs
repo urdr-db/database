@@ -1,5 +1,5 @@
 //! Compaction: copying a database, packed, into fresh files that replace
-//! the old ones (decision 75).
+//! the old ones (decision 76).
 //!
 //! A database file only grows: pages freed by garbage collection are
 //! reused, but the file keeps its length, and pages filled by keys arriving

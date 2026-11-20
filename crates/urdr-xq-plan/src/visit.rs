@@ -10,11 +10,15 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
         OpKind::Empty
         | OpKind::Literal(_)
         | OpKind::ContextItem
+        | OpKind::Position
+        | OpKind::Last
         | OpKind::Root
         | OpKind::IndexScan { .. }
         | OpKind::LocalVariable(_) => Vec::new(),
         OpKind::RangeScan { fallback, .. } => vec![fallback],
-        OpKind::Sequence(ops) | OpKind::Concat(ops) => ops.iter().collect(),
+        OpKind::Sequence(ops) | OpKind::Concat(ops) | OpKind::Call { args: ops, .. } => {
+            ops.iter().collect()
+        }
         OpKind::AxisStep { predicates, .. } => predicates.iter().collect(),
         OpKind::Path { input, step } => vec![input, step],
         OpKind::Filter { input, predicate } => vec![input, predicate],
@@ -109,6 +113,10 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
     let kind = match op.kind {
         OpKind::Sequence(ops) => OpKind::Sequence(ops.into_iter().map(&mut *f).collect()),
         OpKind::Concat(ops) => OpKind::Concat(ops.into_iter().map(&mut *f).collect()),
+        OpKind::Call { function, args } => OpKind::Call {
+            function,
+            args: args.into_iter().map(&mut *f).collect(),
+        },
         OpKind::AxisStep {
             axis,
             test,
@@ -290,4 +298,9 @@ fn map_clause(c: Clause, f: &mut impl FnMut(Op) -> Op) -> Clause {
         },
         other => other,
     }
+}
+
+/// Whether `op` or any operator inside it satisfies `pred`.
+pub fn any_operator(op: &Op, pred: &impl Fn(&Op) -> bool) -> bool {
+    pred(op) || children(op).into_iter().any(|c| any_operator(c, pred))
 }

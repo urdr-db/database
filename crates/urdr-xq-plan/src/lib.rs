@@ -56,6 +56,7 @@ pub use range::{
 pub use urdr_xq_functions::ops::ArithOp;
 pub use urdr_xq_syntax::Span;
 pub use urdr_xsd_types::Comparison;
+pub use visit::any_operator;
 
 use urdr_xdm::{AtomicType, AtomicValue, NodeKind};
 
@@ -178,6 +179,18 @@ pub enum OpKind {
     Sequence(Vec<Op>),
     /// The context item (`.`).
     ContextItem,
+    /// The context position (`fn:position()`).
+    Position,
+    /// The context size (`fn:last()`).
+    Last,
+    /// A call of a built-in function. Arguments the function takes from
+    /// the context (`fn:string()`) are already explicit.
+    Call {
+        /// The function.
+        function: &'static urdr_xq_functions::BuiltinFunction,
+        /// The arguments.
+        args: Vec<Op>,
+    },
     /// The root of the context node's tree, which must be a document node
     /// (a leading `/`).
     Root,

@@ -12,7 +12,7 @@ GitHub Actions bills macOS minutes at 10x and Windows minutes at 2x the Linux ra
 
 ## Rules in `ci.yml`
 
-- **Cancel superseded runs.** A new push to a pull request cancels that pull request's older run. Pushes to `main` are never cancelled.
+- **Cancel superseded runs.** A new push to a pull request cancels that pull request's older run, and a new push to `main` (a merge) cancels the older `main` run. The newer run tests everything the older one would have, since it contains that commit too. The only loss is a result, and a QT3 chart point, for the skipped commit itself. `release.yml`, `nightly.yml`, `simulation.yml` and `bench.yml` are never cancelled this way.
 - **Skip documentation-only changes.** If a change touches only Markdown files, `docs/`, `changelog.d/` or licence files, the build and test jobs are skipped. Skipped jobs count as passed for required status checks. The changelog fragment check still runs on every pull request.
 - **Run tests side by side.** The test job uses [cargo-nextest](https://nexte.st), which runs the tests of every crate in parallel, while `cargo test` runs one crate's test binary at a time and leaves most of the runner's cores idle behind a slow simulation. Each test runs in its own process. The long crash simulations start first (see `.config/nextest.toml`). Documentation examples, which nextest does not run, follow with `cargo test --workspace --doc`. Locally, `cargo test --workspace` still works and runs the same tests.
 - **Smaller debug info.** `CARGO_PROFILE_DEV_DEBUG=line-tables-only` keeps file and line numbers in backtraces but drops full debugger info, which makes test builds link faster and the cached `target/` directory about 40% smaller.

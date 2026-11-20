@@ -1,4 +1,4 @@
-//! Compaction tests (decision 75): a compacted database holds exactly the
+//! Compaction tests (decision 76): a compacted database holds exactly the
 //! newest committed records of every tree, in fewer pages, and a crash at
 //! any moment of the copy or the swap leaves either the old database or
 //! the copy, both with the same contents.
@@ -157,7 +157,7 @@ fn compaction_keeps_newest_records_in_fewer_pages() {
     .unwrap();
 }
 
-/// A compacted record is settled: a 1-byte header (decision 76). Writers
+/// A compacted record is settled: a 1-byte header (decision 77). Writers
 /// change and delete settled records like any other, a snapshot taken
 /// before still reads the settled value, and an abort restores it.
 #[test]
