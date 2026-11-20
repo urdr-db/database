@@ -13,8 +13,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_engine::{
-    CancelToken, CompactReport, Engine, EngineError, Grant, ItemKind, QueryRequest, SerializedItem,
-    StoreMode, UserInfo,
+    BackupInfo, CancelToken, CompactReport, Engine, EngineError, Grant, ItemKind, QueryRequest,
+    SerializedItem, StoreMode, UserInfo,
 };
 use urdr_protocol::v1;
 use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, Message};
@@ -102,6 +102,18 @@ impl Backend for TestBackend {
     fn list_roles(&self, u: &str) -> Result<Vec<(String, Vec<Grant>)>, EngineError> {
         self.0.list_roles(u)
     }
+    fn backup_database(&self, u: &str, n: &str) -> Result<BackupInfo, EngineError> {
+        self.0.backup_database(u, n)
+    }
+    fn list_backups(&self, u: &str, d: Option<&str>) -> Result<Vec<BackupInfo>, EngineError> {
+        self.0.list_backups(u, d)
+    }
+    fn restore_database(&self, u: &str, d: &str, id: &str, n: &str) -> Result<(), EngineError> {
+        self.0.restore_database(u, d, id, n)
+    }
+    fn delete_backup(&self, u: &str, d: &str, id: &str) -> Result<(), EngineError> {
+        self.0.delete_backup(u, d, id)
+    }
 }
 
 struct TestServer {
@@ -123,7 +135,10 @@ async fn start() -> TestServer {
     ));
     let shared = Shared {
         backend: Arc::new(TestBackend(
-            Engine::open(dir.path().join("db"), users.clone()).unwrap(),
+            Engine::open(dir.path().join("db"), users.clone())
+                .unwrap()
+                .with_backups(dir.path().join("backups"))
+                .unwrap(),
         )),
         users,
         login_secret: vec![1; 32],
@@ -503,6 +518,105 @@ async fn store_and_retrieve_the_haller_fixture_in_pieces() {
         }
     }
     assert_eq!(again, fetched);
+}
+
+/// Backups over the wire (spec/protocol §4c): back up, list, restore under
+/// a new name, delete.
+#[tokio::test]
+async fn backups_are_made_listed_restored_and_deleted() {
+    let server = start().await;
+    let mut c = Client::connect(&server).await;
+    c.hello(0).await;
+    c.login("admin", PASSWORD, true).await;
+    for (rid, m) in [
+        (
+            1,
+            Message::CreateDatabase(v1::CreateDatabase {
+                name: "dict".into(),
+            }),
+        ),
+        (
+            2,
+            Message::CreateCollection(v1::CreateCollection {
+                database: "dict".into(),
+                path: "c".into(),
+            }),
+        ),
+        (
+            3,
+            Message::StoreDocument(v1::StoreDocument {
+                database: "dict".into(),
+                path: "c/a.xml".into(),
+                data: b"<a>before</a>".to_vec(),
+                ..v1::StoreDocument::default()
+            }),
+        ),
+    ] {
+        let answer = c.request(rid, m).await;
+        assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
+    }
+    let answer = c
+        .request(
+            4,
+            Message::BackupDatabase(v1::BackupDatabase {
+                name: "dict".into(),
+            }),
+        )
+        .await;
+    let Message::DatabaseBackedUp(done) = answer else {
+        panic!("expected DatabaseBackedUp, got {answer:?}");
+    };
+    let backup = done.backup.unwrap();
+    assert_eq!(backup.database, "dict");
+    assert!(backup.records > 0 && backup.bytes > 0 && backup.created_unix_millis > 0);
+
+    c.send(5, Message::ListBackups(v1::ListBackups::default()))
+        .await;
+    let Message::BackupList(list) = c.recv().await.unwrap().message else {
+        panic!("expected BackupList");
+    };
+    assert_eq!(list.backups, std::slice::from_ref(&backup));
+    assert!(matches!(
+        c.recv().await.unwrap().message,
+        Message::ResourceDone(_)
+    ));
+
+    let restore = |rid, name: &str| {
+        (
+            rid,
+            Message::RestoreDatabase(v1::RestoreDatabase {
+                database: "dict".into(),
+                id: backup.id.clone(),
+                name: name.into(),
+            }),
+        )
+    };
+    let (rid, m) = restore(6, "dict");
+    assert_eq!(error_code(&c.request(rid, m).await), "urdr:RES0002");
+    let (rid, m) = restore(7, "copy");
+    let answer = c.request(rid, m).await;
+    assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
+    c.send(
+        8,
+        Message::RetrieveDocument(v1::RetrieveDocument {
+            database: "copy".into(),
+            path: "c/a.xml".into(),
+        }),
+    )
+    .await;
+    let Message::DocumentData(data) = c.recv().await.unwrap().message else {
+        panic!("expected DocumentData");
+    };
+    assert_eq!(data.data, b"<a>before</a>");
+    c.recv().await.unwrap();
+
+    let delete = Message::DeleteBackup(v1::DeleteBackup {
+        database: "dict".into(),
+        id: backup.id.clone(),
+    });
+    let answer = c.request(9, delete.clone()).await;
+    assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
+    assert_eq!(error_code(&c.request(10, delete).await), "urdr:RES0001");
 }
 
 #[tokio::test]

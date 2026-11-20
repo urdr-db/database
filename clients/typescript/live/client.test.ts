@@ -187,3 +187,35 @@ test("manages users, roles and grants", async () => {
   await db.dropUser("ada");
   assert.deepEqual(await db.listRoles(), []);
 });
+
+test("backs up, restores under a new name and deletes backups", async () => {
+  await db.createDatabase("journal");
+  await db.createCollection("journal", "days");
+  await db.storeDocument("journal", "days/1.xml", '<day n="1"/>', { mode: "create" });
+
+  const backup = await db.backupDatabase("journal");
+  assert.equal(backup.database, "journal");
+  assert.ok(backup.records > 0 && backup.bytes > 0, JSON.stringify(backup));
+  assert.ok(Math.abs(backup.created.getTime() - Date.now()) < 60_000);
+  assert.deepEqual(await db.listBackups("journal"), [backup]);
+
+  // Later changes stay out of the backup.
+  await db.storeDocument("journal", "days/2.xml", '<day n="2"/>', { mode: "create" });
+  await assert.rejects(
+    db.restoreDatabase("journal", backup.id, "journal"),
+    (e: unknown) => e instanceof UrdrError && e.code === "urdr:RES0002",
+  );
+  await db.restoreDatabase("journal", backup.id, "journal-restored");
+  assert.equal(await db.retrieveDocumentText("journal-restored", "days/1.xml"), '<day n="1"/>');
+  await assert.rejects(
+    db.retrieveDocument("journal-restored", "days/2.xml"),
+    (e: unknown) => e instanceof UrdrError && e.code === "urdr:RES0001",
+  );
+
+  await db.deleteBackup("journal", backup.id);
+  assert.deepEqual(await db.listBackups("journal"), []);
+  await assert.rejects(
+    db.deleteBackup("journal", backup.id),
+    (e: unknown) => e instanceof UrdrError && e.code === "urdr:RES0001",
+  );
+});
