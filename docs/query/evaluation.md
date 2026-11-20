@@ -141,6 +141,22 @@ The evaluator itself knows nothing of storage: `fn:doc`,
 `AvailableDocuments` the host put in the dynamic context, which answers
 from what was read. Without one, they raise `FODC0002`.
 
+`fn:unparsed-text`, `fn:unparsed-text-lines`, `fn:unparsed-text-available`
+and `fn:json-doc` ask `AvailableDocuments::unparsed_text`, whose default
+answer is `FOUT1170`: the server's engine offers no text resources, so
+these functions read no files (see
+[`../security/permissions.md`](../security/permissions.md)). A text that
+holds a character XML cannot hold raises `FOUT1190`.
+
+Relative URIs given to these functions and to `fn:doc` resolve against the
+static base URI, which the host passes to `lower_with_base` and
+`declare base-uri` may change; the plan keeps it in its `Program` root.
+Without one they reach the host as written. `fn:static-base-uri()` is
+folded while lowering, and `fn:resolve-uri($r)` gets the static base URI
+as its second argument (`FONS0005` without one). Resolution follows RFC
+3986 (`urdr_xml_parse::uri`, shared with `xml:base`). Constructed elements
+and documents take the static base URI as their base URI.
+
 ### Range indexes
 
 A declared range index (P1-14c, `Session::create_index`) knows what a value

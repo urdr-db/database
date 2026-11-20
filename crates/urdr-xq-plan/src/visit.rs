@@ -260,9 +260,11 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
         OpKind::Program {
             functions,
             decimal_formats,
+            base_uri,
             body,
         } => OpKind::Program {
             decimal_formats,
+            base_uri,
             functions: functions
                 .iter()
                 .map(|u| UserFunction {

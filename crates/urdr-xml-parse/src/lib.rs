@@ -29,6 +29,7 @@ mod encoding;
 mod error;
 mod parser;
 pub mod tree;
+pub mod uri;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

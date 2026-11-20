@@ -19,7 +19,15 @@ pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>
         Err(e) => {
             return matches!(
                 local,
-                "name" | "local-name" | "namespace-uri" | "node-name" | "root" | "has-children"
+                "name"
+                    | "local-name"
+                    | "namespace-uri"
+                    | "node-name"
+                    | "root"
+                    | "has-children"
+                    | "document-uri"
+                    | "base-uri"
+                    | "nilled"
             )
             .then_some(Err(e));
         }
@@ -51,6 +59,22 @@ pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>
         })),
         "root" => node.map_or_else(Sequence::empty, |n| Sequence::one(Item::Node(n.root()))),
         "has-children" => boolean(node.is_some_and(|n| n.children().next().is_some())),
+        "document-uri" => opt(node
+            .filter(|n| n.kind() == NodeKind::Document)
+            .and_then(|n| {
+                n.tree()
+                    .document_uri(n.key())
+                    .map(|u| AtomicValue::any_uri(u.to_string()))
+            })),
+        "base-uri" => opt(node.and_then(|n| {
+            n.tree()
+                .base_uri(n.key())
+                .map(|u| AtomicValue::any_uri(u.to_string()))
+        })),
+        // Without schema validation no element is nilled.
+        "nilled" => opt(node
+            .filter(|n| n.kind() == NodeKind::Element)
+            .map(|_| AtomicValue::boolean(false))),
         _ => return None,
     }))
 }

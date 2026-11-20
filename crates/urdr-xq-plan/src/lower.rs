@@ -40,7 +40,32 @@ pub fn lower(module: &Module) -> R {
 /// # Errors
 /// As [`lower`].
 pub fn lower_in(module: &Module, namespaces: &[(String, String)]) -> R {
+    lower_with_base(module, namespaces, None)
+}
+
+/// Lowers a main module as [`lower_in`] does, with the static base URI the
+/// host gives (`declare base-uri` in the prolog resolves against it).
+///
+/// # Errors
+/// As [`lower`].
+pub fn lower_with_base(
+    module: &Module,
+    namespaces: &[(String, String)],
+    base_uri: Option<&str>,
+) -> R {
+    let mut base_uri = base_uri.map(str::to_owned);
+    for d in &module.prolog {
+        if let PrologDecl::BaseUri { uri, .. } = d {
+            base_uri = Some(match &base_uri {
+                Some(b) => {
+                    urdr_xq_functions::builtins::resolve_uri(uri, b).unwrap_or_else(|_| uri.clone())
+                }
+                None => uri.clone(),
+            });
+        }
+    }
     let mut l = Lower {
+        base_uri: base_uri.as_deref().map(Arc::from),
         namespaces: PREDECLARED
             .iter()
             .map(|(p, u)| (Arc::from(*p), Arc::from(*u)))
@@ -98,7 +123,7 @@ pub fn lower_in(module: &Module, namespaces: &[(String, String)]) -> R {
             _ => None,
         })
         .collect();
-    if functions.is_empty() && decimal_formats.is_empty() {
+    if functions.is_empty() && decimal_formats.is_empty() && l.base_uri.is_none() {
         return Ok(body);
     }
     let span = body.span;
@@ -106,6 +131,7 @@ pub fn lower_in(module: &Module, namespaces: &[(String, String)]) -> R {
         OpKind::Program {
             functions: functions.into(),
             decimal_formats: decimal_formats.into(),
+            base_uri: l.base_uri.clone(),
             body: Box::new(body),
         },
         span,
@@ -136,6 +162,8 @@ struct Lower<'m> {
     boundary_preserve: bool,
     /// `declare copy-namespaces`.
     copy: CopyNamespaces,
+    /// The static base URI.
+    base_uri: Option<Arc<str>>,
 }
 
 /// Prefixes every query knows (XQuery 3.1, section C.2).
@@ -549,6 +577,36 @@ impl<'m> Lower<'m> {
             match function.local {
                 "position" => return Ok(OpKind::Position),
                 "last" => return Ok(OpKind::Last),
+                _ => {}
+            }
+        }
+        if function.namespace == urdr_xq_functions::Namespace::Fn {
+            match (function.local, args.len()) {
+                ("static-base-uri", 0) => {
+                    return Ok(match &self.base_uri {
+                        Some(b) => OpKind::Literal(urdr_xdm::AtomicValue::any_uri(Arc::clone(b))),
+                        None => OpKind::Empty,
+                    });
+                }
+                ("resolve-uri", 1) => {
+                    // The second argument is the static base URI, or the
+                    // empty sequence when there is none.
+                    args.push(Op::new(
+                        match &self.base_uri {
+                            Some(b) => {
+                                OpKind::Literal(urdr_xdm::AtomicValue::any_uri(Arc::clone(b)))
+                            }
+                            None => OpKind::Empty,
+                        },
+                        span,
+                    ));
+                    let Some(function) =
+                        urdr_xq_functions::lookup(uri, "resolve-uri", Version::V4_0)
+                    else {
+                        return Err(PlanError::not_implemented("resolve-uri", span));
+                    };
+                    return Ok(OpKind::Call { function, args });
+                }
                 _ => {}
             }
         }
