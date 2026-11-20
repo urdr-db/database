@@ -103,3 +103,9 @@ Details: [`docs/testing/qt3.md`](../testing/qt3.md).
 - **Answer check:** the same queries run in Urdr, BaseX and eXist-db, and
   every difference is reported
   ([`docs/testing/difftest.md`](../testing/difftest.md)).
+- **Speed and size next to BaseX and eXist-db:** the same dictionary is
+  loaded into all three every Saturday, and load time, size on disk and
+  lookup latency are compared, with the same indexes and over each server's
+  network interface. Only fetching an entry from a named document runs in
+  Urdr so far; searching the whole dictionary needs `fn:collection`
+  ([`docs/testing/comparison.md`](../testing/comparison.md)).

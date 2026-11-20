@@ -42,6 +42,7 @@ members = [
     "crates/urdr-crashtest",
     "crates/urdr-bench",
     "crates/urdr-difftest",
+    "crates/urdr-compare",
     "xtask",
 ]
 exclude = ["fuzz"]

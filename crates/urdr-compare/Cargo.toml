@@ -1,0 +1,19 @@
+[package]
+name = "urdr-compare"
+description = "Speed and size comparison with eXist-db and BaseX on the dictionary workload."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json = "1.0.154"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "net", "time"] }
+urdr-bench = { path = "../urdr-bench" }
+urdr-client = { path = "../urdr-client" }
