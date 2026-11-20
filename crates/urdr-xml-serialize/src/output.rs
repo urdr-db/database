@@ -1,0 +1,262 @@
+//! The character stage of serialization: character maps, Unicode
+//! normalization, escaping, and characters the encoding cannot hold.
+
+use std::collections::BTreeMap;
+
+use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
+use urdr_xdm::{XdmError, XdmResult};
+
+use crate::params::{NormalizationForm, Params};
+
+/// The repertoire of the output encoding.
+#[derive(Debug, Clone, Copy)]
+enum Repertoire {
+    /// UTF-8 or UTF-16: every character.
+    Unicode,
+    /// US-ASCII.
+    Ascii,
+    /// ISO-8859-1.
+    Latin1,
+    /// Another encoding that `encoding_rs` can write.
+    Other(&'static encoding_rs::Encoding),
+}
+
+fn repertoire(name: &str) -> Option<Repertoire> {
+    let lower = name.to_ascii_lowercase();
+    Some(match lower.as_str() {
+        "utf-8" | "utf8" | "utf-16" | "utf-16be" | "utf-16le" => Repertoire::Unicode,
+        "us-ascii" | "ascii" | "iso646-us" => Repertoire::Ascii,
+        "iso-8859-1" | "latin1" | "l1" | "iso_8859-1" => Repertoire::Latin1,
+        _ => {
+            let enc = encoding_rs::Encoding::for_label(lower.as_bytes())?;
+            // encoding_rs writes UTF-16 and replacement encodings as
+            // UTF-8; only real output encodings are accepted here.
+            if enc.output_encoding() != enc {
+                return None;
+            }
+            Repertoire::Other(enc)
+        }
+    })
+}
+
+/// Checks that the `encoding` parameter names an encoding Urdr can write.
+///
+/// # Errors
+/// `SESU0007` otherwise.
+pub(crate) fn check_encoding(name: &str) -> XdmResult<()> {
+    repertoire(name).map(|_| ()).ok_or_else(|| unsupported(name))
+}
+
+fn unsupported(name: &str) -> XdmError {
+    XdmError::new(
+        "SESU0007",
+        format!("the output encoding {name} is not supported"),
+    )
+}
+
+/// Encodes serialized text in the `encoding` parameter's encoding, with a
+/// byte order mark when asked for.
+///
+/// # Errors
+/// `SESU0007` for an encoding Urdr cannot write.
+pub(crate) fn encode(text: &str, params: &Params) -> XdmResult<Vec<u8>> {
+    let lower = params.encoding.to_ascii_lowercase();
+    let mut out = Vec::with_capacity(text.len() + 3);
+    match lower.as_str() {
+        "utf-16" | "utf-16be" | "utf-16le" => {
+            let le = lower == "utf-16le";
+            if params.byte_order_mark || lower == "utf-16" {
+                out.extend_from_slice(if le { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] });
+            }
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&if le {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+        }
+        _ => {
+            let rep = repertoire(&lower).ok_or_else(|| unsupported(&params.encoding))?;
+            match rep {
+                Repertoire::Unicode => {
+                    if params.byte_order_mark {
+                        out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+                    }
+                    out.extend_from_slice(text.as_bytes());
+                }
+                // The writer already replaced every character the
+                // encoding lacks.
+                Repertoire::Ascii | Repertoire::Latin1 => {
+                    out.extend(text.chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')));
+                }
+                Repertoire::Other(enc) => {
+                    let (bytes, _, _) = enc.encode(text);
+                    out.extend_from_slice(&bytes);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// How text is escaped in one place of the output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Escape {
+    /// XML character data.
+    XmlText,
+    /// An XML attribute value in double quotes.
+    XmlAttribute,
+    /// HTML character data.
+    HtmlText,
+    /// An HTML attribute value in double quotes.
+    HtmlAttribute,
+    /// No escaping (the text method, `script` and `style` in HTML):
+    /// characters the encoding lacks are an error.
+    None,
+}
+
+/// Where serialized text goes, with the character stage applied.
+pub(crate) struct Out<'p> {
+    /// The text written so far.
+    pub(crate) buf: String,
+    repertoire: Repertoire,
+    maps: &'p BTreeMap<char, String>,
+    form: NormalizationForm,
+}
+
+impl<'p> Out<'p> {
+    pub(crate) fn new(params: &'p Params) -> XdmResult<Self> {
+        Ok(Self {
+            buf: String::new(),
+            repertoire: repertoire(&params.encoding).ok_or_else(|| unsupported(&params.encoding))?,
+            maps: &params.character_maps,
+            form: params.normalization_form,
+        })
+    }
+
+    /// Whether the output encoding holds `c`.
+    pub(crate) fn encodable(&self, c: char) -> bool {
+        let n = u32::from(c);
+        match self.repertoire {
+            Repertoire::Unicode => true,
+            Repertoire::Ascii => n < 0x80,
+            Repertoire::Latin1 => n < 0x100,
+            Repertoire::Other(enc) => {
+                n < 0x80 || {
+                    let mut b = [0u8; 4];
+                    !enc.encode(c.encode_utf8(&mut b)).2
+                }
+            }
+        }
+    }
+
+    /// Writes markup as is: names, delimiters, comment and processing
+    /// instruction text.
+    ///
+    /// # Errors
+    /// `SERE0008` when the encoding lacks one of its characters.
+    pub(crate) fn raw(&mut self, s: &str) -> XdmResult<()> {
+        if let Some(c) = s.chars().find(|c| !self.encodable(*c)) {
+            return Err(not_encodable(c));
+        }
+        self.buf.push_str(s);
+        Ok(())
+    }
+
+    /// Writes ASCII markup that needs no check.
+    pub(crate) fn push(&mut self, s: &str) {
+        self.buf.push_str(s);
+    }
+
+    /// Writes text content: character maps first, then normalization of
+    /// the unmapped runs, then escaping (Serialization 3.1, section 4).
+    pub(crate) fn text(&mut self, s: &str, escape: Escape) -> XdmResult<()> {
+        if self.maps.is_empty() {
+            return self.unmapped(s, escape);
+        }
+        let mut start = 0;
+        for (i, c) in s.char_indices() {
+            if let Some(m) = self.maps.get(&c) {
+                self.unmapped(&s[start..i], escape)?;
+                self.buf.push_str(m);
+                start = i + c.len_utf8();
+            }
+        }
+        self.unmapped(&s[start..], escape)
+    }
+
+    /// Applies normalization only.
+    pub(crate) fn normalize<'a>(&self, s: &'a str) -> std::borrow::Cow<'a, str> {
+        match self.form {
+            NormalizationForm::None => s.into(),
+            NormalizationForm::Nfc | NormalizationForm::FullyNormalized => {
+                ComposingNormalizerBorrowed::new_nfc().normalize(s)
+            }
+            NormalizationForm::Nfkc => ComposingNormalizerBorrowed::new_nfkc().normalize(s),
+            NormalizationForm::Nfd => DecomposingNormalizerBorrowed::new_nfd().normalize(s),
+            NormalizationForm::Nfkd => DecomposingNormalizerBorrowed::new_nfkd().normalize(s),
+        }
+    }
+
+    /// The character map's string for `c`, if any.
+    pub(crate) fn mapped(&self, c: char) -> Option<&'p String> {
+        self.maps.get(&c)
+    }
+
+    fn unmapped(&mut self, s: &str, escape: Escape) -> XdmResult<()> {
+        if s.is_empty() {
+            return Ok(());
+        }
+        let s = self.normalize(s).into_owned();
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            let n = u32::from(c);
+            let reference = match (escape, c) {
+                (Escape::None, _) => {
+                    if !self.encodable(c) {
+                        return Err(not_encodable(c));
+                    }
+                    self.buf.push(c);
+                    continue;
+                }
+                (_, '&') if escape == Escape::HtmlAttribute && chars.peek() == Some(&'{') => {
+                    self.buf.push('&');
+                    continue;
+                }
+                (_, '&') => Some("&amp;"),
+                (Escape::HtmlAttribute, '<') => None,
+                (_, '<') => Some("&lt;"),
+                (Escape::XmlText | Escape::HtmlText | Escape::XmlAttribute, '>') => Some("&gt;"),
+                (Escape::XmlAttribute | Escape::HtmlAttribute, '"') => Some("&quot;"),
+                (Escape::XmlAttribute, '\t') => Some("&#x9;"),
+                (Escape::XmlAttribute | Escape::HtmlAttribute, '\n') => Some("&#xA;"),
+                (_, '\r') => Some("&#xD;"),
+                _ => None,
+            };
+            if let Some(r) = reference {
+                self.buf.push_str(r);
+            } else if !self.encodable(c)
+                || (matches!(escape, Escape::XmlText | Escape::XmlAttribute)
+                    && (n < 0x20 && c != '\t' && c != '\n'
+                        || (0x7F..=0x9F).contains(&n)
+                        || n == 0x2028))
+            {
+                self.buf.push_str(&format!("&#x{n:X};"));
+            } else {
+                self.buf.push(c);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn not_encodable(c: char) -> XdmError {
+    XdmError::new(
+        "SERE0008",
+        format!(
+            "the character U+{:04X} cannot be written in the output encoding here",
+            u32::from(c)
+        ),
+    )
+}

@@ -90,7 +90,7 @@ pub(crate) async fn run(
         // JSON for both formats: unlike the XML method, it can write any
         // item on its own (a lone attribute is SENR0001 with XML), and
         // [`xml`] unpacks it again.
-        output_method: OutputMethod::Json,
+        output_method: Some(OutputMethod::Json),
         timeout_ms: body.timeout_ms,
         implicit_timezone,
         context: body.context.map(|c| DocumentRef {

@@ -2,123 +2,103 @@
 //!
 //! Layer: 2. See `ARCHITECTURE.md` for what this crate may depend on.
 //!
-//! [`serialize`] turns a [`Sequence`] into text with one of the output
-//! methods of Serialization 3.1. So far the `xml` and `json` methods are
-//! implemented, without indentation or character maps; the others report
-//! `SEPM0016`. [`canonical`] writes a node as Canonical XML 1.1 (with
-//! comments), for comparing documents in round-trip tests.
-//! [`write_events`] writes parser events back as the markup the author
-//! wrote, for returning stored documents (invariant 21).
+//! Serializing turns query results back into text, like printing turns a
+//! document on screen into ink on paper: the *output method* picks the
+//! format and the *parameters* ([`Params`]) tune it.
+//!
+//! [`serialize`] writes a [`Sequence`] as a string with any of the six
+//! methods of Serialization 3.1 and all of its parameters, including
+//! character maps; [`serialize_to_bytes`] also encodes it. Parameters are
+//! set by name ([`Params::set`], as `declare option output:...` and the
+//! wire protocol give them) or from a parameter document
+//! ([`Params::apply_document`]), the form `fn:serialize` also accepts.
+//!
+//! [`canonical`] writes a node as Canonical XML 1.1 (with comments), for
+//! comparing documents in round-trip tests. [`write_events`] writes parser
+//! events back as the markup the author wrote, for returning stored
+//! documents (invariant 21).
+//!
+//! # Choices the specification leaves open
+//!
+//! - Indentation is two spaces per level. Whitespace is never added inside
+//!   an element with non-whitespace text, inside `xml:space="preserve"`, or
+//!   inside elements named in `suppress-indentation`; with the HTML and
+//!   XHTML methods, not around phrasing elements such as `b` or `span`,
+//!   nor inside `pre`, `script`, `style`, `textarea` and `title`.
+//! - Characters the output encoding cannot hold are written as hexadecimal
+//!   character references (`&#xE9;`) in text and attribute values, as
+//!   `\uXXXX` in JSON strings, and are an error (`SERE0008`) in names,
+//!   comments and with the text method.
+//! - Without `html-version`, the HTML and XHTML methods write HTML5.
+//! - `fully-normalized` is written as NFC.
 //!
 //! # Where Urdr differs from the specification
 //!
-//! With the `json` method, an attribute node is written as a JSON string
-//! holding the attribute's value: `@num="1"` becomes `"1"`. Serialization
-//! 3.1 makes this an error (`SENR0001`, because the XML method cannot write
-//! a lone attribute), but returning attribute values as JSON is the common
-//! case for an XML database (maintainer's decision, slice 1 of Phase 1).
+//! With [`Params::json_attribute_values`] set, the JSON method writes an
+//! attribute node as a string holding its value: `@num="1"` becomes `"1"`.
+//! Serialization 3.1 makes this an error (`SENR0001`). Server results use
+//! it, because returning attribute values as JSON is the common case for
+//! an XML database (maintainer's decision, slice 1 of Phase 1);
+//! `fn:serialize` follows the specification.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod adaptive;
 mod canonical;
 mod events;
 mod json;
-mod xml;
+mod markup;
+mod output;
+mod params;
 
 pub use canonical::canonical;
 pub use events::write_events;
+pub use params::{
+    ElementName, Method, NormalizationForm, OUTPUT_NAMESPACE, PARAMETER_NAMES, Params,
+    is_parameter_document,
+};
 pub use urdr_xdm::{XdmError, XdmResult};
 
 use urdr_xdm::Sequence;
 
-/// A serialization output method.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Method {
-    /// `xml` (the default).
-    #[default]
-    Xml,
-    /// `json`.
-    Json,
-    /// `xhtml` (not implemented yet).
-    Xhtml,
-    /// `html` (not implemented yet).
-    Html,
-    /// `text` (not implemented yet).
-    Text,
-    /// `adaptive` (not implemented yet).
-    Adaptive,
-}
+use crate::markup::Markup;
+use crate::output::Out;
 
-impl Method {
-    /// Looks a method up by its name in the specification (`"xml"`, `"json"`, ...).
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Method> {
-        Some(match name {
-            "xml" => Method::Xml,
-            "json" => Method::Json,
-            "xhtml" => Method::Xhtml,
-            "html" => Method::Html,
-            "text" => Method::Text,
-            "adaptive" => Method::Adaptive,
-            _ => return None,
-        })
-    }
-}
-
-/// Serialization parameters. Fields not listed here take their default
-/// values from Serialization 3.1.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Params {
-    /// `method`.
-    pub method: Method,
-    /// `omit-xml-declaration` (default `false`, as in the specification).
-    pub omit_xml_declaration: bool,
-    /// `allow-duplicate-names` for the JSON method (default `false`).
-    pub allow_duplicate_names: bool,
-    /// `json-node-output-method`: how the JSON method writes nodes (default `xml`).
-    pub json_node_output_method: Method,
-}
-
-impl Default for Params {
-    fn default() -> Self {
-        Self {
-            method: Method::Xml,
-            omit_xml_declaration: false,
-            allow_duplicate_names: false,
-            json_node_output_method: Method::Xml,
-        }
-    }
-}
-
-impl Params {
-    /// Default parameters for `method`.
-    #[must_use]
-    pub fn for_method(method: Method) -> Self {
-        Self {
-            method,
-            ..Self::default()
-        }
-    }
-}
-
-fn not_implemented(method: Method) -> XdmError {
-    XdmError::new(
-        "SEPM0016",
-        format!("the {method:?} output method is not implemented yet"),
-    )
-}
-
-/// Serializes a sequence.
+/// Serializes a sequence to a string.
+///
+/// The `encoding` parameter still decides which characters are written
+/// as character references; the string itself is not encoded (see
+/// [`serialize_to_bytes`]) and has no byte order mark.
 ///
 /// # Errors
 /// The serialization errors of Serialization 3.1: `SENR0001` for items the
 /// method cannot write (such as a lone attribute with the XML method),
-/// `SERE0020` to `SERE0023` for values JSON cannot hold, and `SEPM0016` for
-/// a method that is not implemented yet.
+/// `SERE0008` for a character the encoding cannot hold where no reference
+/// is possible, `SERE0020` to `SERE0023` for values JSON cannot hold,
+/// `SEPM0009` and `SEPM0010` for contradicting parameters, and `SESU0007`
+/// and `SESU0013` for an encoding or version Urdr does not support.
 pub fn serialize(sequence: &Sequence, params: &Params) -> XdmResult<String> {
+    let mut out = Out::new(params)?;
     match params.method {
-        Method::Xml => xml::serialize(sequence, params),
-        Method::Json => json::serialize(sequence, params),
-        m => Err(not_implemented(m)),
+        Method::Xml | Method::Xhtml | Method::Html => {
+            let parts = markup::normalize(sequence, params.item_separator.as_deref())?;
+            Markup::new(&mut out, params, params.method).document(&parts, true)?;
+        }
+        Method::Text => {
+            let parts = markup::normalize(sequence, params.item_separator.as_deref())?;
+            markup::text(&parts, &mut out)?;
+        }
+        Method::Json => json::serialize(sequence, params, &mut out)?,
+        Method::Adaptive => adaptive::serialize(sequence, params, &mut out)?,
     }
+    Ok(out.buf)
+}
+
+/// Serializes a sequence and encodes it in the `encoding` parameter's
+/// encoding, with a byte order mark when `byte-order-mark` is set.
+///
+/// # Errors
+/// As [`serialize`].
+pub fn serialize_to_bytes(sequence: &Sequence, params: &Params) -> XdmResult<Vec<u8>> {
+    output::encode(&serialize(sequence, params)?, params)
 }

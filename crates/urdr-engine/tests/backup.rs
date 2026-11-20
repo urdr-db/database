@@ -42,7 +42,7 @@ fn documents(s: &Session, db: &str) -> Vec<(String, Vec<u8>)> {
 fn count_entries(s: &Session, db: &str) -> String {
     let request = QueryRequest {
         query: "count(//entry)".into(),
-        output_method: OutputMethod::Xml,
+        output_method: Some(OutputMethod::Xml),
         context: Some(DocumentRef {
             database: db.into(),
             path: "haller/1.xml".into(),

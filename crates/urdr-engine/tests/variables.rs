@@ -32,7 +32,7 @@ fn setup() -> (tempfile::TempDir, Session) {
 fn request(query: &str, vars: Vec<(&str, Vec<Value>)>) -> QueryRequest {
     QueryRequest {
         query: query.into(),
-        output_method: OutputMethod::Json,
+        output_method: Some(OutputMethod::Json),
         variables: vars
             .into_iter()
             .map(|(n, v)| (String::new(), n.to_owned(), v))
@@ -129,7 +129,7 @@ fn xml_and_json_values() {
     let q = "declare variable $doc as document-node() external; $doc/a/b";
     let r = request(q, vec![("doc", vec![Value::Xml("<a><b>x</b></a>".into())])]);
     let mut r = r;
-    r.output_method = OutputMethod::Xml;
+    r.output_method = Some(OutputMethod::Xml);
     assert_eq!(run(&s, &r).unwrap(), ["<b>x</b>"]);
     let q = "declare variable $j as map(*) external; $j";
     let r = request(

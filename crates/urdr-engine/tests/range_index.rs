@@ -106,7 +106,7 @@ fn run(
 ) -> Result<Vec<String>, String> {
     let request = QueryRequest {
         query: q.into(),
-        output_method: OutputMethod::Json,
+        output_method: Some(OutputMethod::Json),
         variables: vars
             .iter()
             .map(|(n, v)| (String::new(), (*n).to_owned(), vec![v.clone()]))
