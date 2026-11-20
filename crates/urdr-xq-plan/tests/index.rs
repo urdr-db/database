@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use urdr_xq_analyze::{NoModules, StaticContext, analyze_query};
-use urdr_xq_plan::{explain, index_scans, lower, use_path_index};
+use urdr_xq_plan::{document_calls, explain, index_scans, lower, use_path_index};
 use urdr_xq_syntax::{Language, Version};
 
 fn indexed(q: &str) -> String {
@@ -18,7 +18,7 @@ fn scans(q: &str) -> Vec<String> {
     let plan = use_path_index(lower(&module).unwrap());
     index_scans(&plan)
         .into_iter()
-        .map(|(_, p)| p.text())
+        .map(|s| s.path.text())
         .collect()
 }
 
@@ -31,6 +31,8 @@ Path
   Path
     Filter
       IndexScan #0 path-index //lemma
+        Value-index . equal to
+          Literal xs:string \"všemír\"
       GeneralComparison =
         ContextItem
         Literal xs:string \"všemír\"
@@ -70,4 +72,57 @@ fn shapes_the_index_cannot_answer() {
     // `/` alone, and kind tests the index does not hold.
     assert!(scans("/").is_empty());
     assert!(scans("//comment()").is_empty());
+}
+
+#[test]
+fn paths_from_collections_and_documents_become_scans() {
+    assert_eq!(
+        indexed("collection('d/c')//entry[starts-with(lemma, 'ce')]"),
+        "\
+Filter
+  IndexScan #0 path-index //entry
+    From
+      Call fn:collection#1
+        Literal xs:string \"d/c\"
+    Value-index lemma starting with
+      Literal xs:string \"ce\"
+  Call fn:starts-with#2
+    AxisStep child::lemma
+    Literal xs:string \"ce\"
+"
+    );
+    let p = indexed("declare variable $w external; doc('d/c/a.xml')/dict/entry[@search = $w]");
+    assert!(p.contains("IndexScan #0 path-index /dict/entry"), "{p}");
+    assert!(p.contains("Call fn:doc#1"), "{p}");
+    assert!(
+        p.contains("Value-index @search equal to\n      Variable $w external"),
+        "{p}"
+    );
+    let p = indexed("collection()//lemma[. eq 'x']");
+    assert!(p.contains("Value-index . equal to"), "{p}");
+    // A name only known while the query runs: no scan.
+    assert_eq!(
+        scans("collection(string-join(('d', 'c'), '/'))//entry"),
+        Vec::<String>::new()
+    );
+    // Not a value the index holds: a scan without a value.
+    let p = indexed("collection('d/c')//entry[@n = 1]");
+    assert!(p.contains("IndexScan") && !p.contains("Value-index"), "{p}");
+    let p = indexed("collection('d/c')//entry[starts-with(@n, '')]");
+    assert!(p.contains("IndexScan") && !p.contains("Value-index"), "{p}");
+}
+
+#[test]
+fn document_calls_outside_scans_are_listed() {
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    let q = "(collection('d/c')//entry, uri-collection('d'), doc-available('d/x/y'), \
+             collection('d/c'), doc(()))";
+    let module = analyze_query(q, &ctx, &NoModules).unwrap();
+    let plan = use_path_index(lower(&module).unwrap());
+    let calls: Vec<&str> = document_calls(&plan).iter().map(|c| c.function).collect();
+    // The scan's own collection call is not listed.
+    assert_eq!(
+        calls,
+        ["uri-collection", "doc-available", "collection", "doc"]
+    );
 }

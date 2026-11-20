@@ -76,12 +76,70 @@ Path
   Path
     Filter
       IndexScan #0 path-index //lemma
+        Value-index . equal to
+          Literal xs:string "všemír"
       GeneralComparison =
         ContextItem
         Literal xs:string "všemír"
     AxisStep ancestor::entry
   AxisStep attribute::num
 ```
+
+### Value lookups
+
+The path index says *where* the `lemma` elements are; the value index
+(P1-14b) also says *what they contain*. When the first predicate on a
+scan's last step compares a value that the value index holds, the scan
+carries a `Value-index` line, and the host asks the value index for only
+the nodes that can match. The shapes, with `node` being `.`, one child
+element or one attribute:
+
+- `[node = value]` and `[node eq value]`, either way round;
+- `[starts-with(node, value)]`;
+- one of these inside an `and`.
+
+`value` is a literal that compares as a string, or an external variable
+(the host checks its value when the query runs). Values compare in
+codepoint order, the default collation, so the index's exact form
+answers. The predicate stays above the scan as a filter, so the index
+only has to find every node that could match: a long value or a wrapper
+element comes back as a candidate and the filter decides. `starts-with`
+with an empty prefix matches every node, even one with no value, so it
+never uses the index.
+
+### Collections and other documents
+
+A path may also start at `fn:collection(...)` or `fn:doc(...)` instead of
+`/`, when the name is a literal or an external variable:
+
+```text
+Filter
+  IndexScan #0 path-index //entry
+    From
+      Call fn:collection#1
+        Literal xs:string "dictdb/dict"
+    Value-index @search equal to
+      Literal xs:string "vesmir"
+  GeneralComparison =
+    AxisStep attribute::search
+    Literal xs:string "vesmir"
+```
+
+The engine then looks the path and value up across every document of the
+collection, reads only the documents with hits, and hands the evaluator
+the found nodes through `IndexResults::scan_source` (decision
+`collection-reads`). A call that is not the start of such a scan, such as
+`count(collection("dictdb/dict"))`, needs its documents whole: the
+engine reads them all before the query, and refuses with `urdr:LIMT0001`
+if they would not fit in the query's memory limit. `document_calls`
+lists those calls for the host. How names map to stored documents is in
+[`../guide/collections.md`](../guide/collections.md) (decision
+`collection-uris`).
+
+The evaluator itself knows nothing of storage: `fn:doc`,
+`fn:doc-available`, `fn:collection` and `fn:uri-collection` ask the
+`AvailableDocuments` the host put in the dynamic context, which answers
+from what was read. Without one, they raise `FODC0002`.
 
 ### Range indexes
 

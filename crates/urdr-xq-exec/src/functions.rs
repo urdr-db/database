@@ -266,6 +266,11 @@ pub(crate) fn builtin(
     if f.namespace == Namespace::Fn && f.local == "error" {
         return Err(raise(args, span));
     }
+    if f.namespace == Namespace::Fn
+        && let Some(r) = crate::documents::call(f.local, &args, cx, span)
+    {
+        return r;
+    }
     let hof = match f.namespace {
         Namespace::Fn => higher_order(f.local, &args, cx, span),
         Namespace::Map | Namespace::Array => collection_higher_order(f, &args, cx, span),

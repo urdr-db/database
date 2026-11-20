@@ -48,6 +48,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod available;
 mod backup;
 mod compact;
 mod error;

@@ -1,0 +1,102 @@
+//! `fn:doc`, `fn:doc-available`, `fn:collection` and `fn:uri-collection`:
+//! the functions that return stored documents, answered from the
+//! [`AvailableDocuments`](crate::AvailableDocuments) the host supplies.
+
+use urdr_xdm::{AtomicType, AtomicValue, Item};
+use urdr_xq_plan::Span;
+
+use crate::DynamicError;
+use crate::eval::{Cx, R, atomize_all};
+
+/// Runs one of the document functions, or `None` if `local` is not one.
+pub(crate) fn call(
+    local: &str,
+    args: &[Vec<Item>],
+    cx: &Cx<'_>,
+    span: Span,
+) -> Option<R<Vec<Item>>> {
+    if !matches!(
+        local,
+        "doc" | "doc-available" | "collection" | "uri-collection"
+    ) {
+        return None;
+    }
+    Some(run(local, args, cx, span))
+}
+
+fn run(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    let uri = match args.first() {
+        Some(arg) => uri_argument(arg, span)?,
+        None => None,
+    };
+    let with_span = |mut e: DynamicError| {
+        e.span = span;
+        e
+    };
+    let documents = cx.q.ctx.documents.as_deref();
+    match local {
+        "doc-available" => Ok(vec![Item::Atomic(AtomicValue::boolean(
+            uri.is_some_and(|u| documents.is_some_and(|d| d.doc_available(&u))),
+        ))]),
+        // `fn:doc(())` is the empty sequence.
+        "doc" => match uri {
+            None => Ok(Vec::new()),
+            Some(u) => documents
+                .ok_or_else(|| unavailable(&format!("document {u:?}"), span))?
+                .doc(&u)
+                .map(|n| vec![Item::Node(n)])
+                .map_err(with_span),
+        },
+        "collection" => {
+            let d = documents.ok_or_else(|| unavailable(&what(uri.as_deref()), span))?;
+            let nodes = d.collection(uri.as_deref()).map_err(with_span)?;
+            Ok(nodes.into_iter().map(Item::Node).collect())
+        }
+        _ => {
+            let d = documents.ok_or_else(|| unavailable(&what(uri.as_deref()), span))?;
+            let uris = d.uri_collection(uri.as_deref()).map_err(with_span)?;
+            Ok(uris
+                .into_iter()
+                .map(|u| Item::Atomic(AtomicValue::any_uri(u)))
+                .collect())
+        }
+    }
+}
+
+fn what(uri: Option<&str>) -> String {
+    uri.map_or_else(
+        || "the default collection".to_owned(),
+        |u| format!("collection {u:?}"),
+    )
+}
+
+fn unavailable(what: &str, span: Span) -> DynamicError {
+    DynamicError::w3c(
+        "FODC0002",
+        format!("{what} is not available: this query has no stored documents"),
+        span,
+    )
+}
+
+/// The `xs:string?` argument: `None` for the empty sequence.
+fn uri_argument(arg: &[Item], span: Span) -> R<Option<String>> {
+    let atoms = atomize_all(Box::new(arg.iter().cloned().map(Ok)), span)?;
+    match atoms.as_slice() {
+        [] => Ok(None),
+        [a] if [
+            AtomicType::String,
+            AtomicType::UntypedAtomic,
+            AtomicType::AnyUri,
+        ]
+        .iter()
+        .any(|t| a.type_annotation().is_subtype_of(*t)) =>
+        {
+            Ok(a.as_str().map(str::to_owned))
+        }
+        _ => Err(DynamicError::w3c(
+            "XPTY0004",
+            "a document or collection URI must be a single string",
+            span,
+        )),
+    }
+}

@@ -5,13 +5,16 @@ use std::time::{Duration, Instant};
 
 use std::collections::HashMap;
 
-use urdr_xdm::{Item, NodeHandle, NodeKey, NodeKind, Sequence, TreeId, TreeSource};
+use urdr_xdm::{Item, NodeHandle, NodeKey, NodeKind, Sequence, TreeSource};
 use urdr_xml_serialize::{Method, Params, serialize};
 use urdr_xq_analyze::{ExpandedName, NoModules, StaticContext, analyze_query};
-use urdr_xq_exec::{DynamicContext, IndexResults, Interrupt, evaluate_to_sequence};
-use urdr_xq_plan::{Op, VarName, lower, use_path_index};
+use urdr_xq_exec::{
+    AvailableDocuments, DynamicContext, IndexResults, Interrupt, evaluate_to_sequence,
+};
+use urdr_xq_plan::{Op, VarName, document_calls, index_scans, lower, use_path_index};
 use urdr_xq_syntax::{Language, Version};
 
+use crate::available::Prefetched;
 use crate::error::{EngineError, ErrorCode};
 use crate::query::{
     CancelToken, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest, SerializedItem,
@@ -38,38 +41,53 @@ pub(crate) fn execute(
 
     let variables = crate::vars::convert(&request.variables)?;
     let mut plan = plan(request, language, &variables)?;
-
+    let values = variables
+        .iter()
+        .filter_map(|(name, value)| match value.iter().collect::<Vec<_>>()[..] {
+            [Item::Atomic(a)] => Some((name.clone(), a.clone())),
+            _ => None,
+        })
+        .collect();
     let mut index = None;
-    let context_item = match &request.context {
-        Some(doc) => {
-            let values = variables
-                .iter()
-                .filter_map(|(name, value)| match value.iter().collect::<Vec<_>>()[..] {
-                    [Item::Atomic(a)] => Some((name.clone(), a.clone())),
-                    _ => None,
-                })
-                .collect();
-            let prepared = resources.prepare_query(user, &doc.database, &doc.path, plan, values)?;
-            plan = prepared.plan;
-            let root = prepared.doc.root();
-            let source: Arc<dyn TreeSource> = prepared.doc;
-            if !prepared.scans.is_empty() {
-                index = Some(Arc::new(Prefetched {
-                    tree: source.tree_id(),
-                    source: Arc::clone(&source),
-                    results: prepared.scans.into_iter().collect(),
-                }) as Arc<dyn IndexResults>);
-            }
-            Some(Item::Node(NodeHandle::new(source, root)))
-        }
-        None => None,
+    let mut documents = None;
+    let mut context_item = None;
+    let uses_documents = request.context.is_some() || !document_calls(&plan).is_empty() || {
+        index_scans(&plan).iter().any(|s| s.source.is_some())
     };
+    if uses_documents {
+        let (rewritten, available) =
+            resources.prepare(user, request.context.as_ref(), plan, values, limits.memory)?;
+        plan = rewritten;
+        let mut context = None;
+        if let Some(doc) = &request.context
+            && let Some(got) = available.databases.get(&doc.database)
+            && let Some(stored) = got.docs.get(&doc.path)
+        {
+            let source: Arc<dyn TreeSource> = Arc::clone(stored) as Arc<dyn TreeSource>;
+            let results: HashMap<usize, Vec<NodeKey>> = got
+                .context_scans
+                .iter()
+                .map(|(id, labels)| (*id, labels.iter().filter_map(|l| stored.find(l)).collect()))
+                .collect();
+            context_item = Some(Item::Node(NodeHandle::new(
+                Arc::clone(&source),
+                stored.root(),
+            )));
+            context = Some((source.tree_id(), results, source));
+        }
+        index = Some(Arc::new(Prefetched {
+            context,
+            sources: available.scan_results(),
+        }) as Arc<dyn IndexResults>);
+        documents = Some(Arc::new(available) as Arc<dyn AvailableDocuments>);
+    }
     let deadline = (request.timeout_ms > 0)
         .then(|| Instant::now() + Duration::from_millis(u64::from(request.timeout_ms)));
     let dynamic = DynamicContext {
         context_item,
         variables,
         index,
+        documents,
         interrupt: Interrupt::with_memory_limit(deadline, Some(cancel.flag()), limits.memory),
         implicit_timezone,
         ..DynamicContext::default()
@@ -169,31 +187,6 @@ fn check_language(request: &QueryRequest) -> Result<Language, EngineError> {
         QueryLanguage::XQuery => Language::XQuery,
         QueryLanguage::XPath => Language::XPath,
     })
-}
-
-/// Index scan results read with the context document.
-#[derive(Debug)]
-struct Prefetched {
-    tree: TreeId,
-    source: Arc<dyn TreeSource>,
-    results: HashMap<usize, Vec<NodeKey>>,
-}
-
-impl IndexResults for Prefetched {
-    fn scan(
-        &self,
-        id: usize,
-        root: &NodeHandle,
-    ) -> Option<Box<dyn Iterator<Item = NodeHandle> + '_>> {
-        if root.tree().tree_id() != self.tree {
-            return None;
-        }
-        let keys = self.results.get(&id)?;
-        Some(Box::new(
-            keys.iter()
-                .map(|k| NodeHandle::new(Arc::clone(&self.source), *k)),
-        ))
-    }
 }
 
 fn serialize_item(item: Item, params: &Params) -> Result<SerializedItem, EngineError> {
