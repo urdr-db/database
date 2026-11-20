@@ -44,6 +44,7 @@ db.close();
 - `explain(query, options)` returns the plan the server would run the query with, as text, without running it.
 - Creates and drops databases and collections; stores, fetches and deletes documents. Large documents travel in pieces both ways.
 - Manages users, roles and grants (`createUser`, `setPassword`, `createRole`, `addRole`, `grant({ role }, { privilege: "read", database: "dict" })`, `listUsers`, `listRoles` and so on). A new password is turned into a SCRAM credential in the client; only that travels, never the password. Passwords need at least 8 characters.
+- Backs up databases into the server's backups folder and restores them under a new name (`backupDatabase`, `listBackups`, `restoreDatabase`, `deleteBackup`; decision `database-backup`). A manager of a database may back it up; restoring and deleting backups needs `manage-users`.
 - Server errors are `UrdrError`s with the W3C or Urdr code (`err:XPST0003`, `urdr:RES0001`), the message and, for query errors, the source span.
 
 ## In a browser

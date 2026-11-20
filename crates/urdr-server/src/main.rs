@@ -194,6 +194,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let listen = settings.listen;
             let sandbox_summary = sandbox.to_string();
             let engine = Engine::open(datadir::databases_dir(&data_dir), loaded.users.clone())?
+                .with_backups(datadir::backups_dir(&data_dir))?
                 .with_sandbox(sandbox)
                 .with_limits(QueryLimits {
                     memory: (max_query_memory > 0)

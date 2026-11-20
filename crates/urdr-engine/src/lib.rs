@@ -48,6 +48,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod backup;
 mod compact;
 mod error;
 mod import;
@@ -59,6 +60,7 @@ mod run;
 mod vars;
 mod worker;
 
+pub use backup::BackupInfo;
 pub use compact::CompactReport;
 pub use error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
 pub use import::{COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportReport};
@@ -120,6 +122,23 @@ impl Engine {
     pub fn with_sandbox(mut self, sandbox: Sandbox) -> Self {
         self.sandbox = Arc::new(sandbox);
         self
+    }
+
+    /// Keeps backups in `dir` (decision `database-backup`), creating it if
+    /// needed and removing what interrupted backups left there. Without
+    /// this call the engine makes no backups and restores none.
+    ///
+    /// # Errors
+    /// `urdr:STOR0001` if `dir` cannot be created or cleaned, or if the
+    /// engine already has a backups folder.
+    pub fn with_backups(self, dir: impl Into<PathBuf>) -> Result<Self, EngineError> {
+        let dir = dir.into();
+        backup::clean(&dir)?;
+        self.resources
+            .backups
+            .set(dir)
+            .map_err(|_| resources::storage_error("the engine already has a backups folder"))?;
+        Ok(self)
     }
 
     /// Sets the memory and result-size limits every query runs under,
