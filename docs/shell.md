@@ -55,6 +55,7 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\get DB PATH [FILE]` | print a document, or save it to FILE |
 | `\delete DB PATH` | delete a document |
 | `\import SOURCE DB COLLECTION` | import a file or a folder tree (see below) |
+| `\compact DB` | compact a database (see below) |
 | `\users`, `\roles` | list users and roles with their grants |
 | `\create-user NAME`, `\password [NAME]` | asks for the password twice; only a SCRAM credential is sent (decision 50) |
 | `\drop-user NAME`, `\create-role NAME`, `\drop-role NAME` | users and roles |
@@ -89,6 +90,18 @@ URDR_PASSWORD=... urdr import --ca server.crt ./dictionary dict haller
 ```
 
 A folder's `.xml` files (any case) are stored in the collection, and each sub-folder becomes a sub-collection of the same name, recursively. The collection and sub-collections are created when missing; the collection's parent must exist. Documents that exist are replaced, so importing the same folder again brings the database up to date with it. Other files are skipped, and symbolic links are never followed. A file the server refuses, for example one that is not well-formed, is reported and the import goes on. The last line says what was done (`stored 17 documents, created 3 collections, skipped 1 file, 0 failed`); failures are listed on standard error. Exit codes: 0 when everything was imported, 1 when some files failed, 2 when the import could not run. Everything goes through the server with the user's own permissions. `\import` in the shell does the same, and embedding programs call `Session::import`.
+
+An import that stored 16 MB of XML or more then compacts the database, if the user has `manage` on it, and prints a second line such as `compacted dict: 1204331 records, 137.4 MB -> 61.2 MB in 4.3 s` (decision 78). `--compact` compacts after any import (an error without `manage`), and `--no-compact` never does.
+
+## Compacting a database
+
+A database file grows as data is loaded and changed, and it does not shrink by itself: space freed by deletes and old versions is reused, but the file keeps its length, and pages filled in random order stay partly empty. `urdr compact` copies a database, packed, into fresh files that replace the old ones (decision 76), like `VACUUM` in SQLite or PostgreSQL:
+
+```sh
+URDR_PASSWORD=... urdr compact --ca server.crt dict
+```
+
+It prints one line with the records copied and the data file's size before and after, and exits with 0, or with 2 and the error on standard error. It needs `manage` on the database, and free disk space for the copy while it is made. Writes to that database wait until it finishes; queries go on. `\compact DB` in the shell does the same, and embedding programs call `Session::compact_database`.
 
 `crates/urdr-server/tests/shell.rs` runs the slice 1 scenario this way against a live server, including a restart.
 

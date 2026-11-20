@@ -49,7 +49,7 @@ use urdr_security::scram::{
 
 pub use error::{ClientError, ServerError};
 pub use grant::{Grant, Holder, Privilege, RoleInfo, UserInfo};
-pub use import::ImportReport;
+pub use import::{COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportReport};
 pub use urdr_protocol::v1;
 
 /// ALPN protocol id of Ratatoskr 1.
@@ -432,7 +432,9 @@ impl Client {
             }
             match frame.message {
                 Message::Error(e) => return Err(ClientError::Server(ServerError::from(e))),
-                m @ (Message::ResultEnd(_) | Message::ResourceDone(_)) => return Ok(m),
+                m @ (Message::ResultEnd(_)
+                | Message::ResourceDone(_)
+                | Message::DatabaseCompacted(_)) => return Ok(m),
                 m => each(m)?,
             }
         }
@@ -492,6 +494,25 @@ impl Client {
             name: name.into(),
         }))
         .await
+    }
+
+    /// Compacts a database: the server copies the newest version of every
+    /// record, packed, into fresh files that replace the old ones, so the
+    /// files shrink to what the data needs (decision 76). Writes to the
+    /// database wait meanwhile. Needs `manage` on the database. Returns the
+    /// records copied and the data file's size before and after.
+    pub async fn compact_database(
+        &mut self,
+        name: &str,
+    ) -> Result<v1::DatabaseCompacted, ClientError> {
+        let message = Message::CompactDatabase(v1::CompactDatabase { name: name.into() });
+        match self
+            .request(message, |m| Err(unexpected("DatabaseCompacted", &m)))
+            .await?
+        {
+            Message::DatabaseCompacted(r) => Ok(r),
+            m => Err(unexpected("DatabaseCompacted", &m)),
+        }
     }
 
     /// Drops a database with everything in it.

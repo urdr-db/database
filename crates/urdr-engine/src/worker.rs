@@ -8,6 +8,10 @@
 //! Between jobs the thread checkpoints the database: after a job once
 //! [`CHECKPOINT_LOG_BYTES`] were logged since the last checkpoint, and when
 //! idle for [`CHECKPOINT_IDLE`] after any change.
+//!
+//! A compaction (decision 75) also runs between jobs: the thread copies
+//! its database into [`COMPACT_DIR`], closes it, and opens it again, which
+//! swaps the copy in.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -21,7 +25,7 @@ use std::time::Duration;
 
 use urdr_catalog::Catalog;
 use urdr_io::PoolFs;
-use urdr_txn::{Database, DbConfig, SystemClock};
+use urdr_txn::{CompactStats, Database, DbConfig, SystemClock};
 
 use crate::error::EngineError;
 use crate::keys::XQueryKeys;
@@ -39,6 +43,11 @@ const CHECKPOINT_LOG_BYTES: u64 = 256 * 1024 * 1024;
 /// anything changed since the last checkpoint.
 const CHECKPOINT_IDLE: Duration = Duration::from_secs(30);
 
+/// The subdirectory of a database directory that a compaction copies into.
+/// It is removed once the copy has been swapped in, and whatever an
+/// interrupted copy left there is removed before the next one starts.
+pub(crate) const COMPACT_DIR: &str = "compact";
+
 /// What a job sees: the open database and its catalog.
 pub(crate) struct Ctx {
     pub(crate) db: Database<PoolFs>,
@@ -49,6 +58,14 @@ pub(crate) struct Ctx {
 pub(crate) type LocalFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 type Job = Box<dyn for<'a> FnOnce(&'a Ctx) -> LocalFuture<'a, ()> + Send>;
+
+/// What a database thread is asked to do.
+enum Msg {
+    /// Run a job.
+    Job(Job),
+    /// Compact the database and send back what it copied.
+    Compact(mpsc::SyncSender<Result<CompactStats, EngineError>>),
+}
 
 /// How a database thread opens its database.
 pub(crate) enum Open {
@@ -63,7 +80,7 @@ pub(crate) enum Open {
 #[derive(Debug)]
 pub(crate) struct Worker {
     dir: PathBuf,
-    jobs: Mutex<Option<mpsc::Sender<Job>>>,
+    jobs: Mutex<Option<mpsc::Sender<Msg>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -71,14 +88,14 @@ impl Worker {
     /// Starts a thread for the database in `dir` and waits until it is
     /// open.
     pub(crate) fn start(fs: &PoolFs, dir: &Path, open: Open) -> Result<Self, EngineError> {
-        let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
+        let (jobs_tx, jobs_rx) = mpsc::channel::<Msg>();
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), EngineError>>(1);
         let fs = fs.clone();
         let thread_dir = dir.to_path_buf();
         let thread = thread::Builder::new()
             .name(format!("urdr-db {}", dir.display()))
             .spawn(move || {
-                let ctx = match block_on(open_database(&fs, &thread_dir, open)) {
+                let mut ctx = match block_on(open_database(&fs, &thread_dir, open)) {
                     Ok(ctx) => {
                         let _ = ready_tx.send(Ok(()));
                         ctx
@@ -92,9 +109,20 @@ impl Worker {
                     // A failed checkpoint is safe to skip: the log still
                     // holds every change, and the next one tries again.
                     match jobs_rx.recv_timeout(CHECKPOINT_IDLE) {
-                        Ok(job) => {
+                        Ok(Msg::Job(job)) => {
                             block_on(job(&ctx));
                             let _ = block_on(ctx.db.checkpoint_if_due(CHECKPOINT_LOG_BYTES));
+                        }
+                        Ok(Msg::Compact(reply)) => {
+                            let (reopened, result) = block_on(compact(&fs, &thread_dir, ctx));
+                            let _ = reply.send(result);
+                            match reopened {
+                                Some(c) => ctx = c,
+                                // The database could not be opened again;
+                                // queued jobs fail as if the thread stopped,
+                                // and the next start tries again.
+                                None => return,
+                            }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             let _ = block_on(ctx.db.checkpoint_if_due(0));
@@ -138,6 +166,22 @@ impl Worker {
                 let _ = tx.send(f(ctx).await);
             })
         });
+        self.send(Msg::Job(job))?;
+        rx.recv()
+            .unwrap_or_else(|_| Err(storage_error("the database thread stopped")))
+    }
+
+    /// Compacts the database between jobs and waits until the copy is
+    /// swapped in (decision 75). Jobs queued meanwhile run afterwards, on
+    /// the compacted database.
+    pub(crate) fn compact(&self) -> Result<CompactStats, EngineError> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.send(Msg::Compact(tx))?;
+        rx.recv()
+            .unwrap_or_else(|_| Err(storage_error("the database thread stopped")))
+    }
+
+    fn send(&self, msg: Msg) -> Result<(), EngineError> {
         let sender = self
             .jobs
             .lock()
@@ -145,10 +189,8 @@ impl Worker {
             .clone()
             .ok_or_else(|| storage_error("the database is closed"))?;
         sender
-            .send(job)
-            .map_err(|_| storage_error("the database thread stopped"))?;
-        rx.recv()
-            .unwrap_or_else(|_| Err(storage_error("the database thread stopped")))
+            .send(msg)
+            .map_err(|_| storage_error("the database thread stopped"))
     }
 
     /// Stops the thread after its queued jobs and waits for it, so the
@@ -174,12 +216,61 @@ async fn open_database(fs: &PoolFs, dir: &Path, open: Open) -> Result<Ctx, Engin
         Open::Existing => Database::open(fs, dir, config).await,
     }
     .map_err(|e| storage_error(format!("database in {}: {e}", dir.display())))?;
+    // Opening finished any swap, so what is left of a copy is not needed.
+    remove_copy(dir)?;
     let catalog = Catalog::open(&db, Rc::new(SystemClock))
         .await
         .map_err(|e| storage_error(format!("catalog in {}: {e}", dir.display())))?;
     // Key expressions of declared indexes are XQuery (decision 51).
     catalog.set_key_evaluator(Rc::new(XQueryKeys::default()));
     Ok(Ctx { db, catalog })
+}
+
+/// Removes the compaction directory of `dir` with whatever is in it.
+fn remove_copy(dir: &Path) -> Result<(), EngineError> {
+    let target = dir.join(COMPACT_DIR);
+    match std::fs::remove_dir_all(&target) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(storage_error(format!("{}: {e}", target.display()))),
+    }
+}
+
+/// Copies the database into [`COMPACT_DIR`], closes it and opens it
+/// again, which swaps the copy in. Returns the database to go on with,
+/// or `None` if it could not be opened again, and the outcome.
+async fn compact(
+    fs: &PoolFs,
+    dir: &Path,
+    ctx: Ctx,
+) -> (Option<Ctx>, Result<CompactStats, EngineError>) {
+    let target = dir.join(COMPACT_DIR);
+    let prepared = remove_copy(dir).and_then(|()| {
+        std::fs::create_dir(&target)
+            .map_err(|e| storage_error(format!("{}: {e}", target.display())))
+    });
+    if let Err(e) = prepared {
+        return (Some(ctx), Err(e));
+    }
+    let copied = ctx
+        .db
+        .compact_into(fs, &target, DbConfig::default())
+        .await
+        .map_err(|e| storage_error(format!("compacting {}: {e}", dir.display())));
+    let stats = match copied {
+        Ok(stats) => stats,
+        // The database stays as it was and takes transactions again.
+        Err(e) => {
+            let _ = remove_copy(dir);
+            return (Some(ctx), Err(e));
+        }
+    };
+    // Every file must be closed before the copy's files replace them.
+    drop(ctx);
+    match open_database(fs, dir, Open::Existing).await {
+        Ok(ctx) => (Some(ctx), Ok(stats)),
+        Err(e) => (None, Err(e)),
+    }
 }
 
 /// Wakes a parked thread.

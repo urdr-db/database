@@ -566,6 +566,7 @@ async fn dispatch<B: Backend>(
             b.delete_document(u, &m.database, &m.path)
         }),
         Message::RetrieveDocument(m) => spawn_retrieve(rid, m, started, ctx),
+        Message::CompactDatabase(m) => spawn_compact(rid, m.name, started, ctx),
         Message::ListUsers(_) => spawn_list(rid, started, ctx, |b, u, budget| {
             b.list_users(u).map(|l| admin::user_lists(&l, budget))
         }),
@@ -612,6 +613,7 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::StoreDocument
             | FrameType::RetrieveDocument
             | FrameType::DeleteDocument
+            | FrameType::CompactDatabase
             | FrameType::CreateUser
             | FrameType::DropUser
             | FrameType::SetCredential
@@ -743,6 +745,31 @@ fn spawn_resource<B: Backend>(
             .await
             .unwrap_or_else(|_| Err(internal()));
         finish(rid, &ctx, result.map(|()| started)).await;
+    });
+}
+
+/// Compacts a database on a blocking thread, then answers with
+/// `DatabaseCompacted`.
+fn spawn_compact<B: Backend>(rid: u32, name: String, started: Instant, ctx: &RequestContext<B>) {
+    let backend = Arc::clone(&ctx.backend);
+    let user = Arc::clone(&ctx.user);
+    let ctx = ctx.detach();
+    tokio::spawn(async move {
+        let result = tokio::task::spawn_blocking(move || backend.compact_database(&user, &name))
+            .await
+            .unwrap_or_else(|_| Err(internal()));
+        let report = match result {
+            Ok(r) => r,
+            Err(e) => return finish(rid, &ctx, Err(e)).await,
+        };
+        lock(&ctx.requests).remove(&rid);
+        let done = Message::DatabaseCompacted(v1::DatabaseCompacted {
+            records: report.records,
+            bytes_before: report.bytes_before,
+            bytes_after: report.bytes_after,
+            elapsed_micros: micros(started),
+        });
+        ctx.out.send(rid, done).await;
     });
 }
 

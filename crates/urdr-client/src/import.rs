@@ -6,11 +6,32 @@ use urdr_protocol::v1;
 
 use crate::{Client, ClientError};
 
+/// An import in [`Compaction::Auto`] mode asks the server to compact the
+/// database at its end once it stored at least this much XML (decision
+/// 78). Compacting copies the whole database, so it is worth it after a big
+/// load, not after a few files added to a big database.
+pub const COMPACT_AFTER_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Whether an import compacts the database at its end.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Compaction {
+    /// When it stored at least [`COMPACT_AFTER_IMPORT_BYTES`]. If the user
+    /// may not compact the database, it is left as it is.
+    #[default]
+    Auto,
+    /// Always; an error if the user may not.
+    Always,
+    /// Never.
+    Never,
+}
+
 /// What an import did.
 #[derive(Debug, Default)]
 pub struct ImportReport {
     /// Documents stored.
     pub stored: usize,
+    /// Bytes of XML stored.
+    pub bytes: u64,
     /// Collections created for folders (ones that existed are reused).
     pub collections: usize,
     /// Files left out because their names do not end in `.xml`, and
@@ -19,6 +40,8 @@ pub struct ImportReport {
     /// Files and folders that could not be imported, and why. The import
     /// goes on after each of these.
     pub failed: Vec<(PathBuf, ClientError)>,
+    /// What the compaction at the end did, if one ran.
+    pub compacted: Option<v1::DatabaseCompacted>,
 }
 
 /// An error that ends the import: the connection is unusable, rather than
@@ -51,6 +74,9 @@ impl Client {
     /// accept, no permission) is listed in [`ImportReport::failed`] and the
     /// import goes on.
     ///
+    /// A big import compacts the database at its end ([`Compaction::Auto`]);
+    /// [`import_with`](Self::import_with) chooses otherwise.
+    ///
     /// # Errors
     /// The connection failed, or `source` cannot be read at all.
     pub async fn import(
@@ -58,6 +84,21 @@ impl Client {
         source: &Path,
         database: &str,
         collection: &str,
+    ) -> Result<ImportReport, ClientError> {
+        self.import_with(source, database, collection, Compaction::Auto)
+            .await
+    }
+
+    /// [`import`](Self::import), then a compaction as `compaction` says.
+    ///
+    /// # Errors
+    /// As for [`import`](Self::import), and the compaction failed.
+    pub async fn import_with(
+        &mut self,
+        source: &Path,
+        database: &str,
+        collection: &str,
+        compaction: Compaction,
     ) -> Result<ImportReport, ClientError> {
         let collection = collection.trim_matches('/');
         let meta = std::fs::symlink_metadata(source)
@@ -77,6 +118,20 @@ impl Client {
                 .await?;
         } else {
             report.skipped.push(source.to_owned());
+        }
+        let compact = match compaction {
+            Compaction::Auto => report.bytes >= COMPACT_AFTER_IMPORT_BYTES,
+            Compaction::Always => true,
+            Compaction::Never => false,
+        };
+        if compact {
+            match self.compact_database(database).await {
+                Ok(r) => report.compacted = Some(r),
+                // Compacting needs `manage` on the database; an import
+                // that was not asked to compact leaves that to a manager.
+                Err(e) if compaction == Compaction::Auto && e.code() == Some("urdr:PERM0001") => {}
+                Err(e) => return Err(e),
+            }
         }
         Ok(report)
     }
@@ -133,7 +188,10 @@ impl Client {
             .store_document(database, &path, v1::StoreMode::Upsert, &data)
             .await
         {
-            Ok(()) => report.stored += 1,
+            Ok(()) => {
+                report.stored += 1;
+                report.bytes += data.len() as u64;
+            }
             Err(e) if ends_import(&e) => return Err(e),
             Err(e) => report.failed.push((file.to_owned(), e)),
         }

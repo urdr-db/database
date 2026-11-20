@@ -182,6 +182,17 @@ copy in `target`, which the caller deletes before trying again. Moving a
 file within one file system is a rename, so the copy must be on the same
 file system as the database.
 
+**In the server** (decision 78). The engine compacts a database on its
+own thread, between requests: it copies into the subdirectory `compact`
+of the database directory, closes the database, and opens it again,
+which swaps the copy in; requests that arrived meanwhile then run on the
+compacted database. Opening a database removes whatever an interrupted
+copy left in `compact`. `Session::compact_database`, the protocol's
+`CompactDatabase` request, `urdr compact DB` and `\compact DB` in the
+shell run it on request; it needs `manage` on the database. An import
+compacts at its end when it stored at least 16 MB of XML and the user may
+compact (`urdr import --compact` always, `--no-compact` never).
+
 ## Not yet (when P1-10 widens)
 
 - Serializable isolation (SSI).

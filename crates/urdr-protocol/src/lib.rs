@@ -86,6 +86,10 @@ pub enum Message {
     DocumentData(v1::DocumentData),
     /// `FRAME_TYPE_RESOURCE_DONE`
     ResourceDone(v1::ResourceDone),
+    /// `FRAME_TYPE_COMPACT_DATABASE`
+    CompactDatabase(v1::CompactDatabase),
+    /// `FRAME_TYPE_DATABASE_COMPACTED`
+    DatabaseCompacted(v1::DatabaseCompacted),
     /// `FRAME_TYPE_CREATE_USER`
     CreateUser(v1::CreateUser),
     /// `FRAME_TYPE_DROP_USER`
@@ -140,6 +144,8 @@ impl Message {
             Message::DeleteDocument(_) => FrameType::DeleteDocument,
             Message::DocumentData(_) => FrameType::DocumentData,
             Message::ResourceDone(_) => FrameType::ResourceDone,
+            Message::CompactDatabase(_) => FrameType::CompactDatabase,
+            Message::DatabaseCompacted(_) => FrameType::DatabaseCompacted,
             Message::CreateUser(_) => FrameType::CreateUser,
             Message::DropUser(_) => FrameType::DropUser,
             Message::SetCredential(_) => FrameType::SetCredential,
@@ -182,6 +188,8 @@ impl Message {
             Message::DeleteDocument(m) => m.encode_raw(buf),
             Message::DocumentData(m) => m.encode_raw(buf),
             Message::ResourceDone(m) => m.encode_raw(buf),
+            Message::CompactDatabase(m) => m.encode_raw(buf),
+            Message::DatabaseCompacted(m) => m.encode_raw(buf),
             Message::CreateUser(m) => m.encode_raw(buf),
             Message::DropUser(m) => m.encode_raw(buf),
             Message::SetCredential(m) => m.encode_raw(buf),
@@ -222,6 +230,8 @@ impl Message {
             Message::DeleteDocument(m) => m.encoded_len(),
             Message::DocumentData(m) => m.encoded_len(),
             Message::ResourceDone(m) => m.encoded_len(),
+            Message::CompactDatabase(m) => m.encoded_len(),
+            Message::DatabaseCompacted(m) => m.encoded_len(),
             Message::CreateUser(m) => m.encoded_len(),
             Message::DropUser(m) => m.encoded_len(),
             Message::SetCredential(m) => m.encoded_len(),
@@ -296,6 +306,12 @@ impl Message {
             }
             FrameType::ResourceDone => {
                 Message::ResourceDone(v1::ResourceDone::decode(payload).map_err(bad)?)
+            }
+            FrameType::CompactDatabase => {
+                Message::CompactDatabase(v1::CompactDatabase::decode(payload).map_err(bad)?)
+            }
+            FrameType::DatabaseCompacted => {
+                Message::DatabaseCompacted(v1::DatabaseCompacted::decode(payload).map_err(bad)?)
             }
             FrameType::CreateUser => {
                 Message::CreateUser(v1::CreateUser::decode(payload).map_err(bad)?)

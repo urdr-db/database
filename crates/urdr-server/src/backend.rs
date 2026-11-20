@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use urdr_engine::{
-    CancelToken, Engine, EngineError, Grant, QueryRequest, ScramCredential, SerializedItem,
-    StoreMode, UserInfo,
+    CancelToken, CompactReport, Engine, EngineError, Grant, QueryRequest, ScramCredential,
+    SerializedItem, StoreMode, UserInfo,
 };
 
 /// Result items of a query, produced one at a time.
@@ -79,6 +79,8 @@ pub trait Backend: Send + Sync + 'static {
         path: &str,
     ) -> Result<Arc<[u8]>, EngineError>;
     fn delete_document(&self, user: &str, database: &str, path: &str) -> Result<(), EngineError>;
+    /// Compacts a database (decision 76).
+    fn compact_database(&self, user: &str, name: &str) -> Result<CompactReport, EngineError>;
     fn execute(
         &self,
         user: &str,
@@ -168,6 +170,10 @@ impl Backend for Engine {
 
     fn delete_document(&self, user: &str, database: &str, path: &str) -> Result<(), EngineError> {
         self.session(user).delete_document(database, path)
+    }
+
+    fn compact_database(&self, user: &str, name: &str) -> Result<CompactReport, EngineError> {
+        self.session(user).compact_database(name)
     }
 
     fn execute(

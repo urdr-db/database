@@ -48,6 +48,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod compact;
 mod error;
 mod import;
 mod keys;
@@ -58,8 +59,9 @@ mod run;
 mod vars;
 mod worker;
 
+pub use compact::CompactReport;
 pub use error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
-pub use import::ImportReport;
+pub use import::{COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportReport};
 pub use query::{
     CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest,
     SerializedItem, Value,

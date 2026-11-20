@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use urdr_client::{Client, ClientError, ConnectOptions, Grant, Holder, Privilege, Query, v1};
+use urdr_client::{
+    Client, ClientError, Compaction, ConnectOptions, Grant, Holder, Privilege, Query, v1,
+};
 use urdr_engine::{AccessControl, Engine, ScramCredential};
 use urdr_server::{Limits, Server, Shared, tls};
 
@@ -275,4 +277,38 @@ async fn import_does_not_follow_links() {
     let report = db.import(src.path(), "dict", "c").await.unwrap();
     assert_eq!(report.stored, 0);
     assert_eq!(report.skipped.len(), 2);
+}
+
+#[tokio::test]
+async fn compact_on_request_and_after_imports() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let root = src.path();
+    std::fs::write(root.join("1.xml"), "<r>one</r>").unwrap();
+
+    // Small: the default leaves the database as it is.
+    let report = db.import(root, "dict", "c").await.unwrap();
+    assert_eq!((report.stored, report.bytes), (1, 10));
+    assert!(report.compacted.is_none());
+    let report = db
+        .import_with(root, "dict", "c", Compaction::Always)
+        .await
+        .unwrap();
+    assert!(report.compacted.unwrap().records > 0);
+    let report = db
+        .import_with(root, "dict", "c", Compaction::Never)
+        .await
+        .unwrap();
+    assert!(report.compacted.is_none());
+
+    let r = db.compact_database("dict").await.unwrap();
+    assert!(r.records > 0 && r.bytes_after > 0, "{r:?}");
+    assert_eq!(
+        db.retrieve_document("dict", "c/1.xml").await.unwrap(),
+        b"<r>one</r>"
+    );
+    let e = db.compact_database("missing").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"), "{e:?}");
 }
