@@ -655,3 +655,39 @@ fn format_number() {
     assert_eq!(error("format-number(1, '0', 'nope')"), "err:FODF1280");
     assert_eq!(error("format-number(1, '0.0.0')"), "err:FODF1310");
 }
+
+#[test]
+fn parse_json() {
+    assert_eq!(
+        eval(
+            r#"let $m := parse-json('{"a": [1, true, null, "x"]}') return ($m?a?1, $m?a?2, $m?a?4)"#
+        ),
+        "1 true x"
+    );
+    assert_eq!(eval("parse-json('[]') instance of array(*)"), "true");
+    assert_eq!(eval("parse-json(())"), "");
+    // Option values are atomized.
+    assert_eq!(
+        eval(r#"parse-json('{"a": 1, "a": 2}', map { 'duplicates': <d>use-last</d> })?a"#),
+        "2"
+    );
+    // The fallback function replaces characters XML cannot hold.
+    assert_eq!(
+        eval(r#"parse-json('"a\u0000b"', map { 'fallback': function($e) { '[' || $e || ']' } })"#),
+        "a[\\u0000]b"
+    );
+    assert_eq!(eval(r#"parse-json('"a\u0000b"')"#), "a\u{FFFD}b");
+    assert_eq!(error("parse-json('[1,]')"), "err:FOJS0001");
+    assert_eq!(
+        error(r#"parse-json('{"a": 1, "a": 2}', map { 'duplicates': 'reject' })"#),
+        "err:FOJS0003"
+    );
+    assert_eq!(
+        error("parse-json('1', map { 'escape': true(), 'fallback': function($e) { $e } })"),
+        "err:FOJS0005"
+    );
+    assert_eq!(
+        error("parse-json('\"\\u0000\"', map { 'fallback': function($e) { error() } })"),
+        "err:FOER0000"
+    );
+}

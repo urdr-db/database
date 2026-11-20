@@ -1,0 +1,1 @@
+- `urdr-xq-functions`, `urdr-xq-exec`: `fn:parse-json` with all its options, including a `fallback` function (P1-03, P1-05).
