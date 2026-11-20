@@ -1,1 +1,2 @@
 - CI: time limits on every job, a 5-minute limit per test, and a memory cap on the QT3 run, so a runaway query or a hung test fails the job instead of stalling it and its cancellation.
+- CI: artifacts expire sooner (7 days for pull request QT3 reports and benchmark files, 90 for QT3 reports from `main`), and only `main` saves the Rust build cache.

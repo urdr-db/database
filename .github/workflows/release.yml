@@ -141,6 +141,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: binary-${{ matrix.target }}
+          retention-days: 14
           path: dist/*
           if-no-files-found: error
 
@@ -177,6 +178,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: docker-image
+          retention-days: 14
           path: urdr-image.tar.gz
           if-no-files-found: error
 
@@ -201,6 +203,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: npm-package
+          retention-days: 14
           path: dist/*.tgz
           if-no-files-found: error
 
