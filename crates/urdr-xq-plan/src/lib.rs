@@ -31,7 +31,8 @@
 //! Lowering covers paths, comparisons, variables (global and local), FLWOR
 //! expressions without window clauses, conditionals, quantifiers,
 //! arithmetic, sequence, set and node operators, type expressions,
-//! `switch`, `typeswitch` and `try`/`catch`. Everything else is reported
+//! `switch`, `typeswitch`, `try`/`catch`, function calls and items, maps,
+//! arrays and node constructors. Everything else is reported
 //! as [`PlanError::not_implemented`] (`urdr:NIMP0001`). Local variables get
 //! numbers unique within the plan ([`LocalVar`]).
 #![forbid(unsafe_code)]
@@ -454,6 +455,88 @@ pub enum OpKind {
         /// The arguments.
         args: Vec<Op>,
     },
+    /// A direct or computed element constructor.
+    ElementConstructor {
+        /// The element name.
+        name: NodeName,
+        /// Namespace declaration attributes of a direct constructor, as
+        /// `(prefix, uri)`; the prefix is empty for the default namespace.
+        namespaces: Vec<(Arc<str>, Arc<str>)>,
+        /// The content: each operand is one enclosed expression or one run
+        /// of literal text. Atomic values are joined with spaces only
+        /// within one operand.
+        content: Vec<Op>,
+        /// The `copy-namespaces` mode for copied nodes.
+        copy: CopyNamespaces,
+    },
+    /// A direct or computed attribute constructor. The value is the
+    /// concatenation of the parts, each atomized and joined with spaces.
+    AttributeConstructor {
+        /// The attribute name.
+        name: NodeName,
+        /// The value parts.
+        value: Vec<Op>,
+    },
+    /// `document { e }`.
+    DocumentConstructor {
+        /// The content.
+        content: Box<Op>,
+        /// The `copy-namespaces` mode for copied nodes.
+        copy: CopyNamespaces,
+    },
+    /// `text { e }`.
+    TextConstructor(Box<Op>),
+    /// A direct or computed comment constructor.
+    CommentConstructor(Box<Op>),
+    /// A direct or computed processing-instruction constructor.
+    PiConstructor {
+        /// The target: a static name or an expression.
+        target: NodeName,
+        /// The content.
+        value: Box<Op>,
+    },
+    /// `namespace prefix { uri }`.
+    NamespaceConstructor {
+        /// The prefix: a static name (empty for the default namespace) or
+        /// an expression.
+        prefix: NodeName,
+        /// The namespace URI.
+        uri: Box<Op>,
+    },
+}
+
+/// The name of a constructed node.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NodeName {
+    /// A name known statically.
+    Static(urdr_xdm::QName),
+    /// A name computed at run time. A string is a lexical QName, resolved
+    /// against the statically known namespaces at the constructor.
+    Computed {
+        /// Gives the name.
+        expr: Box<Op>,
+        /// The statically known namespaces as `(prefix, uri)`. An entry
+        /// with an empty prefix is the default namespace for the name.
+        namespaces: Arc<[(Arc<str>, Arc<str>)]>,
+    },
+}
+
+/// The `copy-namespaces` mode of the prolog (XQuery 3.1, section 4.10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CopyNamespaces {
+    /// `preserve` (the default) rather than `no-preserve`.
+    pub preserve: bool,
+    /// `inherit` (the default) rather than `no-inherit`.
+    pub inherit: bool,
+}
+
+impl Default for CopyNamespaces {
+    fn default() -> Self {
+        Self {
+            preserve: true,
+            inherit: true,
+        }
+    }
 }
 
 /// The key of a lookup.

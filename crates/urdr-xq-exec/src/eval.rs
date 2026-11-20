@@ -397,6 +397,17 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
         OpKind::DynamicCall { function, args } => {
             result(crate::functions::dynamic_call(function, args, &cx, span))
         }
+        OpKind::ElementConstructor { .. }
+        | OpKind::AttributeConstructor { .. }
+        | OpKind::DocumentConstructor { .. }
+        | OpKind::TextConstructor(_)
+        | OpKind::CommentConstructor(_)
+        | OpKind::PiConstructor { .. }
+        | OpKind::NamespaceConstructor { .. } => match crate::construct::construct(op, &cx) {
+            Ok(Some(node)) => one(node),
+            Ok(None) => empty(),
+            Err(e) => fail(e),
+        },
         OpKind::Root => match context_node(cx.focus.as_ref(), span) {
             Ok(n) => {
                 let root = n.root();

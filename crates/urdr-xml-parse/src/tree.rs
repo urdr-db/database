@@ -281,6 +281,9 @@ pub struct TreeBuilder {
     names: HashMap<(Option<String>, Option<String>, String), QName>,
     document_uri: Option<Arc<str>>,
     base_uri: Option<Arc<str>>,
+    /// Built with [`TreeBuilder::fragment`]: no implicit document node, and
+    /// text at the top of a document is kept.
+    fragment: bool,
 }
 
 impl Default for TreeBuilder {
@@ -308,7 +311,197 @@ impl TreeBuilder {
             names: HashMap::new(),
             document_uri: None,
             base_uri: None,
+            fragment: false,
         }
+    }
+
+    /// A builder for one constructed node of any kind (XQuery node
+    /// constructors): the first node added becomes the root of the tree,
+    /// and there is no implicit document node. Build it with
+    /// [`start_document`](Self::start_document),
+    /// [`start_element`](Self::start_element), [`attribute`](Self::attribute),
+    /// [`text`](Self::text), [`comment`](Self::comment),
+    /// [`processing_instruction`](Self::processing_instruction),
+    /// [`namespace`](Self::namespace) and [`end`](Self::end).
+    #[must_use]
+    pub fn fragment() -> Self {
+        Self {
+            nodes: Vec::new(),
+            open: Vec::new(),
+            last_child: Vec::new(),
+            fragment: true,
+            ..Self::new()
+        }
+    }
+
+    /// Sets the base URI without a document URI.
+    #[must_use]
+    pub fn with_base_uri(mut self, uri: Option<&str>) -> Self {
+        self.base_uri = uri.map(Arc::from);
+        self
+    }
+
+    /// Opens a document node, which must be the root.
+    ///
+    /// # Errors
+    /// [`ErrorKind::WellFormedness`] if the tree already has a node.
+    pub fn start_document(&mut self) -> Result<(), XmlError> {
+        let index = self.add_child(Node::new(NodeKind::Document, NONE))?;
+        self.open.push(index);
+        self.last_child.push(NONE);
+        Ok(())
+    }
+
+    /// Opens an element with its namespace declarations as
+    /// `(prefix, uri)`; an empty prefix is the default namespace and an
+    /// empty URI undeclares it.
+    ///
+    /// # Errors
+    /// [`ErrorKind::WellFormedness`] for a second root, or
+    /// [`ErrorKind::Limit`] for too many nodes.
+    pub fn start_element(
+        &mut self,
+        name: QName,
+        namespaces: Vec<(Arc<str>, Arc<str>)>,
+    ) -> Result<(), XmlError> {
+        self.flush_text()?;
+        let mut node = Node::new(NodeKind::Element, NONE);
+        node.name = Some(name);
+        if !namespaces.is_empty() {
+            node.namespaces = Some(namespaces.into_boxed_slice());
+        }
+        let index = self.add_child(node)?;
+        self.open.push(index);
+        self.last_child.push(NONE);
+        Ok(())
+    }
+
+    /// Adds an attribute to the element just opened, before its children;
+    /// with no open element, the attribute is the root.
+    ///
+    /// # Errors
+    /// [`ErrorKind::WellFormedness`] after a child of the element, or
+    /// [`ErrorKind::Limit`] for too many nodes.
+    pub fn attribute(&mut self, name: QName, value: &str) -> Result<(), XmlError> {
+        let mut a = Node::new(NodeKind::Attribute, NONE);
+        a.name = Some(name);
+        a.value = Some(Arc::from(value));
+        self.leaf_attribute(a)
+    }
+
+    /// Adds a namespace node: to the element just opened as a declaration,
+    /// or as the root.
+    ///
+    /// # Errors
+    /// [`ErrorKind::WellFormedness`] after a child of the element, or
+    /// [`ErrorKind::Limit`] for too many nodes.
+    pub fn namespace(&mut self, prefix: &str, uri: &str) -> Result<(), XmlError> {
+        let Some(&element) = self.open.last() else {
+            let mut n = Node::new(NodeKind::Namespace, NONE);
+            n.name = (!prefix.is_empty()).then(|| QName::local(prefix));
+            n.value = Some(Arc::from(uri));
+            return self.add_child(n).map(|_| ());
+        };
+        self.check_no_children(element)?;
+        let Some(e) = self.nodes.get_mut(element as usize) else {
+            return Err(too_large());
+        };
+        let mut list: Vec<Binding> = e.namespaces.take().map(Vec::from).unwrap_or_default();
+        list.retain(|(p, _)| &**p != prefix);
+        list.push((Arc::from(prefix), Arc::from(uri)));
+        e.namespaces = Some(list.into_boxed_slice());
+        Ok(())
+    }
+
+    fn check_no_children(&self, element: u32) -> Result<(), XmlError> {
+        let has_children = !self.text.is_empty()
+            || self.last_child.last().is_some_and(|c| *c != NONE)
+            || self.nodes.get(element as usize).map(|e| e.kind) != Some(NodeKind::Element);
+        if has_children {
+            return Err(XmlError::new(
+                ErrorKind::WellFormedness,
+                "attributes must come before the children of an element",
+            ));
+        }
+        Ok(())
+    }
+
+    fn leaf_attribute(&mut self, mut a: Node) -> Result<(), XmlError> {
+        let Some(&element) = self.open.last() else {
+            return self.add_child(a).map(|_| ());
+        };
+        self.check_no_children(element)?;
+        a.parent = element;
+        let index = self.push(a)?;
+        if let Some(n) = self.nodes.get_mut(index as usize) {
+            n.last_descendant = index;
+        }
+        let mut prev = self
+            .nodes
+            .get(element as usize)
+            .map_or(NONE, |e| e.first_attribute);
+        if prev == NONE {
+            if let Some(e) = self.nodes.get_mut(element as usize) {
+                e.first_attribute = index;
+            }
+        } else {
+            while let Some(next) = self.nodes.get(prev as usize).map(|n| n.next)
+                && next != NONE
+            {
+                prev = next;
+            }
+            if let Some(p) = self.nodes.get_mut(prev as usize) {
+                p.next = index;
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds character data; adjacent text is merged into one node, and
+    /// empty text makes none.
+    pub fn text(&mut self, text: &str) {
+        self.text.push_str(text);
+    }
+
+    /// Adds a text node even when `text` is empty: for a root text node.
+    ///
+    /// # Errors
+    /// [`ErrorKind::WellFormedness`] if the tree already has a root.
+    pub fn text_root(&mut self, text: &str) -> Result<(), XmlError> {
+        let mut node = Node::new(NodeKind::Text, NONE);
+        node.value = Some(Arc::from(text));
+        self.add_child(node).map(|_| ())
+    }
+
+    /// Adds a comment.
+    ///
+    /// # Errors
+    /// [`ErrorKind::WellFormedness`] for a second root, or
+    /// [`ErrorKind::Limit`] for too many nodes.
+    pub fn comment(&mut self, text: &str) -> Result<(), XmlError> {
+        self.event(Event::Comment(text.to_owned()))
+    }
+
+    /// Adds a processing instruction.
+    ///
+    /// # Errors
+    /// [`ErrorKind::WellFormedness`] for a second root, or
+    /// [`ErrorKind::Limit`] for too many nodes.
+    pub fn processing_instruction(&mut self, target: &str, data: &str) -> Result<(), XmlError> {
+        self.event(Event::ProcessingInstruction {
+            target: target.to_owned(),
+            data: data.to_owned(),
+        })
+    }
+
+    /// Closes the innermost open element or document node.
+    ///
+    /// # Errors
+    /// [`ErrorKind::Limit`] if pending text would exceed the node limit.
+    pub fn end(&mut self) -> Result<(), XmlError> {
+        self.flush_text()?;
+        self.close();
+        Ok(())
     }
 
     /// Sets the document URI, which is also the base URI.
@@ -338,7 +531,13 @@ impl TreeBuilder {
 
     /// Adds a child to the innermost open node.
     fn add_child(&mut self, mut node: Node) -> Result<u32, XmlError> {
-        let parent = *self.open.last().ok_or_else(too_large)?;
+        let parent = self.open.last().copied().unwrap_or(NONE);
+        if parent == NONE && !self.nodes.is_empty() {
+            return Err(XmlError::new(
+                ErrorKind::WellFormedness,
+                "a constructed tree has one root",
+            ));
+        }
         node.parent = parent;
         node.last_descendant = NONE;
         let index = self.push(node)?;
@@ -363,7 +562,7 @@ impl TreeBuilder {
         if self.text.is_empty() {
             return Ok(());
         }
-        if self.open.len() == 1 {
+        if self.open.len() == 1 && !self.fragment {
             // Whitespace outside the document element is not part of XDM.
             self.text.clear();
             return Ok(());
@@ -577,6 +776,52 @@ mod tests {
             Some("file:///doc.xml")
         );
         assert_eq!(t.document_uri(a.key()), None);
+    }
+
+    #[test]
+    fn fragments() {
+        let mut b = TreeBuilder::fragment();
+        b.start_element(QName::local("a"), vec![(Arc::from("p"), Arc::from("u"))])
+            .unwrap();
+        b.attribute(QName::local("x"), "1").unwrap();
+        b.namespace("q", "v").unwrap();
+        b.text("t");
+        b.text("u");
+        b.start_element(QName::new(Some("u"), Some("p"), "b"), Vec::new())
+            .unwrap();
+        b.end().unwrap();
+        b.comment("c").unwrap();
+        // Attributes come before children.
+        assert!(b.attribute(QName::local("y"), "2").is_err());
+        b.end().unwrap();
+        // One root only.
+        assert!(b.comment("d").is_err());
+        let t = b.finish().unwrap();
+        let a = t.root_handle();
+        assert_eq!(a.kind(), NodeKind::Element);
+        assert_eq!(a.parent(), None);
+        assert_eq!(a.attributes().count(), 1);
+        let kinds: Vec<_> = a.children().map(|n| n.kind()).collect();
+        assert_eq!(
+            kinds,
+            [NodeKind::Text, NodeKind::Element, NodeKind::Comment]
+        );
+        assert_eq!(a.string_value(), "tu");
+        let ns = t.in_scope_namespaces(a.key());
+        assert!(ns.iter().any(|(p, u)| &**p == "q" && &**u == "v"));
+
+        // A text node may be the root, even an empty one.
+        let mut b = TreeBuilder::fragment();
+        b.text_root("").unwrap();
+        let t = b.finish().unwrap();
+        assert_eq!(t.root_handle().kind(), NodeKind::Text);
+
+        // A document keeps text at its top level.
+        let mut b = TreeBuilder::fragment();
+        b.start_document().unwrap();
+        b.text("x");
+        b.end().unwrap();
+        assert_eq!(b.finish().unwrap().root_handle().string_value(), "x");
     }
 
     #[test]

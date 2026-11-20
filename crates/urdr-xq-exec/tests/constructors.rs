@@ -1,0 +1,163 @@
+//! Node constructors (P1-03): direct and computed constructors, content
+//! rules, copying and namespaces.
+#![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+use urdr_xml_serialize::{Method, Params, serialize};
+use urdr_xq_analyze::{NoModules, StaticContext, analyze_query};
+use urdr_xq_exec::{DynamicContext, DynamicError, evaluate_to_sequence};
+use urdr_xq_plan::lower;
+use urdr_xq_syntax::{Language, Version};
+
+fn run(q: &str) -> Result<String, DynamicError> {
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    let plan = lower(&analyze_query(q, &ctx, &NoModules).unwrap()).map_err(DynamicError::from)?;
+    let seq = evaluate_to_sequence(&plan, &DynamicContext::default())?;
+    let mut params = Params::for_method(Method::Xml);
+    params.omit_xml_declaration = true;
+    Ok(serialize(&seq, &params).unwrap())
+}
+
+/// The query's result serialized as XML.
+fn xml(q: &str) -> String {
+    run(q).unwrap_or_else(|e| panic!("{q}: {e}"))
+}
+
+/// The error code a query raises.
+fn error(q: &str) -> String {
+    match run(q) {
+        Ok(v) => panic!("{q} returned {v}"),
+        Err(e) => e.prefixed_code(),
+    }
+}
+
+#[test]
+fn direct_elements() {
+    assert_eq!(xml("<a/>"), "<a/>");
+    assert_eq!(
+        xml("<a x='1' y=\"{1 + 1}\">t<b>{1, 2}</b>{'u'}<!--c--><?p d?></a>"),
+        "<a x=\"1\" y=\"2\">t<b>1 2</b>u<!--c--><?p d?></a>"
+    );
+    // Atomic values are joined with spaces within one enclosed expression
+    // only.
+    assert_eq!(xml("<a>{1}{2}</a>"), "<a>12</a>");
+    assert_eq!(xml("<a x='{1, 2}-{3}'/>"), "<a x=\"1 2-3\"/>");
+    assert_eq!(xml("<a>&lt;&#x41;<![CDATA[<]]></a>"), "<a>&lt;A&lt;</a>");
+}
+
+#[test]
+fn boundary_whitespace() {
+    assert_eq!(xml("<a>  <b/>  {1}  </a>"), "<a><b/>1</a>");
+    assert_eq!(xml("<a> x <b/></a>"), "<a> x <b/></a>");
+    assert_eq!(xml("<a>&#x20;</a>"), "<a> </a>");
+    assert_eq!(
+        xml("declare boundary-space preserve; <a> <b/> </a>"),
+        "<a> <b/> </a>"
+    );
+}
+
+#[test]
+fn content_is_copied() {
+    // Nodes from enclosed expressions are copied: a new identity, and
+    // document nodes give their children.
+    assert_eq!(
+        error("let $b := <b c='1'>x</b> return <a>{$b, $b/@c}</a>"),
+        "err:XQTY0024"
+    );
+    assert_eq!(
+        xml("let $b := <b c='1'>x</b> return <a>{$b/@c, $b}</a>"),
+        "<a c=\"1\"><b c=\"1\">x</b></a>"
+    );
+    assert_eq!(xml("let $b := <b/> return (<a>{$b}</a>/b is $b)"), "false");
+    assert_eq!(xml("<a>{document { <b/>, 'x' }}</a>"), "<a><b/>x</a>");
+    assert_eq!(xml("<a>{[1, 2], 3}</a>"), "<a>1 2 3</a>");
+}
+
+#[test]
+fn content_errors() {
+    assert_eq!(error("<a>x{attribute b {1}}</a>"), "err:XQTY0024");
+    assert_eq!(
+        error("<a>{attribute b {1}, attribute b {2}}</a>"),
+        "err:XQDY0025"
+    );
+    assert_eq!(error("<a>{map {}}</a>"), "err:XQTY0105");
+    assert_eq!(error("document { attribute b {1} }"), "err:XPTY0004");
+}
+
+#[test]
+fn computed_constructors() {
+    assert_eq!(
+        xml("element a { attribute b { 1 }, 'x' }"),
+        "<a b=\"1\">x</a>"
+    );
+    assert_eq!(xml("element { 'a' } { }"), "<a/>");
+    assert_eq!(
+        xml("element { QName('u', 'p:a') } { }"),
+        "<p:a xmlns:p=\"u\"/>"
+    );
+    assert_eq!(xml("document { <a/> }"), "<a/>");
+    assert_eq!(xml("<a>{text { 'x', 1 }}</a>"), "<a>x 1</a>");
+    assert_eq!(xml("text { () }"), "");
+    assert_eq!(xml("string(text { 'x' })"), "x");
+    assert_eq!(xml("<a>{comment { 'c' }}</a>"), "<a><!--c--></a>");
+    assert_eq!(
+        xml("<a>{processing-instruction { 'p' } { '  d' }}</a>"),
+        "<a><?p d?></a>"
+    );
+    assert_eq!(xml("name(attribute { 'b' } { })"), "b");
+    assert_eq!(xml("local-name(processing-instruction p { })"), "p");
+}
+
+#[test]
+fn computed_constructor_errors() {
+    assert_eq!(error("element { 'a b' } { }"), "err:XQDY0074");
+    assert_eq!(error("element { 'q:a' } { }"), "err:XQDY0074");
+    assert_eq!(error("element { 1 } { }"), "err:XPTY0004");
+    assert_eq!(error("element { () } { }"), "err:XPTY0004");
+    assert_eq!(error("element { 'xmlns:a' } { }"), "err:XQDY0074");
+    assert_eq!(error("attribute { 'xmlns' } { }"), "err:XQDY0044");
+    assert_eq!(error("comment { 'a--b' }"), "err:XQDY0072");
+    assert_eq!(error("comment { 'a-' }"), "err:XQDY0072");
+    assert_eq!(
+        error("processing-instruction { 'xml' } { }"),
+        "err:XQDY0064"
+    );
+    assert_eq!(error("processing-instruction { '1' } { }"), "err:XQDY0041");
+    assert_eq!(error("processing-instruction p { '?>' }"), "err:XQDY0026");
+    assert_eq!(error("namespace xmlns { 'u' }"), "err:XQDY0101");
+}
+
+#[test]
+fn namespaces() {
+    assert_eq!(
+        xml("<p:a xmlns:p='u'><p:b/></p:a>"),
+        "<p:a xmlns:p=\"u\"><p:b/></p:a>"
+    );
+    assert_eq!(xml("<a xmlns='u'><b/></a>/*:b/namespace-uri()"), "u");
+    assert_eq!(
+        xml("declare namespace p = 'u'; <a>{attribute p:x {1}}</a>"),
+        "<a xmlns:p=\"u\" p:x=\"1\"/>"
+    );
+    assert_eq!(
+        xml("element a { namespace p { 'u' }, <p:b xmlns:p='u'/> }"),
+        "<a xmlns:p=\"u\"><p:b/></a>"
+    );
+    assert_eq!(
+        xml("declare namespace p = 'u'; element { 'p:a' } { }"),
+        "<p:a xmlns:p=\"u\"/>"
+    );
+    // Copied elements keep the namespaces in scope where they came from.
+    assert_eq!(
+        xml("let $b := <b xmlns:q='v'/> return <a>{$b}</a>"),
+        "<a><b xmlns:q=\"v\"/></a>"
+    );
+    assert_eq!(
+        xml("declare copy-namespaces no-preserve, inherit; \
+             let $b := <b xmlns:q='v'/> return <a>{$b}</a>"),
+        "<a><b/></a>"
+    );
+    // An element in no namespace below a default namespace undeclares it.
+    assert_eq!(
+        xml("<a xmlns='u'>{element { QName('', 'b') } { }}</a>"),
+        "<a xmlns=\"u\"><b xmlns=\"\"/></a>"
+    );
+}
