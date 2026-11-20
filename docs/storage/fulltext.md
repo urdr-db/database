@@ -1,6 +1,6 @@
 # Full-text index layout (`urdr-fulltext`, FT-02)
 
-The full-text indexes of a database share four versioned B+trees
+The full-text indexes of a database share five versioned B+trees
 (decision 66). Every key starts with the index ID (8 bytes, big-endian),
 so one index's entries are one key range. What the index does is
 described in [`docs/query/full-text.md`](../query/full-text.md).
@@ -33,6 +33,30 @@ are kept short because most records are small: in the dictionary
 benchmark four records in five hold under 16 bytes, so the key and the
 page slot are most of a record's size.
 
+## `ft.shared`: packed postings
+
+Records of the postings tree are per document, so storing two documents
+never writes the same record, but most are tiny. Before compaction the
+catalog packs every term's postings, of all documents, into shared
+records (`Catalog::pack_fulltext`, decision `fulltext-shared-records`);
+the server runs it before every compaction.
+
+- **Key:** index ID and term as in `ft.post` · then the document, unit
+  and position of the *last* position in the record (each written like
+  the IDs). The record holding a document is therefore the first whose
+  key is at or after that document.
+- **Value:** groups, one per document: the document (its ID in the
+  record's first group, the gap from the previous group's after), the
+  number of pieces (varint), and the pieces as in `ft.post` (unit number
+  or gap, number of positions, position gaps). A document whose postings
+  do not fit continues in the next record.
+
+Searches read both trees for a term. Packing replaces a term's records
+in both trees by new shared records, in batches of terms per
+transaction. Removing a document deletes its own records; for a term
+whose first record of the document is missing, the document was packed,
+and the shared records holding it are rewritten without it.
+
 ## `ft.units`: unit lengths
 
 - **Key:** index ID (8, big-endian) · document ID (8, big-endian); a
@@ -64,4 +88,5 @@ index when it differs.
 A document's entries are computed again from the document and their keys
 deleted; reading text gives the same terms for one definition and one set
 of versions, and any version change rebuilds the index first. The
-`ft.stats` record says whether the document was indexed at all.
+`ft.stats` record says whether the document was indexed at all. Packed
+postings are taken out of their shared records as described above.

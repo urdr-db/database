@@ -95,7 +95,7 @@ An import that stored 16 MB of XML or more then compacts the database, if the us
 
 ## Compacting a database
 
-A database file grows as data is loaded and changed, and it does not shrink by itself: space freed by deletes and old versions is reused, but the file keeps its length, and pages filled in random order stay partly empty. `urdr compact` copies a database, packed, into fresh files that replace the old ones (decision 77), like `VACUUM` in SQLite or PostgreSQL:
+A database file grows as data is loaded and changed, and it does not shrink by itself: space freed by deletes and old versions is reused, but the file keeps its length, and pages filled in random order stay partly empty. `urdr compact` copies a database, packed, into fresh files that replace the old ones (decision 77), like `VACUUM` in SQLite or PostgreSQL. Before the copy it packs full-text postings into records shared by many documents (decision `fulltext-shared-records`):
 
 ```sh
 URDR_PASSWORD=... urdr compact --ca server.crt dict

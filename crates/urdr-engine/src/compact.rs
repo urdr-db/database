@@ -35,10 +35,16 @@ impl Resources {
         let worker = self.worker(name)?;
         let file = worker.dir().join(DATA_FILE);
         let size = || std::fs::metadata(&file).map_or(0, |m| m.len());
-        // Pages reach the data file at a checkpoint; until then they live
-        // in the log, so the size before is taken after one.
+        // Full-text postings move into shared records first, so the copy
+        // holds them packed (decision `fulltext-shared-records`). Pages
+        // reach the data file at a checkpoint; until then they live in the
+        // log, so the size before is taken after one.
         worker.call(|ctx| {
             Box::pin(async move {
+                ctx.catalog
+                    .pack_fulltext()
+                    .await
+                    .map_err(|e| storage_error(e.to_string()))?;
                 ctx.db
                     .checkpoint()
                     .await

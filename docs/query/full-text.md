@@ -136,6 +136,13 @@ like a single rarer word. Ties keep document order.
 its first matching word, starting at a word, and marks every matching word
 in it (`FullTextHandle::highlight_terms` lists them for a query).
 
+**Packing.** A new document's postings are kept in records of its own, so
+loading documents in parallel never conflicts. Before compacting, the
+server packs every word's postings of all documents into shared records
+(decision `fulltext-shared-records`), which takes the dictionary's index
+from 0.80× to 0.35× the XML. After that, two transactions that change
+different documents with words in common may conflict, and one retries.
+
 **Versions.** The index records `FOLD_VERSION`, `ANALYZER_VERSION` and
 its layout version; when the catalog opens a database built with others,
 it rebuilds every full-text index in one transaction.

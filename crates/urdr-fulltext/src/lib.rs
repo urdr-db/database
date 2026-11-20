@@ -12,6 +12,7 @@
 pub mod analysis;
 mod def;
 mod index;
+mod shared;
 mod unit;
 
 pub use analysis::{
