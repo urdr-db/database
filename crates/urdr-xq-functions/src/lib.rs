@@ -14,5 +14,6 @@
 pub mod builtins;
 pub mod ops;
 pub mod signatures;
+mod temporal;
 
 pub use signatures::{BuiltinFunction, Namespace, lookup};

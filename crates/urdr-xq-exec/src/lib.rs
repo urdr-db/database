@@ -120,8 +120,13 @@ pub struct DynamicContext {
     /// The initial context item, such as a document node; `None` leaves it
     /// absent (`XPDY0002` if the query uses it).
     pub context_item: Option<Item>,
-    /// The implicit timezone, in minutes east of UTC.
+    /// The implicit timezone, in minutes east of UTC. The default, 0, is
+    /// UTC (decision `implicit-timezone`).
     pub implicit_timezone: i16,
+    /// The current date and time that `fn:current-dateTime` and its
+    /// relatives return. `None` reads the system clock once when the
+    /// query starts. Either way the value is the same for the whole query.
+    pub current_datetime: Option<urdr_xdm::DateTime>,
     /// Values of external variables, supplied by the host. An external
     /// variable with no entry here takes its default value, or raises
     /// `XPDY0002` if it has none.

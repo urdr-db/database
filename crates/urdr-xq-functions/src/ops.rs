@@ -7,12 +7,13 @@
 //! the order integer, decimal, float, double; integer subtypes give
 //! `xs:integer`.
 //!
-//! Arithmetic on dates, times and durations arrives with the date and time
-//! functions (P1-05 c) and raises `urdr:NIMP0001` until then.
+//! Arithmetic on dates, times and durations lives in `temporal`.
 
 use num_bigint::BigInt;
 use urdr_xdm::{AtomicType, AtomicValue, Decimal, Integer, Payload, XdmError, XdmResult};
 use urdr_xsd_types::{NoPrefixes, cast};
+
+use crate::temporal;
 
 /// An arithmetic operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -134,26 +135,36 @@ fn div_by_zero() -> XdmError {
     XdmError::new("FOAR0001", "division by zero")
 }
 
-fn is_temporal(v: &AtomicValue) -> bool {
-    matches!(v.payload(), Payload::Duration(_) | Payload::DateTime(_))
+/// `a op b` for single atomic operands, with dates and times that have
+/// no timezone taken to be in UTC. See [`arithmetic_with_timezone`].
+///
+/// # Errors
+/// As [`arithmetic_with_timezone`].
+pub fn arithmetic(op: ArithOp, a: &AtomicValue, b: &AtomicValue) -> XdmResult<AtomicValue> {
+    arithmetic_with_timezone(op, a, b, 0)
 }
 
-/// `a op b` for single atomic operands.
+/// `a op b` for single atomic operands. Dates and times without a
+/// timezone take `implicit_timezone` (minutes east of UTC) when one is
+/// subtracted from another.
 ///
 /// # Errors
 /// `XPTY0004` for operand types the operator does not accept, `FOAR0001`
 /// for division by zero, `FOAR0002` for an `idiv` of NaN or infinity or a
-/// result out of range, and `urdr:NIMP0001` (code `NIMP0001`) for date,
-/// time and duration arithmetic.
-pub fn arithmetic(op: ArithOp, a: &AtomicValue, b: &AtomicValue) -> XdmResult<AtomicValue> {
+/// result out of range, `FODT0001` and `FODT0002` for dates and durations
+/// out of range, and `FOCA0005` for a duration multiplied or divided by
+/// NaN.
+pub fn arithmetic_with_timezone(
+    op: ArithOp,
+    a: &AtomicValue,
+    b: &AtomicValue,
+    implicit_timezone: i16,
+) -> XdmResult<AtomicValue> {
     let a = untyped_to_double(a)?;
     let b = untyped_to_double(b)?;
     let (Some(x), Some(y)) = (Num::of(&a), Num::of(&b)) else {
-        if is_temporal(&a) || is_temporal(&b) {
-            return Err(XdmError::new(
-                "NIMP0001",
-                "arithmetic on dates, times and durations is not implemented yet",
-            ));
+        if temporal::is_temporal(&a) || temporal::is_temporal(&b) {
+            return temporal::arithmetic(op, &a, &b, implicit_timezone);
         }
         return Err(type_error(op, &a, &b));
     };
@@ -195,7 +206,7 @@ fn integer_op(op: ArithOp, a: &Integer, b: &Integer) -> XdmResult<AtomicValue> {
 
 /// `a / b` as a decimal: exact when it terminates, otherwise truncated
 /// after [`DIVISION_DIGITS`] more digits than the operands have.
-fn decimal_div(a: &Decimal, b: &Decimal) -> XdmResult<Decimal> {
+pub(crate) fn decimal_div(a: &Decimal, b: &Decimal) -> XdmResult<Decimal> {
     if b.signum() == 0 {
         return Err(div_by_zero());
     }
@@ -274,17 +285,10 @@ fn double_op(op: ArithOp, a: f64, b: f64) -> XdmResult<AtomicValue> {
 /// type.
 ///
 /// # Errors
-/// `XPTY0004` for a value that is not a number, and `urdr:NIMP0001` for a
-/// duration.
+/// `XPTY0004` for a value that is not a number, durations included.
 pub fn unary(negate: bool, v: &AtomicValue) -> XdmResult<AtomicValue> {
     let v = untyped_to_double(v)?;
     let Some(n) = Num::of(&v) else {
-        if is_temporal(&v) {
-            return Err(XdmError::new(
-                "NIMP0001",
-                "unary minus on durations is not implemented yet",
-            ));
-        }
         return Err(XdmError::new(
             "XPTY0004",
             format!(
