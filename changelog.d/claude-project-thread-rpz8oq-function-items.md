@@ -1,0 +1,3 @@
+- `urdr-xq-plan`, `urdr-xq-exec`: declared functions (with recursion limited by `DynamicContext::max_call_depth`, `urdr:LIMT0002`), inline functions that close over local variables, named function references, dynamic calls of functions, maps and arrays, and the higher-order built-ins `for-each`, `filter`, `fold-left`, `fold-right`, `for-each-pair`, `sort`, `apply`, `function-lookup`, `function-name` and `function-arity` (P1-03, P1-05).
+- `urdr-xq-functions`: `fn:QName`.
+- `urdr-xq-exec`: `order by` and `fn:sort` report keys that cannot all be compared as `XPTY0004` instead of panicking.
