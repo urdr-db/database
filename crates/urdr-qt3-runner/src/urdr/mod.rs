@@ -436,6 +436,9 @@ fn parse_fragment(text: &str) -> Result<NodeHandle, String> {
         Some(rest) => rest.split_once("?>").map_or("", |(_, r)| r),
         None => text,
     };
+    // Whitespace around the fragment is layout in the catalog (an expected
+    // result indented inside its CDATA section), not part of the value.
+    let text = text.trim_matches([' ', '\t', '\n', '\r']);
     let wrapped = format!("<urdr-fragment>{text}</urdr-fragment>");
     let tree = parse_tree(wrapped.as_bytes(), ParseOptions::default())
         .map_err(|e| format!("not well-formed: {e}"))?;

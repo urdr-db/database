@@ -16,6 +16,7 @@ num-bigint = "0.4"
 num-traits = "0.2"
 urdr-collation = { path = "../urdr-collation" }
 urdr-xdm = { path = "../urdr-xdm" }
+urdr-xml-parse = { path = "../urdr-xml-parse" }
 urdr-xsd-regex = { path = "../urdr-xsd-regex" }
 urdr-xml-serialize = { path = "../urdr-xml-serialize" }
 urdr-xsd-types = { path = "../urdr-xsd-types" }

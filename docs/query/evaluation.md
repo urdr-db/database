@@ -131,7 +131,14 @@ Filter
 The engine then looks the path and value up across every document of the
 collection, reads only the documents with hits, and hands the evaluator
 the found nodes through `IndexResults::scan_source` (decision
-`collection-reads`). A call that is not the start of such a scan, such as
+`collection-reads`). When every axis step in the query goes down
+(child, descendant, attribute, self), and the query has no `/` root
+expression, no function items or user functions, and no call of a
+function that reaches the root, the ancestors or the whole document
+(`fn:root`, `fn:id`, `fn:lang`, `fn:path` and a few more), a document
+read only for scan hits is read in part: each hit's subtree and its
+ancestors with their attributes (`NodeStore::read_partial`, decision
+`partial-reads`). A call that is not the start of such a scan, such as
 `count(collection("dictdb/dict"))`, needs its documents whole: the
 engine reads them all before the query, and refuses with `urdr:LIMT0001`
 if they would not fit in the query's memory limit. `document_calls`
@@ -336,6 +343,16 @@ nesting deeper than 1000 levels is rejected (`FOJS0001`). Numbers become
 becomes U+FFFD, or what the `fallback` option returns for its escape; the
 evaluator handles calls with a `fallback`, because it calls the function
 item. Option values are atomized, so `<d>use-last</d>` is accepted.
+
+`fn:json-to-xml` and `fn:xml-to-json` live in `urdr-xq-functions`
+(`builtins::json_to_xml`, `builtins::xml_to_json`) and use the same
+parser. `json-to-xml` builds a document in the
+`http://www.w3.org/2005/xpath-functions` namespace, keeping numbers as
+written; `validate: true()` raises `FOJS0004`, since Urdr is not
+schema-aware. `xml-to-json` checks the representation (`FOJS0006`) and
+the escapes of `escaped` strings and keys (`FOJS0007`); with
+`indent: true()` it starts each member on a new line, indented by two
+spaces.
 
 `lower_in` lowers a module whose static context declares namespaces
 beyond the prolog (a host's or a test environment's): lowering needs them
