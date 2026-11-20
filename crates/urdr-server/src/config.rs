@@ -286,12 +286,16 @@ mod tests {
     #[test]
     fn the_file_then_flags_win() {
         let dir = tempfile::tempdir().unwrap();
+        // An absolute path on every platform; `/etc/…` has no drive on
+        // Windows, so it would be relative to the data directory's drive.
+        let key = dir.path().join("elsewhere").join("a.key");
         std::fs::write(
             dir.path().join(FILE_NAME),
-            r#"
+            format!(
+                r#"
 listen = "0.0.0.0:9000"
 cert = "certs/a.pem"
-key = "/etc/urdr/a.key"
+key = '{}'
 
 [limits]
 query_memory = "64MiB"
@@ -301,12 +305,14 @@ result_size = 0
 folders = ["import"]
 hosts = ["*.example.org"]
 "#,
+                key.display()
+            ),
         )
         .unwrap();
         let c = load(dir.path(), None, Overrides::default()).unwrap();
         assert_eq!(c.listen, "0.0.0.0:9000".parse().unwrap());
         assert_eq!(c.cert, dir.path().join("certs/a.pem"));
-        assert_eq!(c.key, PathBuf::from("/etc/urdr/a.key"));
+        assert_eq!(c.key, key);
         assert_eq!((c.query_memory, c.result_size), (64 << 20, 0));
         assert_eq!(c.folders, [dir.path().join("import")]);
         assert_eq!(c.hosts, ["*.example.org"]);

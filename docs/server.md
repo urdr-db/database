@@ -115,6 +115,8 @@ The memory and result-size limits apply to every query, and a client cannot rais
 
 Results and retrieved documents are sent in frames of at most 256 KiB, or the client's own limit if smaller. Each connection queues at most 32 outgoing frames; a client that stops reading slows its own requests instead of filling the server's memory.
 
+When the server ends a connection, for example after a frame over the size limit (`urdr:PROT0004`), it sends the error and `Goodbye`, closes its side, and then reads and discards what the client still sends for up to 2 s or 4 MiB. Closing a socket with unread data would reset the connection, and the client could lose the error before reading it.
+
 ## Sandbox
 
 Queries reach nothing outside the database unless you open it (architecture invariant 15, see `docs/security/permissions.md`):

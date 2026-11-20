@@ -224,7 +224,7 @@ async fn write_frames<W: AsyncWrite + Unpin>(
     mut writer: W,
     mut rx: mpsc::Receiver<Frame>,
     peer_max: Arc<AtomicU32>,
-) {
+) -> W {
     let mut buf = Vec::new();
     while let Some(frame) = rx.recv().await {
         buf.clear();
@@ -237,14 +237,15 @@ async fn write_frames<W: AsyncWrite + Unpin>(
             break;
         }
         if writer.write_all(&buf).await.is_err() {
-            return;
+            return writer;
         }
         // Flush only when nothing else is queued, so bursts share a write.
         if rx.is_empty() && writer.flush().await.is_err() {
-            return;
+            return writer;
         }
     }
     let _ = writer.shutdown().await;
+    writer
 }
 
 /// A request in flight.
@@ -279,21 +280,61 @@ where
     S: AsyncRead + AsyncWrite + Send + 'static,
     B: Backend,
 {
-    let (read_half, write_half) = tokio::io::split(stream);
-    serve_halves(read_half, write_half, binding, shared).await;
+    // Pinned, so the halves can be joined again to linger.
+    let (read_half, write_half) = tokio::io::split(Box::pin(stream));
+    if let Some((read_half, write_half)) =
+        serve_halves(read_half, write_half, binding, shared).await
+        && read_half.is_pair_of(&write_half)
+    {
+        linger(&mut read_half.unsplit(write_half)).await;
+    }
+}
+
+/// Longest the server waits for the client's side to close; see [`linger`].
+const LINGER_TIME: Duration = Duration::from_secs(2);
+
+/// Most bytes the server reads and discards while it lingers.
+const LINGER_BYTES: usize = 4 << 20;
+
+/// Closes a connection the server has finished with: shuts down the
+/// sending side, then reads and discards what the client still sends,
+/// until it closes its side, for at most [`LINGER_TIME`] and
+/// [`LINGER_BYTES`].
+///
+/// A socket closed with unread data answers with a reset, which can
+/// reach the client before the server's last frames do (Windows does so
+/// as soon as the client is still sending). After a fatal error, such as
+/// a frame over the size limit, the client would then see a broken
+/// connection instead of the error. Reading until the client is done
+/// lets the error and `Goodbye` arrive first.
+pub(crate) async fn linger<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) {
+    let drain = async {
+        let _ = stream.shutdown().await;
+        let mut buf = vec![0u8; 16 << 10];
+        let mut total = 0;
+        while total < LINGER_BYTES {
+            match stream.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => total += n,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(LINGER_TIME, drain).await;
 }
 
 /// Like [`serve_connection`], with the two directions of the connection
 /// given separately. The reader yields the client's frames as bytes; a
 /// read error is a malformed stream (`urdr:PROT0002`). The writer receives
 /// whole frames, one `write_all` each, and is flushed when the queue runs
-/// empty.
+/// empty. Returns both halves once the session is over, so that the
+/// caller can [`linger`]; `None` if the writer task failed.
 pub(crate) async fn serve_halves<R, W, B>(
     read_half: R,
     write_half: W,
     binding: ChannelBinding,
     shared: Arc<Shared<B>>,
-) where
+) -> Option<(R, W)>
+where
     R: AsyncRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send + 'static,
     B: Backend,
@@ -324,7 +365,8 @@ pub(crate) async fn serve_halves<R, W, B>(
         r.cancel.cancel();
     }
     drop(out);
-    let _ = writer.await;
+    let write_half = writer.await.ok()?;
+    Some((reader.inner, write_half))
 }
 
 async fn run<R: AsyncRead + Unpin, B: Backend>(
