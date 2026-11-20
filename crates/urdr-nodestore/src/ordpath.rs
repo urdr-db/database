@@ -139,13 +139,92 @@ pub fn decode_ordinal(bytes: &[u8]) -> Result<(i64, usize), OrdPathError> {
 ///
 /// [`Ord`] on labels is document order.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-pub struct OrdPath(Vec<u8>);
+pub struct OrdPath(Bytes);
+
+/// Labels up to this many bytes are kept inline, without an allocation.
+/// Most labels are a few one-byte ordinals, and reading a document makes
+/// one label per node, so this saves an allocation and a free per node.
+const INLINE: usize = 22;
+
+/// The bytes of a label: inline when short, on the heap otherwise. Equal
+/// bytes compare, order and hash the same whichever way they are kept.
+#[derive(Clone)]
+enum Bytes {
+    Inline { len: u8, buf: [u8; INLINE] },
+    Heap(Box<[u8]>),
+}
+
+impl Bytes {
+    fn new(b: &[u8]) -> Self {
+        if b.len() <= INLINE {
+            let mut buf = [0u8; INLINE];
+            buf[..b.len()].copy_from_slice(b);
+            // `b.len()` is at most INLINE, so it fits in a byte.
+            Self::Inline {
+                len: b.len() as u8,
+                buf,
+            }
+        } else {
+            Self::Heap(b.into())
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Inline { len, buf } => &buf[..usize::from(*len)],
+            Self::Heap(b) => b,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+}
+
+impl Default for Bytes {
+    fn default() -> Self {
+        Self::new(&[])
+    }
+}
+
+impl PartialEq for Bytes {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for Bytes {}
+
+impl PartialOrd for Bytes {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Bytes {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_slice().cmp(other.as_slice())
+    }
+}
+
+impl std::hash::Hash for Bytes {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
+    }
+}
+
+impl std::ops::Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
 
 impl OrdPath {
     /// The label of the document node: no ordinals.
     #[must_use]
     pub fn root() -> Self {
-        Self(Vec::new())
+        Self(Bytes::default())
     }
 
     /// The label made of `ordinals`.
@@ -155,7 +234,7 @@ impl OrdPath {
         for &o in ordinals {
             encode_ordinal(o, &mut out);
         }
-        Self(out)
+        Self(Bytes::new(&out))
     }
 
     /// Checks and wraps encoded bytes.
@@ -165,7 +244,7 @@ impl OrdPath {
             let (_, len) = decode_ordinal(&bytes[at..])?;
             at += len;
         }
-        Ok(Self(bytes.to_vec()))
+        Ok(Self(Bytes::new(bytes)))
     }
 
     /// The encoded bytes; their byte order is document order.
@@ -196,27 +275,35 @@ impl OrdPath {
     /// The label of the child with ordinal `ordinal`.
     #[must_use]
     pub fn child(&self, ordinal: i64) -> Self {
-        let mut out = self.0.clone();
+        let mut out = self.0.to_vec();
         encode_ordinal(ordinal, &mut out);
-        Self(out)
+        Self(Bytes::new(&out))
     }
 
     /// The parent's label, or `None` for the document node.
     #[must_use]
     pub fn parent(&self) -> Option<Self> {
+        self.parent_len()
+            .map(|start| Self(Bytes::new(&self.0[..start])))
+    }
+
+    /// The length in bytes of the parent's label, or `None` for the
+    /// document node: the parent's label is `self.as_bytes()[..n]`.
+    #[must_use]
+    pub fn parent_len(&self) -> Option<usize> {
         let mut at = 0;
         let mut last = None;
         while let Ok((_, len)) = decode_ordinal(&self.0[at..]) {
             last = Some(at);
             at += len;
         }
-        last.map(|start| Self(self.0[..start].to_vec()))
+        last
     }
 
     /// Whether `self` is a proper ancestor of `other`.
     #[must_use]
     pub fn is_ancestor_of(&self, other: &Self) -> bool {
-        other.0.len() > self.0.len() && other.0.starts_with(&self.0)
+        other.0.len() > self.0.len() && other.0.starts_with(&self.0[..])
     }
 
     /// Whether `self` is the parent of `other`.
@@ -266,6 +353,29 @@ mod tests {
         let mut out = Vec::new();
         encode_ordinal(v, &mut out);
         out
+    }
+
+    #[test]
+    fn long_and_short_labels_compare_by_bytes() {
+        // Labels on both sides of the inline limit order, compare and
+        // hash by their bytes alone.
+        let short = OrdPath::from_ordinals(&[1; INLINE]);
+        let long = OrdPath::from_ordinals(&[1; INLINE + 1]);
+        assert!(matches!(short.0, Bytes::Inline { .. }));
+        assert!(matches!(long.0, Bytes::Heap(_)));
+        assert!(short < long && short.is_parent_of(&long));
+        assert_eq!(long.parent(), Some(short.clone()));
+        assert_eq!(long.parent_len(), Some(short.as_bytes().len()));
+        assert_eq!(OrdPath::root().parent_len(), None);
+        let again = OrdPath::from_bytes(long.as_bytes()).unwrap();
+        assert_eq!(again, long);
+        let hash = |l: &OrdPath| {
+            use std::hash::{BuildHasher, BuildHasherDefault};
+            BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(l)
+        };
+        assert_eq!(hash(&again), hash(&long));
+        let big = OrdPath::from_ordinals(&[1_000_000_000; 5]);
+        assert_eq!(big.child(3).parent(), Some(big.clone()));
     }
 
     #[test]
