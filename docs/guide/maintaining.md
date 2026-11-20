@@ -1,0 +1,41 @@
+# Keeping this guide current
+
+This guide describes what Urdr does today, so it has to move when Urdr
+does. Two things keep it current.
+
+**1. Every pull request.** `CLAUDE.md` asks that docs move with code. A
+pull request that adds or changes a setting, a limit, a default or a
+measured target updates the matching page here.
+
+**2. A daily refresh** (decision `user-guide`). Every morning at about
+05:45 Prague time, a scheduled Claude session:
+
+1. Reads what merged into `main` since the commit recorded below: merged
+   pull requests, new `changelog.d/` fragments, and new decision files.
+2. Finds anything user-visible: a new or changed setting, flag, config
+   key, environment variable, limit, default, index or full-text option,
+   or a new measured result (QT3 pass rate from the latest `main` CI run,
+   nightly benchmark results on the `bench-results` branch).
+3. Updates the pages here, moves the marker below to the new `main`
+   commit, and opens one pull request for Martin's review. When nothing
+   user-visible changed, it opens no pull request.
+
+The refresh writes only in `docs/guide/` and its own changelog fragment.
+If a merged change contradicts the guide in a way it cannot resolve from
+the code, it says so in the pull request instead of guessing.
+
+## What a page must say
+
+- What the feature is, in plain words, before how to set it.
+- Every setting with its default, its unit and where it is set (flag,
+  `urdr.toml` key, shell command, HTTP route, or Rust API only).
+- How it is measured, when there is a target, with the date and commit
+  of each number.
+- A link to the detailed reference elsewhere in `docs/`.
+
+## Sync marker
+
+Last synced with `main` at commit:
+
+<!-- guide-sync: 7a119b9 -->
+`7a119b9` (20 Nov 2026)
