@@ -1,0 +1,24 @@
+# Appended to Cargo's configuration by the test job in ci.yml (decision
+# `ci-labels`). The storage crash simulations spend most of the test time in
+# these crates; light optimisation makes them several times faster while
+# debug assertions and overflow checks stay on. Optimising every crate was
+# measured too: tests ran 4x faster but building took 4x longer, and two
+# time-limit tests rely on a query being slow.
+[profile.dev.package.urdr-sim]
+opt-level = 1
+[profile.dev.package.urdr-io]
+opt-level = 1
+[profile.dev.package.urdr-storage-api]
+opt-level = 1
+[profile.dev.package.urdr-storage-mem]
+opt-level = 1
+[profile.dev.package.urdr-storage-page]
+opt-level = 1
+[profile.dev.package.urdr-wal]
+opt-level = 1
+[profile.dev.package.urdr-bufmgr]
+opt-level = 1
+[profile.dev.package.urdr-txn]
+opt-level = 1
+[profile.dev.package.urdr-nodestore]
+opt-level = 1

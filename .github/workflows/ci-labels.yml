@@ -28,7 +28,10 @@ jobs:
               ['ci: bench', 'Also run the nightly benchmarks; results stay on the run'],
               ['ci: fuzz', 'Also fuzz each target for 10 minutes'],
               ['ci: simulation', 'Also run the 10,000-seed storage crash simulations'],
-              ['ci: everything', 'Run every extra check above'],
+              ['ci: qt3', 'Run the QT3 report even if no crate it covers changed'],
+              ['ci: typescript', 'Run the TypeScript client checks even if nothing they cover changed'],
+              ['ci: deny', 'Run cargo deny even if no manifest or lock file changed'],
+              ['ci: everything', 'Run every check, everyday and extra'],
             ];
             const color = '1d76db';
             const { owner, repo } = context.repo;
