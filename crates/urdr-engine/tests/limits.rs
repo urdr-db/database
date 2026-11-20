@@ -18,6 +18,11 @@ const HALLER: &str = concat!(
 /// than `/`, so the path index cannot answer it and the evaluator walks.
 const SLOW: &str = ".//*//*//*//*//*//*";
 
+/// A query that runs until it is stopped, however fast the machine: a
+/// count over a range too long to finish, which checks the interrupt at
+/// each number.
+const ENDLESS: &str = "count(1 to 1000000000000000000)";
+
 fn setup() -> (tempfile::TempDir, Session) {
     limited(QueryLimits::default())
 }
@@ -95,7 +100,7 @@ fn cancel_stops_a_running_query() {
         })
     };
     let started = Instant::now();
-    let err = s.execute(&request(SLOW, 0), &cancel).err().unwrap();
+    let err = s.execute(&request(ENDLESS, 0), &cancel).err().unwrap();
     stopper.join().unwrap();
     assert_eq!(err.code.to_string(), "urdr:CANC0001");
     assert!(

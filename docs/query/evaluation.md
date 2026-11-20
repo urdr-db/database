@@ -234,8 +234,35 @@ functions (`abs`, `floor`, `ceiling`, `round`, `round-half-to-even`,
 `number`) and the `math` namespace; and `name`, `local-name`,
 `namespace-uri`, `node-name`, `root` and `has-children`. Only the Unicode
 codepoint collation is accepted (`FOCH0002` otherwise). Any other
-function raises `urdr:NIMP0001`, as do user-declared functions and
-partial application, which come next.
+function raises `urdr:NIMP0001`, as does partial application.
+
+### Declared functions and function items
+
+Functions declared in the prolog (`declare function local:f(...)`) are
+numbered when the query is planned; the plan's root is then a `Program`
+operator that holds them, and a call becomes `UserCall` with the
+function's number, so functions may call each other in any order and
+recursively. Inline functions (`function($x) { $x + $n }`) become function
+items that keep the local variables in scope where they are written, and
+named references (`count#1`, `local:f#2`) give function items too.
+`$f(...)` calls a function item, a map (`$m('key')`) or an array
+(`$a(2)`).
+
+A call converts each argument to its parameter's declared type (function
+conversion rules: atomization, untyped values cast to the expected type,
+integers and decimals promoted to `xs:double`, URIs to strings) and
+checks the result against the declared return type (`XPTY0004`).
+
+Each nested call uses stack on the evaluating thread, so calls may nest
+only `DynamicContext::max_call_depth` deep (200 by default); deeper
+recursion stops the query with `urdr:LIMT0002`, which `try`/`catch` does
+not catch. The QT3 runner, whose thread has a 512 MB stack, allows 20,000.
+
+The built-ins that take functions (`for-each`, `filter`, `fold-left`,
+`fold-right`, `for-each-pair`, `sort`, `apply`, `function-lookup`,
+`function-name`, `function-arity`) are evaluated by the evaluator itself,
+since they call back into it. `function(T) as R` type tests check the
+arity only so far.
 
 ### Variables
 

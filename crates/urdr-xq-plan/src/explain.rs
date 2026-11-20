@@ -204,6 +204,14 @@ fn write(op: &Op, depth: usize, out: &mut String) {
 fn label(kind: &OpKind) -> String {
     match kind {
         OpKind::If { .. } => "If".into(),
+        OpKind::Program { functions, .. } => format!("Program ({} functions)", functions.len()),
+        OpKind::UserCall { function, args } => format!("UserCall #{function}/{}", args.len()),
+        OpKind::FunctionRef(crate::FunctionRef::User(i)) => format!("FunctionRef #{i}"),
+        OpKind::FunctionRef(crate::FunctionRef::Builtin(f, n)) => {
+            format!("FunctionRef {}#{n}", f.local)
+        }
+        OpKind::InlineFunction(f) => format!("InlineFunction/{}", f.params.len()),
+        OpKind::DynamicCall { args, .. } => format!("DynamicCall/{}", args.len()),
         OpKind::Call { function, args } => format!(
             "Call {}:{}#{}",
             match function.namespace {
