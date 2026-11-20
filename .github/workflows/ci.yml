@@ -118,7 +118,7 @@ jobs:
           key: ${{ matrix.target }}
       # Crates that link ring (TLS) need the target's C headers, which a
       # Linux runner lacks; release.yml builds and tests them natively.
-      - run: cargo clippy --workspace --exclude urdr-server --exclude urdr-client --exclude urdr-shell --all-targets --target ${{ matrix.target }} -- -D warnings
+      - run: cargo clippy --workspace --exclude urdr-server --exclude urdr-client --exclude urdr-shell --exclude urdr-compare --all-targets --target ${{ matrix.target }} -- -D warnings
 
   test:
     name: Test (ubuntu-latest)

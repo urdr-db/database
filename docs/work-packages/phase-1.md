@@ -173,6 +173,12 @@ Every package here is **review** (`urdr-txn`, `urdr-nodestore`).
 - **Done when:** the tool runs both query lists against BaseX 13 and eXist-db 6.4 and reports agreements, differences, features Urdr does not have yet, and queries where the references disagree; its comparison and report logic has unit tests.
 - **Must not touch:** CI. The check needs Java and Docker and is run by hand until the maintainer decides otherwise.
 
+### P1-33 Speed and size against BaseX and eXist-db
+- **Crate:** `urdr-compare` (new, test layer; this package adds it to `layers.txt`), with `scripts/compare.sh`, `.github/workflows/compare.yml` and a `compare` mode in `scripts/chartbook.sh`. **Depends on:** P1-30, P1-32. Requested by the maintainer (20 Nov 2026); choices in decision `database-comparison`.
+- **Do:** load the same generated dictionary into Urdr, BaseX 13 and eXist-db 6.4, each through its own bulk-load path and with the indexes an expert would declare, and measure load time, size on disk and p50/p95/p99 latency of the dictionary lookups over each server's network interface. Check that every database answering a lookup returns the same number of results. Run weekly at 100 MB and on demand; archive the JSON on `bench-results` and chart it.
+- **Done when:** a run reports all three databases with matching result counts; lookups Urdr cannot answer yet (those that need `fn:collection`, decision 32, and FT-03) are reported as not supported and filled in when those land; the protocol clients and workload picking have unit tests.
+- **Must not touch:** the dictionary benchmark (`urdr-dictbench`) and its charts, and `urdr-difftest`.
+
 ## Tracks that start in this phase
 
 - **Full-text search** (`docs/work-packages/full-text.md`): FT-01 to FT-03 belong to Phase 1, because the dictionary gate includes a full-text row. The later packages run in Phases 2 and 3.
