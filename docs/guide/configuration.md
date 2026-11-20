@@ -27,6 +27,7 @@ the file's folder.
 | `--timezone OFFSET` | `timezone` | `Z` (UTC) | The timezone queries assume for dates and times written without one, and the one `current-dateTime()` reports: `+01:00`, `-05:00` or `Z`. A fixed offset, so it does not follow daylight saving. A query sent over HTTP can ask for its own. |
 | `--max-query-memory SIZE` | `[limits] query_memory` | `1GiB` | Most memory one query may hold while it runs. `0` turns the limit off. Over it: error `urdr:LIMT0001`. |
 | `--max-result-size SIZE` | `[limits] result_size` | `256MiB` | Most bytes of results one query may return. `0` turns it off. Over it: `urdr:LIMT0002`. |
+| `--cache-size SIZE` | `[storage] cache` | `1GiB` | Most memory each database keeps its pages in. Memory is taken only as pages are read, so small databases use little. Lower it on a small machine with several large databases; raise it if loads of very large databases are slow. |
 | `--allow-folder DIR` | `[sandbox] folders` | none | A folder queries may read and write. Repeatable. |
 | `--allow-host PATTERN` | `[sandbox] hosts` | none | A host queries may connect to: `example.org`, `*.example.org`, optionally `:PORT`. Repeatable. |
 | `--allow-program PATH` | `[sandbox] programs` | none | A program queries may run. Repeatable. |
@@ -46,6 +47,9 @@ timezone = "+01:00"
 [limits]
 query_memory = "1GiB"
 result_size = "256MiB"
+
+[storage]
+cache = "1GiB"
 
 [sandbox]
 folders = ["/srv/urdr/import"]

@@ -19,6 +19,7 @@ urdr-index = { path = "../urdr-index" }
 urdr-io = { path = "../urdr-io" }
 urdr-nodestore = { path = "../urdr-nodestore" }
 urdr-security = { path = "../urdr-security" }
+urdr-storage-api = { path = "../urdr-storage-api" }
 urdr-txn = { path = "../urdr-txn" }
 urdr-xdm = { path = "../urdr-xdm" }
 urdr-xml-parse = { path = "../urdr-xml-parse" }

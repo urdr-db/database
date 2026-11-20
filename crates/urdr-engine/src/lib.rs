@@ -64,6 +64,12 @@ mod worker;
 pub use backup::BackupInfo;
 pub use compact::CompactReport;
 pub use error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
+/// How much of each database's pages the engine keeps in memory unless
+/// told otherwise: 1 GiB (decision `page-cache-size`). A bulk load builds
+/// its value index all over the tree, so a cache smaller than the
+/// database makes nearly every new entry a disk read.
+pub const DEFAULT_CACHE_BYTES: u64 = 1 << 30;
+
 pub use import::{COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportReport};
 pub use query::{
     CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest,
@@ -109,9 +115,28 @@ impl Engine {
     /// if the last run crashed. Only one engine may use a directory at a
     /// time. `access` holds the users, roles and grants every operation is
     /// checked against.
+    ///
+    /// Each database keeps up to [`DEFAULT_CACHE_BYTES`] of pages in
+    /// memory; [`open_with_cache`](Self::open_with_cache) chooses another
+    /// size.
     pub fn open(root: impl AsRef<Path>, access: Arc<AccessControl>) -> Result<Self, EngineError> {
+        Self::open_with_cache(root, access, DEFAULT_CACHE_BYTES)
+    }
+
+    /// [`open`](Self::open), with each database keeping up to
+    /// `cache_bytes` of pages in memory (decision `page-cache-size`).
+    /// Memory is taken only as pages are read, so a small database uses
+    /// little of it. Values below 512 KiB count as 512 KiB.
+    ///
+    /// # Errors
+    /// As for [`open`](Self::open).
+    pub fn open_with_cache(
+        root: impl AsRef<Path>,
+        access: Arc<AccessControl>,
+        cache_bytes: u64,
+    ) -> Result<Self, EngineError> {
         Ok(Self {
-            resources: Arc::new(Resources::open(root.as_ref(), access)?),
+            resources: Arc::new(Resources::open(root.as_ref(), access, cache_bytes)?),
             sandbox: Arc::new(Sandbox::deny_all()),
             limits: QueryLimits::default(),
             implicit_timezone: 0,

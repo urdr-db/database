@@ -52,7 +52,7 @@ pub use index::{
     DocumentCall, IndexPath, IndexStep, ScanRef, ValueKey, ValueTest, document_calls, index_scans,
     use_path_index,
 };
-pub use lower::lower;
+pub use lower::{lower, lower_in};
 pub use range::{
     KeyKind, RangeBound, RangeField, RangeIndexSpec, RangeScanRef, operand_fits, range_scans,
     same_expression, use_range_indexes,
@@ -431,6 +431,8 @@ pub enum OpKind {
         /// codepoint collation: comparisons of strings and functions
         /// without a collation argument use it.
         default_collation: Option<Arc<str>>,
+        /// The declared decimal formats.
+        decimal_formats: Arc<[DecimalFormatDecl]>,
         /// The query body.
         body: Box<Op>,
     },
@@ -583,6 +585,15 @@ pub struct Param {
     pub var: LocalVar,
     /// The declared type.
     pub ty: Option<SeqType>,
+}
+
+/// A `declare (default) decimal-format` of the prolog.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecimalFormatDecl {
+    /// The format's name; `None` for the default format.
+    pub name: Option<VarName>,
+    /// The properties as written: `(name, value)`.
+    pub properties: Vec<(String, String)>,
 }
 
 /// A function declared in the prolog.

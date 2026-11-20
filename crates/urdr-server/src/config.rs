@@ -16,6 +16,9 @@
 //! query_memory = "1GiB"
 //! result_size = "256MiB"
 //!
+//! [storage]
+//! cache = "1GiB"
+//!
 //! [sandbox]
 //! folders = ["/srv/urdr/import"]
 //! hosts = ["*.example.org"]
@@ -53,7 +56,15 @@ struct File {
     #[serde(default)]
     limits: FileLimits,
     #[serde(default)]
+    storage: FileStorage,
+    #[serde(default)]
     sandbox: FileSandbox,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileStorage {
+    cache: Option<Size>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -103,6 +114,8 @@ pub struct Overrides {
     pub query_memory: Option<u64>,
     /// `--max-result-size`.
     pub result_size: Option<u64>,
+    /// `--cache-size`.
+    pub cache: Option<u64>,
     /// `--allow-folder`.
     pub folders: Vec<PathBuf>,
     /// `--allow-host`.
@@ -127,6 +140,8 @@ pub struct Config {
     pub query_memory: u64,
     /// Result-size limit of a query in bytes; 0 for none.
     pub result_size: u64,
+    /// Bytes of pages each database keeps in memory at most.
+    pub cache: u64,
     /// Folders open to queries.
     pub folders: Vec<PathBuf>,
     /// Hosts open to queries.
@@ -211,6 +226,12 @@ pub fn load(
         DEFAULT_RESULT_SIZE,
         "limits.result_size",
     )?;
+    let cache = size(
+        overrides.cache,
+        file.storage.cache.as_ref(),
+        urdr_engine::DEFAULT_CACHE_BYTES,
+        "storage.cache",
+    )?;
     let list = |flag: Vec<PathBuf>, written: Option<Vec<PathBuf>>| {
         if flag.is_empty() {
             written
@@ -236,6 +257,7 @@ pub fn load(
         timezone,
         query_memory,
         result_size,
+        cache,
         folders,
         hosts,
         programs,
@@ -293,6 +315,7 @@ mod tests {
         assert_eq!(c.cert, crate::datadir::certificate_file(dir.path()));
         assert_eq!(c.query_memory, DEFAULT_QUERY_MEMORY);
         assert_eq!(c.result_size, DEFAULT_RESULT_SIZE);
+        assert_eq!(c.cache, urdr_engine::DEFAULT_CACHE_BYTES);
         assert_eq!(c.timezone, 0);
         assert!(c.folders.is_empty() && c.hosts.is_empty() && c.file.is_none());
     }
@@ -316,6 +339,9 @@ timezone = "+01:00"
 query_memory = "64MiB"
 result_size = 0
 
+[storage]
+cache = "256MiB"
+
 [sandbox]
 folders = ["import"]
 hosts = ["*.example.org"]
@@ -330,6 +356,7 @@ hosts = ["*.example.org"]
         assert_eq!(c.key, key);
         assert_eq!(c.timezone, 60);
         assert_eq!((c.query_memory, c.result_size), (64 << 20, 0));
+        assert_eq!(c.cache, 256 << 20);
         assert_eq!(c.folders, [dir.path().join("import")]);
         assert_eq!(c.hosts, ["*.example.org"]);
         assert_eq!(c.file, Some(dir.path().join(FILE_NAME)));
@@ -340,6 +367,7 @@ hosts = ["*.example.org"]
             Overrides {
                 listen: Some("127.0.0.1:1".parse().unwrap()),
                 query_memory: Some(5),
+                cache: Some(1 << 20),
                 timezone: Some(-300),
                 hosts: vec!["api.test".into()],
                 ..Overrides::default()
@@ -348,6 +376,7 @@ hosts = ["*.example.org"]
         .unwrap();
         assert_eq!(c.listen, "127.0.0.1:1".parse().unwrap());
         assert_eq!(c.query_memory, 5);
+        assert_eq!(c.cache, 1 << 20);
         assert_eq!(c.timezone, -300);
         assert_eq!(c.hosts, ["api.test"]);
         // Not overridden: still the file's.
@@ -362,6 +391,7 @@ hosts = ["*.example.org"]
             ("lisen = \"1.2.3.4:5\"", "unknown field"),
             ("listen = \"nowhere\"", "listen"),
             ("[limits]\nquery_memory = \"1GB\"", "limits.query_memory"),
+            ("[storage]\ncache = \"lots\"", "storage.cache"),
             ("listen = ", "c.toml"),
             ("timezone = \"Europe/Prague\"", "timezone"),
         ] {
