@@ -560,3 +560,52 @@ fn raised_errors() {
         "2"
     );
 }
+
+#[test]
+fn window_clauses() {
+    // Tumbling windows of three.
+    assert_eq!(
+        eval(
+            "for tumbling window $w in (1 to 7) \
+             start at $s when true() end at $e when $e - $s eq 2 \
+             return sum($w)"
+        ),
+        "6 15 7"
+    );
+    // `only end` drops the last, unfinished window.
+    assert_eq!(
+        eval(
+            "for tumbling window $w in (1 to 7) \
+             start at $s when true() only end at $e when $e - $s eq 2 \
+             return sum($w)"
+        ),
+        "6 15"
+    );
+    // Without an end, a window ends before the next start.
+    assert_eq!(
+        eval(
+            "for tumbling window $w in (2, 4, 6, 8, 10, 12, 14) \
+             start $x when $x mod 3 eq 0 \
+             return string-join($w ! string(), '-')"
+        ),
+        "6-8-10 12-14"
+    );
+    // Sliding windows overlap; previous and next see the neighbours.
+    assert_eq!(
+        eval(
+            "for sliding window $w in (1 to 4) \
+             start $x at $s previous $p when true() \
+             end at $e next $n when $e - $s eq 1 \
+             return count($p) * 10 + count($w)"
+        ),
+        "2 12 12 11"
+    );
+    assert_eq!(
+        eval(
+            "for sliding window $w in ('a', 'b', 'c') \
+             start $x when true() only end $y when $y ne $x \
+             return string-join($w)"
+        ),
+        "ab bc"
+    );
+}

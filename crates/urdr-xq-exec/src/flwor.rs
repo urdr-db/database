@@ -4,7 +4,8 @@
 //! bindings ([`Env`]). `for`, `let`, `where` and `count` transform the
 //! stream one tuple at a time, so a FLWOR whose result is only partly read
 //! does only part of the work. `order by` and `group by` must see every
-//! tuple first, so they collect the stream.
+//! tuple first, so they collect the stream; a window clause collects its
+//! input sequence.
 
 use std::cmp::Ordering;
 use std::iter;
@@ -13,7 +14,7 @@ use urdr_collation::Collation;
 use urdr_xq_functions::builtins::compare_with;
 
 use urdr_xdm::{AtomicType, AtomicValue, Item, Payload, Sequence};
-use urdr_xq_plan::{Clause, Comparison, LocalVar, Op, OrderSpec, SeqType};
+use urdr_xq_plan::{Clause, Comparison, LocalVar, Op, OrderSpec, SeqType, Window, WindowCondition};
 
 use crate::eval::{Cx, Env, R, atomize_all, collect, ebv, eval, matches_type, same_key};
 use crate::{DynamicError, Items};
@@ -59,6 +60,102 @@ fn check(value: &[Item], ty: Option<&SeqType>, var: &LocalVar, op: &Op) -> R<()>
 
 fn integer(n: usize) -> Sequence {
     Sequence::one(AtomicValue::integer(i64::try_from(n).unwrap_or(i64::MAX)))
+}
+
+/// Binds a window condition's variables for the item at `i`.
+fn bind_condition(c: &WindowCondition, items: &[Item], i: usize, mut env: Env) -> Env {
+    let at = |j: Option<usize>| {
+        j.and_then(|j| items.get(j))
+            .map_or_else(Sequence::empty, |item| Sequence::one(item.clone()))
+    };
+    if let Some(v) = &c.current {
+        env = env.bind(v.id, at(Some(i)));
+    }
+    if let Some(v) = &c.position {
+        env = env.bind(v.id, integer(i + 1));
+    }
+    if let Some(v) = &c.previous {
+        env = env.bind(v.id, at(i.checked_sub(1)));
+    }
+    if let Some(v) = &c.next {
+        env = env.bind(v.id, at(Some(i + 1)));
+    }
+    env
+}
+
+/// Whether a window condition holds at `i`; returns the bindings too.
+fn holds(c: &WindowCondition, items: &[Item], i: usize, env: &Env, cx: &Cx<'_>) -> R<(bool, Env)> {
+    cx.q.ctx.interrupt.check(c.when.span)?;
+    let env = bind_condition(c, items, i, env.clone());
+    let b = ebv(eval(&c.when, with_env(cx, env.clone())), c.when.span)?;
+    Ok((b, env))
+}
+
+/// The tuples of a window clause (XQuery 3.1, section 3.12.4), one per
+/// window. The input is collected first.
+fn windows(w: &Window, env: Env, cx: &Cx<'_>) -> R<Vec<Env>> {
+    let Window {
+        tumbling,
+        var,
+        ty,
+        input,
+        start,
+        end,
+    } = w;
+    let (tumbling, ty, end) = (*tumbling, ty.as_ref(), end.as_ref());
+    let (items, _held) = collect(eval(input, with_env(cx, env.clone())), cx.q.ctx, input.span)?;
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < items.len() {
+        let (starts, start_env) = holds(start, &items, i, &env, cx)?;
+        if !starts {
+            i += 1;
+            continue;
+        }
+        // The window runs from `i` to `last`, with the bindings `bound`.
+        let (last, bound) = match end {
+            Some((only, e)) => {
+                let mut found = None;
+                for j in i..items.len() {
+                    let (ends, end_env) = holds(e, &items, j, &start_env, cx)?;
+                    if ends {
+                        found = Some((j, end_env));
+                        break;
+                    }
+                }
+                match found {
+                    Some(f) => f,
+                    None if *only => {
+                        if tumbling {
+                            break;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    None => {
+                        let last = items.len() - 1;
+                        (last, bind_condition(e, &items, last, start_env))
+                    }
+                }
+            }
+            // A tumbling window without an end ends before the next start.
+            None => {
+                let mut last = items.len() - 1;
+                for j in i + 1..items.len() {
+                    if holds(start, &items, j, &env, cx)?.0 {
+                        last = j - 1;
+                        break;
+                    }
+                }
+                (last, start_env)
+            }
+        };
+        let window = items[i..=last].to_vec();
+        check(&window, ty, var, input)?;
+        out.push(bound.bind(var.id, Sequence::from(window)));
+        i = if tumbling { last + 1 } else { i + 1 };
+    }
+    Ok(out)
 }
 
 fn clause<'a>(c: &'a Clause, tuples: Tuples<'a>, cx: &Cx<'a>) -> Tuples<'a> {
@@ -124,6 +221,13 @@ fn clause<'a>(c: &'a Clause, tuples: Tuples<'a>, cx: &Cx<'a>) -> Tuples<'a> {
                 Ok(true) => Some(Ok(env)),
                 Ok(false) => None,
                 Err(e) => Some(Err(e)),
+            }
+        })),
+        Clause::Window(w) => Box::new(tuples.flat_map(move |t| -> Tuples<'a> {
+            let r = t.and_then(|env| windows(w, env, &cx));
+            match r {
+                Ok(v) => Box::new(v.into_iter().map(Ok)),
+                Err(e) => Box::new(iter::once(Err(e))),
             }
         })),
         Clause::Count(var) => {
