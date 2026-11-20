@@ -48,6 +48,10 @@ pub const FEATURES: &[&str] = &[
 /// How long one test query may run.
 const TIME_LIMIT: Duration = Duration::from_secs(10);
 
+/// Memory one test may hold in collected values, so a runaway query fails
+/// that test instead of exhausting the CI runner's memory.
+const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
+
 /// The engine's processor.
 #[derive(Debug, Default)]
 pub struct UrdrProcessor {
@@ -222,7 +226,11 @@ impl UrdrProcessor {
         let plan = Self::compile(expr, &sc, &Modules(Vec::new()))?;
         let mut dc = DynamicContext {
             context_item,
-            interrupt: Interrupt::with(Some(Instant::now() + TIME_LIMIT), None),
+            interrupt: Interrupt::with_memory_limit(
+                Some(Instant::now() + TIME_LIMIT),
+                None,
+                Some(MEMORY_LIMIT),
+            ),
             ..DynamicContext::default()
         };
         for (name, value) in variables {
@@ -258,7 +266,11 @@ impl UrdrProcessor {
             .unwrap_or_default();
         sc.namespaces.extend(self.namespaces.iter().cloned());
         let mut dc = DynamicContext {
-            interrupt: Interrupt::with(Some(Instant::now() + TIME_LIMIT), None),
+            interrupt: Interrupt::with_memory_limit(
+                Some(Instant::now() + TIME_LIMIT),
+                None,
+                Some(MEMORY_LIMIT),
+            ),
             ..DynamicContext::default()
         };
         if let Some(env) = env {

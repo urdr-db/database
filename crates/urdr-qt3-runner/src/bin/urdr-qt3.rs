@@ -1,14 +1,20 @@
 //! Runs the QT3 suite and writes reports.
 //!
 //! ```text
-//! urdr-qt3 [--spec XQ31] [--out DIR] [--suite DIR] [--set PREFIX]... [--select WHICH] [--stub]
+//! urdr-qt3 [--spec XQ31] [--out DIR] [--suite DIR] [--set PREFIX]... [--select WHICH] [--budget SECS] [--stub]
 //! ```
 //!
 //! Tests run on the Urdr query engine ([`UrdrProcessor`]); `--stub` uses
 //! the stub processor instead, which fails every applicable test.
+//!
+//! The run stops after `--budget` seconds (15 minutes by default): cases
+//! not run by then count as errors. Cases that take more than two seconds
+//! are named on stderr, except in a holdout run, whose case names stay
+//! secret.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use urdr_qt3_runner::holdout::seed_from_env;
 use urdr_qt3_runner::{
@@ -16,7 +22,7 @@ use urdr_qt3_runner::{
     UrdrProcessor, qt3_dir, run_catalog, select, write_reports,
 };
 
-const USAGE: &str = "usage: urdr-qt3 [--spec XQ31|XP31|...] [--out DIR] [--suite DIR] [--set PREFIX]... [--select all|visible|holdout] [--stub]";
+const USAGE: &str = "usage: urdr-qt3 [--spec XQ31|XP31|...] [--out DIR] [--suite DIR] [--set PREFIX]... [--select all|visible|holdout] [--budget SECS] [--stub]";
 
 struct Args {
     spec: Spec,
@@ -24,6 +30,7 @@ struct Args {
     suite: PathBuf,
     sets: Vec<String>,
     selection: Selection,
+    budget: Duration,
     stub: bool,
 }
 
@@ -34,6 +41,7 @@ fn parse_args() -> Result<Args, String> {
         suite: qt3_dir(),
         sets: Vec::new(),
         selection: Selection::All,
+        budget: Duration::from_secs(15 * 60),
         stub: false,
     };
     let mut it = std::env::args().skip(1);
@@ -48,6 +56,12 @@ fn parse_args() -> Result<Args, String> {
             "--suite" => args.suite = PathBuf::from(value()?),
             "--set" => args.sets.push(value()?),
             "--select" => args.selection = value()?.parse()?,
+            "--budget" => {
+                let secs: u64 = value()?
+                    .parse()
+                    .map_err(|_| "--budget takes a number of seconds".to_owned())?;
+                args.budget = Duration::from_secs(secs);
+            }
             "--stub" => args.stub = true,
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -96,6 +110,10 @@ fn run() -> ExitCode {
     };
     let mut options = RunOptions::new(args.spec);
     options.set_prefixes = args.sets;
+    options.budget = Some(args.budget);
+    if args.selection != Selection::Holdout {
+        options.report_slow = Some(Duration::from_secs(2));
+    }
     options.cases = match select(&catalog, args.selection, seed.as_deref()) {
         Ok(c) => c,
         Err(e) => {

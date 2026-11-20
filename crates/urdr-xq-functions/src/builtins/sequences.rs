@@ -51,11 +51,7 @@ fn cardinality(a: &Sequence, ok: bool, code: &'static str, what: &str) -> XdmRes
 /// `fn:subsequence`: items at positions `p` with
 /// `round(start) <= p < round(start) + round(length)`.
 fn subsequence(args: &[Sequence]) -> XdmResult<Sequence> {
-    let start = round(required_double(&args[1])?);
-    let end = match args.get(2) {
-        Some(l) => start + round(required_double(l)?),
-        None => f64::INFINITY,
-    };
+    let (start, end) = subsequence_bounds(&args[1], args.get(2))?;
     #[allow(clippy::cast_precision_loss)] // Positions beyond 2^53 are unreachable.
     Ok(args[0]
         .iter()
@@ -66,6 +62,21 @@ fn subsequence(args: &[Sequence]) -> XdmResult<Sequence> {
         })
         .map(|(_, item)| item.clone())
         .collect())
+}
+
+/// The positions `fn:subsequence` keeps: `start <= p < end`, from its
+/// second and third arguments. A caller that streams the input can stop
+/// once `p >= end`.
+///
+/// # Errors
+/// `XPTY0004` if an argument is not a number.
+pub fn subsequence_bounds(start: &Sequence, length: Option<&Sequence>) -> XdmResult<(f64, f64)> {
+    let start = round(required_double(start)?);
+    let end = match length {
+        Some(l) => start + round(required_double(l)?),
+        None => f64::INFINITY,
+    };
+    Ok((start, end))
 }
 
 /// Rounds half up, as `fn:round` does for doubles.

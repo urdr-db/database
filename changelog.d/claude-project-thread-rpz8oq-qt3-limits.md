@@ -1,0 +1,2 @@
+- `urdr-xq-exec`: collected values count against the query's memory limit, and `count`, `exists`, `empty`, `head` and `subsequence` stream their input, so a query over a huge sequence no longer exhausts memory.
+- `urdr-qt3-runner`: each test may hold 256 MB, the whole run has a 15-minute budget (`--budget`), and slow cases are named on stderr outside holdout runs.

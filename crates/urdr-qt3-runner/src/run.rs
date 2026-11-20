@@ -146,6 +146,11 @@ pub struct RunOptions {
     pub set_prefixes: Vec<String>,
     /// Only these test cases (all if `None`). Used for the holdout split.
     pub cases: Option<std::collections::BTreeSet<String>>,
+    /// Time for the whole run: once it is spent, the remaining cases are
+    /// not run and count as errors, so one slow area cannot stall CI.
+    pub budget: Option<std::time::Duration>,
+    /// Cases that take longer than this are named on stderr.
+    pub report_slow: Option<std::time::Duration>,
 }
 
 impl RunOptions {
@@ -156,6 +161,8 @@ impl RunOptions {
             spec,
             set_prefixes: Vec::new(),
             cases: None,
+            budget: None,
+            report_slow: None,
         }
     }
 }
@@ -371,6 +378,7 @@ pub fn run_catalog(
     options: &RunOptions,
     processor: &mut dyn Processor,
 ) -> Vec<SetResult> {
+    let started = std::time::Instant::now();
     let mut out = Vec::new();
     for set in &catalog.test_sets {
         if !options.set_prefixes.is_empty()
@@ -390,9 +398,23 @@ pub fn run_catalog(
                     .as_ref()
                     .is_none_or(|only| only.contains(&c.name))
             })
-            .map(|c| CaseResult {
-                name: c.name.clone(),
-                outcome: run_case(catalog, set, c, options.spec, processor),
+            .map(|c| {
+                if options.budget.is_some_and(|b| started.elapsed() > b) {
+                    return CaseResult {
+                        name: c.name.clone(),
+                        outcome: Outcome::Error("the time budget of the run was spent".into()),
+                    };
+                }
+                let case_started = std::time::Instant::now();
+                let outcome = run_case(catalog, set, c, options.spec, processor);
+                let took = case_started.elapsed();
+                if options.report_slow.is_some_and(|s| took > s) {
+                    eprintln!("slow: {} took {:.1} s", c.name, took.as_secs_f64());
+                }
+                CaseResult {
+                    name: c.name.clone(),
+                    outcome,
+                }
             })
             .collect();
         out.push(SetResult {
