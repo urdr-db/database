@@ -65,5 +65,45 @@ requires: `DynamicContext::current_datetime` supplies it, or, when that is
 `None`, the evaluator reads the system clock once as the query starts. It is
 given in the implicit timezone.
 
-`fn:format-date`, `fn:format-time`, `fn:format-dateTime` and
-`fn:parse-ietf-date` follow in a later pull request.
+## Formatting
+
+`builtins/format_datetime.rs` implements `fn:format-date`,
+`fn:format-time` and `fn:format-dateTime` (F&O 3.1, section 9.8), and
+`builtins/picture.rs` the number formats they share with
+`fn:format-integer` (section 4.6.1).
+
+A picture string mixes literal text with markers in square brackets. Each
+marker names a component and says how to show it:
+
+| Picture | 2026-11-20 gives |
+| --- | --- |
+| `[D1o] [MNn] [Y]` | 20th November 2026 |
+| `[FNn], [D01]/[M01]/[Y01]` | Friday, 20/11/26 |
+| `[Dwo] [MNn,3-3]` | twentieth Nov |
+| `[D]. [Mn] [Y]` with language `cs` | 20. listopadu 2026 |
+
+Components: `Y` year, `M` month, `D` day, `d` day of the year, `F` day of
+the week, `W` ISO week of the year, `w` week of the month, `H` and `h`
+hour, `P` am/pm, `m` minute, `s` second, `f` fraction of a second, `Z` and
+`z` timezone, `C` calendar, `E` era. Presentations: digit patterns in any
+Unicode digit family (`01`, `#,##0`, `١`), `a`/`A` letters, `i`/`I` Roman
+numerals, `w`/`W`/`Ww` words, `n`/`N`/`Nn` names, `o` for ordinals, and
+a width such as `,3-3`.
+
+Names come in English, Czech and German (decision `format-date-languages`);
+another language falls back to English and the result starts with
+`[Language: en]`. Only the Gregorian calendar is offered: `AD` and `ISO`
+are accepted, the other calendars the specification names fall back to it
+with `[Calendar: AD]`, and an unknown name is `FOFD1340`. The `$place`
+argument is accepted and not used yet. Errors: `FOFD1340` for a picture
+that is not valid, `FOFD1350` for a component the value does not have
+(`[H]` on a date), `FODF1310` for a bad `fn:format-integer` picture.
+
+## Parsing IETF dates
+
+`fn:parse-ietf-date` (`builtins/ietf_date.rs`, F&O 3.1 section 9.9.1)
+reads the dates of HTTP and e-mail headers, such as
+`Wed, 06 Jun 1994 07:29:35 GMT` or `Sun Nov 6 08:49:37 1994`, and returns
+an `xs:dateTime` in UTC. Two-digit years mean 19xx; a missing timezone
+means UTC. Input that does not follow the grammar, or names a date that
+does not exist, is `FORG0010`.

@@ -106,7 +106,7 @@ fn second_value(v: &DateTime) -> AtomicValue {
 /// An argument of type `ty?` after the function conversion rules: an
 /// untyped value is cast to `ty`, a value of `ty` or a subtype passes,
 /// anything else is a type error.
-fn opt_typed(seq: &Sequence, ty: AtomicType) -> XdmResult<Option<AtomicValue>> {
+pub(super) fn opt_typed(seq: &Sequence, ty: AtomicType) -> XdmResult<Option<AtomicValue>> {
     let mut values = atomize(seq)?;
     if values.len() > 1 {
         return Err(type_error("an argument holds more than one item"));
