@@ -50,7 +50,7 @@ const RECORD_BYTES: usize = 640;
 /// Most positions written in one piece of a postings record.
 const PIECE_POSITIONS: usize = 64;
 /// Version of the entry layout.
-const LAYOUT_VERSION: u32 = 1;
+const LAYOUT_VERSION: u32 = 2;
 const VERSION_KEY: &[u8] = b"version";
 
 /// BM25 term-frequency saturation.
@@ -461,8 +461,9 @@ pub fn snippet(unit: &UnitText, terms: &HighlightTerms, width: usize) -> Snippet
     }
 }
 
-/// A unit: document and label.
-type UnitKey = (u64, OrdPath);
+/// A unit: document and the unit's number in it (its place in document
+/// order among the document's units).
+type UnitKey = (u64, u32);
 /// The units one part of a query matches, each with how often each leaf
 /// (word, phrase or prefix) occurs in it.
 type Matches = BTreeMap<UnitKey, Vec<(usize, u32)>>;
@@ -564,9 +565,9 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         for (term, list) in terms {
             let mut prefix = term_key(id, &term);
             put_doc(&mut prefix, doc.doc_id());
-            let mut recs = Records::new();
+            let mut recs: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+            let mut prev_unit = 0usize;
             for (i, positions) in list {
-                let label = labels[i].as_bytes();
                 for piece in positions.chunks(PIECE_POSITIONS) {
                     let mut body = Vec::new();
                     put_varint(piece.len(), &mut body);
@@ -575,20 +576,35 @@ impl<F: Fs + Clone> FullTextIndex<F> {
                         put_varint((p - prev) as usize, &mut body);
                         prev = p;
                     }
-                    recs.add(label, &body, |first| {
-                        let mut k = prefix.clone();
-                        if !first {
-                            // The unit and the first position: unique,
-                            // and in order within one unit.
-                            put_doc(&mut k, label.len() as u64);
-                            k.extend_from_slice(label);
-                            put_doc(&mut k, u64::from(piece[0]));
+                    // A piece starts with its unit number: the gap from the
+                    // previous piece's, or the number itself in a record's
+                    // first piece.
+                    if let Some((k, v)) = recs.last_mut() {
+                        let mut gap = Vec::with_capacity(2);
+                        put_varint(i - prev_unit, &mut gap);
+                        let limit = RECORD_BYTES.min(VTree::max_value(k.len()));
+                        if v.len() + gap.len() + body.len() <= limit {
+                            v.extend_from_slice(&gap);
+                            v.extend_from_slice(&body);
+                            prev_unit = i;
+                            continue;
                         }
-                        k
-                    });
+                    }
+                    let mut k = prefix.clone();
+                    if !recs.is_empty() {
+                        // The unit and first position: unique, and in
+                        // order.
+                        put_doc(&mut k, i as u64);
+                        put_doc(&mut k, u64::from(piece[0]));
+                    }
+                    let mut v = Vec::with_capacity(body.len() + 2);
+                    put_varint(i, &mut v);
+                    v.extend_from_slice(&body);
+                    recs.push((k, v));
+                    prev_unit = i;
                 }
             }
-            post.extend(recs.out);
+            post.extend(recs);
         }
         let mut stats = [0u8; 12];
         stats[..4].copy_from_slice(&(labels.len() as u32).to_le_bytes());
@@ -682,22 +698,23 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         Ok((units, words))
     }
 
-    /// The number of words of each unit of `doc`, by label.
-    async fn unit_lengths(
+    /// The units of `doc` in document order, which is their numbering,
+    /// each with its label and number of words.
+    async fn units_of(
         &self,
         snapshot: &Snapshot,
         index: &FullTextHandle,
         doc: u64,
-    ) -> Result<HashMap<OrdPath, u32>> {
+    ) -> Result<Vec<(OrdPath, u32)>> {
         let prefix = doc_key(index.id, doc);
-        let mut out = HashMap::new();
+        let mut out = Vec::new();
         for (_, v) in self.units.prefix(&self.db, snapshot, &prefix).await? {
             let mut prev = Vec::new();
             let mut at = 0;
             while at < v.len() {
                 read_label(&v, &mut at, &mut prev)?;
                 let len = varint(&v, &mut at)?;
-                out.insert(label_of(&prev)?, len as u32);
+                out.push((label_of(&prev)?, len as u32));
             }
         }
         Ok(out)
@@ -712,12 +729,14 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             let (_, rest) = read_doc(k)?;
             let (_, rest) = split_term(rest)?;
             let (doc, _) = read_doc(rest)?;
-            let mut prev = Vec::new();
+            let mut unit = 0usize;
             let mut at = 0;
             while at < v.len() {
-                read_label(v, &mut at, &mut prev)?;
+                // The first piece has the unit number, later ones the gap.
+                unit += varint(v, &mut at)?;
                 let n = varint(v, &mut at)?;
-                let ps = out.entry((doc, label_of(&prev)?)).or_default();
+                let unit32 = u32::try_from(unit).map_err(|_| corrupt("bad unit number"))?;
+                let ps = out.entry((doc, unit32)).or_default();
                 let mut p = 0u32;
                 for _ in 0..n {
                     p = p
@@ -804,7 +823,7 @@ impl<F: Fs + Clone> FullTextIndex<F> {
                                 phrase_count(first, unit, &lists[1..])
                             };
                             if tf > 0 {
-                                *units.entry(unit.clone()).or_default() += tf;
+                                *units.entry(*unit).or_default() += tf;
                             }
                         }
                     }
@@ -902,15 +921,18 @@ impl<F: Fs + Clone> FullTextIndex<F> {
                 (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
             })
             .collect();
-        // Units come grouped by document: read each document's lengths
-        // once.
-        let mut lengths: (u64, HashMap<OrdPath, u32>) = (0, HashMap::new());
+        // Units come grouped by document: read each document's units once.
+        let mut units: (u64, Vec<(OrdPath, u32)>) = (0, Vec::new());
         let mut hits = Vec::with_capacity(found.len());
-        for (i, ((doc, label), ls)) in found.into_iter().enumerate() {
-            if i == 0 || lengths.0 != doc {
-                lengths = (doc, self.unit_lengths(snapshot, index, doc).await?);
+        for (i, ((doc, unit), ls)) in found.into_iter().enumerate() {
+            if i == 0 || units.0 != doc {
+                units = (doc, self.units_of(snapshot, index, doc).await?);
             }
-            let len = f64::from(lengths.1.get(&label).copied().unwrap_or(0));
+            let (label, len) = units
+                .1
+                .get(unit as usize)
+                .ok_or_else(|| corrupt(format!("document {doc} has no unit {unit}")))?;
+            let (label, len) = (label.clone(), f64::from(*len));
             let mut score = 0.0;
             for (leaf, tf) in ls {
                 if leaves[leaf].stop {
