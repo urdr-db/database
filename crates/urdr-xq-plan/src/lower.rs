@@ -121,6 +121,19 @@ const PREDECLARED: [(&str, &str); 9] = [
     ("err", ERR),
 ];
 
+/// Resolves prefixes with the statically known namespaces.
+struct StaticPrefixes<'a>(&'a [(Arc<str>, Arc<str>)]);
+
+impl urdr_xsd_types::PrefixResolver for StaticPrefixes<'_> {
+    fn resolve(&self, prefix: &str) -> Option<String> {
+        match self.0.iter().rev().find(|(p, _)| &**p == prefix) {
+            Some((_, u)) => Some(u.to_string()),
+            None if prefix.is_empty() => Some(String::new()),
+            None => None,
+        }
+    }
+}
+
 /// The resolved name of a constructed node.
 fn qname(n: &ast::Name) -> urdr_xdm::QName {
     urdr_xdm::QName::new(
@@ -428,12 +441,12 @@ impl<'m> Lower<'m> {
         if uri == XS && args.len() == 1 {
             // xs:T($v) is $v cast as T? (XPath 3.1, section 3.1.5.2).
             let target = cast_target(name, span)?;
-            return Ok(OpKind::Cast {
+            return Ok(self.qname_cast(OpKind::Cast {
                 input: Box::new(args.remove(0)),
                 target,
                 optional: true,
                 castable: false,
-            });
+            }));
         }
         let Some(function) = urdr_xq_functions::lookup(uri, &name.local, Version::V4_0)
             .filter(|f| f.accepts(args.len()))
@@ -589,12 +602,15 @@ impl<'m> Lower<'m> {
                 input: self.boxed(input)?,
                 ty: seq_type(ty, e.span)?,
             },
-            ExprKind::CastAs(input, ty) | ExprKind::CastableAs(input, ty) => OpKind::Cast {
-                input: self.boxed(input)?,
-                target: cast_target(&ty.name, e.span)?,
-                optional: ty.optional,
-                castable: matches!(e.kind, ExprKind::CastableAs(..)),
-            },
+            ExprKind::CastAs(input, ty) | ExprKind::CastableAs(input, ty) => {
+                let input = self.boxed(input)?;
+                self.qname_cast(OpKind::Cast {
+                    input,
+                    target: cast_target(&ty.name, e.span)?,
+                    optional: ty.optional,
+                    castable: matches!(e.kind, ExprKind::CastableAs(..)),
+                })
+            }
             ExprKind::Switch {
                 operand,
                 cases,
@@ -718,6 +734,40 @@ impl<'m> Lower<'m> {
             }
         };
         Ok(Op::new(kind, e.span))
+    }
+
+    /// Casts a string literal to `xs:QName` or `xs:NOTATION` while
+    /// lowering, with the statically known namespaces: at run time the
+    /// evaluator knows no prefixes. Other casts are left as they are.
+    fn qname_cast(&self, kind: OpKind) -> OpKind {
+        let OpKind::Cast {
+            input,
+            target,
+            optional,
+            castable,
+        } = kind
+        else {
+            return kind;
+        };
+        if let OpKind::Literal(v) = &input.kind
+            && matches!(target, AtomicType::QName | AtomicType::Notation)
+            && v.type_annotation() == AtomicType::String
+            && let Some(text) = v.as_str()
+        {
+            let parsed = urdr_xsd_types::parse(target, text, &StaticPrefixes(&self.namespaces));
+            match (parsed, castable) {
+                (Ok(q), false) => return OpKind::Literal(q),
+                (r, true) => return OpKind::Literal(urdr_xdm::AtomicValue::boolean(r.is_ok())),
+                // The cast fails at run time, with the run-time error.
+                (Err(_), false) => {}
+            }
+        }
+        OpKind::Cast {
+            input,
+            target,
+            optional,
+            castable,
+        }
     }
 
     /// The name of a computed constructor. A computed name keeps the

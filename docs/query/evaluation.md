@@ -189,11 +189,23 @@ grouping, every other variable of the FLWOR holds the values of all rows
 of its group.
 
 `try`/`catch` runs the whole guarded expression before returning anything,
-so an error anywhere in it is caught. Only W3C errors are caught: Urdr's
-own errors (a cancelled or timed-out query, a limit, a feature that is not
-implemented yet) pass through every `catch`, so a query cannot hide them.
-`$err:code` and `$err:description` are bound; `$err:value`, `$err:module`
-and the line and column are empty for now.
+so an error anywhere in it is caught. Only W3C errors and errors raised by
+`fn:error` are caught: Urdr's own errors (a cancelled or timed-out query,
+a limit, a feature that is not implemented yet) pass through every
+`catch`, so a query cannot hide them. `$err:code`, `$err:description` and
+`$err:value` are bound; `$err:module` and the line and column are empty
+for now.
+
+`fn:error` raises an error whose code may be any QName (`err:FOER0000` by
+default). `DynamicError::raised` carries that code and the error object;
+`DynamicError::code_name` and `prefixed_code` report it (as `Q{uri}local`
+outside the `err` namespace). Hosts that read only the static `namespace`
+and `code` fields see `err:FOER0000`.
+
+A string literal cast to `xs:QName` or `xs:NOTATION`
+(`xs:QName('p:local')`) is resolved while lowering, with the namespaces
+declared in the prolog and by enclosing direct constructors; the evaluator
+itself knows no prefixes.
 
 Arithmetic follows Functions and Operators 3.1 and lives in
 `urdr-xq-functions` (`ops`), which the evaluator calls. Integers have no

@@ -101,6 +101,7 @@ impl Query<'_> {
                 code: "LIMT0002",
                 message: "function calls are nested too deeply".into(),
                 span,
+                raised: None,
             });
         }
         self.depth.set(depth);
@@ -312,6 +313,7 @@ pub(crate) fn xdm_error(e: &urdr_xdm::XdmError, span: Span) -> DynamicError {
             code: "NIMP0001",
             message: e.message().to_owned(),
             span,
+            raised: None,
         }
     } else {
         DynamicError::from_xdm(e, span)
@@ -1308,9 +1310,9 @@ fn typeswitch<'a>(
 
 /// Whether a catch clause's name tests match the error.
 fn catches(c: &Catch, e: &DynamicError) -> bool {
+    let (namespace, code) = e.code_name();
     c.tests.iter().any(|(ns, local)| {
-        ns.as_deref().is_none_or(|ns| ns == e.namespace)
-            && local.as_deref().is_none_or(|l| l == e.code)
+        ns.as_deref().is_none_or(|ns| ns == namespace) && local.as_deref().is_none_or(|l| l == code)
     })
 }
 
@@ -1323,17 +1325,23 @@ fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
     };
     // Urdr's own errors (stopped queries, limits, missing features) are
     // never caught: a query must not be able to hide them.
-    if error.namespace != ERR_NAMESPACE {
+    if error.raised.is_none() && error.namespace != ERR_NAMESPACE {
         return fail(error);
     }
     let Some(clause) = clauses.iter().find(|c| catches(c, &error)) else {
         return fail(error);
     };
-    let code = QName::new(Some(ERR_NAMESPACE), Some("err"), error.code);
+    let (code, value) = match &error.raised {
+        Some(r) => (r.code.clone(), r.value.clone()),
+        None => (
+            QName::new(Some(ERR_NAMESPACE), Some("err"), error.code),
+            Sequence::empty(),
+        ),
+    };
     let bound = [
         Sequence::one(AtomicValue::qname(code)),
         Sequence::one(AtomicValue::string(error.message.as_str())),
-        Sequence::empty(),
+        value,
         Sequence::empty(),
         Sequence::empty(),
         Sequence::empty(),

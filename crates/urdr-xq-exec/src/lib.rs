@@ -48,7 +48,35 @@ pub struct DynamicError {
     pub message: String,
     /// The source span of the expression that raised it.
     pub span: Span,
+    /// An error raised by `fn:error`, whose code may be any QName; then
+    /// `namespace` and `code` are `err:FOER0000` for hosts that report
+    /// only static codes, and [`DynamicError::code_name`] gives the real
+    /// one.
+    pub raised: Option<Box<RaisedError>>,
 }
+
+/// The code and value of an error raised by `fn:error`.
+#[derive(Clone)]
+pub struct RaisedError {
+    /// The error code.
+    pub code: urdr_xdm::QName,
+    /// The error object (`$err:value` in a `catch` clause).
+    pub value: Sequence,
+}
+
+impl fmt::Debug for RaisedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RaisedError({})", self.code)
+    }
+}
+
+impl PartialEq for RaisedError {
+    fn eq(&self, other: &Self) -> bool {
+        self.code == other.code
+    }
+}
+
+impl Eq for RaisedError {}
 
 impl DynamicError {
     /// A W3C error.
@@ -59,6 +87,7 @@ impl DynamicError {
             code,
             message: message.into(),
             span,
+            raised: None,
         }
     }
 
@@ -75,6 +104,7 @@ impl DynamicError {
             code,
             message: message.into(),
             span,
+            raised: None,
         }
     }
 
@@ -84,9 +114,26 @@ impl DynamicError {
         Self::w3c(e.code(), e.message(), span)
     }
 
-    /// The code with its conventional prefix, such as `err:XPTY0004`.
+    /// The code as `(namespace URI, local name)`.
+    #[must_use]
+    pub fn code_name(&self) -> (&str, &str) {
+        match &self.raised {
+            Some(r) => (r.code.namespace().unwrap_or(""), r.code.local_name()),
+            None => (self.namespace, self.code),
+        }
+    }
+
+    /// The code with its conventional prefix, such as `err:XPTY0004`;
+    /// a code of `fn:error` in another namespace is written `Q{uri}local`.
     #[must_use]
     pub fn prefixed_code(&self) -> String {
+        if let Some(r) = &self.raised {
+            return match r.code.namespace() {
+                Some(ERR_NAMESPACE) => format!("err:{}", r.code.local_name()),
+                Some(ns) => format!("Q{{{ns}}}{}", r.code.local_name()),
+                None => r.code.local_name().to_owned(),
+            };
+        }
         let prefix = if self.namespace == URDR_NAMESPACE {
             "urdr"
         } else {
@@ -103,6 +150,7 @@ impl From<PlanError> for DynamicError {
             code: e.code,
             message: e.message,
             span: e.span,
+            raised: None,
         }
     }
 }

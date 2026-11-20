@@ -161,3 +161,18 @@ fn namespaces() {
         "<a xmlns=\"u\"><b xmlns=\"\"/></a>"
     );
 }
+
+#[test]
+fn in_scope_namespaces() {
+    assert_eq!(
+        xml("let $e := <p:a xmlns:p='u' xmlns='d'/> return \
+             (namespace-uri-for-prefix('p', $e), \
+              namespace-uri-from-QName(resolve-QName('b', $e)), \
+              count(in-scope-prefixes($e)))"),
+        "u d 3"
+    );
+    assert_eq!(
+        xml("prefix-from-QName(resolve-QName('p:b', <a xmlns:p='u'/>))"),
+        "p"
+    );
+}
