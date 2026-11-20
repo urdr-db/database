@@ -74,7 +74,7 @@ These packages need no storage: the evaluator runs on in-memory trees first, so 
 
 ### P1-07 Direct XML-to-JSON mapping
 - **Crate:** `urdr-xml-serialize`, with the function in `urdr-xq-exec` and the option in `urdr-http-api`. **Depends on:** P1-04, P1-05.
-- **Do:** the mapping of decision 76, which turns any XML into plain JSON objects with no XML strings in them, as a function `urdr:to-json($nodes, $options)`, as an output option for the engine and protocol, and as `?json=direct&arrays=sense,example` on `POST /v1/query`:
+- **Do:** the mapping of decision 77, which turns any XML into plain JSON objects with no XML strings in them, as a function `urdr:to-json($nodes, $options)`, as an output option for the engine and protocol, and as `?json=direct&arrays=sense,example` on `POST /v1/query`:
   - an element is a member named by its prefixed name; attributes are `"@name"` members; an element with only text is a string; an empty element without attributes is `""`;
   - repeated sibling elements of one name become an array, and so does every element named in `arrays`, even when it occurs once;
   - mixed content keeps both forms: `"#text"` is the whole text, `"#content"` the parts in order, strings and objects: `<example>Vidím <hi>nebe</hi> plné hvězd.</example>` gives `{"example": {"#text": "Vidím nebe plné hvězd.", "#content": ["Vidím ", {"hi": "nebe"}, " plné hvězd."]}}`;

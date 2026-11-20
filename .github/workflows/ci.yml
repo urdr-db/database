@@ -35,6 +35,7 @@ jobs:
   changes:
     name: Detect code changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
     steps:
@@ -64,12 +65,15 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo xtask check-layers
@@ -78,12 +82,15 @@ jobs:
     name: Changelog fragment
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo xtask changelog-check origin/${{ github.base_ref }}
 
   # Compiles and lints the Windows- and macOS-only code paths (for example
@@ -94,6 +101,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -106,20 +114,52 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: ${{ matrix.target }}
       # Crates that link ring (TLS) need the target's C headers, which a
       # Linux runner lacks; release.yml builds and tests them natively.
       - run: cargo clippy --workspace --exclude urdr-server --exclude urdr-client --exclude urdr-shell --all-targets --target ${{ matrix.target }} -- -D warnings
 
-  test:
-    name: Test (ubuntu-latest)
+  # The tests need about 9 minutes of CPU on a 2-core runner, so they run
+  # on two runners: one job builds every test binary once into a nextest
+  # archive, two jobs each run half of the tests from it (split by a hash
+  # of the test name), and "Test (ubuntu-latest)" collects the result.
+  test-build:
+    name: Build tests
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest archive --workspace --archive-file nextest-archive.tar.zst
+      # nextest does not run documentation examples.
+      - run: cargo test --workspace --doc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nextest-archive
+          path: nextest-archive.tar.zst
+          retention-days: 1
+          compression-level: 0 # already compressed
+
+  test-run:
+    name: Test (ubuntu-latest, ${{ matrix.partition }}/2)
+    needs: test-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
       - name: Cache QT3 suite
         uses: actions/cache@v4
         with:
@@ -130,24 +170,51 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      # nextest runs tests from all crates side by side; `cargo test` runs
-      # one test binary at a time. Settings in .config/nextest.toml.
-      - run: cargo nextest run --workspace --profile ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: nextest-archive
+      # Extracted into the checkout (the archive holds target/), where the
+      # binaries were built, so paths compiled into tests (CARGO_BIN_EXE_*,
+      # CARGO_TARGET_TMPDIR) still point at the right files. Settings in
+      # .config/nextest.toml.
+      - run: |
+          cargo nextest run --profile ci \
+            --archive-file nextest-archive.tar.zst \
+            --workspace-remap . \
+            --extract-to . --extract-overwrite \
+            --partition hash:${{ matrix.partition }}/2
         env:
           # Tests that need fetched test data fail instead of skipping.
           URDR_REQUIRE_TESTDATA: "1"
-      # nextest does not run documentation examples.
-      - run: cargo test --workspace --doc
+
+  # Keeps the "Test (ubuntu-latest)" check that branch protection expects.
+  test:
+    name: Test (ubuntu-latest)
+    needs: [changes, test-build, test-run]
+    if: always() && needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Both test halves passed
+        env:
+          BUILD: ${{ needs.test-build.result }}
+          RUN: ${{ needs.test-run.result }}
+        run: |
+          echo "build: $BUILD, run: $RUN"
+          [ "$BUILD" = success ] && [ "$RUN" = success ]
 
   qt3-report:
     name: QT3 report
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cache QT3 suite
         uses: actions/cache@v4
         with:
@@ -158,12 +225,19 @@ jobs:
       # With the holdout seed (pushes and same-repository pull requests):
       # visible set in full, holdout as counts only. Without it (forks):
       # the whole suite.
+      #
+      # A query that builds a huge sequence used to fill the runner's 7 GB
+      # of memory; the machine then swapped so hard that the job, and its
+      # cancellation, hung for tens of minutes. The memory cap makes such a
+      # run fail within seconds instead, and the step timeout bounds the rest.
       - name: Run QT3
+        timeout-minutes: 10
         env:
           URDR_QT3_HOLDOUT_SEED: ${{ secrets.QT3_HOLDOUT_SEED }}
         run: |
           set -euo pipefail
           cargo build --release -p urdr-qt3-runner --bin urdr-qt3
+          ulimit -v 5000000 # KiB of address space per process, about 5 GB
           for spec in XQ31 XP31; do
             if [ -n "$URDR_QT3_HOLDOUT_SEED" ]; then
               target/release/urdr-qt3 --spec "$spec" --select visible --out "target/qt3-report/$spec"
@@ -176,10 +250,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: qt3-report
+          retention-days: ${{ github.event_name == 'push' && 7 || 1 }}
           path: target/qt3-report
       - uses: actions/upload-artifact@v4
         with:
           name: qt3-holdout-totals
+          retention-days: ${{ github.event_name == 'push' && 7 || 1 }}
           path: target/qt3-holdout
           if-no-files-found: ignore
       # Totals only, for the maintainer's chart notebook, after merges to
@@ -198,10 +274,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --workspace
 
   deny:
@@ -209,6 +288,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
@@ -218,6 +298,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: clients/typescript
@@ -232,6 +313,8 @@ jobs:
       # Live tests: the client against a real `urdr` server.
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build -p urdr-server
         working-directory: .
       - run: npm run test:live
