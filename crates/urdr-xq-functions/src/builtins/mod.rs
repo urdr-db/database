@@ -24,6 +24,7 @@ use urdr_xsd_types::{NoPrefixes, cast};
 use crate::signatures::{BuiltinFunction, Namespace};
 
 pub use deep_equal::deep_equal;
+pub use sequences::subsequence_bounds;
 
 /// The parts of the dynamic context that built-in functions read.
 pub trait Context {

@@ -292,6 +292,14 @@ interrupt at each node it visits, so even a query that has not produced a
 result yet stops within a few hundred nodes. The check is one atomic
 read; the clock is read once every 256 checks.
 
+Every value the evaluator collects (a `let` binding, function arguments,
+the right side of a general comparison, the input of `last()`) counts
+against the query's memory limit while it is collected, so a runaway
+query such as `let $x := 1 to 3000000000 return count($x)` stops with
+`urdr:LIMT0001` instead of exhausting memory. `count`, `exists`, `empty`,
+`head` and `subsequence` read their first argument as a stream and need no
+memory for it.
+
 Navigation calls `TreeSource` methods, which never wait for storage: a
 stored document is opened (asynchronously) before the query runs, and the
 query then walks it in memory (maintainer's decision, Phase 1).
