@@ -146,13 +146,13 @@ const BY_ID: u8 = b'i';
 
 /// Most bytes of labels one entry of the path index holds after its key's
 /// label (decision 81). A B+tree entry holds about 1 KB.
-const LIST_BYTES: usize = 768;
+pub(crate) const LIST_BYTES: usize = 768;
 /// Version of the entry layout. Entries of another layout are rebuilt
 /// when the catalog opens (`is_current`).
 const LAYOUT_VERSION: u32 = 2;
 const LAYOUT_KEY: &[u8] = b"layout";
 
-fn put_varint(mut v: usize, out: &mut Vec<u8>) {
+pub(crate) fn put_varint(mut v: usize, out: &mut Vec<u8>) {
     while v >= 0x80 {
         out.push((v as u8) | 0x80);
         v >>= 7;
@@ -160,23 +160,23 @@ fn put_varint(mut v: usize, out: &mut Vec<u8>) {
     out.push(v as u8);
 }
 
-fn varint(b: &[u8], at: &mut usize) -> Result<usize> {
+pub(crate) fn varint(b: &[u8], at: &mut usize) -> Result<usize> {
     let mut v = 0usize;
     for shift in (0..64).step_by(7) {
         let byte = *b
             .get(*at)
-            .ok_or_else(|| corrupt("path index list is cut short"))?;
+            .ok_or_else(|| corrupt("index list is cut short"))?;
         *at += 1;
         v |= usize::from(byte & 0x7F) << shift;
         if byte & 0x80 == 0 {
             return Ok(v);
         }
     }
-    Err(corrupt("path index list has a bad length"))
+    Err(corrupt("index list has a bad length"))
 }
 
 /// Appends `label` as its shared prefix with `prev` and the rest.
-fn put_label(prev: &[u8], label: &[u8], out: &mut Vec<u8>) {
+pub(crate) fn put_label(prev: &[u8], label: &[u8], out: &mut Vec<u8>) {
     let shared = prev.iter().zip(label).take_while(|(a, b)| a == b).count();
     put_varint(shared, out);
     put_varint(label.len() - shared, out);
