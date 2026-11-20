@@ -1,0 +1,1 @@
+- `urdr-server`: the config-file test uses a path that is absolute on Windows too, so the Windows release tests pass.

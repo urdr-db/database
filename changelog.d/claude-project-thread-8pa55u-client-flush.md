@@ -1,2 +1,1 @@
 - `urdr-client`: flush each frame after writing it, so a large request no longer stalls when TLS keeps its end buffered. Windows, with its small socket buffers, waited 30 s for an answer to storing a 260 KB document.
-- `urdr-server`: the config-file test uses a path that is absolute on Windows too, so the Windows release tests pass.
