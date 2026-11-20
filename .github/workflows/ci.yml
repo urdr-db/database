@@ -250,12 +250,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: qt3-report
-          retention-days: ${{ github.event_name == 'push' && 90 || 7 }}
+          retention-days: ${{ github.event_name == 'push' && 7 || 1 }}
           path: target/qt3-report
       - uses: actions/upload-artifact@v4
         with:
           name: qt3-holdout-totals
-          retention-days: ${{ github.event_name == 'push' && 90 || 7 }}
+          retention-days: ${{ github.event_name == 'push' && 7 || 1 }}
           path: target/qt3-holdout
           if-no-files-found: ignore
       # Totals only, for the maintainer's chart notebook, after merges to
