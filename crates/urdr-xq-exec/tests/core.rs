@@ -375,3 +375,107 @@ fn huge_sequences_stream_or_hit_the_memory_limit() {
     let e = evaluate_to_sequence(&plan, &dc).unwrap_err();
     assert_eq!(e.prefixed_code(), "urdr:LIMT0001");
 }
+
+#[test]
+fn declared_functions() {
+    assert_eq!(
+        eval(
+            "declare function local:fact($n as xs:integer) as xs:integer {
+               if ($n le 1) then 1 else $n * local:fact($n - 1)
+             };
+             local:fact(20)"
+        ),
+        "2432902008176640000"
+    );
+    // Arguments follow the function conversion rules.
+    assert_eq!(
+        eval(
+            "declare function local:d($x as xs:double) { $x * 2 }; local:d(1) instance of xs:double"
+        ),
+        "true"
+    );
+    assert_eq!(
+        error("declare function local:s($x as xs:string) { $x }; local:s(1)"),
+        "err:XPTY0004"
+    );
+    assert_eq!(
+        eval(
+            "declare function local:a() { local:b() }; declare function local:b() { 7 }; local:a()"
+        ),
+        "7"
+    );
+}
+
+#[test]
+fn function_items() {
+    assert_eq!(
+        eval("let $add := function($a, $b) { $a + $b } return $add(2, 3)"),
+        "5"
+    );
+    assert_eq!(
+        eval("let $n := 10 let $f := function($x) { $x + $n } return $f(1)"),
+        "11"
+    );
+    assert_eq!(eval("count#1((1, 2, 3)), (1, 2) => sum()"), "3 3");
+    assert_eq!(eval("for-each(1 to 3, function($x) { $x * $x })"), "1 4 9");
+    assert_eq!(
+        eval("filter(1 to 6, function($x) { $x mod 2 = 0 })"),
+        "2 4 6"
+    );
+    assert_eq!(
+        eval("fold-left(1 to 4, 0, function($a, $b) { $a + $b })"),
+        "10"
+    );
+    assert_eq!(
+        eval("fold-right(1 to 3, (), function($a, $b) { ($b, $a) })"),
+        "3 2 1"
+    );
+    assert_eq!(
+        eval("sort((3, 1, 2)), sort((1, -3, 2), (), abs#1)"),
+        "1 2 3 1 2 -3"
+    );
+    assert_eq!(
+        eval(
+            "declare function local:sq($x) { $x * $x }; function-lookup(QName('http://www.w3.org/2005/xquery-local-functions', 'local:sq'), 1)(4)"
+        ),
+        "16"
+    );
+    assert_eq!(
+        eval("function-arity(substring#2), (upper-case#1)('a')"),
+        "2 A"
+    );
+    assert_eq!(
+        error("let $f := function($x) { $x } return $f(1, 2)"),
+        "err:XPTY0004"
+    );
+    // Keys that cannot all be compared are an error, not a crash.
+    assert_eq!(
+        error("sort((1, 'a', 2, 'b', 3, xs:date('2020-01-01')))"),
+        "err:XPTY0004"
+    );
+    assert_eq!(
+        error("for $x in (1, 'a', 2) order by $x return $x"),
+        "err:XPTY0004"
+    );
+}
+
+#[test]
+fn deep_recursion_stops_cleanly() {
+    let f = "declare function local:f($n) { if ($n = 0) then 0 else 1 + local:f($n - 1) };";
+    // Query threads have 16 MB of stack (urdr-server); the default depth
+    // limit stops runaway recursion well before that runs out, even in a
+    // debug build.
+    let run = move |q: String| {
+        std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(move || eval_in(&q, None).map_err(|e| e.prefixed_code()))
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    assert_eq!(
+        run(format!("{f} local:f(100000)")),
+        Err("urdr:LIMT0002".into())
+    );
+    assert_eq!(run(format!("{f} local:f(150)")), Ok("150".into()));
+}

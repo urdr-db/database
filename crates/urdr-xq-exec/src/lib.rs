@@ -23,6 +23,7 @@
 mod axis;
 mod eval;
 mod flwor;
+mod functions;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -132,6 +133,12 @@ pub struct DynamicContext {
     /// time it takes to pull result items out of [`evaluate`] counts, so a
     /// caller that waits between items should not use a deadline here.
     pub interrupt: Interrupt,
+    /// How deeply function calls may nest before the query stops with
+    /// `urdr:LIMT0002`; `None` means 200. Each level takes stack space on
+    /// the evaluating thread (roughly 8 KB in a release build and 16 KB in
+    /// a debug build for a simple recursive function), so raise it only on
+    /// a thread with a matching stack.
+    pub max_call_depth: Option<usize>,
 }
 
 /// Why a query was stopped.
