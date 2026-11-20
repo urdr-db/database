@@ -40,8 +40,8 @@
 //! when its left neighbour has the same parent and can take over its key
 //! range; otherwise it stays, empty, until inserts reuse it.
 
-use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use urdr_io::Fs;
@@ -98,18 +98,30 @@ fn page_lsn(bytes: &[u8; PAGE_SIZE]) -> Lsn {
     Lsn(u64::from_le_bytes(b))
 }
 
-/// Where to split a full page for an insert of `key`: in the middle, or
-/// near the end when `key` comes after every key on the page. Keys that
-/// arrive in order (new documents, appended index entries) then leave the
-/// pages behind them 90% full instead of half full.
-fn split_point(node: &NodeRef<'_>, key: &[u8]) -> usize {
+/// Where to split a full leaf or inner page for an insert of `key`: near the
+/// end when `key` comes after every key on the page; right where `key`
+/// goes when the leaf's previous put was the key just before it (`last_put`,
+/// keys arriving in order in the middle of a page, like each new document's
+/// entries under every path of an index); otherwise in the middle. Keys that
+/// arrive in order then leave the pages behind them nearly full instead of
+/// half full.
+fn split_point(node: &NodeRef<'_>, key: &[u8], last_put: Option<&[u8]>) -> usize {
     let n = node.len();
     if node.key(n - 1).as_slice() < key {
-        (n - n / 10).clamp(1, n - 1)
-    } else {
-        n / 2
+        return (n - n / 10).clamp(1, n - 1);
     }
+    let i = match node.search(key) {
+        Ok(i) | Err(i) => i,
+    };
+    if node.level() == 0 && i >= 1 && last_put.is_some_and(|h| node.key(i - 1).as_slice() == h) {
+        return i.clamp(1, n - 1);
+    }
+    n / 2
 }
+
+/// How many leaves [`Trees`] remembers the last put key of. It forgets all
+/// of them when it reaches this, which only costs a few middle splits.
+const LAST_PUT_PAGES: usize = 4096;
 
 fn is_tree_page(bytes: &[u8]) -> bool {
     bytes.len() == PAGE_SIZE
@@ -125,6 +137,9 @@ pub struct Trees<B: StorageBackend, F: Fs> {
     /// change. It moves when a checkpoint starts.
     redo_start: Cell<Lsn>,
     restarts: Cell<u64>,
+    /// The key last put into each leaf, so a split can tell keys arriving
+    /// in order in the middle of a page.
+    last_put: RefCell<HashMap<u64, Vec<u8>>>,
 }
 
 impl<B: StorageBackend, F: Fs> std::fmt::Debug for Trees<B, F> {
@@ -146,6 +161,7 @@ impl<B: StorageBackend, F: Fs> Trees<B, F> {
             wal,
             redo_start: Cell::new(redo_start),
             restarts: Cell::new(0),
+            last_put: RefCell::new(HashMap::new()),
         }
     }
 
@@ -531,6 +547,11 @@ impl BTree {
                     Node::open_bytes(page.bytes_mut())
                         .and_then(|mut n| n.insert(key, value))
                         .map_err(node_error)?;
+                    let mut last = t.last_put.borrow_mut();
+                    if last.len() >= LAST_PUT_PAGES {
+                        last.clear();
+                    }
+                    last.insert(leaf.0, key.to_vec());
                     return Ok(());
                 }
                 Err(NodeError::Full) => {
@@ -748,7 +769,7 @@ impl BTree {
         // Build the next state of all three pages on copies.
         let mut left = copy_of(gp.bytes());
         let mut right = zero_page();
-        let at = split_point(&pn, key);
+        let at = split_point(&pn, key, t.last_put.borrow().get(&p.0).map(Vec::as_slice));
         let separator = Node::open_bytes(&mut left)
             .and_then(|mut l| l.split_bytes(&mut right, n, at))
             .map_err(node_error)?;
@@ -830,7 +851,7 @@ impl BTree {
         if rn.len() < 2 {
             return Err(corrupt("the root is full with fewer than two entries"));
         }
-        let at = split_point(&rn, key);
+        let at = split_point(&rn, key, None);
         let mut left = copy_of(root.bytes());
         let mut right = zero_page();
         let separator = Node::open_bytes(&mut left)
