@@ -186,6 +186,8 @@ impl Client {
             .to_bytes(DEFAULT_MAX_FRAME_SIZE)
             .unwrap();
         self.stream.write_all(&bytes).await.unwrap();
+        // TLS may keep the end of a large frame buffered until a flush.
+        self.stream.flush().await.unwrap();
     }
 
     /// The next frame, or `None` when the server closed the connection.
@@ -373,6 +375,7 @@ async fn garbage_is_a_fatal_protocol_error() {
         .write_all(&[0, 0, 0, 6, 1, 0x80, 0, 0, 0, 0])
         .await
         .unwrap();
+    c.stream.flush().await.unwrap();
     assert_eq!(
         error_code(&c.recv().await.unwrap().message),
         "urdr:PROT0003"

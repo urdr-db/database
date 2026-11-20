@@ -90,6 +90,7 @@ async fn tls(server: &TestServer, alpn: &[&[u8]]) -> TlsStream<TcpStream> {
 async fn http(server: &TestServer, alpn: &[&[u8]], request: &str) -> String {
     let mut stream = tls(server, alpn).await;
     stream.write_all(request.as_bytes()).await.unwrap();
+    stream.flush().await.unwrap();
     let mut answer = Vec::new();
     tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer))
         .await
@@ -327,6 +328,7 @@ async fn other_http_requests_are_refused() {
     let hello = Frame::new(0, hello()).to_bytes(MAX_FRAME).unwrap();
     let mut stream = tls(&server, &[]).await;
     stream.write_all(&hello).await.unwrap();
+    stream.flush().await.unwrap();
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer).await.unwrap();
     assert!(answer.starts_with(b"HTTP/1.1 400 "), "{answer:?}");
