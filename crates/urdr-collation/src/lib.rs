@@ -15,7 +15,10 @@
 //!   XPath and XQuery Functions and Operators 3.1, section 5.3.3
 //!   (`lang`, `strength`, `alternate`, `maxVariable`, `caseLevel`,
 //!   `caseFirst`, `numeric`, `fallback`), on ICU4X. `lang=cs` gives the Czech
-//!   tailoring.
+//!   tailoring;
+//! - Urdr's fold collation ([`FOLD_URI`], decision `fold-collation`), where
+//!   strings are equal when their [`fold`]ed forms are: accents and case
+//!   are ignored, exactly as the value index's folded keys ignore them.
 //!
 //! Each collation can make *sort keys* ([`Collation::sort_key`]): byte
 //! strings that compare, byte by byte, the way the collation compares the
@@ -58,6 +61,11 @@ pub const HTML_ASCII_CASE_INSENSITIVE_URI: &str =
 /// The Unicode Collation Algorithm. Parameters follow `?`, separated by `;`,
 /// for example `http://www.w3.org/2013/collation/UCA?lang=cs;strength=primary`.
 pub const UCA_URI: &str = "http://www.w3.org/2013/collation/UCA";
+
+/// Urdr's fold collation (decision `fold-collation`): two strings are equal
+/// when their [`fold`]ed forms are, so `VŠEMÍR`, `všemír` and `vsemir` are
+/// one value. Strings order by their folded forms in code point order.
+pub const FOLD_URI: &str = "urn:urdr:collation:fold";
 
 /// Version of the sort keys [`Collation::sort_key`] makes. Sort keys from the
 /// UCA collation come from ICU4X data, which can change when the dependency is
@@ -111,6 +119,7 @@ enum Kind {
     Codepoint,
     HtmlAsciiCaseInsensitive,
     Uca(Arc<CollatorBorrowed<'static>>),
+    Fold,
 }
 
 impl Collation {
@@ -127,6 +136,14 @@ impl Collation {
         Collation {
             uri: Arc::from(HTML_ASCII_CASE_INSENSITIVE_URI),
             kind: Kind::HtmlAsciiCaseInsensitive,
+        }
+    }
+
+    /// Urdr's fold collation ([`FOLD_URI`]).
+    pub fn fold() -> Self {
+        Collation {
+            uri: Arc::from(FOLD_URI),
+            kind: Kind::Fold,
         }
     }
 
@@ -154,6 +171,9 @@ impl Collation {
         }
         if uri == HTML_ASCII_CASE_INSENSITIVE_URI {
             return Ok(Collation::html_ascii_case_insensitive());
+        }
+        if uri == FOLD_URI {
+            return Ok(Collation::fold());
         }
         let query = match uri.strip_prefix(UCA_URI) {
             Some("") => "",
@@ -192,12 +212,33 @@ impl Collation {
                 .map(|b| b.to_ascii_lowercase())
                 .cmp(b.bytes().map(|b| b.to_ascii_lowercase())),
             Kind::Uca(c) => c.compare(a, b),
+            Kind::Fold => fold(a).cmp(&fold(b)),
         }
     }
 
     /// Whether two strings are equal under this collation.
     pub fn equals(&self, a: &str, b: &str) -> bool {
         self.compare(a, b) == Ordering::Equal
+    }
+
+    /// Whether this collation can say whether one string contains another
+    /// (XPath's "collation units"), as `fn:contains`, `fn:starts-with`,
+    /// `fn:ends-with`, `fn:substring-before` and `fn:substring-after` need.
+    /// The UCA collations cannot yet (`FOCH0004`).
+    pub fn has_substrings(&self) -> bool {
+        !matches!(self.kind, Kind::Uca(_))
+    }
+
+    /// The string that substring matching compares: `s` itself, its ASCII
+    /// lower-case form, or its folded form. `None` for a UCA collation (see
+    /// [`Collation::has_substrings`]).
+    pub fn match_form(&self, s: &str) -> Option<String> {
+        match &self.kind {
+            Kind::Codepoint => Some(s.to_owned()),
+            Kind::HtmlAsciiCaseInsensitive => Some(s.to_ascii_lowercase()),
+            Kind::Fold => Some(fold(s)),
+            Kind::Uca(_) => None,
+        }
     }
 
     /// The sort key of `s`: comparing two keys byte by byte gives the same
@@ -219,6 +260,7 @@ impl Collation {
                 // Writing into a Vec cannot fail.
                 let Ok(()) = c.write_sort_key_to(s, out);
             }
+            Kind::Fold => out.extend_from_slice(fold(s).as_bytes()),
         }
     }
 }

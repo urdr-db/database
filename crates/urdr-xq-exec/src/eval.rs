@@ -8,9 +8,11 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+
 use std::iter;
 use std::rc::Rc;
 use std::sync::Arc;
+use urdr_collation::Collation;
 
 use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, NodeKind, Payload, QName, Sequence};
 use urdr_xq_functions::ops;
@@ -64,6 +66,8 @@ pub(crate) struct Query<'a> {
     depth: std::cell::Cell<usize>,
     /// The current date and time, fixed for the whole query.
     pub(crate) now: urdr_xdm::DateTime,
+    /// The default collation (`declare default collation`).
+    pub(crate) collation: Collation,
 }
 
 /// The current date and time for a query: the host's value, or the system
@@ -174,6 +178,10 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     fn current_datetime(&self) -> urdr_xdm::DateTime {
         self.0.now
     }
+
+    fn default_collation(&self) -> Collation {
+        self.0.collation.clone()
+    }
 }
 
 /// Local variable bindings: an immutable list, innermost first.
@@ -254,9 +262,20 @@ impl<'a> Cx<'a> {
 }
 
 pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
-    let (functions, op) = match &op.kind {
-        OpKind::Program { functions, body } => (Arc::clone(functions), &**body),
-        _ => (Arc::from(Vec::new()), op),
+    let (functions, collation, op) = match &op.kind {
+        OpKind::Program {
+            functions,
+            default_collation,
+            body,
+        } => (
+            Arc::clone(functions),
+            // The planner checked the URI.
+            default_collation
+                .as_deref()
+                .and_then(|u| Collation::from_uri(u).ok()),
+            &**body,
+        ),
+        _ => (Arc::from(Vec::new()), None, op),
     };
     let q = Rc::new(Query {
         ctx,
@@ -264,6 +283,7 @@ pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
         functions,
         depth: std::cell::Cell::new(0),
         now: query_now(ctx),
+        collation: collation.unwrap_or_else(Collation::codepoint),
     });
     let cx = Cx {
         q,
@@ -957,14 +977,10 @@ fn convert_untyped(a: &AtomicValue, other: &AtomicValue, span: Span) -> R<Atomic
     urdr_xsd_types::cast(a, target, &NoPrefixes).map_err(|e| DynamicError::from_xdm(&e, span))
 }
 
-fn compare(
-    a: &AtomicValue,
-    b: &AtomicValue,
-    c: Comparison,
-    ctx: &DynamicContext,
-    span: Span,
-) -> R<bool> {
-    urdr_xsd_types::compare(a, b, c, ctx.implicit_timezone)
+/// A value comparison of two atomic values, with strings compared under
+/// the default collation.
+fn compare(a: &AtomicValue, b: &AtomicValue, c: Comparison, cx: &Cx<'_>, span: Span) -> R<bool> {
+    urdr_xq_functions::builtins::compare_with(a, b, c, cx.ctx().implicit_timezone, &cx.q.collation)
         .map_err(|e| DynamicError::from_xdm(&e, span))
 }
 
@@ -983,7 +999,7 @@ fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span
             for r in &right {
                 let l2 = convert_untyped(l, r, span)?;
                 let r2 = convert_untyped(r, l, span)?;
-                if compare(&l2, &r2, c, ctx, span)? {
+                if compare(&l2, &r2, c, cx, span)? {
                     return Ok(true);
                 }
             }
@@ -1025,14 +1041,7 @@ fn value_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span) 
         return Ok(None);
     };
     // Untyped operands of value comparisons are compared as strings.
-    compare(
-        &untyped_as_string(l),
-        &untyped_as_string(r),
-        c,
-        cx.ctx(),
-        span,
-    )
-    .map(Some)
+    compare(&untyped_as_string(l), &untyped_as_string(r), c, cx, span).map(Some)
 }
 
 fn untyped_as_string(a: AtomicValue) -> AtomicValue {

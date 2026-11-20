@@ -48,7 +48,9 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
             }
             out
         }
-        OpKind::Program { functions, body } => {
+        OpKind::Program {
+            functions, body, ..
+        } => {
             let mut out: Vec<&Op> = functions.iter().filter_map(|f| f.body.as_deref()).collect();
             out.push(body);
             out
@@ -241,7 +243,12 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
             body: Arc::new(f((*func.body).clone())),
             ..(*func).clone()
         })),
-        OpKind::Program { functions, body } => OpKind::Program {
+        OpKind::Program {
+            functions,
+            default_collation,
+            body,
+        } => OpKind::Program {
+            default_collation,
             functions: functions
                 .iter()
                 .map(|u| UserFunction {

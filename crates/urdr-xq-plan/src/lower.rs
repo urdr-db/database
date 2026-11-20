@@ -69,13 +69,14 @@ pub fn lower(module: &Module) -> R {
             ));
         }
     };
-    if functions.is_empty() {
+    if functions.is_empty() && l.default_collation.is_none() {
         return Ok(body);
     }
     let span = body.span;
     Ok(Op::new(
         OpKind::Program {
             functions: functions.into(),
+            default_collation: l.default_collation.clone(),
             body: Box::new(body),
         },
         span,
@@ -97,6 +98,8 @@ struct Lower<'m> {
     next_local: u32,
     /// `declare default order empty greatest`.
     empty_greatest: bool,
+    /// `declare default collation`, unless it is the codepoint collation.
+    default_collation: Option<Arc<str>>,
     /// Declared functions, by name and arity, to their index.
     functions: HashMap<(VarName, usize), usize>,
     /// Statically known namespaces as `(prefix, uri)`, innermost last;
@@ -154,13 +157,31 @@ fn var_name(n: &ast::Name) -> VarName {
     }
 }
 
-/// The codepoint collation, the only default collation supported so far.
+/// The codepoint collation.
 const CODEPOINT: &str = "http://www.w3.org/2005/xpath-functions/collation/codepoint";
 
 /// The namespace of `err:` variables in `catch` clauses.
 const ERR: &str = "http://www.w3.org/2005/xqt-errors";
 
 impl<'m> Lower<'m> {
+    /// The collation of an `order by` or `group by` spec: the one named,
+    /// or the default collation; `None` for the codepoint collation.
+    /// `XQST0076` for a URI that names no collation Urdr knows.
+    fn collation(&self, uri: Option<&str>, span: Span) -> R<Option<Arc<str>>> {
+        match uri {
+            None => Ok(self.default_collation.clone()),
+            Some(CODEPOINT) => Ok(None),
+            Some(other) if urdr_collation::Collation::from_uri(other).is_ok() => {
+                Ok(Some(Arc::from(other)))
+            }
+            Some(other) => Err(PlanError::w3c(
+                "XQST0076",
+                format!("{other} is not a collation Urdr knows"),
+                span,
+            )),
+        }
+    }
+
     fn declaration(&mut self, decl: &'m PrologDecl) -> R<()> {
         match decl {
             // Resolved by the analyzer, or with no effect on what the
@@ -204,10 +225,19 @@ impl<'m> Lower<'m> {
                 self.empty_greatest = *greatest;
                 Ok(())
             }
-            PrologDecl::DefaultCollation { uri, span } if uri != CODEPOINT => Err(
-                PlanError::not_implemented(format!("the default collation {uri}"), *span),
-            ),
-            PrologDecl::DefaultCollation { .. } => Ok(()),
+            PrologDecl::DefaultCollation { uri, span } => {
+                if urdr_collation::Collation::from_uri(uri).is_err() {
+                    return Err(PlanError::w3c(
+                        "XQST0038",
+                        format!("the default collation {uri} is not a collation Urdr knows"),
+                        *span,
+                    ));
+                }
+                if uri != CODEPOINT {
+                    self.default_collation = Some(Arc::from(uri.as_str()));
+                }
+                Ok(())
+            }
             // Lowered after the other declarations, by `function`.
             PrologDecl::Function { .. } => Ok(()),
             PrologDecl::Variable {
@@ -962,7 +992,7 @@ impl<'m> Lower<'m> {
                                 key: self.expr(&s.expr)?,
                                 descending: s.descending.unwrap_or(false),
                                 empty_greatest: s.empty_greatest.unwrap_or(self.empty_greatest),
-                                collation: collation(s.collation.as_deref(), span)?,
+                                collation: self.collation(s.collation.as_deref(), span)?,
                             })
                         })
                         .collect::<R<Vec<_>>>()?;
@@ -1001,7 +1031,8 @@ impl<'m> Lower<'m> {
                                     )
                                 })?,
                         };
-                        keys.push((var, collation(g.collation.as_deref(), span)?));
+                        let c = self.collation(g.collation.as_deref(), span)?;
+                        keys.push((var, c));
                     }
                     let others = bound
                         .iter()
@@ -1052,18 +1083,6 @@ impl<'m> Lower<'m> {
 
     fn path(&mut self, root: PathRoot, steps: &[ast::Step], e: &Expr) -> R {
         path(root, steps, e, &mut |x| self.expr(x))
-    }
-}
-
-/// A collation named in the query: only the codepoint collation so far.
-fn collation(uri: Option<&str>, span: Span) -> R<Option<Arc<str>>> {
-    match uri {
-        None => Ok(None),
-        Some(CODEPOINT) => Ok(Some(Arc::from(CODEPOINT))),
-        Some(other) => Err(PlanError::not_implemented(
-            format!("the collation {other}"),
-            span,
-        )),
     }
 }
 
