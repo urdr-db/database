@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+lz4_flex = { version = "0.14.2", default-features = false, features = ["checked-decode", "safe-decode", "safe-encode", "std"] }
 urdr-bufmgr = { path = "../urdr-bufmgr" }
 urdr-io = { path = "../urdr-io" }
 urdr-storage-api = { path = "../urdr-storage-api" }
