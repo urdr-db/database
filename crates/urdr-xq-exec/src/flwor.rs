@@ -13,7 +13,7 @@ use std::iter;
 use urdr_xdm::{AtomicType, AtomicValue, Item, Payload, Sequence};
 use urdr_xq_plan::{Clause, Comparison, LocalVar, Op, OrderSpec, SeqType};
 
-use crate::eval::{Cx, Env, R, atomize_all, ebv, eval, matches_type, same_key};
+use crate::eval::{Cx, Env, R, atomize_all, collect, ebv, eval, matches_type, same_key};
 use crate::{DynamicError, Items};
 
 /// A stream of tuples.
@@ -101,7 +101,12 @@ fn clause<'a>(c: &'a Clause, tuples: Tuples<'a>, cx: &Cx<'a>) -> Tuples<'a> {
         })),
         Clause::Let { var, ty, value } => Box::new(tuples.map(move |t| {
             let env = t?;
-            let v: Vec<Item> = eval(value, with_env(&cx, env.clone())).collect::<R<_>>()?;
+            // Counted against the memory limit while it is collected.
+            let (v, _) = collect(
+                eval(value, with_env(&cx, env.clone())),
+                cx.q.ctx,
+                value.span,
+            )?;
             check(&v, ty.as_ref(), var, value)?;
             Ok(env.bind(var.id, Sequence::from(v)))
         })),

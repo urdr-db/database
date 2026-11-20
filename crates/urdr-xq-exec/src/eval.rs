@@ -272,8 +272,11 @@ fn context_node(focus: Option<&Focus>, span: Span) -> R<NodeHandle> {
 }
 
 /// Evaluates `op` to a vector.
+///
+/// The items count against the query's memory limit while they are
+/// collected, so a runaway value stops the query instead of the process.
 fn values(op: &Op, cx: &Cx<'_>) -> R<Vec<Item>> {
-    eval(op, cx.clone()).collect()
+    collect(eval(op, cx.clone()), cx.ctx(), op.span).map(|(v, _)| v)
 }
 
 #[allow(clippy::too_many_lines)] // One arm per operator.
@@ -305,7 +308,10 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             )),
             None => fail(absent(span)),
         },
-        OpKind::Call { function, args } => result(call(function, args, &cx, span)),
+        OpKind::Call { function, args } => match streamed_call(function, args, &cx, span) {
+            Some(items) => items,
+            None => result(call(function, args, &cx, span)),
+        },
         OpKind::Root => match context_node(cx.focus.as_ref(), span) {
             Ok(n) => {
                 let root = n.root();
@@ -841,7 +847,8 @@ fn compare(
 
 fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span) -> R<bool> {
     let ctx = cx.ctx();
-    let right = atomize_all(eval(rhs, cx.clone()), rhs.span)?;
+    let (right, _held) = collect(eval(rhs, cx.clone()), ctx, rhs.span)?;
+    let right = atomize_all(Box::new(right.into_iter().map(Ok)), rhs.span)?;
     if right.is_empty() {
         return Ok(false);
     }
@@ -862,13 +869,29 @@ fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span
     Ok(false)
 }
 
-fn single_atom(items: Items<'_>, span: Span) -> R<Option<AtomicValue>> {
-    let mut v = atomize_all(items, span)?;
-    match v.len() {
-        0 => Ok(None),
-        1 => Ok(v.pop()),
-        _ => Err(type_error("an operand has more than one item", span)),
+/// The first `n` atomic values of `items` (or fewer).
+fn atomize_first(items: Items<'_>, n: usize, span: Span) -> R<Vec<AtomicValue>> {
+    let mut v = Vec::new();
+    for item in items {
+        atomize(item?, &mut v, span)?;
+        if v.len() >= n {
+            break;
+        }
     }
+    Ok(v)
+}
+
+/// The single atomic value of an operand, if any. Stops reading at the
+/// second value, which is an error.
+fn single_atom(items: Items<'_>, span: Span) -> R<Option<AtomicValue>> {
+    let mut v = Vec::new();
+    for item in items {
+        atomize(item?, &mut v, span)?;
+        if v.len() > 1 {
+            return Err(type_error("an operand has more than one item", span));
+        }
+    }
+    Ok(v.pop())
 }
 
 fn value_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span) -> R<Option<bool>> {
@@ -1077,7 +1100,8 @@ fn cast<'a>(
     cx: &Cx<'a>,
     span: Span,
 ) -> Items<'a> {
-    let atoms = match atomize_all(eval(input, cx.clone()), input.span) {
+    // Two values are enough to know the operand is too long.
+    let atoms = match atomize_first(eval(input, cx.clone()), 2, input.span) {
         Ok(a) => a,
         // An operand that cannot be atomized is not castable either.
         Err(_) if castable => return boolean(Ok(false)),
@@ -1212,6 +1236,64 @@ fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
         env = env.bind(v.id, value);
     }
     eval(&clause.body, cx.with_env(env))
+}
+
+/// Calls of functions that need only part of their first argument read it
+/// as a stream: `count(1 to 1e10)` holds nothing, and `head` or
+/// `subsequence` stop pulling once they have what they return.
+fn streamed_call<'a>(
+    function: &urdr_xq_functions::BuiltinFunction,
+    args: &'a [Op],
+    cx: &Cx<'a>,
+    span: Span,
+) -> Option<Items<'a>> {
+    if function.namespace != urdr_xq_functions::Namespace::Fn {
+        return None;
+    }
+    let input = args.first()?;
+    let mut items = eval(input, cx.clone());
+    Some(match (function.local, args.len()) {
+        ("count", 1) => {
+            let mut n: i64 = 0;
+            for r in items {
+                if let Err(e) = r {
+                    return Some(fail(e));
+                }
+                n += 1;
+            }
+            one(Item::Atomic(AtomicValue::integer(n)))
+        }
+        ("exists" | "empty", 1) => match items.next().transpose() {
+            Ok(first) => boolean(Ok(first.is_some() == (function.local == "exists"))),
+            Err(e) => fail(e),
+        },
+        ("head", 1) => Box::new(items.take(1)),
+        ("subsequence", 2 | 3) => {
+            let bound = |op: &Op| values(op, cx).map(Sequence::from);
+            let bounds = bound(&args[1]).and_then(|start| {
+                let length = args.get(2).map(bound).transpose()?;
+                urdr_xq_functions::builtins::subsequence_bounds(&start, length.as_ref())
+                    .map_err(|e| xdm_error(&e, span))
+            });
+            let (start, end) = match bounds {
+                Ok(b) => b,
+                Err(e) => return Some(fail(e)),
+            };
+            let mut position = 0usize;
+            #[allow(clippy::cast_precision_loss)] // Positions beyond 2^53 are unreachable.
+            Box::new(
+                items
+                    .map_while(move |r| {
+                        position += 1;
+                        let p = position as f64;
+                        (p < end).then_some((p, r))
+                    })
+                    .filter(move |(p, r)| r.is_err() || *p >= start)
+                    .map(|(_, r)| r),
+            )
+        }
+        _ => return None,
+    })
 }
 
 /// A call of a built-in function: the arguments are evaluated first.
