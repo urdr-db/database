@@ -80,6 +80,55 @@ pub struct QueryRequest {
     /// The stored document that is the query's initial context item, if
     /// any: `//lemma` then searches that document.
     pub context: Option<DocumentRef>,
+    /// The implicit timezone for this query, in minutes east of UTC
+    /// (-840 to 840): the timezone a date or time written without one is
+    /// taken to be in, and the one `fn:current-dateTime` reports. `None`
+    /// uses the engine's ([`crate::Engine::with_implicit_timezone`]),
+    /// which is UTC unless set (decision `implicit-timezone`).
+    pub implicit_timezone: Option<i16>,
+}
+
+/// Reads a timezone offset written as `Z`, `+hh:mm` or `-hh:mm`, such as
+/// `+01:00`, into minutes east of UTC.
+///
+/// # Errors
+/// The text is not such an offset, or is beyond 14 hours either way.
+pub fn parse_timezone(text: &str) -> Result<i16, String> {
+    let bad = || format!("{text:?} is not a timezone offset such as +01:00, -05:00 or Z");
+    let t = text.trim();
+    if t == "Z" {
+        return Ok(0);
+    }
+    let (sign, rest) = match t.as_bytes().first() {
+        Some(b'+') => (1, &t[1..]),
+        Some(b'-') => (-1, &t[1..]),
+        _ => return Err(bad()),
+    };
+    let (h, m) = rest.split_once(':').ok_or_else(bad)?;
+    if h.len() != 2 || m.len() != 2 || !(h.bytes().chain(m.bytes())).all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    let (h, m): (i16, i16) = (h.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?);
+    if m > 59 || h * 60 + m > 14 * 60 {
+        return Err(bad());
+    }
+    Ok(sign * (h * 60 + m))
+}
+
+/// Checks that `minutes` is a timezone offset XQuery allows.
+pub(crate) fn check_timezone(minutes: i16) -> Result<i16, crate::EngineError> {
+    if (-840..=840).contains(&minutes) {
+        Ok(minutes)
+    } else {
+        let mut e = crate::EngineError::query(
+            crate::W3C_ERRORS,
+            "FODT0003",
+            format!("{minutes} minutes is not a valid timezone; it must be within 14 hours of UTC"),
+            (0, 0),
+        );
+        e.span = None;
+        Err(e)
+    }
 }
 
 /// A stored document, named by its database and its path in it.

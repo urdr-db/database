@@ -68,6 +68,7 @@ docker build -t urdr .
 | `tls/server.crt`, `tls/server.key` | Only with `--self-signed` |
 | `urdr.toml` | Optional configuration file (see below) |
 | `databases/<name>/` | One directory per database, with its own page file and log (decision 38) |
+| `backups/<name>/<id>/` | One directory per backup of a database (decision `database-backup`): `backup.json` and `database/`, a copy of the database directory |
 
 `urdr init` creates the data directory and `security/` readable only by their owner. On Unix, `urdr serve` refuses to start if `security/` or any file in it can be read or written by another account, or if another account can write to the data directory, and says which `chmod` fixes it: whoever can change these files can make themselves administrator.
 
@@ -77,6 +78,14 @@ Each request is one transaction: it is durable when the server answers, and a cr
 
 A document comes back as stored in the sense of architecture invariant 21: canonical-equal, with the XML declaration, comments, processing instructions, named entity references, CDATA sections and the document type declaration as written. Character references such as `&#233;` come back as the character, and whitespace inside tags and between top-level nodes may differ.
 
+## Backups
+
+A backup is a packed copy of one database's newest committed data, taken at one moment, kept in `backups/` in the data directory (decision `database-backup`). Anyone with `manage` on a database may back it up and list its backups, through the `BackupDatabase` request (spec/protocol §4c) or the TypeScript client's `backupDatabase`. Writes to the database wait while the copy is made; reads go on. Each backup gets an id such as `20261120T181900Z`, the UTC time it was taken.
+
+Restoring creates a new database from a backup, under a name that must be free: a restore never replaces a database, so drop the database first to put a backup in its place. Restoring and deleting backups need `manage-users`. Grants are not part of a backup; whoever restores gets `manage` on the new database. A backup stays when its database is dropped, until it is deleted.
+
+Backups sit on the same disk as the databases, so they protect against mistakes, not against losing the disk: copy `backups/` somewhere else as well. A backup directory is complete once it has its id as its name; directories starting with `~` are unfinished and are removed at start.
+
 ## Configuration file
 
 `urdr serve` reads `urdr.toml` in the data directory if it exists, or the file named with `--config` (decision 72). Every setting in it has a command-line flag of the same meaning, and a flag given on the command line wins; a list given there, such as `--allow-folder`, replaces the file's list. Relative paths are relative to the file's folder. Unknown keys are refused, so a misspelled setting stops the server instead of being ignored. When a file is used, the server says which one on standard error.
@@ -85,6 +94,7 @@ A document comes back as stored in the sense of architecture invariant 21: canon
 listen = "0.0.0.0:7878"            # --listen
 cert = "tls/server.crt"            # --cert
 key = "tls/server.key"             # --key
+timezone = "+01:00"                # --timezone; Z (UTC) by default
 
 [limits]
 query_memory = "1GiB"              # --max-query-memory; 0 for no limit
@@ -96,7 +106,7 @@ hosts = ["*.example.org"]          # --allow-host
 programs = []                      # --allow-program
 ```
 
-Sizes are bytes, or a string with `KiB`, `MiB` or `GiB`. The data directory itself is chosen with `--data-dir` only, since the file lives in it.
+Sizes are bytes, or a string with `KiB`, `MiB` or `GiB`. `timezone` is the implicit timezone of queries, an offset such as `+01:00`, `-05:00` or `Z`: dates and times written without a timezone are taken to be in it, and `current-dateTime()` reports it (decision `implicit-timezone`). It is a fixed offset, so a server that should follow daylight saving needs it changed twice a year. A query sent over HTTP can ask for its own with `"timezone"`. The data directory itself is chosen with `--data-dir` only, since the file lives in it.
 
 ## Limits
 

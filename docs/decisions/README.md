@@ -11,10 +11,12 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | Decision | Date | Choice |
 | --- | --- | --- |
 | [`chunk-compression`](chunk-compression.md) | 2026-11-20 | Stored document chunks are compressed with LZ4 when that makes them smaller |
+| [`ci-labels`](ci-labels.md) | 2026-11-20 | Labels add costly CI checks and force side jobs, which otherwise run only when the change needs them; labels stay in force, never skip checks, never run macOS |
 | [`compaction-schedule`](compaction-schedule.md) | 2026-11-20 | Compact on request and after imports of 16 MB of XML or more |
 | [`database-backup`](database-backup.md) | 2026-11-20 | Backups are packed server-side copies; restore creates a new database and needs `MANAGE_USERS` |
 | [`database-comparison`](database-comparison.md) | 2026-11-20 | Speed and size are compared with eXist-db and BaseX weekly at 100 MB, over each server's network interface, with matching indexes |
 | [`decision-files`](decision-files.md) | 2026-11-20 | New decisions are one file each, named by slug |
+| [`format-date-languages`](format-date-languages.md) | 2026-11-20 | Dates are formatted with English, Czech and German names; other languages fall back to English |
 | [`fulltext-choice-readings`](fulltext-choice-readings.md) | 2026-11-20 | Full-text units read one reading of a TEI choice, the editor's by default |
 | [`fulltext-default-inline`](fulltext-default-inline.md) | 2026-11-20 | Full-text indexes start with TEI elements that sit inside words as inline, in the TEI namespace or none |
 | [`fulltext-inline-elements`](fulltext-inline-elements.md) | 2026-11-20 | Words break at every element in full-text units, except listed inline elements |

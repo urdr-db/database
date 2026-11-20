@@ -78,6 +78,12 @@ pub fn databases_dir(root: &Path) -> PathBuf {
     root.join("databases")
 }
 
+/// The directory holding backups (decision `database-backup`), one
+/// subdirectory per database.
+pub fn backups_dir(root: &Path) -> PathBuf {
+    root.join("backups")
+}
+
 /// The default certificate path in a data directory.
 pub fn certificate_file(root: &Path) -> PathBuf {
     root.join("tls").join("server.crt")

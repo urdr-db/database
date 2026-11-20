@@ -2,7 +2,8 @@
 //! between protocol messages and engine types.
 
 use urdr_engine::{
-    EngineError, ErrorCode, Grant, Privilege, ScramCredential, ServerPrivilege, UserInfo,
+    BackupInfo, EngineError, ErrorCode, Grant, Privilege, ScramCredential, ServerPrivilege,
+    UserInfo,
 };
 use urdr_protocol::{Message, v1};
 
@@ -176,6 +177,24 @@ pub(crate) fn role_lists(roles: &[(String, Vec<Grant>)], budget: usize) -> Vec<M
     split(items, budget, |roles| {
         Message::RoleList(v1::RoleList { roles })
     })
+}
+
+/// `BackupList` frames for `backups`, each at most about `budget` bytes.
+pub(crate) fn backup_lists(backups: &[BackupInfo], budget: usize) -> Vec<Message> {
+    split(backups.iter().map(backup_to_wire), budget, |backups| {
+        Message::BackupList(v1::BackupList { backups })
+    })
+}
+
+/// A backup as `BackupInfo` on the wire (spec/protocol §4c).
+pub(crate) fn backup_to_wire(b: &BackupInfo) -> v1::BackupInfo {
+    v1::BackupInfo {
+        database: b.database.clone(),
+        id: b.id.clone(),
+        created_unix_millis: b.created_unix_millis,
+        records: b.records,
+        bytes: b.bytes,
+    }
 }
 
 /// Groups `items` into messages of about `budget` bytes, at least one

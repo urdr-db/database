@@ -1,0 +1,776 @@
+//! Node constructors (XQuery 3.1, section 3.9).
+//!
+//! Every constructor makes a new tree ([`urdr_xml_parse::Tree`]) whose root
+//! is the constructed node. Nested direct constructors and literal content
+//! are built straight into their parent's tree, which gives the same nodes
+//! as building each one and copying it, without the copy. Nodes that come
+//! from enclosed expressions are copied.
+//!
+//! Namespaces: an element's declarations are those of its namespace
+//! declaration attributes, plus what *namespace fixup* adds so that the
+//! prefixes of its name and attributes are bound. Copied elements keep
+//! their in-scope namespaces under `copy-namespaces preserve` (the
+//! default) and only the ones their names use under `no-preserve`.
+//! Constructed elements always inherit their parent's namespaces, so
+//! `no-inherit` is not honoured yet.
+
+use std::sync::Arc;
+
+use urdr_xdm::{AtomicType, AtomicValue, Item, NodeKey, NodeKind, Payload, QName, TreeSource};
+use urdr_xml_parse::TreeBuilder;
+use urdr_xq_plan::{CopyNamespaces, NodeName, Op, OpKind, Span};
+use urdr_xsd_types::facets::is_ncname;
+
+use crate::eval::{Cx, R, atomize_all, eval};
+use crate::{DynamicError, Reservation};
+
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
+
+/// Memory counted for each constructed node, besides its text.
+const NODE_BYTES: usize = 64;
+
+type Binding = (Arc<str>, Arc<str>);
+
+/// Evaluates a constructor operator to the node it makes, or to nothing
+/// (`text { () }`).
+pub(crate) fn construct(op: &Op, cx: &Cx<'_>) -> R<Option<Item>> {
+    let span = op.span;
+    let mut b = Builder::new(cx, span)?;
+    match &op.kind {
+        OpKind::ElementConstructor { .. } => b.element(op, cx)?,
+        OpKind::DocumentConstructor { content, copy } => {
+            b.tree.start_document().map_err(|e| xml_error(&e, span))?;
+            b.frames.push(Frame::document());
+            b.content(content, cx, *copy)?;
+            b.end(span)?;
+        }
+        OpKind::AttributeConstructor { name, value } => {
+            let name = attribute_name(name, cx, span)?;
+            let value = parts(value, cx)?;
+            b.tree
+                .attribute(name, &value)
+                .map_err(|e| xml_error(&e, span))?;
+        }
+        OpKind::TextConstructor(e) => {
+            let Some(text) = joined(e, cx)? else {
+                return Ok(None);
+            };
+            b.tree.text_root(&text).map_err(|e| xml_error(&e, span))?;
+        }
+        OpKind::CommentConstructor(e) => {
+            let text = comment(e, cx)?;
+            b.tree.comment(&text).map_err(|e| xml_error(&e, span))?;
+        }
+        OpKind::PiConstructor { target, value } => {
+            let (target, data) = pi(target, value, cx, span)?;
+            b.tree
+                .processing_instruction(&target, &data)
+                .map_err(|e| xml_error(&e, span))?;
+        }
+        OpKind::NamespaceConstructor { prefix, uri } => {
+            let (prefix, uri) = namespace(prefix, uri, cx, span)?;
+            b.tree
+                .namespace(&prefix, &uri)
+                .map_err(|e| xml_error(&e, span))?;
+        }
+        _ => return Ok(None),
+    }
+    let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
+    Ok(Some(Item::Node(tree.root_handle())))
+}
+
+fn xml_error(e: &urdr_xml_parse::XmlError, span: Span) -> DynamicError {
+    DynamicError::w3c("XQTY0024", e.to_string(), span)
+}
+
+/// One open element or document node.
+struct Frame {
+    /// The in-scope namespaces; an empty URI undeclares the default.
+    scope: Vec<Binding>,
+    /// The declarations on this element itself.
+    own: Vec<Binding>,
+    /// The attributes added so far, for duplicate checks.
+    attributes: Vec<QName>,
+    /// Whether a child other than an attribute or namespace was added.
+    content: bool,
+    document: bool,
+}
+
+impl Frame {
+    fn document() -> Self {
+        Self {
+            scope: Vec::new(),
+            own: Vec::new(),
+            attributes: Vec::new(),
+            content: false,
+            document: true,
+        }
+    }
+}
+
+fn lookup<'s>(scope: &'s [Binding], prefix: &str) -> Option<&'s str> {
+    scope
+        .iter()
+        .rev()
+        .find(|(p, _)| &**p == prefix)
+        .map(|(_, u)| &**u)
+}
+
+fn bind(scope: &mut Vec<Binding>, prefix: &str, uri: &str) {
+    scope.retain(|(p, _)| &**p != prefix);
+    scope.push((Arc::from(prefix), Arc::from(uri)));
+}
+
+struct Builder<'c> {
+    tree: TreeBuilder,
+    frames: Vec<Frame>,
+    held: Reservation,
+    cx: &'c crate::DynamicContext,
+    /// Nodes added since the last interrupt check.
+    since_check: usize,
+}
+
+impl<'c> Builder<'c> {
+    fn new(cx: &Cx<'c>, span: Span) -> R<Self> {
+        let ctx = cx.q.ctx;
+        Ok(Self {
+            tree: TreeBuilder::fragment(),
+            frames: Vec::new(),
+            held: ctx.interrupt.reserve(0, span)?,
+            cx: ctx,
+            since_check: 0,
+        })
+    }
+
+    /// Counts one node of `text_len` bytes against the memory limit, and
+    /// checks for cancellation now and then.
+    fn count(&mut self, text_len: usize, span: Span) -> R<()> {
+        self.held.grow(NODE_BYTES + text_len, span)?;
+        self.since_check += 1;
+        if self.since_check >= 1024 {
+            self.since_check = 0;
+            self.cx.interrupt.check(span)?;
+        }
+        Ok(())
+    }
+
+    fn scope(&self) -> &[Binding] {
+        self.frames.last().map_or(&[], |f| &f.scope)
+    }
+
+    /// Marks content (not an attribute or namespace) in the open element.
+    fn started(&mut self) {
+        if let Some(f) = self.frames.last_mut() {
+            f.content = true;
+        }
+    }
+
+    fn text(&mut self, s: &str, span: Span) -> R<()> {
+        if s.is_empty() {
+            return Ok(());
+        }
+        self.count(s.len(), span)?;
+        self.started();
+        self.tree.text(s);
+        Ok(())
+    }
+
+    /// Opens an element named `name` with the declarations `own`, adding
+    /// the declaration its own name needs.
+    fn start_element(&mut self, name: QName, mut own: Vec<Binding>, span: Span) -> R<()> {
+        self.count(0, span)?;
+        self.started();
+        let mut scope = self.scope().to_vec();
+        own.retain(|(p, _)| &**p != "xml");
+        for (p, u) in &own {
+            bind(&mut scope, p, u);
+        }
+        let prefix = name.prefix().unwrap_or("");
+        let uri = name.namespace().unwrap_or("");
+        if prefix != "xml" && lookup(&scope, prefix).unwrap_or("") != uri {
+            if own.iter().any(|(p, _)| &**p == prefix) {
+                return Err(DynamicError::w3c(
+                    "XQDY0102",
+                    format!(
+                        "the prefix '{prefix}' of the element name is bound to another namespace"
+                    ),
+                    span,
+                ));
+            }
+            own.push((Arc::from(prefix), Arc::from(uri)));
+            bind(&mut scope, prefix, uri);
+        }
+        self.tree
+            .start_element(name, own.clone())
+            .map_err(|e| xml_error(&e, span))?;
+        self.frames.push(Frame {
+            scope,
+            own,
+            attributes: Vec::new(),
+            content: false,
+            document: false,
+        });
+        Ok(())
+    }
+
+    fn end(&mut self, span: Span) -> R<()> {
+        self.frames.pop();
+        self.tree.end().map_err(|e| xml_error(&e, span))
+    }
+
+    /// Adds an attribute to the open element, binding its prefix.
+    fn attribute(&mut self, name: QName, value: &str, span: Span) -> R<()> {
+        self.count(value.len(), span)?;
+        let Some(frame) = self.frames.last_mut() else {
+            return Ok(());
+        };
+        if frame.document {
+            return Err(DynamicError::w3c(
+                "XPTY0004",
+                "a document node cannot have attributes",
+                span,
+            ));
+        }
+        if frame.content {
+            return Err(DynamicError::w3c(
+                "XQTY0024",
+                "an attribute follows other content of the element",
+                span,
+            ));
+        }
+        if frame
+            .attributes
+            .iter()
+            .any(|a| a.local_name() == name.local_name() && a.namespace() == name.namespace())
+        {
+            return Err(DynamicError::w3c(
+                "XQDY0025",
+                format!("the element has two attributes named {name}"),
+                span,
+            ));
+        }
+        let name = match name.namespace() {
+            None | Some(XML_NS) => name,
+            Some(uri) => {
+                let prefix = name.prefix().filter(|p| !p.is_empty());
+                let bound = prefix.and_then(|p| lookup(&frame.scope, p));
+                if prefix.is_some() && bound == Some(uri) {
+                    name
+                } else {
+                    // Keep the prefix if this element can declare it, else
+                    // use one already bound to the URI, else make one.
+                    let usable = prefix.filter(|p| !frame.own.iter().any(|(q, _)| &**q == *p));
+                    let existing = frame
+                        .scope
+                        .iter()
+                        .rev()
+                        .find(|(p, u)| {
+                            !p.is_empty() && &**u == uri && lookup(&frame.scope, p) == Some(uri)
+                        })
+                        .map(|(p, _)| p.to_string());
+                    let chosen = match (usable, existing) {
+                        (Some(p), _) => p.to_owned(),
+                        (None, Some(p)) => p,
+                        (None, None) => (0..)
+                            .map(|i| format!("ns{i}"))
+                            .find(|p| lookup(&frame.scope, p).is_none())
+                            .unwrap_or_default(),
+                    };
+                    if lookup(&frame.scope, &chosen) != Some(uri) {
+                        bind(&mut frame.scope, &chosen, uri);
+                        bind(&mut frame.own, &chosen, uri);
+                        self.tree
+                            .namespace(&chosen, uri)
+                            .map_err(|e| xml_error(&e, span))?;
+                    }
+                    QName::new(Some(uri), Some(&chosen), name.local_name())
+                }
+            }
+        };
+        frame.attributes.push(name.clone());
+        self.tree
+            .attribute(name, value)
+            .map_err(|e| xml_error(&e, span))
+    }
+
+    /// Adds a namespace binding to the open element.
+    fn namespace(&mut self, prefix: &str, uri: &str, span: Span) -> R<()> {
+        let Some(frame) = self.frames.last_mut() else {
+            return Ok(());
+        };
+        if frame.document {
+            return Err(DynamicError::w3c(
+                "XPTY0004",
+                "a document node cannot have namespace nodes",
+                span,
+            ));
+        }
+        if frame.content {
+            return Err(DynamicError::w3c(
+                "XQTY0024",
+                "a namespace node follows other content of the element",
+                span,
+            ));
+        }
+        if prefix == "xml" {
+            return Ok(());
+        }
+        match frame.own.iter().find(|(p, _)| &**p == prefix) {
+            Some((_, u)) if &**u == uri => return Ok(()),
+            Some(_) => {
+                return Err(DynamicError::w3c(
+                    "XQDY0102",
+                    format!("the prefix '{prefix}' is bound to two namespaces on one element"),
+                    span,
+                ));
+            }
+            None => {}
+        }
+        bind(&mut frame.scope, prefix, uri);
+        bind(&mut frame.own, prefix, uri);
+        self.tree
+            .namespace(prefix, uri)
+            .map_err(|e| xml_error(&e, span))
+    }
+
+    /// Builds an element constructor into the tree.
+    fn element(&mut self, op: &Op, cx: &Cx<'_>) -> R<()> {
+        let OpKind::ElementConstructor {
+            name,
+            namespaces,
+            content,
+            copy,
+        } = &op.kind
+        else {
+            return Ok(());
+        };
+        let name = element_name(name, cx, op.span)?;
+        self.start_element(name, namespaces.clone(), op.span)?;
+        for c in content {
+            self.content(c, cx, *copy)?;
+        }
+        self.end(op.span)
+    }
+
+    /// Adds one operand of an element or document constructor's content.
+    fn content(&mut self, op: &Op, cx: &Cx<'_>, copy: CopyNamespaces) -> R<()> {
+        let span = op.span;
+        match &op.kind {
+            OpKind::Empty => Ok(()),
+            OpKind::ElementConstructor { .. } => self.element(op, cx),
+            OpKind::AttributeConstructor { name, value } => {
+                let name = attribute_name(name, cx, span)?;
+                let value = parts(value, cx)?;
+                self.attribute(name, &value, span)
+            }
+            OpKind::TextConstructor(e) => match joined(e, cx)? {
+                Some(text) => self.text(&text, span),
+                None => Ok(()),
+            },
+            OpKind::CommentConstructor(e) => {
+                let text = comment(e, cx)?;
+                self.count(text.len(), span)?;
+                self.started();
+                self.tree.comment(&text).map_err(|e| xml_error(&e, span))
+            }
+            OpKind::PiConstructor { target, value } => {
+                let (target, data) = pi(target, value, cx, span)?;
+                self.count(data.len(), span)?;
+                self.started();
+                self.tree
+                    .processing_instruction(&target, &data)
+                    .map_err(|e| xml_error(&e, span))
+            }
+            OpKind::NamespaceConstructor { prefix, uri } => {
+                let (prefix, uri) = namespace(prefix, uri, cx, span)?;
+                self.namespace(&prefix, &uri, span)
+            }
+            _ => {
+                let mut previous_atomic = false;
+                for item in eval(op, cx.clone()) {
+                    self.item(item?, &mut previous_atomic, copy, span)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Adds one item of an enclosed expression's value. Adjacent atomic
+    /// values are joined with a space.
+    fn item(
+        &mut self,
+        item: Item,
+        previous_atomic: &mut bool,
+        copy: CopyNamespaces,
+        span: Span,
+    ) -> R<()> {
+        match item {
+            Item::Atomic(a) => {
+                if *previous_atomic {
+                    self.text(" ", span)?;
+                }
+                *previous_atomic = true;
+                self.text(&atomic_string(&a), span)
+            }
+            Item::Array(a) => {
+                for member in a.members() {
+                    for i in member.iter() {
+                        self.item(i.clone(), previous_atomic, copy, span)?;
+                    }
+                }
+                Ok(())
+            }
+            Item::Map(_) | Item::Function(_) => Err(DynamicError::w3c(
+                "XQTY0105",
+                "a function item or map cannot be the content of a node",
+                span,
+            )),
+            Item::Node(n) => {
+                *previous_atomic = false;
+                self.copy(n.tree().as_ref(), n.key(), copy, span)
+            }
+        }
+    }
+
+    /// Copies a node, and everything below it, into the open node. A
+    /// document node is replaced by its children.
+    fn copy(
+        &mut self,
+        tree: &dyn TreeSource,
+        node: NodeKey,
+        copy: CopyNamespaces,
+        span: Span,
+    ) -> R<()> {
+        match tree.kind(node) {
+            NodeKind::Attribute => {
+                let Some(name) = tree.name(node) else {
+                    return Ok(());
+                };
+                self.attribute(name, &tree.string_value(node), span)
+            }
+            NodeKind::Namespace => {
+                let prefix = tree.name(node).map(|n| n.local_name().to_owned());
+                self.namespace(
+                    prefix.as_deref().unwrap_or(""),
+                    &tree.string_value(node),
+                    span,
+                )
+            }
+            NodeKind::Text => self.text(&tree.string_value(node), span),
+            NodeKind::Comment | NodeKind::ProcessingInstruction => self.leaf(tree, node, span),
+            NodeKind::Document | NodeKind::Element => {
+                // Walk the subtree without recursion: `open` holds the
+                // source elements being copied.
+                let mut open: Vec<NodeKey> = Vec::new();
+                let mut next = if tree.kind(node) == NodeKind::Element {
+                    self.open_copy(tree, node, copy, span)?;
+                    open.push(node);
+                    tree.first_child(node)
+                } else {
+                    tree.first_child(node)
+                };
+                loop {
+                    match next {
+                        Some(k) => match tree.kind(k) {
+                            NodeKind::Element => {
+                                self.open_copy(tree, k, copy, span)?;
+                                open.push(k);
+                                next = tree.first_child(k);
+                            }
+                            NodeKind::Text => {
+                                self.text(&tree.string_value(k), span)?;
+                                next = tree.next_sibling(k);
+                            }
+                            _ => {
+                                self.leaf(tree, k, span)?;
+                                next = tree.next_sibling(k);
+                            }
+                        },
+                        None => {
+                            let Some(k) = open.pop() else {
+                                return Ok(());
+                            };
+                            self.end(span)?;
+                            if open.is_empty() && k == node {
+                                return Ok(());
+                            }
+                            next = tree.next_sibling(k);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn leaf(&mut self, tree: &dyn TreeSource, node: NodeKey, span: Span) -> R<()> {
+        let value = tree.string_value(node);
+        self.count(value.len(), span)?;
+        self.started();
+        let r = if tree.kind(node) == NodeKind::Comment {
+            self.tree.comment(&value)
+        } else {
+            let target = tree.name(node).map(|n| n.local_name().to_owned());
+            self.tree
+                .processing_instruction(target.as_deref().unwrap_or(""), &value)
+        };
+        r.map_err(|e| xml_error(&e, span))
+    }
+
+    /// Opens a copy of a source element with its attributes.
+    fn open_copy(
+        &mut self,
+        tree: &dyn TreeSource,
+        node: NodeKey,
+        copy: CopyNamespaces,
+        span: Span,
+    ) -> R<()> {
+        let Some(name) = tree.name(node) else {
+            return Ok(());
+        };
+        let mut own = Vec::new();
+        if copy.preserve {
+            let scope = self.scope();
+            for (p, u) in tree.in_scope_namespaces(node) {
+                if &*p != "xml" && lookup(scope, &p).unwrap_or("") != &*u {
+                    own.push((p, u));
+                }
+            }
+        }
+        self.start_element(name, own, span)?;
+        let mut a = tree.first_attribute(node);
+        while let Some(k) = a {
+            if let Some(name) = tree.name(k) {
+                self.attribute(name, &tree.string_value(k), span)?;
+            }
+            a = tree.next_attribute(k);
+        }
+        Ok(())
+    }
+}
+
+/// The string form of an atomic value.
+fn atomic_string(a: &AtomicValue) -> String {
+    match a.payload() {
+        Payload::String(s) => s.to_string(),
+        _ => urdr_xsd_types::to_string(a),
+    }
+}
+
+/// The atomized value of `op` with items joined by spaces; `None` for the
+/// empty sequence.
+fn joined(op: &Op, cx: &Cx<'_>) -> R<Option<String>> {
+    let atoms = atomize_all(eval(op, cx.clone()), op.span)?;
+    if atoms.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(
+        atoms
+            .iter()
+            .map(atomic_string)
+            .collect::<Vec<_>>()
+            .join(" "),
+    ))
+}
+
+/// An attribute value: the parts concatenated.
+fn parts(value: &[Op], cx: &Cx<'_>) -> R<String> {
+    let mut out = String::new();
+    for p in value {
+        if let Some(s) = joined(p, cx)? {
+            out.push_str(&s);
+        }
+    }
+    Ok(out)
+}
+
+fn comment(op: &Op, cx: &Cx<'_>) -> R<String> {
+    let text = joined(op, cx)?.unwrap_or_default();
+    if text.contains("--") || text.ends_with('-') {
+        return Err(DynamicError::w3c(
+            "XQDY0072",
+            "a comment cannot contain '--' or end with '-'",
+            op.span,
+        ));
+    }
+    Ok(text)
+}
+
+/// The target and data of a processing instruction.
+fn pi(target: &NodeName, value: &Op, cx: &Cx<'_>, span: Span) -> R<(String, String)> {
+    let target = match target {
+        NodeName::Static(q) => q.local_name().to_owned(),
+        NodeName::Computed { expr, .. } => {
+            let a = single_name_value(expr, cx)?;
+            if !is_stringish(&a) {
+                return Err(DynamicError::w3c(
+                    "XPTY0004",
+                    "the target of a processing instruction must be a string",
+                    span,
+                ));
+            }
+            let s = atomic_string(&a).trim().to_owned();
+            if !is_ncname(&s) {
+                return Err(DynamicError::w3c(
+                    "XQDY0041",
+                    format!("'{s}' is not a valid processing-instruction target"),
+                    span,
+                ));
+            }
+            s
+        }
+    };
+    if target.eq_ignore_ascii_case("xml") {
+        return Err(DynamicError::w3c(
+            "XQDY0064",
+            "a processing instruction cannot be named 'xml'",
+            span,
+        ));
+    }
+    let data = joined(value, cx)?.unwrap_or_default();
+    let data = data.trim_start_matches([' ', '\t', '\n', '\r']).to_owned();
+    if data.contains("?>") {
+        return Err(DynamicError::w3c(
+            "XQDY0026",
+            "a processing instruction cannot contain '?>'",
+            span,
+        ));
+    }
+    Ok((target, data))
+}
+
+/// The prefix and URI of a namespace node.
+fn namespace(prefix: &NodeName, uri: &Op, cx: &Cx<'_>, span: Span) -> R<(String, String)> {
+    let prefix = match prefix {
+        NodeName::Static(q) => q.local_name().to_owned(),
+        NodeName::Computed { expr, .. } => {
+            let atoms = atomize_all(eval(expr, cx.clone()), expr.span)?;
+            match atoms.as_slice() {
+                [] => String::new(),
+                [a] if is_stringish(a) => {
+                    let s = atomic_string(a).trim().to_owned();
+                    if !s.is_empty() && !is_ncname(&s) {
+                        return Err(DynamicError::w3c(
+                            "XQDY0074",
+                            format!("'{s}' is not a valid namespace prefix"),
+                            span,
+                        ));
+                    }
+                    s
+                }
+                _ => {
+                    return Err(DynamicError::w3c(
+                        "XPTY0004",
+                        "a namespace prefix must be a single string",
+                        span,
+                    ));
+                }
+            }
+        }
+    };
+    let uri = joined(uri, cx)?.unwrap_or_default();
+    if prefix == "xmlns"
+        || uri == XMLNS_NS
+        || (prefix == "xml") != (uri == XML_NS)
+        || uri.is_empty()
+    {
+        return Err(DynamicError::w3c(
+            "XQDY0101",
+            format!("the prefix '{prefix}' cannot be bound to '{uri}'"),
+            span,
+        ));
+    }
+    Ok((prefix, uri))
+}
+
+fn is_stringish(a: &AtomicValue) -> bool {
+    matches!(
+        a.type_annotation().primitive(),
+        AtomicType::String | AtomicType::UntypedAtomic
+    )
+}
+
+/// The single atomic value of a computed name.
+fn single_name_value(expr: &Op, cx: &Cx<'_>) -> R<AtomicValue> {
+    let mut atoms = atomize_all(eval(expr, cx.clone()), expr.span)?;
+    if atoms.len() != 1 {
+        return Err(DynamicError::w3c(
+            "XPTY0004",
+            "a computed name must be a single atomic value",
+            expr.span,
+        ));
+    }
+    Ok(atoms.remove(0))
+}
+
+/// Resolves a computed name. Strings are lexical QNames; an unprefixed
+/// one takes the namespace bound to the empty prefix, if any.
+fn resolve(name: &NodeName, cx: &Cx<'_>, span: Span) -> R<QName> {
+    let (expr, namespaces) = match name {
+        NodeName::Static(q) => return Ok(q.clone()),
+        NodeName::Computed { expr, namespaces } => (expr, namespaces),
+    };
+    let a = single_name_value(expr, cx)?;
+    if let Payload::QName(q) = a.payload() {
+        return Ok(q.clone());
+    }
+    if !is_stringish(&a) {
+        return Err(DynamicError::w3c(
+            "XPTY0004",
+            "a computed name must be a QName or a string",
+            span,
+        ));
+    }
+    let s = atomic_string(&a);
+    let s = s.trim();
+    let invalid =
+        || DynamicError::w3c("XQDY0074", format!("'{s}' is not a valid QName here"), span);
+    let (prefix, local) = match s.split_once(':') {
+        Some((p, l)) => (Some(p), l),
+        None => (None, s),
+    };
+    if !is_ncname(local) || prefix.is_some_and(|p| !is_ncname(p)) {
+        return Err(invalid());
+    }
+    let uri = match prefix {
+        Some(p) => Some(lookup(namespaces, p).ok_or_else(invalid)?),
+        None => lookup(namespaces, "").filter(|u| !u.is_empty()),
+    };
+    Ok(QName::new(uri, prefix, local))
+}
+
+fn element_name(name: &NodeName, cx: &Cx<'_>, span: Span) -> R<QName> {
+    let q = resolve(name, cx, span)?;
+    let prefix = q.prefix().unwrap_or("");
+    let uri = q.namespace().unwrap_or("");
+    if prefix == "xmlns" || uri == XMLNS_NS || (prefix == "xml") != (uri == XML_NS) {
+        return Err(DynamicError::w3c(
+            "XQDY0096",
+            format!("{q} cannot name an element"),
+            span,
+        ));
+    }
+    Ok(q)
+}
+
+fn attribute_name(name: &NodeName, cx: &Cx<'_>, span: Span) -> R<QName> {
+    let q = resolve(name, cx, span)?;
+    let prefix = q.prefix().unwrap_or("");
+    let uri = q.namespace().unwrap_or("");
+    if prefix == "xmlns"
+        || uri == XMLNS_NS
+        || (uri.is_empty() && q.local_name() == "xmlns")
+        || (prefix == "xml" && uri != XML_NS)
+        || (uri == XML_NS && !prefix.is_empty() && prefix != "xml")
+    {
+        return Err(DynamicError::w3c(
+            "XQDY0044",
+            format!("{q} cannot name an attribute"),
+            span,
+        ));
+    }
+    if uri == XML_NS && prefix.is_empty() {
+        return Ok(QName::new(Some(XML_NS), Some("xml"), q.local_name()));
+    }
+    Ok(q)
+}

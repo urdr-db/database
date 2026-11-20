@@ -158,9 +158,9 @@ variables, FLWOR expressions without window clauses, `if`, `some` and
 `every`, arithmetic on numbers, dates, times and durations (see
 [dates-and-times.md](dates-and-times.md)), unary `-` and `+`, `to`, `||`, `union`,
 `intersect`, `except`, `!`, `instance of`, `treat as`, `cast as`,
-`castable as`, `switch`, `typeswitch` and `try`/`catch`. Function calls,
-constructors, maps and arrays
-arrive as P1-03 and P1-05 widen. A collation other than the codepoint
+`castable as`, `switch`, `typeswitch`, `try`/`catch`, function calls,
+function items, maps, arrays and node constructors. The rest arrives as
+P1-03 and P1-05 widen. A collation other than the codepoint
 collation (in `order by`, `group by` or `declare default collation`) is
 not supported yet either.
 
@@ -264,6 +264,48 @@ The built-ins that take functions (`for-each`, `filter`, `fold-left`,
 `function-name`, `function-arity`) are evaluated by the evaluator itself,
 since they call back into it. `function(T) as R` type tests check the
 arity only so far.
+
+### Maps and arrays
+
+`map { k: v }`, `[a, b]` and `array { e }` build maps and arrays; a map
+constructor with the same key twice raises `XQDY0137`. Lookups (`$m?key`,
+`$a?2`, `?*`, and the unary `?key` on the context item) work on any
+sequence of maps and arrays, and `$m(key)` / `$a(2)` call them as
+functions; a position outside an array is `FOAY0001`. The `map:` and
+`array:` functions are implemented; the higher-order ones (`map:for-each`,
+`array:for-each`, `array:filter`, `array:fold-left`, `array:fold-right`,
+`array:for-each-pair`, `array:sort`) run in the evaluator, the others in
+`urdr-xq-functions`. `map(K, V)` and `array(T)` type tests check every
+key, value and member.
+
+### Node constructors
+
+Direct (`<a x="{1}">{$e}</a>`, `<!--c-->`, `<?p d?>`) and computed
+(`element`, `attribute`, `document`, `text`, `comment`,
+`processing-instruction`, `namespace`) constructors lower to one
+operator per node kind. Each constructed node is the root of a new
+in-memory tree (`TreeBuilder::fragment` in `urdr-xml-parse`), so it has
+its own identity. Nested direct constructors and literal text are built
+straight into the parent's tree; nodes from enclosed expressions are
+copied, a document node giving its children.
+
+Content follows XQuery 3.1, section 3.9.1.3: atomic values in one
+enclosed expression are joined with spaces, arrays are flattened,
+adjacent text merges and empty text disappears. An attribute after other
+content is `XQTY0024`, a duplicate attribute `XQDY0025`, and a map or
+function item `XQTY0105`. Whitespace-only literal text between tags and
+enclosed expressions is dropped unless `declare boundary-space preserve`
+is in effect; character references and CDATA always count as content.
+
+Computed names may be `xs:QName` values or strings, resolved against the
+namespaces declared in the prolog and by enclosing direct constructors
+(`XQDY0074` if that fails). Namespace fixup declares the prefixes that an
+element's name and attributes use, inventing `ns0`, `ns1`, … for an
+attribute in a namespace without a usable prefix. Copied elements keep
+their in-scope namespaces, or only those their names use under `declare
+copy-namespaces no-preserve`. `no-inherit` is not honoured yet:
+constructed elements always inherit their parent's namespaces. Building
+counts against the query's memory limit and checks the interrupt.
 
 ### Variables
 

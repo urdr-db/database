@@ -521,3 +521,17 @@ async fn queries() {
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.json()["code"], "urdr:HTTP0001");
 }
+
+#[tokio::test]
+async fn queries_may_set_their_timezone() {
+    let s = setup();
+    let tz = |body| query(&s, "application/json", body);
+    let q = "string(implicit-timezone())";
+    let r = tz(serde_json::json!({"query": q})).await;
+    assert_eq!(r.json(), serde_json::json!(["PT0S"]));
+    let r = tz(serde_json::json!({"query": q, "timezone": "+01:00"})).await;
+    assert_eq!(r.json(), serde_json::json!(["PT1H"]));
+    let r = tz(serde_json::json!({"query": q, "timezone": "Europe/Prague"})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(r.json()["code"], "urdr:HTTP0001");
+}

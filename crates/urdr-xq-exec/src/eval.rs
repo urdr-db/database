@@ -380,9 +380,34 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
         ),
         OpKind::FunctionRef(r) => one(crate::functions::reference(*r, &cx)),
         OpKind::InlineFunction(f) => one(crate::functions::closure(f, &cx)),
+        OpKind::MapConstructor(entries) => result(crate::functions::map_constructor(entries, &cx)),
+        OpKind::ArrayConstructor { members, curly } => {
+            result(crate::functions::array_constructor(members, *curly, &cx))
+        }
+        OpKind::Lookup { base, key } => {
+            let bases = match base {
+                Some(b) => values(b, &cx),
+                None => match &cx.focus {
+                    Some(f) => Ok(vec![f.item.clone()]),
+                    None => Err(absent(span)),
+                },
+            };
+            result(bases.and_then(|b| crate::functions::lookup(&b, key, &cx, span)))
+        }
         OpKind::DynamicCall { function, args } => {
             result(crate::functions::dynamic_call(function, args, &cx, span))
         }
+        OpKind::ElementConstructor { .. }
+        | OpKind::AttributeConstructor { .. }
+        | OpKind::DocumentConstructor { .. }
+        | OpKind::TextConstructor(_)
+        | OpKind::CommentConstructor(_)
+        | OpKind::PiConstructor { .. }
+        | OpKind::NamespaceConstructor { .. } => match crate::construct::construct(op, &cx) {
+            Ok(Some(node)) => one(node),
+            Ok(None) => empty(),
+            Err(e) => fail(e),
+        },
         OpKind::Root => match context_node(cx.focus.as_ref(), span) {
             Ok(n) => {
                 let root = n.root();
@@ -605,6 +630,14 @@ pub(crate) fn matches_item(item: &Item, test: &ItemTest) -> bool {
         (ItemTest::AnyFunction, i) => i.is_function(),
         (ItemTest::Function(n), Item::Function(f)) => f.arity() == *n,
         (ItemTest::Function(n), Item::Map(_) | Item::Array(_)) => *n == 1,
+        (ItemTest::Map(k, v), Item::Map(m)) => m.iter().all(|(key, value)| {
+            key.type_annotation().is_subtype_of(*k)
+                && matches_type(&value.iter().cloned().collect::<Vec<_>>(), v)
+        }),
+        (ItemTest::Array(t), Item::Array(a)) => a
+            .members()
+            .iter()
+            .all(|m| matches_type(&m.iter().cloned().collect::<Vec<_>>(), t)),
         _ => false,
     }
 }
@@ -1004,6 +1037,8 @@ fn quantified(
     };
     for item in eval(input, cx.clone()) {
         let item = item?;
+        // Each iteration is a chance to stop a long-running query.
+        cx.ctx().interrupt.check(input.span)?;
         if let Some(ty) = ty
             && !matches_type(std::slice::from_ref(&item), ty)
         {

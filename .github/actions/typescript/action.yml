@@ -1,0 +1,45 @@
+name: TypeScript client
+description: >-
+  Type-checks and tests the TypeScript client, including live tests against a
+  real `urdr` server and the slice 1 scenarios. Shared by ci.yml and
+  extras.yml; expects the repository to be checked out.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - shell: bash
+      working-directory: clients/typescript
+      run: |
+        set -euo pipefail
+        npm ci
+        npm run typecheck
+        npm test
+    # Live tests: the client against a real `urdr` server.
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    - shell: bash
+      run: cargo build -p urdr-server
+    - shell: bash
+      working-directory: clients/typescript
+      run: |
+        set -euo pipefail
+        npm run test:live
+        # Phase 1 slice 1, end to end (tests/slice1).
+        npm run build
+        # What `npm publish` would upload (docs/releasing.md).
+        npm publish --dry-run
+    - shell: bash
+      run: |
+        set -euo pipefail
+        node --test tests/slice1/scenario.mjs
+        # The same scenario over the HTTP API (P1-23).
+        node --test tests/slice1/http.mjs
+    - name: Generated code is up to date
+      shell: bash
+      working-directory: clients/typescript
+      run: npm run generate && git diff --exit-code -- src/gen

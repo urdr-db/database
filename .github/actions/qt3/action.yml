@@ -1,0 +1,68 @@
+name: QT3 report
+description: >-
+  Runs the W3C QT3 suite (XQ31 and XP31) and uploads the reports. Shared by
+  ci.yml and extras.yml; expects the repository to be checked out.
+
+inputs:
+  holdout-seed:
+    description: The QT3_HOLDOUT_SEED secret; empty for forks.
+    required: false
+    default: ""
+  retention-days:
+    description: How long to keep the report artifacts.
+    required: false
+    default: "1"
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    - name: Cache QT3 suite
+      uses: actions/cache@v4
+      with:
+        path: testdata/qt3
+        key: qt3-${{ hashFiles('crates/urdr-qt3-runner/qt3-commit.txt') }}
+    - name: Fetch QT3 suite
+      shell: bash
+      run: bash scripts/fetch-testdata.sh
+    # With the holdout seed (pushes and same-repository pull requests):
+    # visible set in full, holdout as counts only. Without it (forks): the
+    # whole suite.
+    #
+    # A query that builds a huge sequence used to fill the runner's 7 GB of
+    # memory; the machine then swapped so hard that the job, and its
+    # cancellation, hung for tens of minutes. The memory cap makes such a run
+    # fail within seconds instead, and `timeout` bounds the rest (composite
+    # steps cannot set timeout-minutes).
+    - name: Run QT3
+      shell: bash
+      env:
+        URDR_QT3_HOLDOUT_SEED: ${{ inputs.holdout-seed }}
+      run: |
+        set -euo pipefail
+        cargo build --release -p urdr-qt3-runner --bin urdr-qt3
+        ulimit -v 5000000 # KiB of address space per process, about 5 GB
+        qt3() { timeout 300 target/release/urdr-qt3 "$@"; }
+        for spec in XQ31 XP31; do
+          if [ -n "$URDR_QT3_HOLDOUT_SEED" ]; then
+            qt3 --spec "$spec" --select visible --out "target/qt3-report/$spec"
+            qt3 --spec "$spec" --select holdout --out "target/qt3-holdout/$spec"
+          else
+            echo "QT3_HOLDOUT_SEED not available; reporting on the whole suite"
+            qt3 --spec "$spec" --select all --out "target/qt3-report/$spec"
+          fi
+        done
+    - uses: actions/upload-artifact@v4
+      with:
+        name: qt3-report
+        retention-days: ${{ inputs.retention-days }}
+        path: target/qt3-report
+    - uses: actions/upload-artifact@v4
+      with:
+        name: qt3-holdout-totals
+        retention-days: ${{ inputs.retention-days }}
+        path: target/qt3-holdout
+        if-no-files-found: ignore

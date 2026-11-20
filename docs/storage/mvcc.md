@@ -193,6 +193,16 @@ shell run it on request; it needs `manage` on the database. An import
 compacts at its end when it stored at least 16 MB of XML and the user may
 compact (`urdr import --compact` always, `--no-compact` never).
 
+**Backups** (decision `database-backup`). `Database::backup_into(fs,
+target, config)` makes the same copy into `target` but writes no marker,
+so nothing swaps it in, and the handle goes on afterwards. While it
+copies, new transactions fail with `TxnError::Busy` instead of
+`Retired`, because the trees copied byte for byte must not change
+mid-copy; the engine runs the copy on the database thread between jobs,
+so its writers wait instead. `target` then holds an ordinary database
+directory that `Database::open` opens as the database was when the copy
+began. A crash during a backup leaves the database as it was.
+
 ## Not yet (when P1-10 widens)
 
 - Serializable isolation (SSI).
@@ -228,3 +238,11 @@ database takes writes after it. A compaction waits for running
 transactions. A crash suite crashes at a random moment of the copy, the
 swap or a retry, three times per seed, and requires the same contents and
 a working database after each.
+
+`crates/urdr-txn/tests/backup.rs`: a backup opens as a database of its
+own holding exactly what was committed when it began; the original takes
+writes at once and reopens as it is, not as the backup. A backup waits for
+running transactions, backups may follow each other, and a compacted
+handle refuses one. A crash suite crashes at a random moment of a backup,
+three times per seed, and requires the same contents and a working
+database after each.

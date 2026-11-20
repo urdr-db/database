@@ -33,6 +33,8 @@ pub(crate) struct Body {
     variables: serde_json::Map<String, JsonValue>,
     #[serde(default)]
     timeout_ms: u32,
+    #[serde(default)]
+    timezone: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +77,12 @@ pub(crate) async fn run(
         let (namespace, local) = split_name(&name)?;
         variables.push((namespace, local, values(&name, value)?));
     }
+    let implicit_timezone = body
+        .timezone
+        .as_deref()
+        .map(urdr_engine::parse_timezone)
+        .transpose()
+        .map_err(|e| ApiError::bad_request(format!("timezone: {e}")))?;
     let request = QueryRequest {
         query: body.query,
         language,
@@ -84,6 +92,7 @@ pub(crate) async fn run(
         // [`xml`] unpacks it again.
         output_method: OutputMethod::Json,
         timeout_ms: body.timeout_ms,
+        implicit_timezone,
         context: body.context.map(|c| DocumentRef {
             database: c.database,
             path: c.path,
