@@ -139,6 +139,14 @@ async fn write_all<Fl: File>(file: &Fl, data: &[u8], offset: u64) -> Result<()> 
     Ok(r?)
 }
 
+async fn remove_if_there<F: Fs>(fs: &F, path: &Path) -> Result<()> {
+    match fs.remove(path).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 async fn read_all<Fl: File>(file: &Fl, len: u64, offset: u64) -> Result<Vec<u8>> {
     let (buf, r) = file.read_at(IoBuf::with_len(len as usize), offset).await;
     r?;
@@ -240,6 +248,62 @@ impl<F: Fs> Wal<F> {
         let wal = Self::new_unopened(fs, dir, database_id, config, first_segment, 0, 0);
         let recovered = wal.recover(first_segment).await?;
         Ok((wal, recovered))
+    }
+
+    /// The names of the log's files in `dir`: the control file and every
+    /// segment from the first one the control file names to the last that
+    /// exists. Empty when `dir` has no control file. Segments before the
+    /// first (left behind by a crash while the log was being truncated)
+    /// are not included.
+    ///
+    /// A database that replaces its files (`urdr-txn` compaction) uses this
+    /// to know which files belong to the log.
+    pub async fn file_names(fs: &F, dir: &Path) -> Result<Vec<String>> {
+        let ctl_file = match fs.open(&dir.join(CONTROL_FILE), opts(false)).await {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let ctl = read_all(&ctl_file, ALIGN, 0).await?;
+        drop(ctl_file);
+        let (_, _, first_segment) = decode_control(&ctl)?;
+        let mut names = vec![CONTROL_FILE.to_owned()];
+        let mut index = first_segment;
+        loop {
+            let name = segment_name(index);
+            match fs.open(&dir.join(&name), opts(false)).await {
+                Ok(_) => names.push(name),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e.into()),
+            }
+            index += 1;
+        }
+        Ok(names)
+    }
+
+    /// Deletes the log in `dir`: every segment up to the last that exists
+    /// (newest first, including any left before the first segment by a
+    /// crash during truncation), then the control file. Interrupted, it can
+    /// run again: the control file goes last, and segments are found again
+    /// from it.
+    ///
+    /// A database that replaces its files (`urdr-txn` compaction) uses this,
+    /// so that no old segment is left to be read as part of a new log.
+    pub async fn remove_files(fs: &F, dir: &Path) -> Result<()> {
+        let names = Self::file_names(fs, dir).await?;
+        let Some(last) = names
+            .last()
+            .and_then(|n| crate::format::parse_segment_name(n))
+        else {
+            return remove_if_there(fs, &dir.join(CONTROL_FILE)).await;
+        };
+        for index in (0..=last).rev() {
+            remove_if_there(fs, &dir.join(segment_name(index))).await?;
+        }
+        fs.sync_dir(dir).await?;
+        remove_if_there(fs, &dir.join(CONTROL_FILE)).await?;
+        fs.sync_dir(dir).await?;
+        Ok(())
     }
 
     fn new_unopened(

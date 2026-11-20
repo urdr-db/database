@@ -1,6 +1,6 @@
 # Decisions, one file each
 
-Decisions 1 to 76 are numbered rows in [`../decisions.md`](../decisions.md) and keep their numbers.
+Decisions 1 to 78 are numbered rows in [`../decisions.md`](../decisions.md) and keep their numbers.
 
 New decisions get a file here instead, so pull requests made in parallel never claim the same number or conflict at the end of one table:
 
