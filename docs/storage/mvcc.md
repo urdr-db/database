@@ -26,7 +26,7 @@ the clock restarts above the last reservation, so an ID is never reused.
 17-byte header: a flag byte (bit 0: tombstone), the writer's transaction
 ID and a pointer to the undo record of the older version.
 
-**Settled records** (decision 77). A record that every snapshot sees, with
+**Settled records** (decision 78). A record that every snapshot sees, with
 no older version anyone could need, has a 1-byte header instead: the flag
 byte `0x80`, then the value. Its writer is taken to be transaction 0,
 which no transaction ever is (IDs start at 16) and whose commit
@@ -143,7 +143,7 @@ pages that keys filled in random order stay partly empty. In the 100 MB
 dictionary benchmark, empty space inside pages was 3.7 times the size of
 the XML. `Database::compact_into(fs, target, config)` fixes both by
 copying the database into fresh files that replace the old ones, like
-SQLite's `VACUUM` or PostgreSQL's `VACUUM FULL` (decision 76, chosen over
+SQLite's `VACUUM` or PostgreSQL's `VACUUM FULL` (decision 77, chosen over
 repacking inside the same file, which would not shrink it).
 
 **The copy.** `target` is an existing empty directory. The copy is a new

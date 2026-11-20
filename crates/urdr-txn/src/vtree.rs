@@ -12,7 +12,7 @@ use crate::txn::{Snapshot, Txn};
 use crate::undo::{FLAG_ABSENT, FLAG_TOMBSTONE, UndoRecord};
 
 /// Bytes of version header in front of a stored value, at most. A settled
-/// record has a 1-byte header instead (decision 77).
+/// record has a 1-byte header instead (decision 78).
 pub const VERSION_HEADER: usize = 17;
 
 /// The writer of a *settled* record: one every snapshot sees and no

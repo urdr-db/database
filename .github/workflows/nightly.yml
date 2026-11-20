@@ -22,6 +22,7 @@ jobs:
   fuzz:
     name: Fuzz (${{ matrix.target }}, 10 min)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -41,4 +42,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-artifacts-${{ matrix.target }}
+          retention-days: 1
           path: fuzz/artifacts
