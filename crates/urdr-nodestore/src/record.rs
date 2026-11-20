@@ -277,6 +277,16 @@ pub(crate) fn encode(rec: &Record, prev: Option<&OrdPath>, out: &mut Vec<u8>) {
     }
 }
 
+/// A record as [`Reader::next_filtered`] gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Decoded {
+    /// A record that was wanted, or a marker.
+    Kept(Record),
+    /// A labeled record that was not wanted: only its label and whether
+    /// it is an attribute.
+    Skipped { label: OrdPath, attribute: bool },
+}
+
 /// Reads records from bytes.
 pub(crate) struct Reader<'a> {
     b: &'a [u8],
@@ -392,32 +402,32 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
-    /// The next record, or `None` at the end.
-    pub(crate) fn next_record(&mut self) -> Result<Option<Record>> {
-        if self.at >= self.b.len() {
+    /// Reads the label of a record of `kind`; `None` for a marker.
+    fn label(&mut self, kind: u8) -> Result<Option<OrdPath>> {
+        if kind == K_MARKER {
             return Ok(None);
         }
-        let kind = self.byte()?;
-        let label = if kind == K_MARKER {
-            None
-        } else {
-            let shared = self.len()?;
-            let n = self.len()?;
-            let rest = self.bytes(n)?;
-            let l = match &mut self.prev {
-                Some(p) if shared <= p.len() => {
-                    p.truncate(shared);
-                    p
-                }
-                Some(_) => return Err(corrupt("label shares more than its predecessor")),
-                None if shared == 0 => self.prev.insert(Vec::new()),
-                None => return Err(corrupt("first label of a chunk shares a prefix")),
-            };
-            l.extend_from_slice(rest);
-            let label = OrdPath::from_bytes(l).map_err(|e| corrupt(format!("bad label: {e}")))?;
-            Some(label)
+        let shared = self.len()?;
+        let n = self.len()?;
+        let rest = self.bytes(n)?;
+        let l = match &mut self.prev {
+            Some(p) if shared <= p.len() => {
+                p.truncate(shared);
+                p
+            }
+            Some(_) => return Err(corrupt("label shares more than its predecessor")),
+            None if shared == 0 => self.prev.insert(Vec::new()),
+            None => return Err(corrupt("first label of a chunk shares a prefix")),
         };
-        let body = match kind {
+        l.extend_from_slice(rest);
+        OrdPath::from_bytes(l)
+            .map(Some)
+            .map_err(|e| corrupt(format!("bad label: {e}")))
+    }
+
+    /// Reads the body of a record of `kind`.
+    fn body(&mut self, kind: u8) -> Result<Body> {
+        Ok(match kind {
             K_DOCUMENT => Body::Document,
             K_ELEMENT => {
                 let name = self.u32()?;
@@ -449,8 +459,111 @@ impl<'a> Reader<'a> {
                 segments: self.segments()?,
             },
             k => return Err(corrupt(format!("unknown record kind {k}"))),
-        };
+        })
+    }
+
+    /// Steps over a string (its length, then its bytes) without reading it.
+    fn skip_string(&mut self) -> Result<()> {
+        let n = self.len()?;
+        self.bytes(n).map(drop)
+    }
+
+    /// Steps over an optional string without reading it.
+    fn skip_opt_string(&mut self) -> Result<()> {
+        let n = self.len()?;
+        if n > 0 {
+            self.bytes(n - 1)?;
+        }
+        Ok(())
+    }
+
+    /// Steps over the body of a labeled record of `kind` without building
+    /// it: no allocation, and its strings are not checked to be UTF-8,
+    /// since nothing of them is used.
+    fn skip_body(&mut self, kind: u8) -> Result<()> {
+        match kind {
+            K_DOCUMENT => {}
+            K_ELEMENT => {
+                self.u32()?;
+                for _ in 0..self.len()? {
+                    self.skip_opt_string()?;
+                    self.skip_string()?;
+                }
+                self.byte()?;
+            }
+            K_ATTRIBUTE => {
+                self.u32()?;
+                self.skip_string()?;
+                self.skip_opt_string()?;
+                self.byte()?;
+            }
+            K_TEXT => {
+                for _ in 0..self.len()? {
+                    match self.byte()? {
+                        S_TEXT | S_CDATA | S_START | S_END | S_SKIPPED => self.skip_string()?,
+                        S_XMLDECL => {
+                            self.skip_string()?;
+                            self.skip_opt_string()?;
+                            self.byte()?;
+                        }
+                        S_DOCTYPE => {
+                            self.skip_string()?;
+                            for _ in 0..3 {
+                                self.skip_opt_string()?;
+                            }
+                        }
+                        t => return Err(corrupt(format!("unknown segment kind {t}"))),
+                    }
+                }
+            }
+            K_COMMENT => self.skip_string()?,
+            K_PI => {
+                self.skip_string()?;
+                self.skip_string()?;
+            }
+            k => return Err(corrupt(format!("unknown record kind {k}"))),
+        }
+        Ok(())
+    }
+
+    /// The next record, or `None` at the end.
+    pub(crate) fn next_record(&mut self) -> Result<Option<Record>> {
+        if self.at >= self.b.len() {
+            return Ok(None);
+        }
+        let kind = self.byte()?;
+        let label = self.label(kind)?;
+        let body = self.body(kind)?;
         Ok(Some(Record { label, body }))
+    }
+
+    /// The next record, built only if `keep` wants it: `keep` gets each
+    /// labeled record's label and whether it is an attribute. Markers are
+    /// always built. A record left out is stepped over without
+    /// allocating.
+    pub(crate) fn next_filtered(
+        &mut self,
+        keep: &mut impl FnMut(&OrdPath, bool) -> bool,
+    ) -> Result<Option<Decoded>> {
+        if self.at >= self.b.len() {
+            return Ok(None);
+        }
+        let kind = self.byte()?;
+        let Some(label) = self.label(kind)? else {
+            let body = self.body(kind)?;
+            return Ok(Some(Decoded::Kept(Record { label: None, body })));
+        };
+        let attribute = kind == K_ATTRIBUTE;
+        if keep(&label, attribute) {
+            let body = self.body(kind)?;
+            Ok(Some(Decoded::Kept(Record {
+                label: Some(label),
+                body,
+            })))
+        } else {
+            self.skip_body(kind)?;
+            Ok(Some(Decoded::Skipped { label, attribute }))
+        }
     }
 }
 
@@ -539,10 +652,36 @@ mod tests {
             back.push(r);
         }
         assert_eq!(back, recs);
+        // Filtered: each labeled record either built as in full, or
+        // stepped over to its label, and the rest still read right.
+        for pick in 0..4u32 {
+            let mut n = 0u32;
+            let mut keep = |_: &OrdPath, _: bool| {
+                n += 1;
+                (n + pick) % 3 == 0
+            };
+            let mut reader = Reader::new(&out);
+            let mut got = Vec::new();
+            while let Some(d) = reader.next_filtered(&mut keep).unwrap() {
+                got.push(d);
+            }
+            assert_eq!(got.len(), recs.len());
+            for (d, r) in got.iter().zip(&recs) {
+                match d {
+                    Decoded::Kept(k) => assert_eq!(k, r),
+                    Decoded::Skipped { label, attribute } => {
+                        assert_eq!(Some(label), r.label.as_ref());
+                        assert_eq!(*attribute, matches!(r.body, Body::Attribute { .. }));
+                    }
+                }
+            }
+        }
         // Truncated input is an error, never a panic.
         for cut in 0..out.len() {
             let mut reader = Reader::new(&out[..cut]);
             while let Ok(Some(_)) = reader.next_record() {}
+            let mut reader = Reader::new(&out[..cut]);
+            while let Ok(Some(_)) = reader.next_filtered(&mut |_, _| false) {}
         }
     }
 }
