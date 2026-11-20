@@ -1,4 +1,4 @@
-//! Compaction on request and after big imports (decisions 75 and 77).
+//! Compaction on request and after big imports (decisions 77 and `compaction-schedule`).
 
 use urdr_security::access::Action;
 use urdr_txn::DATA_FILE;
@@ -63,7 +63,7 @@ impl Resources {
 impl Session {
     /// Compacts a database: copies the newest version of every record,
     /// packed, into fresh files that replace the old ones, so the files
-    /// shrink to what the data needs (decision 75). Writes to this
+    /// shrink to what the data needs (decision 77). Writes to this
     /// database wait meanwhile; reads keep working until the swap. Needs
     /// `manage` on the database, and free disk space for the copy.
     ///

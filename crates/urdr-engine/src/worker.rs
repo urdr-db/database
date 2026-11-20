@@ -9,7 +9,7 @@
 //! [`CHECKPOINT_LOG_BYTES`] were logged since the last checkpoint, and when
 //! idle for [`CHECKPOINT_IDLE`] after any change.
 //!
-//! A compaction (decision 75) also runs between jobs: the thread copies
+//! A compaction (decision 77) also runs between jobs: the thread copies
 //! its database into [`COMPACT_DIR`], closes it, and opens it again, which
 //! swaps the copy in.
 
@@ -172,7 +172,7 @@ impl Worker {
     }
 
     /// Compacts the database between jobs and waits until the copy is
-    /// swapped in (decision 75). Jobs queued meanwhile run afterwards, on
+    /// swapped in (decision 77). Jobs queued meanwhile run afterwards, on
     /// the compacted database.
     pub(crate) fn compact(&self) -> Result<CompactStats, EngineError> {
         let (tx, rx) = mpsc::sync_channel(1);

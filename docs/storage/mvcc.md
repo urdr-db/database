@@ -182,7 +182,7 @@ copy in `target`, which the caller deletes before trying again. Moving a
 file within one file system is a rename, so the copy must be on the same
 file system as the database.
 
-**In the server** (decision 78). The engine compacts a database on its
+**In the server** (decision `compaction-schedule`). The engine compacts a database on its
 own thread, between requests: it copies into the subdirectory `compact`
 of the database directory, closes the database, and opens it again,
 which swaps the copy in; requests that arrived meanwhile then run on the

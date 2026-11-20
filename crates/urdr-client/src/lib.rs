@@ -498,7 +498,7 @@ impl Client {
 
     /// Compacts a database: the server copies the newest version of every
     /// record, packed, into fresh files that replace the old ones, so the
-    /// files shrink to what the data needs (decision 76). Writes to the
+    /// files shrink to what the data needs (decision 77). Writes to the
     /// database wait meanwhile. Needs `manage` on the database. Returns the
     /// records copied and the data file's size before and after.
     pub async fn compact_database(

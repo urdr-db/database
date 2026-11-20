@@ -79,7 +79,7 @@ pub trait Backend: Send + Sync + 'static {
         path: &str,
     ) -> Result<Arc<[u8]>, EngineError>;
     fn delete_document(&self, user: &str, database: &str, path: &str) -> Result<(), EngineError>;
-    /// Compacts a database (decision 76).
+    /// Compacts a database (decision 77).
     fn compact_database(&self, user: &str, name: &str) -> Result<CompactReport, EngineError>;
     fn execute(
         &self,

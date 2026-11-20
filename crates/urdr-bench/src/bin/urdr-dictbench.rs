@@ -361,7 +361,7 @@ fn run(a: &Args) -> Result<(), String> {
         );
 
         // Compaction, as the server runs it after a big import: a packed
-        // copy that the next open swaps in (decisions 76 and 78).
+        // copy that the next open swaps in (decisions 77 and `compaction-schedule`).
         let (db, cat, compact_time) = if a.compact {
             drop(cat);
             let target = db_dir.join("compact");

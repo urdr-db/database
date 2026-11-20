@@ -1,4 +1,4 @@
-//! Compacting a database through the engine (decisions 76 and 78): every
+//! Compacting a database through the engine (decisions 77 and `compaction-schedule`): every
 //! resource, index answer and later write survives, the data file shrinks,
 //! and imports compact when asked or big.
 #![allow(clippy::unwrap_used)]

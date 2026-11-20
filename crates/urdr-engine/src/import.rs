@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::{CompactReport, EngineError, ErrorCode, Session, StoreMode};
 
 /// An import in [`Compaction::Auto`] mode compacts the database at its end
-/// once it stored at least this much XML (decision 77). Compacting copies
+/// once it stored at least this much XML (decision `compaction-schedule`). Compacting copies
 /// the whole database, so it is worth it after a big load, not after a few
 /// files added to a big database.
 pub const COMPACT_AFTER_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
