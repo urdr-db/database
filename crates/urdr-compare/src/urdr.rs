@@ -4,10 +4,12 @@
 //! import` takes, compacting at the end as a big import does. Urdr indexes
 //! every path and value by itself, so nothing is declared.
 //!
-//! A query reads one stored document, its context document: searching a
-//! whole collection needs `fn:collection`, which is not built yet
-//! (decision 32). Until it is, only [`Kind::Fetch`] runs in Urdr, and the
-//! other lookups are reported as not supported.
+//! Lookups name their documents with `fn:collection("<db>/dict")` and
+//! `fn:doc("<db>/dict/<file>")` (P1-34), so no context document is set.
+//! [`Kind::Exact`] and [`Kind::Prefix`] ignore accents and case, which needs
+//! the fold collation (P1-34 b), and [`Kind::Phrase`] needs full-text search
+//! from XQuery (FT-03); until those land they are reported as not
+//! supported.
 
 use std::path::Path;
 use std::time::Duration;
@@ -96,9 +98,24 @@ impl Database for Urdr {
 
     fn query_text(&self, lookup: &Lookup, count: bool) -> Option<String> {
         let body = match lookup.kind {
-            Kind::Fetch => format!("//entry[@search = {}]", string_literal(&lookup.value)),
-            // These search the whole dictionary: they need fn:collection.
-            Kind::Exact | Kind::Prefix | Kind::Path | Kind::Phrase => return None,
+            Kind::Path => format!(
+                "collection({})//subEntry[@search = {}]",
+                string_literal(&format!("{}/{}", self.database, self.collection)),
+                string_literal(&lookup.value)
+            ),
+            Kind::Fetch => format!(
+                "doc({})//entry[@search = {}]",
+                string_literal(&format!(
+                    "{}/{}/{}",
+                    self.database,
+                    self.collection,
+                    lookup.document.as_deref()?
+                )),
+                string_literal(&lookup.value)
+            ),
+            // Accent- and case-insensitive matching needs the fold
+            // collation; phrase search needs FT-03.
+            Kind::Exact | Kind::Prefix | Kind::Phrase => return None,
         };
         Some(if count {
             format!("count({body})")
@@ -107,11 +124,8 @@ impl Database for Urdr {
         })
     }
 
-    fn run(&mut self, lookup: &Lookup, query: &str) -> Result<(String, Answer), Error> {
-        let mut q = Query::new(query);
-        if let Some(doc) = &lookup.document {
-            q = q.context(&self.database, &format!("{}/{doc}", self.collection));
-        }
+    fn run(&mut self, _lookup: &Lookup, query: &str) -> Result<(String, Answer), Error> {
+        let q = Query::new(query);
         let result = self.runtime.block_on(self.client.query(&q)).map_err(err)?;
         let bytes = result.items.iter().map(|i| i.data.len()).sum();
         let text = result.items.iter().map(urdr_client::Item::text).collect();
