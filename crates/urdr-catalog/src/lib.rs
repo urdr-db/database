@@ -773,10 +773,18 @@ impl<F: Fs + Clone> Catalog<F> {
     async fn remove_content(&self, txn: &Txn<F>, d: &DocumentInfo) -> Result<()> {
         match d.kind {
             DocumentKind::Xml => {
-                for i in self.indexes_of(txn.snapshot(), d.collection).await? {
-                    self.ranges.remove(txn, i.id, d.id).await?;
-                }
                 if let Some(doc) = self.nodes.read(txn.snapshot(), d.id).await? {
+                    let doc = Arc::new(doc);
+                    let indexes = self.indexes_of(txn.snapshot(), d.collection).await?;
+                    if !indexes.is_empty() {
+                        let eval = self.evaluator.borrow().clone();
+                        for i in &indexes {
+                            let h = self.range_handle(i)?;
+                            self.ranges
+                                .remove(txn, &h, &*eval, &self.paths, &doc)
+                                .await?;
+                        }
+                    }
                     self.values.remove(txn, &self.paths, &doc).await?;
                     self.paths.remove(txn, &doc).await?;
                 }

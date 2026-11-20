@@ -188,12 +188,24 @@ Field keys sort like the typed values:
   taken as UTC) as seconds and nanoseconds;
 - booleans: one byte.
 
-The entry value holds a flag (bit 0: a string field was cut) and the
-label. A side tree `idx.range.docs` (index ID, document ID, entry key)
-finds a document's entries when it is replaced or deleted, without running
-the key expressions again. `idx.range.meta` records `SORT_KEY_VERSION`;
-when the catalog opens a database built with another version, it rebuilds
-every declared index.
+The entry value is three bytes: a flag (bit 0: a string field was cut)
+and the length of the label at the end of the key, as a little-endian
+`u16`, so a reader can split the key into its parts.
+
+**Removing a document's entries** (decision 82). The index keeps no second
+copy of each entry. A side tree `idx.range.docs` holds one record per index
+and document (index ID, document ID): how many entries the document added
+and a checksum of their keys (the sum of each key's FNV-1a hash, so the
+order does not matter). When the document is replaced or deleted,
+`RangeIndex::remove` computes its entries again from the stored document
+and deletes them if the count and checksum match. If they do not, because
+a key expression answers differently now (one that reads the clock, say)
+or fails, it reads the whole index and deletes every entry of that
+document instead, which is slow but leaves nothing behind.
+
+`idx.range.meta` records `SORT_KEY_VERSION` and the entry layout version
+(2); when the catalog opens a database built with another version of
+either, it rebuilds every declared index.
 
 **In the engine.** `Session::create_index` and `drop_index` declare and drop
 an index (`urdr:INDX0001` for an invalid target or key expression, or a
@@ -214,7 +226,9 @@ integer, a string and a composite index part way through, and after each
 step checks inclusive, exclusive, open and prefix ranges against a full
 scan, for the current snapshot and every older one. A second test plugs in
 its own evaluator, and checks that failing expressions refuse the index
-and the store, and that dropping the index removes its entries. Unit tests
+and the store, and that dropping the index removes its entries. A third
+uses an evaluator whose answers change between store and delete, and
+checks that the document's entries still go. Unit tests
 check that number and date keys sort like their values.
 
 ## Still to come

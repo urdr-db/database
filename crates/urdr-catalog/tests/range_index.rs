@@ -552,3 +552,98 @@ fn computed_keys_use_the_plugged_in_evaluator() {
         })
         .unwrap();
 }
+
+/// A key evaluator whose answers change over time, as an expression
+/// reading the clock would: `gen()` returns the current generation, and
+/// fails in generation 2.
+struct Drift(std::cell::Cell<u32>);
+
+impl KeyEvaluator for Drift {
+    fn check(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn evaluate(
+        &self,
+        _: &str,
+        _: &Arc<StoredDocument>,
+        _: NodeKey,
+    ) -> Result<Vec<AtomicValue>, String> {
+        match self.0.get() {
+            2 => Err("FOER0000".into()),
+            g => Ok(vec![AtomicValue::string(format!("gen{g}"))]),
+        }
+    }
+}
+
+/// Removing a document computes its keys again (decision 82); when they
+/// come out differently, or fail, its entries are still all removed and
+/// other documents' entries stay.
+#[test]
+fn entries_go_with_their_document_when_keys_answer_differently_now() {
+    let sim = Sim::new(5);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let db = Database::create(&fs, Path::new("/db"), *b"range-index-test", config())
+                .await
+                .unwrap();
+            let cat = Catalog::open(&db, Rc::new(SystemClock)).await.unwrap();
+            let drift = Rc::new(Drift(std::cell::Cell::new(0)));
+            cat.set_key_evaluator(drift.clone());
+            let t = db.begin().await.unwrap();
+            cat.create_collection(&t, "c", CollectionSettings::default())
+                .await
+                .unwrap();
+            let def = RangeIndexDef {
+                target: target(),
+                fields: vec![KeyField {
+                    expr: "gen()".into(),
+                    ty: KeyType::String { collation: None },
+                }],
+            };
+            cat.create_index(&t, "c", "g", def).await.unwrap();
+            for name in ["a", "b", "c"] {
+                cat.store_xml(&t, "c", name, b"<r><e/><e/></r>")
+                    .await
+                    .unwrap();
+            }
+            t.commit().await.unwrap();
+            let info = cat.index(&db.snapshot(), "c", "g").await.unwrap().unwrap();
+            let h = cat.range_handle(&info).unwrap();
+            let docs = |s: Snapshot| {
+                let (cat, h) = (&cat, &h);
+                async move {
+                    let hits = cat
+                        .ranges()
+                        .range(&s, h, Bound::Unbounded, Bound::Unbounded, None)
+                        .await
+                        .unwrap();
+                    hits.iter()
+                        .map(|x| x.posting.doc)
+                        .collect::<BTreeSet<_>>()
+                        .len()
+                }
+            };
+            assert_eq!(docs(db.snapshot()).await, 3);
+            // The keys come out differently now: "a" goes all the same.
+            drift.0.set(1);
+            let t = db.begin().await.unwrap();
+            cat.delete_document(&t, "c", "a").await.unwrap();
+            t.commit().await.unwrap();
+            assert_eq!(docs(db.snapshot()).await, 2);
+            // The key expression fails now: "b" goes all the same.
+            drift.0.set(2);
+            let t = db.begin().await.unwrap();
+            cat.delete_document(&t, "c", "b").await.unwrap();
+            t.commit().await.unwrap();
+            assert_eq!(docs(db.snapshot()).await, 1);
+            // The same keys again: the quick way.
+            drift.0.set(0);
+            let t = db.begin().await.unwrap();
+            cat.delete_document(&t, "c", "c").await.unwrap();
+            t.commit().await.unwrap();
+            assert_eq!(docs(db.snapshot()).await, 0);
+        })
+        .unwrap();
+}
