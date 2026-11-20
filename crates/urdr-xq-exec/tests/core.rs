@@ -534,3 +534,29 @@ fn maps_and_arrays() {
     assert_eq!(error("map { 'a': 1, 'a': 2 }"), "err:XQDY0137");
     assert_eq!(error("(1)?a"), "err:XPTY0004");
 }
+
+#[test]
+fn raised_errors() {
+    assert_eq!(error("error()"), "err:FOER0000");
+    assert_eq!(error("error(xs:QName('err:XPTY0004'))"), "err:XPTY0004");
+    assert_eq!(
+        error("error(QName('http://example.org/e', 'e:oops'), 'bad')"),
+        "Q{http://example.org/e}oops"
+    );
+    assert_eq!(
+        eval(
+            "declare namespace e = 'http://example.org/e'; \
+             try { error(xs:QName('e:oops'), 'bad', (1, 2)) } \
+             catch e:oops { local-name-from-QName($err:code), $err:description, $err:value }"
+        ),
+        "oops bad 1 2"
+    );
+    assert_eq!(
+        eval("try { error((), 'd') } catch err:FOER0000 { 'caught' }"),
+        "caught"
+    );
+    assert_eq!(
+        eval("try { error(xs:QName('err:FORG0001')) } catch err:XPTY0004 { 1 } catch * { 2 }"),
+        "2"
+    );
+}

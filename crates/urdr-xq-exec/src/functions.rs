@@ -160,6 +160,7 @@ pub(crate) fn call_user(i: usize, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span)
             code: "NIMP0001",
             message: format!("the external function {} is not implemented", f.name),
             span,
+            raised: None,
         });
     };
     invoke_body(
@@ -262,6 +263,9 @@ pub(crate) fn builtin(
     span: Span,
 ) -> R<Vec<Item>> {
     cx.q.ctx.interrupt.check(span)?;
+    if f.namespace == Namespace::Fn && f.local == "error" {
+        return Err(raise(args, span));
+    }
     if f.namespace == Namespace::Fn
         && let Some(r) = crate::documents::call(f.local, &args, cx, span)
     {
@@ -279,6 +283,37 @@ pub(crate) fn builtin(
     let out = urdr_xq_functions::builtins::call(f, &args, &FunctionContext(&cx.q))
         .map_err(|e| xdm_error(&e, span))?;
     Ok(out.iter().cloned().collect())
+}
+
+/// `fn:error`: an error with any QName as its code (`err:FOER0000` by
+/// default), a description and an error object.
+fn raise(mut args: Vec<Vec<Item>>, span: Span) -> DynamicError {
+    let value = if args.len() > 2 {
+        Sequence::from(args.remove(2))
+    } else {
+        Sequence::empty()
+    };
+    let description = match args.get(1).map(Vec::as_slice) {
+        Some([Item::Atomic(a)]) => a.as_str().map(str::to_owned),
+        _ => None,
+    };
+    let code = match args.first().map(Vec::as_slice) {
+        Some([Item::Atomic(a)]) => match a.payload() {
+            urdr_xdm::Payload::QName(q) => Some(q.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let code = code.unwrap_or_else(|| {
+        urdr_xdm::QName::new(Some(crate::ERR_NAMESPACE), Some("err"), "FOER0000")
+    });
+    DynamicError {
+        namespace: crate::ERR_NAMESPACE,
+        code: "FOER0000",
+        message: description.unwrap_or_else(|| format!("error raised by fn:error: {code}")),
+        span,
+        raised: Some(Box::new(crate::RaisedError { code, value })),
+    }
 }
 
 fn one_function(v: &[Item], span: Span) -> R<&Item> {
