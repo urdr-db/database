@@ -406,6 +406,7 @@ impl<F: Fs + Clone> Catalog<F> {
             id_bound: Cell::new(bound),
             id_extending: Cell::new(false),
         };
+        cat.refresh_paths().await?;
         cat.refresh_values().await?;
         cat.refresh_ranges().await?;
         Ok(cat)
@@ -556,6 +557,30 @@ impl<F: Fs + Clone> Catalog<F> {
             out.push(IndexInfo::decode(coll, name, &v)?);
         }
         Ok(out)
+    }
+
+    /// Rebuilds the path index in one transaction when it was built with
+    /// another entry layout. A new database only records the version.
+    async fn refresh_paths(&self) -> Result<()> {
+        if self.paths.is_current(&self.db.snapshot()).await? {
+            return Ok(());
+        }
+        let txn = self.db.begin().await?;
+        let s = txn.snapshot().clone();
+        self.paths.clear(&txn).await?;
+        for c in self.collections(&s).await? {
+            for d in self.documents(&s, &c.name).await? {
+                if d.kind != DocumentKind::Xml {
+                    continue;
+                }
+                if let Some(doc) = self.nodes.read(&s, d.id).await? {
+                    self.paths.add(&txn, &doc).await?;
+                }
+            }
+        }
+        self.paths.mark_current(&txn).await?;
+        txn.commit().await?;
+        Ok(())
     }
 
     /// Rebuilds the value index in one transaction when it was built with

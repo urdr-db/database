@@ -393,3 +393,98 @@ fn value_index_is_rebuilt_when_its_fold_version_is_missing() {
     })
     .unwrap();
 }
+
+/// The path index keeps a document's nodes on one path in lists
+/// (decision 81): many nodes on one path come back whole, are removed with
+/// their document, and an index of an older layout is rebuilt on open.
+#[test]
+fn path_lists_hold_many_nodes_and_are_rebuilt_from_an_older_layout() {
+    let sim = Sim::new(14);
+    let fs = sim.fs();
+    let h = sim.handle();
+    let e = [Step {
+        axis: StepAxis::Descendant,
+        kind: NodeTest::Element,
+        name: NameTest::local("e"),
+    }];
+    let big = format!("<r>{}</r>", "<e/>".repeat(3000));
+    h.block_on(async {
+        let (db, cat) = open(&fs, true).await;
+        let t = db.begin().await.unwrap();
+        cat.create_collection(&t, "c", CollectionSettings::default())
+            .await
+            .unwrap();
+        cat.store_xml(&t, "c", "big.xml", big.as_bytes())
+            .await
+            .unwrap();
+        cat.store_xml(&t, "c", "small.xml", b"<r><e/></r>")
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        let s = db.snapshot();
+        assert!(cat.paths().is_current(&s).await.unwrap());
+        assert_eq!(cat.paths().find(&s, &e, None).await.unwrap().len(), 3001);
+
+        // Replacing and deleting the big one removes all its lists.
+        let t = db.begin().await.unwrap();
+        cat.store_xml(&t, "c", "big.xml", b"<r><e/><e/></r>")
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        assert_eq!(
+            cat.paths()
+                .find(&db.snapshot(), &e, None)
+                .await
+                .unwrap()
+                .len(),
+            3
+        );
+        let t = db.begin().await.unwrap();
+        cat.store_xml(&t, "c", "big.xml", big.as_bytes())
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        // An older snapshot still sees the old lists.
+        assert_eq!(cat.paths().find(&s, &e, None).await.unwrap().len(), 3001);
+
+        // Simulate an index of an older layout: no entries and no
+        // recorded layout.
+        let t = db.begin().await.unwrap();
+        cat.paths().clear(&t).await.unwrap();
+        VTree::named(&db, "idx.path.meta")
+            .await
+            .unwrap()
+            .delete(&t, b"layout")
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        assert!(
+            cat.paths()
+                .find(&db.snapshot(), &e, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        db.checkpoint().await.unwrap();
+    })
+    .unwrap();
+    sim.crash();
+    h.block_on(async {
+        let (db, cat) = open(&fs, false).await;
+        let s = db.snapshot();
+        assert!(cat.paths().is_current(&s).await.unwrap());
+        assert_eq!(cat.paths().find(&s, &e, None).await.unwrap().len(), 3001);
+        let t = db.begin().await.unwrap();
+        cat.delete_document(&t, "c", "big.xml").await.unwrap();
+        t.commit().await.unwrap();
+        assert_eq!(
+            cat.paths()
+                .find(&db.snapshot(), &e, None)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    })
+    .unwrap();
+}

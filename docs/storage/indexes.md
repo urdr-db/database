@@ -21,7 +21,21 @@ Names match on namespace URI and local name, never on the prefix
 | --- | --- | --- |
 | `idx.paths` (not versioned) | `i` + path ID | parent path ID, kind, URI, local name |
 | | `p` + parent path ID + kind + URI + local name | path ID |
-| `idx.path` (versioned) | path ID (4) + document ID (8) + ORDPATH label | empty |
+| `idx.path` (versioned) | path ID (4) + document ID (8) + label of the list's first node | the labels of the list's other nodes |
+| `idx.path.meta` (versioned) | `layout` | entry layout version |
+
+**Lists per document** (decision 81). A document's nodes on one path are
+stored together: each entry's key holds the first node's label, and its
+value the labels of the nodes after it, in document order, each written
+as the length of the prefix it shares with the label before it and the
+rest. A list holds at most 768 bytes of labels; a longer one continues
+in the next entry, keyed by its own first label. Removing a document
+cuts its lists the same way again, so their keys are found without a
+search. Sibling labels share most of their bytes, so a node costs about
+three bytes instead of a key of its own: in the 10 MB dictionary the
+path index went from 1.01 to 0.13 times the XML size, and the load got
+30% faster. The layout version in `idx.path.meta` makes the catalog
+rebuild an index of an older layout when it opens.
 
 The summary only grows, like the name dictionary: a path added by a
 transaction that aborts stays, with no entries. Its entry is logged before
@@ -41,7 +55,10 @@ as an index rule (P1-02) is the next step.
 deletes random documents in random transactions, some aborted, and after
 each step checks that every path's entries and two name queries equal a
 full scan of the stored documents, for the current snapshot and every
-older one.
+older one. `crates/urdr-catalog/tests/catalog.rs` stores 3,000 nodes on
+one path, replaces and deletes them, and rebuilds an index whose layout
+version is missing; a unit test in `path.rs` round-trips and splits
+label lists and rejects damaged ones.
 
 ## Path-value index (P1-14b)
 
