@@ -1,0 +1,62 @@
+{
+  "commit": "230cbad190bdfc9140fe7707f85992529380b01f",
+  "date": "2026-11-20T02:27:22Z",
+  "results": [
+    {
+      "id": "bufmgr/hit/fix_exclusive",
+      "mean_ns": 18.203051809183737,
+      "median_ns": 18.048201705081972,
+      "std_dev_ns": 0.5401132373042287,
+      "throughput": null
+    },
+    {
+      "id": "bufmgr/hit/fix_shared",
+      "mean_ns": 23.403630621674115,
+      "median_ns": 24.25291135909187,
+      "std_dev_ns": 1.531501198200809,
+      "throughput": null
+    },
+    {
+      "id": "bufmgr/hit/read",
+      "mean_ns": 9.503887002758711,
+      "median_ns": 9.392863571387362,
+      "std_dev_ns": 0.44528828565290673,
+      "throughput": null
+    },
+    {
+      "id": "bufmgr/miss/read",
+      "mean_ns": 5084.637025968975,
+      "median_ns": 5051.041145273899,
+      "std_dev_ns": 128.28944721152487,
+      "throughput": null
+    },
+    {
+      "id": "parse/quick-xml/0.01",
+      "mean_ns": 1384351.224018158,
+      "median_ns": 1364899.225189394,
+      "std_dev_ns": 63157.45034565067,
+      "throughput": {
+        "Bytes": 1055058
+      }
+    },
+    {
+      "id": "parse/quick-xml/0.1",
+      "mean_ns": 13897953.29999433,
+      "median_ns": 13340334.130357144,
+      "std_dev_ns": 980398.267089732,
+      "throughput": {
+        "Bytes": 10399326
+      }
+    },
+    {
+      "id": "parse/quick-xml/1",
+      "mean_ns": 134577575.33301586,
+      "median_ns": 133965725.95833331,
+      "std_dev_ns": 2320653.1578046186,
+      "throughput": {
+        "Bytes": 104334225
+      }
+    }
+  ],
+  "runner": "Linux"
+}
