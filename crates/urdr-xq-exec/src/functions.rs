@@ -34,6 +34,9 @@ pub(crate) enum Callable {
     User(usize),
     /// An inline function and the local variables it closes over.
     Closure(Arc<InlineFunction>, Env),
+    /// A partial application: the function and its fixed arguments,
+    /// `None` where a placeholder takes the next call argument.
+    Partial(Item, Vec<Option<Vec<Item>>>),
 }
 
 fn type_error(message: impl Into<String>, span: Span) -> DynamicError {
@@ -191,6 +194,17 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
             match func.body().downcast_ref::<Callable>() {
                 Some(Callable::Builtin(b)) => builtin(b, args, cx, span),
                 Some(Callable::User(i)) => call_user(*i, args, cx, span),
+                Some(Callable::Partial(base, fixed)) => {
+                    let mut args = args.into_iter();
+                    let full = fixed
+                        .iter()
+                        .map(|a| match a {
+                            Some(v) => v.clone(),
+                            None => args.next().unwrap_or_default(),
+                        })
+                        .collect();
+                    apply(base, full, cx, span)
+                }
                 Some(Callable::Closure(inline, env)) => invoke_body(
                     &inline.params,
                     inline.ret.as_ref(),
@@ -242,6 +256,42 @@ fn single_key(args: Vec<Vec<Item>>, span: Span) -> R<AtomicValue> {
 }
 
 /// A dynamic function call: `$f(args)`.
+/// A partial function application: a function item taking the
+/// placeholders' arguments.
+pub(crate) fn partial(function: &Op, args: &[Option<Op>], cx: &Cx<'_>, span: Span) -> R<Item> {
+    let mut f = values(function, cx)?;
+    if f.len() != 1 {
+        return Err(type_error(
+            "a partial application needs exactly one function",
+            span,
+        ));
+    }
+    let f = f.remove(0);
+    let arity = match &f {
+        Item::Function(func) => func.arity(),
+        Item::Map(_) | Item::Array(_) => 1,
+        Item::Atomic(_) | Item::Node(_) => {
+            return Err(type_error("only functions can be partially applied", span));
+        }
+    };
+    if arity != args.len() {
+        return Err(type_error(
+            format!("the function takes {arity} argument(s), not {}", args.len()),
+            span,
+        ));
+    }
+    let fixed = args
+        .iter()
+        .map(|a| a.as_ref().map(|a| values(a, cx)).transpose())
+        .collect::<R<Vec<_>>>()?;
+    let placeholders = fixed.iter().filter(|a| a.is_none()).count();
+    Ok(Item::Function(FunctionItem::new(
+        None,
+        placeholders,
+        Arc::new(Callable::Partial(f, fixed)),
+    )))
+}
+
 pub(crate) fn dynamic_call(function: &Op, args: &[Op], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     let mut f = values(function, cx)?;
     if f.len() != 1 {

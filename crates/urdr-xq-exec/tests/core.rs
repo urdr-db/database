@@ -609,3 +609,25 @@ fn window_clauses() {
         "ab bc"
     );
 }
+
+#[test]
+fn partial_application() {
+    assert_eq!(eval("let $f := substring(?, 2) return $f('abc')"), "bc");
+    assert_eq!(
+        eval("let $f := substring('abcd', ?, ?) return $f(2, 2)"),
+        "bc"
+    );
+    assert_eq!(eval("function-arity(concat('a', ?, ?))"), "2");
+    assert_eq!(
+        eval("let $add := function($a, $b) { $a + $b } return $add(?, 10)(5)"),
+        "15"
+    );
+    assert_eq!(eval("('abc' => substring(?))(2)"), "bc");
+    assert_eq!(eval("for-each((1, 2), math:pow(?, 2))"), "1 4");
+    assert_eq!(eval("map { 'a': 1 }(?)('a')"), "1");
+    assert_eq!(error("let $f := substring#2 return $f(?)"), "err:XPTY0004");
+    assert_eq!(
+        eval("declare function local:f($a, $b) { $a || $b }; local:f(?, 'x')('y')"),
+        "yx"
+    );
+}

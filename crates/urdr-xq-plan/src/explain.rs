@@ -249,6 +249,10 @@ fn label(kind: &OpKind) -> String {
         }
         OpKind::InlineFunction(f) => format!("InlineFunction/{}", f.params.len()),
         OpKind::DynamicCall { args, .. } => format!("DynamicCall/{}", args.len()),
+        OpKind::PartialApply { args, .. } => format!(
+            "PartialApply/{}",
+            args.iter().filter(|a| a.is_none()).count()
+        ),
         OpKind::ElementConstructor { name, .. } => format!("Element {}", node_name(name)),
         OpKind::AttributeConstructor { name, .. } => format!("Attribute {}", node_name(name)),
         OpKind::PiConstructor { target, .. } => {

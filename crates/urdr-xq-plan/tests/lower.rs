@@ -73,10 +73,10 @@ fn every_operator() {
 
 #[test]
 fn unsupported_constructs_are_reported() {
-    // Partial application arrives later in P1-03.
-    let e = plan("substring(?, 2)").unwrap_err();
+    // Schema validation needs schema support, which comes later.
+    let e = plan("validate { <a/> }").unwrap_err();
     assert_eq!(e.prefixed_code(), "urdr:NIMP0001");
-    let e = plan("declare variable $x as xs:integer+ external := substring(?, 2); $x").unwrap_err();
+    let e = plan("declare variable $x as xs:integer+ external := validate { 1 }; $x").unwrap_err();
     assert_eq!(e.code, "NIMP0001");
     let e = plan_in(Language::XPath, "namespace::*").unwrap_err();
     assert_eq!(e.code, "NIMP0001");
