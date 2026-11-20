@@ -1,0 +1,1 @@
+- CI: time limits on every job, a 5-minute limit per test, and a memory cap on the QT3 run, so a runaway query or a hung test fails the job instead of stalling it and its cancellation.

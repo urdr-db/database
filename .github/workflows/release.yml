@@ -31,6 +31,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -59,6 +60,7 @@ jobs:
   version:
     name: Version
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -102,6 +104,7 @@ jobs:
             # Links the C runtime in, so no Visual C++ redistributable is needed.
             rustflags: -C target-feature=+crt-static
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     env:
       RUSTFLAGS: -D warnings ${{ matrix.rustflags }}
       CARGO_PROFILE_RELEASE_DEBUG: "0"
@@ -145,6 +148,7 @@ jobs:
     name: Docker image
     needs: [version, binaries]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -180,6 +184,7 @@ jobs:
     name: npm package
     needs: version
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: clients/typescript
@@ -204,6 +209,7 @@ jobs:
     if: github.ref_type == 'tag'
     needs: [version, test, binaries, docker, npm]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
       packages: write
