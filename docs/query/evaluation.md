@@ -352,6 +352,11 @@ function's number, so functions may call each other in any order and
 recursively. Inline functions (`function($x) { $x + $n }`) become function
 items that keep the local variables in scope where they are written, and
 named references (`count#1`, `local:f#2`) give function items too.
+A reference to a constructor function (`xs:int#1`) casts its argument
+like `xs:int($v)`. A reference to a function that reads the focus
+(`name#0`, `position#0`, `last#0`, `lang#1`) keeps the focus where the
+reference, or the `function-lookup` call, is evaluated; with no focus
+there, calling it raises `XPDY0002`.
 `$f(...)` calls a function item, a map (`$m('key')`) or an array
 (`$a(2)`).
 

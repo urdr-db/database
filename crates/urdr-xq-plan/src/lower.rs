@@ -446,17 +446,32 @@ impl<'m> Lower<'m> {
             return Ok(OpKind::FunctionRef(FunctionRef::User(i)));
         }
         let uri = name.uri.as_deref().unwrap_or_default();
+        if uri == XS {
+            return match AtomicType::from_local_name(&name.local) {
+                Some(t)
+                    if arity == 1
+                        && !matches!(t, AtomicType::AnyAtomicType | AtomicType::Notation) =>
+                {
+                    Ok(OpKind::FunctionRef(FunctionRef::Constructor(t)))
+                }
+                _ => Err(PlanError::w3c(
+                    "XPST0017",
+                    format!("there is no function xs:{}#{arity}", name.local),
+                    span,
+                )),
+            };
+        }
         match urdr_xq_functions::lookup(uri, &name.local, Version::V4_0)
             .filter(|f| f.accepts(arity))
         {
-            // Functions that read the focus would need it captured.
             Some(f)
-                if !urdr_xq_functions::builtins::takes_context_item(f, arity)
-                    && !matches!(f.local, "position" | "last") =>
+                if urdr_xq_functions::builtins::takes_context_item(f, arity)
+                    || (arity == 0 && matches!(f.local, "position" | "last")) =>
             {
-                Ok(OpKind::FunctionRef(FunctionRef::Builtin(f, arity)))
+                Ok(OpKind::FunctionRef(FunctionRef::Focused(f, arity)))
             }
-            _ => Err(PlanError::not_implemented(
+            Some(f) => Ok(OpKind::FunctionRef(FunctionRef::Builtin(f, arity))),
+            None => Err(PlanError::not_implemented(
                 format!("a reference to the function {}#{arity}", name.local),
                 span,
             )),

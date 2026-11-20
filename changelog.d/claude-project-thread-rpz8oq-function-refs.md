@@ -1,0 +1,1 @@
+- `urdr-xq-plan`, `urdr-xq-exec`: function items for constructor functions (`xs:int#1`) and for focus functions (`name#0`, `last#0`), by reference and through `fn:function-lookup` (P1-03).

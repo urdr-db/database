@@ -242,8 +242,13 @@ fn label(kind: &OpKind) -> String {
         OpKind::Program { functions, .. } => format!("Program ({} functions)", functions.len()),
         OpKind::UserCall { function, args } => format!("UserCall #{function}/{}", args.len()),
         OpKind::FunctionRef(crate::FunctionRef::User(i)) => format!("FunctionRef #{i}"),
-        OpKind::FunctionRef(crate::FunctionRef::Builtin(f, n)) => {
+        OpKind::FunctionRef(
+            crate::FunctionRef::Builtin(f, n) | crate::FunctionRef::Focused(f, n),
+        ) => {
             format!("FunctionRef {}#{n}", f.local)
+        }
+        OpKind::FunctionRef(crate::FunctionRef::Constructor(t)) => {
+            format!("FunctionRef xs:{}#1", t.local_name())
         }
         OpKind::InlineFunction(f) => format!("InlineFunction/{}", f.params.len()),
         OpKind::DynamicCall { args, .. } => format!("DynamicCall/{}", args.len()),
