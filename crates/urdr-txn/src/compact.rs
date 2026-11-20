@@ -21,6 +21,10 @@
 //!    replacing the old data file, then delete the marker.
 //!
 //! Each step skips what an earlier, interrupted attempt already did.
+//!
+//! [`Database::backup_into`] makes the same copy as a backup (decision
+//! `database-backup`): no marker, so nothing swaps it in, and the database
+//! goes on as before once it returns.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -213,6 +217,9 @@ impl<F: Fs + Clone> Database<F> {
             if s.retired {
                 return Err(TxnError::Retired);
             }
+            if s.copying {
+                return Err(TxnError::Busy("a backup is copying the database".into()));
+            }
             s.retired = true;
         }
         let r = self.copy_into(fs, target, config).await;
@@ -222,7 +229,70 @@ impl<F: Fs + Clone> Database<F> {
         r
     }
 
+    /// Copies the database, packed, into `target`, an existing empty
+    /// directory, as [`compact_into`](Self::compact_into) does, but as a
+    /// backup: the copy is not swapped in, and this handle goes on as
+    /// before once it returns. `target` then holds a database that
+    /// [`open`](Self::open) opens as it was when the copy began (decision
+    /// `database-backup`).
+    ///
+    /// No transaction may be running. New ones fail with
+    /// [`TxnError::Busy`] until this returns, because the trees that are
+    /// not versioned are copied as they are at each moment. Readers keep
+    /// working. If it fails, delete what was written to `target`.
+    ///
+    /// # Errors
+    /// [`TxnError::Busy`] while a transaction or another backup runs,
+    /// [`TxnError::Retired`] after a compaction, and any storage error.
+    pub async fn backup_into(
+        &self,
+        fs: &F,
+        target: &Path,
+        config: DbConfig,
+    ) -> Result<CompactStats> {
+        self.reap().await?;
+        {
+            let mut s = self.inner.state.borrow_mut();
+            if !s.active.is_empty() {
+                return Err(TxnError::Busy(format!(
+                    "{} transactions are running",
+                    s.active.len()
+                )));
+            }
+            if s.retired {
+                return Err(TxnError::Retired);
+            }
+            if s.copying {
+                return Err(TxnError::Busy("a backup is copying the database".into()));
+            }
+            s.copying = true;
+        }
+        let r = self.copy_files(fs, target, config).await;
+        self.inner.state.borrow_mut().copying = false;
+        r.map(|(stats, _)| stats)
+    }
+
     async fn copy_into(&self, fs: &F, target: &Path, config: DbConfig) -> Result<CompactStats> {
+        let (stats, names) = self.copy_files(fs, target, config).await?;
+        let marker = encode_marker(target, &names)?;
+        let dir = self.dir();
+        let tmp = dir.join(format!("{COMPACT_READY}.tmp"));
+        write_file(fs, &tmp, &marker).await?;
+        fs.rename(&tmp, &dir.join(COMPACT_READY))
+            .await
+            .map_err(io_err)?;
+        fs.sync_dir(dir).await.map_err(io_err)?;
+        Ok(stats)
+    }
+
+    /// Writes the packed copy into `target` and makes it durable. Returns
+    /// what was copied and the names of the copy's files.
+    async fn copy_files(
+        &self,
+        fs: &F,
+        target: &Path,
+        config: DbConfig,
+    ) -> Result<(CompactStats, Vec<String>)> {
         self.checkpoint().await?;
         let mut stats = CompactStats {
             pages_before: self.trees().buffers().backend().page_count(),
@@ -285,15 +355,7 @@ impl<F: Fs + Clone> Database<F> {
         names.extend(Wal::file_names(fs, target).await?);
         drop(copy);
         fs.sync_dir(target).await.map_err(io_err)?;
-        let marker = encode_marker(target, &names)?;
-        let dir = self.dir();
-        let tmp = dir.join(format!("{COMPACT_READY}.tmp"));
-        write_file(fs, &tmp, &marker).await?;
-        fs.rename(&tmp, &dir.join(COMPACT_READY))
-            .await
-            .map_err(io_err)?;
-        fs.sync_dir(dir).await.map_err(io_err)?;
-        Ok(stats)
+        Ok((stats, names))
     }
 }
 

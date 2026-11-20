@@ -615,6 +615,18 @@ async fn dispatch<B: Backend>(
         Message::ListRoles(_) => spawn_list(rid, started, ctx, |b, u, budget| {
             b.list_roles(u).map(|l| admin::role_lists(&l, budget))
         }),
+        Message::BackupDatabase(m) => spawn_backup(rid, m.name, started, ctx),
+        Message::ListBackups(m) => spawn_list(rid, started, ctx, move |b, u, budget| {
+            let database = (!m.database.is_empty()).then_some(m.database.as_str());
+            b.list_backups(u, database)
+                .map(|l| admin::backup_lists(&l, budget))
+        }),
+        Message::RestoreDatabase(m) => spawn_resource(rid, started, ctx, move |b, u| {
+            b.restore_database(u, &m.database, &m.id, &m.name)
+        }),
+        Message::DeleteBackup(m) => spawn_resource(rid, started, ctx, move |b, u| {
+            b.delete_backup(u, &m.database, &m.id)
+        }),
         Message::StoreDocument(m) => {
             let upload = Upload {
                 database: m.database,
@@ -656,6 +668,10 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::RetrieveDocument
             | FrameType::DeleteDocument
             | FrameType::CompactDatabase
+            | FrameType::BackupDatabase
+            | FrameType::ListBackups
+            | FrameType::RestoreDatabase
+            | FrameType::DeleteBackup
             | FrameType::CreateUser
             | FrameType::DropUser
             | FrameType::SetCredential
@@ -809,6 +825,30 @@ fn spawn_compact<B: Backend>(rid: u32, name: String, started: Instant, ctx: &Req
             records: report.records,
             bytes_before: report.bytes_before,
             bytes_after: report.bytes_after,
+            elapsed_micros: micros(started),
+        });
+        ctx.out.send(rid, done).await;
+    });
+}
+
+/// Backs up a database on a blocking thread and answers with
+/// `DatabaseBackedUp` (spec/protocol §4c). Like a compaction, it runs to
+/// the end once started.
+fn spawn_backup<B: Backend>(rid: u32, name: String, started: Instant, ctx: &RequestContext<B>) {
+    let backend = Arc::clone(&ctx.backend);
+    let user = Arc::clone(&ctx.user);
+    let ctx = ctx.detach();
+    tokio::spawn(async move {
+        let result = tokio::task::spawn_blocking(move || backend.backup_database(&user, &name))
+            .await
+            .unwrap_or_else(|_| Err(internal()));
+        let info = match result {
+            Ok(info) => info,
+            Err(e) => return finish(rid, &ctx, Err(e)).await,
+        };
+        lock(&ctx.requests).remove(&rid);
+        let done = Message::DatabaseBackedUp(v1::DatabaseBackedUp {
+            backup: Some(admin::backup_to_wire(&info)),
             elapsed_micros: micros(started),
         });
         ctx.out.send(rid, done).await;

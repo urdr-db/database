@@ -105,8 +105,14 @@ impl<F: Fs + Clone> Database<F> {
 
     /// Starts a read-write transaction under snapshot isolation.
     pub async fn begin(&self) -> Result<Txn<F>> {
-        if self.inner.state.borrow().retired {
-            return Err(TxnError::Retired);
+        {
+            let s = self.inner.state.borrow();
+            if s.retired {
+                return Err(TxnError::Retired);
+            }
+            if s.copying {
+                return Err(TxnError::Busy("a backup is copying the database".into()));
+            }
         }
         self.reap().await?;
         let id = self.tick().await?;

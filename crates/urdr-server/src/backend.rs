@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use urdr_engine::{
-    CancelToken, CompactReport, Engine, EngineError, Grant, QueryRequest, ScramCredential,
-    SerializedItem, StoreMode, UserInfo,
+    BackupInfo, CancelToken, CompactReport, Engine, EngineError, Grant, QueryRequest,
+    ScramCredential, SerializedItem, StoreMode, UserInfo,
 };
 
 /// Result items of a query, produced one at a time.
@@ -92,6 +92,24 @@ pub trait Backend: Send + Sync + 'static {
     fn manage_users(&self, user: &str, command: UserCommand) -> Result<(), EngineError>;
     fn list_users(&self, user: &str) -> Result<Vec<UserInfo>, EngineError>;
     fn list_roles(&self, user: &str) -> Result<Vec<(String, Vec<Grant>)>, EngineError>;
+    /// Backs up a database (decision `database-backup`).
+    fn backup_database(&self, user: &str, name: &str) -> Result<BackupInfo, EngineError>;
+    /// The backups `user` may see, of `database` or of all.
+    fn list_backups(
+        &self,
+        user: &str,
+        database: Option<&str>,
+    ) -> Result<Vec<BackupInfo>, EngineError>;
+    /// Creates database `name` from backup `id` of `database`.
+    fn restore_database(
+        &self,
+        user: &str,
+        database: &str,
+        id: &str,
+        name: &str,
+    ) -> Result<(), EngineError>;
+    /// Deletes backup `id` of `database`.
+    fn delete_backup(&self, user: &str, database: &str, id: &str) -> Result<(), EngineError>;
 }
 
 /// Runs `command` in `session`; shared by [`Engine`] and test backends.
@@ -199,5 +217,31 @@ impl Backend for Engine {
 
     fn list_roles(&self, user: &str) -> Result<Vec<(String, Vec<Grant>)>, EngineError> {
         self.session(user).roles()
+    }
+
+    fn backup_database(&self, user: &str, name: &str) -> Result<BackupInfo, EngineError> {
+        self.session(user).backup_database(name)
+    }
+
+    fn list_backups(
+        &self,
+        user: &str,
+        database: Option<&str>,
+    ) -> Result<Vec<BackupInfo>, EngineError> {
+        self.session(user).list_backups(database)
+    }
+
+    fn restore_database(
+        &self,
+        user: &str,
+        database: &str,
+        id: &str,
+        name: &str,
+    ) -> Result<(), EngineError> {
+        self.session(user).restore_database(database, id, name)
+    }
+
+    fn delete_backup(&self, user: &str, database: &str, id: &str) -> Result<(), EngineError> {
+        self.session(user).delete_backup(database, id)
     }
 }

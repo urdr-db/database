@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use urdr_catalog::{CatalogError, CollectionSettings, DocumentKind};
 use urdr_index::{IndexError, RangeIndexDef};
@@ -78,7 +78,7 @@ const IO_THREADS: usize = 4;
 
 /// Directories being created or dropped start with this, which
 /// [`names::directory`] never produces.
-const TEMP_PREFIX: &str = "~";
+pub(crate) const TEMP_PREFIX: &str = "~";
 
 /// The nodes found for each index scan of a plan, by scan number.
 pub(crate) type ScanResults = Vec<(usize, Vec<NodeKey>)>;
@@ -116,6 +116,24 @@ fn bound_values(
         .collect()
 }
 
+/// Copies every file of directory `from` into the empty directory `to`,
+/// and makes the copies durable. Subdirectories are not copied.
+fn copy_files(from: &Path, to: &Path) -> Result<(), EngineError> {
+    let entries = fs::read_dir(from).map_err(|e| io_error("read", from, &e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| io_error("read", from, &e))?;
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let target = to.join(entry.file_name());
+        fs::copy(entry.path(), &target).map_err(|e| io_error("copy", &entry.path(), &e))?;
+        fs::File::open(&target)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| io_error("sync", &target, &e))?;
+    }
+    Ok(())
+}
+
 fn std_bound<'a>(bound: &RangeBound, values: &'a [AtomicValue]) -> Bound<&'a [AtomicValue]> {
     match bound {
         RangeBound::Unbounded => Bound::Unbounded,
@@ -127,7 +145,10 @@ fn std_bound<'a>(bound: &RangeBound, values: &'a [AtomicValue]) -> Bound<&'a [At
 #[derive(Debug)]
 pub(crate) struct Resources {
     root: PathBuf,
-    fs: PoolFs,
+    pub(crate) fs: PoolFs,
+    /// Where backups go (decision `database-backup`); set once by
+    /// `Engine::with_backups`.
+    pub(crate) backups: OnceLock<PathBuf>,
     /// Users, roles and grants: checked before every operation on data
     /// (architecture invariant 14).
     access: Arc<AccessControl>,
@@ -136,7 +157,7 @@ pub(crate) struct Resources {
     databases: Mutex<BTreeMap<String, Arc<Worker>>>,
 }
 
-fn not_found(what: &str, name: &str) -> EngineError {
+pub(crate) fn not_found(what: &str, name: &str) -> EngineError {
     EngineError::new(ErrorCode::RES0001, format!("{what} {name:?} not found"))
 }
 
@@ -158,7 +179,7 @@ async fn not_xml(
     }
 }
 
-fn exists(what: &str, name: &str) -> EngineError {
+pub(crate) fn exists(what: &str, name: &str) -> EngineError {
     EngineError::new(
         ErrorCode::RES0002,
         format!("{what} {name:?} already exists"),
@@ -170,7 +191,7 @@ pub(crate) fn storage_error(message: impl Into<String>) -> EngineError {
     EngineError::new(ErrorCode::STOR0001, message)
 }
 
-fn io_error(what: &str, path: &Path, e: &std::io::Error) -> EngineError {
+pub(crate) fn io_error(what: &str, path: &Path, e: &std::io::Error) -> EngineError {
     storage_error(format!("cannot {what} {}: {e}", path.display()))
 }
 
@@ -208,7 +229,7 @@ pub(crate) fn access_error(e: AccessError) -> EngineError {
     EngineError::new(code, e.to_string())
 }
 
-fn txn_error(e: TxnError) -> EngineError {
+pub(crate) fn txn_error(e: TxnError) -> EngineError {
     storage_error(e.to_string())
 }
 
@@ -287,6 +308,7 @@ impl Resources {
         Ok(Self {
             root: root.to_path_buf(),
             fs,
+            backups: OnceLock::new(),
             access,
             databases: Mutex::new(databases),
         })
@@ -326,8 +348,21 @@ impl Resources {
     }
 
     pub(crate) fn create_database(&self, user: &str, name: &str) -> Result<(), EngineError> {
-        let dir_name = names::directory(name)?;
+        names::directory(name)?;
         self.check(user, &Action::CreateDatabase)?;
+        self.create_database_from(user, name, None)
+    }
+
+    /// Creates database `name`, empty or, with `source`, from a copy of
+    /// the database files in that directory, and gives `user` `manage` on
+    /// it. The caller checks that `user` may.
+    pub(crate) fn create_database_from(
+        &self,
+        user: &str,
+        name: &str,
+        source: Option<&Path>,
+    ) -> Result<(), EngineError> {
+        let dir_name = names::directory(name)?;
         let mut dbs = self.lock();
         if dbs.contains_key(name) {
             return Err(exists("database", name));
@@ -343,7 +378,13 @@ impl Resources {
         ));
         let dir = self.root.join(&dir_name);
         fs::create_dir(&temp).map_err(|e| io_error("create", &temp, &e))?;
-        let built = Worker::start(&self.fs, &temp, Open::Create(id)).map(drop);
+        let built = match source {
+            None => Worker::start(&self.fs, &temp, Open::Create(id)).map(drop),
+            // Opened once before the rename, so a copy that does not open
+            // never becomes a database.
+            Some(source) => copy_files(source, &temp)
+                .and_then(|()| Worker::start(&self.fs, &temp, Open::Existing).map(drop)),
+        };
         let renamed =
             built.and_then(|()| fs::rename(&temp, &dir).map_err(|e| io_error("rename", &temp, &e)));
         if let Err(e) = renamed {

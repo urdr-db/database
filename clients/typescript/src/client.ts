@@ -216,6 +216,30 @@ function holderToWire(
   return "role" in h ? { case: "role", value: h.role } : { case: "user", value: h.user };
 }
 
+/** A backup of one database (decision `database-backup`). */
+export interface BackupInfo {
+  /** The database that was backed up. */
+  database: string;
+  /** Chosen by the server; sorts in the order the backups were made. */
+  id: string;
+  /** When the copy was taken. */
+  created: Date;
+  /** Records copied, over all trees. */
+  records: number;
+  /** Size of the backup's files, in bytes. */
+  bytes: number;
+}
+
+function backupFromWire(b: v1.BackupInfo): BackupInfo {
+  return {
+    database: b.database,
+    id: b.id,
+    created: new Date(Number(b.createdUnixMillis)),
+    records: Number(b.records),
+    bytes: Number(b.bytes),
+  };
+}
+
 export type StoreMode = "create" | "replace" | "upsert";
 
 const STORE_MODE: Record<StoreMode, v1.StoreMode> = {
@@ -551,13 +575,14 @@ export class Client {
 
   /** A listing: list frames of `type`, then `ResourceDone`. */
   private list<T>(
-    type: typeof v1.FrameType.LIST_USERS | typeof v1.FrameType.LIST_ROLES,
+    type: typeof v1.FrameType.LIST_USERS | typeof v1.FrameType.LIST_ROLES | typeof v1.FrameType.LIST_BACKUPS,
     item: v1.FrameType,
     take: (f: Frame) => T[],
+    message: { database?: string } = {},
   ): Promise<T[]> {
     return new Promise((resolve, reject) => {
       const all: T[] = [];
-      this.request(type, {}, {
+      this.request(type, message, {
         onFrame: (f) => {
           if (f.type === item) {
             all.push(...take(f));
@@ -639,6 +664,64 @@ export class Client {
     return this.list(v1.FrameType.LIST_ROLES, v1.FrameType.ROLE_LIST, (f) =>
       (f.message as v1.RoleList).roles.map((r) => ({ name: r.name, grants: r.grants.map(grantFromWire) })),
     );
+  }
+
+  /**
+   * Backs up a database into the server's backups folder: a packed copy of
+   * its newest committed data, taken at one moment. Writes to the database
+   * wait meanwhile; reads go on. Needs `manage` on the database.
+   */
+  backupDatabase(name: string): Promise<BackupInfo> {
+    return new Promise((resolve, reject) => {
+      this.request(
+        v1.FrameType.BACKUP_DATABASE,
+        { name },
+        {
+          onFrame: (f) => {
+            if (f.type === v1.FrameType.DATABASE_BACKED_UP) {
+              const backup = (f.message as v1.DatabaseBackedUp).backup;
+              if (backup) {
+                resolve(backupFromWire(backup));
+              } else {
+                reject(new Error("DatabaseBackedUp without a backup"));
+              }
+              return true;
+            }
+            return false;
+          },
+          onError: reject,
+        },
+      );
+    });
+  }
+
+  /**
+   * The backups this user may see, of `database` or of every database, by
+   * database name, then id. With `manage-users` that is every backup;
+   * otherwise the backups of the databases the user may manage.
+   */
+  listBackups(database?: string): Promise<BackupInfo[]> {
+    return this.list(
+      v1.FrameType.LIST_BACKUPS,
+      v1.FrameType.BACKUP_LIST,
+      (f) => (f.message as v1.BackupList).backups.map(backupFromWire),
+      { database: database ?? "" },
+    );
+  }
+
+  /**
+   * Creates database `name` from backup `id` of `database`. `name` must not
+   * exist: a restore never replaces a database, so drop it first to put a
+   * backup in its place. Grants are not restored; the caller gets `manage`
+   * on the new database. Needs `manage-users`.
+   */
+  restoreDatabase(database: string, id: string, name: string): Promise<void> {
+    return this.resource(v1.FrameType.RESTORE_DATABASE, { database, id, name });
+  }
+
+  /** Deletes backup `id` of `database`. Needs `manage-users`. */
+  deleteBackup(database: string, id: string): Promise<void> {
+    return this.resource(v1.FrameType.DELETE_BACKUP, { database, id });
   }
 
   /** Fetches a document and decodes it as UTF-8. */
