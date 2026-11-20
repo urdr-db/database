@@ -2,9 +2,8 @@
 
 use std::sync::Arc;
 
-use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
@@ -16,7 +15,7 @@ use urdr_engine::{
 use crate::auth::Caller;
 use crate::error::ApiError;
 use crate::format::{Format, escape};
-use crate::{Api, answer, blocking};
+use crate::{Api, WholeBody, answer, blocking};
 
 /// Namespace of the elements wrapping XML query results.
 pub const RESULTS_NAMESPACE: &str = "urn:urdr:results";
@@ -47,8 +46,18 @@ pub(crate) async fn run(
     State(api): State<Arc<Api>>,
     caller: Caller,
     headers: HeaderMap,
-    body: Bytes,
+    WholeBody(body): WholeBody,
 ) -> Result<Response, ApiError> {
+    // Only JSON: a browser asks the server before sending that from
+    // another site (a CORS preflight), which the server never allows, so
+    // no other site can run a query with a user's cached Basic login.
+    if !is_json(&headers) {
+        return Err(ApiError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "urdr:HTTP0004",
+            "send the query as application/json",
+        ));
+    }
     let format = Format::from_headers(&headers)?;
     let body: Body = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request(format!("the request body: {e}")))?;
@@ -235,6 +244,16 @@ fn strip_declaration(text: &str) -> &str {
         return rest[end + 2..].trim_start();
     }
     text
+}
+
+/// Whether `Content-Type` is `application/json`, with or without
+/// parameters.
+fn is_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json"))
 }
 
 #[cfg(test)]

@@ -15,22 +15,25 @@ pub mod error;
 pub mod format;
 mod query;
 
+use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{FromRequest, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
+use http_body_util::BodyExt as _;
 use hyper::server::conn::http1;
-use hyper_util::rt::TokioIo;
-use hyper_util::service::TowerToHyperService;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tower::ServiceExt as _;
 use urdr_engine::{AccessControl, Engine, EngineError, Resource, ResourceKind, StoreMode};
 
-use crate::auth::{Caller, TOKEN_LIFETIME, Tokens};
+use crate::auth::{Caller, Logins, Peer, TOKEN_LIFETIME, Tokens, stored_key};
 use crate::error::ApiError;
 use crate::format::{Format, escape, timestamp};
 
@@ -58,6 +61,7 @@ pub struct Api {
     access: Arc<AccessControl>,
     fake_key: Arc<[u8]>,
     tokens: Tokens,
+    logins: Logins,
     max_body: usize,
 }
 
@@ -83,6 +87,7 @@ impl Api {
             access,
             fake_key: fake_key.into(),
             tokens: Tokens::default(),
+            logins: Logins::default(),
             max_body,
         })
     }
@@ -106,7 +111,6 @@ impl Api {
             .route(&r(9), get(retrieve).put(store).delete(delete_document))
             .route(&r(12), post(query::run))
             .fallback(not_found)
-            .layer(DefaultBodyLimit::max(self.max_body))
             .with_state(Arc::clone(self))
     }
 
@@ -116,21 +120,87 @@ impl Api {
     }
 }
 
+/// How long a client has to send a request's head, counted from when the
+/// server is ready for it. This also closes connections that stay idle
+/// between requests for longer.
+pub const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Longest pause allowed while a request body arrives.
+pub const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Serves HTTP/1.1 connections with the API's routes.
 #[derive(Clone, Debug)]
 pub struct HttpService(Router);
 
 impl HttpService {
     /// Serves one HTTP/1.1 connection until it closes; `io` is usually
-    /// the TLS stream.
-    pub async fn serve<I>(&self, io: I)
+    /// the TLS stream and `peer` the client's address, which counts its
+    /// failed logins.
+    pub async fn serve<I>(&self, io: I, peer: Option<IpAddr>)
     where
         I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let service = TowerToHyperService::new(self.0.clone());
+        let router = self.0.clone();
+        let service = hyper::service::service_fn(move |mut request: Request<_>| {
+            if let Some(ip) = peer {
+                request.extensions_mut().insert(Peer(ip));
+            }
+            router.clone().oneshot(request)
+        });
         let _ = http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(HEADER_TIMEOUT)
             .serve_connection(TokioIo::new(io), service)
             .await;
+    }
+}
+
+/// A request body read whole: no larger than the API's limit, and with no
+/// pause longer than [`BODY_IDLE_TIMEOUT`], so a slow client cannot hold
+/// a request open.
+pub(crate) struct WholeBody(pub(crate) Bytes);
+
+impl FromRequest<Arc<Api>> for WholeBody {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, api: &Arc<Api>) -> Result<Self, ApiError> {
+        let too_large = || {
+            ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "urdr:HTTP0009",
+                format!("the request body is larger than {} bytes", api.max_body),
+            )
+        };
+        let declared = request
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+        if declared.is_some_and(|n| n > api.max_body as u64) {
+            return Err(too_large());
+        }
+        let mut body = request.into_body();
+        let mut data = Vec::new();
+        loop {
+            let frame = tokio::time::timeout(BODY_IDLE_TIMEOUT, body.frame())
+                .await
+                .map_err(|_| {
+                    ApiError::new(
+                        StatusCode::REQUEST_TIMEOUT,
+                        "urdr:HTTP0008",
+                        "the request body stopped arriving",
+                    )
+                })?;
+            let Some(frame) = frame else { break };
+            let frame =
+                frame.map_err(|e| ApiError::bad_request(format!("the request body: {e}")))?;
+            if let Ok(chunk) = frame.into_data() {
+                if data.len() + chunk.len() > api.max_body {
+                    return Err(too_large());
+                }
+                data.extend_from_slice(&chunk);
+            }
+        }
+        Ok(Self(data.into()))
     }
 }
 
@@ -168,7 +238,10 @@ async fn create_token(State(api): State<Arc<Api>>, caller: Caller) -> Result<Res
             "a token is made with HTTP Basic, not with another token",
         ));
     }
-    let token = api.tokens.issue(&caller.user)?;
+    // Bound to the credential that logged in: a new password ends it.
+    let key = stored_key(&api.access, &caller.user)
+        .ok_or_else(|| ApiError::unauthorized("the user no longer exists"))?;
+    let token = api.tokens.issue(&caller.user, key)?;
     let body = serde_json::json!({
         "token": token,
         "expires_in": TOKEN_LIFETIME.as_secs(),
@@ -374,7 +447,7 @@ async fn store(
     headers: HeaderMap,
     Path((database, path)): Path<(String, String)>,
     Query(params): Query<StoreParams>,
-    body: Bytes,
+    WholeBody(body): WholeBody,
 ) -> Result<StatusCode, ApiError> {
     let mode = match params.mode.as_deref() {
         None | Some("upsert") => StoreMode::Upsert,

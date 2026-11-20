@@ -8,10 +8,16 @@
 
 Every request needs a user, sent in one of two ways:
 
-- **HTTP Basic:** `Authorization: Basic base64(user:password)`. TLS protects the password on the way, and the server checks it against the stored SCRAM credential (`docs/security/authentication.md`). Each check costs some milliseconds of CPU.
-- **A token:** `POST /v1/tokens` with Basic returns `{"token": "…", "expires_in": 3600}`. Send it as `Authorization: Bearer …` for an hour. Tokens live in the server's memory only. A restart, or `DELETE /v1/tokens/current` with the token, ends them.
+- **HTTP Basic:** `Authorization: Basic base64(user:password)`. TLS protects the password on the way, and the server checks it against the stored SCRAM credential (`docs/security/authentication.md`). Each check costs some milliseconds of CPU, so for repeated requests use a token.
+- **A token:** `POST /v1/tokens` with Basic returns `{"token": "…", "expires_in": 3600}`. Send it as `Authorization: Bearer …` for an hour. Tokens live in the server's memory only. A restart, `DELETE /v1/tokens/current` with the token, a new password for the user, or dropping the user ends them. A user holds at most 20 tokens at once; a new one ends their oldest.
 
 A missing or wrong login gets `401` with `WWW-Authenticate: Basic`. What a user may do is the same as over the wire protocol (`docs/security/permissions.md`). A refusal is `403`.
+
+**Limits on logging in.** At most 4 password checks run at once; a request that waits more than 2 seconds for one gets `429` with `urdr:HTTP0007`. After 5 failed logins from one address, that address must wait 1 second before the next login, then 2, 4 and so on up to 60 seconds, answered with `429`, `urdr:HTTP0006` and `Retry-After`. A successful login, or 15 minutes without a failure, starts the count again. Tokens are not limited this way.
+
+**Browsers.** A browser keeps a Basic login and sends it on requests that other web sites make too. So the server refuses requests a browser marks `Sec-Fetch-Site: cross-site` (`403`, `urdr:HTTP0005`), and takes a query only as `application/json` (`415`, `urdr:HTTP0004` otherwise), which a browser sends across sites only after asking the server first, and the server never agrees.
+
+**Slow clients.** A request's head must arrive within 30 seconds of the server being ready for it; that also closes a connection idle for 30 seconds between requests. A request body may pause for at most 30 seconds (`408`, `urdr:HTTP0008`).
 
 ```sh
 # With the self-signed certificate of `urdr init --self-signed`:
@@ -60,7 +66,7 @@ curl --cacert $CA -H "Authorization: Bearer $TOKEN" https://localhost:7878/v1/da
 
 ## Queries
 
-`POST /v1/query` takes a JSON body:
+`POST /v1/query` takes a JSON body, sent with `Content-Type: application/json`:
 
 ```json
 {"query": "declare variable $word external; //lemma[. = $word]/ancestor::entry/@num",
@@ -105,12 +111,15 @@ Errors answer with a status and a JSON body: `{"code": "urdr:RES0001", "message"
 | --- | --- |
 | `400` | query errors (`err:…`), `urdr:RES0003` (bad name), `urdr:DOC0001` (not well-formed), `urdr:HTTP0001` (bad request) |
 | `401` | `urdr:AUTH0001`: no or wrong login |
-| `403` | `urdr:PERM0001` |
+| `403` | `urdr:PERM0001`, `urdr:HTTP0005` (a cross-site request) |
 | `404` | `urdr:RES0001`, `urdr:HTTP0003` (no such route) |
 | `406` | `urdr:HTTP0002`: neither JSON nor XML is acceptable |
+| `408` | `urdr:HTTP0008`: the request body stopped arriving |
 | `409` | `urdr:RES0002` |
-| `413` | the request body is larger than the server accepts |
+| `413` | `urdr:HTTP0009`: the request body is larger than the server accepts |
+| `415` | `urdr:HTTP0004`: a query not sent as `application/json` |
 | `422` | `urdr:LIMT0001`, `urdr:LIMT0002`: the query hit a server limit |
+| `429` | `urdr:HTTP0006` (too many failed logins from this address), `urdr:HTTP0007` (too many logins at once), with `Retry-After` |
 | `500` | `urdr:STOR0001` |
 | `501` | `urdr:NIMP0001` |
 | `504` | `urdr:TIME0001`: the query ran out of time |

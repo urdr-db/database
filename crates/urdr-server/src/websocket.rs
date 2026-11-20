@@ -14,6 +14,7 @@
 //! into frames and sends each as one binary message.
 
 use std::io;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
@@ -46,9 +47,9 @@ const MAX_HEADERS: usize = 64;
 /// Bytes of a frame before its payload: length prefix and header.
 const FRAME_OVERHEAD: usize = 4 + 6;
 
-/// Serves one HTTP/1.1 connection: the WebSocket upgrade, then the
-/// Ratatoskr session over it.
-pub(crate) async fn serve<S, B>(mut stream: S, shared: Arc<Shared<B>>)
+/// Serves one HTTP/1.1 connection from `peer`: the WebSocket upgrade, then
+/// the Ratatoskr session over it, or the HTTP API.
+pub(crate) async fn serve<S, B>(mut stream: S, peer: IpAddr, shared: Arc<Shared<B>>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     B: Backend,
@@ -58,9 +59,9 @@ where
         Ok(Ok(Outcome::WebSocket(rest))) => rest,
         Ok(Ok(Outcome::Http(read))) => {
             // Anything but the WebSocket path is the HTTP API (decision
-            // 74), which reads the request again from the start.
+            // 75), which reads the request again from the start.
             if let Some(http) = &shared.http {
-                http.serve(Rewind::new(read, stream)).await;
+                http.serve(Rewind::new(read, stream), Some(peer)).await;
             }
             return;
         }

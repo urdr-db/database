@@ -1,6 +1,8 @@
 //! Errors as HTTP responses: a status and a JSON body with the error code
 //! (`docs/http-api.md`, "Errors").
 
+use std::time::Duration;
+
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use urdr_engine::{EngineError, URDR_ERRORS};
@@ -15,6 +17,8 @@ pub struct ApiError {
     pub code: String,
     /// What went wrong.
     pub message: String,
+    /// For `429`: how long to wait before trying again (`Retry-After`).
+    pub retry_after: Option<Duration>,
 }
 
 impl ApiError {
@@ -23,6 +27,14 @@ impl ApiError {
             status,
             code: code.to_owned(),
             message: message.into(),
+            retry_after: None,
+        }
+    }
+
+    pub(crate) fn too_many_requests(code: &str, message: &str, wait: Duration) -> Self {
+        Self {
+            retry_after: Some(wait),
+            ..Self::new(StatusCode::TOO_MANY_REQUESTS, code, message)
         }
     }
 
@@ -63,6 +75,7 @@ impl From<EngineError> for ApiError {
             status,
             code,
             message: e.message,
+            retry_after: None,
         }
     }
 }
@@ -81,6 +94,13 @@ impl IntoResponse for ApiError {
                 header::WWW_AUTHENTICATE,
                 HeaderValue::from_static("Basic realm=\"urdr\", charset=\"UTF-8\""),
             );
+        }
+        if let Some(wait) = self.retry_after {
+            // Whole seconds, rounded up, so a client never retries early.
+            let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(secs.max(1)));
         }
         response
     }

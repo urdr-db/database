@@ -18,7 +18,11 @@ Passwords are used as their UTF-8 bytes; SASLprep normalization (RFC 4013) is no
 
 The HTTP API (`/v1` on the server's TLS port, decision 75) cannot run a SCRAM exchange over plain HTTP requests, so it takes the password itself, with HTTP Basic authentication (`Authorization: Basic …`). TLS protects it on the way; the server checks it with `scram::verify_password` against the same stored credential a SCRAM login uses, and keeps nothing of it. An unknown user is checked against the same fake credential as at a SCRAM login, so the answer and its timing do not reveal whether the user exists.
 
-Checking a password costs the full PBKDF2 work (4096 iterations or more) on every request. A client that makes many requests can trade its password for a token instead: `POST /v1/tokens` with Basic authentication returns a random 256-bit token, valid for one hour, which it then sends as `Authorization: Bearer …`. Tokens live only in the server's memory; a restart or `DELETE /v1/tokens/current` ends them.
+Checking a password costs the full PBKDF2 work (4096 iterations or more) on every request. A client that makes many requests can trade its password for a token instead: `POST /v1/tokens` with Basic authentication returns a random 256-bit token, valid for one hour, which it then sends as `Authorization: Bearer …`. Tokens live only in the server's memory, stored as their SHA-256 with the user's `StoredKey` at the time; a restart, `DELETE /v1/tokens/current`, a new password for the user or dropping the user ends them. A user holds at most 20.
+
+Because every Basic login costs that work, at most 4 password checks run at once (`429` beyond, after 2 seconds of waiting), and after 5 failures from one address that address waits before its next try: 1 second, doubling up to 60 seconds, until a success or 15 quiet minutes. The SCRAM login of the wire protocol does not have this back-off yet (security baseline finding M3).
+
+A browser keeps a Basic login and sends it on other sites' requests too, so the API refuses requests marked `Sec-Fetch-Site: cross-site` and takes queries only as `application/json`, which no other site can send without a CORS preflight the server never grants (`docs/http-api.md`, "Logging in").
 
 ## Stored credentials
 

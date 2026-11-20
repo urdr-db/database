@@ -12,11 +12,13 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 use urdr_engine::{AccessControl, Engine, ScramCredential};
 use urdr_http_api::Api;
+use urdr_http_api::auth::{FREE_FAILURES, Peer};
 
 const PASSWORD: &str = "a long enough password";
 
 struct Setup {
     _dir: tempfile::TempDir,
+    engine: Engine,
     router: Router,
 }
 
@@ -30,9 +32,10 @@ fn setup() -> Setup {
         .session("admin")
         .create_user("reader", PASSWORD)
         .unwrap();
-    let api = Api::new(engine, access, b"fake key".to_vec(), 1 << 20);
+    let api = Api::new(engine.clone(), access, b"fake key".to_vec(), 1 << 20);
     Setup {
         _dir: dir,
+        engine,
         router: api.router(),
     }
 }
@@ -44,6 +47,7 @@ fn basic(user: &str, password: &str) -> String {
 struct Answer {
     status: StatusCode,
     content_type: String,
+    retry_after: Option<String>,
     body: Vec<u8>,
 }
 
@@ -64,7 +68,23 @@ async fn call(
     headers: &[(&str, &str)],
     body: Vec<u8>,
 ) -> Answer {
+    call_from(s, None, method, uri, auth, headers, body).await
+}
+
+/// Like [`call`], from the client address `peer`.
+async fn call_from(
+    s: &Setup,
+    peer: Option<&str>,
+    method: &str,
+    uri: &str,
+    auth: &str,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> Answer {
     let mut request = Request::builder().method(method).uri(uri);
+    if let Some(ip) = peer {
+        request = request.extension(Peer(ip.parse().unwrap()));
+    }
     if !auth.is_empty() {
         request = request.header(header::AUTHORIZATION, auth);
     }
@@ -83,6 +103,10 @@ async fn call(
         .get(header::CONTENT_TYPE)
         .map(|v| v.to_str().unwrap().to_owned())
         .unwrap_or_default();
+    let retry_after = response
+        .headers()
+        .get(header::RETRY_AFTER)
+        .map(|v| v.to_str().unwrap().to_owned());
     let body = response
         .into_body()
         .collect()
@@ -93,6 +117,7 @@ async fn call(
     Answer {
         status,
         content_type,
+        retry_after,
         body,
     }
 }
@@ -138,6 +163,122 @@ async fn logging_in() {
     assert_eq!(end.status, StatusCode::NO_CONTENT);
     let a = call(&s, "GET", "/v1/databases", &bearer, &[], vec![]).await;
     assert_eq!(a.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn tokens_end_with_the_password() {
+    let s = setup();
+    let reader = basic("reader", PASSWORD);
+    let t = call(&s, "POST", "/v1/tokens", &reader, &[], vec![]).await;
+    let bearer = format!("Bearer {}", t.json()["token"].as_str().unwrap());
+    let ok = call(&s, "GET", "/v1/databases", &bearer, &[], vec![]).await;
+    assert_eq!(ok.status, StatusCode::OK);
+    s.engine
+        .session("admin")
+        .set_password("reader", "another long password")
+        .unwrap();
+    let a = call(&s, "GET", "/v1/databases", &bearer, &[], vec![]).await;
+    assert_eq!(a.status, StatusCode::UNAUTHORIZED);
+
+    // Nor does a token survive its user being dropped and made again.
+    let t = call(
+        &s,
+        "POST",
+        "/v1/tokens",
+        &basic("reader", "another long password"),
+        &[],
+        vec![],
+    )
+    .await;
+    let bearer = format!("Bearer {}", t.json()["token"].as_str().unwrap());
+    let a = s.engine.session("admin");
+    a.drop_user("reader").unwrap();
+    a.create_user("reader", "another long password").unwrap();
+    let r = call(&s, "GET", "/v1/databases", &bearer, &[], vec![]).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn failed_logins_back_off() {
+    let s = setup();
+    let get = |peer: &'static str, auth: String| {
+        let s = &s;
+        async move { call_from(s, Some(peer), "GET", "/v1/databases", &auth, &[], vec![]).await }
+    };
+    for _ in 0..FREE_FAILURES {
+        let a = get("192.0.2.1", basic("admin", "wrong")).await;
+        assert_eq!(a.status, StatusCode::UNAUTHORIZED);
+    }
+    // Now even the right password waits, from that address only.
+    let a = get("192.0.2.1", admin()).await;
+    assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(a.json()["code"], "urdr:HTTP0006");
+    assert_eq!(a.retry_after.as_deref(), Some("1"));
+    assert_eq!(get("192.0.2.2", admin()).await.status, StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert_eq!(get("192.0.2.1", admin()).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn cross_site_requests_are_refused() {
+    let s = setup();
+    let query = serde_json::json!({"query": "1"}).to_string().into_bytes();
+    // A form or `text/plain` post needs no CORS preflight: refused.
+    for ty in ["text/plain", "application/x-www-form-urlencoded", ""] {
+        let headers: &[(&str, &str)] = if ty.is_empty() {
+            &[]
+        } else {
+            &[("content-type", ty)]
+        };
+        let a = call(&s, "POST", "/v1/query", &admin(), headers, query.clone()).await;
+        assert_eq!(a.status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{ty}");
+        assert_eq!(a.json()["code"], "urdr:HTTP0004");
+    }
+    let json = [("content-type", "application/json; charset=utf-8")];
+    let a = call(&s, "POST", "/v1/query", &admin(), &json, query.clone()).await;
+    assert_eq!(a.status, StatusCode::OK);
+    // Browsers mark requests other sites make.
+    for site in ["cross-site", "Cross-Site"] {
+        let a = call(
+            &s,
+            "GET",
+            "/v1/databases",
+            &admin(),
+            &[("sec-fetch-site", site)],
+            vec![],
+        )
+        .await;
+        assert_eq!(a.status, StatusCode::FORBIDDEN);
+        assert_eq!(a.json()["code"], "urdr:HTTP0005");
+    }
+    for site in ["same-origin", "none"] {
+        let a = call(
+            &s,
+            "GET",
+            "/v1/databases",
+            &admin(),
+            &[("sec-fetch-site", site)],
+            vec![],
+        )
+        .await;
+        assert_eq!(a.status, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn bodies_are_limited() {
+    let s = setup();
+    let a = call(
+        &s,
+        "PUT",
+        "/v1/databases/dict/documents/big.bin",
+        &admin(),
+        &[],
+        vec![0; (1 << 20) + 1],
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(a.json()["code"], "urdr:HTTP0009");
 }
 
 #[tokio::test]
