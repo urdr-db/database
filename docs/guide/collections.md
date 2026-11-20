@@ -81,6 +81,16 @@ The fold ignores language rules, so `š` equals `s`. To sort results the
 Czech way, order them with the Czech collation:
 `order by $e/lemma collation "http://www.w3.org/2013/collation/UCA?lang=cs"`.
 
+When the query only looks down from the nodes it finds (child,
+attribute and `//` steps, values, counts, sorting), Urdr goes one step
+further and reads only the found nodes with what they contain, plus the
+elements around them, instead of their whole documents (decision
+`partial-reads`). It is like copying just the dictionary entry you
+looked up instead of photocopying the whole volume. A query that steps
+sideways or up from a found node (`..`, `preceding-sibling::`,
+`root()`, `ancestor::`), or that uses its own functions, gets whole
+documents as before, so its answers never change.
+
 Other queries still work, but read every document of the collection:
 `count(collection("dictdb/dict"))`, or a condition the indexes cannot
 answer such as `contains(@search, "r")`. If those documents would not fit

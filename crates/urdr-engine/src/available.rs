@@ -18,6 +18,10 @@
 //!    they are read, as long as all the documents the query needs fit in
 //!    its memory limit (`urdr:LIMT0001` before reading otherwise).
 //!
+//! 4. A document read only for scan hits is read in part (decision
+//!    `partial-reads`): each hit's subtree and its ancestors, when
+//!    [`stays_inside_hits`] shows the query never looks elsewhere.
+//!
 //! Documents are read in path order, so nodes of different documents come
 //! out in path order too. Each document is read once per query: the same
 //! URI gives the same document node, also when it is the context document.
@@ -31,8 +35,8 @@ use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_xdm::{AtomicValue, NodeHandle, NodeKey, TreeId, TreeSource};
 use urdr_xq_exec::{AvailableDocuments, DynamicError, IndexResults};
 use urdr_xq_plan::{
-    DocumentCall, KeyKind, Op, OpKind, ScanRef, ValueTest, VarName, document_calls, index_scans,
-    operand_fits, range_scans, use_range_indexes,
+    Axis, DocumentCall, KeyKind, Op, OpKind, ScanRef, ValueTest, VarName, any_operator,
+    document_calls, index_scans, operand_fits, range_scans, use_range_indexes,
 };
 
 use crate::error::{EngineError, ErrorCode};
@@ -72,6 +76,59 @@ pub(crate) struct Wanted {
     pub(crate) scans: Vec<Scan>,
     /// The collections the user may read, from [`crate::resources::Resources::collections`].
     pub(crate) readable: BTreeSet<String>,
+    /// Whether documents read only for scan hits may be read in part:
+    /// [`stays_inside_hits`] holds for the query.
+    pub(crate) partial: bool,
+}
+
+/// The built-in functions that look at nodes outside the subtree of the
+/// node they are given (its root, ancestors or the whole document), or
+/// that run code the plan does not show.
+const LEAVES_SUBTREE: &[&str] = &[
+    "root",
+    "id",
+    "idref",
+    "element-with-id",
+    "lang",
+    "path",
+    "innermost",
+    "outermost",
+    "transform",
+    "load-xquery-module",
+    "function-lookup",
+    "apply",
+];
+
+/// Whether the query can only ever look at the nodes an index scan finds,
+/// their subtrees and their ancestors' names and namespaces, so that a
+/// document read only for scan hits may be read in part (decision
+/// `partial-reads`). Deliberately strict: every axis step anywhere in the
+/// query goes down (child, descendant, attribute, self), there is no `/`
+/// root expression, no call of a function that reaches the root, the
+/// ancestors or the whole document, and no function item or user
+/// function, whose bodies could do any of that out of sight.
+pub(crate) fn stays_inside_hits(plan: &Op) -> bool {
+    const FN: &str = "http://www.w3.org/2005/xpath-functions";
+    !any_operator(plan, &|op| match &op.kind {
+        OpKind::AxisStep { axis, .. } => !matches!(
+            axis,
+            Axis::Child
+                | Axis::Descendant
+                | Axis::Attribute
+                | Axis::SelfAxis
+                | Axis::DescendantOrSelf
+        ),
+        OpKind::Root
+        | OpKind::UserCall { .. }
+        | OpKind::FunctionRef(_)
+        | OpKind::InlineFunction(_)
+        | OpKind::DynamicCall { .. }
+        | OpKind::PartialApply { .. } => true,
+        OpKind::Call { function, .. } => {
+            function.namespace.uri() == FN && LEAVES_SUBTREE.contains(&function.local)
+        }
+        _ => false,
+    })
 }
 
 /// Which documents a scan reads.
@@ -192,6 +249,10 @@ impl Plan {
         }
         for scan in index_scans(plan) {
             out.add_scan(&scan, values);
+        }
+        let partial = stays_inside_hits(plan);
+        for w in out.databases.values_mut() {
+            w.partial = partial;
         }
         out
     }
@@ -597,23 +658,37 @@ pub(crate) async fn read(
         rewritten = Some(plan);
     }
 
-    // The documents to read: the context document, the ones named, whole
-    // collections, and the scans' hits.
-    let mut needed: BTreeSet<String> = BTreeSet::new();
-    needed.extend(wanted.context.iter().cloned());
-    for (path, r) in &got.doc_results {
-        if r.is_ok() {
-            needed.insert(path.clone());
+    // The documents to read whole: the context document, the ones
+    // `fn:doc` names, and whole collections. A document read only for
+    // scan hits is read in part when the query stays inside them, or
+    // whole otherwise.
+    let mut whole: BTreeSet<String> = BTreeSet::new();
+    whole.extend(wanted.context.iter().cloned());
+    for path in &wanted.docs {
+        if got.doc_results.get(path).is_some_and(Result::is_ok) {
+            whole.insert(path.clone());
         }
     }
     for c in &wanted.collections {
         if let Some(Ok(paths)) = got.collections.get(c) {
-            needed.extend(paths.iter().cloned());
+            whole.extend(paths.iter().cloned());
         }
     }
+    let mut parts: BTreeMap<String, BTreeSet<OrdPath>> = BTreeMap::new();
     for (_, hits) in &got.scans {
-        needed.extend(hits.iter().map(|(p, _)| p.clone()));
+        for (path, labels) in hits {
+            if wanted.partial && !whole.contains(path) {
+                parts
+                    .entry(path.clone())
+                    .or_default()
+                    .extend(labels.iter().cloned());
+            } else {
+                whole.insert(path.clone());
+            }
+        }
     }
+    let mut needed: BTreeSet<String> = whole.clone();
+    needed.extend(parts.keys().cloned());
     // The context document is not counted, as before this read existed
     // (decision 64 counts items, not the trees they live in); documents
     // the functions bring in are, so a query over a big collection that
@@ -640,10 +715,14 @@ pub(crate) async fn read(
         let Some(e) = entries.get(&path) else {
             continue;
         };
-        let doc = catalog
-            .nodes()
-            .read(&snapshot, e.id)
-            .await
+        let read = match parts.get(&path) {
+            Some(labels) => {
+                let labels: Vec<OrdPath> = labels.iter().cloned().collect();
+                catalog.nodes().read_partial(&snapshot, e.id, &labels).await
+            }
+            None => catalog.nodes().read(&snapshot, e.id).await,
+        };
+        let doc = read
             .map_err(|e| storage_error(e.to_string()))?
             .ok_or_else(|| storage_error(format!("document {path:?} has no content")))?;
         got.docs.insert(

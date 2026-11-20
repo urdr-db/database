@@ -1,0 +1,30 @@
+# Partial reads of index hits
+
+Taken on 20 Nov 2026 by the maintainer, for the performance work after
+the first comparison with BaseX and eXist-db (decision
+`database-comparison`). Follows up decision `collection-reads`, which
+left partial reads for later.
+
+A document that a query reads only because an index scan found nodes in
+it is read in part: each found node's subtree, and its ancestors with
+their attributes (`NodeStore::read_partial`, decision 61). This happens
+only when the engine can show that the query never looks anywhere else:
+every axis step in the whole query goes down (child, descendant,
+attribute, self, descendant-or-self), there is no `/` root expression,
+no function item, inline function, partial application, dynamic call or
+user function, and no call of `fn:root`, `fn:id`, `fn:idref`,
+`fn:element-with-id`, `fn:lang`, `fn:path`, `fn:innermost`,
+`fn:outermost`, `fn:transform`, `fn:load-xquery-module`,
+`fn:function-lookup` or `fn:apply`. A document the query also names
+whole (`fn:doc`, or `fn:collection` outside a scan) is read whole.
+Otherwise documents are read whole, as before.
+
+Chosen over decoding faster only (no risk, but each lookup keeps paying
+for the whole document: about 4 ms for a 15,000-node dictionary file)
+and over partial reads for every scan (fastest, but a query that steps
+to a sibling or a parent of a found node would silently get wrong
+answers). The check is deliberately strict: a query it turns away still
+gives the right answer, only more slowly.
+
+At 100 MB in the comparison, `path` p99 went from about 10 to 4.5 ms and
+`fetch` from about 9.7 to 4.0 ms.
