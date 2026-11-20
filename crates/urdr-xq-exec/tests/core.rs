@@ -356,3 +356,22 @@ fn focus_functions() {
     );
     assert_eq!(error("position()"), "err:XPDY0002");
 }
+
+#[test]
+fn huge_sequences_stream_or_hit_the_memory_limit() {
+    // These read only part of a sequence of three billion integers.
+    assert_eq!(eval("count(subsequence(1 to 3000000000, 5, 3))"), "3");
+    assert_eq!(
+        eval("head(1 to 3000000000), exists(1 to 3000000000)"),
+        "1 true"
+    );
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    let q = "let $x := 1 to 3000000000 return count($x)";
+    let plan = lower(&analyze_query(q, &ctx, &NoModules).unwrap()).unwrap();
+    let dc = DynamicContext {
+        interrupt: urdr_xq_exec::Interrupt::with_memory_limit(None, None, Some(1 << 20)),
+        ..DynamicContext::default()
+    };
+    let e = evaluate_to_sequence(&plan, &dc).unwrap_err();
+    assert_eq!(e.prefixed_code(), "urdr:LIMT0001");
+}
