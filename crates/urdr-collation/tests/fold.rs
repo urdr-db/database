@@ -66,3 +66,20 @@ fn composition_can_change_the_end_of_a_folded_prefix() {
     assert_eq!(fold_prefix("abc"), "ab");
     assert_eq!(fold_prefix(""), "");
 }
+
+#[test]
+fn the_fold_collation_equals_the_fold() {
+    use urdr_collation::{Collation, FOLD_URI};
+    let c = Collation::from_uri(FOLD_URI).unwrap();
+    assert_eq!(c, Collation::fold());
+    assert!(c.equals("VŠEMÍR", "vsemir"));
+    assert!(c.equals("Straße", "STRASSE"));
+    assert!(!c.equals("vesmír", "všemír"));
+    assert!(c.compare("Ábel", "abeceda").is_gt());
+    assert_eq!(c.sort_key("Čas"), c.sort_key("cas"));
+    assert!(c.has_substrings());
+    assert_eq!(c.match_form("Všemír").as_deref(), Some("vsemir"));
+    let uca = Collation::from_uri("http://www.w3.org/2013/collation/UCA?lang=cs").unwrap();
+    assert!(!uca.has_substrings());
+    assert!(uca.match_form("x").is_none());
+}

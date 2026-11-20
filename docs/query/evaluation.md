@@ -99,9 +99,12 @@ element or one attribute:
 - one of these inside an `and`.
 
 `value` is a literal that compares as a string, or an external variable
-(the host checks its value when the query runs). Values compare in
-codepoint order, the default collation, so the index's exact form
-answers. The predicate stays above the scan as a filter, so the index
+(the host checks its value when the query runs). Under the codepoint
+collation the index's exact form answers. Under the `fold` collation
+(as the default collation, or as `starts-with`'s third argument) the
+index's folded form answers, and `EXPLAIN` says `folded equal to` or
+`folded starting with`. Any other collation leaves the scan without a
+value lookup. The predicate stays above the scan as a filter, so the index
 only has to find every node that could match: a long value or a wrapper
 element comes back as a candidate and the filter decides. `starts-with`
 with an empty prefix matches every node, even one with no value, so it
@@ -218,9 +221,15 @@ variables, FLWOR expressions without window clauses, `if`, `some` and
 `intersect`, `except`, `!`, `instance of`, `treat as`, `cast as`,
 `castable as`, `switch`, `typeswitch`, `try`/`catch`, function calls,
 function items, maps, arrays and node constructors. The rest arrives as
-P1-03 and P1-05 widen. A collation other than the codepoint
-collation (in `order by`, `group by` or `declare default collation`) is
-not supported yet either.
+P1-03 and P1-05 widen.
+
+Collations (P1-34 b) apply to `=`, `eq` and the other comparisons,
+`order by`, `group by`, `declare default collation` and the built-ins
+that take a collation argument; see [collations.md](collations.md). The
+substring functions (`contains`, `starts-with`, `ends-with`) refuse a UCA
+collation with `err:FOCH0004`, and `substring-before`,
+`substring-after` and `deep-equal` take only the codepoint collation for
+now (`urdr:NIMP0001`).
 
 ### Local variables and FLWOR
 

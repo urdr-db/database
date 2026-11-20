@@ -34,6 +34,7 @@ pub struct StaticContext {
 pub(crate) const BUILTIN_COLLATIONS: &[&str] = &[
     "http://www.w3.org/2005/xpath-functions/collation/codepoint",
     "http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive",
+    "urn:urdr:collation:fold",
 ];
 
 /// Collation URIs that take query parameters (`?lang=de;strength=primary`).

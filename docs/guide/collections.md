@@ -62,9 +62,24 @@ collection("dictdb/dict")//entry[starts-with(lemma, "vše")]
 collection("dictdb/dict")//lemma[. = "všemír"]
 ```
 
-Comparisons are exact and case-sensitive today. Accent- and
-case-insensitive matching comes with the `fold` collation (decision
-`fold-collation`), next.
+Comparisons are exact and case-sensitive by default. For accent- and
+case-insensitive matching, use the `fold` collation,
+`urn:urdr:collation:fold` (decision `fold-collation`). It treats
+`VESMÍR`, `vesmír` and `vesmir` as equal, and the value index still
+answers:
+
+```xquery
+declare default collation "urn:urdr:collation:fold";
+collection("dictdb/dict")//lemma[. = "vsemir"]
+```
+
+```xquery
+collection("dictdb/dict")//entry[starts-with(lemma, "vse", "urn:urdr:collation:fold")]
+```
+
+The fold ignores language rules, so `š` equals `s`. To sort results the
+Czech way, order them with the Czech collation:
+`order by $e/lemma collation "http://www.w3.org/2013/collation/UCA?lang=cs"`.
 
 Other queries still work, but read every document of the collection:
 `count(collection("dictdb/dict"))`, or a condition the indexes cannot

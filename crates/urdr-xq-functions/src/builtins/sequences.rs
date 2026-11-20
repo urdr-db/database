@@ -2,12 +2,22 @@
 //! to 14.4).
 
 use urdr_xdm::{AtomicType, AtomicValue, Item, Payload, Sequence, XdmError, XdmResult};
-use urdr_xsd_types::{Comparison, NoPrefixes, cast, compare};
+use urdr_xsd_types::{Comparison, NoPrefixes, cast};
 
-use super::{atomize, boolean, collation, integer, opt, required_double, required_integer};
+use urdr_collation::Collation;
+
+use super::{
+    Context, atomize, boolean, collation, compare_with, integer, opt, required_double,
+    required_integer,
+};
 use crate::ops::{ArithOp, arithmetic};
 
-pub(super) fn call(local: &str, args: &[Sequence], tz: i16) -> Option<XdmResult<Sequence>> {
+pub(super) fn call(
+    local: &str,
+    args: &[Sequence],
+    cx: &dyn Context,
+) -> Option<XdmResult<Sequence>> {
+    let tz = cx.implicit_timezone();
     let a = &args[0];
     Some(match local {
         "empty" => Ok(boolean(a.is_empty())),
@@ -27,12 +37,12 @@ pub(super) fn call(local: &str, args: &[Sequence], tz: i16) -> Option<XdmResult<
         "subsequence" => subsequence(args),
         "remove" => remove(args),
         "insert-before" => insert_before(args),
-        "index-of" => index_of(args, tz),
-        "distinct-values" => distinct_values(args, tz),
+        "index-of" => collation(args.get(2), cx).and_then(|c| index_of(args, tz, &c)),
+        "distinct-values" => collation(args.get(1), cx).and_then(|c| distinct_values(args, tz, &c)),
         "sum" => sum(args),
         "avg" => avg(a),
-        "min" => min_max(args, Comparison::Lt, tz),
-        "max" => min_max(args, Comparison::Gt, tz),
+        "min" => collation(args.get(1), cx).and_then(|c| min_max(args, Comparison::Lt, tz, &c)),
+        "max" => collation(args.get(1), cx).and_then(|c| min_max(args, Comparison::Gt, tz, &c)),
         _ => return None,
     })
 }
@@ -118,9 +128,10 @@ fn is_nan(a: &AtomicValue) -> bool {
     }
 }
 
-/// `eq` that is false, not an error, for values that cannot be compared.
-pub(super) fn equal(a: &AtomicValue, b: &AtomicValue, tz: i16) -> bool {
-    compare(a, b, Comparison::Eq, tz).unwrap_or(false)
+/// `eq` with strings compared under collation `c`, false rather than an
+/// error for values that cannot be compared.
+fn equal_with(a: &AtomicValue, b: &AtomicValue, tz: i16, c: &Collation) -> bool {
+    compare_with(a, b, Comparison::Eq, tz, c).unwrap_or(false)
 }
 
 /// Untyped values are compared as strings by `fn:index-of` and
@@ -133,12 +144,11 @@ fn as_string_if_untyped(a: AtomicValue) -> AtomicValue {
     }
 }
 
-fn index_of(args: &[Sequence], tz: i16) -> XdmResult<Sequence> {
-    collation(args.get(2))?;
+fn index_of(args: &[Sequence], tz: i16, c: &Collation) -> XdmResult<Sequence> {
     let search = super::required_atomic(&args[1]).map(as_string_if_untyped)?;
     let mut out = Vec::new();
     for (i, a) in atomize(&args[0])?.into_iter().enumerate() {
-        if equal(&as_string_if_untyped(a), &search, tz) {
+        if equal_with(&as_string_if_untyped(a), &search, tz, c) {
             out.push(Item::Atomic(AtomicValue::integer(
                 i64::try_from(i + 1).unwrap_or(i64::MAX),
             )));
@@ -147,14 +157,13 @@ fn index_of(args: &[Sequence], tz: i16) -> XdmResult<Sequence> {
     Ok(Sequence::from(out))
 }
 
-fn distinct_values(args: &[Sequence], tz: i16) -> XdmResult<Sequence> {
-    collation(args.get(1))?;
+fn distinct_values(args: &[Sequence], tz: i16, c: &Collation) -> XdmResult<Sequence> {
     let mut seen: Vec<AtomicValue> = Vec::new();
     for a in atomize(&args[0])? {
         let a = as_string_if_untyped(a);
         let dup = seen
             .iter()
-            .any(|s| (is_nan(s) && is_nan(&a)) || equal(s, &a, tz));
+            .any(|s| (is_nan(s) && is_nan(&a)) || equal_with(s, &a, tz, c));
         if !dup {
             seen.push(a);
         }
@@ -231,8 +240,7 @@ fn numeric_rank(a: &AtomicValue) -> u8 {
 }
 
 /// `fn:min` and `fn:max`: `better` is `Lt` for the minimum.
-fn min_max(args: &[Sequence], better: Comparison, tz: i16) -> XdmResult<Sequence> {
-    collation(args.get(1))?;
+fn min_max(args: &[Sequence], better: Comparison, tz: i16, c: &Collation) -> XdmResult<Sequence> {
     let values = aggregate_values(&args[0])?;
     let incomparable = || XdmError::new("FORG0006", "the values cannot be compared");
     let mut best: Option<AtomicValue> = None;
@@ -253,11 +261,11 @@ fn min_max(args: &[Sequence], better: Comparison, tz: i16) -> XdmResult<Sequence
         best = Some(match best {
             None => {
                 // A lone value must still be comparable with itself.
-                compare(&v, &v, Comparison::Eq, tz).map_err(|_| incomparable())?;
+                compare_with(&v, &v, Comparison::Eq, tz, c).map_err(|_| incomparable())?;
                 v
             }
             Some(b) => {
-                if compare(&v, &b, better, tz).map_err(|_| incomparable())? {
+                if compare_with(&v, &b, better, tz, c).map_err(|_| incomparable())? {
                     v
                 } else {
                     b

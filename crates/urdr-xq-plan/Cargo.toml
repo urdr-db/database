@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+urdr-collation = { path = "../urdr-collation" }
 urdr-xdm = { path = "../urdr-xdm" }
 urdr-xsd-types = { path = "../urdr-xsd-types" }
 urdr-xq-functions = { path = "../urdr-xq-functions" }

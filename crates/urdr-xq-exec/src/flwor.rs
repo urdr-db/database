@@ -9,6 +9,9 @@
 use std::cmp::Ordering;
 use std::iter;
 
+use urdr_collation::Collation;
+use urdr_xq_functions::builtins::compare_with;
+
 use urdr_xdm::{AtomicType, AtomicValue, Item, Payload, Sequence};
 use urdr_xq_plan::{Clause, Comparison, LocalVar, Op, OrderSpec, SeqType};
 
@@ -180,6 +183,7 @@ pub(crate) fn compare_keys(
     b: &Key,
     tz: i16,
     empty_greatest: bool,
+    collation: &Collation,
 ) -> Result<Ordering, String> {
     // Rank: empty, then NaN, then values (empty least); or values, NaN,
     // empty (empty greatest).
@@ -216,13 +220,11 @@ pub(crate) fn compare_keys(
     if is_nan(x) {
         return Ok(Ordering::Equal);
     }
-    let lt =
-        urdr_xsd_types::compare(x, y, Comparison::Lt, tz).map_err(|e| e.message().to_owned())?;
-    if lt {
+    let cmp = |op| compare_with(x, y, op, tz, collation).map_err(|e| e.message().to_owned());
+    if cmp(Comparison::Lt)? {
         return Ok(Ordering::Less);
     }
-    let gt =
-        urdr_xsd_types::compare(x, y, Comparison::Gt, tz).map_err(|e| e.message().to_owned())?;
+    let gt = cmp(Comparison::Gt)?;
     Ok(if gt {
         Ordering::Greater
     } else {
@@ -232,6 +234,12 @@ pub(crate) fn compare_keys(
 
 fn order_by<'a>(specs: &'a [OrderSpec], tuples: Tuples<'a>, cx: &Cx<'a>) -> R<Vec<Env>> {
     let tz = cx.q.ctx.implicit_timezone;
+    // The planner resolved each spec's collation (the default included)
+    // and checked it.
+    let collations: Vec<Collation> = specs
+        .iter()
+        .map(|s| resolve(s.collation.as_deref()))
+        .collect();
     let mut rows: Vec<(Vec<Key>, Env)> = Vec::new();
     for t in tuples {
         let env = t?;
@@ -246,7 +254,7 @@ fn order_by<'a>(specs: &'a [OrderSpec], tuples: Tuples<'a>, cx: &Cx<'a>) -> R<Ve
     // allows).
     let rows = try_sort(rows, |(a, _), (b, _)| {
         for (i, s) in specs.iter().enumerate() {
-            match compare_keys(&a[i], &b[i], tz, s.empty_greatest)? {
+            match compare_keys(&a[i], &b[i], tz, s.empty_greatest, &collations[i])? {
                 Ordering::Equal => {}
                 o => return Ok(if s.descending { o.reverse() } else { o }),
             }
@@ -271,6 +279,7 @@ fn group_by<'a>(
     cx: &Cx<'a>,
 ) -> R<Vec<Env>> {
     let tz = cx.q.ctx.implicit_timezone;
+    let collations: Vec<Collation> = keys.iter().map(|(_, c)| resolve(c.as_deref())).collect();
     // Each group: its key values, the first tuple, and the collected
     // values of the other variables.
     let mut groups: Vec<(Vec<Key>, Env, Vec<Vec<Item>>)> = Vec::new();
@@ -291,11 +300,19 @@ fn group_by<'a>(
             k.push(atoms.pop());
         }
         let found = groups.iter_mut().find(|(gk, _, _)| {
-            gk.iter().zip(&k).all(|(a, b)| match (a, b) {
-                (None, None) => true,
-                (Some(a), Some(b)) => same_key(a, b, tz),
-                _ => false,
-            })
+            gk.iter()
+                .zip(&k)
+                .zip(&collations)
+                .all(|((a, b), c)| match (a, b) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) if !c.is_codepoint() && stringish(a) && stringish(b) => c
+                        .equals(
+                            a.as_str().unwrap_or_default(),
+                            b.as_str().unwrap_or_default(),
+                        ),
+                    (Some(a), Some(b)) => same_key(a, b, tz),
+                    _ => false,
+                })
         });
         let values = others
             .iter()
@@ -359,4 +376,17 @@ pub(crate) fn try_sort<T, E>(
         Ok(out)
     }
     merge_sort(v, &mut cmp)
+}
+
+/// A collation the planner checked; the codepoint collation for `None`.
+fn resolve(uri: Option<&str>) -> Collation {
+    uri.and_then(|u| Collation::from_uri(u).ok())
+        .unwrap_or_else(Collation::codepoint)
+}
+
+fn stringish(a: &AtomicValue) -> bool {
+    matches!(
+        a.type_annotation().primitive(),
+        AtomicType::String | AtomicType::UntypedAtomic | AtomicType::AnyUri
+    )
 }

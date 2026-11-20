@@ -27,6 +27,8 @@ use std::sync::Arc;
 use urdr_xdm::{AtomicType, AtomicValue, Item, Payload, Sequence, XdmError, XdmResult};
 use urdr_xsd_types::{NoPrefixes, cast};
 
+use urdr_collation::Collation;
+
 use crate::signatures::{BuiltinFunction, Namespace};
 
 pub use datetime::datetime_from_unix_nanos;
@@ -41,9 +43,16 @@ pub trait Context {
     /// The current date and time, with the implicit timezone. It must
     /// stay the same for the whole query (`fn:current-dateTime`).
     fn current_datetime(&self) -> urdr_xdm::DateTime;
+
+    /// The default collation, which functions use when no collation
+    /// argument is given. The codepoint collation unless the query
+    /// declares another (`declare default collation`).
+    fn default_collation(&self) -> Collation {
+        Collation::codepoint()
+    }
 }
 
-/// The Unicode codepoint collation, the only collation supported so far.
+/// The Unicode codepoint collation.
 pub const CODEPOINT_COLLATION: &str = "http://www.w3.org/2005/xpath-functions/collation/codepoint";
 
 /// Whether the call `f` with `arity` arguments takes the context item as
@@ -120,13 +129,13 @@ fn fn_namespace(local: &str, args: &[Sequence], cx: &dyn Context) -> Option<XdmR
         "false" => Ok(boolean(false)),
         "not" => ebv(&args[0]).map(|b| boolean(!b)),
         "boolean" => ebv(&args[0]).map(boolean),
-        "deep-equal" => collation(args.get(2))
+        "deep-equal" => codepoint_only(args.get(2), cx, "deep-equal")
             .and_then(|()| deep_equal(&args[0], &args[1], tz))
             .map(boolean),
         _ if args.is_empty() => return None,
         _ => {
-            return sequences::call(local, args, tz)
-                .or_else(|| strings::call(local, args))
+            return sequences::call(local, args, cx)
+                .or_else(|| strings::call(local, args, cx))
                 .or_else(|| numeric::call(local, args))
                 .or_else(|| nodes::call(local, args))
                 .or_else(|| format_datetime::call(local, args))
@@ -293,18 +302,63 @@ pub(crate) fn required_integer(seq: &Sequence) -> XdmResult<i64> {
     }
 }
 
-/// Checks a collation argument: only the codepoint collation is known.
-pub(crate) fn collation(arg: Option<&Sequence>) -> XdmResult<()> {
+/// The collation a function uses: its collation argument if given, else
+/// the default collation. `FOCH0002` for a URI that names no collation
+/// Urdr knows (codepoint, HTML ASCII case-insensitive, UCA and Urdr's
+/// fold collation).
+pub(crate) fn collation(arg: Option<&Sequence>, cx: &dyn Context) -> XdmResult<Collation> {
     let Some(arg) = arg else {
-        return Ok(());
+        return Ok(cx.default_collation());
     };
     let uri = required_string(arg)?;
-    if &*uri == CODEPOINT_COLLATION {
+    Collation::from_uri(&uri).map_err(|e| XdmError::new(e.code(), e.to_string()))
+}
+
+/// Compares two atomic values as `eq`, `lt` and the other value
+/// comparisons do, with strings (and untyped and URI values) compared
+/// under `collation` (XPath 3.1, section 3.7.1).
+///
+/// # Errors
+/// `XPTY0004` for values that cannot be compared.
+pub fn compare_with(
+    a: &AtomicValue,
+    b: &AtomicValue,
+    op: urdr_xsd_types::Comparison,
+    implicit_timezone: i16,
+    collation: &Collation,
+) -> XdmResult<bool> {
+    use std::cmp::Ordering;
+    use urdr_xsd_types::Comparison as C;
+    if collation.is_codepoint() || !(is_stringish(a) && is_stringish(b)) {
+        return urdr_xsd_types::compare(a, b, op, implicit_timezone);
+    }
+    let o = collation.compare(
+        a.as_str().unwrap_or_default(),
+        b.as_str().unwrap_or_default(),
+    );
+    Ok(match op {
+        C::Eq => o == Ordering::Equal,
+        C::Ne => o != Ordering::Equal,
+        C::Lt => o == Ordering::Less,
+        C::Le => o != Ordering::Greater,
+        C::Gt => o == Ordering::Greater,
+        C::Ge => o != Ordering::Less,
+    })
+}
+
+/// Like [`collation`], for functions that support only the codepoint
+/// collation so far: `urdr:NIMP0001` for any other.
+pub(crate) fn codepoint_only(arg: Option<&Sequence>, cx: &dyn Context, f: &str) -> XdmResult<()> {
+    let c = collation(arg, cx)?;
+    if c.is_codepoint() {
         Ok(())
     } else {
         Err(XdmError::new(
-            "FOCH0002",
-            format!("the collation {uri} is not supported"),
+            "NIMP0001",
+            format!(
+                "fn:{f} with the collation {} is not implemented yet",
+                c.uri()
+            ),
         ))
     }
 }
