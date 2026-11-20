@@ -687,6 +687,92 @@
         ]
       },
       "frame": "000000274c00000000120a1f0a07656469746f7273121008021204646963741a0668616c6c657212020805"
+    },
+    {
+      "name": "backup-database",
+      "requestId": 19,
+      "type": "FRAME_TYPE_BACKUP_DATABASE",
+      "message": {
+        "name": "dictionaries"
+      },
+      "frame": "000000144d00000000130a0c64696374696f6e6172696573"
+    },
+    {
+      "name": "database-backed-up",
+      "requestId": 19,
+      "type": "FRAME_TYPE_DATABASE_BACKED_UP",
+      "message": {
+        "backup": {
+          "database": "dictionaries",
+          "id": "20261120T181900Z",
+          "createdUnixMillis": "1795198740000",
+          "records": "120000",
+          "bytes": "60817408"
+        },
+        "elapsedMicros": "2100000"
+      },
+      "frame": "0000003d4e00000000130a300a0c64696374696f6e617269657312103230323631313230543138313930305a18a0ccbbd19f3420c0a907288080801d10a0968001"
+    },
+    {
+      "name": "list-backups-all",
+      "requestId": 20,
+      "type": "FRAME_TYPE_LIST_BACKUPS",
+      "message": {},
+      "frame": "000000064f0000000014"
+    },
+    {
+      "name": "list-backups-one-database",
+      "requestId": 21,
+      "type": "FRAME_TYPE_LIST_BACKUPS",
+      "message": {
+        "database": "dictionaries"
+      },
+      "frame": "000000144f00000000150a0c64696374696f6e6172696573"
+    },
+    {
+      "name": "backup-list",
+      "requestId": 20,
+      "type": "FRAME_TYPE_BACKUP_LIST",
+      "message": {
+        "backups": [
+          {
+            "database": "dictionaries",
+            "id": "20261120T181900Z",
+            "createdUnixMillis": "1795198740000",
+            "records": "120000",
+            "bytes": "60817408"
+          },
+          {
+            "database": "dictionaries",
+            "id": "20261121T020000Z",
+            "createdUnixMillis": "1795226400000",
+            "records": "120310",
+            "bytes": "60948480"
+          }
+        ]
+      },
+      "frame": "0000006a5000000000140a300a0c64696374696f6e617269657312103230323631313230543138313930305a18a0ccbbd19f3420c0a907288080801d0a300a0c64696374696f6e617269657312103230323631313231543032303030305a1880ead3de9f3420f6ab07288080881d"
+    },
+    {
+      "name": "restore-database",
+      "requestId": 22,
+      "type": "FRAME_TYPE_RESTORE_DATABASE",
+      "message": {
+        "database": "dictionaries",
+        "id": "20261120T181900Z",
+        "name": "dictionaries-restored"
+      },
+      "frame": "0000003d5100000000160a0c64696374696f6e617269657312103230323631313230543138313930305a1a1564696374696f6e61726965732d726573746f726564"
+    },
+    {
+      "name": "delete-backup",
+      "requestId": 23,
+      "type": "FRAME_TYPE_DELETE_BACKUP",
+      "message": {
+        "database": "dictionaries",
+        "id": "20261120T181900Z"
+      },
+      "frame": "000000265200000000170a0c64696374696f6e617269657312103230323631313230543138313930305a"
     }
   ]
 }
