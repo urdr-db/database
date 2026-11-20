@@ -1,3 +1,4 @@
 - `urdr-server`: the config-file test uses a path that is absolute on Windows too, so the Windows release tests pass.
 - `urdr-server`: the protocol and WebSocket tests flush their TLS writes, like the client since the flush fix, so large frames reach the server on Windows too.
 - Repository: `.gitattributes` checks text files out with LF line ends on every platform, so the full-text golden files match on Windows.
+- `urdr-server`: after ending a connection, the server reads what the client still sends for up to 2 s before closing, so a client sending an oversized message gets the `urdr:PROT0004` error instead of a reset connection, as happened on Windows.

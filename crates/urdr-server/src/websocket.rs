@@ -90,7 +90,16 @@ where
     };
     // A browser cannot reach TLS keying material, so there is no channel
     // binding and the server offers plain `SCRAM-SHA-256`.
-    connection::serve_halves(reader, writer, ChannelBinding::None, shared).await;
+    let Some((reader, writer)) =
+        connection::serve_halves(reader, writer, ChannelBinding::None, shared).await
+    else {
+        return;
+    };
+    // Linger on the TLS stream itself: after a refused message the
+    // WebSocket layer cannot read on.
+    if let Ok(mut ws) = reader.inner.reunite(writer.inner) {
+        connection::linger(ws.get_mut()).await;
+    }
 }
 
 /// How a connection's first request is answered.
