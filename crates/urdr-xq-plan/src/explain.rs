@@ -212,6 +212,16 @@ fn label(kind: &OpKind) -> String {
         }
         OpKind::InlineFunction(f) => format!("InlineFunction/{}", f.params.len()),
         OpKind::DynamicCall { args, .. } => format!("DynamicCall/{}", args.len()),
+        OpKind::MapConstructor(entries) => format!("Map/{}", entries.len()),
+        OpKind::ArrayConstructor { curly, .. } => {
+            if *curly { "CurlyArray" } else { "SquareArray" }.into()
+        }
+        OpKind::Lookup { key, .. } => match key {
+            crate::LookupKey::Wildcard => "Lookup *".into(),
+            crate::LookupKey::Name(n) => format!("Lookup {n}"),
+            crate::LookupKey::Integer(i) => format!("Lookup {i}"),
+            crate::LookupKey::Expr(_) => "Lookup (expr)".into(),
+        },
         OpKind::Call { function, args } => format!(
             "Call {}:{}#{}",
             match function.namespace {

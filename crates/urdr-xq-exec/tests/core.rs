@@ -479,3 +479,58 @@ fn deep_recursion_stops_cleanly() {
     );
     assert_eq!(run(format!("{f} local:f(150)")), Ok("150".into()));
 }
+
+#[test]
+fn maps_and_arrays() {
+    assert_eq!(eval("map { 'a': 1, 'b': (2, 3) }?b"), "2 3");
+    assert_eq!(
+        eval("let $m := map { 1: 'x' } return ($m(1), $m?1, map:size($m))"),
+        "x x 1"
+    );
+    assert_eq!(
+        eval("[1, (2, 3), ()]?2, array { 1 to 3 }?*, array:size([(), ()])"),
+        "2 3 1 2 3 2"
+    );
+    assert_eq!(eval("([10, 20], [30])?1"), "10 30");
+    assert_eq!(
+        eval("map:keys(map:merge((map { 'a': 1 }, map { 'b': 2 })))"),
+        "a b"
+    );
+    assert_eq!(
+        eval("map:merge((map { 'a': 1 }, map { 'a': 2 }), map { 'duplicates': 'combine' })?a"),
+        "1 2"
+    );
+    assert_eq!(
+        eval("map:get(map:put(map:entry('k', 1), 'k', 2), 'k'), map:contains(map {}, 1)"),
+        "2 false"
+    );
+    assert_eq!(
+        eval("array:append([1], 2)?*, array:reverse([1, 2])?*, array:flatten([1, [2, [3]]])"),
+        "1 2 2 1 1 2 3"
+    );
+    assert_eq!(
+        eval("array:subarray([1, 2, 3, 4], 2, 2)?*, array:head([5, 6]), array:tail([5, 6])?*"),
+        "2 3 5 6"
+    );
+    assert_eq!(
+        eval("array:for-each([1, 2], function($x) { $x * 10 })?*"),
+        "10 20"
+    );
+    assert_eq!(
+        eval("array:fold-left([1, 2, 3], 0, function($a, $b) { $a + $b })"),
+        "6"
+    );
+    assert_eq!(
+        eval(
+            "array:sort([3, 1, 2])?*, map:for-each(map { 'a': 1 }, function($k, $v) { $k || $v })"
+        ),
+        "1 2 3 a1"
+    );
+    assert_eq!(
+        eval("map:find(([map { 'x': 1 }], map { 'y': map { 'x': 2 } }), 'x')?*"),
+        "1 2"
+    );
+    assert_eq!(error("[1, 2](3)"), "err:FOAY0001");
+    assert_eq!(error("map { 'a': 1, 'a': 2 }"), "err:XQDY0137");
+    assert_eq!(error("(1)?a"), "err:XPTY0004");
+}

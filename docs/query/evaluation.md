@@ -264,6 +264,19 @@ The built-ins that take functions (`for-each`, `filter`, `fold-left`,
 since they call back into it. `function(T) as R` type tests check the
 arity only so far.
 
+### Maps and arrays
+
+`map { k: v }`, `[a, b]` and `array { e }` build maps and arrays; a map
+constructor with the same key twice raises `XQDY0137`. Lookups (`$m?key`,
+`$a?2`, `?*`, and the unary `?key` on the context item) work on any
+sequence of maps and arrays, and `$m(key)` / `$a(2)` call them as
+functions; a position outside an array is `FOAY0001`. The `map:` and
+`array:` functions are implemented; the higher-order ones (`map:for-each`,
+`array:for-each`, `array:filter`, `array:fold-left`, `array:fold-right`,
+`array:for-each-pair`, `array:sort`) run in the evaluator, the others in
+`urdr-xq-functions`. `map(K, V)` and `array(T)` type tests check every
+key, value and member.
+
 ### Variables
 
 A query can take values from the client instead of having them pasted

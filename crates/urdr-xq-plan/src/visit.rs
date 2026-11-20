@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use crate::{
-    Catch, Clause, InlineFunction, Op, OpKind, OrderSpec, TypeCase, UserFunction, VarSource,
+    Catch, Clause, InlineFunction, LookupKey, Op, OpKind, OrderSpec, TypeCase, UserFunction,
+    VarSource,
 };
 
 /// The operands of `op`, including a range scan's fallback (which holds
@@ -21,6 +22,15 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
         | OpKind::LocalVariable(_)
         | OpKind::FunctionRef(_) => Vec::new(),
         OpKind::InlineFunction(f) => vec![&f.body],
+        OpKind::MapConstructor(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
+        OpKind::ArrayConstructor { members, .. } => members.iter().collect(),
+        OpKind::Lookup { base, key } => {
+            let mut out: Vec<&Op> = base.iter().map(AsRef::as_ref).collect();
+            if let LookupKey::Expr(e) = key {
+                out.push(e);
+            }
+            out
+        }
         OpKind::Program { functions, body } => {
             let mut out: Vec<&Op> = functions.iter().filter_map(|f| f.body.as_deref()).collect();
             out.push(body);
@@ -133,6 +143,20 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
         OpKind::Call { function, args } => OpKind::Call {
             function,
             args: args.into_iter().map(&mut *f).collect(),
+        },
+        OpKind::MapConstructor(entries) => {
+            OpKind::MapConstructor(entries.into_iter().map(|(k, v)| (f(k), f(v))).collect())
+        }
+        OpKind::ArrayConstructor { members, curly } => OpKind::ArrayConstructor {
+            members: members.into_iter().map(&mut *f).collect(),
+            curly,
+        },
+        OpKind::Lookup { base, key } => OpKind::Lookup {
+            base: base.map(|b| r!(b)),
+            key: match key {
+                LookupKey::Expr(e) => LookupKey::Expr(r!(e)),
+                other => other,
+            },
         },
         OpKind::UserCall { function, args } => OpKind::UserCall {
             function,

@@ -10,7 +10,9 @@
 //! evaluator itself. A function that is not implemented yet raises
 //! `urdr:NIMP0001`.
 
+mod arrays;
 mod deep_equal;
+mod maps;
 mod nodes;
 mod numeric;
 mod sequences;
@@ -77,7 +79,8 @@ pub fn call(f: &BuiltinFunction, args: &[Sequence], cx: &dyn Context) -> XdmResu
     let result = match f.namespace {
         Namespace::Fn => fn_namespace(f.local, args, cx),
         Namespace::Math => numeric::math(f.local, args),
-        Namespace::Map | Namespace::Array => None,
+        Namespace::Map => maps::call(f.local, args),
+        Namespace::Array => arrays::call(f.local, args),
     };
     result.unwrap_or_else(|| Err(not_implemented(f, args.len())))
 }
