@@ -42,5 +42,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-artifacts-${{ matrix.target }}
-          retention-days: 30
+          retention-days: 1
           path: fuzz/artifacts

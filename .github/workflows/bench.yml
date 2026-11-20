@@ -45,7 +45,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: bench-results
-          retention-days: 7
+          retention-days: 1
           path: ${{ runner.temp }}/results.json
       - name: Archive to the bench-results branch
         run: |
@@ -101,7 +101,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: dictionary-${{ env.SIZE }}
-          retention-days: 7
+          retention-days: 1
           path: ${{ runner.temp }}/dictionary.json
       - name: Archive to the bench-results branch
         run: |
