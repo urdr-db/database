@@ -7,6 +7,8 @@ GitHub Actions bills macOS minutes at 10x and Windows minutes at 2x the Linux ra
 | `ci.yml` | Every pull request and push to `main` | Linux | Format, clippy, layers; tests; QT3 report; MSRV; `cargo deny`; TypeScript client; clippy cross-checks for Windows and macOS; changelog fragment (pull requests only) |
 | `nightly.yml` | Daily at 01:41 UTC, or on demand | Linux | Fuzzing (`xq_lexer`, `xq_parser`, 10 minutes each) |
 | `bench.yml` | Daily at 02:17 UTC, or on demand | Linux | Benchmarks, archived to the `bench-results` branch |
+| `extras.yml` | A pull request with a `ci: …` label (see below) | Linux, Windows | Only what the labels ask for: Windows tests, benchmarks, fuzzing, crash simulations |
+| `ci-labels.yml` | When it changes on `main`, or on demand | Linux, no build | Creates the `ci: …` labels |
 | `conflicts.yml` | Every push to `main`, and every push to a pull request | Linux, no build | Labels pull requests that conflict with their base branch (see below) |
 | `release.yml` | A pushed `v*` tag, or on demand | Linux, macOS, Windows | `cargo test --workspace` with the QT3 suite; release binaries, the Docker image (tested with the slice 1 scenario) and the npm package; for a tag, a draft release and the image on GHCR (see `docs/releasing.md`) |
 
@@ -19,6 +21,29 @@ GitHub Actions bills macOS minutes at 10x and Windows minutes at 2x the Linux ra
 - **Time and memory limits.** Every job in every workflow has a `timeout-minutes` limit, so a hang ends the job instead of holding a runner for GitHub's default of six hours. The QT3 run is capped at about 5 GB of memory: a query that builds a huge sequence would otherwise fill the runner's 7 GB, and the machine then swaps so hard that even cancelling the job takes tens of minutes. With the cap such a run fails within seconds. In the test job, nextest kills any single test that runs longer than 5 minutes (`.config/nextest.toml`, `ci` profile).
 - **Keep artifacts and caches small.** QT3 reports from `main` are kept for 7 days (the long-term trend lives in the chart notebook); everything else, including pull request QT3 reports, benchmark files (also archived on the `bench-results` branch), fuzz crash inputs and release build outputs, for 1 day. Download a fuzz crash input the day it is found. Only runs on `main` save the Rust build cache; pull requests restore it but never write their own, so the 10 GB cache allowance is not filled with short-lived pull request caches that push out `main`'s.
 - **Cross-check other platforms on Linux.** `cargo clippy --target x86_64-pc-windows-msvc` and `--target aarch64-apple-darwin` compile and lint platform-specific code (such as IOCP in `urdr-io`) without running it. A test failure that only shows up on macOS or Windows is caught at release time, not on the pull request. Crates that link the `ring` TLS library (`urdr-server` so far) are left out of this job, because `ring` compiles C code that needs the target's system headers; `release.yml` builds and tests them on real macOS and Windows runners.
+
+## Extra checks with labels
+
+Some checks cost too much to run on every pull request, but a pull request sometimes needs them: Windows tests after a change to `urdr-io`, benchmarks after a change to a hot path. Adding a label to the pull request runs them (decision `ci-labels`):
+
+| Label | Runs |
+|---|---|
+| `ci: windows` | `cargo test --workspace` and the storage crash simulations on Windows, as in `release.yml` (Windows minutes cost 2x) |
+| `ci: bench` | The nightly benchmarks from `bench.yml`. Results go to the run summary and a 1-day artifact only, never to the `bench-results` branch or the chart notebook |
+| `ci: fuzz` | The four fuzz targets from `nightly.yml`, 10 minutes each |
+| `ci: simulation` | The 10,000-seed storage crash simulations from `simulation.yml`, on Linux |
+| `ci: everything` | All of the above |
+
+There is no macOS label. macOS minutes cost 10x, so macOS runs only in `release.yml`: on a `v*` tag, or when started by hand before a release.
+
+- **Labels only add.** The checks in `ci.yml` run on every pull request whatever its labels. There are no labels that skip checks.
+- **A label stays in force.** While a label is on the pull request, every push reruns its checks, so a result always belongs to the latest commit. Remove the label once the check has passed to stop paying for it; a push after that runs only the everyday checks.
+- **Adding a label runs only that label's checks**, at once, without restarting the others. `ci.yml` does not react to labels at all, so labels such as `has conflicts` never restart the everyday checks.
+- **Never make these checks required.** A job whose label is missing is skipped, which counts as passed. But the workflow does not run at all for a pull request without `ci: …` labels, and a required check that never starts blocks merging forever.
+- **Forks.** The checks run as ordinary pull request runs: read-only token, no secrets. Only people with write access to the repository can add labels.
+- **Agents** add a label to their own pull request when the change calls for it, for example `ci: windows` for platform-specific code in `urdr-io`.
+
+`ci-labels.yml` creates the labels, with a colour and a description, when it changes on `main`. To add a label, add it there and to `extras.yml`.
 
 ## Merge-conflict labels
 

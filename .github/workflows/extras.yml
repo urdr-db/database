@@ -1,0 +1,233 @@
+name: Extra checks
+
+# Costly checks that a pull request asks for with labels (decision
+# `ci-labels`, docs/ci.md). ci.yml runs the everyday checks on every pull
+# request either way; these only add to them.
+#
+#   ci: windows     cargo test and the crash simulations on Windows
+#   ci: bench       the nightly benchmarks, results kept on the run only
+#   ci: fuzz        the nightly fuzz targets, 10 minutes each
+#   ci: simulation  the 10,000-seed storage crash simulations on Linux
+#   ci: everything  all of the above
+#
+# There is deliberately no macOS label: macOS (10x the Linux price) runs only
+# in release.yml, on a tag or when started by hand.
+#
+# A label stays in force: while it is on the pull request, each push reruns
+# its checks, so a result always belongs to the latest commit. Adding a label
+# runs only that label's checks. Remove the label to stop paying for it.
+#
+# None of these jobs may be a required status check. A job whose label is
+# missing is skipped, which counts as passed, but a required check from a
+# workflow that never starts would block merging forever.
+#
+# `pull_request` (not `pull_request_target`): the jobs run the pull request's
+# code with a read-only token and no secrets, also for forks. Only people
+# with write access can add labels. ci.yml does not listen for `labeled`, so
+# labels such as `has conflicts` never restart the everyday checks.
+#
+# The steps copy release.yml (platform tests), bench.yml, nightly.yml and
+# simulation.yml. Keep them in step when those change.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  # Turns the labels into a list of checks to run. On `labeled`, only the
+  # added label counts, so adding `ci: bench` does not restart Windows.
+  plan:
+    name: Read CI labels
+    if: >-
+      (github.event.action == 'labeled' && startsWith(github.event.label.name, 'ci: ')) ||
+      (github.event.action != 'labeled' && contains(join(github.event.pull_request.labels.*.name, '|'), 'ci: '))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      platforms: ${{ steps.plan.outputs.platforms }}
+      bench: ${{ steps.plan.outputs.bench }}
+      fuzz: ${{ steps.plan.outputs.fuzz }}
+      simulation: ${{ steps.plan.outputs.simulation }}
+    steps:
+      - id: plan
+        env:
+          ACTION: ${{ github.event.action }}
+          ADDED: ${{ github.event.label.name }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          if [ "$ACTION" = labeled ]; then
+            labels=$(jq -cn --arg l "$ADDED" '[$l]')
+          else
+            labels=$LABELS
+          fi
+          has() {
+            if jq -e --arg l "$1" 'index($l) != null or index("ci: everything") != null' <<<"$labels" >/dev/null; then
+              echo true
+            else
+              echo false
+            fi
+          }
+          platforms=$(jq -cn --argjson win "$(has 'ci: windows')" \
+            '[if $win then "windows-latest" else empty end]')
+          {
+            echo "platforms=$platforms"
+            echo "bench=$(has 'ci: bench')"
+            echo "fuzz=$(has 'ci: fuzz')"
+            echo "simulation=$(has 'ci: simulation')"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  # As release.yml's test job.
+  platform:
+    name: Test (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.platforms != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.platforms) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    # A newer run of the same check on the same pull request cancels the
+    # older one. A skipped job gets a group of its own (the run id), so it
+    # never cancels a check that is still running from an earlier event.
+    concurrency:
+      group: extras-${{ github.event.pull_request.number }}-${{ matrix.os }}-${{ needs.plan.outputs.platforms != '[]' && 'run' || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: Cache QT3 suite
+        uses: actions/cache@v4
+        with:
+          path: testdata/qt3
+          key: qt3-${{ hashFiles('crates/urdr-qt3-runner/qt3-commit.txt') }}
+      - name: Fetch QT3 suite
+        shell: bash
+        run: bash scripts/fetch-testdata.sh
+      - run: cargo test --workspace
+        env:
+          URDR_REQUIRE_TESTDATA: "1"
+      # bash, so a failing first command fails the step on Windows too
+      # (PowerShell would only look at the last one).
+      - name: Storage crash simulation, 10,000 seeds
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --release -p urdr-wal --test crash
+          cargo test --release -p urdr-storage-page --test crash
+          cargo test --release -p urdr-bufmgr --test btree crash
+        env:
+          URDR_SIM_RUNS: "10000"
+
+  # As bench.yml's nightly job, without writing anywhere: no bench-results
+  # branch, no chart notebook. The numbers are in the run summary and the
+  # artifact, to compare by eye with the nightly run on main.
+  bench:
+    name: Benchmarks
+    needs: plan
+    if: needs.plan.outputs.bench == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: extras-${{ github.event.pull_request.number }}-bench-${{ needs.plan.outputs.bench == 'true' && 'run' || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: Run benchmarks
+        run: cargo bench -p urdr-bench --bench parse
+        env:
+          URDR_BENCH_SCALES: "0.01,0.1,1"
+      - name: Run buffer manager benchmark
+        run: cargo bench -p urdr-bench --bench bufmgr
+      - name: Collect results
+        run: |
+          set -euo pipefail
+          export URDR_BENCH_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          cargo run --release -p urdr-bench --bin urdr-bench-collect -- target/criterion "$RUNNER_TEMP/results.json"
+          {
+            echo '### Benchmark results'
+            echo '```json'
+            cat "$RUNNER_TEMP/results.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-results
+          retention-days: 1
+          path: ${{ runner.temp }}/results.json
+
+  # As nightly.yml.
+  fuzz:
+    name: Fuzz (${{ matrix.target }}, 10 min)
+    needs: plan
+    if: needs.plan.outputs.fuzz == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: extras-${{ github.event.pull_request.number }}-fuzz-${{ matrix.target }}-${{ needs.plan.outputs.fuzz == 'true' && 'run' || github.run_id }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [xq_lexer, xq_parser, xml_parser, frame_decoder]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          save-if: false
+      - run: cargo install cargo-fuzz --locked
+      - name: Fuzz for 10 minutes
+        working-directory: fuzz
+        run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=600 -timeout=10
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          retention-days: 1
+          path: fuzz/artifacts
+
+  # As simulation.yml.
+  simulation:
+    name: Storage crash simulation, 10,000 seeds
+    needs: plan
+    if: needs.plan.outputs.simulation == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: extras-${{ github.event.pull_request.number }}-simulation-${{ needs.plan.outputs.simulation == 'true' && 'run' || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - run: cargo test --release -p urdr-wal --test crash
+        env:
+          URDR_SIM_RUNS: "10000"
+      - name: Page map crash simulation, 10,000 seeds
+        run: cargo test --release -p urdr-storage-page --test crash
+        env:
+          URDR_SIM_RUNS: "10000"
+      - name: B+tree crash simulation, 10,000 seeds
+        run: cargo test --release -p urdr-bufmgr --test btree crash
+        env:
+          URDR_SIM_RUNS: "10000"

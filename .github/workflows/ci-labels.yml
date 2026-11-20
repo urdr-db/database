@@ -1,0 +1,45 @@
+name: CI labels
+
+# Creates the `ci: …` labels that extras.yml reads (decision `ci-labels`), and
+# keeps their colour and description as listed here. Runs when this file
+# changes on main, or on demand. One Linux job, no checkout, a few API calls.
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/ci-labels.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  labels:
+    name: Create CI labels
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const LABELS = [
+              ['ci: windows', 'Also run the tests and crash simulations on Windows (2x price)'],
+              ['ci: bench', 'Also run the nightly benchmarks; results stay on the run'],
+              ['ci: fuzz', 'Also fuzz each target for 10 minutes'],
+              ['ci: simulation', 'Also run the 10,000-seed storage crash simulations'],
+              ['ci: everything', 'Run every extra check above'],
+            ];
+            const color = '1d76db';
+            const { owner, repo } = context.repo;
+            for (const [name, description] of LABELS) {
+              try {
+                await github.rest.issues.getLabel({ owner, repo, name });
+                await github.rest.issues.updateLabel({ owner, repo, name, color, description });
+                core.info(`Updated ${name}`);
+              } catch (error) {
+                if (error.status !== 404) throw error;
+                await github.rest.issues.createLabel({ owner, repo, name, color, description });
+                core.info(`Created ${name}`);
+              }
+            }
