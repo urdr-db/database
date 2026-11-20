@@ -1,0 +1,127 @@
+//! Text resources and the static base URI (P1-03, P1-05):
+//! `unparsed-text`, `json-doc`, `static-base-uri` and `resolve-uri`.
+#![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+use std::sync::Arc;
+
+use urdr_xdm::{Item, NodeHandle};
+use urdr_xq_analyze::{NoModules, StaticContext, analyze_query};
+use urdr_xq_exec::{AvailableDocuments, DynamicContext, DynamicError, evaluate_to_sequence};
+use urdr_xq_plan::{Span, lower_with_base};
+use urdr_xq_syntax::{Language, Version};
+
+/// One text resource, `http://x.org/r/a.txt`.
+#[derive(Debug)]
+struct Texts;
+
+impl AvailableDocuments for Texts {
+    fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
+        Err(DynamicError::w3c(
+            "FODC0002",
+            format!("no {uri}"),
+            Span::default(),
+        ))
+    }
+    fn collection(&self, _: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
+        Ok(Vec::new())
+    }
+    fn uri_collection(&self, _: Option<&str>) -> Result<Vec<String>, DynamicError> {
+        Ok(Vec::new())
+    }
+    fn unparsed_text(&self, uri: &str, _: Option<&str>) -> Result<String, DynamicError> {
+        match uri {
+            "http://x.org/r/a.txt" => Ok("one\r\ntwo\n".into()),
+            "http://x.org/r/a.json" => Ok(r#"{"a": [1, 2]}"#.into()),
+            "http://x.org/r/bad.txt" => Ok("\u{1}".into()),
+            _ => Err(DynamicError::w3c(
+                "FOUT1170",
+                format!("no {uri}"),
+                Span::default(),
+            )),
+        }
+    }
+}
+
+fn run(q: &str, base: Option<&str>) -> Result<String, DynamicError> {
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    let plan = lower_with_base(&analyze_query(q, &ctx, &NoModules).unwrap(), &[], base)
+        .map_err(DynamicError::from)?;
+    let dc = DynamicContext {
+        documents: Some(Arc::new(Texts)),
+        ..DynamicContext::default()
+    };
+    let seq = evaluate_to_sequence(&plan, &dc)?;
+    Ok(seq
+        .iter()
+        .map(|i| match i {
+            Item::Atomic(a) => urdr_xsd_types::to_string(a),
+            _ => "?".into(),
+        })
+        .collect::<Vec<_>>()
+        .join("|"))
+}
+
+const BASE: Option<&str> = Some("http://x.org/r/q.xq");
+
+fn eval(q: &str) -> String {
+    run(q, BASE).unwrap_or_else(|e| panic!("{q}: {e}"))
+}
+
+fn error(q: &str) -> String {
+    match run(q, BASE) {
+        Ok(v) => panic!("{q} returned {v}"),
+        Err(e) => e.prefixed_code(),
+    }
+}
+
+#[test]
+fn unparsed_text() {
+    assert_eq!(eval("unparsed-text('a.txt')"), "one\r\ntwo\n");
+    assert_eq!(
+        eval("unparsed-text('http://x.org/r/a.txt')"),
+        "one\r\ntwo\n"
+    );
+    assert_eq!(eval("unparsed-text-lines('a.txt')"), "one|two");
+    assert_eq!(eval("unparsed-text(())"), "");
+    assert_eq!(
+        eval("unparsed-text-available('a.txt'), unparsed-text-available('b.txt')"),
+        "true|false"
+    );
+    assert_eq!(error("unparsed-text('b.txt')"), "err:FOUT1170");
+    assert_eq!(error("unparsed-text('a.txt#f')"), "err:FOUT1170");
+    assert_eq!(error("unparsed-text('bad.txt')"), "err:FOUT1190");
+    assert_eq!(eval("json-doc('a.json')?a?2"), "2");
+    // Without a host, there are no text resources.
+    let q = "unparsed-text('http://x.org/r/a.txt')";
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    let plan = lower_with_base(&analyze_query(q, &ctx, &NoModules).unwrap(), &[], None).unwrap();
+    let e = evaluate_to_sequence(&plan, &DynamicContext::default()).unwrap_err();
+    assert_eq!(e.prefixed_code(), "err:FOUT1170");
+}
+
+#[test]
+fn base_uri() {
+    assert_eq!(eval("static-base-uri()"), "http://x.org/r/q.xq");
+    assert_eq!(
+        eval("declare base-uri 'sub/'; static-base-uri()"),
+        "http://x.org/r/sub/"
+    );
+    assert_eq!(run("static-base-uri()", None).unwrap(), "");
+    assert_eq!(eval("resolve-uri('../a/./b')"), "http://x.org/a/b");
+    assert_eq!(
+        eval("resolve-uri('c', 'http://y.org/a/b')"),
+        "http://y.org/a/c"
+    );
+    assert_eq!(eval("base-uri(<a/>)"), "http://x.org/r/q.xq");
+    assert_eq!(
+        eval("base-uri(<a xml:base='../t/'><b/></a>/b)"),
+        "http://x.org/t/"
+    );
+    assert_eq!(eval("base-uri(comment { 'c' })"), "");
+    assert_eq!(error("resolve-uri('c', 'rel')"), "err:FORG0009");
+    match run("resolve-uri('c')", None) {
+        Err(e) => assert_eq!(e.prefixed_code(), "err:FONS0005"),
+        Ok(v) => panic!("returned {v}"),
+    }
+    assert_eq!(eval("encode-for-uri('a b/é')"), "a%20b%2F%C3%A9");
+}

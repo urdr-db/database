@@ -403,6 +403,11 @@ pub(crate) fn builtin(
     {
         return r;
     }
+    if f.namespace == Namespace::Fn
+        && let Some(r) = crate::resources::call(f.local, &args, cx, span)
+    {
+        return r;
+    }
     let hof = match f.namespace {
         Namespace::Fn => higher_order(f.local, &args, cx, span),
         Namespace::Map | Namespace::Array => collection_higher_order(f, &args, cx, span),

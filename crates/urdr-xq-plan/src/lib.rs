@@ -52,7 +52,7 @@ pub use index::{
     DocumentCall, IndexPath, IndexStep, ScanRef, ValueKey, ValueTest, document_calls, index_scans,
     use_path_index,
 };
-pub use lower::{lower, lower_in};
+pub use lower::{lower, lower_in, lower_with_base};
 pub use range::{
     KeyKind, RangeBound, RangeField, RangeIndexSpec, RangeScanRef, operand_fits, range_scans,
     same_expression, use_range_indexes,
@@ -433,6 +433,9 @@ pub enum OpKind {
         default_collation: Option<Arc<str>>,
         /// The declared decimal formats.
         decimal_formats: Arc<[DecimalFormatDecl]>,
+        /// The static base URI, which relative URIs given to
+        /// `fn:unparsed-text`, `fn:json-doc` and `fn:doc` resolve against.
+        base_uri: Option<Arc<str>>,
         /// The query body.
         body: Box<Op>,
     },
