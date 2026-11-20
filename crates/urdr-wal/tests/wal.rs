@@ -532,6 +532,35 @@ fn checkpoint_sets_redo_start_and_truncate_removes_old_segments() {
 }
 
 #[test]
+fn file_names_list_the_log_and_remove_files_deletes_all_of_it() {
+    let dir = TempDir::new();
+    let fs = TestFs::new();
+    block_on(async {
+        assert!(Wal::file_names(&fs, &dir.0).await.unwrap().is_empty());
+        let wal = Wal::create(fs.clone(), &dir.0, DB, SMALL).await.unwrap();
+        for i in 0..200u64 {
+            wal.append(DATA, i, Lsn::ZERO, &body(i, 1000)).unwrap();
+        }
+        let redo = wal.append(DATA, 999, Lsn::ZERO, b"redo from here").unwrap();
+        wal.checkpoint(redo).await.unwrap();
+        wal.truncate_before(redo).await.unwrap();
+        let keep = redo.0 / SMALL.segment_size;
+        let last = wal.end_lsn().0 / SMALL.segment_size;
+        drop(wal);
+        let names = Wal::file_names(&fs, &dir.0).await.unwrap();
+        let mut want = vec!["wal.ctl".to_owned()];
+        want.extend((keep..=last).map(segment_name));
+        assert_eq!(names, want);
+        // A segment a crash left before the first one goes too.
+        std::fs::write(dir.0.join(segment_name(0)), b"left over").unwrap();
+        Wal::remove_files(&fs, &dir.0).await.unwrap();
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+        // Again, with nothing left, is fine.
+        Wal::remove_files(&fs, &dir.0).await.unwrap();
+    });
+}
+
+#[test]
 fn half_created_segment_is_initialised_again() {
     let dir = TempDir::new();
     let fs = TestFs::new();

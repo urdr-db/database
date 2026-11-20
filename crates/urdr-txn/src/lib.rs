@@ -17,6 +17,7 @@
 //! versions come when the package widens.
 #![forbid(unsafe_code)]
 
+mod compact;
 mod db;
 mod error;
 mod gc;
@@ -25,6 +26,7 @@ mod txn;
 mod undo;
 mod vtree;
 
+pub use compact::{COMPACT_MOVING, COMPACT_READY, CompactStats};
 pub use db::{DATA_FILE, Database, DbConfig, META_ROOT, Store, yield_now};
 pub use error::{Result, TxnError};
 pub use gc::GcStats;

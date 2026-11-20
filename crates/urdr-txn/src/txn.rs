@@ -105,6 +105,9 @@ impl<F: Fs + Clone> Database<F> {
 
     /// Starts a read-write transaction under snapshot isolation.
     pub async fn begin(&self) -> Result<Txn<F>> {
+        if self.inner.state.borrow().retired {
+            return Err(TxnError::Retired);
+        }
         self.reap().await?;
         let id = self.tick().await?;
         let ts = {
@@ -127,7 +130,7 @@ impl<F: Fs + Clone> Database<F> {
     }
 
     /// Rolls back transactions that were dropped without finishing.
-    async fn reap(&self) -> Result<()> {
+    pub(crate) async fn reap(&self) -> Result<()> {
         loop {
             let orphan = self.inner.state.borrow_mut().orphans.pop();
             let Some(o) = orphan else {

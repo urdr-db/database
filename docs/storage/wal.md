@@ -137,6 +137,13 @@ every segment that ends before it: it first records the new first segment
 in `wal.ctl`, then deletes the old files, so a crash in between leaves
 unused files rather than a reference to a missing one.
 
+`Wal::file_names(fs, dir)` lists the log's files: `wal.ctl` and every
+segment from the first one it names to the last that exists.
+`Wal::remove_files(fs, dir)` deletes the whole log: every segment from the
+last down to index 0 (so also any that a crash left before the first),
+then `wal.ctl`; interrupted, it can run again. Compaction (`mvcc.md`) uses
+both to replace a database's log with a copy's.
+
 ## Tests
 
 `crates/urdr-wal/tests/wal.rs` runs the log on the real file system

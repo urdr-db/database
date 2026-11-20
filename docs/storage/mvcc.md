@@ -23,8 +23,20 @@ value is handed out only after its reservation is logged; after a crash
 the clock restarts above the last reservation, so an ID is never reused.
 
 **Records.** Every record of a versioned tree (`VTree`) starts with a
-17-byte header: a tombstone flag, the writer's transaction ID and a
-pointer to the undo record of the older version.
+17-byte header: a flag byte (bit 0: tombstone), the writer's transaction
+ID and a pointer to the undo record of the older version.
+
+**Settled records** (decision 78). A record that every snapshot sees, with
+no older version anyone could need, has a 1-byte header instead: the flag
+byte `0x80`, then the value. Its writer is taken to be transaction 0,
+which no transaction ever is (IDs start at 16) and whose commit
+timestamp is 2, before every snapshot, so reads, write conflicts, undo
+and garbage collection treat it like any record committed long ago. A
+writer that changes a settled record moves it to an undo record as usual
+(older writer 0, no older version) and writes a full header; rolling that
+writer back restores the 1-byte form. Compaction writes every record
+settled. With about 800,000 index entries per 10 MB of dictionary XML,
+the 16 bytes saved per record come to about 1.3 times the XML.
 
 **Undo pages** (page type 7). Each undo record holds the older version of
 one record: who changed it (`by_txn`), who wrote the older version, the
@@ -123,6 +135,53 @@ that does not see the writer, which collection never leaves without its
 records; a record of another transaction there is reported as corrupt
 rather than read.
 
+## Compaction
+
+Garbage collection frees old versions, but the data file never gets
+shorter: freed pages are reused only as the database grows again, and
+pages that keys filled in random order stay partly empty. In the 100 MB
+dictionary benchmark, empty space inside pages was 3.7 times the size of
+the XML. `Database::compact_into(fs, target, config)` fixes both by
+copying the database into fresh files that replace the old ones, like
+SQLite's `VACUUM` or PostgreSQL's `VACUUM FULL` (decision 77, chosen over
+repacking inside the same file, which would not shrink it).
+
+**The copy.** `target` is an existing empty directory. The copy is a new
+database with the same database ID. Every named tree is copied in key
+order, so its pages come out about 90% full (keys in order split near
+the end, see `btree.md`). A versioned tree (one opened through
+`VTree::named`, which records this in the meta tree) gets only the newest
+committed version of each record, read from one snapshot, and writes it
+settled, with a 1-byte header (see Records). Other
+named trees (the catalog's ID counters, the path summary, the name
+dictionary) are copied byte for byte. The copy carries no old versions,
+undo pages or free pages, and its clock starts afresh.
+
+**Writes pause.** `compact_into` fails with `TxnError::Busy` while a
+transaction runs. From its start, the handle refuses new transactions with
+`TxnError::Retired`, because a change committed during the copy would not
+be in it; if the copy fails, the database takes transactions again.
+Readers keep working on the old files throughout. When it returns, the
+caller drops every handle and opens the database again.
+
+**The swap.** Once the copy is durable, a marker file `compact.ready` in
+the database directory names the copy's directory and files. From then on
+the copy wins, and `Database::open` finishes the swap before anything
+else, so a crash at any point of it is finished by the next open:
+
+1. While `compact.ready` exists: delete the old log
+   (`Wal::remove_files`: every segment, newest first, including any a
+   crash left before the first one, so none can be read as part of the
+   copy's log, which has the same database ID; then the control file).
+   Then rename the marker to `compact.moving`.
+2. While `compact.moving` exists: move each of the copy's files into the
+   directory, replacing the old data file, then delete the marker.
+
+A crash before the marker leaves the old database as it was and a partial
+copy in `target`, which the caller deletes before trying again. Moving a
+file within one file system is a rename, so the copy must be on the same
+file system as the database.
+
 ## Not yet (when P1-10 widens)
 
 - Serializable isolation (SSI).
@@ -149,3 +208,12 @@ Other tests show that a held snapshot holds collection back, that deleted
 records are removed, that a database under steady updates stops growing,
 and that crashes during collection (with checkpoints at random) leave a
 database that opens, reads correct values and collects again.
+
+`crates/urdr-txn/tests/compact.rs`: a compacted database holds exactly
+the newest committed records of two versioned trees and a plain one,
+after overwrites, deletes and aborts, in under 70% of the pages; the old
+handle refuses writes but still reads; the swap happens on open and the
+database takes writes after it. A compaction waits for running
+transactions. A crash suite crashes at a random moment of the copy, the
+swap or a retry, three times per seed, and requires the same contents and
+a working database after each.
