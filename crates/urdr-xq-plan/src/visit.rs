@@ -4,9 +4,26 @@
 use std::sync::Arc;
 
 use crate::{
-    Catch, Clause, InlineFunction, LookupKey, Op, OpKind, OrderSpec, TypeCase, UserFunction,
-    VarSource,
+    Catch, Clause, InlineFunction, LookupKey, NodeName, Op, OpKind, OrderSpec, TypeCase,
+    UserFunction, VarSource,
 };
+
+fn name_op(name: &NodeName) -> Option<&Op> {
+    match name {
+        NodeName::Static(_) => None,
+        NodeName::Computed { expr, .. } => Some(expr),
+    }
+}
+
+fn map_name(name: NodeName, f: &mut impl FnMut(Op) -> Op) -> NodeName {
+    match name {
+        NodeName::Static(n) => NodeName::Static(n),
+        NodeName::Computed { expr, namespaces } => NodeName::Computed {
+            expr: Box::new(f(*expr)),
+            namespaces,
+        },
+    }
+}
 
 /// The operands of `op`, including a range scan's fallback (which holds
 /// a path scan) and a global variable's initializer.
@@ -42,6 +59,31 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
             out.extend(args);
             out
         }
+        OpKind::ElementConstructor { name, content, .. } => {
+            let mut out: Vec<&Op> = name_op(name).into_iter().collect();
+            out.extend(content);
+            out
+        }
+        OpKind::AttributeConstructor { name, value } => {
+            let mut out: Vec<&Op> = name_op(name).into_iter().collect();
+            out.extend(value);
+            out
+        }
+        OpKind::PiConstructor {
+            target: name,
+            value,
+        }
+        | OpKind::NamespaceConstructor {
+            prefix: name,
+            uri: value,
+        } => {
+            let mut out: Vec<&Op> = name_op(name).into_iter().collect();
+            out.push(value);
+            out
+        }
+        OpKind::DocumentConstructor { content: e, .. }
+        | OpKind::TextConstructor(e)
+        | OpKind::CommentConstructor(e) => vec![e],
         OpKind::RangeScan { fallback, .. } => vec![fallback],
         OpKind::Sequence(ops) | OpKind::Concat(ops) | OpKind::Call { args: ops, .. } => {
             ops.iter().collect()
@@ -166,6 +208,35 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
             function: r!(function),
             args: args.into_iter().map(&mut *f).collect(),
         },
+        OpKind::ElementConstructor {
+            name,
+            namespaces,
+            content,
+            copy,
+        } => OpKind::ElementConstructor {
+            name: map_name(name, &mut *f),
+            namespaces,
+            content: content.into_iter().map(&mut *f).collect(),
+            copy,
+        },
+        OpKind::AttributeConstructor { name, value } => OpKind::AttributeConstructor {
+            name: map_name(name, &mut *f),
+            value: value.into_iter().map(&mut *f).collect(),
+        },
+        OpKind::PiConstructor { target, value } => OpKind::PiConstructor {
+            target: map_name(target, &mut *f),
+            value: r!(value),
+        },
+        OpKind::NamespaceConstructor { prefix, uri } => OpKind::NamespaceConstructor {
+            prefix: map_name(prefix, &mut *f),
+            uri: r!(uri),
+        },
+        OpKind::DocumentConstructor { content, copy } => OpKind::DocumentConstructor {
+            content: r!(content),
+            copy,
+        },
+        OpKind::TextConstructor(e) => OpKind::TextConstructor(r!(e)),
+        OpKind::CommentConstructor(e) => OpKind::CommentConstructor(r!(e)),
         OpKind::InlineFunction(func) => OpKind::InlineFunction(Arc::new(InlineFunction {
             body: Arc::new(f((*func.body).clone())),
             ..(*func).clone()

@@ -200,6 +200,13 @@ fn write(op: &Op, depth: usize, out: &mut String) {
     }
 }
 
+fn node_name(name: &crate::NodeName) -> String {
+    match name {
+        crate::NodeName::Static(n) => n.to_string(),
+        crate::NodeName::Computed { .. } => "(computed)".into(),
+    }
+}
+
 /// The line for operators whose operands are simply listed below.
 fn label(kind: &OpKind) -> String {
     match kind {
@@ -212,6 +219,15 @@ fn label(kind: &OpKind) -> String {
         }
         OpKind::InlineFunction(f) => format!("InlineFunction/{}", f.params.len()),
         OpKind::DynamicCall { args, .. } => format!("DynamicCall/{}", args.len()),
+        OpKind::ElementConstructor { name, .. } => format!("Element {}", node_name(name)),
+        OpKind::AttributeConstructor { name, .. } => format!("Attribute {}", node_name(name)),
+        OpKind::PiConstructor { target, .. } => {
+            format!("ProcessingInstruction {}", node_name(target))
+        }
+        OpKind::NamespaceConstructor { prefix, .. } => format!("Namespace {}", node_name(prefix)),
+        OpKind::DocumentConstructor { .. } => "Document".into(),
+        OpKind::TextConstructor(_) => "Text".into(),
+        OpKind::CommentConstructor(_) => "Comment".into(),
         OpKind::MapConstructor(entries) => format!("Map/{}", entries.len()),
         OpKind::ArrayConstructor { curly, .. } => {
             if *curly { "CurlyArray" } else { "SquareArray" }.into()

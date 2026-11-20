@@ -11,9 +11,10 @@ use urdr_xq_syntax::ast::{
 use urdr_xsd_types::{Comparison, NoPrefixes};
 
 use crate::{
-    ArithOp, Axis, CATCH_VARIABLES, Catch, Clause, ErrorTest, FunctionRef, InlineFunction,
-    ItemTest, LocalVar, LookupKey, NodeOrder, NodeTest, Occurrence, Op, OpKind, OrderSpec, Param,
-    PlanError, SeqType, SetOp, Span, TypeCase, UserFunction, VarName, VarSource,
+    ArithOp, Axis, CATCH_VARIABLES, Catch, Clause, CopyNamespaces, ErrorTest, FunctionRef,
+    InlineFunction, ItemTest, LocalVar, LookupKey, NodeName, NodeOrder, NodeTest, Occurrence, Op,
+    OpKind, OrderSpec, Param, PlanError, SeqType, SetOp, Span, TypeCase, UserFunction, VarName,
+    VarSource,
 };
 
 type R<T = Op> = Result<T, PlanError>;
@@ -28,7 +29,13 @@ type R<T = Op> = Result<T, PlanError>;
 /// the errors of literal parsing (such as `FOAR0002` for an out-of-range
 /// double literal).
 pub fn lower(module: &Module) -> R {
-    let mut l = Lower::default();
+    let mut l = Lower {
+        namespaces: PREDECLARED
+            .iter()
+            .map(|(p, u)| (Arc::from(*p), Arc::from(*u)))
+            .collect(),
+        ..Lower::default()
+    };
     // Global variables may refer to ones declared later (XQuery 3.0):
     // each is lowered when first needed. Functions are numbered first, so
     // that any expression may call any of them.
@@ -92,6 +99,39 @@ struct Lower<'m> {
     empty_greatest: bool,
     /// Declared functions, by name and arity, to their index.
     functions: HashMap<(VarName, usize), usize>,
+    /// Statically known namespaces as `(prefix, uri)`, innermost last;
+    /// an empty prefix is the default element namespace.
+    namespaces: Vec<(Arc<str>, Arc<str>)>,
+    /// `declare boundary-space preserve`.
+    boundary_preserve: bool,
+    /// `declare copy-namespaces`.
+    copy: CopyNamespaces,
+}
+
+/// Prefixes every query knows (XQuery 3.1, section C.2).
+const PREDECLARED: [(&str, &str); 9] = [
+    ("xml", "http://www.w3.org/XML/1998/namespace"),
+    ("xs", XS),
+    ("xsi", "http://www.w3.org/2001/XMLSchema-instance"),
+    ("fn", "http://www.w3.org/2005/xpath-functions"),
+    ("local", "http://www.w3.org/2005/xquery-local-functions"),
+    ("math", "http://www.w3.org/2005/xpath-functions/math"),
+    ("map", "http://www.w3.org/2005/xpath-functions/map"),
+    ("array", "http://www.w3.org/2005/xpath-functions/array"),
+    ("err", ERR),
+];
+
+/// The resolved name of a constructed node.
+fn qname(n: &ast::Name) -> urdr_xdm::QName {
+    urdr_xdm::QName::new(
+        n.uri.as_deref().filter(|u| !u.is_empty()),
+        n.prefix.as_deref(),
+        &n.local,
+    )
+}
+
+fn string_literal(s: &str, span: Span) -> Op {
+    Op::new(OpKind::Literal(urdr_xdm::AtomicValue::string(s)), span)
 }
 
 fn var_name(n: &ast::Name) -> VarName {
@@ -114,7 +154,34 @@ impl<'m> Lower<'m> {
             // evaluator supports so far: ordering mode (results are always
             // in order, which `unordered` allows), decimal formats and
             // options (used by functions not implemented yet), the base URI.
-            PrologDecl::Namespace { .. }
+            PrologDecl::Namespace { prefix, uri, .. } => {
+                self.namespaces
+                    .push((Arc::from(prefix.as_str()), Arc::from(uri.as_str())));
+                Ok(())
+            }
+            PrologDecl::DefaultNamespace {
+                element: true, uri, ..
+            } => {
+                self.namespaces
+                    .push((Arc::from(""), Arc::from(uri.as_str())));
+                Ok(())
+            }
+            PrologDecl::BoundarySpace { preserve, .. } => {
+                self.boundary_preserve = *preserve;
+                Ok(())
+            }
+            PrologDecl::CopyNamespaces {
+                preserve, inherit, ..
+            } => {
+                self.copy = CopyNamespaces {
+                    preserve: *preserve,
+                    inherit: *inherit,
+                };
+                Ok(())
+            }
+            // Without schema types, `strip` and `preserve` give the same
+            // untyped nodes.
+            PrologDecl::Construction { .. }
             | PrologDecl::DefaultNamespace { .. }
             | PrologDecl::OrderingMode { .. }
             | PrologDecl::DecimalFormat { .. }
@@ -596,6 +663,46 @@ impl<'m> Lower<'m> {
                 }
                 OpKind::TryCatch { body, catches: out }
             }
+            ExprKind::DirElement {
+                name,
+                attributes,
+                content,
+            } => self.dir_element(name, attributes, content)?,
+            ExprKind::DirComment(text) => {
+                OpKind::CommentConstructor(Box::new(string_literal(text, e.span)))
+            }
+            ExprKind::DirPi { target, content } => OpKind::PiConstructor {
+                target: NodeName::Static(urdr_xdm::QName::local(target)),
+                value: Box::new(string_literal(content, e.span)),
+            },
+            ExprKind::CompDocument(body) => OpKind::DocumentConstructor {
+                content: Box::new(self.optional(body.as_deref(), e.span)?),
+                copy: self.copy,
+            },
+            ExprKind::CompElement(name, body) => OpKind::ElementConstructor {
+                name: self.node_name(name, true)?,
+                namespaces: Vec::new(),
+                content: body.iter().map(|b| self.expr(b)).collect::<R<_>>()?,
+                copy: self.copy,
+            },
+            ExprKind::CompAttribute(name, body) => OpKind::AttributeConstructor {
+                name: self.node_name(name, false)?,
+                value: body.iter().map(|b| self.expr(b)).collect::<R<_>>()?,
+            },
+            ExprKind::CompNamespace(name, body) => OpKind::NamespaceConstructor {
+                prefix: self.node_name(name, false)?,
+                uri: Box::new(self.optional(body.as_deref(), e.span)?),
+            },
+            ExprKind::CompText(body) => {
+                OpKind::TextConstructor(Box::new(self.optional(body.as_deref(), e.span)?))
+            }
+            ExprKind::CompComment(body) => {
+                OpKind::CommentConstructor(Box::new(self.optional(body.as_deref(), e.span)?))
+            }
+            ExprKind::CompPi(name, body) => OpKind::PiConstructor {
+                target: self.node_name(name, false)?,
+                value: Box::new(self.optional(body.as_deref(), e.span)?),
+            },
             ExprKind::Ordered(body) | ExprKind::Unordered(body) => {
                 return self.optional(body.as_deref(), e.span);
             }
@@ -611,6 +718,151 @@ impl<'m> Lower<'m> {
             }
         };
         Ok(Op::new(kind, e.span))
+    }
+
+    /// The name of a computed constructor. A computed name keeps the
+    /// statically known namespaces; for an element name, the default
+    /// element namespace is the entry with the empty prefix.
+    fn node_name(&mut self, name: &ast::CompName, element: bool) -> R<NodeName> {
+        Ok(match name {
+            ast::CompName::Name(n) => NodeName::Static(qname(n)),
+            ast::CompName::Expr(e) => {
+                let mut namespaces: Vec<(Arc<str>, Arc<str>)> = Vec::new();
+                for (p, u) in self.namespaces.iter().rev() {
+                    if (element || !p.is_empty()) && !namespaces.iter().any(|(q, _)| q == p) {
+                        namespaces.push((Arc::clone(p), Arc::clone(u)));
+                    }
+                }
+                NodeName::Computed {
+                    expr: self.boxed(e)?,
+                    namespaces: namespaces.into(),
+                }
+            }
+        })
+    }
+
+    /// A direct element constructor. Its namespace declaration attributes
+    /// are in scope for its name, attributes and content; whitespace-only
+    /// literal text between tags and enclosed expressions is dropped
+    /// unless `declare boundary-space preserve` is in effect.
+    fn dir_element(
+        &mut self,
+        name: &ast::Name,
+        attributes: &[ast::DirAttribute],
+        content: &[ast::DirContent],
+    ) -> R<OpKind> {
+        let mark = self.namespaces.len();
+        let mut namespaces = Vec::new();
+        for a in attributes {
+            let n = &a.name;
+            let prefix = match n.prefix.as_deref() {
+                Some("xmlns") => n.local.as_str(),
+                None if n.local == "xmlns" => "",
+                _ => continue,
+            };
+            let mut value = String::new();
+            for p in &a.value {
+                if let ast::DirAttrPart::Text(t) | ast::DirAttrPart::Ref(t) = p {
+                    value.push_str(t);
+                }
+            }
+            let uri = value.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+            let binding = (Arc::from(prefix), Arc::from(uri.as_str()));
+            namespaces.push(binding.clone());
+            self.namespaces.push(binding);
+        }
+        let result = self.dir_element_inner(name, attributes, content, namespaces);
+        self.namespaces.truncate(mark);
+        result
+    }
+
+    fn dir_element_inner(
+        &mut self,
+        name: &ast::Name,
+        attributes: &[ast::DirAttribute],
+        content: &[ast::DirContent],
+        namespaces: Vec<(Arc<str>, Arc<str>)>,
+    ) -> R<OpKind> {
+        let mut ops = Vec::new();
+        for a in attributes {
+            let n = &a.name;
+            if n.prefix.as_deref() == Some("xmlns") || (n.prefix.is_none() && n.local == "xmlns") {
+                continue;
+            }
+            let mut value = Vec::new();
+            let mut text = String::new();
+            for p in &a.value {
+                match p {
+                    // Attribute value normalization: each literal
+                    // whitespace character becomes a space.
+                    ast::DirAttrPart::Text(t) => text.extend(t.chars().map(|c| {
+                        if matches!(c, '\t' | '\n' | '\r') {
+                            ' '
+                        } else {
+                            c
+                        }
+                    })),
+                    ast::DirAttrPart::Ref(t) => text.push_str(t),
+                    ast::DirAttrPart::Enclosed(e) => {
+                        if !text.is_empty() {
+                            value.push(string_literal(&std::mem::take(&mut text), n.span));
+                        }
+                        if let Some(e) = e {
+                            value.push(self.expr(e)?);
+                        }
+                    }
+                }
+            }
+            if !text.is_empty() {
+                value.push(string_literal(&text, n.span));
+            }
+            ops.push(Op::new(
+                OpKind::AttributeConstructor {
+                    name: NodeName::Static(qname(n)),
+                    value,
+                },
+                n.span,
+            ));
+        }
+        // A run of literal text, and whether it is only literal whitespace.
+        let mut run = String::new();
+        let mut boundary = true;
+        let flush = |run: &mut String, boundary: &mut bool, ops: &mut Vec<Op>, keep: bool| {
+            if !run.is_empty() && (keep || !*boundary) {
+                ops.push(string_literal(run, name.span));
+            }
+            run.clear();
+            *boundary = true;
+        };
+        for c in content {
+            match c {
+                ast::DirContent::Text(t) => {
+                    boundary &= t.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
+                    run.push_str(t);
+                }
+                ast::DirContent::Ref(t) | ast::DirContent::CData(t) => {
+                    boundary = false;
+                    run.push_str(t);
+                }
+                ast::DirContent::Enclosed(e) => {
+                    flush(&mut run, &mut boundary, &mut ops, self.boundary_preserve);
+                    if let Some(e) = e {
+                        ops.push(self.expr(e)?);
+                    }
+                }
+                ast::DirContent::Constructor(e) => {
+                    flush(&mut run, &mut boundary, &mut ops, self.boundary_preserve);
+                    ops.push(self.expr(e)?);
+                }
+            }
+        }
+        flush(&mut run, &mut boundary, &mut ops, self.boundary_preserve);
+        Ok(OpKind::ElementConstructor {
+            name: NodeName::Static(qname(name)),
+            namespaces,
+            content: ops,
+            copy: self.copy,
+        })
     }
 
     fn flwor(&mut self, clauses: &[ast::Clause], ret: &Expr, span: Span) -> R<OpKind> {
