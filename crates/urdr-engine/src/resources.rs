@@ -17,6 +17,7 @@ use urdr_index::{IndexError, RangeIndexDef};
 use urdr_io::PoolFs;
 use urdr_nodestore::{NodeStoreError, StoredDocument};
 use urdr_security::access::{AccessControl, AccessError, Action, Grant, Privilege};
+use urdr_storage_api::PAGE_SIZE;
 use urdr_txn::{Txn, TxnError};
 use urdr_xdm::AtomicValue;
 use urdr_xq_plan::{
@@ -144,6 +145,8 @@ pub(crate) struct Resources {
     /// Open databases. The lock is held while a database is created or
     /// dropped, never while a job runs.
     databases: Mutex<BTreeMap<String, Arc<Worker>>>,
+    /// Most pages each database keeps in memory.
+    cache_pages: usize,
 }
 
 pub(crate) fn not_found(what: &str, name: &str) -> EngineError {
@@ -266,9 +269,27 @@ async fn in_txn<'a, T>(
     }
 }
 
+/// Pages of [`PAGE_SIZE`] bytes in `bytes`, at least
+/// [`MIN_CACHE_PAGES`].
+fn cache_pages(bytes: u64) -> usize {
+    usize::try_from(bytes / PAGE_SIZE as u64)
+        .unwrap_or(usize::MAX)
+        .max(MIN_CACHE_PAGES)
+}
+
+/// The fewest pages a database's cache holds, whatever is asked: a B+tree
+/// operation keeps a path of pages fixed, and a split a few more.
+pub(crate) const MIN_CACHE_PAGES: usize = 64;
+
 impl Resources {
     /// Opens every database under `root`, creating `root` if needed.
-    pub(crate) fn open(root: &Path, access: Arc<AccessControl>) -> Result<Self, EngineError> {
+    /// Each database keeps at most `cache_bytes` of pages in memory.
+    pub(crate) fn open(
+        root: &Path,
+        access: Arc<AccessControl>,
+        cache_bytes: u64,
+    ) -> Result<Self, EngineError> {
+        let cache_pages = cache_pages(cache_bytes);
         fs::create_dir_all(root).map_err(|e| io_error("create", root, &e))?;
         let fs = PoolFs::new(IO_THREADS)
             .map_err(|e| storage_error(format!("cannot start the I/O pool: {e}")))?;
@@ -291,7 +312,7 @@ impl Resources {
             let Some(name) = names::from_directory(&file_name) else {
                 continue;
             };
-            let worker = Worker::start(&fs, &dir, Open::Existing)?;
+            let worker = Worker::start(&fs, &dir, Open::Existing, cache_pages)?;
             databases.insert(name, Arc::new(worker));
         }
         Ok(Self {
@@ -300,6 +321,7 @@ impl Resources {
             backups: OnceLock::new(),
             access,
             databases: Mutex::new(databases),
+            cache_pages,
         })
     }
 
@@ -368,11 +390,12 @@ impl Resources {
         let dir = self.root.join(&dir_name);
         fs::create_dir(&temp).map_err(|e| io_error("create", &temp, &e))?;
         let built = match source {
-            None => Worker::start(&self.fs, &temp, Open::Create(id)).map(drop),
+            None => Worker::start(&self.fs, &temp, Open::Create(id), self.cache_pages).map(drop),
             // Opened once before the rename, so a copy that does not open
             // never becomes a database.
-            Some(source) => copy_files(source, &temp)
-                .and_then(|()| Worker::start(&self.fs, &temp, Open::Existing).map(drop)),
+            Some(source) => copy_files(source, &temp).and_then(|()| {
+                Worker::start(&self.fs, &temp, Open::Existing, self.cache_pages).map(drop)
+            }),
         };
         let renamed =
             built.and_then(|()| fs::rename(&temp, &dir).map_err(|e| io_error("rename", &temp, &e)));
@@ -380,7 +403,7 @@ impl Resources {
             let _ = fs::remove_dir_all(&temp);
             return Err(e);
         }
-        let worker = Worker::start(&self.fs, &dir, Open::Existing)?;
+        let worker = Worker::start(&self.fs, &dir, Open::Existing, self.cache_pages)?;
         // The creator may manage what they created (decision 49). Granted
         // after the database exists, so a crash in between leaves a
         // database nobody but an administrator can use, never a grant on
@@ -988,6 +1011,7 @@ mod tests {
             Arc::new(AccessControl::in_memory(
                 ScramCredential::new("password", 4096).unwrap(),
             )),
+            crate::DEFAULT_CACHE_BYTES,
         )
         .unwrap();
         r.create_database(A, "d").unwrap();
@@ -1097,6 +1121,16 @@ mod tests {
     }
 
     #[test]
+    fn cache_sizes_become_pages() {
+        assert_eq!(cache_pages(1 << 30), (1 << 30) / PAGE_SIZE);
+        assert_eq!(cache_pages(0), MIN_CACHE_PAGES);
+        assert_eq!(
+            cache_pages(u64::MAX),
+            usize::try_from(u64::MAX / PAGE_SIZE as u64).unwrap_or(usize::MAX)
+        );
+    }
+
+    #[test]
     fn data_survives_reopening() {
         let (dir, r) = setup();
         r.create_database(A, "Other").unwrap();
@@ -1110,6 +1144,7 @@ mod tests {
             Arc::new(AccessControl::in_memory(
                 ScramCredential::new("password", 4096).unwrap(),
             )),
+            crate::DEFAULT_CACHE_BYTES,
         )
         .unwrap();
         assert_eq!(text(&r, "c/1.xml"), "<a>1</a>");
