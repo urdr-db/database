@@ -26,14 +26,14 @@ const ALIGN: u64 = IO_ALIGN as u64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WalConfig {
     /// Size of each segment file in bytes: a multiple of 4096, at least
-    /// 64 KiB. The default is 64 MiB.
+    /// 64 KiB. The default is 16 MiB.
     pub segment_size: u64,
 }
 
 impl Default for WalConfig {
     fn default() -> Self {
         Self {
-            segment_size: 64 * 1024 * 1024,
+            segment_size: 16 * 1024 * 1024,
         }
     }
 }

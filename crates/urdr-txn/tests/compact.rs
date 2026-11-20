@@ -9,7 +9,8 @@ use std::path::Path;
 
 use urdr_bufmgr::BufferConfig;
 use urdr_sim::{FaultConfig, Runner, Sim, SimFs, SimHandle};
-use urdr_txn::{COMPACT_MOVING, COMPACT_READY, Database, DbConfig, TxnError, VTree};
+use urdr_storage_api::PAGE_SIZE;
+use urdr_txn::{COMPACT_MOVING, COMPACT_READY, DATA_FILE, Database, DbConfig, TxnError, VTree};
 use urdr_wal::WalConfig;
 
 const DIR: &str = "/db";
@@ -127,6 +128,11 @@ fn compaction_keeps_newest_records_in_fewer_pages() {
             "{} pages became {}",
             stats.pages_after,
             stats.pages_before
+        );
+        // The copy holds no room reserved ahead.
+        assert_eq!(
+            fs.disk().len(format!("{COPY}/{DATA_FILE}")).unwrap(),
+            stats.pages_after * PAGE_SIZE as u64
         );
         // The old handle refuses writes but still reads.
         assert!(matches!(db.begin().await, Err(TxnError::Retired)));
