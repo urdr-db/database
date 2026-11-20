@@ -21,13 +21,15 @@ They follow the dictionary workload in [`docs/benchmarks.md`](../benchmarks.md).
 
 | Kind | Asks | Urdr |
 | --- | --- | --- |
-| `exact` | Lemmas whose own text equals a headword, ignoring accents and case | not yet |
-| `prefix` | Lemmas whose own text starts with three letters, ignoring accents and case; the first 50 in Czech order | not yet |
+| `exact` | Lemmas whose whole value equals a headword, ignoring accents and case | yes |
+| `prefix` | Lemmas whose whole value starts with three letters, ignoring accents and case; the first 50 in Czech order | yes |
 | `path` | `//subEntry[@search = value]` | yes |
 | `phrase` | `lemma` and `example` elements whose own text contains a two-word phrase; the best 20 by relevance, with the words marked | not yet |
 | `fetch` | One whole `entry` by its `search` attribute, from a named document | yes |
 
-**What Urdr answers so far.** Urdr's lookups name their documents with `fn:collection("dict/dict")` and `fn:doc("dict/dict/<file>")` (work package P1-34), so `path` and `fetch` run in Urdr. `exact` and `prefix` ignore accents and case, which needs the `fold` collation (P1-34 b), and `phrase` needs full-text search from XQuery (FT-03). Until those land, they report "not supported yet" for Urdr, and their charts have lines for BaseX and eXist-db only. When they land, `query_text` in `crates/urdr-compare/src/urdr.rs` gets the queries and Urdr's lines start.
+**What Urdr answers so far.** Urdr's lookups name their documents with `fn:collection("dict/dict")` and `fn:doc("dict/dict/<file>")` (work package P1-34). `exact` and `prefix` use the `fold` collation (P1-34 b, decision `fold-collation`), which the value index's folded keys answer. Only `phrase` is missing: it needs full-text search from XQuery (FT-03), and until then it reports "not supported yet" for Urdr and its chart has lines for BaseX and eXist-db only.
+
+**Comparing whole values.** `exact` and `prefix` compare a lemma's whole string value, nested elements such as `usg` included, folded the way Urdr's `fold` collation folds it: lower case, accents removed, spaces and punctuation kept. BaseX and eXist-db find candidates in their full-text indexes and then check each one with the same folding written in XQuery (`VALUE_FOLD` in `crates/urdr-compare/src/lib.rs`), so all three return the same lemmas.
 
 ## Running it
 
@@ -74,12 +76,12 @@ A database that cannot answer a lookup sends no point for it.
 
 | | Urdr | BaseX | eXist-db |
 | --- | --- | --- | --- |
-| Bulk load | 89.8 s | 9.9 s | 51.1 s |
+| Bulk load | 85.3 s | 10.6 s | 52.8 s |
 | Size on disk ÷ XML size | 2.37× | 2.13× | 3.60× |
-| `path`, p99 | 8.0 ms | 2.8 ms | 6.2 ms |
-| `fetch`, p99 | 8.7 ms | 2.4 ms | 7.0 ms |
-| `exact`, p99 | not yet | 6.1 ms | 59.0 ms |
-| `prefix`, p99 | not yet | 141.8 ms | 1,372 ms |
-| `phrase`, p99 | not yet | 32.3 ms | 1,739 ms |
+| `exact`, p99 | 7.4 ms | 4.0 ms | 62.8 ms |
+| `prefix`, p99 | 3,204 ms | 256 ms | 1,169 ms |
+| `path`, p99 | 7.0 ms | 3.1 ms | 6.2 ms |
+| `fetch`, p99 | 10.6 ms | 5.6 ms | 9.6 ms |
+| `phrase`, p99 | not yet | 33.5 ms | 1,771 ms |
 
-Urdr's lookup times are nearly all spent in the server (7.8 of 8.0 ms for `path`, 8.5 of 8.7 ms for `fetch`, at p99), so they come from the engine, not the protocol. Urdr's load includes the compaction at its end.
+Urdr's lookup times are nearly all spent in the server (for example 3,204 of 3,204 ms for `prefix` and 7.1 of 7.4 ms for `exact`, at p99), so they come from the engine, not the protocol. Urdr's load includes the compaction at its end. `prefix` is Urdr's slow spot: the Czech-order sort of every matching lemma, or reading their documents, takes seconds where the target is 20 ms.
