@@ -1,0 +1,23 @@
+[cs] 2511 words, 850 stop words, 1230 distinct
+  kazani (o) soudnem dni neznamy kazani neznameho autora (o) poslednim
+  soudu (se) venuje posmrtnemu utrpeni (ktere) ceka hrisniky vyraznym rysem
+  (je) (vsak) ironicke ladeni celeho kazani (protoze) (k) popisu pekelnych
+  muk autor vyuziva obratu spojenych (s) hodovanim (a) zabavami cimz
+  cili zejmena (na) bohate posluchace libujici (si) (v) podobnych kratochvilich
+  text (se) otevira poukazem (na) stiznosti mnohych navstevniku kostela (ze)
+[la] 2109 words, 529 stop words, 1098 distinct
+  sermo (de) die iudicii ignotus sermones sermo (de) die iudicii
+  pulcerrimus ite maledicti (in) ignem eternum (qui) paratus (est) diabolo
+  (et) angelis (eius) mt 25,41 notandum (quod) homines terreni (et)
+  mundani frequenter dicunt ach longa farcimina longe assature sermo breuis
+  bene placet nobis (et) (si) uident (uel) audiunt contrarium male
+  contentantur (et) murmurant (uel) (cum) indignacione audiunt (et) sepius inde
+[en] 8 words, 2 stop words, 8 distinct
+  sermon (on) (the) last judgement unknown sermons prose
+[other] 78 words, 0 stop words, 69 distinct
+  adapted by crux de telcz lucie dolezalova magda kralova michal
+  dragoun encoded by jan smejkal xml edited by karel pacovsky
+  faculty of arts czechia prague 8th july 2024 this is
+  an open access work licensed under a creative commons attribution
+  4.0 international license czechia praha narodni knihovna ceske republiky i
+  f 37 ff 46v 48r crux’s hand is not present
