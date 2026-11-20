@@ -2675,6 +2675,7 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "urdr-xdm",
+ "urdr-xml-parse",
  "urdr-xq-syntax",
  "urdr-xsd-regex",
  "urdr-xsd-types",

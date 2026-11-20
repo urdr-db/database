@@ -15,6 +15,7 @@ workspace = true
 num-bigint = "0.4"
 num-traits = "0.2"
 urdr-xdm = { path = "../urdr-xdm" }
+urdr-xml-parse = { path = "../urdr-xml-parse" }
 urdr-xsd-regex = { path = "../urdr-xsd-regex" }
 urdr-xsd-types = { path = "../urdr-xsd-types" }
 urdr-xq-syntax = { path = "../urdr-xq-syntax" }
