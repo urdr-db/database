@@ -79,4 +79,5 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 74 | Leaner path-value index | One entry per node, keyed by the folded value, with the exact value beside it when it differs; elements that only wrap other elements (whitespace-only own text) get a marker that every lookup on their path returns for re-checking, instead of their concatenated text. About 55% smaller on the test dictionary. Updates decision 42 |
 | 75 | HTTP API | `/v1` on the server's TLS port beside the WebSocket path; HTTP Basic authentication over TLS, checked against the SCRAM credential, or a one-hour in-memory bearer token from `POST /v1/tokens`; built on axum |
 | 76 | What `manage-users` may hand out | Only grants the manager holds, and roles whose every grant they hold; only administrators give the `admin` role. Changing another user's password or dropping them needs every privilege that user has |
-| 77 | XML to JSON | A direct mapping besides the W3C functions (P1-07): elements as objects, attributes as `@name`, text-only elements as strings, repeated elements as arrays plus a per-request list of names that are always arrays; mixed content as `#text` (the whole text) and `#content` (the parts), never as XML strings |
+
+Decisions after 76 are one file each in [`decisions/`](decisions/README.md), named by slug (decision `decision-files`).
