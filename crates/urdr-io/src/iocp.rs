@@ -26,7 +26,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_HANDLE_EOF, ERROR_IO_PENDING, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED, FILE_FLAG_WRITE_THROUGH, ReadFile, WriteFile,
+    FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED, ReadFile, WriteFile,
 };
 use windows_sys::Win32::System::IO::{
     CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED, PostQueuedCompletionStatus,
@@ -289,8 +289,11 @@ fn open_overlapped(path: &Path, options: OpenOptions) -> io::Result<(fs::File, b
         let mut o = fs::OpenOptions::new();
         o.read(true).write(true).create(options.create);
         let mut flags = FILE_FLAG_OVERLAPPED;
+        // No FILE_FLAG_WRITE_THROUGH: like O_DIRECT on Linux, a write
+        // bypasses the cache but is durable only after `sync_data`.
+        // Write-through would wait for the disk on every page write.
         if direct {
-            flags |= FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH;
+            flags |= FILE_FLAG_NO_BUFFERING;
         }
         o.custom_flags(flags);
         o.open(path)
