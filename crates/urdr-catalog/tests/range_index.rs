@@ -576,7 +576,7 @@ impl KeyEvaluator for Drift {
     }
 }
 
-/// Removing a document computes its keys again (decision 82); when they
+/// Removing a document computes its keys again (decision `range-index-removal`); when they
 /// come out differently, or fail, its entries are still all removed and
 /// other documents' entries stay.
 #[test]

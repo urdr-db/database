@@ -145,7 +145,7 @@ const BY_STEP: u8 = b'p';
 const BY_ID: u8 = b'i';
 
 /// Most bytes of labels one entry of the path index holds after its key's
-/// label (decision 81). A B+tree entry holds about 1 KB.
+/// label (decision `path-index-lists`). A B+tree entry holds about 1 KB.
 pub(crate) const LIST_BYTES: usize = 768;
 /// Version of the entry layout. Entries of another layout are rebuilt
 /// when the catalog opens (`is_current`).

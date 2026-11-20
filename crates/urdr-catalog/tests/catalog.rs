@@ -395,7 +395,7 @@ fn value_index_is_rebuilt_when_its_fold_version_is_missing() {
 }
 
 /// The path index keeps a document's nodes on one path in lists
-/// (decision 81): many nodes on one path come back whole, are removed with
+/// (decision `path-index-lists`): many nodes on one path come back whole, are removed with
 /// their document, and an index of an older layout is rebuilt on open.
 #[test]
 fn path_lists_hold_many_nodes_and_are_rebuilt_from_an_older_layout() {

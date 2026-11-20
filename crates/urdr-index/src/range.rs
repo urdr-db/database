@@ -787,7 +787,7 @@ impl<F: Fs + Clone> RangeIndex<F> {
         k
     }
 
-    /// Removes the entries of `doc` from `index` in `txn` (decision 82).
+    /// Removes the entries of `doc` from `index` in `txn` (decision `range-index-removal`).
     /// It computes them again from the document and checks them against
     /// the count and checksum recorded when they were added. If they
     /// differ (a key expression that answers differently now, such as one

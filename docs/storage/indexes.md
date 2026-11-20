@@ -24,7 +24,7 @@ Names match on namespace URI and local name, never on the prefix
 | `idx.path` (versioned) | path ID (4) + document ID (8) + label of the list's first node | the labels of the list's other nodes |
 | `idx.path.meta` (versioned) | `layout` | entry layout version |
 
-**Lists per document** (decision 81). A document's nodes on one path are
+**Lists per document** (decision `path-index-lists`). A document's nodes on one path are
 stored together: each entry's key holds the first node's label, and its
 value the labels of the nodes after it, in document order, each written
 as the length of the prefix it shares with the label before it and the
@@ -70,7 +70,7 @@ the versioned tree `idx.value` (decisions 42 and 74).
 **Entries keyed by the folded value.** A node is findable by its folded
 value (`urdr_collation::fold`, decision 43): accents removed and case
 folded, so `vsemir` and `VŠEMÍR` find `všemír`. The nodes of one document
-on one path with the same folded value share an entry (decision 83). Its
+on one path with the same folded value share an entry (decision `value-index-lists`). Its
 key is:
 
 | Bytes | Content |
@@ -94,7 +94,7 @@ bytes is closed, and the next node starts a new one.
 
 Sharing entries matters in a dictionary, where the same short values come
 back thousands of times in one document: a comma in its own element, or a
-usage label such as `zř.`. Before decision 83 every node had its own
+usage label such as `zř.`. Before decision `value-index-lists` every node had its own
 entry, which cost about 57 bytes for a value of 10.
 
 **Lookups.** A folded lookup folds its input and reads the keys equal to it.
@@ -202,7 +202,7 @@ The entry value is three bytes: a flag (bit 0: a string field was cut)
 and the length of the label at the end of the key, as a little-endian
 `u16`, so a reader can split the key into its parts.
 
-**Removing a document's entries** (decision 82). The index keeps no second
+**Removing a document's entries** (decision `range-index-removal`). The index keeps no second
 copy of each entry. A side tree `idx.range.docs` holds one record per index
 and document (index ID, document ID): how many entries the document added
 and a checksum of their keys (the sum of each key's FNV-1a hash, so the

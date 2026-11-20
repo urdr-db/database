@@ -7,7 +7,7 @@
 //! Nodes are filed by their folded value ([`urdr_collation::fold`],
 //! decision 43: accents removed, case folded), so `vsemir` and `VŠEMÍR`
 //! find `všemír`. The nodes of one document with the same path and folded
-//! value share one entry (decision 83): its key holds the first node's
+//! value share one entry (decision `value-index-lists`): its key holds the first node's
 //! label, its value a list of the nodes, each with its exact value when
 //! that differs from the folded one. An exact lookup reads the folded key
 //! and compares the exact values. Keys and stored
@@ -69,7 +69,7 @@ const EXACT_TRUNCATED: u8 = 4;
 const FOLD_VERSION_KEY: &[u8] = b"fold-version";
 /// Version of the entry layout: 2 was one folded entry per node and
 /// wrapper markers (decision 74); 3 shares an entry among the nodes of a
-/// document with the same path and folded value (decision 83).
+/// document with the same path and folded value (decision `value-index-lists`).
 const LAYOUT_VERSION: u32 = 3;
 
 fn built_with() -> [u8; 8] {
