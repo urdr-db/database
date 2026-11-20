@@ -1,2 +1,3 @@
 - `urdr-server`: the config-file test uses a path that is absolute on Windows too, so the Windows release tests pass.
 - `urdr-server`: the protocol and WebSocket tests flush their TLS writes, like the client since the flush fix, so large frames reach the server on Windows too.
+- Repository: `.gitattributes` checks text files out with LF line ends on every platform, so the full-text golden files match on Windows.
