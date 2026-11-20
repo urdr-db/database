@@ -1,0 +1,2 @@
+- CI: build the tests once and run them in two halves on two runners.
+- CI: artifacts are kept for 7 days (QT3 reports from `main`) or 1 day (everything else).
