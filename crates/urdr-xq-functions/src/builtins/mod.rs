@@ -12,8 +12,11 @@
 
 mod datetime;
 mod deep_equal;
+mod format_datetime;
+mod ietf_date;
 mod nodes;
 mod numeric;
+mod picture;
 mod sequences;
 mod strings;
 
@@ -122,7 +125,9 @@ fn fn_namespace(local: &str, args: &[Sequence], cx: &dyn Context) -> Option<XdmR
             return sequences::call(local, args, tz)
                 .or_else(|| strings::call(local, args))
                 .or_else(|| numeric::call(local, args))
-                .or_else(|| nodes::call(local, args));
+                .or_else(|| nodes::call(local, args))
+                .or_else(|| format_datetime::call(local, args))
+                .or_else(|| ietf_date::call(local, args));
         }
     })
 }
