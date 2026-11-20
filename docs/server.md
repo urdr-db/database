@@ -94,6 +94,7 @@ Backups sit on the same disk as the databases, so they protect against mistakes,
 listen = "0.0.0.0:7878"            # --listen
 cert = "tls/server.crt"            # --cert
 key = "tls/server.key"             # --key
+timezone = "+01:00"                # --timezone; Z (UTC) by default
 
 [limits]
 query_memory = "1GiB"              # --max-query-memory; 0 for no limit
@@ -105,7 +106,7 @@ hosts = ["*.example.org"]          # --allow-host
 programs = []                      # --allow-program
 ```
 
-Sizes are bytes, or a string with `KiB`, `MiB` or `GiB`. The data directory itself is chosen with `--data-dir` only, since the file lives in it.
+Sizes are bytes, or a string with `KiB`, `MiB` or `GiB`. `timezone` is the implicit timezone of queries, an offset such as `+01:00`, `-05:00` or `Z`: dates and times written without a timezone are taken to be in it, and `current-dateTime()` reports it (decision `implicit-timezone`). It is a fixed offset, so a server that should follow daylight saving needs it changed twice a year. A query sent over HTTP can ask for its own with `"timezone"`. The data directory itself is chosen with `--data-dir` only, since the file lives in it.
 
 ## Limits
 

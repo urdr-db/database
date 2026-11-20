@@ -26,8 +26,13 @@ pub(crate) fn execute(
     user: &str,
     request: &QueryRequest,
     limits: QueryLimits,
+    implicit_timezone: i16,
     cancel: &CancelToken,
 ) -> Result<ItemIter, EngineError> {
+    let implicit_timezone = match request.implicit_timezone {
+        Some(minutes) => crate::query::check_timezone(minutes)?,
+        None => implicit_timezone,
+    };
     let language = check_language(request)?;
     let params = params(request)?;
 
@@ -66,6 +71,7 @@ pub(crate) fn execute(
         variables,
         index,
         interrupt: Interrupt::with_memory_limit(deadline, Some(cancel.flag()), limits.memory),
+        implicit_timezone,
         ..DynamicContext::default()
     };
     if cancel.is_cancelled() {

@@ -24,6 +24,7 @@ the file's folder.
 | `--listen ADDR` | `listen` | `127.0.0.1:7878` | Address and port. `127.0.0.1` accepts only local connections; use `0.0.0.0` to accept connections from other machines. |
 | `--cert FILE` | `cert` | `<data-dir>/tls/server.crt` | TLS certificate chain (PEM). |
 | `--key FILE` | `key` | `<data-dir>/tls/server.key` | TLS private key (PEM). |
+| `--timezone OFFSET` | `timezone` | `Z` (UTC) | The timezone queries assume for dates and times written without one, and the one `current-dateTime()` reports: `+01:00`, `-05:00` or `Z`. A fixed offset, so it does not follow daylight saving. A query sent over HTTP can ask for its own. |
 | `--max-query-memory SIZE` | `[limits] query_memory` | `1GiB` | Most memory one query may hold while it runs. `0` turns the limit off. Over it: error `urdr:LIMT0001`. |
 | `--max-result-size SIZE` | `[limits] result_size` | `256MiB` | Most bytes of results one query may return. `0` turns it off. Over it: `urdr:LIMT0002`. |
 | `--allow-folder DIR` | `[sandbox] folders` | none | A folder queries may read and write. Repeatable. |
@@ -40,6 +41,7 @@ A complete example file:
 listen = "0.0.0.0:7878"
 cert = "tls/server.crt"
 key = "tls/server.key"
+timezone = "+01:00"
 
 [limits]
 query_memory = "1GiB"

@@ -66,7 +66,7 @@ pub use error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
 pub use import::{COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportReport};
 pub use query::{
     CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest,
-    SerializedItem, Value,
+    SerializedItem, Value, parse_timezone,
 };
 pub use resources::{ResourceInfo, ResourceKind, StoreMode};
 pub use urdr_index::{KeyField, KeyType};
@@ -99,6 +99,7 @@ pub struct Engine {
     resources: Arc<Resources>,
     sandbox: Arc<Sandbox>,
     limits: QueryLimits,
+    implicit_timezone: i16,
 }
 
 impl Engine {
@@ -112,6 +113,7 @@ impl Engine {
             resources: Arc::new(Resources::open(root.as_ref(), access)?),
             sandbox: Arc::new(Sandbox::deny_all()),
             limits: QueryLimits::default(),
+            implicit_timezone: 0,
         })
     }
 
@@ -153,6 +155,24 @@ impl Engine {
     #[must_use]
     pub fn limits(&self) -> QueryLimits {
         self.limits
+    }
+
+    /// Sets the implicit timezone of queries that do not ask for their own
+    /// ([`QueryRequest::implicit_timezone`]), in minutes east of UTC. Without
+    /// this call it is UTC (decision `implicit-timezone`).
+    ///
+    /// # Errors
+    /// `err:FODT0003` if `minutes` is more than 14 hours from UTC.
+    pub fn with_implicit_timezone(mut self, minutes: i16) -> Result<Self, EngineError> {
+        self.implicit_timezone = query::check_timezone(minutes)?;
+        Ok(self)
+    }
+
+    /// The implicit timezone of queries that do not ask for their own, in
+    /// minutes east of UTC.
+    #[must_use]
+    pub fn implicit_timezone(&self) -> i16 {
+        self.implicit_timezone
     }
 
     /// Opens a session for an authenticated user.
@@ -394,6 +414,7 @@ impl Session {
             &self.user,
             request,
             self.engine.limits,
+            self.engine.implicit_timezone,
             cancel,
         )
     }

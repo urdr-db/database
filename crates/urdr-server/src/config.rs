@@ -10,6 +10,7 @@
 //! listen = "0.0.0.0:7878"
 //! cert = "tls/server.crt"
 //! key = "tls/server.key"
+//! timezone = "+01:00"
 //!
 //! [limits]
 //! query_memory = "1GiB"
@@ -48,6 +49,7 @@ struct File {
     listen: Option<String>,
     cert: Option<PathBuf>,
     key: Option<PathBuf>,
+    timezone: Option<String>,
     #[serde(default)]
     limits: FileLimits,
     #[serde(default)]
@@ -95,6 +97,8 @@ pub struct Overrides {
     pub cert: Option<PathBuf>,
     /// `--key`.
     pub key: Option<PathBuf>,
+    /// `--timezone`, in minutes east of UTC.
+    pub timezone: Option<i16>,
     /// `--max-query-memory`.
     pub query_memory: Option<u64>,
     /// `--max-result-size`.
@@ -116,6 +120,9 @@ pub struct Config {
     pub cert: PathBuf,
     /// TLS private key (PEM).
     pub key: PathBuf,
+    /// The implicit timezone of queries, in minutes east of UTC; 0 (UTC)
+    /// by default (decision `implicit-timezone`).
+    pub timezone: i16,
     /// Memory limit of a query in bytes; 0 for none.
     pub query_memory: u64,
     /// Result-size limit of a query in bytes; 0 for none.
@@ -182,6 +189,11 @@ pub fn load(
         .key
         .or_else(|| file.key.map(relative))
         .unwrap_or_else(|| crate::datadir::key_file(data_dir));
+    let timezone = match (overrides.timezone, &file.timezone) {
+        (Some(t), _) => t,
+        (None, Some(text)) => urdr_engine::parse_timezone(text).map_err(|e| bad("timezone", e))?,
+        (None, None) => 0,
+    };
     let size = |flag: Option<u64>, written: Option<&Size>, default, what| match (flag, written) {
         (Some(n), _) => Ok(n),
         (None, Some(s)) => s.bytes().map_err(|e| bad(what, e)),
@@ -221,6 +233,7 @@ pub fn load(
         listen,
         cert,
         key,
+        timezone,
         query_memory,
         result_size,
         folders,
@@ -280,6 +293,7 @@ mod tests {
         assert_eq!(c.cert, crate::datadir::certificate_file(dir.path()));
         assert_eq!(c.query_memory, DEFAULT_QUERY_MEMORY);
         assert_eq!(c.result_size, DEFAULT_RESULT_SIZE);
+        assert_eq!(c.timezone, 0);
         assert!(c.folders.is_empty() && c.hosts.is_empty() && c.file.is_none());
     }
 
@@ -296,6 +310,7 @@ mod tests {
 listen = "0.0.0.0:9000"
 cert = "certs/a.pem"
 key = '{}'
+timezone = "+01:00"
 
 [limits]
 query_memory = "64MiB"
@@ -313,6 +328,7 @@ hosts = ["*.example.org"]
         assert_eq!(c.listen, "0.0.0.0:9000".parse().unwrap());
         assert_eq!(c.cert, dir.path().join("certs/a.pem"));
         assert_eq!(c.key, key);
+        assert_eq!(c.timezone, 60);
         assert_eq!((c.query_memory, c.result_size), (64 << 20, 0));
         assert_eq!(c.folders, [dir.path().join("import")]);
         assert_eq!(c.hosts, ["*.example.org"]);
@@ -324,6 +340,7 @@ hosts = ["*.example.org"]
             Overrides {
                 listen: Some("127.0.0.1:1".parse().unwrap()),
                 query_memory: Some(5),
+                timezone: Some(-300),
                 hosts: vec!["api.test".into()],
                 ..Overrides::default()
             },
@@ -331,6 +348,7 @@ hosts = ["*.example.org"]
         .unwrap();
         assert_eq!(c.listen, "127.0.0.1:1".parse().unwrap());
         assert_eq!(c.query_memory, 5);
+        assert_eq!(c.timezone, -300);
         assert_eq!(c.hosts, ["api.test"]);
         // Not overridden: still the file's.
         assert_eq!(c.folders, [dir.path().join("import")]);
@@ -345,6 +363,7 @@ hosts = ["*.example.org"]
             ("listen = \"nowhere\"", "listen"),
             ("[limits]\nquery_memory = \"1GB\"", "limits.query_memory"),
             ("listen = ", "c.toml"),
+            ("timezone = \"Europe/Prague\"", "timezone"),
         ] {
             std::fs::write(&path, text).unwrap();
             let e = load(dir.path(), Some(&path), Overrides::default())

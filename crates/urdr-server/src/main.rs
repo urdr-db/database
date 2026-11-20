@@ -80,6 +80,11 @@ enum Command {
         /// urdr:LIMT0002 [default: 256MiB].
         #[arg(long, value_name = "SIZE", value_parser = parse_size)]
         max_result_size: Option<u64>,
+        /// The timezone queries assume for dates and times written without
+        /// one, and report from current-dateTime(): an offset such as
+        /// +01:00, -05:00 or Z [default: Z, that is UTC].
+        #[arg(long, value_name = "OFFSET", value_parser = urdr_engine::parse_timezone, allow_hyphen_values = true)]
+        timezone: Option<i16>,
     },
     /// Connect to a server and run queries and commands.
     ///
@@ -164,6 +169,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             allow_programs,
             max_query_memory,
             max_result_size,
+            timezone,
         } => {
             let loaded = datadir::load(&data_dir)?;
             let settings = config::load(
@@ -173,6 +179,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     listen,
                     cert,
                     key,
+                    timezone,
                     query_memory: max_query_memory,
                     result_size: max_result_size,
                     folders: allow_folders,
@@ -200,7 +207,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     memory: (max_query_memory > 0)
                         .then(|| usize::try_from(max_query_memory).unwrap_or(usize::MAX)),
                     result_size: (max_result_size > 0).then_some(max_result_size),
-                });
+                })
+                .with_implicit_timezone(settings.timezone)?;
             let limits = Limits::default();
             // The HTTP API takes request bodies up to the size of a stored
             // document (decision 75).

@@ -1021,6 +1021,8 @@ fn query_request(exec: v1::Execute) -> Result<QueryRequest, EngineError> {
                 path: exec.context_path,
             }
         }),
+        // The protocol has no field for it yet: the server's setting holds.
+        implicit_timezone: None,
     })
 }
 
