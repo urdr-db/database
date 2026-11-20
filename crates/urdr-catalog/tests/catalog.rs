@@ -393,3 +393,193 @@ fn value_index_is_rebuilt_when_its_fold_version_is_missing() {
     })
     .unwrap();
 }
+
+/// The path index keeps a document's nodes on one path in lists
+/// (decision `path-index-lists`): many nodes on one path come back whole, are removed with
+/// their document, and an index of an older layout is rebuilt on open.
+#[test]
+fn path_lists_hold_many_nodes_and_are_rebuilt_from_an_older_layout() {
+    let sim = Sim::new(14);
+    let fs = sim.fs();
+    let h = sim.handle();
+    let e = [Step {
+        axis: StepAxis::Descendant,
+        kind: NodeTest::Element,
+        name: NameTest::local("e"),
+    }];
+    let big = format!("<r>{}</r>", "<e/>".repeat(3000));
+    h.block_on(async {
+        let (db, cat) = open(&fs, true).await;
+        let t = db.begin().await.unwrap();
+        cat.create_collection(&t, "c", CollectionSettings::default())
+            .await
+            .unwrap();
+        cat.store_xml(&t, "c", "big.xml", big.as_bytes())
+            .await
+            .unwrap();
+        cat.store_xml(&t, "c", "small.xml", b"<r><e/></r>")
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        let s = db.snapshot();
+        assert!(cat.paths().is_current(&s).await.unwrap());
+        assert_eq!(cat.paths().find(&s, &e, None).await.unwrap().len(), 3001);
+
+        // Replacing and deleting the big one removes all its lists.
+        let t = db.begin().await.unwrap();
+        cat.store_xml(&t, "c", "big.xml", b"<r><e/><e/></r>")
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        assert_eq!(
+            cat.paths()
+                .find(&db.snapshot(), &e, None)
+                .await
+                .unwrap()
+                .len(),
+            3
+        );
+        let t = db.begin().await.unwrap();
+        cat.store_xml(&t, "c", "big.xml", big.as_bytes())
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        // An older snapshot still sees the old lists.
+        assert_eq!(cat.paths().find(&s, &e, None).await.unwrap().len(), 3001);
+
+        // Simulate an index of an older layout: no entries and no
+        // recorded layout.
+        let t = db.begin().await.unwrap();
+        cat.paths().clear(&t).await.unwrap();
+        VTree::named(&db, "idx.path.meta")
+            .await
+            .unwrap()
+            .delete(&t, b"layout")
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        assert!(
+            cat.paths()
+                .find(&db.snapshot(), &e, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        db.checkpoint().await.unwrap();
+    })
+    .unwrap();
+    sim.crash();
+    h.block_on(async {
+        let (db, cat) = open(&fs, false).await;
+        let s = db.snapshot();
+        assert!(cat.paths().is_current(&s).await.unwrap());
+        assert_eq!(cat.paths().find(&s, &e, None).await.unwrap().len(), 3001);
+        let t = db.begin().await.unwrap();
+        cat.delete_document(&t, "c", "big.xml").await.unwrap();
+        t.commit().await.unwrap();
+        assert_eq!(
+            cat.paths()
+                .find(&db.snapshot(), &e, None)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn value_lists_hold_many_nodes_with_one_value() {
+    let sim = Sim::new(15);
+    let fs = sim.fs();
+    let h = sim.handle();
+    let step = |name: &str| {
+        [Step {
+            axis: StepAxis::Descendant,
+            kind: NodeTest::Element,
+            name: NameTest::local(name),
+        }]
+    };
+    // 3000 `e` elements of one folded value, every seventh with a capital
+    // and an accent, and 1000 wrappers `w`.
+    let mut big = String::from("<r>");
+    for i in 0..3000 {
+        big.push_str(if i % 7 == 0 { "<e>Á</e>" } else { "<e>a</e>" });
+    }
+    big.push_str(&"<w>\n<e>b</e>\n</w>".repeat(1000));
+    big.push_str("</r>");
+    h.block_on(async {
+        let (db, cat) = open(&fs, true).await;
+        let t = db.begin().await.unwrap();
+        cat.create_collection(&t, "c", CollectionSettings::default())
+            .await
+            .unwrap();
+        cat.store_xml(&t, "c", "big.xml", big.as_bytes())
+            .await
+            .unwrap();
+        cat.store_xml(&t, "c", "small.xml", b"<r><e>a</e><w><e/></w></r>")
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        let count = |s, name: &str, value: &str, form| {
+            let cat = &cat;
+            let steps = step(name);
+            let value = value.to_owned();
+            async move {
+                let hits = cat
+                    .values()
+                    .find_eq(&s, cat.paths(), &steps, &value, form, None)
+                    .await
+                    .unwrap();
+                let certain = hits.iter().filter(|h| h.certain).count();
+                (hits.len(), certain)
+            }
+        };
+        let s = db.snapshot();
+        assert_eq!(
+            count(s.clone(), "e", "A", KeyForm::Folded).await,
+            (3001, 3001)
+        );
+        assert_eq!(
+            count(s.clone(), "e", "a", KeyForm::Exact).await,
+            (2572, 2572)
+        );
+        assert_eq!(count(s.clone(), "e", "Á", KeyForm::Exact).await, (429, 429));
+        assert_eq!(
+            count(s.clone(), "e", "b", KeyForm::Exact).await,
+            (1000, 1000)
+        );
+        // Wrappers are candidates for any value.
+        assert_eq!(
+            count(s.clone(), "w", "zzz", KeyForm::Exact).await,
+            (1001, 0)
+        );
+
+        // Replacing the big document removes all its lists; an older
+        // snapshot still sees them.
+        let t = db.begin().await.unwrap();
+        cat.store_xml(&t, "c", "big.xml", "<r><e>Á</e></r>".as_bytes())
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        let now = db.snapshot();
+        assert_eq!(count(now.clone(), "e", "a", KeyForm::Folded).await, (2, 2));
+        assert_eq!(count(now.clone(), "e", "b", KeyForm::Folded).await, (0, 0));
+        assert_eq!(count(now.clone(), "w", "b", KeyForm::Folded).await, (1, 0));
+        assert_eq!(count(s.clone(), "e", "Á", KeyForm::Exact).await, (429, 429));
+        let t = db.begin().await.unwrap();
+        cat.delete_document(&t, "c", "big.xml").await.unwrap();
+        cat.delete_document(&t, "c", "small.xml").await.unwrap();
+        t.commit().await.unwrap();
+        let entries = VTree::named(&db, "idx.value").await.unwrap();
+        assert!(
+            entries
+                .range(&db, &db.snapshot(), b"", None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    })
+    .unwrap();
+}

@@ -504,6 +504,35 @@ impl RangeIndexDef {
 
 const TRUNCATED: u8 = 1;
 const SORT_KEY_VERSION_KEY: &[u8] = b"sort-key-version";
+/// Version of the entry layout, stored with the sort-key version: entries
+/// of another layout are rebuilt when the catalog opens.
+const LAYOUT_VERSION: u32 = 2;
+
+/// What `is_current` compares: the sort-key version, then the layout.
+fn built_with() -> [u8; 8] {
+    let mut v = [0u8; 8];
+    v[..4].copy_from_slice(&SORT_KEY_VERSION.to_le_bytes());
+    v[4..].copy_from_slice(&LAYOUT_VERSION.to_le_bytes());
+    v
+}
+
+/// A summary of one document's entries in one index: how many, and a
+/// checksum of their keys that does not depend on their order.
+fn summary(entries: &[Entry]) -> [u8; 12] {
+    let mut sum = 0u64;
+    for (k, ..) in entries {
+        // FNV-1a over the key.
+        let mut h = 0xCBF2_9CE4_8422_2325u64;
+        for b in k {
+            h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01B3);
+        }
+        sum = sum.wrapping_add(h);
+    }
+    let mut out = [0u8; 12];
+    out[..4].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+    out[4..].copy_from_slice(&sum.to_le_bytes());
+    out
+}
 
 /// A declared index ready for use: its ID, definition and encoders.
 pub struct RangeIndexHandle {
@@ -610,13 +639,13 @@ impl<F: Fs + Clone> RangeIndex<F> {
             .meta
             .get(&self.db, snapshot, SORT_KEY_VERSION_KEY)
             .await?;
-        Ok(v.as_deref() == Some(&SORT_KEY_VERSION.to_le_bytes()[..]))
+        Ok(v.as_deref() == Some(&built_with()[..]))
     }
 
     /// Records in `txn` that the entries match the current sort keys.
     pub async fn mark_current(&self, txn: &Txn<F>) -> Result<()> {
         self.meta
-            .put(txn, SORT_KEY_VERSION_KEY, &SORT_KEY_VERSION.to_le_bytes())
+            .put(txn, SORT_KEY_VERSION_KEY, &built_with())
             .await?;
         Ok(())
     }
@@ -695,10 +724,31 @@ impl<F: Fs + Clone> RangeIndex<F> {
         Ok(out)
     }
 
-    fn entry_value(flags: u8, label: &OrdPath) -> Vec<u8> {
+    /// An entry's value: its flags and the length of the label that ends
+    /// its key.
+    fn entry_value(flags: u8, label: &OrdPath) -> Result<Vec<u8>> {
+        let len = u16::try_from(label.as_bytes().len())
+            .map_err(|_| IndexError::Evaluation(format!("label {label} is too long to index")))?;
         let mut v = vec![flags];
-        v.extend_from_slice(label.as_bytes());
-        v
+        v.extend_from_slice(&len.to_le_bytes());
+        Ok(v)
+    }
+
+    /// The flags, document and label of an entry.
+    fn decode_entry(k: &[u8], v: &[u8]) -> Result<(u8, u64, OrdPath)> {
+        let [flags, a, b] = v[..] else {
+            return Err(corrupt("range index entry value is not 3 bytes"));
+        };
+        let tail = 8 + usize::from(u16::from_le_bytes([a, b]));
+        if k.len() < tail + 8 {
+            return Err(corrupt("short range index key"));
+        }
+        let at = k.len() - tail;
+        let mut d = [0u8; 8];
+        d.copy_from_slice(&k[at..at + 8]);
+        let label = OrdPath::from_bytes(&k[at + 8..])
+            .map_err(|e| corrupt(format!("bad label in range index: {e}")))?;
+        Ok((flags, u64::from_be_bytes(d), label))
     }
 
     /// Adds the entries of `doc` to `index` in `txn`. Fails when a key
@@ -711,38 +761,73 @@ impl<F: Fs + Clone> RangeIndex<F> {
         paths: &PathIndex<F>,
         doc: &Arc<StoredDocument>,
     ) -> Result<()> {
-        for (k, flags, d, label) in self.entries_of(index, eval, paths, doc).await? {
+        let entries = self.entries_of(index, eval, paths, doc).await?;
+        if entries.is_empty() {
+            return Ok(());
+        }
+        for (k, flags, _, label) in &entries {
             self.entries
-                .put(txn, &k, &Self::entry_value(flags, &label))
-                .await?;
-            self.by_doc
-                .put(txn, &Self::by_doc_key(index.id, d, &k), &[])
+                .put(txn, k, &Self::entry_value(*flags, label)?)
                 .await?;
         }
+        self.by_doc
+            .put(
+                txn,
+                &Self::by_doc_key(index.id, doc.doc_id()),
+                &summary(&entries),
+            )
+            .await?;
         Ok(())
     }
 
-    fn by_doc_key(index: u64, doc: u64, entry: &[u8]) -> Vec<u8> {
-        let mut k = Vec::with_capacity(16 + entry.len());
-        k.extend_from_slice(&index.to_be_bytes());
-        k.extend_from_slice(&doc.to_be_bytes());
-        k.extend_from_slice(entry);
+    fn by_doc_key(index: u64, doc: u64) -> [u8; 16] {
+        let mut k = [0u8; 16];
+        k[..8].copy_from_slice(&index.to_be_bytes());
+        k[8..].copy_from_slice(&doc.to_be_bytes());
         k
     }
 
-    /// Removes the entries of `doc` from `index` in `txn`. It reads them
-    /// back rather than evaluating the keys again, so it works whatever
-    /// the expressions return now.
-    pub async fn remove(&self, txn: &Txn<F>, index: u64, doc: u64) -> Result<()> {
-        let mut prefix = index.to_be_bytes().to_vec();
-        prefix.extend_from_slice(&doc.to_be_bytes());
-        for (k, _) in self
-            .by_doc
-            .prefix(&self.db, txn.snapshot(), &prefix)
-            .await?
-        {
-            self.entries.delete(txn, &k[16..]).await?;
-            self.by_doc.delete(txn, &k).await?;
+    /// Removes the entries of `doc` from `index` in `txn` (decision `range-index-removal`).
+    /// It computes them again from the document and checks them against
+    /// the count and checksum recorded when they were added. If they
+    /// differ (a key expression that answers differently now, such as one
+    /// reading the clock), it finds the document's entries by reading the
+    /// whole index instead, so none is left behind.
+    pub async fn remove(
+        &self,
+        txn: &Txn<F>,
+        index: &RangeIndexHandle,
+        eval: &dyn KeyEvaluator,
+        paths: &PathIndex<F>,
+        doc: &Arc<StoredDocument>,
+    ) -> Result<()> {
+        let key = Self::by_doc_key(index.id, doc.doc_id());
+        let Some(recorded) = self.by_doc.get(&self.db, txn.snapshot(), &key).await? else {
+            return Ok(());
+        };
+        self.by_doc.delete(txn, &key).await?;
+        let entries = match self.entries_of(index, eval, paths, doc).await {
+            Ok(e) if summary(&e)[..] == recorded[..] => Some(e),
+            _ => None,
+        };
+        match entries {
+            Some(entries) => {
+                for (k, ..) in &entries {
+                    self.entries.delete(txn, k).await?;
+                }
+            }
+            None => {
+                let prefix = index.id.to_be_bytes();
+                for (k, v) in self
+                    .entries
+                    .prefix(&self.db, txn.snapshot(), &prefix)
+                    .await?
+                {
+                    if Self::decode_entry(&k, &v)?.1 == doc.doc_id() {
+                        self.entries.delete(txn, &k).await?;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -840,16 +925,7 @@ impl<F: Fs + Clone> RangeIndex<F> {
             };
             let exhausted = want == usize::MAX || entries.len() < want;
             for (k, v) in &entries {
-                let flags = v.first().copied().unwrap_or(0);
-                let label = OrdPath::from_bytes(v.get(1..).unwrap_or_default())
-                    .map_err(|e| corrupt(format!("bad label in range index: {e}")))?;
-                let tail = 8 + label.as_bytes().len();
-                if k.len() < tail + 8 {
-                    return Err(corrupt("short range index key"));
-                }
-                let mut d = [0u8; 8];
-                d.copy_from_slice(&k[k.len() - tail..k.len() - tail + 8]);
-                let d = u64::from_be_bytes(d);
+                let (flags, d, label) = Self::decode_entry(k, v)?;
                 if doc.is_some_and(|x| x != d) {
                     continue;
                 }

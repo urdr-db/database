@@ -21,7 +21,21 @@ Names match on namespace URI and local name, never on the prefix
 | --- | --- | --- |
 | `idx.paths` (not versioned) | `i` + path ID | parent path ID, kind, URI, local name |
 | | `p` + parent path ID + kind + URI + local name | path ID |
-| `idx.path` (versioned) | path ID (4) + document ID (8) + ORDPATH label | empty |
+| `idx.path` (versioned) | path ID (4) + document ID (8) + label of the list's first node | the labels of the list's other nodes |
+| `idx.path.meta` (versioned) | `layout` | entry layout version |
+
+**Lists per document** (decision `path-index-lists`). A document's nodes on one path are
+stored together: each entry's key holds the first node's label, and its
+value the labels of the nodes after it, in document order, each written
+as the length of the prefix it shares with the label before it and the
+rest. A list holds at most 768 bytes of labels; a longer one continues
+in the next entry, keyed by its own first label. Removing a document
+cuts its lists the same way again, so their keys are found without a
+search. Sibling labels share most of their bytes, so a node costs about
+three bytes instead of a key of its own: in the 10 MB dictionary the
+path index went from 1.01 to 0.13 times the XML size, and the load got
+30% faster. The layout version in `idx.path.meta` makes the catalog
+rebuild an index of an older layout when it opens.
 
 The summary only grows, like the name dictionary: a path added by a
 transaction that aborts stays, with no entries. Its entry is logged before
@@ -41,7 +55,10 @@ as an index rule (P1-02) is the next step.
 deletes random documents in random transactions, some aborted, and after
 each step checks that every path's entries and two name queries equal a
 full scan of the stored documents, for the current snapshot and every
-older one.
+older one. `crates/urdr-catalog/tests/catalog.rs` stores 3,000 nodes on
+one path, replaces and deletes them, and rebuilds an index whose layout
+version is missing; a unit test in `path.rs` round-trips and splits
+label lists and rejects damaged ones.
 
 ## Path-value index (P1-14b)
 
@@ -50,9 +67,11 @@ queries such as `//lemma[. = "všemír"]` or `//@xml:id = "h12"`. Every
 element and attribute is filed under its path from the path summary, in
 the versioned tree `idx.value` (decisions 42 and 74).
 
-**One entry per node, keyed by the folded value.** A node is findable by
-its folded value (`urdr_collation::fold`, decision 43): accents removed and
-case folded, so `vsemir` and `VŠEMÍR` find `všemír`. The key is:
+**Entries keyed by the folded value.** A node is findable by its folded
+value (`urdr_collation::fold`, decision 43): accents removed and case
+folded, so `vsemir` and `VŠEMÍR` find `všemír`. The nodes of one document
+on one path with the same folded value share an entry (decision `value-index-lists`). Its
+key is:
 
 | Bytes | Content |
 |-------|---------|
@@ -60,16 +79,23 @@ case folded, so `vsemir` and `VŠEMÍR` find `všemír`. The key is:
 | 1 | `1` (a value entry) |
 | n | the folded value, cut to at most 200 bytes on a character boundary, with `0x00` written as `0x00 0xFF` |
 | 2 | terminator `0x00 0x00` |
-| 8 | document ID, big-endian |
-| rest | the node's ORDPATH label |
+| 1–9 | document ID: a length byte, then its big-endian bytes without leading zeros, so IDs sort like numbers |
+| rest | the first node's ORDPATH label |
 
-The entry's value starts with a flag byte: bit 0 says the folded value was
-cut, bit 1 says the exact value differs from the folded one and follows the
-flag byte (cut to 200 bytes too), and bit 2 says that stored exact value was
-cut. A node whose value is already its own fold (`vsemir`, `12`) stores
-only the flag byte. Before decision 74, a node with accents or capitals had
-two entries, one exact and one folded; one entry with the exact value
-beside the key takes about a fifth less space.
+The value lists the nodes in document order. Each node after the first
+starts with its label, written as the length it shares with the previous
+label, the length of the rest and the rest (as in the path index). Then
+come a flag byte and, when bit 1 is set, the exact value's length and
+bytes. Bit 0 of the flags says the folded value was cut, bit 1 says the
+exact value differs from the folded one and follows, and bit 2 says that
+stored exact value was cut too. A node whose value is already its own fold
+(`vsemir`, `12`) takes only the flag byte. An entry whose list passes 768
+bytes is closed, and the next node starts a new one.
+
+Sharing entries matters in a dictionary, where the same short values come
+back thousands of times in one document: a comma in its own element, or a
+usage label such as `zř.`. Before decision `value-index-lists` every node had its own
+entry, which cost about 57 bytes for a value of 10.
 
 **Lookups.** A folded lookup folds its input and reads the keys equal to it.
 An exact lookup reads the same keys and compares the stored exact value,
@@ -86,8 +112,9 @@ whose own text is only whitespace (`entry`, `form` or `division` in a
 dictionary) has no value entry. Its string value is all its descendants'
 text run together with the indentation, which nobody looks up, and in the
 10 MB test dictionary these entries took about 45% of the index. It gets a
-marker instead: path ID, the byte `2`, document ID and label, with an
-empty value. Every lookup on its path returns the markers on that path as
+marker instead: path ID, the byte `2`, document ID and the first label,
+with the labels of the document's other wrappers on that path listed in
+the value like the path index's lists. Every lookup on its path returns the markers on that path as
 `certain: false`, so answers stay complete once the caller re-checks them;
 only lookups on wrapper paths get slower. Elements with their own text,
 including mixed content such as `<lemma><usg>zř.</usg> prospůst</lemma>`,
@@ -95,10 +122,10 @@ keep their value entries.
 
 The escaping keeps keys in value order, so a value that is a prefix of
 another sorts first. The tree `idx.value.meta` records the `FOLD_VERSION`
-and the entry layout version (2) the index was built with; when the catalog
-opens a database whose index was built with another fold, another layout,
-or before folded keys existed, it rebuilds the whole value index in one
-transaction.
+and the entry layout version the index was built with; when the catalog
+opens a database whose index was built with another fold, another layout
+(the current one is 3), or before folded keys existed, it rebuilds the
+whole value index in one transaction.
 
 Like the path index, entries change in the same transaction as the
 document. Collections can turn the value index off with the existing
@@ -171,12 +198,24 @@ Field keys sort like the typed values:
   taken as UTC) as seconds and nanoseconds;
 - booleans: one byte.
 
-The entry value holds a flag (bit 0: a string field was cut) and the
-label. A side tree `idx.range.docs` (index ID, document ID, entry key)
-finds a document's entries when it is replaced or deleted, without running
-the key expressions again. `idx.range.meta` records `SORT_KEY_VERSION`;
-when the catalog opens a database built with another version, it rebuilds
-every declared index.
+The entry value is three bytes: a flag (bit 0: a string field was cut)
+and the length of the label at the end of the key, as a little-endian
+`u16`, so a reader can split the key into its parts.
+
+**Removing a document's entries** (decision `range-index-removal`). The index keeps no second
+copy of each entry. A side tree `idx.range.docs` holds one record per index
+and document (index ID, document ID): how many entries the document added
+and a checksum of their keys (the sum of each key's FNV-1a hash, so the
+order does not matter). When the document is replaced or deleted,
+`RangeIndex::remove` computes its entries again from the stored document
+and deletes them if the count and checksum match. If they do not, because
+a key expression answers differently now (one that reads the clock, say)
+or fails, it reads the whole index and deletes every entry of that
+document instead, which is slow but leaves nothing behind.
+
+`idx.range.meta` records `SORT_KEY_VERSION` and the entry layout version
+(2); when the catalog opens a database built with another version of
+either, it rebuilds every declared index.
 
 **In the engine.** `Session::create_index` and `drop_index` declare and drop
 an index (`urdr:INDX0001` for an invalid target or key expression, or a
@@ -197,7 +236,9 @@ integer, a string and a composite index part way through, and after each
 step checks inclusive, exclusive, open and prefix ranges against a full
 scan, for the current snapshot and every older one. A second test plugs in
 its own evaluator, and checks that failing expressions refuse the index
-and the store, and that dropping the index removes its entries. Unit tests
+and the store, and that dropping the index removes its entries. A third
+uses an evaluator whose answers change between store and delete, and
+checks that the document's entries still go. Unit tests
 check that number and date keys sort like their values.
 
 ## Still to come

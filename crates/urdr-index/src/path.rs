@@ -144,6 +144,92 @@ pub struct Posting {
 const BY_STEP: u8 = b'p';
 const BY_ID: u8 = b'i';
 
+/// Most bytes of labels one entry of the path index holds after its key's
+/// label (decision `path-index-lists`). A B+tree entry holds about 1 KB.
+pub(crate) const LIST_BYTES: usize = 768;
+/// Version of the entry layout. Entries of another layout are rebuilt
+/// when the catalog opens (`is_current`).
+const LAYOUT_VERSION: u32 = 2;
+const LAYOUT_KEY: &[u8] = b"layout";
+
+pub(crate) fn put_varint(mut v: usize, out: &mut Vec<u8>) {
+    while v >= 0x80 {
+        out.push((v as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+pub(crate) fn varint(b: &[u8], at: &mut usize) -> Result<usize> {
+    let mut v = 0usize;
+    for shift in (0..64).step_by(7) {
+        let byte = *b
+            .get(*at)
+            .ok_or_else(|| corrupt("index list is cut short"))?;
+        *at += 1;
+        v |= usize::from(byte & 0x7F) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(v);
+        }
+    }
+    Err(corrupt("index list has a bad length"))
+}
+
+/// Appends `label` as its shared prefix with `prev` and the rest.
+pub(crate) fn put_label(prev: &[u8], label: &[u8], out: &mut Vec<u8>) {
+    let shared = prev.iter().zip(label).take_while(|(a, b)| a == b).count();
+    put_varint(shared, out);
+    put_varint(label.len() - shared, out);
+    out.extend_from_slice(&label[shared..]);
+}
+
+/// The entries one document's nodes on one path take: each key holds the
+/// first label of a list, its value the labels after it, in order.
+fn lists(path: PathId, doc: u64, labels: &[OrdPath]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut prev: &[u8] = &[];
+    for label in labels {
+        let l = label.as_bytes();
+        match out.last_mut() {
+            Some((_, list)) if list.len() < LIST_BYTES => put_label(prev, l, list),
+            _ => {
+                let mut k = Vec::with_capacity(12 + l.len());
+                k.extend_from_slice(&path.to_be_bytes());
+                k.extend_from_slice(&doc.to_be_bytes());
+                k.extend_from_slice(l);
+                out.push((k, Vec::new()));
+            }
+        }
+        prev = l;
+    }
+    out
+}
+
+/// The labels of one entry: the one in its key, then those of its list.
+fn labels_of(first: &[u8], list: &[u8]) -> Result<Vec<OrdPath>> {
+    let label = |b: &[u8]| {
+        OrdPath::from_bytes(b).map_err(|e| corrupt(format!("bad label in path index: {e}")))
+    };
+    let mut out = vec![label(first)?];
+    let mut prev = first.to_vec();
+    let mut at = 0;
+    while at < list.len() {
+        let shared = varint(list, &mut at)?;
+        let len = varint(list, &mut at)?;
+        let rest = list
+            .get(at..at + len)
+            .ok_or_else(|| corrupt("path index list is cut short"))?;
+        if shared > prev.len() {
+            return Err(corrupt("path index list shares more than its label"));
+        }
+        prev.truncate(shared);
+        prev.extend_from_slice(rest);
+        at += len;
+        out.push(label(&prev)?);
+    }
+    Ok(out)
+}
+
 fn kind_byte(k: NodeTest) -> u8 {
     match k {
         NodeTest::Element => 1,
@@ -192,6 +278,7 @@ pub struct PathIndex<F: Fs + Clone> {
     db: Database<F>,
     summary: BTree,
     postings: VTree,
+    meta: VTree,
     /// (parent, step) -> path ID.
     ids: RefCell<HashMap<(PathId, PathStep), PathId>>,
     /// path ID -> (parent, step).
@@ -241,6 +328,7 @@ impl<F: Fs + Clone> PathIndex<F> {
             db: db.clone(),
             summary,
             postings: VTree::named(db, "idx.path").await?,
+            meta: VTree::named(db, "idx.path.meta").await?,
             ids: RefCell::new(ids),
             paths: RefCell::new(paths),
             next: Cell::new(next),
@@ -332,35 +420,69 @@ impl<F: Fs + Clone> PathIndex<F> {
         Ok(out)
     }
 
-    fn key(path: PathId, doc: u64, label: &OrdPath) -> Vec<u8> {
-        let mut k = Vec::with_capacity(12 + label.as_bytes().len());
-        k.extend_from_slice(&path.to_be_bytes());
-        k.extend_from_slice(&doc.to_be_bytes());
-        k.extend_from_slice(label.as_bytes());
-        k
+    /// The entries of `doc`, in key order: for each path, its nodes'
+    /// labels in lists of at most [`LIST_BYTES`].
+    async fn entries_of(&self, doc: &StoredDocument) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let mut postings = self.postings_of(doc).await?;
+        postings.sort();
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < postings.len() {
+            let path = postings[at].0;
+            let end = postings[at..]
+                .iter()
+                .position(|(p, _)| *p != path)
+                .map_or(postings.len(), |n| at + n);
+            let labels: Vec<OrdPath> = postings[at..end].iter().map(|(_, l)| l.clone()).collect();
+            out.extend(lists(path, doc.doc_id(), &labels));
+            at = end;
+        }
+        Ok(out)
     }
 
     /// Indexes every element and attribute of `doc` in `txn`.
     pub async fn add(&self, txn: &Txn<F>, doc: &StoredDocument) -> Result<()> {
-        let mut entries = self.postings_of(doc).await?;
         // Key order: writes land in order, leaf after leaf.
-        entries.sort();
-        for (path, label) in entries {
-            self.postings
-                .put(txn, &Self::key(path, doc.doc_id(), &label), &[])
-                .await?;
+        for (k, v) in self.entries_of(doc).await? {
+            self.postings.put(txn, &k, &v).await?;
         }
         Ok(())
     }
 
-    /// Removes the entries of `doc` in `txn`.
+    /// Removes the entries of `doc` in `txn`. The lists are cut the same
+    /// way as when they were added, so their keys are found again.
     pub async fn remove(&self, txn: &Txn<F>, doc: &StoredDocument) -> Result<()> {
-        let mut entries = self.postings_of(doc).await?;
-        entries.sort();
-        for (path, label) in entries {
-            self.postings
-                .delete(txn, &Self::key(path, doc.doc_id(), &label))
-                .await?;
+        for (k, _) in self.entries_of(doc).await? {
+            self.postings.delete(txn, &k).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether the entries visible in `snapshot` have the current layout.
+    /// When not, the caller rebuilds: [`clear`](Self::clear),
+    /// [`add`](Self::add) every indexed document, then
+    /// [`mark_current`](Self::mark_current), all in one transaction.
+    pub async fn is_current(&self, snapshot: &Snapshot) -> Result<bool> {
+        let v = self.meta.get(&self.db, snapshot, LAYOUT_KEY).await?;
+        Ok(v.as_deref() == Some(&LAYOUT_VERSION.to_le_bytes()[..]))
+    }
+
+    /// Records in `txn` that the entries have the current layout.
+    pub async fn mark_current(&self, txn: &Txn<F>) -> Result<()> {
+        self.meta
+            .put(txn, LAYOUT_KEY, &LAYOUT_VERSION.to_le_bytes())
+            .await?;
+        Ok(())
+    }
+
+    /// Deletes every entry in `txn`; the summary stays.
+    pub async fn clear(&self, txn: &Txn<F>) -> Result<()> {
+        for (k, _) in self
+            .postings
+            .range(&self.db, txn.snapshot(), &[], None)
+            .await?
+        {
+            self.postings.delete(txn, &k).await?;
         }
         Ok(())
     }
@@ -417,7 +539,7 @@ impl<F: Fs + Clone> PathIndex<F> {
                 prefix.extend_from_slice(&d.to_be_bytes());
             }
             let end = prefix_end(&prefix);
-            for (k, _) in self
+            for (k, v) in self
                 .postings
                 .range(&self.db, snapshot, &prefix, end.as_deref())
                 .await?
@@ -427,12 +549,10 @@ impl<F: Fs + Clone> PathIndex<F> {
                 }
                 let mut d = [0u8; 8];
                 d.copy_from_slice(&k[4..12]);
-                let label = OrdPath::from_bytes(&k[12..])
-                    .map_err(|e| corrupt(format!("bad label in path index: {e}")))?;
-                out.insert(Posting {
-                    doc: u64::from_be_bytes(d),
-                    label,
-                });
+                let doc = u64::from_be_bytes(d);
+                for label in labels_of(&k[12..], &v)? {
+                    out.insert(Posting { doc, label });
+                }
             }
         }
         Ok(out.into_iter().collect())
@@ -469,6 +589,38 @@ fn matches(steps: &[Step], path: &[PathStep]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+    fn label_lists_round_trip_and_split() {
+        // Siblings, a deep subtree and big ordinals, as a document has
+        // them, enough to need several lists.
+        let mut labels: Vec<OrdPath> = Vec::new();
+        for i in 0..3000i64 {
+            labels.push(OrdPath::from_ordinals(&[1, 2 * i + 1]));
+            if i % 7 == 0 {
+                labels.push(OrdPath::from_ordinals(&[1, 2 * i + 1, 3, 5, 100_001]));
+            }
+        }
+        labels.sort();
+        let entries = lists(7, 42, &labels);
+        assert!(entries.len() > 3, "{} lists", entries.len());
+        let mut back = Vec::new();
+        for (k, v) in &entries {
+            assert_eq!(&k[..4], &7u32.to_be_bytes());
+            assert_eq!(&k[4..12], &42u64.to_be_bytes());
+            assert!(v.len() < LIST_BYTES + 64);
+            back.extend(labels_of(&k[12..], v).unwrap());
+        }
+        assert_eq!(back, labels);
+        // Each node costs a few bytes, not a key of its own.
+        let total: usize = entries.iter().map(|(k, v)| k.len() + v.len()).sum();
+        assert!(total < labels.len() * 5, "{total} bytes");
+        // Damage is reported, not a panic.
+        let (k, v) = &entries[0];
+        assert!(labels_of(&k[12..], &v[..v.len() - 1]).is_err());
+        assert!(labels_of(&k[12..], &[0xFF; 12]).is_err());
+    }
 
     fn el(l: &str) -> PathStep {
         PathStep {

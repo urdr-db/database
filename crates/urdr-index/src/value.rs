@@ -4,11 +4,13 @@
 //! value, so `//lemma[. = 'všemír']` and prefix searches are one range
 //! read.
 //!
-//! Each node has one entry, keyed by its folded value
-//! ([`urdr_collation::fold`], decision 43: accents removed, case folded),
-//! so `vsemir` and `VŠEMÍR` find `všemír`. When the exact value differs
-//! from the folded one, the entry's value holds the exact value, and an
-//! exact lookup reads the folded key and compares it. Keys and stored
+//! Nodes are filed by their folded value ([`urdr_collation::fold`],
+//! decision 43: accents removed, case folded), so `vsemir` and `VŠEMÍR`
+//! find `všemír`. The nodes of one document with the same path and folded
+//! value share one entry (decision `value-index-lists`): its key holds the first node's
+//! label, its value a list of the nodes, each with its exact value when
+//! that differs from the folded one. An exact lookup reads the folded key
+//! and compares the exact values. Keys and stored
 //! values hold at most [`MAX_KEY_VALUE`] bytes; a lookup that only matches
 //! the first bytes of a longer value reports the node as a candidate the
 //! caller must re-check against the document.
@@ -17,6 +19,7 @@
 //! such as `entry` or `form` in a dictionary) gets a marker instead of its
 //! value, because its string value is all its children's text run together.
 //! Every lookup on its path returns the marker as a candidate to re-check.
+//! A document's markers on one path also share an entry.
 //!
 //! The fold version and the entry layout are stored with the index, and
 //! the catalog rebuilds the index when either changes.
@@ -29,7 +32,9 @@ use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_txn::{Database, Snapshot, Txn, VTree, prefix_end};
 use urdr_xdm::{NodeKey, NodeKind, TreeSource};
 
-use crate::path::{PathId, PathIndex, Posting, Result, Step, corrupt};
+use crate::path::{
+    LIST_BYTES, PathId, PathIndex, Posting, Result, Step, corrupt, put_label, put_varint, varint,
+};
 
 /// Most bytes of a value kept in a key or an entry.
 pub const MAX_KEY_VALUE: usize = 200;
@@ -62,9 +67,10 @@ const EXACT_TRUNCATED: u8 = 4;
 /// Key in the meta tree holding the fold version and entry layout the
 /// entries were built with.
 const FOLD_VERSION_KEY: &[u8] = b"fold-version";
-/// Version of the entry layout: 2 is one folded entry per node and
-/// wrapper markers (decision 74).
-const LAYOUT_VERSION: u32 = 2;
+/// Version of the entry layout: 2 was one folded entry per node and
+/// wrapper markers (decision 74); 3 shares an entry among the nodes of a
+/// document with the same path and folded value (decision `value-index-lists`).
+const LAYOUT_VERSION: u32 = 3;
 
 fn built_with() -> [u8; 8] {
     let mut v = [0u8; 8];
@@ -115,11 +121,32 @@ fn value_prefix(path: PathId, v: &[u8]) -> Vec<u8> {
     k
 }
 
-fn entry_key(path: PathId, v: &[u8], doc: u64, label: &OrdPath) -> Vec<u8> {
+/// Appends `doc` so that it sorts like the number and takes few bytes: a
+/// length byte, then the big-endian bytes without leading zeros.
+fn put_doc(out: &mut Vec<u8>, doc: u64) {
+    let b = doc.to_be_bytes();
+    let skip = b.iter().take_while(|&&x| x == 0).count();
+    out.push((8 - skip) as u8);
+    out.extend_from_slice(&b[skip..]);
+}
+
+/// Reads a document ID written by [`put_doc`]; returns it and the rest.
+fn take_doc(b: &[u8]) -> Result<(u64, &[u8])> {
+    let n = usize::from(*b.first().ok_or_else(|| corrupt("short value index key"))?);
+    if n > 8 || b.len() < 1 + n {
+        return Err(corrupt("bad document ID in value index key"));
+    }
+    let mut d = [0u8; 8];
+    d[8 - n..].copy_from_slice(&b[1..=n]);
+    Ok((u64::from_be_bytes(d), &b[1 + n..]))
+}
+
+/// The part of an entry key before the first label: path, folded value
+/// and document.
+fn entry_head(path: PathId, v: &[u8], doc: u64) -> Vec<u8> {
     let mut k = value_prefix(path, v);
     k.extend_from_slice(&[0, 0]);
-    k.extend_from_slice(&doc.to_be_bytes());
-    k.extend_from_slice(label.as_bytes());
+    put_doc(&mut k, doc);
     k
 }
 
@@ -130,32 +157,72 @@ fn marker_prefix(path: PathId) -> Vec<u8> {
     k
 }
 
-fn marker_key(path: PathId, doc: u64, label: &OrdPath) -> Vec<u8> {
+fn marker_head(path: PathId, doc: u64) -> Vec<u8> {
     let mut k = marker_prefix(path);
-    k.extend_from_slice(&doc.to_be_bytes());
-    k.extend_from_slice(label.as_bytes());
+    put_doc(&mut k, doc);
     k
 }
 
-fn doc_and_label(rest: &[u8]) -> Result<(u64, OrdPath)> {
-    if rest.len() < 8 {
-        return Err(corrupt("short value index key"));
-    }
-    let mut d = [0u8; 8];
-    d.copy_from_slice(&rest[..8]);
-    let label = OrdPath::from_bytes(&rest[8..])
-        .map_err(|e| corrupt(format!("bad label in value index: {e}")))?;
-    Ok((u64::from_be_bytes(d), label))
+fn label(b: &[u8]) -> Result<OrdPath> {
+    OrdPath::from_bytes(b).map_err(|e| corrupt(format!("bad label in value index: {e}")))
 }
 
-/// Splits an entry key after the path: (folded value, document, label).
-fn split_key(k: &[u8]) -> Result<(Vec<u8>, u64, OrdPath)> {
+/// One node of an entry: its label, flags and stored exact value (empty
+/// unless the flags have [`HAS_EXACT`]).
+type Node<'a> = (OrdPath, u8, &'a [u8]);
+
+/// The nodes of an entry whose key ends in `first`: the first node, then
+/// those of the list in the value. Each node is its label (after the
+/// first, as shared prefix and rest), its flags and, with [`HAS_EXACT`],
+/// the length and bytes of its exact value. A marker entry (`marker`)
+/// holds labels only.
+fn nodes_of<'a>(first: &[u8], v: &'a [u8], marker: bool) -> Result<Vec<Node<'a>>> {
+    let short = || corrupt("value index entry is cut short");
+    let mut out = Vec::new();
+    let mut prev = first.to_vec();
+    let mut at = 0;
+    loop {
+        if !out.is_empty() {
+            let shared = varint(v, &mut at)?;
+            let len = varint(v, &mut at)?;
+            let rest = v.get(at..at + len).ok_or_else(short)?;
+            if shared > prev.len() {
+                return Err(corrupt("value index entry shares more than its label"));
+            }
+            prev.truncate(shared);
+            prev.extend_from_slice(rest);
+            at += len;
+        }
+        let (flags, exact) = if marker {
+            (0, &v[..0])
+        } else {
+            let flags = *v.get(at).ok_or_else(short)?;
+            at += 1;
+            if flags & HAS_EXACT != 0 {
+                let len = varint(v, &mut at)?;
+                let e = v.get(at..at + len).ok_or_else(short)?;
+                at += len;
+                (flags, e)
+            } else {
+                (flags, &v[..0])
+            }
+        };
+        out.push((label(&prev)?, flags, exact));
+        if at >= v.len() {
+            return Ok(out);
+        }
+    }
+}
+
+/// Splits an entry key after the path: (folded value, document, first
+/// label's bytes).
+fn split_key(k: &[u8]) -> Result<(Vec<u8>, u64, &[u8])> {
     let mut value = Vec::new();
     let mut i = 5;
     while i + 1 < k.len() {
         if k[i] == 0 {
             if k[i + 1] == 0 {
-                let (doc, label) = doc_and_label(&k[i + 2..])?;
+                let (doc, label) = take_doc(&k[i + 2..])?;
                 return Ok((value, doc, label));
             }
             value.push(0);
@@ -210,16 +277,15 @@ enum Test<'a> {
 
 /// What one entry says about a test: no match, a certain match, or a
 /// candidate the caller must re-check.
-fn decide(test: Test<'_>, folded_key: &[u8], v: &[u8]) -> Result<Option<bool>> {
-    let flags = v.first().copied().unwrap_or(0);
+fn decide(test: Test<'_>, folded_key: &[u8], flags: u8, exact: &[u8]) -> Option<bool> {
     let truncated = flags & TRUNCATED != 0;
     // The exact value as stored, and whether it was cut.
     let (exact, exact_cut) = if flags & HAS_EXACT != 0 {
-        (&v[1..], flags & EXACT_TRUNCATED != 0)
+        (exact, flags & EXACT_TRUNCATED != 0)
     } else {
         (folded_key, truncated)
     };
-    Ok(match test {
+    match test {
         Test::FoldedEq { long } => (truncated == long).then_some(!truncated),
         Test::FoldedPrefix { long } => (!long || truncated).then_some(!long),
         Test::ExactEq(q) => {
@@ -242,7 +308,7 @@ fn decide(test: Test<'_>, folded_key: &[u8], v: &[u8]) -> Result<Option<bool>> {
                 None
             }
         }
-    })
+    }
 }
 
 /// The path-value index of one database.
@@ -297,19 +363,23 @@ impl<F: Fs + Clone> ValueIndex<F> {
         Ok(())
     }
 
+    /// The entries of `doc`, sorted by key: one per path and folded value
+    /// (or per path, for wrapper markers), split when a list grows past
+    /// [`LIST_BYTES`].
     async fn entries_of(
         &self,
         paths: &PathIndex<F>,
         doc: &StoredDocument,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-        let mut out = Vec::new();
+        // (head, label, the node's bytes after its label)
+        let mut nodes: Vec<(Vec<u8>, OrdPath, Vec<u8>)> = Vec::new();
         let id = doc.doc_id();
         for (path, label) in paths.postings_of(doc).await? {
             let node = doc
                 .find(&label)
                 .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
             if is_wrapper(doc, node) {
-                out.push((marker_key(path, id, &label), Vec::new()));
+                nodes.push((marker_head(path, id), label, Vec::new()));
                 continue;
             }
             let value = doc.string_value(node);
@@ -322,11 +392,34 @@ impl<F: Fs + Clone> ValueIndex<F> {
                 if exact_cut {
                     entry[0] |= EXACT_TRUNCATED;
                 }
+                put_varint(v.len(), &mut entry);
                 entry.extend_from_slice(v.as_bytes());
             }
-            out.push((entry_key(path, f.as_bytes(), id, &label), entry));
+            nodes.push((entry_head(path, f.as_bytes(), id), label, entry));
         }
-        out.sort();
+        // No head is a prefix of another (values end in `0x00 0x00`, which
+        // escaping never writes inside; document IDs carry their length),
+        // so this is key order, and labels within a head in document order.
+        nodes.sort();
+        let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        let mut head_len = 0;
+        let mut prev: &[u8] = &[];
+        for (head, label, entry) in &nodes {
+            let l = label.as_bytes();
+            match out.last_mut() {
+                Some((k, list)) if k[..head_len] == head[..] && list.len() < LIST_BYTES => {
+                    put_label(prev, l, list);
+                    list.extend_from_slice(entry);
+                }
+                _ => {
+                    let mut k = head.clone();
+                    k.extend_from_slice(l);
+                    head_len = head.len();
+                    out.push((k, entry.clone()));
+                }
+            }
+            prev = l;
+        }
         Ok(out)
     }
 
@@ -380,32 +473,36 @@ impl<F: Fs + Clone> ValueIndex<F> {
             .range(&self.db, snapshot, &from, to.as_deref())
             .await?
         {
-            let (folded, d, label) = split_key(&k)?;
+            let (folded, d, first) = split_key(&k)?;
             if doc.is_some_and(|x| x != d) {
                 continue;
             }
-            if let Some(certain) = decide(test, &folded, &v)? {
-                out.push(ValueHit {
-                    posting: Posting { doc: d, label },
-                    certain,
-                });
+            for (label, flags, exact) in nodes_of(first, &v, false)? {
+                if let Some(certain) = decide(test, &folded, flags, exact) {
+                    out.push(ValueHit {
+                        posting: Posting { doc: d, label },
+                        certain,
+                    });
+                }
             }
         }
-        let mut from = marker_prefix(path);
-        if let Some(d) = doc {
-            from.extend_from_slice(&d.to_be_bytes());
-        }
+        let from = match doc {
+            Some(d) => marker_head(path, d),
+            None => marker_prefix(path),
+        };
         let to = prefix_end(&from);
-        for (k, _) in self
+        for (k, v) in self
             .entries
             .range(&self.db, snapshot, &from, to.as_deref())
             .await?
         {
-            let (d, label) = doc_and_label(&k[5..])?;
-            out.push(ValueHit {
-                posting: Posting { doc: d, label },
-                certain: false,
-            });
+            let (d, first) = take_doc(k.get(5..).unwrap_or_default())?;
+            for (label, ..) in nodes_of(first, &v, true)? {
+                out.push(ValueHit {
+                    posting: Posting { doc: d, label },
+                    certain: false,
+                });
+            }
         }
         Ok(out)
     }
@@ -491,57 +588,95 @@ mod tests {
     #[test]
     fn keys_sort_like_values_and_split_back() {
         let l = OrdPath::from_ordinals(&[1, 3]);
-        let a = entry_key(1, b"ab", 7, &l);
-        let b = entry_key(1, b"ab\0c", 7, &l);
-        let c = entry_key(1, b"abc", 7, &l);
+        let key = |v: &[u8], doc: u64| {
+            let mut k = entry_head(1, v, doc);
+            k.extend_from_slice(l.as_bytes());
+            k
+        };
+        let a = key(b"ab", 7);
+        let b = key(b"ab\0c", 7);
+        let c = key(b"abc", 7);
         assert!(a < b && b < c);
-        assert_eq!(split_key(&b).unwrap(), (b"ab\0c".to_vec(), 7, l.clone()));
-        assert_eq!(split_key(&a).unwrap(), (b"ab".to_vec(), 7, l.clone()));
-        let m = marker_key(1, 7, &l);
-        assert_eq!(doc_and_label(&m[5..]).unwrap(), (7, l));
+        assert_eq!(split_key(&b).unwrap(), (b"ab\0c".to_vec(), 7, l.as_bytes()));
+        assert_eq!(split_key(&a).unwrap(), (b"ab".to_vec(), 7, l.as_bytes()));
+        // Document IDs sort like numbers.
+        let docs = [0, 1, 255, 256, 70_000, u64::MAX];
+        let keys: Vec<_> = docs.iter().map(|&d| key(b"ab", d)).collect();
+        assert!(keys.windows(2).all(|w| w[0] < w[1]));
+        for (k, d) in keys.iter().zip(docs) {
+            assert_eq!(split_key(k).unwrap().1, d);
+        }
+        let mut m = marker_head(1, 7);
+        m.extend_from_slice(l.as_bytes());
+        let (d, rest) = take_doc(&m[5..]).unwrap();
+        assert_eq!((d, rest), (7, l.as_bytes()));
+        assert!(take_doc(&[9, 1]).is_err());
+        assert!(take_doc(&[2, 1]).is_err());
+    }
+
+    #[test]
+    fn lists_round_trip_and_reject_damage() {
+        let labels: Vec<OrdPath> = (1..400i64)
+            .map(|n| OrdPath::from_ordinals(&[1, 2 * n + 1, 5]))
+            .collect();
+        let first = labels[0].as_bytes();
+        // Values: every third node has an exact form.
+        let mut v = Vec::new();
+        let mut prev = first;
+        let mut want = Vec::new();
+        for (i, l) in labels.iter().enumerate() {
+            if i > 0 {
+                put_label(prev, l.as_bytes(), &mut v);
+            }
+            prev = l.as_bytes();
+            if i % 3 == 0 {
+                v.push(HAS_EXACT);
+                put_varint(2, &mut v);
+                v.extend_from_slice(b"Ab");
+                want.push((l.clone(), HAS_EXACT, &b"Ab"[..]));
+            } else {
+                v.push(0);
+                want.push((l.clone(), 0, &b""[..]));
+            }
+        }
+        assert_eq!(nodes_of(first, &v, false).unwrap(), want);
+        assert!(nodes_of(first, &v[..v.len() - 1], false).is_err());
+        assert!(nodes_of(first, &[], false).is_err());
+        // Markers hold labels only.
+        let mut m = Vec::new();
+        put_label(first, labels[1].as_bytes(), &mut m);
+        let got = nodes_of(first, &m, true).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1].0, labels[1]);
+        assert_eq!(nodes_of(first, &[], true).unwrap().len(), 1);
     }
 
     #[test]
     fn entries_decide_exact_and_prefix_tests() {
         // `Všemír`, stored under `vsemir` with its exact value.
-        let mut e = vec![HAS_EXACT];
-        e.extend_from_slice("Všemír".as_bytes());
+        let e = "Všemír".as_bytes();
         let k = b"vsemir";
-        assert_eq!(decide(Test::ExactEq("Všemír"), k, &e).unwrap(), Some(true));
-        assert_eq!(decide(Test::ExactEq("všemír"), k, &e).unwrap(), None);
-        assert_eq!(decide(Test::ExactPrefix("Vše"), k, &e).unwrap(), Some(true));
-        assert_eq!(decide(Test::ExactPrefix("vše"), k, &e).unwrap(), None);
-        assert_eq!(decide(Test::ExactPrefix("Všemírx"), k, &e).unwrap(), None);
+        let d = |t, k: &[u8], f, e| decide(t, k, f, e);
+        assert_eq!(d(Test::ExactEq("Všemír"), k, HAS_EXACT, e), Some(true));
+        assert_eq!(d(Test::ExactEq("všemír"), k, HAS_EXACT, e), None);
+        assert_eq!(d(Test::ExactPrefix("Vše"), k, HAS_EXACT, e), Some(true));
+        assert_eq!(d(Test::ExactPrefix("vše"), k, HAS_EXACT, e), None);
+        assert_eq!(d(Test::ExactPrefix("Všemírx"), k, HAS_EXACT, e), None);
         assert_eq!(
-            decide(Test::FoldedEq { long: false }, k, &e).unwrap(),
+            d(Test::FoldedEq { long: false }, k, HAS_EXACT, e),
             Some(true)
         );
         // `vsemir` is its own fold: the key is the exact value.
-        assert_eq!(
-            decide(Test::ExactEq("vsemir"), k, &[0]).unwrap(),
-            Some(true)
-        );
+        assert_eq!(d(Test::ExactEq("vsemir"), k, 0, b""), Some(true));
         // A value longer than the key: only a long query can match, and
         // only as a candidate.
         let long = "a".repeat(MAX_KEY_VALUE);
         let query = "a".repeat(MAX_KEY_VALUE + 5);
-        let t = [TRUNCATED];
-        assert_eq!(
-            decide(Test::ExactEq(&query), long.as_bytes(), &t).unwrap(),
-            Some(false)
-        );
-        assert_eq!(
-            decide(Test::ExactEq(&long), long.as_bytes(), &t).unwrap(),
-            None
-        );
-        assert_eq!(
-            decide(Test::ExactPrefix("aaa"), long.as_bytes(), &t).unwrap(),
-            Some(true)
-        );
-        assert_eq!(
-            decide(Test::ExactPrefix(&query), long.as_bytes(), &t).unwrap(),
-            Some(false)
-        );
+        let l = long.as_bytes();
+        assert_eq!(d(Test::ExactEq(&query), l, TRUNCATED, b""), Some(false));
+        assert_eq!(d(Test::ExactEq(&long), l, TRUNCATED, b""), None);
+        assert_eq!(d(Test::ExactPrefix("aaa"), l, TRUNCATED, b""), Some(true));
+        assert_eq!(d(Test::ExactPrefix(&query), l, TRUNCATED, b""), Some(false));
     }
 
     #[test]
