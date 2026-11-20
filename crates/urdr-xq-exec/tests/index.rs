@@ -138,7 +138,7 @@ proptest! {
             let plain = plan(q);
             let rewritten = use_path_index(plain.clone());
             let reference = Arc::new(Reference {
-                scans: index_scans(&rewritten).into_iter().map(|(i, p)| (i, p.clone())).collect(),
+                scans: index_scans(&rewritten).into_iter().map(|s| (s.id, s.path.clone())).collect(),
                 calls: AtomicUsize::new(0),
             });
             let without = DynamicContext { context_item: Some(root.clone()), ..DynamicContext::default() };

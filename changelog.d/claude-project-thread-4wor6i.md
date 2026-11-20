@@ -1,0 +1,2 @@
+- `urdr-engine`: queries search whole collections with `fn:collection`, `fn:uri-collection`, `fn:doc` and `fn:doc-available`, named database first (`collection("dictdb/dict")`); lookups that start there use the path and value indexes and read only the documents with hits (P1-34, decisions `collection-uris` and `collection-reads`).
+- `urdr-xq-plan`: index scans start at `fn:collection` and `fn:doc` too, and carry a value-index lookup for `=`, `eq` and `starts-with` predicates, also for the context document; `EXPLAIN` shows both (P1-34).

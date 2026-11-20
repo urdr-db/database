@@ -1,0 +1,805 @@
+//! The stored documents a query reads: its context document, and those
+//! `fn:doc`, `fn:collection` and `fn:uri-collection` name (decisions
+//! `collection-uris` and `collection-reads`).
+//!
+//! The evaluator never waits for storage, so everything is read before the
+//! query runs, in one snapshot per database:
+//!
+//! 1. The plan is searched for calls of the document functions whose
+//!    argument is a literal or an external variable. Their URIs name a
+//!    database, then a collection or document path in it:
+//!    `collection("dictdb/dict")`, `doc("dictdb/dict/a.xml")`. A
+//!    collection includes its sub-collections, those the user may read.
+//! 2. Index scans that start at such a call (`collection("db/c")//entry
+//!    [@search = "x"]`) are answered from the path and value indexes
+//!    across all the collection's documents, and only the documents with
+//!    hits are read.
+//! 3. A call that is not the start of a scan needs its documents whole:
+//!    they are read, as long as all the documents the query needs fit in
+//!    its memory limit (`urdr:LIMT0001` before reading otherwise).
+//!
+//! Documents are read in path order, so nodes of different documents come
+//! out in path order too. Each document is read once per query: the same
+//! URI gives the same document node, also when it is the context document.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use urdr_catalog::{CollectionInfo, DocumentKind};
+use urdr_index::{KeyForm, Step};
+use urdr_nodestore::{OrdPath, StoredDocument};
+use urdr_xdm::{AtomicValue, NodeHandle, NodeKey, TreeId, TreeSource};
+use urdr_xq_exec::{AvailableDocuments, DynamicError, IndexResults};
+use urdr_xq_plan::{
+    DocumentCall, KeyKind, Op, OpKind, ScanRef, ValueTest, VarName, document_calls, index_scans,
+    operand_fits, range_scans, use_range_indexes,
+};
+
+use crate::error::{EngineError, ErrorCode};
+use crate::keys;
+use crate::names;
+
+/// A collection or document, named by its database and its path there.
+/// A collection path may be empty: the whole database.
+pub(crate) type Name = (String, String);
+
+/// Reads a document or collection URI (decision `collection-uris`): the
+/// database, then the path in it, separated by `/`, with an optional
+/// leading and trailing `/`. `None` if it is not one.
+pub(crate) fn parse_uri(uri: &str) -> Option<Name> {
+    let trimmed = uri.strip_prefix('/').unwrap_or(uri);
+    let trimmed = trimmed.strip_suffix('/').unwrap_or(trimmed);
+    let (db, path) = trimmed.split_once('/').unwrap_or((trimmed, ""));
+    names::database(db).ok()?;
+    if !path.is_empty() {
+        names::path("collection", path).ok()?;
+    }
+    Some((db.to_owned(), path.to_owned()))
+}
+
+/// What a query needs from one database.
+#[derive(Debug, Default)]
+pub(crate) struct Wanted {
+    /// The context document's path, if it is in this database.
+    pub(crate) context: Option<String>,
+    /// Documents `fn:doc` and `fn:doc-available` name.
+    pub(crate) docs: BTreeSet<String>,
+    /// Collections `fn:collection` needs whole.
+    pub(crate) collections: BTreeSet<String>,
+    /// Collections `fn:uri-collection` lists.
+    pub(crate) listings: BTreeSet<String>,
+    /// Index scans over this database's documents.
+    pub(crate) scans: Vec<Scan>,
+    /// The collections the user may read, from [`crate::resources::Resources::collections`].
+    pub(crate) readable: BTreeSet<String>,
+}
+
+/// Which documents a scan reads.
+#[derive(Debug, Clone)]
+pub(crate) enum Over {
+    /// The context document.
+    Context,
+    /// One document.
+    Doc(String),
+    /// A collection and its sub-collections.
+    Collection(String),
+}
+
+/// One index scan to answer.
+#[derive(Debug, Clone)]
+pub(crate) struct Scan {
+    pub(crate) id: usize,
+    pub(crate) over: Over,
+    /// The path the scan finds.
+    pub(crate) steps: Vec<Step>,
+    /// The value its nodes must have, if the value index can say.
+    pub(crate) value: Option<ValueLookup>,
+}
+
+/// A value index lookup for a scan.
+#[derive(Debug, Clone)]
+pub(crate) struct ValueLookup {
+    /// The path of the compared nodes.
+    pub(crate) steps: Vec<Step>,
+    /// Whether the compared node is a child or attribute of the scanned
+    /// node, rather than the node itself.
+    pub(crate) up: bool,
+    pub(crate) test: ValueTest,
+    pub(crate) value: String,
+}
+
+/// The value of a host operand (a literal or an external variable), as a
+/// string, if it is a single value that compares as one.
+fn string_value(op: &Op, values: &HashMap<VarName, AtomicValue>) -> Option<String> {
+    let v = match &op.kind {
+        OpKind::Literal(v) => v,
+        OpKind::Variable { name, .. } => values.get(name)?,
+        _ => return None,
+    };
+    operand_fits(KeyKind::String, v.type_annotation())
+        .then(|| v.as_str().map(str::to_owned))
+        .flatten()
+}
+
+/// The URI a document function is called with: `Ok(None)` for no
+/// argument, `Err(())` if the host cannot evaluate it.
+fn call_uri(
+    uri: Option<&Op>,
+    values: &HashMap<VarName, AtomicValue>,
+) -> Result<Option<String>, ()> {
+    match uri {
+        None => Ok(None),
+        Some(op) => string_value(op, values).map(Some).ok_or(()),
+    }
+}
+
+/// Everything a query needs, by database.
+#[derive(Debug, Default)]
+pub(crate) struct Plan {
+    pub(crate) databases: BTreeMap<String, Wanted>,
+    /// The default collection: the context document's.
+    pub(crate) default: Option<Name>,
+}
+
+impl Plan {
+    fn wanted(&mut self, db: &str) -> &mut Wanted {
+        self.databases.entry(db.to_owned()).or_default()
+    }
+
+    /// Works out what `plan` needs, given the context document and the
+    /// values of external variables.
+    pub(crate) fn of(
+        plan: &Op,
+        context: Option<&Name>,
+        values: &HashMap<VarName, AtomicValue>,
+    ) -> Self {
+        let mut out = Plan {
+            default: context.map(|(db, path)| {
+                let coll = path.rsplit_once('/').map_or("", |(c, _)| c);
+                (db.clone(), coll.to_owned())
+            }),
+            ..Plan::default()
+        };
+        if let Some((db, path)) = context {
+            out.wanted(db).context = Some(path.clone());
+        }
+        for DocumentCall { function, uri } in document_calls(plan) {
+            let Ok(uri) = call_uri(uri, values) else {
+                continue;
+            };
+            let name = match &uri {
+                Some(u) => parse_uri(u),
+                // `fn:doc(())` is empty; no argument is the default
+                // collection.
+                None if function.starts_with("doc") => None,
+                None => out.default.clone(),
+            };
+            let Some((db, path)) = name else { continue };
+            let w = out.wanted(&db);
+            match function {
+                "doc" | "doc-available" => {
+                    w.docs.insert(path);
+                }
+                "collection" => {
+                    w.collections.insert(path);
+                }
+                _ => {
+                    w.listings.insert(path);
+                }
+            }
+        }
+        for scan in index_scans(plan) {
+            out.add_scan(&scan, values);
+        }
+        out
+    }
+
+    fn add_scan(&mut self, scan: &ScanRef<'_>, values: &HashMap<VarName, AtomicValue>) {
+        let steps = keys::index_steps(scan.path);
+        let value = scan.value.and_then(|v| {
+            let value = string_value(&v.value, values)?;
+            // Every string starts with "": the index cannot narrow that.
+            if v.test == ValueTest::StartsWith && value.is_empty() {
+                return None;
+            }
+            let mut path = scan.path.clone();
+            path.steps.extend(v.step.clone());
+            Some(ValueLookup {
+                steps: keys::index_steps(&path),
+                up: v.step.is_some(),
+                test: v.test,
+                value,
+            })
+        });
+        let (db, over) = match scan.source {
+            None => match self.databases.iter().find(|(_, w)| w.context.is_some()) {
+                Some((db, _)) => (db.clone(), Over::Context),
+                None => return,
+            },
+            Some(Op {
+                kind: OpKind::Call { function, args },
+                ..
+            }) => {
+                let Ok(uri) = call_uri(args.first(), values) else {
+                    return;
+                };
+                let name = match &uri {
+                    Some(u) => parse_uri(u),
+                    None => self.default.clone(),
+                };
+                let Some((db, path)) = name else { return };
+                match function.local {
+                    "doc" => (db, Over::Doc(path)),
+                    _ => (db, Over::Collection(path)),
+                }
+            }
+            Some(_) => return,
+        };
+        self.wanted(&db).scans.push(Scan {
+            id: scan.id,
+            over,
+            steps,
+            value,
+        });
+    }
+}
+
+/// A scan's hits: each document's path and the labels of its nodes.
+pub(crate) type Hits = Vec<(String, Vec<OrdPath>)>;
+
+/// The context document's scan results: its tree, each scan's nodes, and
+/// the tree itself.
+pub(crate) type ContextScans = (TreeId, HashMap<usize, Vec<NodeKey>>, Arc<dyn TreeSource>);
+
+/// What was read from one database.
+#[derive(Debug, Default)]
+pub(crate) struct Got {
+    /// Every document read, by path.
+    pub(crate) docs: BTreeMap<String, Arc<StoredDocument>>,
+    /// The documents `fn:doc` asked for: their paths, or why not.
+    pub(crate) doc_results: BTreeMap<String, Result<(), DynamicError>>,
+    /// The document paths of each collection asked for, or why not.
+    pub(crate) collections: BTreeMap<String, Result<Vec<String>, DynamicError>>,
+    /// The hits of each scan that starts at a document function:
+    /// document path and node labels.
+    pub(crate) scans: Vec<(usize, Hits)>,
+    /// The hits of each path and range scan of the context document.
+    pub(crate) context_scans: Vec<(usize, Vec<OrdPath>)>,
+}
+
+/// `FODC0002` with a message.
+pub(crate) fn unavailable(message: impl Into<String>) -> DynamicError {
+    DynamicError::w3c("FODC0002", message, urdr_xq_plan::Span::default())
+}
+
+fn collection_error(db: &str, path: &str) -> DynamicError {
+    unavailable(format!(
+        "collection {:?} does not exist, or you may not read it",
+        join(db, path)
+    ))
+}
+
+fn doc_error(db: &str, path: &str) -> DynamicError {
+    unavailable(format!(
+        "document {:?} does not exist, is not XML, or you may not read it",
+        join(db, path)
+    ))
+}
+
+/// A database and a path in it, as a URI.
+pub(crate) fn join(db: &str, path: &str) -> String {
+    if path.is_empty() {
+        format!("/{db}")
+    } else {
+        format!("/{db}/{path}")
+    }
+}
+
+/// A document of a collection, as the catalog lists it.
+#[derive(Debug, Clone, Copy)]
+struct Entry {
+    id: u64,
+    size: u64,
+}
+
+/// Reads what `wanted` asks of database `db`. `memory` is the query's
+/// memory limit, which the documents read must fit in. Runs on the
+/// database's thread.
+///
+/// For the context document's database, `plan` is the query's plan and
+/// the external variables bound to one atomic value: the plan is rewritten
+/// for the context collection's declared range indexes (decision 56), and
+/// the range scans looked up, in the same snapshot.
+pub(crate) async fn read(
+    ctx: &crate::worker::Ctx,
+    db: &str,
+    wanted: &Wanted,
+    memory: Option<usize>,
+    plan: Option<(Op, &HashMap<VarName, AtomicValue>)>,
+) -> Result<(Got, Option<Op>), EngineError> {
+    use crate::resources::{bound_values, catalog_error, std_bound, storage_error};
+    let snapshot = ctx.db.snapshot();
+    let catalog = &ctx.catalog;
+    let mut got = Got::default();
+
+    // Collections, with the documents of the ones the query names.
+    let all: BTreeMap<String, CollectionInfo> = catalog
+        .collections(&snapshot)
+        .await
+        .map_err(catalog_error)?
+        .into_iter()
+        .map(|c| (c.name.clone(), c))
+        .collect();
+    let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
+    let mut listed: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut collection_names: BTreeSet<&String> =
+        wanted.collections.iter().chain(&wanted.listings).collect();
+    for s in &wanted.scans {
+        if let Over::Collection(c) = &s.over {
+            collection_names.insert(c);
+        }
+    }
+    for c in collection_names {
+        let members: Vec<&String> = all
+            .keys()
+            .filter(|n| {
+                (c.is_empty() || *n == c || n.starts_with(&format!("{c}/")))
+                    && wanted.readable.contains(*n)
+            })
+            .collect();
+        if !c.is_empty() && !members.contains(&c) {
+            got.collections
+                .insert(c.clone(), Err(collection_error(db, c)));
+            continue;
+        }
+        let mut paths = Vec::new();
+        for m in members {
+            for d in catalog
+                .documents(&snapshot, m)
+                .await
+                .map_err(catalog_error)?
+            {
+                if d.kind == DocumentKind::Xml {
+                    let path = format!("{m}/{}", d.name);
+                    entries.insert(
+                        path.clone(),
+                        Entry {
+                            id: d.id,
+                            size: d.size,
+                        },
+                    );
+                    paths.push(path);
+                }
+            }
+        }
+        paths.sort();
+        listed.insert(c.clone(), paths.clone());
+        got.collections.insert(c.clone(), Ok(paths));
+    }
+
+    // Single documents.
+    let single = |path: &str| {
+        let (coll, name) = path.rsplit_once('/')?;
+        wanted
+            .readable
+            .contains(coll)
+            .then(|| (coll.to_owned(), name.to_owned()))
+    };
+    let mut doc_paths: BTreeSet<&String> = wanted.docs.iter().collect();
+    for s in &wanted.scans {
+        if let Over::Doc(d) = &s.over {
+            doc_paths.insert(d);
+        }
+    }
+    for path in doc_paths {
+        let found = match single(path) {
+            Some((coll, name)) => catalog
+                .document(&snapshot, &coll, &name)
+                .await
+                .map_err(catalog_error)?
+                .filter(|d| d.kind == DocumentKind::Xml),
+            None => None,
+        };
+        match found {
+            Some(d) => {
+                entries.insert(
+                    path.clone(),
+                    Entry {
+                        id: d.id,
+                        size: d.size,
+                    },
+                );
+                got.doc_results.insert(path.clone(), Ok(()));
+            }
+            None => {
+                got.doc_results
+                    .insert(path.clone(), Err(doc_error(db, path)));
+            }
+        }
+    }
+    // The context document: an error here fails the query, as before
+    // (the caller checked that the user may read it).
+    if let Some(path) = &wanted.context {
+        let (coll, name) = path
+            .rsplit_once('/')
+            .ok_or_else(|| crate::resources::not_found("document", path))?;
+        let d = catalog
+            .document(&snapshot, coll, name)
+            .await
+            .map_err(catalog_error)?
+            .filter(|d| d.kind == DocumentKind::Xml)
+            .ok_or_else(|| crate::resources::not_found("document", path))?;
+        entries.insert(
+            path.clone(),
+            Entry {
+                id: d.id,
+                size: d.size,
+            },
+        );
+    }
+
+    // Index scans: which documents and nodes each finds.
+    let value_index_current = catalog
+        .values()
+        .is_current(&snapshot)
+        .await
+        .map_err(|e| storage_error(format!("value index: {e}")))?;
+    let by_id: HashMap<u64, &String> = entries.iter().map(|(p, e)| (e.id, p)).collect();
+    for scan in &wanted.scans {
+        let docs: Vec<&String> = match &scan.over {
+            Over::Context => wanted.context.iter().collect(),
+            Over::Doc(d) => entries
+                .get_key_value(d)
+                .map(|(p, _)| p)
+                .into_iter()
+                .collect(),
+            Over::Collection(c) => match listed.get(c) {
+                Some(paths) => paths.iter().collect(),
+                None => Vec::new(),
+            },
+        };
+        let in_scope =
+            matches!(&scan.over, Over::Collection(c) if listed.contains_key(c)) || !docs.is_empty();
+        if !in_scope {
+            continue;
+        }
+        let ids: BTreeSet<u64> = docs
+            .iter()
+            .filter_map(|p| entries.get(*p))
+            .map(|e| e.id)
+            .collect();
+        // One document: ask the index for it alone.
+        let only = (ids.len() == 1)
+            .then(|| ids.iter().next().copied())
+            .flatten();
+        // The value index holds values only of collections that keep it.
+        let value_ok = value_index_current
+            && docs.iter().all(|p| {
+                p.rsplit_once('/')
+                    .and_then(|(c, _)| all.get(c))
+                    .is_some_and(|c| c.settings.path_index)
+            });
+        let mut hits: BTreeMap<u64, BTreeSet<OrdPath>> = BTreeMap::new();
+        match scan.value.as_ref().filter(|_| value_ok) {
+            Some(v) => {
+                let paths = catalog.paths().match_paths(&v.steps);
+                let found = match v.test {
+                    ValueTest::Equal => {
+                        catalog
+                            .values()
+                            .eq(&snapshot, &paths, &v.value, KeyForm::Exact, only)
+                            .await
+                    }
+                    ValueTest::StartsWith => {
+                        catalog
+                            .values()
+                            .starts_with(&snapshot, &paths, &v.value, KeyForm::Exact, only)
+                            .await
+                    }
+                }
+                .map_err(|e| storage_error(format!("value index: {e}")))?;
+                for h in found {
+                    if !ids.contains(&h.posting.doc) {
+                        continue;
+                    }
+                    let label = if v.up {
+                        match h.posting.label.parent() {
+                            Some(p) => p,
+                            None => continue,
+                        }
+                    } else {
+                        h.posting.label
+                    };
+                    hits.entry(h.posting.doc).or_default().insert(label);
+                }
+            }
+            None => {
+                let found = catalog
+                    .paths()
+                    .find(&snapshot, &scan.steps, only)
+                    .await
+                    .map_err(|e| storage_error(format!("path index: {e}")))?;
+                for p in found {
+                    if ids.contains(&p.doc) {
+                        hits.entry(p.doc).or_default().insert(p.label);
+                    }
+                }
+            }
+        }
+        let mut out: Vec<(String, Vec<OrdPath>)> = hits
+            .into_iter()
+            .filter_map(|(doc, labels)| {
+                by_id
+                    .get(&doc)
+                    .map(|p| ((*p).clone(), labels.into_iter().collect()))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        if matches!(scan.over, Over::Context) {
+            let labels = out.into_iter().flat_map(|(_, l)| l).collect();
+            got.context_scans.push((scan.id, labels));
+        } else {
+            got.scans.push((scan.id, out));
+        }
+    }
+
+    // Declared range indexes of the context document's collection.
+    let mut rewritten = None;
+    if let (Some((plan, values)), Some(path)) = (plan, &wanted.context)
+        && let (Some((coll, _)), Some(entry)) = (path.rsplit_once('/'), entries.get(path))
+    {
+        let indexes = catalog
+            .indexes(&snapshot, coll)
+            .await
+            .map_err(catalog_error)?;
+        let specs = keys::specs(&indexes);
+        let plan = use_range_indexes(plan, &specs);
+        for r in range_scans(&plan) {
+            let spec = &specs[r.index];
+            // A variable without a usable value leaves the scan to its
+            // fallback.
+            let (Some(lower), Some(upper)) = (
+                bound_values(r.lower, spec, values),
+                bound_values(r.upper, spec, values),
+            ) else {
+                continue;
+            };
+            let handle = catalog
+                .range_handle(&indexes[r.index])
+                .map_err(catalog_error)?;
+            let hits = match catalog
+                .ranges()
+                .range(
+                    &snapshot,
+                    &handle,
+                    std_bound(r.lower, &lower),
+                    std_bound(r.upper, &upper),
+                    Some(entry.id),
+                )
+                .await
+            {
+                Ok(hits) => hits,
+                // A bound with no key (NaN): walk instead.
+                Err(urdr_index::IndexError::Definition(_)) => continue,
+                Err(e) => return Err(storage_error(format!("range index: {e}"))),
+            };
+            got.context_scans
+                .push((r.id, hits.into_iter().map(|h| h.posting.label).collect()));
+        }
+        rewritten = Some(plan);
+    }
+
+    // The documents to read: the context document, the ones named, whole
+    // collections, and the scans' hits.
+    let mut needed: BTreeSet<String> = BTreeSet::new();
+    needed.extend(wanted.context.iter().cloned());
+    for (path, r) in &got.doc_results {
+        if r.is_ok() {
+            needed.insert(path.clone());
+        }
+    }
+    for c in &wanted.collections {
+        if let Some(Ok(paths)) = got.collections.get(c) {
+            needed.extend(paths.iter().cloned());
+        }
+    }
+    for (_, hits) in &got.scans {
+        needed.extend(hits.iter().map(|(p, _)| p.clone()));
+    }
+    // The context document is not counted, as before this read existed
+    // (decision 64 counts items, not the trees they live in); documents
+    // the functions bring in are, so a query over a big collection that
+    // no index narrows fails before it reads gigabytes.
+    let total: u64 = needed
+        .iter()
+        .filter(|p| wanted.context.as_ref() != Some(*p))
+        .filter_map(|p| entries.get(p))
+        .map(|e| e.size)
+        .sum();
+    if let Some(max) = memory
+        && total > max as u64
+    {
+        return Err(EngineError::new(
+            ErrorCode::LIMT0001,
+            format!(
+                "the documents this query reads in database {db:?} take {total} bytes, \
+                 over the query memory limit of {max} bytes; narrow the query so that \
+                 an index can answer it"
+            ),
+        ));
+    }
+    for path in needed {
+        let Some(e) = entries.get(&path) else {
+            continue;
+        };
+        let doc = catalog
+            .nodes()
+            .read(&snapshot, e.id)
+            .await
+            .map_err(|e| storage_error(e.to_string()))?
+            .ok_or_else(|| storage_error(format!("document {path:?} has no content")))?;
+        got.docs.insert(
+            path.clone(),
+            Arc::new(doc.with_document_uri(join(db, &path))),
+        );
+    }
+    Ok((got, rewritten))
+}
+
+/// What the query sees: the documents read, by database and path.
+#[derive(Debug, Default)]
+pub(crate) struct Available {
+    pub(crate) default: Option<Name>,
+    pub(crate) databases: BTreeMap<String, Got>,
+    /// Databases that could not be read, and why.
+    pub(crate) failed: BTreeMap<String, DynamicError>,
+}
+
+fn bad_uri(code: &'static str, uri: &str) -> DynamicError {
+    DynamicError::w3c(
+        code,
+        format!("{uri:?} does not name a database, collection or document"),
+        urdr_xq_plan::Span::default(),
+    )
+}
+
+fn not_read(uri: &str) -> DynamicError {
+    unavailable(format!(
+        "{uri:?} was not read before the query ran: name documents and collections \
+         with a string literal or an external variable"
+    ))
+}
+
+impl Available {
+    fn handle(&self, db: &str, path: &str) -> Option<NodeHandle> {
+        let doc = self.databases.get(db)?.docs.get(path)?;
+        let root = doc.root();
+        let tree: Arc<dyn TreeSource> = Arc::clone(doc) as Arc<dyn TreeSource>;
+        Some(NodeHandle::new(tree, root))
+    }
+
+    fn collection_paths(&self, uri: Option<&str>) -> Result<(String, &Vec<String>), DynamicError> {
+        let (db, path) = match uri {
+            Some(u) => parse_uri(u).ok_or_else(|| bad_uri("FODC0004", u))?,
+            None => self.default.clone().ok_or_else(|| {
+                unavailable("there is no default collection: the query has no context document")
+            })?,
+        };
+        if let Some(e) = self.failed.get(&db) {
+            return Err(e.clone());
+        }
+        let shown = uri.map_or_else(|| join(&db, &path), str::to_owned);
+        match self
+            .databases
+            .get(&db)
+            .and_then(|g| g.collections.get(&path))
+        {
+            Some(Ok(paths)) => Ok((db, paths)),
+            Some(Err(e)) => Err(e.clone()),
+            None => Err(not_read(&shown)),
+        }
+    }
+
+    /// The index results for the scans of the plan, if any.
+    pub(crate) fn scan_results(&self) -> HashMap<usize, Vec<NodeHandle>> {
+        let mut out: HashMap<usize, Vec<NodeHandle>> = HashMap::new();
+        for got in self.databases.values() {
+            for (id, hits) in &got.scans {
+                let nodes = out.entry(*id).or_default();
+                for (path, labels) in hits {
+                    let Some(doc) = got.docs.get(path) else {
+                        continue;
+                    };
+                    let tree: Arc<dyn TreeSource> = Arc::clone(doc) as Arc<dyn TreeSource>;
+                    nodes.extend(
+                        labels
+                            .iter()
+                            .filter_map(|l| doc.find(l))
+                            .map(|k| NodeHandle::new(Arc::clone(&tree), k)),
+                    );
+                }
+            }
+        }
+        for nodes in out.values_mut() {
+            nodes.sort();
+            nodes.dedup();
+        }
+        out
+    }
+}
+
+impl AvailableDocuments for Available {
+    fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
+        let (db, path) = parse_uri(uri)
+            .filter(|(_, p)| p.contains('/'))
+            .ok_or_else(|| bad_uri("FODC0005", uri))?;
+        if let Some(e) = self.failed.get(&db) {
+            return Err(e.clone());
+        }
+        match self
+            .databases
+            .get(&db)
+            .and_then(|g| g.doc_results.get(&path))
+        {
+            Some(Err(e)) => return Err(e.clone()),
+            Some(Ok(())) => {}
+            None => return Err(not_read(uri)),
+        }
+        self.handle(&db, &path).ok_or_else(|| not_read(uri))
+    }
+
+    fn collection(&self, uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
+        let (db, paths) = self.collection_paths(uri)?;
+        paths
+            .iter()
+            .map(|p| {
+                self.handle(&db, p)
+                    .ok_or_else(|| not_read(uri.unwrap_or("the default collection")))
+            })
+            .collect()
+    }
+
+    fn uri_collection(&self, uri: Option<&str>) -> Result<Vec<String>, DynamicError> {
+        let (db, paths) = self.collection_paths(uri)?;
+        Ok(paths.iter().map(|p| join(&db, p)).collect())
+    }
+}
+
+/// The error a document function raises for a database the query could
+/// not read: `FODC0002` whether it is missing or not readable, so the
+/// answer does not reveal database names (as `Session::collections`).
+pub(crate) fn database_error(db: &str, e: &EngineError) -> DynamicError {
+    unavailable(format!(
+        "database {db:?} does not exist, or you may not read it ({})",
+        e.code
+    ))
+}
+
+/// Index results: the context document's scans by tree, and the scans
+/// that start at a document function by number.
+#[derive(Debug)]
+pub(crate) struct Prefetched {
+    pub(crate) context: Option<ContextScans>,
+    pub(crate) sources: HashMap<usize, Vec<NodeHandle>>,
+}
+
+impl IndexResults for Prefetched {
+    fn scan(
+        &self,
+        id: usize,
+        root: &NodeHandle,
+    ) -> Option<Box<dyn Iterator<Item = NodeHandle> + '_>> {
+        let (tree, results, source) = self.context.as_ref()?;
+        if root.tree().tree_id() != *tree {
+            return None;
+        }
+        let keys = results.get(&id)?;
+        Some(Box::new(
+            keys.iter().map(|k| NodeHandle::new(Arc::clone(source), *k)),
+        ))
+    }
+
+    fn scan_source(&self, id: usize) -> Option<Box<dyn Iterator<Item = NodeHandle> + '_>> {
+        Some(Box::new(self.sources.get(&id)?.iter().cloned()))
+    }
+}

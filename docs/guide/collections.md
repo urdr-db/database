@@ -1,0 +1,81 @@
+# Searching collections
+
+A query can search one stored document, its *context document*, or many
+documents at once. This page is about the second: `collection()` and
+`doc()`.
+
+Think of a database as a bookcase, a collection as a shelf (with smaller
+shelves inside it) and a document as one book. A context document is one
+book open on the desk. `collection()` hands the query a whole shelf.
+
+## Naming documents and collections
+
+Names start with the database, then the path in it, separated by `/`
+(decision `collection-uris`, the same form as BaseX):
+
+| You write | You get |
+|-----------|---------|
+| `collection("dictdb/dict")` | every document in collection `dict` of database `dictdb`, **and in its sub-collections** |
+| `collection("dictdb")` | every document in the database |
+| `collection()` | the context document's collection (an error without a context document) |
+| `doc("dictdb/dict/a.xml")` | one document |
+| `uri-collection("dictdb/dict")` | the names of the documents, without reading them |
+| `doc-available("dictdb/dict/a.xml")` | whether `doc()` would find it |
+
+A leading or trailing `/` is allowed: `"/dictdb/dict/"` is the same
+collection. Documents come in path order: `dict/a.xml`, `dict/b.xml`,
+`dict/extra/x.xml`. A document's `document-uri` and the names
+`uri-collection` gives are in the same form, with a leading `/`, so
+`doc()` accepts them back. Only XML documents are included; binary
+resources are not.
+
+You only see what you may read: sub-collections you have no read grant on
+are left out, and a collection, document or database you may not read
+raises the same error as one that does not exist (`FODC0002`), so a query
+cannot discover names it should not see.
+
+**The name must be known before the query runs.** Write it as a string
+literal, or pass it as an external variable:
+
+```xquery
+declare variable $dict external;
+collection($dict)//entry[@search = "vesmir"]
+```
+
+A name built inside the query, such as `collection(concat("dict", "db"))`,
+raises `FODC0002`, because Urdr reads the documents before the query
+starts (it never pauses a running query to wait for the disk).
+
+## Which lookups stay fast
+
+Reading a 1 GB collection for every lookup would be slow, so Urdr checks
+its indexes first, the way you'd look a word up in a book's index before
+opening it, and then reads only the documents with hits (decision
+`collection-reads`). That happens when the query is a path from
+`collection(...)` or `doc(...)` made of child, attribute and `//` steps,
+and the last step's first condition compares a value:
+
+```xquery
+collection("dictdb/dict")//entry[@search = "vesmir"]
+collection("dictdb/dict")//subEntry[@search = $word]/..
+collection("dictdb/dict")//entry[starts-with(lemma, "vše")]
+collection("dictdb/dict")//lemma[. = "všemír"]
+```
+
+Comparisons are exact and case-sensitive today. Accent- and
+case-insensitive matching comes with the `fold` collation (decision
+`fold-collation`), next.
+
+Other queries still work, but read every document of the collection:
+`count(collection("dictdb/dict"))`, or a condition the indexes cannot
+answer such as `contains(@search, "r")`. If those documents would not fit
+in the query memory limit (`--max-query-memory`, 1 GiB by default), the
+query stops before reading with `urdr:LIMT0001`, and the message says so.
+`EXPLAIN` shows which kind you have: a fast lookup shows an `IndexScan`
+with `From` and `Value-index` lines.
+
+## Over the server
+
+All of this works in queries sent over the server, the HTTP API and the
+shell, with no context document needed. Clients that set a context
+document can still use `collection()` and `doc()` in the same query.

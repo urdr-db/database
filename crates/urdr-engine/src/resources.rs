@@ -15,15 +15,15 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use urdr_catalog::{CatalogError, CollectionSettings, DocumentKind};
 use urdr_index::{IndexError, RangeIndexDef};
 use urdr_io::PoolFs;
-use urdr_nodestore::{NodeStoreError, OrdPath, StoredDocument};
+use urdr_nodestore::{NodeStoreError, StoredDocument};
 use urdr_security::access::{AccessControl, AccessError, Action, Grant, Privilege};
 use urdr_txn::{Txn, TxnError};
-use urdr_xdm::{AtomicValue, NodeKey};
+use urdr_xdm::AtomicValue;
 use urdr_xq_plan::{
-    Op, OpKind, RangeBound, RangeIndexSpec, VarName, index_scans, operand_fits, range_scans,
-    use_range_indexes,
+    Op, OpKind, RangeBound, RangeIndexSpec, VarName, operand_fits, use_range_indexes,
 };
 
+use crate::available::{self, Available};
 use crate::error::{EngineError, ErrorCode};
 use crate::keys;
 use crate::names;
@@ -80,23 +80,9 @@ const IO_THREADS: usize = 4;
 /// [`names::directory`] never produces.
 pub(crate) const TEMP_PREFIX: &str = "~";
 
-/// The nodes found for each index scan of a plan, by scan number.
-pub(crate) type ScanResults = Vec<(usize, Vec<NodeKey>)>;
-
-/// A query's context document and its plan, rewritten for the declared
-/// indexes, with each scan's nodes.
-pub(crate) struct Prepared {
-    /// The plan to run.
-    pub(crate) plan: Op,
-    /// The context document.
-    pub(crate) doc: Arc<StoredDocument>,
-    /// The nodes of each scan that an index answered.
-    pub(crate) scans: ScanResults,
-}
-
 /// The values of a range bound, if each is a literal or a supplied
 /// variable that compares like its key field (decision 56).
-fn bound_values(
+pub(crate) fn bound_values(
     bound: &RangeBound,
     spec: &RangeIndexSpec,
     values: &HashMap<VarName, AtomicValue>,
@@ -134,7 +120,10 @@ fn copy_files(from: &Path, to: &Path) -> Result<(), EngineError> {
     Ok(())
 }
 
-fn std_bound<'a>(bound: &RangeBound, values: &'a [AtomicValue]) -> Bound<&'a [AtomicValue]> {
+pub(crate) fn std_bound<'a>(
+    bound: &RangeBound,
+    values: &'a [AtomicValue],
+) -> Bound<&'a [AtomicValue]> {
     match bound {
         RangeBound::Unbounded => Bound::Unbounded,
         RangeBound::Included(_) => Bound::Included(values),
@@ -195,7 +184,7 @@ pub(crate) fn io_error(what: &str, path: &Path, e: &std::io::Error) -> EngineErr
     storage_error(format!("cannot {what} {}: {e}", path.display()))
 }
 
-fn catalog_error(e: CatalogError) -> EngineError {
+pub(crate) fn catalog_error(e: CatalogError) -> EngineError {
     match e {
         CatalogError::NotFound(what) => {
             EngineError::new(ErrorCode::RES0001, format!("{what} not found"))
@@ -811,106 +800,85 @@ impl Resources {
         })
     }
 
-    /// Reads the context document of a query and prepares its plan, all
-    /// in one snapshot before the query runs (the maintainer's choice: the
-    /// evaluator never waits for storage). The plan is rewritten for the
-    /// collection's declared range indexes; then the path and range
-    /// indexes are read for each of its scans. `values` holds the external
-    /// variables bound to a single atomic value, for range bounds.
-    pub(crate) fn prepare_query(
+    /// Reads the documents a query needs and prepares its plan, before the
+    /// query runs (the maintainer's choice: the evaluator never waits for
+    /// storage): the context document, if any, and those that `fn:doc`,
+    /// `fn:collection` and `fn:uri-collection` name, through the indexes
+    /// where the plan allows (decisions `collection-uris` and
+    /// `collection-reads`). One snapshot per database. The plan is
+    /// rewritten for the context collection's declared range indexes.
+    /// `values` holds the external variables bound to a single atomic
+    /// value, for range bounds, value lookups and document names.
+    ///
+    /// Reading the context document needs read access to its collection,
+    /// as before; other documents the user may not read are simply not
+    /// available, and the function naming them raises `FODC0002`.
+    pub(crate) fn prepare(
         &self,
         user: &str,
-        database: &str,
-        path: &str,
+        context: Option<&crate::DocumentRef>,
         plan: Op,
         values: HashMap<VarName, AtomicValue>,
-    ) -> Result<Prepared, EngineError> {
-        let (collection, name) = split_document(path)?;
-        names::database(database)?;
-        self.check(
-            user,
-            &Action::Read {
-                database,
-                collection: &collection,
-            },
-        )?;
-        let path = path.to_owned();
-        self.call(database, move |ctx| {
-            Box::pin(async move {
-                let snapshot = ctx.db.snapshot();
-                let doc = ctx
-                    .catalog
-                    .read_xml(&snapshot, &collection, &name)
-                    .await
-                    .map_err(catalog_error)?
-                    .ok_or_else(|| not_found("document", &path))?;
-                let indexes = ctx
-                    .catalog
-                    .indexes(&snapshot, &collection)
-                    .await
-                    .map_err(catalog_error)?;
-                let specs = keys::specs(&indexes);
-                let plan = use_range_indexes(plan, &specs);
-                let label_to_key = |label: &OrdPath| {
-                    doc.find(label).ok_or_else(|| {
-                        storage_error(format!("index entry {label} is not in document {path:?}"))
-                    })
-                };
-                let mut scans = Vec::new();
-                for (id, index_path) in index_scans(&plan) {
-                    let steps = keys::index_steps(index_path);
-                    let postings = ctx
-                        .catalog
-                        .paths()
-                        .find(&snapshot, &steps, Some(doc.doc_id()))
-                        .await
-                        .map_err(|e| storage_error(format!("path index: {e}")))?;
-                    let keys = postings
-                        .iter()
-                        .map(|p| label_to_key(&p.label))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    scans.push((id, keys));
+        memory: Option<usize>,
+    ) -> Result<(Op, Available), EngineError> {
+        let context = match context {
+            Some(doc) => {
+                let (collection, _) = split_document(&doc.path)?;
+                names::database(&doc.database)?;
+                self.check(
+                    user,
+                    &Action::Read {
+                        database: &doc.database,
+                        collection: &collection,
+                    },
+                )?;
+                Some((doc.database.clone(), doc.path.clone()))
+            }
+            None => None,
+        };
+        let wanted = available::Plan::of(&plan, context.as_ref(), &values);
+        let mut out = Available {
+            default: wanted.default.clone(),
+            ..Available::default()
+        };
+        let mut plan = Some(plan);
+        let values = Arc::new(values);
+        for (db, mut w) in wanted.databases {
+            let is_context = w.context.is_some();
+            w.readable = match self.collections(user, &db) {
+                Ok(c) => c.into_iter().collect(),
+                Err(e) if !is_context => {
+                    out.failed
+                        .insert(db.clone(), available::database_error(&db, &e));
+                    continue;
                 }
-                for r in range_scans(&plan) {
-                    let spec = &specs[r.index];
-                    // A variable without a usable value leaves the scan to
-                    // its fallback.
-                    let (Some(lower), Some(upper)) = (
-                        bound_values(r.lower, spec, &values),
-                        bound_values(r.upper, spec, &values),
-                    ) else {
-                        continue;
-                    };
-                    let handle = ctx
-                        .catalog
-                        .range_handle(&indexes[r.index])
-                        .map_err(catalog_error)?;
-                    let hits = match ctx
-                        .catalog
-                        .ranges()
-                        .range(
-                            &snapshot,
-                            &handle,
-                            std_bound(r.lower, &lower),
-                            std_bound(r.upper, &upper),
-                            Some(doc.doc_id()),
-                        )
-                        .await
-                    {
-                        Ok(hits) => hits,
-                        // A bound with no key (NaN): walk instead.
-                        Err(IndexError::Definition(_)) => continue,
-                        Err(e) => return Err(storage_error(format!("range index: {e}"))),
-                    };
-                    let keys = hits
-                        .iter()
-                        .map(|h| label_to_key(&h.posting.label))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    scans.push((r.id, keys));
+                Err(e) => return Err(e),
+            };
+            let job_plan = if is_context { plan.take() } else { None };
+            let values = Arc::clone(&values);
+            let name = db.clone();
+            let result = self.call(&db, move |ctx| {
+                Box::pin(async move {
+                    let p = job_plan.map(|p| (p, &*values));
+                    available::read(ctx, &name, &w, memory, p).await
+                })
+            });
+            match result {
+                Ok((got, rewritten)) => {
+                    if let Some(p) = rewritten {
+                        plan = Some(p);
+                    }
+                    out.databases.insert(db, got);
                 }
-                Ok(Prepared { plan, doc, scans })
-            })
-        })
+                Err(e) if !is_context && e.code != ErrorCode::LIMT0001 => {
+                    out.failed
+                        .insert(db.clone(), available::database_error(&db, &e));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let plan = plan.ok_or_else(|| storage_error("the query plan was lost"))?;
+        Ok((plan, out))
     }
 
     /// Declares range index `name` on `collection` and builds it for the
