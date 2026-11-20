@@ -2678,6 +2678,7 @@ dependencies = [
  "num-traits",
  "urdr-collation",
  "urdr-xdm",
+ "urdr-xml-parse",
  "urdr-xq-syntax",
  "urdr-xsd-regex",
  "urdr-xsd-types",

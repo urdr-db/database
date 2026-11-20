@@ -11,7 +11,7 @@
 use urdr_xdm::{AtomicValue, Item, Sequence, XdmArray, XdmError, XdmMap, XdmResult};
 
 /// One character of a JSON string.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum JChar {
     /// A character, written as itself or as an escape.
     Char(char),
@@ -360,7 +360,7 @@ fn option_atom(m: &XdmMap, name: &str) -> XdmResult<Option<Vec<AtomicValue>>> {
         .transpose()
 }
 
-fn option_bool(m: &XdmMap, name: &str) -> XdmResult<Option<bool>> {
+pub(crate) fn option_bool(m: &XdmMap, name: &str) -> XdmResult<Option<bool>> {
     let Some(v) = option_atom(m, name)? else {
         return Ok(None);
     };
