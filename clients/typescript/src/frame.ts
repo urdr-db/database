@@ -74,6 +74,8 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.BUILD_VALUE_INDEXES]: v1.BuildValueIndexesSchema,
   [v1.FrameType.LIST_INDEXES]: v1.ListIndexesSchema,
   [v1.FrameType.INDEX_LIST]: v1.IndexListSchema,
+  [v1.FrameType.READ_SERVER_LOG]: v1.ReadServerLogSchema,
+  [v1.FrameType.SERVER_LOG]: v1.ServerLogSchema,
   [v1.FrameType.ERROR]: v1.ErrorSchema,
 } as const;
 

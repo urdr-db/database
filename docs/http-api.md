@@ -89,7 +89,9 @@ User input belongs in variables, never in the query text.
 
 The answer depends on `Accept`:
 
-- **JSON** (the default, `application/json`) is a JSON array with one member per result item, each serialized with the JSON output method: `["1"]`, `[1, "x", true]`. An element or document is a string of its XML until the direct mapping of decision `xml-to-json` arrives (P1-07).
+- **JSON** (the default, `application/json`) is a JSON array with one member per result item, each serialized with the JSON output method: `["1"]`, `[1, "x", true]`. An element or document is a plain JSON object (decision `xml-to-json`, mapping in [`docs/xml/serialization.md`](xml/serialization.md#xml-as-plain-json)): `<entry num="1"><lemma>dům</lemma></entry>` gives `{"entry": {"@num": "1", "lemma": "dům"}}`. Two query-string options change it:
+  - `?arrays=sense,example` makes elements with these names arrays even when one occurs alone, so a client can always read `entry.sense[0]`;
+  - `?json=w3c` gives each element or document as a string of its XML, as Serialization 3.1 describes; `?json=direct` is the default.
 - **XML** (`application/xml`) is one well-formed document, whatever the query returns. Each item is wrapped in an `item` element in the namespace `urn:urdr:results`. Its `kind` says what the item is. Atomic values also carry `type`.
 
   ```xml

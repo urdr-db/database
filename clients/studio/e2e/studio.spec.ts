@@ -1,5 +1,5 @@
 // Studio against a live server: log in, run a query, cancel a long one, show
-// an error at its span and switch themes (work package ST-03).
+// an error at its span, switch themes and keep no password (work package ST-03).
 import { expect, test, type Page } from "@playwright/test";
 import { PASSWORD } from "./server";
 
@@ -15,6 +15,8 @@ async function login(page: Page, password = PASSWORD) {
 
 /** Replaces the editor's text. */
 async function type(page: Page, query: string) {
+  // Studio opens on Home; the rail's Query button opens the workbench.
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Query", exact: true }).click();
   const editor = page.getByRole("textbox", { name: "Query" });
   await editor.click();
   await page.keyboard.press("ControlOrMeta+a");
@@ -44,7 +46,8 @@ test("logs in and runs a query with highlighted results", async ({ page }) => {
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect(items).toHaveCount(2);
   await expect(items.nth(1)).toHaveText("20");
-  await expect(page.getByRole("complementary", { name: "History" }).getByRole("button")).toHaveCount(2);
+  // (The other button in the panel is Clear.)
+  await expect(page.getByRole("complementary", { name: "History" }).getByRole("button", { name: /^(?!Clear$)/ })).toHaveCount(2);
 });
 
 test("shows the first items and loads the rest on request", async ({ page }) => {
@@ -114,4 +117,76 @@ test("switches themes and keeps the choice", async ({ page }) => {
   await expect(html).toHaveAttribute("data-theme", "dark");
   await page.emulateMedia({ colorScheme: "light" });
   await expect(html).toHaveAttribute("data-theme", "light");
+});
+
+test("never keeps a password in the browser's storage", async ({ page }) => {
+  // Studio 0.1.0 could save a password with a server; it is deleted on load.
+  await page.goto("./");
+  await page.evaluate((address) => {
+    const old = [{ name: "Old", address, user: "admin", password: "kept-in-plain-text", lastUsed: 1 }];
+    localStorage.setItem("urdr-studio.servers", JSON.stringify(old));
+  }, address());
+  await page.reload();
+  await expect(page.getByLabel("Password", { exact: true })).toHaveValue("");
+  await expect(page.getByText("Remember password")).toHaveCount(0);
+  const stored = () => page.evaluate(() => localStorage.getItem("urdr-studio.servers") ?? "");
+  expect(await stored()).not.toContain("kept-in-plain-text");
+  expect(JSON.parse(await stored())).toEqual([{ name: "Old", address: address(), user: "admin", color: "#0f6b55", lastUsed: 1 }]);
+
+  // Connecting saves the server again, still without the password.
+  await login(page);
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  expect(await stored()).not.toContain("password");
+});
+
+test("every server has a colour that marks the title bar", async ({ page }) => {
+  await page.goto("./");
+  await page.evaluate(() => localStorage.removeItem("urdr-studio.servers"));
+  await page.reload();
+  const colours = page.getByRole("radiogroup", { name: "Colour" }).getByRole("radio");
+  await expect(colours).toHaveCount(6);
+  // One is always picked.
+  await expect(page.getByRole("radio", { checked: true })).toHaveCount(1);
+  await page.getByRole("radio", { name: "Plum" }).click();
+  await expect(page.getByRole("radio", { name: "Plum" })).toBeChecked();
+  await page.getByLabel("Address").fill(address());
+  await page.getByLabel("User").fill("admin");
+  await page.getByLabel("Server label").fill("Test server");
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  const bar = page.locator(".titlebar");
+  await expect(bar.getByText("Urðr", { exact: true })).toBeVisible();
+  await expect(bar.getByText(address(), { exact: true })).toBeVisible();
+  await expect(bar.locator(".server-dot")).toHaveCSS("background-color", "rgb(138, 63, 160)");
+  // The logo goes home; it does not disconnect.
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
+  await page.getByRole("button", { name: "Home" }).click();
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  const saved = JSON.parse(await page.evaluate(() => localStorage.getItem("urdr-studio.servers") ?? "[]"));
+  expect(saved[0]).toMatchObject({ name: "Test server", color: "#8a3fa0" });
+});
+
+test("opens on Home, which leads to the next step", async ({ page }) => {
+  await page.goto("./");
+  await page.evaluate(() => localStorage.setItem("urdr-studio.history", JSON.stringify(["1 + 2"])));
+  await login(page);
+  await expect(page.getByRole("heading", { name: /^Good (morning|afternoon|evening), admin$/ })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Databases" })).toBeVisible();
+
+  // A recent query opens in a new tab of the workbench.
+  await page.getByRole("region", { name: "Recent queries" }).getByRole("button", { name: "1 + 2" }).click();
+  await expect(page.getByRole("textbox", { name: "Query" })).toContainText("1 + 2");
+
+  // The logo goes back Home; clearing the history there clears it everywhere.
+  await page.getByRole("button", { name: "Home" }).click();
+  await page.getByRole("button", { name: "Clear history" }).click();
+  await expect(page.getByRole("region", { name: "Recent queries" }).getByText("Queries you run appear here.")).toBeVisible();
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Query", exact: true }).click();
+  await expect(page.getByRole("complementary", { name: "History" }).getByText("Queries you run appear here.")).toBeVisible();
+
+  // New query opens an empty tab.
+  await page.getByRole("button", { name: "Home" }).click();
+  await page.getByRole("button", { name: "New query" }).click();
+  await expect(page.getByRole("textbox", { name: "Query" })).toHaveText("");
 });

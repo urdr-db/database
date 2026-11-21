@@ -40,11 +40,20 @@
 //! it, because returning attribute values as JSON is the common case for
 //! an XML database (maintainer's decision, slice 1 of Phase 1);
 //! `fn:serialize` follows the specification.
+//!
+//! With [`Params::json_nodes`] set to [`JsonNodes::Direct`], the JSON
+//! method writes elements and documents as plain JSON objects (decision
+//! `xml-to-json`) instead of a string holding their XML:
+//! `<entry n="1"><form>dům</form></entry>` becomes
+//! `{"entry":{"@n":"1","form":"dům"}}`. Repeated elements become arrays,
+//! and mixed content keeps `"#text"` (the whole text) and `"#content"`
+//! (the parts in order). Server results use it; `fn:serialize` does not.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 mod adaptive;
 mod canonical;
+mod direct;
 mod events;
 mod json;
 mod markup;
@@ -54,8 +63,8 @@ mod params;
 pub use canonical::canonical;
 pub use events::write_events;
 pub use params::{
-    ElementName, Method, NormalizationForm, OUTPUT_NAMESPACE, PARAMETER_NAMES, Params,
-    is_parameter_document,
+    ElementName, JsonNodes, Method, NormalizationForm, OUTPUT_NAMESPACE, PARAMETER_NAMES, Params,
+    URDR_SERIALIZATION_NAMESPACE, is_parameter_document,
 };
 pub use urdr_xdm::{XdmError, XdmResult};
 

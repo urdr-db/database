@@ -31,6 +31,9 @@
 //! of `ft:search` on such paths ([`OpKind::FullTextScan`], FT-03);
 //! [`fulltext_scans`] lists them.
 //!
+//! [`check_static_types`] applies the optional static typing feature: it
+//! infers static types and raises type errors pessimistically.
+//!
 //! [`explain`] writes a plan as indented text.
 //!
 //! Lowering covers paths, comparisons, variables (global and local), FLWOR
@@ -48,6 +51,7 @@ mod fulltext;
 mod index;
 mod lower;
 mod range;
+mod typecheck;
 mod types;
 mod visit;
 
@@ -67,6 +71,7 @@ pub use range::{
     KeyKind, RangeBound, RangeField, RangeIndexSpec, RangeScanRef, operand_fits, range_scans,
     same_expression, use_range_indexes,
 };
+pub use typecheck::check_static_types;
 pub use types::{any_sequence, empty_sequence, is_item_subtype, is_subtype, parse_seq_type};
 pub use urdr_xq_functions::ops::ArithOp;
 pub use urdr_xq_syntax::Span;
@@ -96,6 +101,8 @@ pub enum Axis {
     PrecedingSibling,
     Preceding,
     AncestorOrSelf,
+    /// The namespace axis (XPath only): an element's namespace nodes.
+    Namespace,
 }
 
 impl Axis {
@@ -115,6 +122,7 @@ impl Axis {
             Axis::PrecedingSibling => "preceding-sibling",
             Axis::Preceding => "preceding",
             Axis::AncestorOrSelf => "ancestor-or-self",
+            Axis::Namespace => "namespace",
         }
     }
 
@@ -133,13 +141,14 @@ impl Axis {
     }
 
     /// The node kind a name test on this axis matches: attributes on the
-    /// attribute axis, elements elsewhere.
+    /// attribute axis, namespace nodes on the namespace axis, elements
+    /// elsewhere.
     #[must_use]
     pub fn principal_kind(self) -> NodeKind {
-        if self == Axis::Attribute {
-            NodeKind::Attribute
-        } else {
-            NodeKind::Element
+        match self {
+            Axis::Attribute => NodeKind::Attribute,
+            Axis::Namespace => NodeKind::Namespace,
+            _ => NodeKind::Element,
         }
     }
 }

@@ -128,6 +128,13 @@ pub(crate) fn encode(prefix: &[u8], postings: &[Posting]) -> Vec<(Vec<u8>, Vec<u
 /// Calls `f` with each (document, unit, positions) of a shared record's
 /// value, in order.
 pub(crate) fn decode(v: &[u8], mut f: impl FnMut(u64, u32, Vec<u32>)) -> Result<()> {
+    decode_each(v, |d, u, ps| f(d, u, ps.to_vec()))
+}
+
+/// Calls `f` with each (document, unit, positions) of a shared record's
+/// value, in order, the positions borrowed.
+pub(crate) fn decode_each(v: &[u8], mut f: impl FnMut(u64, u32, &[u32])) -> Result<()> {
+    let mut ps = Vec::with_capacity(PIECE);
     let mut at = 0;
     let mut doc: Option<u64> = None;
     while at < v.len() {
@@ -146,7 +153,7 @@ pub(crate) fn decode(v: &[u8], mut f: impl FnMut(u64, u32, Vec<u32>)) -> Result<
                 .checked_add(varint(v, &mut at)? as u32)
                 .ok_or_else(|| corrupt("shared full-text record has a bad unit"))?;
             let count = varint(v, &mut at)?;
-            let mut ps = Vec::with_capacity(count.min(PIECE));
+            ps.clear();
             let mut p = 0u32;
             for _ in 0..count {
                 p = p
@@ -154,7 +161,7 @@ pub(crate) fn decode(v: &[u8], mut f: impl FnMut(u64, u32, Vec<u32>)) -> Result<
                     .ok_or_else(|| corrupt("full-text position overflows"))?;
                 ps.push(p);
             }
-            f(d, unit, ps);
+            f(d, unit, &ps);
         }
     }
     Ok(())

@@ -233,11 +233,14 @@ fn grade_execution(
             Err(_) => Ok(()),
         }),
         XsltAssertion::Error(code) => Ok(match execution {
-            Execution::Error { code: actual, .. } => {
+            Execution::Error {
+                code: actual,
+                message,
+            } => {
                 if error_matches(code, actual) {
                     Ok(())
                 } else {
-                    Err(format!("expected error {code}, got {actual}"))
+                    Err(format!("expected error {code}, got {message}"))
                 }
             }
             Execution::Value(_) => Err(format!("expected error {code}, got a result")),
@@ -394,6 +397,7 @@ pub fn run_xslt_catalog(
             .map(|c| {
                 if options.budget.is_some_and(|b| started.elapsed() > b) {
                     return CaseResult {
+                        spec: None,
                         name: c.name.clone(),
                         outcome: Outcome::Error("the time budget of the run was spent".into()),
                     };
@@ -405,6 +409,7 @@ pub fn run_xslt_catalog(
                     eprintln!("slow: {} took {:.1} s", c.name, took.as_secs_f64());
                 }
                 CaseResult {
+                    spec: None,
                     name: c.name.clone(),
                     outcome,
                 }

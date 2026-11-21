@@ -147,6 +147,17 @@ lists those calls for the host. How names map to stored documents is in
 [`../guide/collections.md`](../guide/collections.md) (decision
 `collection-uris`).
 
+To know which documents a collection holds, the engine lists them in the
+catalog. Each database keeps those lists from query to query, so a lookup
+in a collection of thousands of documents does not list them all each
+time. A list is kept with the commit timestamp of the snapshot it was read
+in and is dropped once a commit makes a newer snapshot: snapshots with the
+same timestamp see the same documents, so every query still sees exactly
+what its snapshot holds. A user who may read fewer sub-collections gets a
+list of their own. Whether a collection's value index may be used is read
+with each query, because building a deferred index changes it without a
+commit.
+
 The evaluator itself knows nothing of storage: `fn:doc`,
 `fn:doc-available`, `fn:collection` and `fn:uri-collection` ask the
 `AvailableDocuments` the host put in the dynamic context, which answers
@@ -821,6 +832,19 @@ query such as `let $x := 1 to 3000000000 return count($x)` stops with
 `urdr:LIMT0001` instead of exhausting memory. `count`, `exists`, `empty`,
 `head` and `subsequence` read their first argument as a stream and need no
 memory for it.
+
+The namespace axis (XPath only; XQuery has none) gives an element's
+namespace nodes: one for each in-scope namespace, plus `xml`, ordered by
+prefix. Trees do not store namespace nodes, so
+`NodeHandle::namespace_nodes` makes them on demand in a small tree of
+their own that points back to the element. Identity and order still
+follow the data model. Two namespace nodes made for the same element and
+prefix are the same node (`is`, duplicates removal and `fn:generate-id`
+agree), the element is their parent, and they sort after the element and
+before its attributes and children. The default namespace's node has no
+name: `namespace::*` matches it, `namespace::Q{}*` does not. The
+`ancestor`, `following` and `preceding` axes from a namespace node go
+through its element.
 
 Navigation calls `TreeSource` methods, which never wait for storage: a
 stored document is opened (asynchronously) before the query runs, and the

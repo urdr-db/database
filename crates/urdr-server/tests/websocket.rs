@@ -62,6 +62,7 @@ async fn start_with(web: Web) -> TestServer {
         },
         http: None,
         web,
+        log: Default::default(),
     };
     let server = Server::bind("127.0.0.1:0".parse().unwrap(), config, shared)
         .await

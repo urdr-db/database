@@ -156,7 +156,20 @@ pub enum TokenKind {
 impl TokenKind {
     /// The language version the token first appears in.
     pub fn since(self) -> Version {
-        Version::V3_1
+        match self {
+            TokenKind::BarBar
+            | TokenKind::Bang
+            | TokenKind::Hash
+            | TokenKind::Percent
+            | TokenKind::UriQualifiedName
+            | TokenKind::UriWildcard => Version::V3_0,
+            TokenKind::Arrow
+            | TokenKind::StringConstructorOpen
+            | TokenKind::StringConstructorClose
+            | TokenKind::InterpolationOpen
+            | TokenKind::InterpolationClose => Version::V3_1,
+            _ => Version::V1_0,
+        }
     }
 }
 

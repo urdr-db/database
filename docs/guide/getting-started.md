@@ -99,12 +99,12 @@ Not every feature is reachable from every one of these yet; see
 ## Loading data
 
 ```sh
-URDR_PASSWORD=... urdr import --ca urdr-data/tls/server.crt ./dictionary dict haller
+URDR_PASSWORD=... urdr import --ca urdr-data/tls/server.crt ./letters library letters
 ```
 
-This stores every `.xml` file under `./dictionary` in database `dict`,
-collection `haller`; sub-folders become sub-collections. The database must
-exist first (`\create-database dict` in the shell); the collection is
+This stores every `.xml` file under `./letters` in database `library`,
+collection `letters`; sub-folders become sub-collections. The database must
+exist first (`\create-database library` in the shell); the collection is
 created when missing. Importing the same folder
 again replaces changed documents. Details:
 [`docs/shell.md`](../shell.md#importing-files). For a worked example, see

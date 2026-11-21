@@ -134,6 +134,10 @@ pub enum Message {
     ListIndexes(v1::ListIndexes),
     /// `FRAME_TYPE_INDEX_LIST`
     IndexList(v1::IndexList),
+    /// `FRAME_TYPE_READ_SERVER_LOG`
+    ReadServerLog(v1::ReadServerLog),
+    /// `FRAME_TYPE_SERVER_LOG`
+    ServerLog(v1::ServerLog),
     /// `FRAME_TYPE_BACKUP_DATABASE`
     BackupDatabase(v1::BackupDatabase),
     /// `FRAME_TYPE_DATABASE_BACKED_UP`
@@ -202,6 +206,8 @@ impl Message {
             Message::Privileges(_) => FrameType::Privileges,
             Message::ListIndexes(_) => FrameType::ListIndexes,
             Message::IndexList(_) => FrameType::IndexList,
+            Message::ReadServerLog(_) => FrameType::ReadServerLog,
+            Message::ServerLog(_) => FrameType::ServerLog,
             Message::BackupDatabase(_) => FrameType::BackupDatabase,
             Message::DatabaseBackedUp(_) => FrameType::DatabaseBackedUp,
             Message::ListBackups(_) => FrameType::ListBackups,
@@ -263,6 +269,8 @@ impl Message {
             Message::Privileges(m) => m.encode_raw(buf),
             Message::ListIndexes(m) => m.encode_raw(buf),
             Message::IndexList(m) => m.encode_raw(buf),
+            Message::ReadServerLog(m) => m.encode_raw(buf),
+            Message::ServerLog(m) => m.encode_raw(buf),
             Message::BackupDatabase(m) => m.encode_raw(buf),
             Message::DatabaseBackedUp(m) => m.encode_raw(buf),
             Message::ListBackups(m) => m.encode_raw(buf),
@@ -322,6 +330,8 @@ impl Message {
             Message::Privileges(m) => m.encoded_len(),
             Message::ListIndexes(m) => m.encoded_len(),
             Message::IndexList(m) => m.encoded_len(),
+            Message::ReadServerLog(m) => m.encoded_len(),
+            Message::ServerLog(m) => m.encoded_len(),
             Message::BackupDatabase(m) => m.encoded_len(),
             Message::DatabaseBackedUp(m) => m.encoded_len(),
             Message::ListBackups(m) => m.encoded_len(),
@@ -449,6 +459,12 @@ impl Message {
             }
             FrameType::IndexList => {
                 Message::IndexList(v1::IndexList::decode(payload).map_err(bad)?)
+            }
+            FrameType::ReadServerLog => {
+                Message::ReadServerLog(v1::ReadServerLog::decode(payload).map_err(bad)?)
+            }
+            FrameType::ServerLog => {
+                Message::ServerLog(v1::ServerLog::decode(payload).map_err(bad)?)
             }
             FrameType::BackupDatabase => {
                 Message::BackupDatabase(v1::BackupDatabase::decode(payload).map_err(bad)?)

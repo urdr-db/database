@@ -20,6 +20,7 @@ pub mod backend;
 pub mod config;
 pub mod connection;
 pub mod datadir;
+pub mod log;
 pub mod tls;
 pub mod web;
 pub mod websocket;
@@ -134,7 +135,7 @@ impl<B: Backend> Server<B> {
                     Ok(_) => ChannelBinding::TlsExporter(exporter.to_vec()),
                     Err(_) => ChannelBinding::None,
                 };
-                connection::serve_connection(stream, binding, shared).await;
+                connection::serve_connection(stream, binding, Some(peer.ip()), shared).await;
             });
         }
     }

@@ -18,6 +18,9 @@ pub struct Counts {
     pub error: usize,
     /// Not applicable.
     pub not_applicable: usize,
+    /// Of the applicable cases, those written only for earlier versions of
+    /// the language and run in one of them.
+    pub older: usize,
 }
 
 impl Counts {
@@ -26,6 +29,9 @@ impl Counts {
     pub fn of(set: &SetResult) -> Counts {
         let mut c = Counts::default();
         for case in &set.cases {
+            if case.spec.is_some() && !matches!(case.outcome, Outcome::NotApplicable(_)) {
+                c.older += 1;
+            }
             match case.outcome {
                 Outcome::Pass => c.pass += 1,
                 Outcome::Fail(_) => c.fail += 1,
@@ -58,6 +64,7 @@ impl Counts {
         self.fail += o.fail;
         self.error += o.error;
         self.not_applicable += o.not_applicable;
+        self.older += o.older;
     }
 }
 
@@ -175,10 +182,12 @@ fn set_html(suite: &str, run: &RunInfo, set: &SetResult, counts: Counts, detail:
             Outcome::Error(r) => ("error", r.as_str()),
             Outcome::NotApplicable(r) => ("na", r.as_str()),
         };
+        let version = case.spec.map(|s| format!(" ({s})")).unwrap_or_default();
         let _ = write!(
             out,
-            "<tr><td>{}</td><td class={class}>{}</td><td>{}</td></tr>",
+            "<tr><td>{}{}</td><td class={class}>{}</td><td>{}</td></tr>",
             esc(&case.name),
+            esc(&version),
             case.outcome.label(),
             esc(reason)
         );
@@ -259,6 +268,13 @@ pub fn write_suite_reports(
         &format!("{suite} conformance report"),
         run,
     );
+    if totals.older > 0 {
+        let _ = write!(
+            html,
+            "<p>{} of the applicable test cases are written only for earlier versions of the language; each ran in the newest of those versions it is written for, which its test set report names.</p>",
+            totals.older
+        );
+    }
     let _ = write!(
         html,
         "<table><tr><th>Test set</th>{COUNT_HEADS}</tr><tr><th>All</th>{}</tr>",

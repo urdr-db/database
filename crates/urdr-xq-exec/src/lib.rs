@@ -21,6 +21,7 @@
 #![deny(missing_docs)]
 
 mod axis;
+mod compat;
 mod construct;
 mod documents;
 mod eval;
@@ -228,6 +229,20 @@ pub struct DynamicContext {
     /// control characters, and `fn:parse-xml` reads documents that declare
     /// XML 1.1 by the 1.1 rules. Pair it with the static context's `xml11`.
     pub xml11: bool,
+    /// The language version the query was compiled for: before 3.1 a few
+    /// functions and casts follow their older rules (`fn:error#1` and
+    /// `fn:string-join` take the older argument types, `fn:format-number`
+    /// knows no exponents, and version 1.0 casts to `xs:QName` only string
+    /// literals). Pair it with the static context's `version`.
+    pub version: urdr_xq_syntax::Version,
+    /// Run in XPath 1.0 compatibility mode, as XSLT 1.0 stylesheets do
+    /// (XPath 3.1, sections 3.1.5.2, 3.5 and 3.7.2): a built-in function
+    /// given several items where it expects one takes the first, an
+    /// argument where a string or a number is expected goes through
+    /// `fn:string` or `fn:number`, arithmetic converts its operands to
+    /// numbers (an empty operand gives `NaN`), and general comparisons
+    /// follow the XPath 1.0 conversions. Off by default.
+    pub xpath1_compatibility: bool,
 }
 
 /// Library modules a host offers to `fn:load-xquery-module`.

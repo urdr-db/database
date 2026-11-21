@@ -13,6 +13,7 @@ pub mod analysis;
 mod build;
 mod def;
 mod index;
+mod postings;
 mod shared;
 mod unit;
 

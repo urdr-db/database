@@ -128,6 +128,13 @@ when any of their search forms does, so a Latin `caelum` in the query also
 finds `celum` written in Latin text. Words longer than 100 bytes
 (`MAX_TERM`) are cut, the same way when indexed and when searched.
 
+Each word's postings are read into two flat lists, its units in order
+and all their positions, not into a list per unit: a common word such as
+Czech `a` is in close to a million units of the 1 GB dictionary. A phrase
+walks the units of its rarest word and seeks each other word's list
+forward to the same unit (a step that doubles, then a binary search), so
+a rare word next to a common one costs little more than the rare word.
+
 **Ranking.** Hits come best first by BM25, the usual ranking of search
 engines: a word counts more when it occurs more often in the unit (with
 diminishing returns), less when the unit is long, and more when few units

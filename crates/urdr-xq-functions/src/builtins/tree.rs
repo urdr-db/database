@@ -165,6 +165,12 @@ fn step(node: &NodeHandle, parent: &NodeHandle) -> String {
 /// `fn:generate-id`: a name that is the same for the same node and
 /// different for different nodes, made of ASCII letters and digits.
 fn generate_id(node: &NodeHandle) -> String {
+    // A namespace node is identified by its element and prefix (the prefix
+    // in hexadecimal UTF-8), as node identity is.
+    if let Some((element, prefix)) = node.namespace_owner() {
+        let hex: String = prefix.bytes().map(|b| format!("{b:02x}")).collect();
+        return format!("{}x{hex}", generate_id(element));
+    }
     format!("d{}n{}", node.tree().tree_id().get(), node.key().0)
 }
 

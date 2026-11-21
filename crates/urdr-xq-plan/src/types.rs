@@ -297,7 +297,7 @@ fn optional(t: &SeqType) -> SeqType {
     }
 }
 
-fn kind_of(t: &NodeTest) -> Option<NodeKind> {
+pub(crate) fn kind_of(t: &NodeTest) -> Option<NodeKind> {
     match t {
         NodeTest::AnyKind => None,
         NodeTest::Kind(k) | NodeTest::Name { kind: k, .. } => Some(*k),

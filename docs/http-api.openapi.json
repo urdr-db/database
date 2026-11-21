@@ -490,6 +490,31 @@
       "post": {
         "operationId": "query",
         "summary": "Run an XQuery or XPath query",
+        "parameters": [
+          {
+            "name": "json",
+            "in": "query",
+            "required": false,
+            "description": "How JSON results write elements and documents: `direct` (the default) as plain JSON objects (decision `xml-to-json`), `w3c` as a string of their XML.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "direct",
+                "w3c"
+              ],
+              "default": "direct"
+            }
+          },
+          {
+            "name": "arrays",
+            "in": "query",
+            "required": false,
+            "description": "Element names, separated by commas, that JSON results always write as arrays, even when one occurs alone.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {

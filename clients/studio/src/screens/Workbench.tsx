@@ -1,34 +1,43 @@
 // The query workbench (work package ST-03): query tabs over one CodeMirror
 // view, quiet pickers for context, output and timeout, streamed results with
-// Load all and Cancel, the plan, and errors marked at their span.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+// Load all and Cancel, the plan, and errors marked at their span. Each tab
+// keeps its last results and its last plan until it is closed, and is named
+// from its query until the user renames it (double-click the tab).
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { UrdrError, type OutputMethod, type QueryOptions, type ResultItem, type SourceSpan } from "@urdr/client";
 import { Icon } from "../components/Icon";
+import { useContextMenu } from "../components/Menu";
+import { PlanLegend, PlanTree } from "../components/PlanTree";
+import { Select } from "../components/Select";
+import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
 import { highlighted, type CodeKind } from "../editor/highlight";
-import { loadHistory, loadTabs, pushHistory, saveTabs, type StoredTab } from "../lib/storage";
+import { useDismiss } from "../lib/dismiss";
+import { EDITOR, EXPLORER, useStoredSize } from "../lib/layout";
+import { clearHistory, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type StoredTab } from "../lib/storage";
+import { tabName } from "../lib/tabname";
 
 /** Items shown before the user asks for all of them. */
 export const FIRST_ITEMS = 100;
 
-const OUTPUTS: [OutputMethod | "auto", string][] = [
-  ["auto", "Auto"],
-  ["xml", "XML"],
-  ["json", "JSON"],
-  ["adaptive", "Adaptive"],
-  ["text", "Text"],
-  ["html", "HTML"],
-  ["xhtml", "XHTML"],
+const OUTPUTS: { value: OutputMethod | "auto"; label: string }[] = [
+  { value: "auto", label: "Auto" },
+  { value: "xml", label: "XML" },
+  { value: "json", label: "JSON" },
+  { value: "adaptive", label: "Adaptive" },
+  { value: "text", label: "Text" },
+  { value: "html", label: "HTML" },
+  { value: "xhtml", label: "XHTML" },
 ];
 
-const TIMEOUTS: [number, string][] = [
-  [0, "None"],
-  [5_000, "5 s"],
-  [30_000, "30 s"],
-  [120_000, "2 min"],
-  [600_000, "10 min"],
+const TIMEOUTS: { value: number; label: string }[] = [
+  { value: 0, label: "None" },
+  { value: 5_000, label: "5 s" },
+  { value: 30_000, label: "30 s" },
+  { value: 120_000, label: "2 min" },
+  { value: 600_000, label: "10 min" },
 ];
 
 interface Item {
@@ -43,22 +52,32 @@ interface Message {
   span?: SourceSpan;
 }
 
+type Status = "idle" | "running" | "done" | "failed" | "cancelled";
+
+/** The last run of the query: its items. */
 interface Run {
-  status: "idle" | "running" | "done" | "failed" | "cancelled";
-  mode: "run" | "explain";
+  status: Status;
   items: Item[];
-  plan?: string;
   elapsedMs?: number;
   showAll: boolean;
 }
 
+/** The last explanation of the query: its plan. */
+interface Explained {
+  status: Status;
+  plan?: string;
+  elapsedMs?: number;
+}
+
 interface Tab extends Omit<StoredTab, "text"> {
   run: Run;
+  explained: Explained;
   view: "results" | "plan" | "messages";
   messages: Message[];
 }
 
-const IDLE: Run = { status: "idle", mode: "run", items: [], showAll: false };
+const IDLE: Run = { status: "idle", items: [], showAll: false };
+const UNEXPLAINED: Explained = { status: "idle" };
 
 function itemKind(item: ResultItem, output: OutputMethod | "auto"): CodeKind {
   if (output === "json" || output === "text" || output === "adaptive") return "plain";
@@ -80,9 +99,10 @@ function spanText(s: SourceSpan): string {
   return `line ${s.startLine}, column ${s.startColumn}`;
 }
 
-/** A query to open in a new tab, such as "Query this collection" asks for. */
+/** A query to open in a new tab, such as "Query this collection" asks for;
+ * without text, a context document for the current tab. */
 export interface OpenRequest {
-  text: string;
+  text?: string;
   context: StoredTab["context"];
   /** Changes with every request. */
   n: number;
@@ -106,12 +126,19 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
   const [tabs, setTabs] = useState<Tab[]>(() =>
     loadTabs().map((t) => {
       states.current.set(t.id, newState(t.text, extensions));
-      return { ...t, run: IDLE, view: "results" as const, messages: [] };
+      return { ...t, run: IDLE, explained: UNEXPLAINED, view: "results" as const, messages: [] };
     }),
   );
   const [activeId, setActiveId] = useState(tabs[0]!.id);
   const [history, setHistory] = useState(loadHistory);
+  useEffect(() => onHistory(setHistory), []);
   const [contextOpen, setContextOpen] = useState(false);
+  const [renaming, setRenaming] = useState<number>();
+  const [planAsText, setPlanAsText] = useState(false);
+  const [explorerWidth, setExplorerWidth] = useStoredSize("explorer", EXPLORER);
+  const [editorHeight, setEditorHeight] = useStoredSize("editor", EDITOR);
+  const contextMenu = useContextMenu();
+  const contextButton = useRef<HTMLButtonElement>(null);
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0]!;
   const [editorState, setEditorState] = useState(() => states.current.get(active.id)!);
 
@@ -125,9 +152,10 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
     window.clearTimeout(persist.current);
     persist.current = window.setTimeout(() => {
       saveTabs(
-        list.map(({ id, title, context, output, timeoutMs }) => ({
+        list.map(({ id, title, named, context, output, timeoutMs }) => ({
           id,
           title,
+          named,
           context,
           output,
           timeoutMs,
@@ -161,6 +189,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
         output: active.output,
         timeoutMs: active.timeoutMs,
         run: IDLE,
+        explained: UNEXPLAINED,
         view: "results",
         messages: [],
       },
@@ -173,7 +202,8 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
   useEffect(() => {
     if (open && open.n !== opened.current) {
       opened.current = open.n;
-      addTab(open.text, open.context);
+      if (open.text === undefined) patch(active.id, () => ({ context: open.context }));
+      else addTab(open.text, open.context);
     }
     // addTab reads the current tabs; only a new request should run this.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -184,7 +214,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
     if (tabs.length === 1) {
       // The last tab is emptied, not closed.
       states.current.set(id, newState("", extensions));
-      patch(id, () => ({ run: IDLE, messages: [] }));
+      patch(id, () => ({ run: IDLE, explained: UNEXPLAINED, messages: [] }));
       setEditorState(states.current.get(id)!);
       return;
     }
@@ -199,6 +229,20 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
     }
   };
 
+  const closeOthers = (id: number) => {
+    if (view.current) states.current.set(activeId, view.current.state);
+    for (const t of tabs) {
+      if (t.id === id) continue;
+      aborts.current.get(t.id)?.abort();
+      states.current.delete(t.id);
+    }
+    setTabs((all) => all.filter((t) => t.id === id));
+    setActiveId(id);
+    setEditorState(states.current.get(id)!);
+  };
+
+  const tabText = (id: number) => (id === activeId && view.current ? view.current.state : states.current.get(id))?.doc.toString() ?? "";
+
   const execute = async (mode: "run" | "explain") => {
     const tab = active;
     const id = tab.id;
@@ -212,14 +256,16 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
     if (tab.output !== "auto") options.output = tab.output;
     if (tab.timeoutMs > 0) options.timeoutMs = tab.timeoutMs;
     setHistory(pushHistory(text));
-    patch(id, () => ({ run: { ...IDLE, status: "running", mode }, view: mode === "explain" ? "plan" : "results" }));
+    const title = tab.named ? tab.title : tabName(text) || tab.title;
+    if (mode === "explain") patch(id, () => ({ title, explained: { status: "running" }, view: "plan" }));
+    else patch(id, () => ({ title, run: { ...IDLE, status: "running" }, view: "results" }));
     onStatus(mode === "explain" ? "Explaining…" : "Running…");
     const started = performance.now();
     try {
       if (mode === "explain") {
         const plan = await client.explain(text, options);
         const elapsedMs = performance.now() - started;
-        patch(id, (t) => ({ run: { ...t.run, status: "done", plan, elapsedMs } }));
+        patch(id, () => ({ explained: { status: "done", plan, elapsedMs } }));
         onStatus(`Plan in ${formatMs(elapsedMs)}`);
       } else {
         // Items arrive in bursts; the list is redrawn once per frame.
@@ -244,7 +290,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
       const elapsedMs = performance.now() - started;
       if (abort.signal.aborted) {
         patch(id, (t) => ({
-          run: { ...t.run, status: "cancelled", elapsedMs },
+          ...(mode === "explain" ? { explained: { status: "cancelled", elapsedMs } } : { run: { ...t.run, status: "cancelled", elapsedMs } }),
           messages: [{ kind: "info", text: `Cancelled after ${formatMs(elapsedMs)}.` }, ...t.messages],
         }));
         onStatus("Cancelled");
@@ -255,7 +301,11 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
         err instanceof UrdrError
           ? { kind: "error", code: err.code, text: err.message.replace(`${err.code}: `, ""), span: err.span }
           : { kind: "error", text: err.message };
-      patch(id, (t) => ({ run: { ...t.run, status: "failed", elapsedMs }, view: "messages", messages: [m, ...t.messages] }));
+      patch(id, (t) => ({
+        ...(mode === "explain" ? { explained: { status: "failed", elapsedMs } } : { run: { ...t.run, status: "failed", elapsedMs } }),
+        view: "messages",
+        messages: [m, ...t.messages],
+      }));
       onStatus(m.code ? `Failed: ${m.code}` : "Failed");
       if (m.span && view.current && !m.span.moduleUri) showError(view.current, m.span, m.text);
       if (err.name === "ConnectionClosedError" || (err instanceof UrdrError && err.fatal)) onDisconnected();
@@ -282,9 +332,22 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
   });
 
   const run = active.run;
-  const running = run.status === "running";
+  const explained = active.explained;
+  const running = run.status === "running" || explained.status === "running";
   const shown = run.showAll ? run.items : run.items.slice(0, FIRST_ITEMS);
-  const resultText = () => run.items.map((i) => i.text).join("\n");
+  // Several JSON items are one JSON array, as the HTTP API answers them, so
+  // a copied or downloaded result is valid JSON.
+  const resultText = () => {
+    const texts = run.items.map((i) => i.text);
+    return active.output === "json" && texts.length > 1 ? `[\n${texts.join(",\n")}\n]` : texts.join("\n");
+  };
+
+  const rename = (id: number, value: string) => {
+    setRenaming(undefined);
+    const name = value.trim();
+    if (name) patch(id, () => ({ title: name, named: true }));
+    else patch(id, (t) => ({ title: tabName(states.current.get(id)?.doc.toString() ?? "") || t.title, named: false }));
+  };
   const download = () => {
     const ext = active.output === "json" ? "json" : active.output === "text" ? "txt" : active.output.startsWith("x") || active.output === "auto" ? "xml" : active.output;
     const url = URL.createObjectURL(new Blob([resultText()], { type: "text/plain" }));
@@ -295,14 +358,33 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
 
   return (
     <>
-      <aside className="panel explorer" aria-label="History">
+      <aside className="panel explorer" aria-label="History" style={{ flexBasis: explorerWidth }}>
         <div className="head label">
           <span>History</span>
+          {history.length > 0 && (
+            <button type="button" className="btn ghost clear" onClick={() => setHistory(clearHistory())}>
+              Clear
+            </button>
+          )}
         </div>
         {history.length === 0 && <div className="empty">Queries you run appear here.</div>}
         <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
           {history.map((q, i) => (
-            <button key={i} type="button" className="row" title={q} onClick={() => addTab(q)}>
+            <button
+              key={i}
+              type="button"
+              className="row"
+              title={q}
+              onClick={() => addTab(q)}
+              onContextMenu={(e) =>
+                contextMenu.open(e, historyLabel(q), [
+                  { label: "Open in a new query", onSelect: () => addTab(q) },
+                  { label: "Copy query", onSelect: () => void navigator.clipboard?.writeText(q) },
+                  "-",
+                  { label: "Remove from history", onSelect: () => setHistory(removeHistory(q)) },
+                ])
+              }
+            >
               <Icon name="history" size={15} />
               <span className="name mono" style={{ fontSize: "var(--sm)" }}>
                 {historyLabel(q)}
@@ -311,8 +393,9 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
           ))}
         </div>
       </aside>
+      <Splitter axis="x" label="Resize the history" value={explorerWidth} size={EXPLORER} onChange={setExplorerWidth} />
       <main className="workbench">
-        <section className="panel editor-panel" aria-label="Editor">
+        <section className="panel editor-panel" aria-label="Editor" style={{ "--editor-height": `${editorHeight}px` } as CSSProperties}>
           <div className="tabstrip">
             <div className="tabs" role="tablist" aria-label="Queries">
               {tabs.map((t) => (
@@ -325,11 +408,40 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
                   onClick={() => switchTo(t.id)}
                   onKeyDown={(e) => e.key === "Enter" && switchTo(t.id)}
                   onAuxClick={(e) => e.button === 1 && closeTab(t.id)}
+                  onContextMenu={(e) =>
+                    contextMenu.open(e, t.title, [
+                      { label: "Rename", onSelect: () => setRenaming(t.id) },
+                      { label: "Duplicate", onSelect: () => addTab(tabText(t.id), t.context) },
+                      { label: "Copy query", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
+                      "-",
+                      { label: "Close", hint: "Middle-click", onSelect: () => closeTab(t.id) },
+                      tabs.length > 1 && { label: "Close other tabs", onSelect: () => closeOthers(t.id) },
+                    ])
+                  }
                 >
                   <span className="flare left" />
                   <Icon name="file" size={14} />
-                  <span className="title">{t.title}</span>
-                  {t.run.status === "running" && <span className="dirty" title="Running" />}
+                  {renaming === t.id ? (
+                    <input
+                      className="title rename"
+                      aria-label="Tab name"
+                      defaultValue={t.title}
+                      autoFocus
+                      onFocus={(e) => e.target.select()}
+                      onClick={(e) => e.stopPropagation()}
+                      onBlur={(e) => rename(t.id, e.target.value)}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === "Enter") rename(t.id, e.currentTarget.value);
+                        if (e.key === "Escape") setRenaming(undefined);
+                      }}
+                    />
+                  ) : (
+                    <span className="title" title="Double-click to rename" onDoubleClick={() => setRenaming(t.id)}>
+                      {t.title}
+                    </span>
+                  )}
+                  {(t.run.status === "running" || t.explained.status === "running") && <span className="dirty" title="Running" />}
                   <span
                     role="button"
                     tabIndex={-1}
@@ -368,12 +480,13 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
           </div>
           <div className="pickers">
             <span style={{ position: "relative" }}>
-              <button type="button" className="quiet" aria-expanded={contextOpen} onClick={() => setContextOpen((o) => !o)}>
+              <button ref={contextButton} type="button" className="quiet" aria-expanded={contextOpen} onClick={() => setContextOpen((o) => !o)}>
                 Context <span className="value">{active.context ? `${active.context.database} / ${active.context.path}` : "none"}</span>
                 <Icon name="chevd" size={12} />
               </button>
               {contextOpen && (
                 <ContextForm
+                  trigger={contextButton}
                   value={active.context}
                   onDone={(context) => {
                     if (context !== undefined) patch(active.id, () => ({ context }));
@@ -382,31 +495,19 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
                 />
               )}
             </span>
-            <label className="quiet">
-              Output <span className="value">{OUTPUTS.find(([v]) => v === active.output)?.[1]}</span>
-              <Icon name="chevd" size={12} />
-              <select aria-label="Output" value={active.output} onChange={(e) => patch(active.id, () => ({ output: e.target.value as Tab["output"] }))}>
-                {OUTPUTS.map(([v, l]) => (
-                  <option key={v} value={v}>
-                    {l}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="quiet">
-              Timeout <span className="value">{TIMEOUTS.find(([v]) => v === active.timeoutMs)?.[1] ?? formatMs(active.timeoutMs)}</span>
-              <Icon name="chevd" size={12} />
-              <select aria-label="Timeout" value={active.timeoutMs} onChange={(e) => patch(active.id, () => ({ timeoutMs: Number(e.target.value) }))}>
-                {TIMEOUTS.map(([v, l]) => (
-                  <option key={v} value={v}>
-                    {l}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <Select variant="quiet" label="Output" prefix="Output" value={active.output} options={OUTPUTS} onChange={(output) => patch(active.id, () => ({ output }))} />
+            <Select
+              variant="quiet"
+              label="Timeout"
+              prefix="Timeout"
+              value={active.timeoutMs}
+              options={TIMEOUTS.some((t) => t.value === active.timeoutMs) ? TIMEOUTS : [...TIMEOUTS, { value: active.timeoutMs, label: formatMs(active.timeoutMs) }]}
+              onChange={(timeoutMs) => patch(active.id, () => ({ timeoutMs }))}
+            />
           </div>
           <QueryEditor state={editorState} onView={(v) => (view.current = v)} />
         </section>
+        <Splitter axis="y" label="Resize the editor" value={editorHeight} size={EDITOR} onChange={setEditorHeight} />
         <section className="panel results" aria-label="Results">
           <div className="results-head">
             <div role="tablist" aria-label="Output" style={{ display: "flex", gap: 20 }}>
@@ -418,6 +519,21 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
                 </button>
               ))}
             </div>
+            {active.view === "messages" && active.messages.length > 0 && (
+              <span className="info">
+                <button type="button" className="btn ghost" onClick={() => patch(active.id, () => ({ messages: [] }))}>
+                  Clear
+                </button>
+              </span>
+            )}
+            {active.view === "plan" && explained.status === "done" && explained.plan !== undefined && (
+              <span className="info">
+                {explained.elapsedMs !== undefined && <span>Planned in {formatMs(explained.elapsedMs)}</span>}
+                <button type="button" className="btn ghost" aria-pressed={planAsText} onClick={() => setPlanAsText((t) => !t)}>
+                  {planAsText ? "Show as tree" : "Show as text"}
+                </button>
+              </span>
+            )}
             {active.view === "results" && run.items.length > 0 && (
               <span className="info">
                 <span>
@@ -442,7 +558,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
             {active.view === "results" &&
               (run.items.length === 0 ? (
                 <div className="placeholder">
-                  {running ? "Running…" : run.status === "done" && run.mode === "run" ? "The query returned an empty sequence." : run.status === "failed" ? "The query failed; see Messages." : "Run a query to see its results."}
+                  {run.status === "running" ? "Running…" : run.status === "done" ? "The query returned an empty sequence." : run.status === "failed" ? "The query failed; see Messages." : "Run a query to see its results."}
                 </div>
               ) : (
                 <ol style={{ listStyle: "none", margin: 0, padding: 0 }}>
@@ -455,10 +571,16 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
                 </ol>
               ))}
             {active.view === "plan" &&
-              (run.mode === "explain" && run.plan !== undefined ? (
-                <pre className="plan">{run.plan}</pre>
+              (explained.status === "running" ? (
+                <div className="placeholder">Explaining…</div>
+              ) : explained.plan !== undefined ? (
+                planAsText ? (
+                  <pre className="plan">{explained.plan}</pre>
+                ) : (
+                  <PlanTree key={explained.plan} text={explained.plan} />
+                )
               ) : (
-                <div className="placeholder">{running && run.mode === "explain" ? "Explaining…" : "Explain a query to see the plan it would run with."}</div>
+                <div className="placeholder">{explained.status === "failed" ? "The plan failed; see Messages." : "Explain a query to see the plan it would run with."}</div>
               ))}
             {active.view === "messages" &&
               (active.messages.length === 0 ? (
@@ -482,24 +604,37 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
                 ))
               ))}
           </div>
+          {active.view === "plan" && explained.status === "done" && explained.plan !== undefined && !planAsText && <PlanLegend />}
         </section>
       </main>
+      {contextMenu.menu}
     </>
   );
 }
 
-function ContextForm({ value, onDone }: { value: StoredTab["context"]; onDone: (v: StoredTab["context"] | undefined) => void }) {
+function ContextForm({
+  trigger,
+  value,
+  onDone,
+}: {
+  trigger: RefObject<HTMLButtonElement | null>;
+  value: StoredTab["context"];
+  onDone: (v: StoredTab["context"] | undefined) => void;
+}) {
   const [database, setDatabase] = useState(value?.database ?? "");
   const [path, setPath] = useState(value?.path ?? "");
+  const form = useRef<HTMLFormElement>(null);
+  // A press outside or Escape closes it unchanged.
+  useDismiss([form, trigger], () => onDone(undefined));
   return (
     <form
+      ref={form}
       className="popover"
       aria-label="Context document"
       onSubmit={(e) => {
         e.preventDefault();
         onDone(database.trim() && path.trim() ? { database: database.trim(), path: path.trim().replace(/^\//, "") } : null);
       }}
-      onKeyDown={(e) => e.key === "Escape" && onDone(undefined)}
     >
       <span style={{ color: "var(--muted)" }}>Run queries against a stored document, so that // searches it.</span>
       <label className="field">

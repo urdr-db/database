@@ -4,10 +4,11 @@ The reference for Studio's look (decision `studio-design`). The approved mockups
 
 ## Principles
 
-- **Flat surfaces, rare glass.** No gradients, shadows or raised effects in the interface. Frosted glass (translucent fill, blur, hairline edge, no shadow) only for what floats over content: result ribbons, toasts, the command palette.
+- **Flat surfaces, rare glass.** No gradients, shadows or raised effects in the interface. Frosted glass (translucent fill, blur, a soft `float` shadow and, being rounded, no border) only for what floats over content: menus, drop-down lists, popovers, dialogs, result ribbons, toasts, the command palette.
 - **Illustration only where there is room.** The marbled phthalo-and-ink illustration appears only on the login screen's left half and on empty states. It moves slowly where the browser allows; a still image otherwise and when the system asks for reduced motion.
-- **Colour marks, it does not fill.** Phthalo green marks what is selected or what runs. Copper marks, sparingly, what needs a glance: unsaved, counts, the current line, "last used". Selected rows and the current page get a faint neutral wash with a phthalo icon.
+- **Colour marks, it does not fill.** Phthalo green marks what is selected or what runs. Copper marks, sparingly, what needs a glance: unsaved, counts, the current line, "last used". Selected rows and tree nodes get a phthalo `tint` that is clearly stronger than hover; the current page in the rail gets the neutral `hover` wash.
 - **Inset panels.** Each area is a panel with a hairline border and 10 px corners on a slightly darker window, 6 px apart. Panels separate themselves; few lines inside them.
+- **No border on a rounded box.** A rounded item inside a panel (a selected row, a plan step, a colour swatch, a list entry) is marked by its fill, never by a border or an accent bar along one edge.
 - **Readable code.** Code and documents sit on solid surfaces, never on glass, and are always highlighted.
 
 ## Colour tokens
@@ -23,12 +24,16 @@ The reference for Studio's look (decision `studio-design`). The approved mockups
 | `text` | `#0E1915` | `#E4EDE8` | text |
 | `muted` | `#52605A` | `#9AADA5` | secondary text |
 | `faint` | `#67746E` | `#82958D` | line numbers, rail icons |
-| `selected` | `rgba(14,25,21,.05)` | `rgba(255,255,255,.06)` | selected rows and pages |
+| `selected` | `rgba(14,25,21,.05)` | `rgba(255,255,255,.06)` | row hover |
+| `tint` | `rgba(15,92,76,.13)` | `rgba(23,120,95,.30)` | selected rows and tree nodes |
+| `text-selection` | `rgba(15,92,76,.26)` | `rgba(76,201,164,.30)` | selected text in the editor |
 | `accent` (phthalo) | `#0F5C4C` | `#17785F` | primary button, focus, selection icon, active underline |
 | `accent-2` (copper) | `#A4521F` | `#E08A4E` | small markers only |
 | `danger` | `#B3261E` | `#F2857C` | destructive actions, errors |
 
 Text keeps a contrast of at least 4.5:1 on its background in both themes.
+
+**Server colours.** Every saved server has one of six colours, picked on the login screen: Pine `#0F6B55`, Lake `#0E6684`, Iris `#4B57B8`, Plum `#8A3FA0`, Rust `#A4521F`, Ochre `#8F6F1F`. It marks the server's badge in the saved list, the dot before the address in the title bar and the status line's dot, so it is always clear which server a query runs on.
 
 ## Syntax colours
 
@@ -47,7 +52,7 @@ Text keeps a contrast of at least 4.5:1 on its background in both themes.
 
 ## Type
 
-Inter for the interface and JetBrains Mono for code. Both are under the SIL Open Font License and are bundled, not loaded from a CDN. The wordmark is the logo lockup, drawn as outlines (see Logo).
+Inter for the interface and JetBrains Mono for code. Both are under the SIL Open Font License and are bundled, not loaded from a CDN. In the title bar the name "Urðr" is set in Inter semibold, phthalo; on the login illustration it is set in Instrument Serif.
 
 | Size | px | Use |
 | --- | --- | --- |
@@ -59,14 +64,13 @@ Inter for the interface and JetBrains Mono for code. Both are under the SIL Open
 | `2xl` | 24 | large headings, login tagline |
 | `3xl` | 32 | largest headings |
 
-Only headings use `xl` and above. The login wordmark is part of the illustration, not the scale.
+Only headings use `xl` and above. The login name is part of the illustration, not the scale.
 
 ## Logo
 
 The mark is the World tree: Algiz above, its mirror below as roots, and a copper diamond between them. The files and their rules are in the project's logo set; Studio uses:
 
 - the favicon (`favicon.svg`, which follows the browser's dark mode, with `favicon-32.png` and `apple-touch-icon.png` as fallbacks);
-- the dark lockup (mark and "Urðr" as outlines) on the login illustration;
 - the mark drawn flat in the interface, phthalo strokes and a copper diamond, in its heavier small variant at 32 px and below (`Mark` in `clients/studio/src/components/Mark.tsx`). The logo's green gradient appears only on the illustration, never in the interface.
 
 ## Controls and spacing
@@ -75,9 +79,17 @@ The mark is the World tree: Algiz above, its mirror below as roots, and a copper
 - Radii: 6 px chips, 7 px toolbar controls, 8 px form controls and tabs, 10 px panels.
 - Spacing on a 4 px grid; panels 6 px apart; rows 28–32 px.
 - Buttons are flat: primary is solid phthalo with white text; secondary has a hairline border; ghost is text only; danger is red text with a hairline border.
+- **Studio's own controls, not the browser's.** Drop-downs open a glass list of options (the picked one has a check; the active one is solid phthalo with white text) and work by keyboard as a select does. Menus look the same, 30 px items with a hint on the right in faint type, groups divided by hairlines.
+- **Right-click** opens the menu of what is under the pointer, listing only the actions the user may take on it; Delete is an ordinary item that opens Studio's confirmation dialog. The last item, "Open browser menu", lets the next right-click through to the browser's own menu, as Shift+right-click always does.
+- **Panels resize** by dragging the gap between them: the explorer's width (the same on every page), the editor's height above the results, the preview's width. A double-click puts a panel back; the sizes are kept in the browser. The rail does not resize.
+- **Scrollbars** are thin, in the `strong` colour on a clear track.
+- **The plan** is a tree of steps on rounded `line` fills with no border, joined by hairline guides, each step folding what is under it. A dot and the operator's name take the colour of what the step does: reads documents (`ok`), uses an index (`fn`), filters (copper), builds the result (`kw`); literals and variables stay muted. The legend is pinned under the plan, and "Show as text" shows the server's own text.
 
 ## Layout
 
-- **Window:** a title bar with the centred search and command field (32 px, ⌘K); the icon rail (Query, Browse, Users, Backups, Indexes; Settings at the bottom; the mark switches server); the status line, whose dot sits under the rail and whose text starts where the explorer's text starts.
+- **Window:** a title bar with "Urðr", the server's colour dot and its address on the left and the user on the far right, with Disconnect; the icon rail (Query, Browse, Admin; the theme at the bottom; the mark goes home, it never disconnects); the status line, whose dot sits under the rail and whose text starts where the explorer's text starts.
 - **Workbench:** explorer panel; editor panel with the tab strip on the window colour (the open tab takes the panel colour with rounded top corners and outward-curving bottom corners; the first tab sits flush left; inactive tabs are divided by 14 px hairlines), quiet pickers for context, output and timeout, then the code; results panel with Results, Plan and Messages above a hairline.
-- **Login:** split; the illustration on the left, the form on the right in the current theme.
+- **Home:** where Studio opens after login and where the logo leads: a greeting with the server's version and address, New query and Browse data, the databases the user can read (each with Browse and Query), recent queries (Clear history) and a hint on querying a whole collection. Its boxes are rounded cards with no border.
+- **Logs:** after Admin in the rail. Studio's own request log: every request it sent since the page opened, with the time, what it asked for, its subject, how long it took and how it ended (a green check with the item count, or the error code in red with the message). All or Failed, Download and Clear; a logged query opens again from its right-click menu or a double-click. Home's Activity card shows the latest few, with "Open logs". For an administrator, Studio and Server at the top switch to the server's own log (decision `server-log`): the same table with a User column, every session's logins and requests, polled every few seconds while it shows.
+- **Guides:** the last item of the rail. The user guide (`docs/guide`), built into Studio: the list on the left in the order and groups of the guide's README, with a search box; the page in the middle; "On this page" on the right, marking the section being read. A code block with a query has an icon-only "Open in a new query" button at its top right, explained on the "Using Studio" page.
+- **Login:** split; the illustration on the left with the name "Urðr" (no logo), the tagline and the languages, the form on the right in the current theme: address, user, server label (an optional name for the saved list), password, colour; then "Your servers", the three most recent with "Show N more" below. No password is ever saved by Studio; the browser's password manager can remember it.

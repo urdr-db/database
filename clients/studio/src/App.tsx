@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import type { DocumentRef } from "@urdr/client";
 import { Icon } from "./components/Icon";
 import { Mark } from "./components/Mark";
@@ -8,6 +8,9 @@ import { loadPermissions, UNKNOWN, type Permissions } from "./lib/perms";
 import { Admin } from "./screens/Admin";
 import { Browse } from "./screens/Browse";
 import { Connect } from "./screens/Connect";
+import { Guides } from "./screens/Guides";
+import { Home } from "./screens/Home";
+import { Logs } from "./screens/Logs";
 import { Workbench, type OpenRequest } from "./screens/Workbench";
 
 const THEME_ICON = { system: "monitor", light: "sun", dark: "moon" } as const;
@@ -19,11 +22,16 @@ export function App() {
   const [connected, setConnected] = useState(true);
   const [status, setStatus] = useState("Ready");
   const [cursor, setCursor] = useState("Ln 1, Col 1");
-  const [page, setPage] = useState<"query" | "browse" | "admin">("query");
+  const [page, setPage] = useState<"home" | "query" | "browse" | "admin" | "logs" | "guides">("home");
+  const [guide, setGuide] = useState<{ file: string; n: number }>();
+  // Guides keep their place once opened.
+  const [read, setRead] = useState(false);
+  const [goto, setGoto] = useState<{ database: string; n: number }>();
   // The browser loads on its first visit and then keeps its place.
   const [browsed, setBrowsed] = useState(false);
   useEffect(() => {
     if (page === "browse") setBrowsed(true);
+    if (page === "guides") setRead(true);
   }, [page]);
   const reloadPermissions = () => {
     if (session) void loadPermissions(session.client).then(setPerms);
@@ -59,6 +67,7 @@ export function App() {
       <Connect
         onConnected={(s) => {
           setSession(s);
+          setPage("home");
           setConnected(true);
           setStatus("Ready");
         }}
@@ -75,11 +84,15 @@ export function App() {
     <div className="window">
       <header className="titlebar">
         <span className="side">
-          <span className="server">{session.name}</span>
-          {session.name !== session.address && <span>{session.address}</span>}
+          <span className="app">Urðr</span>
+          <span className="server-dot" style={{ background: session.color }} title={session.name} aria-hidden="true" />
+          <span className="address" title={session.name}>
+            {session.address}
+          </span>
         </span>
         <span className="side">
-          <span className="avatar" title={session.user} aria-label={`Signed in as ${session.user}`}>
+          <span className="user">{session.user}</span>
+          <span className="avatar" aria-hidden="true">
             {session.user.slice(0, 2)}
           </span>
           <button type="button" className="btn ghost icon" aria-label="Disconnect" title="Disconnect" onClick={leave}>
@@ -89,7 +102,7 @@ export function App() {
       </header>
       <div className="body">
         <nav className="rail" aria-label="Main">
-          <button type="button" className="mark" aria-label="Switch server" title="Switch server" onClick={leave}>
+          <button type="button" className="mark" aria-label="Home" title="Home" aria-current={page === "home" ? "page" : undefined} onClick={() => setPage("home")}>
             <Mark size={20} />
           </button>
           <button type="button" className="item" aria-label="Query" title="Query" aria-current={page === "query" ? "page" : undefined} onClick={() => setPage("query")}>
@@ -101,9 +114,36 @@ export function App() {
           <button type="button" className="item" aria-label="Admin" title="Admin" aria-current={page === "admin" ? "page" : undefined} onClick={() => setPage("admin")}>
             <Icon name="settings" size={18} />
           </button>
+          <button type="button" className="item" aria-label="Logs" title="Logs" aria-current={page === "logs" ? "page" : undefined} onClick={() => setPage("logs")}>
+            <Icon name="logs" size={18} />
+          </button>
+          <button type="button" className="item" aria-label="Guides" title="Guides" aria-current={page === "guides" ? "page" : undefined} onClick={() => setPage("guides")}>
+            <Icon name="book" size={18} />
+          </button>
           <span className="bottom">{themeButton}</span>
         </nav>
-        {/* Both pages stay mounted, so the editor keeps its state. */}
+        {page === "home" && (
+          <div className="page">
+            <Home
+              client={session.client}
+              user={session.user}
+              address={session.address}
+              canCreateDatabase={perms.canCreateDatabase()}
+              onQuery={(text) => openQuery(text, null)}
+              onNewQuery={() => openQuery("", null)}
+              onLogs={() => setPage("logs")}
+              onGuide={(file) => {
+                if (file) setGuide((g) => ({ file, n: (g?.n ?? 0) + 1 }));
+                setPage("guides");
+              }}
+              onBrowse={(database) => {
+                if (database) setGoto((g) => ({ database, n: (g?.n ?? 0) + 1 }));
+                setPage("browse");
+              }}
+            />
+          </div>
+        )}
+        {/* Query and Browse stay mounted, so they keep their state. */}
         <div className="page" hidden={page !== "query"}>
           <Workbench
             client={session.client}
@@ -115,7 +155,26 @@ export function App() {
         </div>
         {browsed && (
           <div className="page" hidden={page !== "browse"}>
-            <Browse client={session.client} perms={perms} onQuery={openQuery} />
+            <Browse
+              client={session.client}
+              perms={perms}
+              onQuery={openQuery}
+              onContext={(context) => {
+                setOpen((o) => ({ context, n: (o?.n ?? 0) + 1 }));
+                setPage("query");
+              }}
+              goto={goto}
+            />
+          </div>
+        )}
+        {page === "logs" && (
+          <div className="page">
+            <Logs client={session.client} canReadServer={perms.isAdmin()} onQuery={openQuery} />
+          </div>
+        )}
+        {read && (
+          <div className="page" hidden={page !== "guides"}>
+            <Guides goto={guide} onQuery={openQuery} />
           </div>
         )}
         {page === "admin" && (
@@ -125,7 +184,7 @@ export function App() {
         )}
       </div>
       <footer className="statusline">
-        <span className={connected ? "dot" : "dot off"} aria-hidden="true" />
+        <span className={connected ? "dot" : "dot off"} style={{ "--server": session.color } as CSSProperties} aria-hidden="true" />
         <span className="first">{connected ? "Connected" : "Disconnected"}</span>
         <span>
           {session.name} · {session.user}

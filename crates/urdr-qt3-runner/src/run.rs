@@ -78,6 +78,14 @@ pub trait Processor {
     /// `satisfied="false"`.
     fn supports(&self, kind: &str, value: &str) -> bool;
 
+    /// Whether the processor can run a test both with and without this
+    /// feature, choosing per test (as the static typing feature is): a
+    /// dependency on it is then met whether or not it is `satisfied`.
+    fn switchable(&self, kind: &str, value: &str) -> bool {
+        let _ = (kind, value);
+        false
+    }
+
     /// Runs one query.
     fn execute(&mut self, request: &TestRequest<'_>) -> Execution;
 
@@ -123,6 +131,10 @@ impl Outcome {
 pub struct CaseResult {
     /// Test-case name.
     pub name: String,
+    /// The earlier version of the language the case ran in, for a case
+    /// written only for earlier versions (see [`RunOptions::older`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spec: Option<Spec>,
     /// What happened.
     #[serde(flatten)]
     pub outcome: Outcome,
@@ -151,6 +163,11 @@ pub struct RunOptions {
     pub budget: Option<std::time::Duration>,
     /// Cases that take longer than this are named on stderr.
     pub report_slow: Option<std::time::Duration>,
+    /// Run a case that applies only to earlier versions of the language
+    /// (`XQ10` or `XQ30` in an `XQ31` run) in the newest of them it applies
+    /// to, so that every test of the language runs once, rather than
+    /// counting it as not applicable. On by default.
+    pub older: bool,
 }
 
 impl RunOptions {
@@ -163,8 +180,25 @@ impl RunOptions {
             cases: None,
             budget: None,
             report_slow: None,
+            older: true,
         }
     }
+}
+
+/// The earlier version of `spec`'s language a test with these dependencies
+/// is written for, when it is not written for `spec` itself: the newest
+/// one whose `spec` dependencies it meets.
+#[must_use]
+pub fn older_spec(deps: &[&Dependency], spec: Spec) -> Option<Spec> {
+    let meets = |s: Spec| {
+        deps.iter()
+            .filter(|d| d.kind == "spec")
+            .all(|d| spec_matches(&d.value, s) == d.satisfied)
+    };
+    if meets(spec) {
+        return None;
+    }
+    spec.earlier().into_iter().find(|s| meets(*s))
 }
 
 /// Why a test does not apply, or `None` if it does.
@@ -172,6 +206,12 @@ fn not_applicable(deps: &[&Dependency], spec: Spec, processor: &dyn Processor) -
     for d in deps {
         let met = if d.kind == "spec" {
             spec_matches(&d.value, spec)
+        } else if d
+            .value
+            .split_whitespace()
+            .any(|v| processor.switchable(&d.kind, v))
+        {
+            d.satisfied
         } else {
             d.value
                 .split_whitespace()
@@ -402,17 +442,26 @@ pub fn run_catalog(
                 if options.budget.is_some_and(|b| started.elapsed() > b) {
                     return CaseResult {
                         name: c.name.clone(),
+                        spec: None,
                         outcome: Outcome::Error("the time budget of the run was spent".into()),
                     };
                 }
+                let older = if options.older {
+                    let deps: Vec<&Dependency> =
+                        set.dependencies.iter().chain(&c.dependencies).collect();
+                    older_spec(&deps, options.spec)
+                } else {
+                    None
+                };
                 let case_started = std::time::Instant::now();
-                let outcome = run_case(catalog, set, c, options.spec, processor);
+                let outcome = run_case(catalog, set, c, older.unwrap_or(options.spec), processor);
                 let took = case_started.elapsed();
                 if options.report_slow.is_some_and(|s| took > s) {
                     eprintln!("slow: {} took {:.1} s", c.name, took.as_secs_f64());
                 }
                 CaseResult {
                     name: c.name.clone(),
+                    spec: older,
                     outcome,
                 }
             })

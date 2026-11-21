@@ -11,6 +11,10 @@
   --muted: #52605a;
   --faint: #67746e;
   --selected: rgba(14, 25, 21, 0.05);
+  /* The selected row or tree node: clearly stronger than hover. */
+  --tint: rgba(15, 92, 76, 0.13);
+  /* Selected text in the editor. */
+  --text-selection: rgba(15, 92, 76, 0.26);
   --accent: #0f5c4c;
   --accent-2: #a4521f;
   --accent-2-tint: rgba(164, 82, 31, 0.1);
@@ -19,6 +23,8 @@
   --ok: #0f6b55;
   --glass: rgba(255, 255, 255, 0.72);
   --glass-line: rgba(255, 255, 255, 0.7);
+  /* What floats (menus, drop-downs, popovers, dialogs): a shadow, no border. */
+  --float: inset 0 1px 0 var(--glass-line), 0 12px 32px rgba(8, 28, 22, 0.18), 0 2px 6px rgba(8, 28, 22, 0.08);
 
   --kw: #7a3e9d;
   --fn: #1f5fad;
@@ -55,6 +61,8 @@
   --muted: #9aada5;
   --faint: #82958d;
   --selected: rgba(255, 255, 255, 0.06);
+  --tint: rgba(23, 120, 95, 0.3);
+  --text-selection: rgba(76, 201, 164, 0.3);
   --accent: #17785f;
   --accent-2: #e08a4e;
   --accent-2-tint: rgba(224, 138, 78, 0.18);
@@ -63,6 +71,7 @@
   --ok: #4cc9a4;
   --glass: rgba(22, 34, 29, 0.72);
   --glass-line: rgba(255, 255, 255, 0.05);
+  --float: inset 0 1px 0 var(--glass-line), 0 12px 32px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
 
   --kw: #cfa6ee;
   --fn: #86b7f2;
