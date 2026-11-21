@@ -218,8 +218,11 @@ pages. The tree keeps its root page and so its name.
 
 The new records are settled: every snapshot sees them. So a rebuild
 starts only when no transaction runs and no registered snapshot is older
-than the newest commit, and until it ends or is dropped, new
-transactions fail with `TxnError::Busy`. The caller reads the data it
+than the newest commit, and until the `Rebuild` is dropped, new
+transactions fail with `TxnError::Busy`. That includes the moment after
+`finish`: the caller can record in plain trees what the swap made true
+(the catalog clears its deferred value index marks this way) before any
+transaction can see the new records without that record. The caller reads the data it
 computes the records from through `Rebuild::snapshot`, which therefore
 stays the newest.
 
@@ -278,8 +281,9 @@ database after each.
 
 `crates/urdr-txn/tests/rebuild.rs`: a rebuilt tree holds exactly the
 pushed records, read from the rebuild's snapshot, while the other trees
-keep theirs; transactions fail with `Busy` meanwhile, and afterwards
-change and roll back rebuilt records like any others. Rebuilds reuse the
+keep theirs; transactions fail with `Busy` meanwhile, also after
+`finish` until the rebuild is dropped, and afterwards change and roll
+back rebuilt records like any others. Rebuilds reuse the
 pages the previous one freed and survive a reopen. A rebuild waits for
 running transactions and for snapshots older than the newest commit;
 dropped unfinished, it changes nothing. A crash suite crashes at a random

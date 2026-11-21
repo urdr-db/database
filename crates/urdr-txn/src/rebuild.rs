@@ -23,9 +23,9 @@ use urdr_storage_page::node::MAX_ENTRY;
 
 /// A rebuild of one [`VTree`] in progress. Records go in with
 /// [`push`](Self::push), in strictly increasing key order;
-/// [`finish`](Self::finish) swaps them in. Dropping it unfinished leaves
-/// the tree as it was and takes transactions again; the pages written so
-/// far stay allocated until the next compaction.
+/// [`finish`](Self::finish) swaps them in. Transactions are held off
+/// until it is dropped. Dropping it unfinished leaves the tree as it was;
+/// the pages written so far stay allocated until the next compaction.
 #[derive(Debug)]
 pub struct Rebuild<F: Fs + Clone> {
     db: Database<F>,
@@ -129,10 +129,14 @@ impl<F: Fs + Clone> Rebuild<F> {
     /// that every page is on disk, and replaces the tree's contents in one
     /// logged step, made durable before this returns.
     ///
+    /// Transactions stay held off until the `Rebuild` is dropped, so the
+    /// caller can first record in plain trees what the new records make
+    /// true; a record logged after the swap is never durable without it.
+    ///
     /// # Errors
-    /// Storage errors. The tree keeps its old contents unless the swap
-    /// itself was logged.
-    pub async fn finish(mut self) -> Result<()> {
+    /// Storage errors, or a second call. The tree keeps its old contents
+    /// unless the swap itself was logged.
+    pub async fn finish(&mut self) -> Result<()> {
         let load = self
             .load
             .take()
