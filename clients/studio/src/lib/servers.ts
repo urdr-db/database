@@ -7,17 +7,38 @@ export interface SavedServer {
   name: string;
   address: string;
   user: string;
+  /** One of {@link SERVER_COLOURS}; marks the title bar while connected. */
+  color: string;
   lastUsed?: number;
+}
+
+/** The colours a server can have. Every server has one. */
+export const SERVER_COLOURS: readonly { name: string; value: string }[] = [
+  { name: "Pine", value: "#0f6b55" },
+  { name: "Lake", value: "#0e6684" },
+  { name: "Iris", value: "#4b57b8" },
+  { name: "Plum", value: "#8a3fa0" },
+  { name: "Rust", value: "#a4521f" },
+  { name: "Ochre", value: "#8f6f1f" },
+];
+
+const isColour = (v: unknown): v is string => SERVER_COLOURS.some((c) => c.value === v);
+
+/** The first colour no saved server uses yet, or the first one. */
+export function freeColour(list: SavedServer[]): string {
+  return (SERVER_COLOURS.find((c) => !list.some((s) => s.color === c.value)) ?? SERVER_COLOURS[0]!).value;
 }
 
 const KEY = "urdr-studio.servers";
 
 /** Keeps only the fields Studio saves, dropping anything else. */
-function clean(v: unknown): SavedServer | undefined {
+function clean(v: unknown, i: number): SavedServer | undefined {
   if (typeof v !== "object" || v === null) return undefined;
   const o = v as Record<string, unknown>;
   if (typeof o.address !== "string" || typeof o.user !== "string") return undefined;
-  const s: SavedServer = { name: typeof o.name === "string" ? o.name : o.address, address: o.address, user: o.user };
+  // Servers saved before colours existed get one by their place in the list.
+  const color = isColour(o.color) ? o.color : SERVER_COLOURS[i % SERVER_COLOURS.length]!.value;
+  const s: SavedServer = { name: typeof o.name === "string" ? o.name : o.address, address: o.address, user: o.user, color };
   if (typeof o.lastUsed === "number") s.lastUsed = o.lastUsed;
   return s;
 }
@@ -34,8 +55,8 @@ export function loadServers(): SavedServer[] {
     return [];
   }
   if (!Array.isArray(raw)) return [];
-  const list = raw.map(clean).filter((s): s is SavedServer => s !== undefined);
-  if (raw.some((v) => typeof v === "object" && v !== null && "password" in v)) store(list);
+  const list = raw.map((v, i) => clean(v, i)).filter((s): s is SavedServer => s !== undefined);
+  if (raw.some((v) => typeof v === "object" && v !== null && ("password" in v || !isColour((v as SavedServer).color)))) store(list);
   return list;
 }
 
@@ -48,7 +69,7 @@ const same = (a: SavedServer, b: SavedServer) => a.address === b.address && a.us
 /** Saves or updates `s`, marks it as the last used, and returns the list. */
 export function rememberServer(s: SavedServer): SavedServer[] {
   const list = loadServers().filter((o) => !same(o, s));
-  list.unshift({ name: s.name, address: s.address, user: s.user, lastUsed: Date.now() });
+  list.unshift({ name: s.name, address: s.address, user: s.user, color: s.color, lastUsed: Date.now() });
   store(list);
   return list;
 }

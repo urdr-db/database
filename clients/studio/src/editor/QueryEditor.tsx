@@ -27,8 +27,11 @@ const theme = EditorView.theme({
   "&.cm-focused": { outline: "none" },
   "&.cm-focused .cm-cursor": { borderLeftColor: "var(--text)" },
   ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection": {
-    backgroundColor: "var(--accent-ring) !important",
+    backgroundColor: "var(--text-selection) !important",
   },
+  // The active line's background would hide the selection drawn under it,
+  // so the selection layer sits above the text; its colour is see-through.
+  ".cm-selectionLayer": { zIndex: "1 !important" },
   ".cm-matchingBracket": { backgroundColor: "var(--hover)", outline: "1px solid var(--strong)" },
   ".cm-lintRange-error": {
     backgroundImage: "none",
