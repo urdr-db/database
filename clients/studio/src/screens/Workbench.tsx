@@ -21,7 +21,7 @@ import { Select } from "../components/Select";
 import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
 import { documentExtensions, goToProblem, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
-import { checkWellFormed, formatXml, type Problem } from "../editor/xmlcheck";
+import { checkWellFormed, formatXml, locate, type Problem } from "../editor/xmlcheck";
 import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
 import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
@@ -85,9 +85,19 @@ interface Tab extends Omit<StoredTab, "text"> {
   messages: Message[];
   /** A document tab's problems as last checked; none while checking. */
   problems?: Problem[];
+  /** What the last schema check of a well-formed text found. */
+  schema?: SchemaCheck;
   /** A document tab whose document is being read, or could not be. */
   loading?: "loading" | "failed";
   saving?: boolean;
+}
+
+/** The server's schema check (decision `validate-request`): valid or
+ * invalid against `schemas`, or not checked, with `note` saying why. */
+interface SchemaCheck {
+  status: "valid" | "invalid" | "unchecked";
+  schemas: string[];
+  note: string;
 }
 
 function basename(path: string): string {
@@ -512,7 +522,33 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
       save(tabs);
     },
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
-    onProblems: (id, problems) => patch(id, () => ({ problems })),
+    onProblems: (id, problems) => patch(id, (t) => ({ problems, schema: problems.some((p) => p.source === "well-formedness") ? undefined : t.schema })),
+    validate: async (id, text) => {
+      const ref = tabs.find((t) => t.id === id)?.document;
+      if (!ref) return [];
+      let schema: SchemaCheck;
+      let problems: Problem[] = [];
+      try {
+        const report = await client.validate(ref.database, ref.path, text);
+        schema = { status: report.status === "no-schema" ? "unchecked" : report.status, schemas: report.schemas, note: report.note };
+        problems = report.issues.map((i) => ({
+          // An issue without a constraint is a part of the schema the
+          // server could not check.
+          severity: i.constraint ? "error" : "warning",
+          message: i.message,
+          constraint: i.constraint || undefined,
+          source: "schema",
+          ...(locate(text, i.path) ?? { line: 1, column: 1 }),
+        }));
+      } catch (e) {
+        // A schema that does not load or may not be read, or a server
+        // without Validate: the text is still well-formed, so say why
+        // nothing more was checked.
+        schema = { status: "unchecked", schemas: [], note: e instanceof Error ? e.message : String(e) };
+      }
+      patch(id, () => ({ schema }));
+      return problems;
+    },
   };
 
   const isDocument = !!active.document;
@@ -795,12 +831,17 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
               ) : active.problems.length === 0 ? (
                 <div className="placeholder ok">
                   <Icon name="check" size={14} />
-                  The document is well-formed.
+                  {active.schema?.status === "valid"
+                    ? `The document is valid against ${active.schema.schemas.map(basename).join(", ")}.`
+                    : active.schema?.note
+                      ? `The document is well-formed. Not checked against a schema: ${active.schema.note}`
+                      : "The document is well-formed."}
                 </div>
               ) : (
                 active.problems.map((p, i) => (
                   <div key={i} className="message problem">
                     <span className={`code-name ${p.severity}`}>{p.source === "schema" ? "Schema" : "Well-formedness"}</span>
+                    {p.constraint && <span className="constraint mono">{p.constraint}</span>}
                     <pre>{p.message}</pre>
                     <button type="button" className="where" onClick={() => view.current && goToProblem(view.current, p)}>
                       line {p.line}, column {p.column}
@@ -927,6 +968,7 @@ function DocumentBar({
   onProblems(): void;
 }) {
   const problems = tab.problems;
+  const valid = tab.schema?.status === "valid";
   const mac = navigator.platform.startsWith("Mac");
   return (
     <div className="pickers document-bar">
@@ -938,10 +980,19 @@ function DocumentBar({
           type="button"
           className={`quiet check-state ${problems === undefined ? "checking" : problems.length ? "bad" : "good"}`}
           aria-label="Problems"
+          title={
+            problems?.length === 0
+              ? valid
+                ? `Valid against ${tab.schema!.schemas.join(", ")}`
+                : tab.schema?.note
+                  ? `Not checked against a schema: ${tab.schema.note}`
+                  : undefined
+              : undefined
+          }
           onClick={onProblems}
         >
           <Icon name={problems?.length ? "alert" : "check"} size={14} />
-          {problems === undefined ? "Checking…" : problems.length ? `${problems.length} ${problems.length === 1 ? "problem" : "problems"}` : "Well-formed"}
+          {problems === undefined ? "Checking…" : problems.length ? `${problems.length} ${problems.length === 1 ? "problem" : "problems"}` : valid ? "Valid" : "Well-formed"}
         </button>
       )}
       {readOnly && tab.loading === undefined && <span className="chip">Read only</span>}

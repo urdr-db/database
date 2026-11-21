@@ -59,6 +59,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`unlogged-copies`](unlogged-copies.md) | 2026-11-21 | Compaction and backup copies are built page by page, unlogged, and checkpointed before use |
 | [`user-guide`](user-guide.md) | 2026-11-20 | User docs live in `docs/guide/` as plain Markdown, refreshed daily |
 | [`user-type-values`](user-type-values.md) | 2026-11-21 | An atomic value links to its schema-defined type by a small number into a process-wide list, beside its built-in type |
+| [`validate-request`](validate-request.md) | 2026-11-21 | Clients check a text against its schema without storing it with `Validate` (protocol 1.1); issues name their node by path |
 | [`validation-functions`](validation-functions.md) | 2026-11-21 | Queries run RELAX NG, Schematron and DTD validation with Urdr functions in `urn:urdr:validate` |
 | [`value-index-lists`](value-index-lists.md) | 2026-11-20 | Value index entries are shared per path, folded value and document |
 | [`websocket-origin`](websocket-origin.md) | 2026-11-21 | The server refuses WebSocket upgrades from browser pages of origins other than its own and those listed |

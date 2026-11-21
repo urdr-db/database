@@ -9,6 +9,7 @@ use std::sync::Arc;
 use urdr_engine::{
     BackupInfo, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError, FullTextSpec,
     Grant, QueryRequest, ResourceInfo, ScramCredential, SerializedItem, StoreMode, UserInfo,
+    ValidationReport,
 };
 
 /// Result items of a query, produced one at a time.
@@ -72,6 +73,16 @@ pub trait Backend: Send + Sync + 'static {
         mode: StoreMode,
         data: Vec<u8>,
     ) -> Result<(), EngineError>;
+    /// Checks `data` against its schema as the document `path` would be
+    /// stored, without storing it (decision `validate-request`).
+    fn validate(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+        data: &[u8],
+        schema: &str,
+    ) -> Result<ValidationReport, EngineError>;
     fn retrieve_document(
         &self,
         user: &str,
@@ -228,6 +239,17 @@ impl Backend for Engine {
     ) -> Result<(), EngineError> {
         self.session(user)
             .store_document(database, path, mode, data)
+    }
+
+    fn validate(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+        data: &[u8],
+        schema: &str,
+    ) -> Result<ValidationReport, EngineError> {
+        self.session(user).validate(database, path, data, schema)
     }
 
     fn retrieve_document(

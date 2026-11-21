@@ -137,3 +137,58 @@ test("a reader can open a document but not change it", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Format" })).toBeDisabled();
   await expect(editor(page)).toHaveAttribute("aria-readonly", "true");
 });
+
+const LETTERS_XSD = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="letters">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="letter" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:sequence><xs:element name="to" type="xs:string"/></xs:sequence>
+            <xs:attribute name="n" type="xs:positiveInteger" use="required"/>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>`;
+
+test("checks a document against the schema it names", async ({ page }) => {
+  const c = await admin();
+  await c.createDatabase("schemas");
+  await c.createCollection("schemas", "letters");
+  await c.createCollection("schemas", "xsd");
+  await c.storeDocument("schemas", "xsd/letters.xsd", LETTERS_XSD);
+  const head = '<letters xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../xsd/letters.xsd">';
+  await c.storeDocument("schemas", "letters/a.xml", `${head}<letter n="1"><to>Ada</to></letter></letters>`);
+  await c.storeDocument("schemas", "letters/plain.xml", "<letters/>");
+  c.close();
+
+  await login(page);
+  await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "schemas" }).click();
+  await page.getByRole("row", { name: /letters Collection/ }).click();
+  await page.getByRole("row", { name: /a\.xml/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit as XML" }).click();
+
+  // Valid against the schema its location hint names.
+  const state = page.getByRole("button", { name: "Problems", exact: true });
+  await expect(state).toHaveText("Valid");
+  await expect(state).toHaveAttribute("title", "Valid against /schemas/xsd/letters.xsd");
+
+  // A schema error is listed with the line of the element it is on.
+  await typeAll(page, `${head}\n<letter n="1"><to>Ada</to></letter>\n<letter n="0"><to>Bo</to></letter>\n</letters>`);
+  await expect(state).toHaveText("1 problem");
+  const checks = page.getByRole("region", { name: "Checks" });
+  const problem = checks.locator(".message.problem");
+  await expect(problem.locator(".code-name")).toHaveText("Schema");
+  await expect(problem.locator(".constraint")).toHaveText(/^cvc-/);
+  await expect(problem.locator(".where")).toHaveText(/^line 3, column \d+$/);
+
+  // A document that names no schema is only checked for well-formedness,
+  // and Studio says why.
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
+  await page.getByRole("row", { name: /plain\.xml/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit as XML" }).click();
+  await expect(state).toHaveText("Well-formed");
+  await expect(checks).toContainText("Not checked against a schema");
+});

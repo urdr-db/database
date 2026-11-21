@@ -26,6 +26,7 @@ urdr-txn = { path = "../urdr-txn" }
 urdr-xdm = { path = "../urdr-xdm" }
 urdr-xml-parse = { path = "../urdr-xml-parse" }
 urdr-xml-serialize = { path = "../urdr-xml-serialize" }
+urdr-xml-validate = { path = "../urdr-xml-validate" }
 urdr-xq-analyze = { path = "../urdr-xq-analyze" }
 urdr-xq-exec = { path = "../urdr-xq-exec" }
 urdr-xq-functions = { path = "../urdr-xq-functions" }

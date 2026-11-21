@@ -322,3 +322,35 @@ test("reads the server log", async () => {
   const newest = await db.readServerLog(0, 1);
   assert.deepEqual(newest.entries.map((e) => e.id), [lastId]);
 });
+
+test("checks a text against the schema it names, in pieces when long", async () => {
+  await db.createDatabase("checks");
+  await db.createCollection("checks", "c");
+  await db.storeDocument(
+    "checks",
+    "c/s.xsd",
+    `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+       <xs:element name="list"><xs:complexType><xs:sequence>
+         <xs:element name="n" type="xs:integer" maxOccurs="unbounded"/>
+       </xs:sequence></xs:complexType></xs:element></xs:schema>`,
+  );
+  const head = `<list xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="s.xsd">`;
+  // Larger than one frame, so it goes in pieces.
+  const many = "<n>1</n>".repeat(200_000);
+  const ok = await db.validate("checks", "c/new.xml", `${head}${many}</list>`);
+  assert.equal(ok.status, "valid", JSON.stringify(ok));
+  assert.deepEqual(ok.schemas, ["/checks/c/s.xsd"]);
+
+  const bad = await db.validate("checks", "c/new.xml", `${head}<n>1</n><n>x</n></list>`);
+  assert.equal(bad.status, "invalid");
+  assert.equal(bad.issues[0]?.path, "/list[1]/n[2]");
+
+  const none = await db.validate("checks", "c/new.xml", "<list/>");
+  assert.equal(none.status, "no-schema");
+  assert.match(none.note, /names no schema/);
+
+  await assert.rejects(
+    db.validate("checks", "c/new.xml", "<list>"),
+    (e: unknown) => e instanceof UrdrError && e.code === "urdr:DOC0001",
+  );
+});

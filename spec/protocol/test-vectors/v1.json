@@ -1019,6 +1019,37 @@
         "lastId": "43"
       },
       "frame": "000000d95a000000001b0a62082a1080bcd9f29e341a10396632633461316237653364356336302206656469746f722a093139322e302e322e3730103a076c6962726172794211626f6f6b732f636174616c6f672e786d6c520d636f756e74282f2f626f6f6b29600168a60e70010a6b082b10fabdd9f29e34220567756573742a093139322e302e322e3930034a0d534352414d2d5348412d32353660026880287a380a0f75726e3a757264723a6572726f72731204757264721a084155544830303031221561757468656e7469636174696f6e206661696c6564102b"
+    },
+    {
+      "name": "validate",
+      "requestId": 28,
+      "type": "FRAME_TYPE_VALIDATE",
+      "message": {
+        "database": "archive",
+        "path": "letters/1752.xml",
+        "data": "PGxldHRlcnMvPg==",
+        "schema": "../schemas/letters.xsd"
+      },
+      "frame": "000000455b000000001c0a076172636869766512106c6574746572732f313735322e786d6c1a0a3c6c6574746572732f3e2a162e2e2f736368656d61732f6c6574746572732e787364"
+    },
+    {
+      "name": "validation-report",
+      "requestId": 28,
+      "type": "FRAME_TYPE_VALIDATION_REPORT",
+      "message": {
+        "status": "VALIDATION_STATUS_INVALID",
+        "schemas": [
+          "/archive/schemas/letters.xsd"
+        ],
+        "issues": [
+          {
+            "constraint": "cvc-minInclusive-valid",
+            "path": "/letters[1]/letter[2]/@n",
+            "message": "0 is less than 1"
+          }
+        ]
+      },
+      "frame": "0000006c5c000000001c0802121c2f617263686976652f736368656d61732f6c6574746572732e7873641a440a166376632d6d696e496e636c75736976652d76616c696412182f6c6574746572735b315d2f6c65747465725b325d2f406e1a1030206973206c657373207468616e2031"
     }
   ]
 }

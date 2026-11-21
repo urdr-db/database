@@ -18,7 +18,7 @@ export const DEFAULT_MAX_FRAME_SIZE = 16 * 1024 * 1024;
 /** Payload limit before the handshake has negotiated one: 64 KiB. */
 export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
 /** The highest protocol version this client implements. */
-export const PROTOCOL_VERSION = { major: 1, minor: 0 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 1 } as const;
 
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {
@@ -76,6 +76,8 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.INDEX_LIST]: v1.IndexListSchema,
   [v1.FrameType.READ_SERVER_LOG]: v1.ReadServerLogSchema,
   [v1.FrameType.SERVER_LOG]: v1.ServerLogSchema,
+  [v1.FrameType.VALIDATE]: v1.ValidateSchema,
+  [v1.FrameType.VALIDATION_REPORT]: v1.ValidationReportSchema,
   [v1.FrameType.ERROR]: v1.ErrorSchema,
 } as const;
 

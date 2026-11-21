@@ -43,6 +43,9 @@ impl ErrorCode {
     pub const NIMP0001: ErrorCode = urdr("NIMP0001");
     /// The storage failed: a disk error, or damaged database files.
     pub const STOR0001: ErrorCode = urdr("STOR0001");
+    /// A schema cannot be used: it is not a valid schema, or uses what
+    /// the validator does not read yet.
+    pub const SCHM0001: ErrorCode = urdr("SCHM0001");
     /// A declared index's definition is invalid, or one of its key
     /// expressions failed on a document, refusing the store.
     pub const INDX0001: ErrorCode = urdr("INDX0001");

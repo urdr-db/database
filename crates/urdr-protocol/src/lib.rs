@@ -11,7 +11,7 @@
 //! | --- | --- | --- |
 //! | length | u32, big-endian | Bytes that follow this field (`6 + payload`) |
 //! | type | u8 | [`v1::FrameType`] |
-//! | flags | u8 | Reserved, must be 0 in protocol 1.0 |
+//! | flags | u8 | Reserved, must be 0 in protocol 1.x |
 //! | request id | u32, big-endian | 0 for session frames, client-chosen otherwise |
 //! | payload | length - 6 | The encoded message |
 #![forbid(unsafe_code)]
@@ -41,7 +41,7 @@ pub const DEFAULT_MAX_FRAME_SIZE: u32 = 16 * 1024 * 1024;
 pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 
 /// The highest protocol version this crate implements.
-pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 0 };
+pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 1 };
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]
@@ -134,6 +134,10 @@ pub enum Message {
     ListIndexes(v1::ListIndexes),
     /// `FRAME_TYPE_INDEX_LIST`
     IndexList(v1::IndexList),
+    /// `FRAME_TYPE_VALIDATE`
+    Validate(v1::Validate),
+    /// `FRAME_TYPE_VALIDATION_REPORT`
+    ValidationReport(v1::ValidationReport),
     /// `FRAME_TYPE_READ_SERVER_LOG`
     ReadServerLog(v1::ReadServerLog),
     /// `FRAME_TYPE_SERVER_LOG`
@@ -206,6 +210,8 @@ impl Message {
             Message::Privileges(_) => FrameType::Privileges,
             Message::ListIndexes(_) => FrameType::ListIndexes,
             Message::IndexList(_) => FrameType::IndexList,
+            Message::Validate(_) => FrameType::Validate,
+            Message::ValidationReport(_) => FrameType::ValidationReport,
             Message::ReadServerLog(_) => FrameType::ReadServerLog,
             Message::ServerLog(_) => FrameType::ServerLog,
             Message::BackupDatabase(_) => FrameType::BackupDatabase,
@@ -269,6 +275,8 @@ impl Message {
             Message::Privileges(m) => m.encode_raw(buf),
             Message::ListIndexes(m) => m.encode_raw(buf),
             Message::IndexList(m) => m.encode_raw(buf),
+            Message::Validate(m) => m.encode_raw(buf),
+            Message::ValidationReport(m) => m.encode_raw(buf),
             Message::ReadServerLog(m) => m.encode_raw(buf),
             Message::ServerLog(m) => m.encode_raw(buf),
             Message::BackupDatabase(m) => m.encode_raw(buf),
@@ -330,6 +338,8 @@ impl Message {
             Message::Privileges(m) => m.encoded_len(),
             Message::ListIndexes(m) => m.encoded_len(),
             Message::IndexList(m) => m.encoded_len(),
+            Message::Validate(m) => m.encoded_len(),
+            Message::ValidationReport(m) => m.encoded_len(),
             Message::ReadServerLog(m) => m.encoded_len(),
             Message::ServerLog(m) => m.encoded_len(),
             Message::BackupDatabase(m) => m.encoded_len(),
@@ -460,6 +470,10 @@ impl Message {
             FrameType::IndexList => {
                 Message::IndexList(v1::IndexList::decode(payload).map_err(bad)?)
             }
+            FrameType::Validate => Message::Validate(v1::Validate::decode(payload).map_err(bad)?),
+            FrameType::ValidationReport => {
+                Message::ValidationReport(v1::ValidationReport::decode(payload).map_err(bad)?)
+            }
             FrameType::ReadServerLog => {
                 Message::ReadServerLog(v1::ReadServerLog::decode(payload).map_err(bad)?)
             }
@@ -500,7 +514,7 @@ impl Message {
 pub struct Frame {
     /// Correlates responses with requests. 0 for session frames.
     pub request_id: u32,
-    /// Frame flags. Reserved in protocol 1.0; must be 0.
+    /// Frame flags. Reserved in protocol 1.x; must be 0.
     pub flags: u8,
     /// The message body.
     pub message: Message,

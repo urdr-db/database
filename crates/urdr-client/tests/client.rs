@@ -654,3 +654,41 @@ async fn reading_the_server_log() {
     // Nothing new since: reading the log is not logged.
     assert!(db.read_server_log(last, 0).await.unwrap().0.is_empty());
 }
+
+#[tokio::test]
+async fn validating_a_text_against_its_schema() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("arch").await.unwrap();
+    db.create_collection("arch", "c").await.unwrap();
+    db.store_document(
+        "arch",
+        "c/s.xsd",
+        v1::StoreMode::Create,
+        br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+            <xs:element name="e" type="xs:integer"/></xs:schema>"#,
+    )
+    .await
+    .unwrap();
+    let ok = db
+        .validate("arch", "c/d.xml", b"<e>42</e>", "s.xsd")
+        .await
+        .unwrap();
+    assert_eq!(ok.status, v1::ValidationStatus::Valid as i32, "{ok:?}");
+    let bad = db
+        .validate("arch", "c/d.xml", b"<e>x</e>", "s.xsd")
+        .await
+        .unwrap();
+    assert_eq!(bad.status, v1::ValidationStatus::Invalid as i32);
+    assert_eq!(bad.issues[0].path, "/e[1]");
+    let none = db
+        .validate("arch", "c/d.xml", b"<e>x</e>", "")
+        .await
+        .unwrap();
+    assert_eq!(none.status, v1::ValidationStatus::NoSchema as i32);
+    let e = db
+        .validate("arch", "c/d.xml", b"<e>", "")
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("urdr:DOC0001"), "{e}");
+}

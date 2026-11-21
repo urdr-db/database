@@ -37,6 +37,8 @@ export {
   type StoreMode,
   type Transport,
   type UserInfo,
+  type ValidationIssue,
+  type ValidationReport,
   type VariableItem,
   type VariableValue,
 } from "./client.js";

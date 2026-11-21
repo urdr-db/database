@@ -679,6 +679,71 @@ impl Client {
             .map(drop)
     }
 
+    /// Checks `data` against XML Schema as the document `path` of
+    /// `database` would be stored, without storing it (decision
+    /// `validate-request`). `schema` names the schema, as a path such as
+    /// `/archive/letters.xsd` or one relative to `path`; empty, the server
+    /// uses the one the document's location hints name. Long texts go in
+    /// pieces, as for [`store_document`](Self::store_document).
+    pub async fn validate(
+        &mut self,
+        database: &str,
+        path: &str,
+        data: &[u8],
+        schema: &str,
+    ) -> Result<v1::ValidationReport, ClientError> {
+        // Validate came with protocol 1.1; an older server would end the
+        // connection over a frame type it does not know.
+        if self.welcome.version.as_ref().map_or(0, |v| v.minor) < 1 {
+            return Err(ClientError::Config(
+                "this server does not offer Validate (it needs protocol 1.1)".into(),
+            ));
+        }
+        let piece = self.piece_size();
+        let mut pieces = data.chunks(piece).peekable();
+        let first = pieces.next().unwrap_or(&[]);
+        let id = self.allocate_id();
+        self.send(
+            id,
+            Message::Validate(v1::Validate {
+                database: database.into(),
+                path: path.into(),
+                data: first.to_vec(),
+                continued: pieces.peek().is_some(),
+                schema: schema.into(),
+            }),
+        )
+        .await?;
+        while let Some(p) = pieces.next() {
+            self.send(
+                id,
+                Message::DocumentData(v1::DocumentData {
+                    data: p.to_vec(),
+                    continued: pieces.peek().is_some(),
+                }),
+            )
+            .await?;
+        }
+        let mut report: Option<v1::ValidationReport> = None;
+        self.finish(id, &mut |m| match m {
+            Message::ValidationReport(r) => {
+                match &mut report {
+                    None => report = Some(r),
+                    Some(all) => all.issues.extend(r.issues),
+                }
+                Ok(())
+            }
+            m => Err(unexpected("ValidationReport", &m)),
+        })
+        .await?;
+        report.ok_or_else(|| {
+            unexpected(
+                "ValidationReport",
+                &Message::ResourceDone(v1::ResourceDone::default()),
+            )
+        })
+    }
+
     /// Sends a `StoreDocument` request, in pieces, without waiting for its
     /// answer; returns its request ID for [`finish_any`](Self::finish_any).
     pub(crate) async fn send_store(

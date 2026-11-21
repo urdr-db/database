@@ -63,6 +63,7 @@ mod query;
 mod resources;
 mod run;
 mod topn;
+mod validation;
 mod vars;
 mod worker;
 
@@ -92,6 +93,7 @@ pub use urdr_security::scram::ScramCredential;
 /// The namespace of Urdr's own serialization parameters, which a request
 /// names as `Q{urn:urdr:serialization}json-nodes` and `...json-arrays`.
 pub use urdr_xml_serialize::URDR_SERIALIZATION_NAMESPACE;
+pub use validation::{ValidationIssue, ValidationReport, ValidationStatus};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -400,6 +402,35 @@ impl Session {
         Ok(urdr_xml_serialize::write_events(&doc.events())
             .into_bytes()
             .into())
+    }
+
+    /// Checks `data` against XML Schema as the document `path` of
+    /// `database` would be stored, without storing it (decision
+    /// `validate-request`). The schema is `schema`, a path such as
+    /// `/archive/letters.xsd` or one relative to `path`; or, when it is
+    /// empty, the one the document's location hints name. Needs `read` on
+    /// `path`'s collection and on the schema documents.
+    ///
+    /// # Errors
+    /// `urdr:DOC0001` if `data` is not well-formed; `urdr:SCHM0001` if the
+    /// schema is not a usable schema; `urdr:PERM0001` without `read`;
+    /// `urdr:RES0003` for a path that names no collection. A schema that
+    /// is not named or not found is not an error: the report says so.
+    pub fn validate(
+        &self,
+        database: &str,
+        path: &str,
+        data: &[u8],
+        schema: &str,
+    ) -> Result<ValidationReport, EngineError> {
+        validation::validate(
+            &self.engine.resources,
+            &self.user,
+            database,
+            path,
+            data,
+            schema,
+        )
     }
 
     /// Stores a binary resource: any bytes, kept exactly as given
