@@ -1,0 +1,745 @@
+//! Sequence normalization (Serialization 3.1, section 2) and the `xml`,
+//! `xhtml`, `html` and `text` output methods (sections 5 to 8).
+
+use std::sync::Arc;
+
+use urdr_xdm::{Item, NodeHandle, NodeKind, Sequence, XdmError, XdmResult};
+
+use crate::output::{Escape, Out};
+use crate::params::{ElementName, Method, Params};
+
+const XHTML: &str = "http://www.w3.org/1999/xhtml";
+const SVG: &str = "http://www.w3.org/2000/svg";
+const MATHML: &str = "http://www.w3.org/1998/Math/MathML";
+const XML: &str = "http://www.w3.org/XML/1998/namespace";
+
+/// One child of the document that sequence normalization builds: a node
+/// of the input, or a text node made from atomic values and separators.
+#[derive(Debug)]
+pub(crate) enum Part {
+    Node(NodeHandle),
+    Text(String),
+}
+
+/// Sequence normalization: arrays are flattened, atomic values become
+/// text (separated by a space, or by `item-separator` when given, which
+/// then also separates every other item), document nodes are replaced by
+/// their children, and attribute, namespace, map and function items are
+/// errors (`SENR0001`).
+pub(crate) fn normalize(sequence: &Sequence, separator: Option<&str>) -> XdmResult<Vec<Part>> {
+    let mut items = Vec::new();
+    flatten(sequence.iter(), &mut items);
+    let mut parts: Vec<Part> = Vec::new();
+    let mut previous_atomic = false;
+    for (i, item) in items.into_iter().enumerate() {
+        if i > 0
+            && let Some(sep) = separator
+        {
+            push_text(&mut parts, sep);
+        }
+        match item {
+            Item::Atomic(a) => {
+                if previous_atomic && separator.is_none() {
+                    push_text(&mut parts, " ");
+                }
+                push_text(&mut parts, &urdr_xsd_types::to_string(&a));
+                previous_atomic = true;
+            }
+            Item::Node(n) => {
+                previous_atomic = false;
+                match n.kind() {
+                    NodeKind::Document => parts.extend(n.children().map(Part::Node)),
+                    NodeKind::Attribute | NodeKind::Namespace => {
+                        return Err(XdmError::new(
+                            "SENR0001",
+                            format!(
+                                "an {} node cannot be serialized on its own",
+                                if n.kind() == NodeKind::Attribute {
+                                    "attribute"
+                                } else {
+                                    "namespace"
+                                }
+                            ),
+                        ));
+                    }
+                    _ => parts.push(Part::Node(n)),
+                }
+            }
+            Item::Map(_) | Item::Function(_) => {
+                return Err(XdmError::new(
+                    "SENR0001",
+                    "a map or function item cannot be serialized with this output method",
+                ));
+            }
+            Item::Array(_) => {}
+        }
+    }
+    Ok(parts)
+}
+
+fn flatten<'a>(items: impl Iterator<Item = &'a Item>, out: &mut Vec<Item>) {
+    for item in items {
+        match item {
+            Item::Array(a) => {
+                for member in a.members() {
+                    flatten(member.iter(), out);
+                }
+            }
+            other => out.push(other.clone()),
+        }
+    }
+}
+
+fn push_text(parts: &mut Vec<Part>, s: &str) {
+    if s.is_empty() {
+        return;
+    }
+    if let Some(Part::Text(t)) = parts.last_mut() {
+        t.push_str(s);
+    } else {
+        parts.push(Part::Text(s.to_owned()));
+    }
+}
+
+/// The `text` method: the string values of the text nodes, unescaped.
+pub(crate) fn text(parts: &[Part], out: &mut Out<'_>) -> XdmResult<()> {
+    for part in parts {
+        match part {
+            Part::Text(t) => out.text(t, Escape::None)?,
+            Part::Node(n) => text_node(n, out)?,
+        }
+    }
+    Ok(())
+}
+
+fn text_node(node: &NodeHandle, out: &mut Out<'_>) -> XdmResult<()> {
+    match node.kind() {
+        NodeKind::Text => out.text(&node.string_value(), Escape::None),
+        NodeKind::Element | NodeKind::Document => {
+            for child in node.children() {
+                text_node(&child, out)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Namespace bindings written by enclosing elements.
+pub(crate) type Scope = Vec<(Arc<str>, Arc<str>)>;
+
+/// The namespace declarations an element needs on top of `outer`, as
+/// `(prefix, uri)` with an empty URI undeclaring the default namespace,
+/// and the scope inside the element.
+pub(crate) fn needed_namespaces(node: &NodeHandle, outer: &Scope) -> (Scope, Scope) {
+    needed(node, outer, None, false, &[])
+}
+
+/// As [`needed_namespaces`], with the element written as `own` (prefix,
+/// namespace) instead of its own name, and with prefixes undeclared when
+/// `undeclare` is set (XML 1.1).
+fn needed(
+    node: &NodeHandle,
+    outer: &Scope,
+    own: Option<(&str, &str)>,
+    undeclare: bool,
+    unprefixed: &[&str],
+) -> (Scope, Scope) {
+    let mut inner: Scope = node
+        .tree()
+        .in_scope_namespaces(node.key())
+        .into_iter()
+        .filter(|(p, u)| &**p != "xml" && (p.is_empty() || !unprefixed.contains(&&**u)))
+        .collect();
+    if let Some((prefix, uri)) = own {
+        // The element's own binding, in place so declarations keep their
+        // order.
+        match inner.iter().position(|(p, _)| &**p == prefix) {
+            Some(i) if prefix.is_empty() && uri.is_empty() => {
+                inner.remove(i);
+            }
+            Some(i) => inner[i].1 = Arc::from(uri),
+            None if prefix.is_empty() && uri.is_empty() => {}
+            None => inner.push((Arc::from(prefix), Arc::from(uri))),
+        }
+    }
+    let mut decls: Scope = inner
+        .iter()
+        .filter(|binding| !outer.contains(binding))
+        .cloned()
+        .collect();
+    let has_default = |s: &Scope| s.iter().any(|(p, u)| p.is_empty() && !u.is_empty());
+    if has_default(outer) && !has_default(&inner) {
+        decls.push((Arc::from(""), Arc::from("")));
+    }
+    if undeclare {
+        for (p, _) in outer {
+            if !p.is_empty() && !inner.iter().any(|(q, _)| q == p) {
+                decls.push((p.clone(), Arc::from("")));
+            }
+        }
+    }
+    inner.sort();
+    (decls, inner)
+}
+
+const VOID_HTML4: &[&str] = &[
+    "area", "base", "basefont", "br", "col", "embed", "frame", "hr", "img", "input", "isindex",
+    "link", "meta", "param",
+];
+const VOID_HTML5: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "keygen", "link", "meta", "param",
+    "source", "track", "wbr",
+];
+const BOOLEAN_ATTRIBUTES: &[&str] = &[
+    "checked", "compact", "declare", "defer", "disabled", "ismap", "multiple", "nohref",
+    "noresize", "noshade", "nowrap", "readonly", "selected",
+];
+const URI_ATTRIBUTES: &[&str] = &[
+    "action",
+    "archive",
+    "background",
+    "cite",
+    "classid",
+    "codebase",
+    "data",
+    "datasrc",
+    "formaction",
+    "href",
+    "longdesc",
+    "manifest",
+    "poster",
+    "profile",
+    "src",
+    "usemap",
+];
+/// Elements whose content HTML renders as written, so indentation would
+/// change it, and phrasing elements, between which added whitespace shows.
+const NO_INDENT_HTML: &[&str] = &["pre", "script", "style", "textarea", "title"];
+const INLINE_HTML: &[&str] = &[
+    "a", "abbr", "acronym", "b", "bdi", "bdo", "big", "br", "button", "cite", "code", "data",
+    "dfn", "em", "font", "i", "img", "input", "kbd", "label", "mark", "q", "s", "samp", "select",
+    "small", "span", "strike", "strong", "sub", "sup", "time", "tt", "u", "var",
+];
+
+/// The writer for the `xml`, `xhtml` and `html` methods.
+pub(crate) struct Markup<'o, 'p> {
+    out: &'o mut Out<'p>,
+    params: &'p Params,
+    method: Method,
+    html5: bool,
+    first_element: bool,
+}
+
+/// What the writer knows about the element being written.
+struct ElementInfo {
+    /// The name as written: prefix (possibly empty) and local name.
+    prefix: String,
+    local: String,
+    namespace: String,
+    /// Whether the method treats it as an HTML element.
+    html: bool,
+}
+
+impl<'o, 'p> Markup<'o, 'p> {
+    pub(crate) fn new(out: &'o mut Out<'p>, params: &'p Params, method: Method) -> Self {
+        Self {
+            out,
+            params,
+            method,
+            html5: params.html5(),
+            first_element: true,
+        }
+    }
+
+    /// Writes a normalized sequence as a document.
+    pub(crate) fn document(&mut self, parts: &[Part], declaration: bool) -> XdmResult<()> {
+        let version = self.params.version.as_deref().unwrap_or("1.0");
+        if self.method != Method::Html {
+            if version != "1.0" && version != "1.1" {
+                return Err(XdmError::new(
+                    "SESU0013",
+                    format!("XML version {version} is not supported"),
+                ));
+            }
+            if self.params.undeclare_prefixes && version == "1.0" {
+                return Err(XdmError::new(
+                    "SEPM0010",
+                    "undeclare-prefixes needs XML version 1.1",
+                ));
+            }
+        }
+        if declaration && self.method != Method::Html {
+            if self.params.omit_xml_declaration {
+                if self.params.standalone.is_some()
+                    || (version != "1.0" && self.params.doctype_system.is_some())
+                {
+                    return Err(XdmError::new(
+                        "SEPM0009",
+                        "standalone or a doctype with XML 1.1 needs the XML declaration",
+                    ));
+                }
+            } else {
+                self.out.push("<?xml version=\"");
+                self.out.raw(version)?;
+                self.out.push("\" encoding=\"");
+                self.out.raw(&self.params.encoding)?;
+                self.out.push("\"");
+                if let Some(s) = self.params.standalone {
+                    self.out.push(if s {
+                        " standalone=\"yes\""
+                    } else {
+                        " standalone=\"no\""
+                    });
+                }
+                self.out.push("?>");
+                if self.params.indent {
+                    self.out.push("\n");
+                }
+            }
+        }
+        let scope = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            match part {
+                Part::Text(t) => self.out.text(t, self.text_escape())?,
+                Part::Node(n) => {
+                    let previous_node = i > 0
+                        && matches!(&parts[i - 1], Part::Node(p) if p.kind() != NodeKind::Text);
+                    if self.params.indent && previous_node && n.kind() != NodeKind::Text {
+                        self.out.push("\n");
+                    }
+                    self.node(n, &scope, 0, self.params.indent, false, false)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn text_escape(&self) -> Escape {
+        if self.method == Method::Html {
+            Escape::HtmlText
+        } else {
+            Escape::XmlText
+        }
+    }
+
+    fn info(&self, node: &NodeHandle) -> ElementInfo {
+        let name = node.name();
+        let namespace = name
+            .as_ref()
+            .and_then(|n| n.namespace().map(str::to_owned))
+            .unwrap_or_default();
+        let local = name
+            .as_ref()
+            .map(|n| n.local_name().to_owned())
+            .unwrap_or_default();
+        let mut prefix = name
+            .as_ref()
+            .and_then(|n| n.prefix().map(str::to_owned))
+            .unwrap_or_default();
+        let html = match self.method {
+            Method::Html => namespace.is_empty() || (self.html5 && namespace == XHTML),
+            Method::Xhtml => namespace == XHTML || (self.html5 && namespace.is_empty()),
+            _ => false,
+        };
+        if self.html5
+            && matches!(self.method, Method::Html | Method::Xhtml)
+            && [XHTML, SVG, MATHML].contains(&namespace.as_str())
+        {
+            prefix.clear();
+        }
+        ElementInfo {
+            prefix,
+            local,
+            namespace,
+            html,
+        }
+    }
+
+    fn lexical(info: &ElementInfo) -> String {
+        if info.prefix.is_empty() {
+            info.local.clone()
+        } else {
+            format!("{}:{}", info.prefix, info.local)
+        }
+    }
+
+    fn listed(&self, list: &[ElementName], info: &ElementInfo) -> bool {
+        list.iter().any(|n| {
+            (n.namespace == info.namespace && n.local == info.local)
+                || (info.html
+                    && self.method == Method::Html
+                    && n.namespace.is_empty()
+                    && n.local.eq_ignore_ascii_case(&info.local))
+        })
+    }
+
+    fn doctype(&mut self, info: &ElementInfo) -> XdmResult<()> {
+        let public = self.params.doctype_public.as_deref();
+        let system = self.params.doctype_system.as_deref();
+        let name = Self::lexical(info);
+        let is_html_root = info.local.eq_ignore_ascii_case("html");
+        let (written_name, public, system) = match self.method {
+            Method::Xml => match system {
+                Some(_) => (name, public, system),
+                None => return Ok(()),
+            },
+            Method::Xhtml => match system {
+                Some(_) => (name, public, system),
+                None if self.html5 && is_html_root => (name, None, None),
+                None => return Ok(()),
+            },
+            _ => {
+                if system.is_none() && public.is_none() {
+                    if self.html5 && is_html_root {
+                        ("html".to_owned(), None, None)
+                    } else {
+                        return Ok(());
+                    }
+                } else {
+                    ("html".to_owned(), public, system)
+                }
+            }
+        };
+        self.out.push("<!DOCTYPE ");
+        self.out.raw(&written_name)?;
+        let quoted = |s: &str| {
+            if s.contains('"') {
+                format!("'{s}'")
+            } else {
+                format!("\"{s}\"")
+            }
+        };
+        match (public, system) {
+            (Some(p), Some(s)) => {
+                self.out
+                    .raw(&format!(" PUBLIC {} {}", quoted(p), quoted(s)))?;
+            }
+            (Some(p), None) => self.out.raw(&format!(" PUBLIC {}", quoted(p)))?,
+            (None, Some(s)) => self.out.raw(&format!(" SYSTEM {}", quoted(s)))?,
+            (None, None) => {}
+        }
+        self.out.push(">\n");
+        Ok(())
+    }
+
+    fn newline(&mut self, level: usize) {
+        self.out.push("\n");
+        for _ in 0..level {
+            self.out.push("  ");
+        }
+    }
+
+    /// Writes one node. `indent` says whether indentation is still allowed
+    /// here (it is not inside suppressed elements or `xml:space="preserve"`),
+    /// `raw` that text is written unescaped (HTML `script` and `style`),
+    /// `cdata` that text children become CDATA sections.
+    #[allow(clippy::too_many_arguments)]
+    fn node(
+        &mut self,
+        node: &NodeHandle,
+        scope: &Scope,
+        level: usize,
+        indent: bool,
+        raw: bool,
+        cdata: bool,
+    ) -> XdmResult<()> {
+        match node.kind() {
+            NodeKind::Document => {
+                for child in node.children() {
+                    self.node(&child, scope, level, indent, raw, cdata)?;
+                }
+            }
+            NodeKind::Element => self.element(node, scope, level, indent, raw)?,
+            NodeKind::Text => {
+                let s = node.string_value();
+                if cdata {
+                    self.cdata(&s)?;
+                } else if raw {
+                    self.out.text(&s, Escape::None)?;
+                } else {
+                    self.out.text(&s, self.text_escape())?;
+                }
+            }
+            NodeKind::Comment => {
+                self.out.push("<!--");
+                self.out.raw(&node.string_value())?;
+                self.out.push("-->");
+            }
+            NodeKind::ProcessingInstruction => {
+                self.out.push("<?");
+                self.out
+                    .raw(node.name().as_ref().map_or("", |n| n.local_name()))?;
+                let data = node.string_value();
+                if !data.is_empty() {
+                    self.out.push(" ");
+                    self.out.raw(&data)?;
+                }
+                self.out.push(if self.method == Method::Html {
+                    ">"
+                } else {
+                    "?>"
+                });
+            }
+            NodeKind::Attribute | NodeKind::Namespace => {
+                return Err(XdmError::new(
+                    "SENR0001",
+                    "an attribute or namespace node cannot be serialized on its own",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn cdata(&mut self, s: &str) -> XdmResult<()> {
+        if s.is_empty() {
+            return Ok(());
+        }
+        let mut open = false;
+        let mut chars = s.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            if !self.out.encodable(c) {
+                if open {
+                    self.out.push("]]>");
+                    open = false;
+                }
+                self.out.push(&format!("&#x{:X};", u32::from(c)));
+                continue;
+            }
+            if !open {
+                self.out.push("<![CDATA[");
+                open = true;
+            }
+            if c == ']' && s[i..].starts_with("]]>") {
+                // Split "]]>" across two sections.
+                self.out.push("]]]]><![CDATA[");
+                chars.next();
+                continue;
+            }
+            self.out.buf.push(c);
+        }
+        if open {
+            self.out.push("]]>");
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn element(
+        &mut self,
+        node: &NodeHandle,
+        scope: &Scope,
+        level: usize,
+        indent: bool,
+        inherited_raw: bool,
+    ) -> XdmResult<()> {
+        let info = self.info(node);
+        if self.first_element {
+            self.first_element = false;
+            self.doctype(&info)?;
+        }
+        let own = node
+            .name()
+            .map(|_| (info.prefix.as_str(), info.namespace.as_str()));
+        let undeclare = self.params.undeclare_prefixes
+            && self.params.version.as_deref() == Some("1.1")
+            && self.method != Method::Html;
+        let unprefixed: &[&str] =
+            if self.html5 && matches!(self.method, Method::Html | Method::Xhtml) {
+                &[XHTML, SVG, MATHML]
+            } else {
+                &[]
+            };
+        let (decls, inner) = needed(node, scope, own, undeclare, unprefixed);
+        let name = Self::lexical(&info);
+        self.out.push("<");
+        self.out.raw(&name)?;
+        for (prefix, uri) in &decls {
+            self.out.push(" xmlns");
+            if !prefix.is_empty() {
+                self.out.push(":");
+                self.out.raw(prefix)?;
+            }
+            self.out.push("=\"");
+            self.out.text(uri, Escape::XmlAttribute)?;
+            self.out.push("\"");
+        }
+        let html_attrs = info.html && self.method == Method::Html;
+        let is_head = info.html && info.local.eq_ignore_ascii_case("head");
+        for attr in node.attributes() {
+            let qn = attr.name();
+            let local = qn
+                .as_ref()
+                .map(|n| n.local_name().to_owned())
+                .unwrap_or_default();
+            let attr_name = match qn.as_ref().and_then(|n| n.prefix()) {
+                Some(p) => format!("{p}:{local}"),
+                None => local.clone(),
+            };
+            let in_no_namespace = qn
+                .as_ref()
+                .is_none_or(|n| n.namespace().is_none_or(str::is_empty));
+            let value = attr.string_value();
+            self.out.push(" ");
+            self.out.raw(&attr_name)?;
+            if html_attrs
+                && in_no_namespace
+                && BOOLEAN_ATTRIBUTES.contains(&local.to_ascii_lowercase().as_str())
+                && value.eq_ignore_ascii_case(&local)
+            {
+                continue;
+            }
+            let value = if info.html
+                && in_no_namespace
+                && self.params.escape_uri_attributes
+                && URI_ATTRIBUTES.contains(&local.to_ascii_lowercase().as_str())
+            {
+                escape_uri(&self.out.normalize(&value))
+            } else {
+                value
+            };
+            self.out.push("=\"");
+            self.out.text(
+                &value,
+                if inherited_raw {
+                    Escape::None
+                } else if html_attrs {
+                    Escape::HtmlAttribute
+                } else {
+                    Escape::XmlAttribute
+                },
+            )?;
+            self.out.push("\"");
+        }
+        let content_type = is_head && self.params.include_content_type;
+        let children: Vec<NodeHandle> = node
+            .children()
+            .filter(|c| !(content_type && is_content_type_meta(c)))
+            .collect();
+        let void = info.html
+            && match self.method {
+                Method::Html | Method::Xhtml if self.html5 => {
+                    VOID_HTML5.contains(&info.local.to_ascii_lowercase().as_str())
+                }
+                _ => VOID_HTML4.contains(&info.local.to_ascii_lowercase().as_str()),
+            };
+        if children.is_empty() && !content_type {
+            match self.method {
+                Method::Xml => self.out.push("/>"),
+                Method::Xhtml if void => self.out.push(" />"),
+                Method::Html if void => self.out.push(">"),
+                Method::Html if !info.html => self.out.push("/>"),
+                _ => {
+                    self.out.push("></");
+                    self.out.raw(&name)?;
+                    self.out.push(">");
+                }
+            }
+            return Ok(());
+        }
+        self.out.push(">");
+        let lower = info.local.to_ascii_lowercase();
+        let preserve = node.attributes().any(|a| {
+            a.name()
+                .is_some_and(|n| n.namespace() == Some(XML) && n.local_name() == "space")
+                && a.string_value().trim() == "preserve"
+        });
+        let mut indent_inside = indent
+            && !preserve
+            && !self.listed(&self.params.suppress_indentation, &info)
+            && !(info.html && NO_INDENT_HTML.contains(&lower.as_str()));
+        let has_text = children
+            .iter()
+            .any(|c| c.kind() == NodeKind::Text && !c.string_value().trim().is_empty());
+        let has_inline = children.iter().any(|c| {
+            c.kind() == NodeKind::Element && {
+                let ci = self.info(c);
+                ci.html && INLINE_HTML.contains(&ci.local.to_ascii_lowercase().as_str())
+            }
+        });
+        // HTML renders comments and processing instructions inline too.
+        let html_inline = info.html
+            && (has_inline
+                || children.iter().any(|c| {
+                    matches!(
+                        c.kind(),
+                        NodeKind::Comment | NodeKind::ProcessingInstruction
+                    )
+                }));
+        let indent_here = indent_inside && !has_text && !html_inline;
+        if has_text {
+            // Mixed content: whitespace is not added inside, but may be
+            // further down where an element holds only elements.
+            indent_inside = indent_inside && !info.html;
+        }
+        let raw = inherited_raw
+            || (self.method == Method::Html
+                && info.html
+                && (lower == "script" || lower == "style"));
+        let cdata = self.method != Method::Html || !info.html;
+        let cdata = cdata && self.listed(&self.params.cdata_section_elements, &info);
+        if content_type {
+            if indent_here {
+                self.newline(level + 1);
+            }
+            let media = self.params.media_type.as_deref().unwrap_or("text/html");
+            self.out
+                .push("<meta http-equiv=\"Content-Type\" content=\"");
+            self.out.text(
+                &format!("{media}; charset={}", self.params.encoding),
+                Escape::XmlAttribute,
+            )?;
+            self.out.push(if self.method == Method::Html {
+                "\">"
+            } else {
+                "\" />"
+            });
+        }
+        for child in &children {
+            if indent_here {
+                if child.kind() == NodeKind::Text {
+                    // Whitespace-only text is replaced by the indentation.
+                    continue;
+                }
+                self.newline(level + 1);
+            }
+            self.node(child, &inner, level + 1, indent_inside, raw, cdata)?;
+        }
+        if indent_here {
+            self.newline(level);
+        }
+        self.out.push("</");
+        self.out.raw(&name)?;
+        self.out.push(">");
+        Ok(())
+    }
+}
+
+fn is_content_type_meta(node: &NodeHandle) -> bool {
+    node.kind() == NodeKind::Element
+        && node
+            .name()
+            .is_some_and(|n| n.local_name().eq_ignore_ascii_case("meta"))
+        && node.attributes().any(|a| {
+            a.name()
+                .is_some_and(|n| n.local_name().eq_ignore_ascii_case("http-equiv"))
+                && a.string_value().trim().eq_ignore_ascii_case("content-type")
+        })
+}
+
+/// `escape-uri-attributes`: characters outside printable ASCII are written
+/// as `%HH` escapes of their UTF-8 bytes.
+fn escape_uri(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        if (' '..='~').contains(&c) {
+            out.push(c);
+        } else {
+            let mut b = [0u8; 4];
+            for byte in c.encode_utf8(&mut b).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    out
+}

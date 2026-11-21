@@ -15,4 +15,6 @@ workspace = true
 urdr-xml-parse = { path = "../urdr-xml-parse" }
 urdr-xdm = { path = "../urdr-xdm" }
 urdr-xsd-types = { path = "../urdr-xsd-types" }
+encoding_rs = "0.8"
+icu_normalizer = "2.4.0"
 

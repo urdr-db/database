@@ -33,7 +33,7 @@ fn answers(s: &Session) -> Vec<Vec<String>> {
         .map(|q| {
             let request = QueryRequest {
                 query: (*q).into(),
-                output_method: OutputMethod::Xml,
+                output_method: Some(OutputMethod::Xml),
                 context: Some(DocumentRef {
                     database: "dict".into(),
                     path: "haller/1.xml".into(),

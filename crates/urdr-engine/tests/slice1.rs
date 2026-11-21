@@ -58,7 +58,7 @@ fn assert_round_trip(fetched: &[u8], fixture: &[u8]) {
 fn query(q: &str, method: OutputMethod) -> QueryRequest {
     QueryRequest {
         query: q.into(),
-        output_method: method,
+        output_method: Some(method),
         context: Some(DocumentRef {
             database: "dict".into(),
             path: "haller/haller1.xml".into(),

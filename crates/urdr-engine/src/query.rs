@@ -68,9 +68,13 @@ pub struct QueryRequest {
     /// External variables: namespace URI (empty for none), local name and
     /// value (a sequence of items).
     pub variables: Vec<(String, String, Vec<Value>)>,
-    /// Output method for result items.
-    pub output_method: OutputMethod,
-    /// Further serialization parameters, in order; later ones win.
+    /// Output method for result items, when the caller chooses one: it
+    /// then wins over the query's `declare option output:method`. `None`
+    /// keeps the query's method, or `xml` when it declares none (decision
+    /// `output-precedence`).
+    pub output_method: Option<OutputMethod>,
+    /// Further serialization parameters, by name as in Serialization 3.1,
+    /// in order; later ones win, and all win over the query's declarations.
     pub output_parameters: Vec<(String, String)>,
     /// Time limit for evaluating the query, in milliseconds; 0 for none
     /// (decision 45). A query that runs longer fails with `urdr:TIME0001`.

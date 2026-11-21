@@ -7,7 +7,9 @@ use std::collections::HashMap;
 
 use urdr_xdm::{AtomicValue, Item, NodeHandle, NodeKey, NodeKind, Sequence, TreeSource};
 use urdr_xml_serialize::{Method, Params, serialize};
-use urdr_xq_analyze::{ExpandedName, NoModules, StaticContext, analyze_query};
+use urdr_xq_analyze::{
+    ExpandedName, NoModules, OutputDeclarations, StaticContext, analyze_query, output_declarations,
+};
 use urdr_xq_exec::{
     AvailableDocuments, DynamicContext, IndexResults, Interrupt, evaluate_to_sequence,
 };
@@ -39,10 +41,9 @@ pub(crate) fn execute(
         None => implicit_timezone,
     };
     let language = check_language(request)?;
-    let params = params(request)?;
-
     let variables = crate::vars::convert(&request.variables)?;
-    let plan = plan(request, language, &variables)?;
+    let (plan, outputs) = plan(request, language, &variables)?;
+    let params = params(request, &outputs)?;
     let values = single_values(&variables);
     let mut plan = resources.use_fulltext(user, request.context.as_ref(), plan, &values)?;
     let mut index = None;
@@ -139,12 +140,13 @@ fn single_values(variables: &HashMap<VarName, Sequence>) -> HashMap<VarName, Ato
         .collect()
 }
 
-/// Analyzes and plans the query: everything up to reading storage.
+/// Analyzes and plans the query: everything up to reading storage. Also
+/// returns the serialization parameters the query declares.
 fn plan(
     request: &QueryRequest,
     language: Language,
     variables: &HashMap<VarName, Sequence>,
-) -> Result<Op, EngineError> {
+) -> Result<(Op, OutputDeclarations), EngineError> {
     let mut static_context = StaticContext::new(language, Version::V3_1);
     if language == Language::XPath {
         // XPath has no prolog: the host declares the variables it binds.
@@ -162,13 +164,14 @@ fn plan(
             (e.span().start, e.span().end),
         )
     })?;
+    let outputs = output_declarations(&module, &static_context);
     let plan = lower(&module).map_err(|e| {
         EngineError::query(e.namespace, e.code, e.message, (e.span.start, e.span.end))
     })?;
     // Every path the path index can answer uses it (maintainer's choice);
     // declared range indexes are added with the context document's
     // collection, where only exact answers use them (decision 56).
-    Ok(use_path_index(plan))
+    Ok((use_path_index(plan), outputs))
 }
 
 /// The plan the query would run with, as indented text, without running
@@ -180,7 +183,7 @@ pub(crate) fn explain(
 ) -> Result<String, EngineError> {
     let language = check_language(request)?;
     let variables = crate::vars::convert(&request.variables)?;
-    let plan = plan(request, language, &variables)?;
+    let (plan, _) = plan(request, language, &variables)?;
     let mut plan = resources.use_fulltext(
         user,
         request.context.as_ref(),
@@ -234,49 +237,56 @@ fn serialize_item(item: Item, params: &Params) -> Result<SerializedItem, EngineE
     })
 }
 
-fn params(request: &QueryRequest) -> Result<Params, EngineError> {
-    let method = match request.output_method {
-        OutputMethod::Xml => Method::Xml,
-        OutputMethod::Json => Method::Json,
-        OutputMethod::Adaptive => Method::Adaptive,
-        OutputMethod::Text => Method::Text,
-        OutputMethod::Html => Method::Html,
-        OutputMethod::Xhtml => Method::Xhtml,
+/// The serialization parameters for the query's result items (decision
+/// `output-precedence`): Urdr's defaults for result items, then what the
+/// query declares with `declare option output:...`, then what the request
+/// sets explicitly, which wins.
+fn params(request: &QueryRequest, outputs: &OutputDeclarations) -> Result<Params, EngineError> {
+    let mut params = Params {
+        // Items are serialized one by one; an XML declaration on each
+        // would be noise, so it is off unless asked for.
+        omit_xml_declaration: true,
+        // Attributes come back as their values in JSON (maintainer's
+        // decision, slice 1 of Phase 1).
+        json_attribute_values: true,
+        ..Params::default()
     };
-    let mut params = Params::for_method(method);
-    // Items are serialized one by one; an XML declaration on each would be
-    // noise, so it is off unless asked for.
-    params.omit_xml_declaration = true;
-    for (name, value) in &request.output_parameters {
-        let yes = match value.trim() {
-            "yes" | "true" | "1" => true,
-            "no" | "false" | "0" => false,
-            _ if name == "json-node-output-method" => false,
-            _ => return Err(bad_parameter(name, value)),
-        };
-        match name.as_str() {
-            "omit-xml-declaration" => params.omit_xml_declaration = yes,
-            "allow-duplicate-names" => params.allow_duplicate_names = yes,
-            "json-node-output-method" => {
-                params.json_node_output_method =
-                    Method::from_name(value.trim()).ok_or_else(|| bad_parameter(name, value))?;
-            }
-            _ => return Err(not_implemented(&format!("serialization parameter {name}"))),
+    let resolve = |p: &str| outputs.resolve(p);
+    for (name, value) in &outputs.options {
+        if name == "parameter-document" {
+            // Reading it would need file access, which queries do not have
+            // (invariant 15).
+            return Err(not_implemented("output:parameter-document"));
         }
+        params
+            .set(name, value, &resolve)
+            .map_err(serialization_error)?;
+    }
+    if let Some(method) = request.output_method {
+        params.method = match method {
+            OutputMethod::Xml => Method::Xml,
+            OutputMethod::Json => Method::Json,
+            OutputMethod::Adaptive => Method::Adaptive,
+            OutputMethod::Text => Method::Text,
+            OutputMethod::Html => Method::Html,
+            OutputMethod::Xhtml => Method::Xhtml,
+        };
+    }
+    for (name, value) in &request.output_parameters {
+        if name == "parameter-document" || name == "use-character-maps" {
+            return Err(not_implemented(&format!(
+                "the serialization parameter {name} in a request"
+            )));
+        }
+        params
+            .set(name, value, &resolve)
+            .map_err(serialization_error)?;
     }
     Ok(params)
 }
 
-fn bad_parameter(name: &str, value: &str) -> EngineError {
-    EngineError {
-        code: ErrorCode {
-            namespace_uri: crate::W3C_ERRORS,
-            prefix: "err",
-            local_name: "SEPM0016",
-        },
-        message: format!("invalid value {value:?} for serialization parameter {name}"),
-        span: None,
-    }
+fn serialization_error(e: urdr_xml_serialize::XdmError) -> EngineError {
+    EngineError::query(crate::W3C_ERRORS, e.code(), e.message(), (0, 0))
 }
 
 fn not_implemented(what: &str) -> EngineError {

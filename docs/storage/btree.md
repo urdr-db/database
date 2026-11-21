@@ -11,6 +11,7 @@ be built on it.
 | How walks stay correct while pages change | Optimistic: no latches on the way down, restart from the root if a page changed | Decided by Martin |
 | What happens to pages emptied by deletes | Free empty leaves; never merge half-empty pages | Decided by Martin |
 | How page changes are logged | A short note per change, plus a full page image on a page's first change after a checkpoint | Decided by Martin |
+| How a compaction or backup fills its copy | Page by page from keys in order, unlogged, checkpointed before the copy is used (decision `unlogged-copies`) | Decided by Martin |
 
 ## Shape
 
@@ -130,6 +131,26 @@ in the log are skipped. Running it twice gives the same result.
 A page allocated for a split whose record did not survive a crash stays
 allocated but unused; a later space check can reclaim it.
 
+## Bulk loads
+
+`BulkLoad` fills an empty tree from keys in strictly increasing order
+(decision `unlogged-copies`). It packs each leaf to 90% of the space for
+entries and fences, counting the key prefix the page stores once,
+writes it to a new page and links the leaf before it to it. Each written
+page passes its upper fence and ID to the level above, which is built
+the same way; the leaves' fences are the same truncated separators a
+split would choose. When the highest level has one page left, it goes
+into the tree's root page, so the root keeps its page ID. If a page
+turns out not to fit, because its fences share a shorter prefix than
+estimated, it ends one entry earlier.
+
+Nothing is logged, which breaks the rule above on purpose: the only
+user is the copy of a compaction or backup (`Database::copy_files`),
+which nothing reads before a checkpoint has written back and synced
+every page, and which is deleted if a crash comes first. After that
+checkpoint, the first change to a loaded page logs its image like any
+other page's.
+
 ## Tests
 
 `crates/urdr-bufmgr/tests/btree.rs`:
@@ -143,6 +164,12 @@ allocated but unused; a later space check can reclaim it.
   frees leaves and keeps the rest.
 - **Fill:** keys arriving in order in 16 places at once take less than 1.3
   times the pages their bytes need (middle cuts took about twice as many).
+- **Bulk loads:** trees of 0 to 20,000 keys in groups with long shared
+  prefixes, built over a 32-page cache, hold exactly their keys, take
+  less than 1.3 times the pages their bytes need, grow at least three
+  levels at 20,000 keys, take logged puts and deletes after a checkpoint,
+  and keep all of it through a crash. Keys out of order and a tree that is
+  not empty are errors.
 - **Crashes:** a worker puts and deletes, sometimes flushes the log and
   sometimes checkpoints; a crash at a random moment drops, tears and
   reorders unsynced writes, three times per seed. After each recovery the
