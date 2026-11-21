@@ -1,0 +1,1 @@
+- `urdr-compare`: Urdr answers the `phrase` lookup with `ft:search` over a full-text index on `lemma` and `example`, declared after the load, and a test checks that `EXPLAIN` shows the index for every phrase the workload picks (FT-03).
