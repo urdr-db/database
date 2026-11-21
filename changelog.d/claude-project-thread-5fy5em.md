@@ -1,0 +1,1 @@
+- `urdr-compare`: add MySQL 8.4 as a relational speed reference: the dictionary is parsed into entry and folded lemma tables and bulk-loaded, and load time, size and the `exact`, `prefix` and `fetch` lookups are timed and charted as "MySQL (relational reference)" (P1-33, decision `mysql-baseline`).
