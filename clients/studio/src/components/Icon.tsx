@@ -1,0 +1,48 @@
+// Stroke icons on a 20×20 grid, drawn for Studio (docs/studio/design.md).
+const PATHS = {
+  query: "M4 6l4 4-4 4M10 15h6",
+  browse:
+    "M3 6.5A1.5 1.5 0 0 1 4.5 5H8l1.5 2h6A1.5 1.5 0 0 1 17 8.5v6A1.5 1.5 0 0 1 15.5 16h-11A1.5 1.5 0 0 1 3 14.5z",
+  users:
+    "M11 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM2.5 16c.6-2.8 2.8-4.5 5.5-4.5s4.9 1.7 5.5 4.5M13.5 4.3a3 3 0 0 1 0 5.4M15.5 11.8c1.2.7 2 2 2.3 3.7",
+  backup: "M4 4h12a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM4 8v7a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V8M8 11h4",
+  index: "M4 5h12M4 10h12M4 15h7",
+  file: "M5 3h6l4 4v10H5zM11 3v4h4",
+  chev: "M8 6l4 4-4 4",
+  chevd: "M6 8l4 4 4-4",
+  plus: "M10 4v12M4 10h12",
+  plan: "M5 4v4h5M5 8v6h5M11 6h4a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM11 12h4a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1z",
+  copy: "M8.5 7h6A1.5 1.5 0 0 1 16 8.5v6a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 7 14.5v-6A1.5 1.5 0 0 1 8.5 7zM4 13V5a1 1 0 0 1 1-1h8",
+  download: "M10 3v10M6 9l4 4 4-4M4 17h12",
+  x: "M5 5l10 10M15 5L5 15",
+  settings:
+    "M12.5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4",
+  server: "M4.2 4h11.6A1.2 1.2 0 0 1 17 5.2v2.6A1.2 1.2 0 0 1 15.8 9H4.2A1.2 1.2 0 0 1 3 7.8V5.2A1.2 1.2 0 0 1 4.2 4zM4.2 11h11.6a1.2 1.2 0 0 1 1.2 1.2v2.6a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 14.8v-2.6A1.2 1.2 0 0 1 4.2 11zM6 6.5h.01M6 13.5h.01",
+  history: "M3.5 10a6.5 6.5 0 1 0 2-4.7M3 3.5v3h3M10 7v3.5l2.5 1.5",
+  stop: "M6 6h8v8H6z",
+  sun: "M13 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM10 2.5v1.5M10 16v1.5M2.5 10H4M16 10h1.5M4.7 4.7l1 1M14.3 14.3l1 1M4.7 15.3l1-1M14.3 5.7l1-1",
+  moon: "M16 12.5A6.5 6.5 0 0 1 7.5 4a6.5 6.5 0 1 0 8.5 8.5z",
+  monitor: "M3.5 4h13a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM7 17h6M10 14v3",
+  logout: "M8 4H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3M12 6l4 4-4 4M16 10H8",
+} as const;
+
+export type IconName = keyof typeof PATHS | "play";
+
+export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      style={{ flex: "none" }}
+    >
+      {name === "play" ? <path d="M6 4.5v11l9-5.5z" fill="currentColor" /> : <path d={PATHS[name]} />}
+    </svg>
+  );
+}

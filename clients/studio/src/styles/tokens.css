@@ -1,0 +1,78 @@
+/* Design tokens of docs/studio/design.md. Light is the default; dark applies
+   when the user picks it, or when they follow the system and it is dark. */
+:root {
+  --bg: #f1f3f1;
+  --surface: #fcfdfc;
+  --border: #dee4df;
+  --strong: #c9d3cc;
+  --hover: #e3e9e5;
+  --line: #f1f4f2;
+  --text: #0e1915;
+  --muted: #52605a;
+  --faint: #67746e;
+  --selected: rgba(14, 25, 21, 0.05);
+  --accent: #0f5c4c;
+  --accent-2: #a4521f;
+  --accent-2-tint: rgba(164, 82, 31, 0.1);
+  --accent-ring: rgba(15, 92, 76, 0.22);
+  --danger: #b3261e;
+  --ok: #0f6b55;
+  --glass: rgba(255, 255, 255, 0.72);
+  --glass-line: rgba(255, 255, 255, 0.7);
+
+  --kw: #7a3e9d;
+  --fn: #1f5fad;
+  --tag: #1f5fad;
+  --attr: #8f5100;
+  --ns: #0e6684;
+  --var: #0e6684;
+  --str: #9a4a1f;
+  --num: #8f5100;
+  --com: #626f69;
+  --punct: #76817c;
+
+  --font-ui: "Inter", system-ui, sans-serif;
+  --font-code: "JetBrains Mono", ui-monospace, monospace;
+  --font-mark: "Instrument Serif", Georgia, serif;
+  --xs: 11px;
+  --sm: 12px;
+  --md: 13px;
+  --lg: 15px;
+  --xl: 18px;
+  --xxl: 24px;
+  --xxxl: 32px;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --bg: #09100d;
+  --surface: #101915;
+  --border: #1b2823;
+  --strong: #283832;
+  --hover: #16221d;
+  --line: #131e1a;
+  --text: #e4ede8;
+  --muted: #9aada5;
+  --faint: #82958d;
+  --selected: rgba(255, 255, 255, 0.06);
+  --accent: #17785f;
+  --accent-2: #e08a4e;
+  --accent-2-tint: rgba(224, 138, 78, 0.18);
+  --accent-ring: rgba(23, 120, 95, 0.35);
+  --danger: #f2857c;
+  --ok: #4cc9a4;
+  --glass: rgba(22, 34, 29, 0.72);
+  --glass-line: rgba(255, 255, 255, 0.05);
+
+  --kw: #cfa6ee;
+  --fn: #86b7f2;
+  --tag: #86b7f2;
+  --attr: #edbb72;
+  --ns: #73c7e3;
+  --var: #73c7e3;
+  --str: #e9aa7c;
+  --num: #edbb72;
+  --com: #8a9c95;
+  --punct: #7e908a;
+  color-scheme: dark;
+}
