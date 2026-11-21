@@ -6,8 +6,10 @@
 //! `docs/xml/validation.md` for what is supported so far.
 
 mod components;
+mod content;
 mod error;
 mod read;
+mod s4s;
 mod validate;
 
 pub use components::{
