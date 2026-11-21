@@ -21,10 +21,17 @@ two.
   further record adds the number of its first unit and its first position
   (both written like the IDs), which keep it unique and in order.
 - **Value:** pieces, each the unit number (in a record's first piece) or
-  the gap from the previous piece's unit number (varint), the number of
-  positions (varint), and the positions as gaps from the previous one
-  (varints, the first from 0). A piece holds at most 64 positions; a unit
-  with more takes several pieces, perhaps in several records.
+  the gap from the previous piece's unit number (varint), the unit's
+  number of words (varint), the number of positions (varint), and the
+  positions as gaps from the previous one (varints, the first from 0). A
+  piece holds at most 64 positions; a unit with more takes several
+  pieces, perhaps in several records, each with the unit's number of
+  words.
+
+The number of words is what ranking needs of a unit (decision
+`fulltext-unit-lengths`): with it beside every posting, a search ranks
+its hits from the postings alone and reads `ft.units` only for the
+labels of the hits it keeps.
 
 A record grows to about 640 bytes, and never past what a B+tree entry
 holds for its key. Escaping keeps term order and lets a prefix search read
@@ -48,8 +55,9 @@ the server runs it before every compaction.
 - **Value:** groups, one per document: the document (its ID in the
   record's first group, the gap from the previous group's after), the
   number of pieces (varint), and the pieces as in `ft.post` (unit number
-  or gap, number of positions, position gaps). A document whose postings
-  do not fit continues in the next record.
+  or gap, the unit's number of words, number of positions, position
+  gaps). A document whose postings do not fit continues in the next
+  record.
 
 An index built over documents already stored (one declared on a
 collection that holds documents, or rebuilt after a version change)
@@ -88,7 +96,8 @@ and the shared records holding it are rewritten without it.
 - **Value:** pieces, each a unit label written against the previous one
   (shared prefix length and remaining length as varints, then the rest;
   the first of a record in full) and the unit's number of words (varint),
-  up to about 640 bytes. The units' order here gives their numbers.
+  up to about 640 bytes. The units' order here gives their numbers. A
+  search reads these records only for the labels of the hits it returns.
 
 ## `ft.stats`: document totals
 

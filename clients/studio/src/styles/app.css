@@ -511,6 +511,85 @@ button:disabled {
   margin-right: 4px;
 }
 
+/* The search in the title bar, Studio's command palette (Search.tsx). */
+.search-box {
+  flex: 0 1 480px;
+  position: relative;
+  min-width: 0;
+}
+
+.search-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.search-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.search-field input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--sm);
+}
+
+.search-field input::placeholder {
+  color: var(--muted);
+}
+
+.search-field kbd {
+  font: inherit;
+  font-size: var(--xs);
+  color: var(--faint);
+}
+
+.listbox.search-results {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  max-height: min(440px, calc(100vh - 80px));
+}
+
+.listbox.search-results .option svg {
+  margin-left: 0;
+  flex: none;
+}
+
+.search-results .option .text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.search-results .option .mono {
+  font-size: var(--sm);
+}
+
+.search-results .option .hint {
+  margin-left: auto;
+  padding-left: 16px;
+  font-size: var(--xs);
+  opacity: 0.6;
+}
+
+.search-results .empty {
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: var(--sm);
+}
+
 .titlebar .server-dot {
   width: 8px;
   height: 8px;
@@ -658,31 +737,36 @@ button:disabled {
 /* ---------- explorer ---------- */
 .explorer {
   flex: 0 1 240px;
-  padding: 8px;
+  padding: 10px 8px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   overflow: auto;
 }
 
+/* The same head on every page (PanelHead): the label, then small text or
+   icon buttons of one height on the right. */
 .explorer .head {
+  flex: none;
   display: flex;
   align-items: center;
   height: 24px;
-  padding: 0 8px;
+  padding: 0 0 0 8px;
 }
 
-.explorer .head button {
+.explorer .head-tools {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
-.explorer .head .clear {
+.explorer .head .btn.head-text {
   height: 22px;
   padding: 0 6px;
-  font-size: var(--xs);
-  font-weight: 500;
-  letter-spacing: normal;
-  text-transform: none;
+  border-radius: 6px;
+  font-size: var(--sm);
+  font-weight: 400;
 }
 
 .row {
@@ -893,21 +977,35 @@ button:disabled {
   flex: none;
 }
 
-.tabstrip .tools {
-  margin-left: auto;
-  align-self: center;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding-left: 8px;
-}
-
+/* The editor's toolbar: the pickers, then Explain and Run on the right,
+   all 30 px high. */
 .pickers {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  padding: 6px 14px;
+  gap: 6px;
+  min-height: 44px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pickers .quiet {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.pickers .quiet:hover {
+  background: var(--hover);
+}
+
+.pickers .tools {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .quiet {
@@ -1129,12 +1227,6 @@ button:disabled {
 
 .page[hidden] {
   display: none;
-}
-
-.explorer .head-tools {
-  margin-left: auto;
-  display: flex;
-  gap: 2px;
 }
 
 .btn.tiny {
@@ -2192,7 +2284,8 @@ body[data-resizing="y"] {
   height: 30px;
   padding: 0 10px;
   border-radius: 7px;
-  background: var(--line);
+  border: 1px solid var(--border);
+  background: var(--surface);
   color: var(--muted);
 }
 

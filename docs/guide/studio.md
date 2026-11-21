@@ -26,6 +26,15 @@ leads back to it. It lists the databases you can read, each with
 **Browse** and **Query**, your recent queries, what Studio last asked
 the server, and pages of this guide.
 
+## Searching Studio
+
+The search box at the top of every page (Ctrl+K, or ⌘K on a Mac) finds
+Studio's commands, such as **New query** or **Theme: dark**, your
+databases, the collections and documents at their top, and the pages of
+this guide. Type a path such as `books/poems/` to list what is in that
+collection, then pick a document to preview it in **Browse**. The arrow
+keys move through the list, Enter picks, Esc leaves.
+
 ## The query workbench
 
 The **Query** page has one tab per query. Studio names a tab from its
@@ -115,7 +124,11 @@ nothing of it.
 
 ## Right-click and the browser's menu
 
-Studio's right-click menus replace the browser's own. To reach the
+Studio's right-click menus replace the browser's own, everywhere in
+Studio. On a database, a document, a tab or a logged request the menu
+lists what you can do with it; in a text field or the query editor it
+has **Cut**, **Copy**, **Paste** and **Select all**; on selected text,
+**Copy**; elsewhere, **Search Studio** and **New query**. To reach the
 browser's menu, for example to inspect the page, hold Shift while you
 right-click, or pick **Open browser menu**, the last item of every
 Studio menu: the next right-click then opens the browser's menu.
@@ -125,13 +138,14 @@ Studio menu: the next right-click then opens the browser's menu.
 Drag the gap between two panels to resize them: the list on the left,
 the editor above the results, the preview beside a listing. A
 double-click on the gap puts the panel back to its first size. Studio
-keeps the sizes between visits, and the list on the left has the same
-width on every page.
+keeps the sizes between visits; each page keeps its own width for the
+list on the left.
 
 ## Keyboard shortcuts
 
 | Keys | Does |
 |------|------|
+| Ctrl+K | Search Studio |
 | Ctrl+Enter | Run the query |
 | Shift+Ctrl+Enter | Explain the query |
 | Esc | Cancel a running query, or close a menu |

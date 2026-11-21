@@ -6,9 +6,10 @@ import { useCallback, useEffect, useState } from "react";
 import type { BackupInfo, Client, Grant, GrantHolder, Privileges, RoleInfo, UserInfo } from "@urdr/client";
 import { ConfirmDialog, FormDialog, NameDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
+import { PanelHead } from "../components/PanelHead";
 import { Select } from "../components/Select";
 import { Splitter } from "../components/Splitter";
-import { EXPLORER, useStoredSize } from "../lib/layout";
+import { EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import type { Permissions } from "../lib/perms";
 import { formatSize } from "./Browse";
 import { Indexes } from "./Indexes";
@@ -115,7 +116,7 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
     onChanged();
   };
 
-  const [explorerWidth, setExplorerWidth] = useStoredSize("explorer", EXPLORER);
+  const [explorerWidth, setExplorerWidth] = useStoredSize(explorerName("admin"), EXPLORER, "explorer");
   const visible = SECTIONS.filter((s) => manager || (s.id !== "users" && s.id !== "roles"));
   const user = section === "users" ? users?.find((u) => u.name === selected) : undefined;
   const role = section === "roles" ? roles?.find((r) => r.name === selected) : undefined;
@@ -123,9 +124,7 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
   return (
     <>
       <aside className="panel explorer" aria-label="Admin" style={{ flexBasis: explorerWidth }}>
-        <div className="head label">
-          <span>Admin</span>
-        </div>
+        <PanelHead label="Admin" />
         <nav aria-label="Admin sections" style={{ display: "flex", flexDirection: "column", gap: 1 }}>
           {visible.map((s) => (
             <button key={s.id} type="button" className="row" aria-current={section === s.id ? "true" : undefined} onClick={() => go(s.id)}>

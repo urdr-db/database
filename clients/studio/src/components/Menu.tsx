@@ -123,6 +123,8 @@ export function useContextMenu(): {
   const open = (e: MouseEvent, label: string, items: (MenuEntry | false | undefined)[]) => {
     if (e.shiftKey || passThrough) {
       passThrough = false;
+      // Not to a menu further out either: the browser's own menu opens.
+      e.stopPropagation();
       return;
     }
     e.preventDefault();

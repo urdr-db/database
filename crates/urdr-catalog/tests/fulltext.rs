@@ -577,6 +577,28 @@ fn long_postings_span_many_records() {
                 last = n;
             }
             assert_eq!(&hits[0].label, doc.label(last).unwrap());
+            // The best n, with every unit that ties with the last of them:
+            // the 300 short units score the same.
+            let best = |n: usize| {
+                let (s, h, cat) = (s.clone(), h.clone(), &cat);
+                async move {
+                    cat.fulltext()
+                        .search_best(&s, &h, &w("pes"), n)
+                        .await
+                        .unwrap()
+                }
+            };
+            assert!(best(0).await.is_empty());
+            assert_eq!(best(1).await, hits);
+            assert_eq!(best(2).await.len(), 301);
+            assert_eq!(best(400).await.len(), 301);
+            assert_eq!(
+                best(2).await,
+                cat.fulltext()
+                    .search(&s, &h, &w("pes"), usize::MAX)
+                    .await
+                    .unwrap()
+            );
             // A hit in the last unit only: its label is read past the
             // records of the 300 units before it.
             let hits = cat

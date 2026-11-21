@@ -59,6 +59,10 @@ pub struct DynamicError {
     /// only static codes, and [`DynamicError::code_name`] gives the real
     /// one.
     pub raised: Option<Box<RaisedError>>,
+    /// Raised while evaluating a global variable's initializer: no
+    /// `try`/`catch` that refers to the variable catches it (XQuery 3.1,
+    /// section 3.17).
+    pub(crate) global: bool,
 }
 
 /// The code and value of an error raised by `fn:error`.
@@ -94,6 +98,7 @@ impl DynamicError {
             message: message.into(),
             span,
             raised: None,
+            global: false,
         }
     }
 
@@ -107,6 +112,7 @@ impl DynamicError {
             message: message.into(),
             span,
             raised: None,
+            global: false,
         }
     }
 
@@ -124,6 +130,7 @@ impl DynamicError {
             message: message.into(),
             span,
             raised: None,
+            global: false,
         }
     }
 
@@ -170,6 +177,7 @@ impl From<PlanError> for DynamicError {
             message: e.message,
             span: e.span,
             raised: None,
+            global: false,
         }
     }
 }

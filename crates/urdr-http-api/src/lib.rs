@@ -132,20 +132,78 @@ pub const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone, Debug)]
 pub struct HttpService(Router);
 
+/// Pages that the server serves on the same port as the API, such as
+/// Urðr Studio. A browser sends any request on a connection it keeps
+/// open, so a connection the API serves answers requests for these pages
+/// too, not with the API's `urdr:HTTP0003`.
+pub trait Pages: Send + Sync {
+    /// The answer to a `method` request for `path`, or `None` if `path`
+    /// is not one of these pages.
+    fn page(&self, method: &str, path: &str) -> Option<Page>;
+}
+
+/// The answer to a request for one of the [`Pages`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    /// The status code, such as 200.
+    pub status: u16,
+    /// Header names and values, without `Content-Length` and `Connection`.
+    pub headers: Vec<(&'static str, String)>,
+    /// The body, or nothing for a `HEAD` request.
+    pub body: Vec<u8>,
+    /// The value of `Content-Length`: the body's length, or for a `HEAD`
+    /// request the length a `GET` would have had.
+    pub length: usize,
+}
+
+impl Page {
+    /// The status line's reason phrase, such as `OK`.
+    pub fn reason(&self) -> &'static str {
+        StatusCode::from_u16(self.status)
+            .ok()
+            .and_then(|s| s.canonical_reason())
+            .unwrap_or("")
+    }
+
+    fn into_response(self) -> Response {
+        let mut response = Response::new(axum::body::Body::from(self.body));
+        *response.status_mut() =
+            StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let headers = response.headers_mut();
+        for (name, value) in self.headers {
+            if let Ok(value) = header::HeaderValue::from_str(&value) {
+                headers.append(name, value);
+            }
+        }
+        headers.insert(header::CONTENT_LENGTH, self.length.into());
+        response
+    }
+}
+
 impl HttpService {
     /// Serves one HTTP/1.1 connection until it closes; `io` is usually
     /// the TLS stream and `peer` the client's address, which counts its
-    /// failed logins.
-    pub async fn serve<I>(&self, io: I, peer: Option<IpAddr>)
+    /// failed logins. Requests for `pages` get their answers rather than
+    /// the API's.
+    pub async fn serve<I>(&self, io: I, peer: Option<IpAddr>, pages: Option<Arc<dyn Pages>>)
     where
         I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let router = self.0.clone();
         let service = hyper::service::service_fn(move |mut request: Request<_>| {
+            let page = pages
+                .as_deref()
+                .and_then(|p| p.page(request.method().as_str(), request.uri().path()));
             if let Some(ip) = peer {
                 request.extensions_mut().insert(Peer(ip));
             }
-            router.clone().oneshot(request)
+            let router = router.clone();
+            async move {
+                match page {
+                    Some(page) => Ok(page.into_response()),
+                    None => router.oneshot(request).await,
+                }
+            }
         });
         let _ = http1::Builder::new()
             .timer(TokioTimer::new())

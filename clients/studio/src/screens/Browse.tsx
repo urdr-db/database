@@ -8,10 +8,11 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react
 import type { Client, DocumentRef, Listing, ResourceEntry } from "@urdr/client";
 import { ConfirmDialog, NameDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
+import { HeadButton, PanelHead } from "../components/PanelHead";
 import { useContextMenu, type MenuEntry } from "../components/Menu";
 import { Splitter } from "../components/Splitter";
 import { highlighted } from "../editor/highlight";
-import { EXPLORER, PREVIEW, useStoredSize } from "../lib/layout";
+import { EXPLORER, explorerName, PREVIEW, useStoredSize } from "../lib/layout";
 import type { Permissions } from "../lib/perms";
 
 /** Previews show at most this many bytes of a document. */
@@ -62,8 +63,9 @@ export interface BrowseProps {
   onQuery(text: string, context: DocumentRef | null): void;
   /** Makes a document the context of the current query tab. */
   onContext(ref: DocumentRef): void;
-  /** A database to show, such as Home's Browse button asks for. */
-  goto?: { database: string; n: number };
+  /** A database or collection to show, such as Home's Browse button or the
+   * search asks for, and a document in it to preview. */
+  goto?: { database: string; path?: string; document?: string; n: number };
 }
 
 export function Browse({ client, perms, onQuery, onContext, goto }: BrowseProps) {
@@ -79,7 +81,7 @@ export function Browse({ client, perms, onQuery, onContext, goto }: BrowseProps)
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string }>();
   const upload = useRef<HTMLInputElement>(null);
   const uploadTo = useRef<Place | undefined>(undefined);
-  const [explorerWidth, setExplorerWidth] = useStoredSize("explorer", EXPLORER);
+  const [explorerWidth, setExplorerWidth] = useStoredSize(explorerName("browse"), EXPLORER, "explorer");
   const [previewWidth, setPreviewWidth] = useStoredSize("preview", PREVIEW);
   const contextMenu = useContextMenu();
 
@@ -107,15 +109,17 @@ export function Browse({ client, perms, onQuery, onContext, goto }: BrowseProps)
   }, [loadDatabases]);
 
   const show = useCallback(
-    async (p: Place) => {
+    async (p: Place, preview?: string) => {
       setAt(p);
       setDoc(undefined);
       setListing(undefined);
       setListingError(undefined);
       setNotice(undefined);
       try {
-        setListing(await list(p));
+        const l = await list(p);
+        setListing(l);
         setOpen((o) => new Set(o).add(key(p)));
+        if (preview) setDoc(l.resources.find((r) => r.name === preview));
       } catch (e) {
         setListingError(message(e));
       }
@@ -127,9 +131,16 @@ export function Browse({ client, perms, onQuery, onContext, goto }: BrowseProps)
   useEffect(() => {
     if (goto && goto.n !== went.current) {
       went.current = goto.n;
-      void show({ database: goto.database, path: "" });
+      const path = goto.path ?? "";
+      // Unfold the tree down to the collection.
+      const parts = path ? path.split("/") : [];
+      const above = parts.map((_, i) => ({ database: goto.database, path: parts.slice(0, i).join("/") }));
+      void Promise.all(above.map((p) => list(p).catch(() => undefined))).then(() => {
+        setOpen((o) => new Set([...o, ...above.map(key)]));
+        void show({ database: goto.database, path }, goto.document);
+      });
     }
-  }, [goto, show]);
+  }, [goto, show, list]);
 
   const toggle = async (p: Place) => {
     const k = key(p);
@@ -290,19 +301,10 @@ export function Browse({ client, perms, onQuery, onContext, goto }: BrowseProps)
   return (
     <>
       <aside className="panel explorer" aria-label="Databases" style={{ flexBasis: explorerWidth }}>
-        <div className="head label">
-          <span>Databases</span>
-          <span className="head-tools">
-            <button type="button" className="btn ghost icon tiny" aria-label="Refresh databases" title="Refresh" onClick={() => void loadDatabases()}>
-              <Icon name="refresh" size={14} />
-            </button>
-            {perms.canCreateDatabase() && (
-              <button type="button" className="btn ghost icon tiny" aria-label="New database" title="New database" onClick={() => setModal({ kind: "new-database" })}>
-                <Icon name="plus" size={14} />
-              </button>
-            )}
-          </span>
-        </div>
+        <PanelHead label="Databases">
+          <HeadButton label="Refresh databases" icon="refresh" title="Refresh" onClick={() => void loadDatabases()} />
+          {perms.canCreateDatabase() && <HeadButton label="New database" icon="plus" onClick={() => setModal({ kind: "new-database" })} />}
+        </PanelHead>
         {treeError && <div className="empty error">{treeError}</div>}
         {databases && databases.length === 0 && <div className="empty">No databases you may read.</div>}
         <div role="tree" aria-label="Databases" style={{ display: "flex", flexDirection: "column", gap: 1 }}>
