@@ -6,6 +6,10 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 ## 0.1.0
 
+- `clients/studio`: Admin › Indexes lists each collection's value index state
+  and full-text indexes, declares and drops full-text indexes, and defers and
+  builds value indexes, showing each action only to users who may take it;
+  tall dialogs scroll instead of running off the screen (ST-06).
 - `urdr-protocol`: `ListIndexes` lists each collection's value index state and
   full-text indexes with their definitions, answered by `IndexList` frames
   (decision `list-indexes`, ST-06).
