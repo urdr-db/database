@@ -13,7 +13,7 @@ urdr shell --host localhost:7878 --ca urdr-data/tls/server.crt
 | `--user`, `-u` | default `admin` |
 | `--ca FILE` | PEM certificate to trust, such as a self-signed `tls/server.crt`; without it the system's roots are used |
 | `--server-name NAME` | the name the certificate must carry, if not the host's |
-| `--format xml\|json\|adaptive\|text` | output method; default `xml` |
+| `--format auto\|xml\|json\|adaptive\|text\|html\|xhtml` | output method; by default (`auto`) each query's own `declare option output:method` applies, or `xml` |
 | `--raw` | print results exactly as the server sends them |
 | `-c STATEMENT` | run a statement and exit (repeatable) |
 | `-f FILE` | run the statements in a file and exit |
@@ -44,7 +44,7 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\help` | list the commands |
 | `\quit`, `\q` | leave (Ctrl-D works too) |
 | `\context DB PATH` | run queries against a stored document, so `//lemma` searches it; `\context off` clears it |
-| `\format xml\|json\|adaptive\|text` | output method |
+| `\format auto\|xml\|json\|adaptive\|text\|html\|xhtml` | output method; `auto` leaves it to each query (decision `output-precedence`); without an argument, shows it |
 | `\raw on\|off` | indenting on or off |
 | `\explain QUERY` | show the plan QUERY would run with, one operator per line, without running it; uses the current `\context`, so it shows the indexes the query would use there (decision 58) |
 | `\timing on\|off` | show how long each query took |

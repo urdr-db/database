@@ -109,7 +109,11 @@ slice 1). `fn:serialize` follows the specification and raises `SENR0001`
 declaration or DOCTYPE, `<a></a>` for empty elements, attributes sorted,
 namespace declarations only where they change, and fixed escaping. Two
 documents are "canonical-equal" when this gives the same string; the
-round-trip tests compare documents this way.
+round-trip tests compare documents this way. `tests/c14n.rs` checks it
+against the examples of section 3 of the Canonical XML 1.1
+Recommendation, except 3.5 (it needs an external entity, which the parser
+does not load) and 3.7 and 3.8 (document subsets, which `canonical` does
+not take).
 
 ## Writing stored documents back (`write_events`)
 
