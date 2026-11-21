@@ -975,7 +975,7 @@ impl<F: Fs + Clone> ValueRebuild<F> {
     async fn swap(&mut self, keep: Option<&dyn Fn(u64) -> bool>) -> Result<()> {
         if let Some(mut pipeline) = self.pipeline.take() {
             while pipeline.pending() > 0 {
-                let entries = pipeline.next().map_err(helper_failed)?;
+                let entries = pipeline.take_next().map_err(helper_failed)?;
                 self.sort(entries?).await?;
             }
         }

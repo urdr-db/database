@@ -71,6 +71,12 @@ impl From<Arc<StoredDocument>> for BuildDoc {
     }
 }
 
+impl From<&Arc<StoredDocument>> for BuildDoc {
+    fn from(doc: &Arc<StoredDocument>) -> Self {
+        Self::Decoded(Arc::clone(doc))
+    }
+}
+
 impl From<StoredDocument> for BuildDoc {
     fn from(doc: StoredDocument) -> Self {
         Self::Decoded(Arc::new(doc))
@@ -194,7 +200,7 @@ where
         }
         self.sent += 1;
         if self.sent - self.taken > self.window {
-            self.next().map(Some)
+            self.take_next().map(Some)
         } else {
             Ok(None)
         }
@@ -206,7 +212,7 @@ where
     /// # Errors
     /// [`PipelineFailed`] if that job's work panicked or the helpers
     /// stopped.
-    pub fn next(&mut self) -> Result<R, PipelineFailed> {
+    pub fn take_next(&mut self) -> Result<R, PipelineFailed> {
         let n = self.taken;
         if n == self.sent {
             return Err(PipelineFailed);
@@ -318,9 +324,9 @@ mod tests {
                     assert!(p.pending() <= window);
                 }
                 while p.pending() > 0 {
-                    got.push(p.next().unwrap());
+                    got.push(p.take_next().unwrap());
                 }
-                assert!(p.next().is_err());
+                assert!(p.take_next().is_err());
                 assert_eq!(got, (0..50).map(|n| (n, n * n)).collect::<Vec<_>>());
             }
         }
@@ -340,7 +346,7 @@ mod tests {
                 got.push(p.push(n));
             }
             while p.pending() > 0 {
-                got.push(p.next().map(Some));
+                got.push(p.take_next().map(Some));
             }
             let want: Vec<Result<Option<u32>, PipelineFailed>> = vec![
                 Ok(None),
