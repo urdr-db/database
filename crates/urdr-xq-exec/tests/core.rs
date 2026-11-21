@@ -940,3 +940,66 @@ fn default_language_from_host() {
     }
     assert_eq!(eval("default-language()"), "en");
 }
+
+/// Runs `q` with XML 1.1 turned on in both contexts.
+fn eval_xml11(q: &str) -> Result<String, String> {
+    let mut ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    ctx.xml11 = true;
+    let program = analyze_query(q, &ctx, &NoModules).map_err(|e| e.code().to_owned())?;
+    let plan = lower(&program).map_err(|e| e.to_string())?;
+    let dc = DynamicContext {
+        xml11: true,
+        ..DynamicContext::default()
+    };
+    let seq = evaluate_to_sequence(&plan, &dc).map_err(|e| e.prefixed_code())?;
+    Ok(seq
+        .iter()
+        .map(|i| match i {
+            Item::Atomic(a) => urdr_xsd_types::to_string(a),
+            _ => "?".into(),
+        })
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+#[test]
+fn xml11_characters_and_undeclarations() {
+    // C0 controls: from codepoints and from character references.
+    assert_eq!(error("codepoints-to-string(8)"), "err:FOCH0001");
+    assert_eq!(
+        eval_xml11("string-to-codepoints(codepoints-to-string(8))").unwrap(),
+        "8"
+    );
+    assert_eq!(eval_xml11("string-to-codepoints('&#x7;')").unwrap(), "7");
+    // NEL and LS end lines in XML 1.1 query text.
+    assert_eq!(
+        eval_xml11("string-to-codepoints('a\r\u{85}b\u{2028}c')").unwrap(),
+        "97 10 98 10 99"
+    );
+    assert_eq!(eval("string-to-codepoints('a\u{85}b')"), "97 133 98");
+    // Namespace undeclarations in direct constructors.
+    let q = r#"let $a := <a xmlns:foo="http://www.w3.org/"><b xmlns:foo=""/></a>
+               return (in-scope-prefixes($a) = 'foo', in-scope-prefixes($a/b) = 'foo')"#;
+    assert_eq!(eval_xml11(q).unwrap(), "true false");
+    let undeclared = r#"<a xmlns:foo="u"><b xmlns:foo="" foo:c=""/></a>"#;
+    assert_eq!(eval_xml11(undeclared).unwrap_err(), "XPST0081");
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    let err = analyze_query(
+        r#"<a xmlns:foo="u"><b xmlns:foo=""/></a>"#,
+        &ctx,
+        &NoModules,
+    )
+    .err()
+    .map(|e| e.code().to_owned());
+    assert_eq!(err.as_deref(), Some("XQST0085"));
+}
+
+#[test]
+fn xml11_parse_xml() {
+    let q = r#"in-scope-prefixes(parse-xml('<?xml version="1.1"?><a xmlns:p="u"><b xmlns:p=""/></a>')/a/b)"#;
+    assert_eq!(eval_xml11(q).unwrap(), "xml");
+    assert_eq!(
+        error(r#"parse-xml('<?xml version="1.1"?><a xmlns:p="u"><b xmlns:p=""/></a>')"#),
+        "err:FODC0006"
+    );
+}

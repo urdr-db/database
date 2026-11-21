@@ -1,0 +1,4 @@
+- `urdr-xml-parse`: `ParseOptions::xml11` reads documents that declare XML 1.1 by the 1.1 rules: NEL and LS line ends, character references to C0 controls, restricted characters, namespace undeclarations. All 266 XML 1.1 tests of the W3C XML conformance suite pass. (P1-05)
+- `urdr-xq-syntax`, `urdr-xq-analyze`: `ParseOptions::xml11` and `StaticContext::xml11` apply the XML 1.1 rules to query text (line ends, C0 character references) and allow namespace undeclarations in direct constructors. (P1-05)
+- `urdr-xq-exec`, `urdr-xq-functions`: `DynamicContext::xml11` lets `fn:codepoints-to-string` produce C0 controls and `fn:parse-xml` read XML 1.1 documents. (P1-05)
+- `urdr-qt3-runner`: tests that need XML 1.1 run with it. (P1-05)

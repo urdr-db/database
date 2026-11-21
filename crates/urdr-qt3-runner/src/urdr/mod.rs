@@ -98,6 +98,7 @@ impl SchemaFiles<'_> {
             &bytes,
             ParseOptions {
                 base_uri: Some(&uri),
+                xml11: true,
                 ..ParseOptions::default()
             },
         )
@@ -286,6 +287,8 @@ impl UrdrProcessor {
                     &bytes,
                     ParseOptions {
                         base_uri: Some(&uri),
+                        // Documents that declare XML 1.1 are read as 1.1.
+                        xml11: true,
                         ..ParseOptions::default()
                     },
                 )
@@ -450,6 +453,18 @@ impl UrdrProcessor {
         };
         let env = request.environment;
         let mut sc = StaticContext::new(language, Version::V3_1);
+        // A test that needs XML 1.1, and cannot run with 1.0, runs with it.
+        let xml11 = request
+            .test_set
+            .dependencies
+            .iter()
+            .chain(&request.test_case.dependencies)
+            .any(|d| {
+                d.kind == "xml-version"
+                    && d.satisfied
+                    && d.value.split_whitespace().all(|v| v == "1.1")
+            });
+        sc.xml11 = xml11;
         self.namespaces = env
             .map(|e| {
                 e.namespaces
@@ -481,6 +496,7 @@ impl UrdrProcessor {
                 .chain(&request.test_case.dependencies)
                 .find(|d| d.kind == "default-language" && d.satisfied)
                 .map(|d| d.value.trim().to_owned()),
+            xml11,
             ..DynamicContext::default()
         };
         // The static base URI is the test set's location unless the
@@ -745,8 +761,10 @@ impl Processor for UrdrProcessor {
     fn supports(&self, kind: &str, value: &str) -> bool {
         match kind {
             "feature" => FEATURES.contains(&value),
-            // XML 1.1 is not supported; names follow XML 1.0 fifth edition.
-            "xml-version" => !(value.contains("1.1") || value.contains("1.0:4-")),
+            // XML 1.0 (fifth edition) by default, XML 1.1 for the tests
+            // that ask for it (as other processors' drivers do). Names
+            // follow the fifth edition, so "1.0:4-" is not met.
+            "xml-version" => !value.contains("1.0:4-"),
             // Lexical forms and casts follow XSD 1.1, as the validator
             // does: +INF, year 0000, lenient xs:anyURI (maintainer's
             // choice).

@@ -425,11 +425,9 @@ fn check_escaped(s: &str) -> XdmResult<String> {
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
         if c != '\\' {
-            if c == '/' {
-                out.push('/');
-            } else {
-                push_escaped(c, &mut out);
-            }
+            // Unescaped quotes, controls and solidus are escaped
+            // (F&O 3.1, 17.5.4).
+            push_escaped(c, &mut out);
             continue;
         }
         match chars.next() {
