@@ -321,6 +321,10 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     fn static_base_uri(&self) -> Option<Arc<str>> {
         self.0.base_uri.clone()
     }
+
+    fn default_language(&self) -> &str {
+        self.0.ctx.default_language.as_deref().unwrap_or("en")
+    }
 }
 
 /// Local variable bindings: an immutable list, innermost first.

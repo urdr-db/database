@@ -390,7 +390,12 @@ and `group by` need every row first and collect them. `order by` is always
 stable. `group by` compares keys like `fn:deep-equal` (NaN equals NaN,
 values of types that cannot be compared are different keys); after
 grouping, every other variable of the FLWOR holds the values of all rows
-of its group.
+of its group. `group by $k as T := e` binds `$k` to the atomized value
+of `e`, which must match `T`, and all such bindings come before the
+grouping, so `group by $y := $y, $y := $y mod 2` groups on the second
+`$y` twice. A `for ... allowing empty` over an empty input checks the
+declared type against the empty sequence (`XPTY0004` unless it ends in
+`?` or `*`).
 
 `try`/`catch` runs the whole guarded expression before returning anything,
 so an error anywhere in it is caught. Only W3C errors and errors raised by
@@ -493,8 +498,8 @@ query's current date and time is the seed, so every call in one query
 agrees. It is not meant for cryptography.
 
 Functions that read the dynamic context go through `builtins::Context`:
-`default-collation`, `default-language` (`en` unless the host says
-otherwise), `static-base-uri`, `trace` (which hands its value to the host
+`default-collation`, `default-language` (`en` unless the host sets
+`DynamicContext::default_language`), `static-base-uri`, `trace` (which hands its value to the host
 and returns it unchanged; by default the output is dropped),
 `environment-variable` and `available-environment-variables`. No
 environment variable is visible to queries unless the host chooses to

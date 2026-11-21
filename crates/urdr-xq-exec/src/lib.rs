@@ -221,6 +221,9 @@ pub struct DynamicContext {
     /// The library modules `fn:load-xquery-module` may load; `None` makes
     /// every such call fail with `FOQM0002`.
     pub modules: Option<Arc<dyn ModuleSource>>,
+    /// The default language, as an `xs:language` value
+    /// (`fn:default-language`); `None` means `en`.
+    pub default_language: Option<String>,
 }
 
 /// Library modules a host offers to `fn:load-xquery-module`.

@@ -457,7 +457,14 @@ impl UrdrProcessor {
                     .collect()
             })
             .unwrap_or_default();
-        sc.namespaces.extend(self.namespaces.iter().cloned());
+        // An empty prefix sets the default element namespace.
+        for (prefix, uri) in &self.namespaces {
+            if prefix.is_empty() {
+                sc.default_element_namespace.clone_from(uri);
+            } else {
+                sc.namespaces.push((prefix.clone(), uri.clone()));
+            }
+        }
         let mut dc = DynamicContext {
             interrupt: Interrupt::with_memory_limit(
                 Some(Instant::now() + TIME_LIMIT),
@@ -465,6 +472,14 @@ impl UrdrProcessor {
                 Some(MEMORY_LIMIT),
             ),
             max_call_depth: Some(CALL_DEPTH),
+            // A test may ask for another default language.
+            default_language: request
+                .test_set
+                .dependencies
+                .iter()
+                .chain(&request.test_case.dependencies)
+                .find(|d| d.kind == "default-language" && d.satisfied)
+                .map(|d| d.value.trim().to_owned()),
             ..DynamicContext::default()
         };
         // The static base URI is the test set's location unless the

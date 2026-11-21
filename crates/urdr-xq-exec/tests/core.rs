@@ -884,3 +884,59 @@ fn xs_error_has_no_values() {
     assert_eq!(error("error() castable as xs:integer"), "err:FOER0000");
     assert_eq!(eval("(1 to 3) castable as xs:integer"), "false");
 }
+
+#[test]
+fn descendant_steps_keep_positional_predicates() {
+    // `//*[last() <= 1]` asks each element's parent, not all descendants.
+    assert_eq!(eval("count(document { <A><B/></A> }//*[last() <= 1])"), "2");
+    assert_eq!(
+        eval("count(document { <A><B/><B/></A> }//B[position() = 1])"),
+        "1"
+    );
+}
+
+#[test]
+fn group_by_keys_and_types() {
+    // Both keys name the last binding of $y.
+    assert_eq!(
+        eval("count(for $y in 1 to 10 group by $y := $y, $y := $y mod 2 return $y)"),
+        "2"
+    );
+    // A declared type applies to the atomized key.
+    assert_eq!(
+        eval("for $a in <a x='1'/>/@x group by $k as xs:untypedAtomic := $a return string($k)"),
+        "1"
+    );
+    assert_eq!(
+        error("for $a in <a x='1'/>/@x group by $k as attribute() := $a return 1"),
+        "err:XPTY0004"
+    );
+}
+
+#[test]
+fn allowing_empty_checks_declared_type() {
+    assert_eq!(
+        eval("for $x as xs:integer? allowing empty in () return count($x)"),
+        "0"
+    );
+    assert_eq!(
+        error("for $x as xs:integer allowing empty in () return 1"),
+        "err:XPTY0004"
+    );
+}
+
+#[test]
+fn default_language_from_host() {
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    let plan = lower(&analyze_query("default-language()", &ctx, &NoModules).unwrap()).unwrap();
+    let dc = DynamicContext {
+        default_language: Some("fr-CA".into()),
+        ..DynamicContext::default()
+    };
+    let seq = evaluate_to_sequence(&plan, &dc).unwrap();
+    match seq.iter().next() {
+        Some(Item::Atomic(a)) => assert_eq!(urdr_xsd_types::to_string(a), "fr-CA"),
+        other => panic!("returned {other:?}"),
+    }
+    assert_eq!(eval("default-language()"), "en");
+}

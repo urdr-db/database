@@ -11,7 +11,8 @@
 //! - abbreviations are expanded: `//` becomes a
 //!   `descendant-or-self::node()` step, and a leading `/` a [`OpKind::Root`];
 //! - **step merging**: `descendant-or-self::node()/child::T` becomes
-//!   `descendant::T` when the child step's predicates cannot be positional,
+//!   `descendant::T` when the child step's predicates cannot be positional
+//!   (they return a boolean and never call `fn:position` or `fn:last`),
 //!   which saves one pass over every node of the document;
 //! - literals are parsed into atomic values once.
 //!
