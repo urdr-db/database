@@ -8,7 +8,8 @@
 //! two runs. The unit's text is its runs joined by a space; the byte ranges
 //! of its tokens point into it, for snippets.
 
-use urdr_index::NameTest;
+use std::collections::HashMap;
+
 use urdr_xdm::{NodeKey, NodeKind, TreeSource};
 
 use crate::analysis::{AnalysisConfig, Token};
@@ -34,9 +35,67 @@ fn element_name<T: TreeSource + ?Sized>(tree: &T, k: NodeKey) -> Option<(String,
     ))
 }
 
-fn any_matches(list: &[NameTest], name: &(String, String)) -> bool {
-    list.iter().any(|t| name_matches(t, &name.0, &name.1))
+/// On the `skip` list.
+const SKIP: u8 = 1;
+/// On the `inline` list.
+const INLINE: u8 = 2;
+/// On the `choice` list.
+const CHOICE: u8 = 4;
+
+/// The `skip`, `inline` and `choice` lists of a definition, sorted by
+/// local name, so that an element's name is looked up once instead of
+/// compared with every entry of every list.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct NameLists {
+    /// Per local name: the namespace of each entry (`None` for any) and
+    /// its list.
+    by_local: HashMap<String, Vec<(Option<String>, u8)>>,
+    /// Entries for any local name.
+    any_local: Vec<(Option<String>, u8)>,
 }
+
+impl NameLists {
+    pub(crate) fn new(def: &FullTextDef) -> Self {
+        let mut out = Self::default();
+        for (list, bit) in [
+            (&def.skip, SKIP),
+            (&def.inline, INLINE),
+            (&def.choice, CHOICE),
+        ] {
+            for t in list {
+                let entry = (t.uri.clone(), bit);
+                match &t.local {
+                    Some(l) => out.by_local.entry(l.clone()).or_default().push(entry),
+                    None => out.any_local.push(entry),
+                }
+            }
+        }
+        out
+    }
+
+    /// The lists element `{uri}local` is on, as bits.
+    fn of(&self, uri: &str, local: &str) -> u8 {
+        self.by_local
+            .get(local)
+            .into_iter()
+            .flatten()
+            .chain(&self.any_local)
+            .filter(|(u, _)| u.as_deref().is_none_or(|u| u == uri))
+            .fold(0, |bits, (_, b)| bits | b)
+    }
+
+    /// The lists element `k` is on.
+    fn of_element<T: TreeSource + ?Sized>(&self, tree: &T, k: NodeKey) -> u8 {
+        match tree.name(k) {
+            Some(q) => self.of(q.namespace().unwrap_or(""), q.local_name()),
+            None => self.of("", ""),
+        }
+    }
+}
+
+/// The `xml:lang` in force at nodes of one tree already looked at, so
+/// that units sharing ancestors walk up through them once.
+pub(crate) type Langs = HashMap<NodeKey, Option<String>>;
 
 /// The `xml:lang` attribute of element `k`, if it has one.
 fn own_lang<T: TreeSource + ?Sized>(tree: &T, k: NodeKey) -> Option<String> {
@@ -53,17 +112,31 @@ fn own_lang<T: TreeSource + ?Sized>(tree: &T, k: NodeKey) -> Option<String> {
 }
 
 /// The `xml:lang` in force at `k`: its own, or the nearest ancestor's.
-fn inherited_lang<T: TreeSource + ?Sized>(tree: &T, k: NodeKey) -> Option<String> {
+/// Remembered in `langs` for `k` and the ancestors walked through.
+fn inherited_lang<T: TreeSource + ?Sized>(
+    tree: &T,
+    k: NodeKey,
+    langs: &mut Langs,
+) -> Option<String> {
+    let mut walked = Vec::new();
     let mut at = Some(k);
-    while let Some(n) = at {
+    let found = loop {
+        let Some(n) = at else { break None };
+        if let Some(l) = langs.get(&n) {
+            break l.clone();
+        }
+        walked.push(n);
         if tree.kind(n) == NodeKind::Element {
             if let Some(l) = own_lang(tree, n) {
-                return Some(l);
+                break Some(l);
             }
         }
         at = tree.parent(n);
+    };
+    for n in walked {
+        langs.insert(n, found.clone());
     }
-    None
+    found
 }
 
 struct Runs<'a> {
@@ -140,6 +213,26 @@ pub fn read_unit<T: TreeSource + ?Sized>(
     def: &FullTextDef,
     config: &AnalysisConfig,
 ) -> UnitText {
+    read(
+        tree,
+        node,
+        def,
+        &NameLists::new(def),
+        config,
+        &mut Langs::new(),
+    )
+}
+
+/// [`read_unit`], with `def`'s lists sorted out in `lists` and the
+/// languages of `tree` met so far in `langs`.
+pub(crate) fn read<T: TreeSource + ?Sized>(
+    tree: &T,
+    node: NodeKey,
+    def: &FullTextDef,
+    lists: &NameLists,
+    config: &AnalysisConfig,
+    langs: &mut Langs,
+) -> UnitText {
     let mut runs = Runs {
         config,
         out: UnitText::default(),
@@ -149,7 +242,9 @@ pub fn read_unit<T: TreeSource + ?Sized>(
     };
     match tree.kind(node) {
         NodeKind::Element | NodeKind::Document => {
-            runs.lang = tree.parent(node).and_then(|p| inherited_lang(tree, p));
+            runs.lang = tree
+                .parent(node)
+                .and_then(|p| inherited_lang(tree, p, langs));
             if tree.kind(node) == NodeKind::Element {
                 if let Some(l) = own_lang(tree, node) {
                     runs.lang = Some(l);
@@ -162,12 +257,12 @@ pub fn read_unit<T: TreeSource + ?Sized>(
                     Frame::Enter(k) => match tree.kind(k) {
                         NodeKind::Text => runs.out.text.push_str(&tree.string_value(k)),
                         NodeKind::Element => {
-                            let name = element_name(tree, k).unwrap_or_default();
-                            if any_matches(&def.skip, &name) {
+                            let on = lists.of_element(tree, k);
+                            if on & SKIP != 0 {
                                 runs.flush();
                                 continue;
                             }
-                            let breaks = !any_matches(&def.inline, &name);
+                            let breaks = on & INLINE == 0;
                             if breaks {
                                 runs.flush();
                             }
@@ -176,7 +271,7 @@ pub fn read_unit<T: TreeSource + ?Sized>(
                                 runs.set_lang(Some(l));
                             }
                             stack.push(Frame::Exit(breaks, outside));
-                            if any_matches(&def.choice, &name) {
+                            if on & CHOICE != 0 {
                                 if let Some(r) = reading(tree, def, k) {
                                     stack.push(Frame::Enter(r));
                                 }
@@ -196,7 +291,9 @@ pub fn read_unit<T: TreeSource + ?Sized>(
             }
         }
         NodeKind::Attribute | NodeKind::Text => {
-            runs.lang = tree.parent(node).and_then(|p| inherited_lang(tree, p));
+            runs.lang = tree
+                .parent(node)
+                .and_then(|p| inherited_lang(tree, p, langs));
             runs.out.text.push_str(&tree.string_value(node));
         }
         _ => {}
@@ -211,11 +308,89 @@ pub fn read_unit<T: TreeSource + ?Sized>(
 
 /// Pushes the children of `k` so that the first is entered first.
 fn push_children<T: TreeSource + ?Sized>(tree: &T, k: NodeKey, stack: &mut Vec<Frame>) {
-    let mut children = Vec::new();
+    let from = stack.len();
     let mut c = tree.first_child(k);
     while let Some(x) = c {
-        children.push(x);
+        stack.push(Frame::Enter(x));
         c = tree.next_sibling(x);
     }
-    stack.extend(children.into_iter().rev().map(Frame::Enter));
+    stack[from..].reverse();
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+    use urdr_index::NameTest;
+    use urdr_xml_parse::{ParseOptions, parse_tree};
+
+    use super::*;
+    use crate::def::TEI_NS;
+
+    #[test]
+    fn name_lists_give_what_the_lists_say() {
+        let t = |uri: Option<&str>, local: Option<&str>| NameTest {
+            uri: uri.map(str::to_owned),
+            local: local.map(str::to_owned),
+        };
+        let mut def = FullTextDef::elements("e");
+        def.skip = vec![t(None, Some("note")), t(Some("urn:x"), None)];
+        def.inline.push(t(Some(""), Some("note")));
+        def.choice.push(t(Some("urn:y"), Some("hi")));
+        let lists = NameLists::new(&def);
+        for uri in ["", TEI_NS, "urn:x", "urn:y"] {
+            for local in ["note", "hi", "choice", "expan", "e"] {
+                let on = |list: &[NameTest], bit: u8| {
+                    if list.iter().any(|n| name_matches(n, uri, local)) {
+                        bit
+                    } else {
+                        0
+                    }
+                };
+                let want = on(&def.skip, SKIP) | on(&def.inline, INLINE) | on(&def.choice, CHOICE);
+                assert_eq!(lists.of(uri, local), want, "{{{uri}}}{local}");
+            }
+        }
+    }
+
+    #[test]
+    fn remembered_languages_read_every_unit_as_alone() {
+        let xml = "<r xml:lang='la'><a><e>caelum vita</e><b xml:lang='cs'><e>caelum</e>\
+                   <c><e>caelum <s xml:lang='la'>vita</s></e></c></b><e>caelum</e></a>\
+                   <e xml:lang='cs'>caelum</e><d xml:lang=''><e>caelum</e></d></r>";
+        let tree = parse_tree(xml.as_bytes(), ParseOptions::default()).unwrap();
+        // Every `e`, in document order.
+        let mut units = Vec::new();
+        let mut stack = vec![tree.root()];
+        while let Some(k) = stack.pop() {
+            if tree.name(k).is_some_and(|q| q.local_name() == "e") {
+                units.push(k);
+            }
+            let from = stack.len();
+            let mut c = tree.first_child(k);
+            while let Some(x) = c {
+                stack.push(x);
+                c = tree.next_sibling(x);
+            }
+            stack[from..].reverse();
+        }
+        assert_eq!(units.len(), 6);
+        let def = FullTextDef::elements("e");
+        let config = def.analysis();
+        let lists = NameLists::new(&def);
+        let reversed: Vec<NodeKey> = units.iter().rev().copied().collect();
+        for order in [&units, &reversed] {
+            let mut langs = Langs::new();
+            for &u in order {
+                let alone = read_unit(&*tree, u, &def, &config);
+                assert_eq!(read(&*tree, u, &def, &lists, &config, &mut langs), alone);
+            }
+        }
+        // Latin rules where Latin is inherited, not under Czech.
+        let first = |u: NodeKey| read_unit(&*tree, u, &def, &config).tokens[0].term.clone();
+        assert_eq!(first(units[0]), "celum");
+        assert_eq!(first(units[1]), "caelum");
+        assert_eq!(first(units[3]), "celum");
+        assert_eq!(first(units[4]), "caelum");
+    }
 }
