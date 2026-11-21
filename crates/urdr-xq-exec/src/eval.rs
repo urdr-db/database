@@ -269,6 +269,7 @@ impl Query<'_> {
                 message: "function calls are nested too deeply".into(),
                 span,
                 raised: None,
+                global: false,
             });
         }
         self.depth.set(depth);
@@ -620,6 +621,7 @@ pub(crate) fn xdm_error(e: &urdr_xdm::XdmError, span: Span) -> DynamicError {
             message: e.message().to_owned(),
             span,
             raised: None,
+            global: false,
         }
     } else {
         DynamicError::from_xdm(e, span)
@@ -991,7 +993,10 @@ fn variable(name: &VarName, source: &VarSource, cx: &Cx<'_>, span: Span) -> R<Ve
     cx.q.evaluating.borrow_mut().push(name.clone());
     let value = global_value(name, source, cx, span);
     cx.q.evaluating.borrow_mut().pop();
-    let value = value?;
+    let value = value.map_err(|mut e| {
+        e.global = true;
+        e
+    })?;
     cx.q.globals
         .borrow_mut()
         .insert(name.clone(), Sequence::from(value.clone()));
@@ -1513,6 +1518,11 @@ fn compare(a: &AtomicValue, b: &AtomicValue, c: Comparison, cx: &Cx<'_>, span: S
 
 fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span) -> R<bool> {
     let ctx = cx.ctx();
+    if !ctx.xpath1_compatibility
+        && let Some(r) = range_comparison(c, lhs, rhs, cx)
+    {
+        return r;
+    }
     if ctx.xpath1_compatibility {
         let (left, right) = (values(lhs, cx)?, values(rhs, cx)?);
         return crate::compat::general_comparison(c, left, right, span, |a, b| {
@@ -1699,27 +1709,194 @@ fn range_bound(op: &Op, cx: &Cx<'_>) -> R<Option<urdr_xdm::Integer>> {
 fn range<'a>(lhs: &Op, rhs: &Op, cx: &Cx<'a>, span: Span) -> Items<'a> {
     let bounds = range_bound(lhs, cx).and_then(|a| Ok((a, range_bound(rhs, cx)?)));
     match bounds {
-        Ok((Some(a), Some(b))) => {
-            let ctx = cx.ctx();
-            let one = urdr_xdm::Integer::from(1i64);
-            let mut next = Some(a);
-            // Long ranges can run for a while: check the interrupt.
-            Box::new(iter::from_fn(move || {
-                let cur = next.take()?;
-                if cur > b {
-                    return None;
-                }
-                next = Some(cur.add(&one));
-                Some(
-                    ctx.interrupt
-                        .check(span)
-                        .map(|()| Item::Atomic(AtomicValue::integer(cur))),
-                )
-            }))
-        }
+        Ok((Some(a), Some(b))) => integers(a, b, cx, span),
         Ok(_) => empty(),
         Err(e) => fail(e),
     }
+}
+
+/// The integers from `a` to `b`, one at a time.
+fn integers<'a>(a: urdr_xdm::Integer, b: urdr_xdm::Integer, cx: &Cx<'a>, span: Span) -> Items<'a> {
+    let ctx = cx.ctx();
+    let one = urdr_xdm::Integer::from(1i64);
+    let mut next = Some(a);
+    // Long ranges can run for a while: check the interrupt.
+    Box::new(iter::from_fn(move || {
+        let cur = next.take()?;
+        if cur > b {
+            return None;
+        }
+        next = Some(cur.add(&one));
+        Some(
+            ctx.interrupt
+                .check(span)
+                .map(|()| Item::Atomic(AtomicValue::integer(cur))),
+        )
+    }))
+}
+
+/// The first and last integer of a range `a to b`, or of `fn:subsequence`
+/// of one, found from the bounds without counting through the range:
+/// `None` inside when the range is empty. The outer `None` is for every
+/// other expression.
+fn known_range(op: &Op, cx: &Cx<'_>) -> Option<R<Option<(urdr_xdm::Integer, urdr_xdm::Integer)>>> {
+    match &op.kind {
+        OpKind::Range(lhs, rhs) => Some((|| {
+            let (Some(a), Some(b)) = (range_bound(lhs, cx)?, range_bound(rhs, cx)?) else {
+                return Ok(None);
+            };
+            Ok((a <= b).then_some((a, b)))
+        })()),
+        OpKind::Call { function, args }
+            if function.namespace == urdr_xq_functions::Namespace::Fn
+                && function.local == "subsequence"
+                && matches!(args.len(), 2 | 3) =>
+        {
+            known_subsequence(args, cx, op.span)
+        }
+        _ => None,
+    }
+}
+
+/// [`known_range`] for `fn:subsequence(args)`.
+fn known_subsequence(
+    args: &[Op],
+    cx: &Cx<'_>,
+    span: Span,
+) -> Option<R<Option<(urdr_xdm::Integer, urdr_xdm::Integer)>>> {
+    let inner = known_range(&args[0], cx)?;
+    Some(inner.and_then(|inner| {
+        let bound = |op: &Op| values(op, cx).map(Sequence::from);
+        let start = bound(&args[1])?;
+        let length = args.get(2).map(bound).transpose()?;
+        let (start, end) = urdr_xq_functions::builtins::subsequence_bounds(&start, length.as_ref())
+            .map_err(|e| xdm_error(&e, span))?;
+        let Some((a, b)) = inner else {
+            return Ok(None);
+        };
+        sub_range(&a, &b, start, end, span)
+    }))
+}
+
+/// The part of the range `a` to `b` at positions `start` (inclusive) to
+/// `end` (exclusive), as `fn:subsequence` rounds them.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn sub_range(
+    a: &urdr_xdm::Integer,
+    b: &urdr_xdm::Integer,
+    start: f64,
+    end: f64,
+    span: Span,
+) -> R<Option<(urdr_xdm::Integer, urdr_xdm::Integer)>> {
+    let Some(n) = b.sub(a).to_i64().and_then(|d| d.checked_add(1)) else {
+        return Err(DynamicError::w3c(
+            "XPDY0130",
+            "the range has more items than positions can number",
+            span,
+        ));
+    };
+    if start.is_nan() || end.is_nan() {
+        return Ok(None);
+    }
+    // Positions are whole numbers: the first kept is the first at or
+    // after `start`, the last the last before `end`.
+    let first = start.max(1.0);
+    let last = (end - 1.0).min(n as f64);
+    if first > last {
+        return Ok(None);
+    }
+    let offset = |p: f64| urdr_xdm::Integer::from(p as i64 - 1);
+    Ok(Some((a.add(&offset(first)), a.add(&offset(last)))))
+}
+
+/// A general comparison of `atoms` with the integers of a range, pair by
+/// pair.
+fn compare_with_range(
+    c: Comparison,
+    atoms: &[AtomicValue],
+    range: Items<'_>,
+    range_on_left: bool,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<bool> {
+    for i in range {
+        let Item::Atomic(i) = i? else { continue };
+        for a in atoms {
+            let (l, r) = if range_on_left { (&i, a) } else { (a, &i) };
+            let l2 = convert_untyped(l, r, span)?;
+            let r2 = convert_untyped(r, l, span)?;
+            if compare(&l2, &r2, c, cx, span)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// A general comparison of integers with a range, decided from the
+/// range's bounds: `x = (a to b)` is true when `a <= x <= b`. Values other
+/// than integers are compared with each integer of the range. `None` when
+/// neither side is a range.
+fn range_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>) -> Option<R<bool>> {
+    let (range, other, range_on_left) = match (known_range(lhs, cx), known_range(rhs, cx)) {
+        (_, Some(r)) => (r, lhs, false),
+        (Some(r), None) => (r, rhs, true),
+        (None, None) => return None,
+    };
+    let range = match range {
+        Ok(r) => r,
+        Err(e) => return Some(Err(e)),
+    };
+    let atoms = match values(other, cx)
+        .and_then(|v| atomize_all(Box::new(v.into_iter().map(Ok)), other.span))
+    {
+        Ok(a) => a,
+        Err(e) => return Some(Err(e)),
+    };
+    let Some((lo, hi)) = range else {
+        return Some(Ok(false));
+    };
+    let mut xs = Vec::with_capacity(atoms.len());
+    for a in &atoms {
+        match a.payload() {
+            Payload::Integer(i) if a.type_annotation().is_subtype_of(AtomicType::Integer) => {
+                xs.push(i.clone());
+            }
+            // Other values are compared with each integer of the range.
+            _ => {
+                return Some(compare_with_range(
+                    c,
+                    &atoms,
+                    integers(lo, hi, cx, other.span),
+                    range_on_left,
+                    cx,
+                    other.span,
+                ));
+            }
+        }
+    }
+    // With the range on the left, `(a to b) < x` is `x > (a to b)`.
+    let c = if range_on_left {
+        match c {
+            Comparison::Lt => Comparison::Gt,
+            Comparison::Le => Comparison::Ge,
+            Comparison::Gt => Comparison::Lt,
+            Comparison::Ge => Comparison::Le,
+            other => other,
+        }
+    } else {
+        c
+    };
+    // Whether `x c i` holds for some integer `i` from `lo` to `hi`.
+    let holds = |x: &urdr_xdm::Integer| match c {
+        Comparison::Eq => lo <= *x && *x <= hi,
+        Comparison::Ne => lo != hi || *x != lo,
+        Comparison::Lt => *x < hi,
+        Comparison::Le => *x <= hi,
+        Comparison::Gt => *x > lo,
+        Comparison::Ge => *x >= lo,
+    };
+    Some(Ok(xs.iter().any(holds)))
 }
 
 fn concat(parts: &[Op], cx: &Cx<'_>) -> R<String> {
@@ -2107,7 +2284,7 @@ fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
     };
     // Urdr's own errors (stopped queries, limits, missing features) are
     // never caught: a query must not be able to hide them.
-    if error.raised.is_none() && error.namespace != ERR_NAMESPACE {
+    if error.global || (error.raised.is_none() && error.namespace != ERR_NAMESPACE) {
         return fail(error);
     }
     let Some(clause) = clauses.iter().find(|c| catches(c, &error)) else {
@@ -2137,7 +2314,7 @@ fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
 }
 
 /// Calls of functions that need only part of their first argument read it
-/// as a stream: `count(1 to 1e10)` holds nothing, and `head` or
+/// as a stream: `count($nodes)` holds nothing, and `head` or
 /// `subsequence` stop pulling once they have what they return.
 fn streamed_call<'a>(
     function: &urdr_xq_functions::BuiltinFunction,
@@ -2149,8 +2326,64 @@ fn streamed_call<'a>(
         return None;
     }
     let input = args.first()?;
+    if matches!(
+        (function.local, args.len()),
+        ("count", 1) | ("subsequence", 2 | 3)
+    ) {
+        let known = if function.local == "count" {
+            known_range(input, cx)
+        } else {
+            known_subsequence(args, cx, span)
+        };
+        if let Some(r) = known {
+            return Some(match (function.local, r) {
+                (_, Err(e)) => fail(e),
+                ("count", Ok(None)) => one(Item::Atomic(AtomicValue::integer(0i64))),
+                ("count", Ok(Some((a, b)))) => {
+                    let n = b.sub(&a).add(&urdr_xdm::Integer::from(1i64));
+                    one(Item::Atomic(AtomicValue::integer(n)))
+                }
+                (_, Ok(None)) => empty(),
+                (_, Ok(Some((a, b)))) => integers(a, b, cx, span),
+            });
+        }
+    }
     let mut items = eval(input, cx.clone());
     Some(match (function.local, args.len()) {
+        // Read in pieces, so that a long argument with an invalid code
+        // point fails there rather than being held whole first.
+        ("codepoints-to-string", 1) => {
+            let mut out = String::new();
+            let mut piece = Vec::new();
+            loop {
+                let next = items.next();
+                let done = next.is_none();
+                match next {
+                    Some(Err(e)) => return Some(fail(e)),
+                    Some(Ok(item)) => piece.push(item),
+                    None => {}
+                }
+                if piece.len() >= 4096 || (done && !piece.is_empty()) {
+                    match crate::functions::builtin(
+                        function,
+                        vec![std::mem::take(&mut piece)],
+                        cx,
+                        span,
+                    ) {
+                        Ok(v) => {
+                            if let [Item::Atomic(a)] = v.as_slice() {
+                                out.push_str(a.as_str().unwrap_or_default());
+                            }
+                        }
+                        Err(e) => return Some(fail(e)),
+                    }
+                }
+                if done {
+                    break;
+                }
+            }
+            one(Item::Atomic(AtomicValue::string(out)))
+        }
         ("count", 1) => {
             let mut n: i64 = 0;
             for r in items {

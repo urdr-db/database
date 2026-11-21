@@ -703,8 +703,10 @@ impl<'m> Lower<'m> {
 
     /// `name#arity`.
     fn function_ref(&mut self, name: &ast::Name, arity: &str, span: Span) -> R<OpKind> {
+        // The grammar allows only digits, so a failed parse is an arity too
+        // large to represent: a numeric overflow.
         let arity: usize = arity.parse().map_err(|_| {
-            PlanError::w3c("XPST0017", format!("no function with arity {arity}"), span)
+            PlanError::w3c("FOAR0002", format!("the arity {arity} is too large"), span)
         })?;
         if let Some(&i) = self.functions.get(&(var_name(name), arity)) {
             return Ok(OpKind::FunctionRef(FunctionRef::User(i)));
@@ -871,7 +873,25 @@ impl<'m> Lower<'m> {
             }
         }
         if urdr_xq_functions::builtins::takes_context_item(function, args.len()) {
-            args.push(Op::new(OpKind::ContextItem, span));
+            let dot = Op::new(OpKind::ContextItem, span);
+            // `string-length()` and `normalize-space()` take the string value
+            // of the context item, `fn:string(.)`, so a number is no type
+            // error; the other functions take the item itself.
+            let implicit = match function.local {
+                "string-length" | "normalize-space" => {
+                    let string = urdr_xq_functions::lookup(FN, "string", Version::V4_0)
+                        .ok_or_else(|| PlanError::not_implemented("fn:string", span))?;
+                    Op::new(
+                        OpKind::Call {
+                            function: string,
+                            args: vec![dot],
+                        },
+                        span,
+                    )
+                }
+                _ => dot,
+            };
+            args.push(implicit);
         }
         if function.local == "format-number"
             && let Some(name) = args.get_mut(2)
