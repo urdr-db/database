@@ -13,6 +13,10 @@
 //!
 //! The matching helpers implement the regex parts of `fn:matches`,
 //! `fn:replace` and `fn:tokenize`.
+//!
+//! [`Regex::xsd`] compiles a `pattern` facet in the plain XML Schema 1.1
+//! dialect instead: no anchors, flags, non-capturing groups, reluctant
+//! quantifiers or back-references, and a match covers the whole string.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -180,7 +184,41 @@ impl Regex {
         } else {
             pattern
         };
-        let parsed = Parser::parse(pattern)?;
+        let parsed = Parser::parse(pattern, false)?;
+        Self::compile(parsed, dot_all, multi_line, case_insensitive, literal)
+    }
+
+    /// Compiles a `pattern` facet of XML Schema 1.1 (Part 2, appendix G):
+    /// the plain XML Schema dialect, in which `^` and `$` are ordinary
+    /// characters and a pattern must match the whole string. Test it with
+    /// [`Regex::is_match`].
+    ///
+    /// # Errors
+    /// `FORX0002` for an invalid pattern.
+    pub fn xsd(pattern: &str) -> Result<Regex, RegexError> {
+        let parsed = Parser::parse(pattern, true)?;
+        let whole = Node::Concat(vec![
+            Node::Start,
+            Node::Group {
+                capture: false,
+                node: Box::new(parsed.node),
+            },
+            Node::End,
+        ]);
+        let parsed = translate::Parsed {
+            node: whole,
+            ..parsed
+        };
+        Self::compile(parsed, false, false, false, false)
+    }
+
+    fn compile(
+        parsed: translate::Parsed,
+        dot_all: bool,
+        multi_line: bool,
+        case_insensitive: bool,
+        literal: bool,
+    ) -> Result<Regex, RegexError> {
         let mut parents = Vec::with_capacity(parsed.groups);
         group_parents(&parsed.node, 0, &mut parents);
         // The linear engine has no lookaround, which back-references and
@@ -451,6 +489,40 @@ fn parse_replacement(s: &str, groups: usize) -> Result<Vec<Part>, RegexError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xsd_patterns_match_the_whole_string() {
+        let x = |p: &str, s: &str| match Regex::xsd(p).and_then(|r| r.is_match(s)) {
+            Ok(m) => m,
+            Err(e) => panic!("{p}: {e}"),
+        };
+        assert!(x("[a-z]+", "abc"));
+        assert!(!x("[a-z]+", "abc1"));
+        assert!(!x("b", "abc"));
+        assert!(x("a|bc", "bc"));
+        assert!(!x("a|bc", "abc"));
+        // `^` and `$` are ordinary characters.
+        assert!(x("^a$", "^a$"));
+        assert!(!x("^a$", "a"));
+        assert!(x("", ""));
+        assert!(!x("", "a"));
+        assert!(x("\\d{3}", "123"));
+        assert!(x("[-a]+", "a-"));
+        assert!(x("[a-]+", "a-"));
+        assert!(x("[a-c-x]+", "a-x"));
+        assert!(x("[a-z--[b-z]]+", "a-"));
+        assert!(x("\\p{Lu}\\i\\c*", "Ax-1"));
+    }
+
+    #[test]
+    fn xsd_patterns_reject_xpath_only_syntax() {
+        for p in ["(?:a)", "a*?", "(a)\\1", "[a", "[--z]", "[!--]", "\\p{Is}"] {
+            match Regex::xsd(p) {
+                Ok(_) => panic!("{p} compiled"),
+                Err(e) => assert_eq!(e.code(), "FORX0002", "{p}"),
+            }
+        }
+    }
 
     fn m(p: &str, f: &str, s: &str) -> bool {
         match Regex::new(p, f) {

@@ -2,8 +2,8 @@
 //! between protocol messages and engine types.
 
 use urdr_engine::{
-    BackupInfo, EngineError, ErrorCode, Grant, Privilege, ScramCredential, ServerPrivilege,
-    UserInfo,
+    BackupInfo, EngineError, ErrorCode, Grant, Privilege, ResourceInfo, ResourceKind,
+    ScramCredential, ServerPrivilege, UserInfo,
 };
 use urdr_protocol::{Message, v1};
 
@@ -197,6 +197,88 @@ pub(crate) fn backup_to_wire(b: &BackupInfo) -> v1::BackupInfo {
     }
 }
 
+/// `ResourceList` frames for `databases`, each at most about `budget`
+/// bytes.
+pub(crate) fn database_lists(databases: Vec<String>, budget: usize) -> Vec<Message> {
+    split_strings(databases, budget, |databases| {
+        Message::ResourceList(v1::ResourceList {
+            databases,
+            ..Default::default()
+        })
+    })
+}
+
+/// `ResourceList` frames for one collection's listing: the
+/// sub-collections first, then the documents, each frame at most about
+/// `budget` bytes.
+pub(crate) fn collection_lists(
+    collections: Vec<String>,
+    resources: &[ResourceInfo],
+    budget: usize,
+) -> Vec<Message> {
+    let mut out = Vec::new();
+    if !collections.is_empty() || resources.is_empty() {
+        out = split_strings(collections, budget, |collections| {
+            Message::ResourceList(v1::ResourceList {
+                collections,
+                ..Default::default()
+            })
+        });
+    }
+    if !resources.is_empty() {
+        out.extend(split(
+            resources.iter().map(resource_to_wire),
+            budget,
+            |resources| {
+                Message::ResourceList(v1::ResourceList {
+                    resources,
+                    ..Default::default()
+                })
+            },
+        ));
+    }
+    out
+}
+
+/// A document or binary resource as `ResourceEntry` on the wire.
+pub(crate) fn resource_to_wire(r: &ResourceInfo) -> v1::ResourceEntry {
+    let kind = match r.kind {
+        ResourceKind::Xml => v1::ResourceKind::Xml,
+        ResourceKind::Binary => v1::ResourceKind::Binary,
+    };
+    v1::ResourceEntry {
+        name: r.name.clone(),
+        kind: kind.into(),
+        size: r.size,
+        created_unix_micros: r.created,
+        changed_unix_micros: r.changed,
+    }
+}
+
+/// Like [`split`], for plain strings.
+fn split_strings(
+    items: Vec<String>,
+    budget: usize,
+    wrap: impl Fn(Vec<String>) -> Message,
+) -> Vec<Message> {
+    let mut out = Vec::new();
+    let mut batch = Vec::new();
+    let mut size = 0;
+    for item in items {
+        let len = item.len() + 6;
+        if !batch.is_empty() && size + len > budget {
+            out.push(wrap(std::mem::take(&mut batch)));
+            size = 0;
+        }
+        size += len;
+        batch.push(item);
+    }
+    if !batch.is_empty() || out.is_empty() {
+        out.push(wrap(batch));
+    }
+    out
+}
+
 /// Groups `items` into messages of about `budget` bytes, at least one
 /// message and at least one item per non-empty message.
 fn split<T: prost::Message>(
@@ -227,6 +309,42 @@ fn split<T: prost::Message>(
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    fn entry(name: &str) -> ResourceInfo {
+        ResourceInfo {
+            name: name.into(),
+            kind: ResourceKind::Binary,
+            size: 1,
+            created: 2,
+            changed: 3,
+        }
+    }
+
+    #[test]
+    fn long_listings_split_and_keep_their_order() {
+        let collections: Vec<String> = (0..50).map(|i| format!("c/{i:03}")).collect();
+        let resources: Vec<ResourceInfo> = (0..50).map(|i| entry(&format!("{i:03}.bin"))).collect();
+        let frames = collection_lists(collections.clone(), &resources, 100);
+        assert!(frames.len() > 2, "{} frames", frames.len());
+        let (mut got_c, mut got_r) = (Vec::new(), Vec::new());
+        for f in frames {
+            let Message::ResourceList(l) = f else {
+                panic!("expected ResourceList");
+            };
+            assert!(l.databases.is_empty());
+            got_c.extend(l.collections);
+            got_r.extend(l.resources.into_iter().map(|r| r.name));
+        }
+        assert_eq!(got_c, collections);
+        let names: Vec<String> = resources.iter().map(|r| r.name.clone()).collect();
+        assert_eq!(got_r, names);
+    }
+
+    #[test]
+    fn empty_listings_still_answer_with_one_frame() {
+        assert_eq!(collection_lists(Vec::new(), &[], 100).len(), 1);
+        assert_eq!(database_lists(Vec::new(), 100).len(), 1);
+    }
 
     fn wire(privilege: v1::Privilege, database: &str, collection: &str) -> v1::PermissionGrant {
         v1::PermissionGrant {

@@ -871,6 +871,11 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             let prefixes = Prefixes(namespaces.as_deref().unwrap_or_default());
             cast(input, *target, *optional, *castable, &prefixes, &cx, span)
         }
+        OpKind::CastNumeric {
+            input,
+            optional,
+            castable,
+        } => cast_numeric(input, *optional, *castable, &cx, span),
         OpKind::Switch {
             operand,
             cases,
@@ -967,6 +972,7 @@ pub(crate) fn matches_item(item: &Item, test: &ItemTest) -> bool {
     match (test, item) {
         (ItemTest::Any, _) => true,
         (ItemTest::Atomic(t), Item::Atomic(a)) => a.type_annotation().is_subtype_of(*t),
+        (ItemTest::Numeric, Item::Atomic(a)) => a.is_numeric(),
         (ItemTest::Node(t), Item::Node(n)) => matches(n, t),
         (ItemTest::AnyMap, Item::Map(_)) | (ItemTest::AnyArray, Item::Array(_)) => true,
         // Maps and arrays are functions too.
@@ -1016,7 +1022,56 @@ fn matches(node: &NodeHandle, test: &NodeTest) -> bool {
                     .as_deref()
                     .is_none_or(|ns| ns == name.namespace().unwrap_or(""))
         }
+        NodeTest::Document(inner) => {
+            if node.kind() != NodeKind::Document {
+                return false;
+            }
+            let mut elements = 0;
+            for child in node.children() {
+                match child.kind() {
+                    NodeKind::Element if matches(&child, inner) => elements += 1,
+                    NodeKind::Comment | NodeKind::ProcessingInstruction => {}
+                    _ => return false,
+                }
+            }
+            elements == 1
+        }
+        NodeTest::Typed {
+            test,
+            namespace,
+            local,
+            nillable,
+        } => {
+            matches(node, test)
+                && (*nillable || node.nilled() != Some(true))
+                && has_type(node, namespace, local)
+        }
     }
+}
+
+/// The XML Schema namespace.
+const XS_NS: &str = "http://www.w3.org/2001/XMLSchema";
+
+/// Whether a node's type annotation is the named type or derives from
+/// it. Types are compared by name along the chain of base types, since a
+/// built-in list type such as `xs:IDREFS` is a schema object of its own in
+/// each schema.
+fn has_type(node: &NodeHandle, namespace: &str, local: &str) -> bool {
+    if namespace == XS_NS && local == "numeric" {
+        return ["double", "float", "decimal"]
+            .iter()
+            .any(|member| has_type(node, namespace, member));
+    }
+    let mut ty = node.type_annotation();
+    while let Some(t) = ty {
+        if t.name()
+            .is_some_and(|n| n.local_name() == local && n.namespace().unwrap_or("") == namespace)
+        {
+            return true;
+        }
+        ty = t.base();
+    }
+    false
 }
 
 fn axis_step<'a>(
@@ -1604,6 +1659,51 @@ fn cast<'a>(
         return boolean(Ok(urdr_xsd_types::castable(value, target, prefixes)));
     }
     match urdr_xsd_types::cast(value, target, prefixes) {
+        Ok(v) => one(Item::Atomic(v)),
+        Err(e) => fail(DynamicError::from_xdm(&e, span)),
+    }
+}
+
+/// `cast as xs:numeric`: casting to a union type tries its members in
+/// order, and a value that already is one of them stays as it is.
+fn cast_numeric<'a>(
+    input: &Op,
+    optional: bool,
+    castable: bool,
+    cx: &Cx<'a>,
+    span: Span,
+) -> Items<'a> {
+    let atoms = match atomize_first(eval(input, cx.clone()), 2, input.span) {
+        Ok(a) => a,
+        Err(_) if castable => return boolean(Ok(false)),
+        Err(e) => return fail(e),
+    };
+    let value = match atoms.as_slice() {
+        [] if optional => return if castable { boolean(Ok(true)) } else { empty() },
+        [v] => v,
+        _ if castable => return boolean(Ok(false)),
+        _ => {
+            return fail(type_error(
+                "the operand of 'cast as' is not a single atomic value",
+                input.span,
+            ));
+        }
+    };
+    if value.is_numeric() {
+        return if castable {
+            boolean(Ok(true))
+        } else {
+            one(Item::Atomic(value.clone()))
+        };
+    }
+    if castable {
+        return boolean(Ok(urdr_xsd_types::castable(
+            value,
+            AtomicType::Double,
+            &NoPrefixes,
+        )));
+    }
+    match urdr_xsd_types::cast(value, AtomicType::Double, &NoPrefixes) {
         Ok(v) => one(Item::Atomic(v)),
         Err(e) => fail(DynamicError::from_xdm(&e, span)),
     }
