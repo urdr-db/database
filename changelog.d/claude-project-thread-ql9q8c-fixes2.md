@@ -1,2 +1,0 @@
-- `urdr-xq-functions`: decimal `div` rounds its last digit half to even instead of truncating it (P1-05).
-- `urdr-xq-functions`: `fn:format-integer` spells numbers in French and Italian, and the picture `一` writes Japanese kanji numerals (P1-05).

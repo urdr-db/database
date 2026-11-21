@@ -1,4 +1,0 @@
-- `urdr-xdm`: `NodeHandle::namespace_nodes` gives an element's namespace nodes, made on demand; they keep their identity and document order across calls (P1-05).
-- `urdr-xq-plan`, `urdr-xq-exec`: the XPath namespace axis (`namespace::*`, `namespace::p`) works, and `fn:generate-id` is stable for namespace nodes (P1-05).
-- `urdr-xq-syntax`: the URI of a `Q{...}*` wildcard is whitespace-collapsed, like that of a `Q{...}name` (P1-05).
-- `urdr-qt3-runner`: offers the `namespace-axis` feature (P1-05).
