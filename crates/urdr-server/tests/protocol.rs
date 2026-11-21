@@ -921,8 +921,13 @@ async fn users_roles_and_grants_over_the_wire() {
     );
 }
 
-/// Sends a listing request and gathers its `ResourceList` frames.
-async fn listing(c: &mut Client, rid: u32, message: Message) -> Result<v1::ResourceList, Message> {
+/// Sends a listing request and gathers its `ResourceList` frames; any other
+/// answer, such as an error, comes back as it is (boxed: `Message` is large).
+async fn listing(
+    c: &mut Client,
+    rid: u32,
+    message: Message,
+) -> Result<v1::ResourceList, Box<Message>> {
     c.send(rid, message).await;
     let mut all = v1::ResourceList::default();
     loop {
@@ -933,7 +938,7 @@ async fn listing(c: &mut Client, rid: u32, message: Message) -> Result<v1::Resou
                 all.resources.extend(l.resources);
             }
             Message::ResourceDone(_) => return Ok(all),
-            other => return Err(other),
+            other => return Err(Box::new(other)),
         }
     }
 }
