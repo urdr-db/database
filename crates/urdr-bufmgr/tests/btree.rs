@@ -725,3 +725,57 @@ fn bulk_load_refuses_keys_out_of_order_and_full_trees() {
         })
         .unwrap();
 }
+
+#[test]
+fn a_bulk_loaded_tree_replaces_a_tree_under_its_root() {
+    use urdr_bufmgr::btree::BulkLoad;
+    use urdr_storage_api::StorageBackend;
+    let sim = Sim::new(7);
+    let fs = sim.fs();
+    let entries = bulk_entries(7, 5_000);
+    let (tree, want) = sim
+        .handle()
+        .block_on(async {
+            let (t, tree) = create(&fs, ROOT, 32).await.unwrap();
+            for n in 0..3_000u64 {
+                tree.put(&t, &key_of(n, 1), &value_of(n, 1, 60))
+                    .await
+                    .unwrap();
+            }
+            let old_pages = tree.pages(&t).await.unwrap();
+            assert!(old_pages.len() > 10 && old_pages[0] == tree.root());
+            let built = BTree::create(&t).await.unwrap();
+            let mut load = BulkLoad::new(&t, built).await.unwrap();
+            for (k, v) in &entries {
+                load.push(&t, k, v).await.unwrap();
+            }
+            load.finish(&t).await.unwrap();
+            t.checkpoint().await.unwrap();
+            let count = t.buffers().backend().page_count();
+            tree.replace_with(&t, built).await.unwrap();
+            assert!(tree.replace_with(&t, tree).await.is_err());
+            let want: BTreeMap<_, _> = entries.iter().cloned().collect();
+            assert_eq!(contents(&t, &tree).await.unwrap(), want);
+            // The old pages and the built root are free again: a tree as
+            // big as the old one fits in them.
+            let other = BTree::create(&t).await.unwrap();
+            for n in 0..2_000u64 {
+                other
+                    .put(&t, &key_of(n, 2), &value_of(n, 2, 60))
+                    .await
+                    .unwrap();
+            }
+            assert!(t.buffers().backend().page_count() <= count + 2);
+            t.flush_log().await.unwrap();
+            (tree, want)
+        })
+        .unwrap();
+    sim.crash();
+    let t = sim
+        .handle()
+        .block_on(reopen(&fs, ROOT, 32))
+        .unwrap()
+        .unwrap();
+    let all = sim.handle().block_on(contents(&t, &tree)).unwrap().unwrap();
+    assert!(all == want);
+}

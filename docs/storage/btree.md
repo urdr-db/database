@@ -151,6 +151,17 @@ every page, and which is deleted if a crash comes first. After that
 checkpoint, the first change to a loaded page logs its image like any
 other page's.
 
+**Replacing a tree** (decision `bulk-import`). `BTree::replace_with(t,
+built)` swaps the contents of a live tree for those of a tree a
+`BulkLoad` filled, once a checkpoint has written `built`'s pages to
+disk. One `BTREE_PAGES` record makes the tree's root a copy of `built`'s
+root, so the root keeps its page ID; then `built`'s root page and every
+other page of the old tree (listed first with `BTree::pages`) are freed.
+Recovery replays that record on top of the pages on disk. A crash before
+it leaves the old tree whole; after it, the new one, and maybe old pages
+still allocated. Nothing may use either tree meanwhile: `urdr-txn`'s
+`Rebuild` holds off transactions.
+
 ## Tests
 
 `crates/urdr-bufmgr/tests/btree.rs`:
@@ -170,6 +181,9 @@ other page's.
   levels at 20,000 keys, take logged puts and deletes after a checkpoint,
   and keep all of it through a crash. Keys out of order and a tree that is
   not empty are errors.
+- **Replacing:** a bulk-loaded tree replaces a 3,000-key tree under its
+  root; the freed pages take a tree as big again without the file
+  growing, and the new contents survive a crash.
 - **Crashes:** a worker puts and deletes, sometimes flushes the log and
   sometimes checkpoints; a crash at a random moment drops, tears and
   reorders unsynced writes, three times per seed. After each recovery the
