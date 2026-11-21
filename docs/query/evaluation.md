@@ -601,7 +601,7 @@ item. Option values are atomized, so `<d>use-last</d>` is accepted.
 (`builtins::json_to_xml`, `builtins::xml_to_json`) and use the same
 parser. `json-to-xml` builds a document in the
 `http://www.w3.org/2005/xpath-functions` namespace, keeping numbers as
-written; `validate: true()` raises `FOJS0004`, since Urdr is not
+written, whose base URI is the static base URI of the call; `validate: true()` raises `FOJS0004`, since Urdr is not
 schema-aware. `xml-to-json` checks the representation (`FOJS0006`) and
 the escapes of `escaped` strings and keys (`FOJS0007`); with
 `indent: true()` it starts each member on a new line, indented by two
