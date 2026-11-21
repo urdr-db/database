@@ -24,15 +24,15 @@ own included; `FullTextBuild::threads` sets another number, and one
 does everything on the calling thread.
 
 The first user is the full-text build (`FullTextIndex::build`): the
-database thread reads each stored document and finds its units, helpers
-read the units' text and group the words by term, and the database
-thread merges each document's terms into the kept postings while it
-reads the next documents. XML parsing during an import already runs on
-the caller's thread, beside the database thread.
+database thread reads each document as stored, helpers decode it, find
+its units, read their text and group the words by term, and the
+database thread merges each document's terms into the kept postings
+while it reads the next documents. XML parsing during an import already
+runs on the caller's thread, beside the database thread.
 
 The value index rebuild (`ValueIndex::rebuild`, decision `bulk-import`)
 follows through `urdr_index::pipeline::Pipeline`, the same scheme made
-reusable: the database thread reads each document as stored
+reusable, which the full-text build now uses too: the database thread reads each document as stored
 (`NodeStore::read_encoded`), and helpers decode it, find its nodes'
 paths in a copy of the path summary (`PathTable`) and compute its
 entries, which the database thread hands to the sort. The sort sorts
