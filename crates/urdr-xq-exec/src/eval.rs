@@ -338,7 +338,8 @@ fn focuses<'a>(items: Items<'a>, inner: &Op, cx: &Cx<'a>, span: Span) -> R<Focus
 type FocusIter<'a> = Box<dyn Iterator<Item = R<Focus>> + 'a>;
 
 /// The dynamic context as built-in functions see it.
-pub(crate) struct FunctionContext<'a>(pub(crate) &'a Query<'a>);
+/// The base URI is the static base URI of the module whose code runs.
+pub(crate) struct FunctionContext<'a>(pub(crate) &'a Query<'a>, pub(crate) Option<Arc<str>>);
 
 impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     fn implicit_timezone(&self) -> i16 {
@@ -354,7 +355,7 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     }
 
     fn static_base_uri(&self) -> Option<Arc<str>> {
-        self.0.base_uri.clone()
+        self.1.clone()
     }
 
     fn collation(&self, uri: &str) -> Result<Collation, urdr_collation::CollationError> {

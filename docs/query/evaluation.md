@@ -467,7 +467,13 @@ inline functions and the initializers of variables are each wrapped in a
 - the decimal formats `fn:format-number` sees: each module sees only its
   own, then those of the host;
 - the base URI of nodes constructed in a library, and of
-  `resolve-uri#1` called through a function item.
+  `resolve-uri#1` and `static-base-uri#0` called through a function item.
+
+A function item for a built-in function that reads the context keeps the
+context where it was made (XPath 3.1, section 3.1.5.1): `fn:name#0`
+keeps the focus, and `fn:function-lookup#2`, `fn:static-base-uri#0` and
+`fn:resolve-uri#1` keep the module scope, so `function-lookup#2` made in a
+library finds functions that see the library's base URI.
 
 Arithmetic follows Functions and Operators 3.1 and lives in
 `urdr-xq-functions` (`ops`), which the evaluator calls. Integers have no

@@ -797,8 +797,9 @@ pub enum FunctionRef {
     /// A declared function, by index into the program's functions.
     User(usize),
     /// A built-in function that reads the focus (`fn:name#0`,
-    /// `fn:position#0`): the function item keeps the focus where the
-    /// reference is evaluated.
+    /// `fn:position#0`) or the static context (`fn:function-lookup#2`,
+    /// `fn:static-base-uri#0`): the function item keeps the focus and the
+    /// module scope where the reference is evaluated.
     Focused(&'static urdr_xq_functions::BuiltinFunction, usize),
     /// The constructor function `xs:T#1`.
     Constructor(AtomicType),

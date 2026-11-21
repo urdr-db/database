@@ -124,3 +124,24 @@ fn each_module_has_its_own_decimal_formats_and_base_uri() {
         format-number(1234, '#,###', 'df')";
     assert_eq!(run(q, &libraries), "FODF1280");
 }
+
+const LOOKUP_LIB: &str = r#"
+module namespace l = "urn:l";
+declare base-uri "http://example.org/lib/";
+declare function l:lookup() { <lib/>/function-lookup#2 };
+"#;
+
+#[test]
+fn function_items_keep_the_context_they_were_made_in() {
+    let libraries = Libraries(vec![("urn:l", LOOKUP_LIB)]);
+    let q = "import module namespace l = 'urn:l';
+        declare base-uri 'http://example.org/main/';
+        l:lookup()(xs:QName('fn:static-base-uri'), 0)(),
+        function-lookup(xs:QName('fn:static-base-uri'), 0)(),
+        <main/>/l:lookup()(xs:QName('fn:name'), 0)(),
+        <main/>/function-lookup(xs:QName('fn:name'), 0)()";
+    assert_eq!(
+        run(q, &libraries),
+        "http://example.org/lib/ http://example.org/main/ lib main"
+    );
+}

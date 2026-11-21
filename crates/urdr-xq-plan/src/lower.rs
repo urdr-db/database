@@ -786,10 +786,7 @@ impl<'m> Lower<'m> {
         match urdr_xq_functions::lookup(uri, &name.local, Version::V4_0)
             .filter(|f| f.accepts(arity))
         {
-            Some(f)
-                if urdr_xq_functions::builtins::takes_context_item(f, arity)
-                    || (arity == 0 && matches!(f.local, "position" | "last")) =>
-            {
+            Some(f) if urdr_xq_functions::builtins::keeps_context(f, arity) => {
                 Ok(OpKind::FunctionRef(FunctionRef::Focused(f, arity)))
             }
             Some(f) => Ok(OpKind::FunctionRef(FunctionRef::Builtin(f, arity))),
