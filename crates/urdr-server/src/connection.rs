@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc;
-use urdr_engine::{CancelToken, EngineError, ErrorCode, QueryRequest, StoreMode};
+use urdr_engine::{CancelToken, EngineError, ErrorCode, FullTextSpec, QueryRequest, StoreMode};
 use urdr_protocol::v1::{self, FrameType};
 use urdr_protocol::{
     DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message, PROTOCOL_VERSION,
@@ -609,6 +609,20 @@ async fn dispatch<B: Backend>(
         }),
         Message::RetrieveDocument(m) => spawn_retrieve(rid, m, started, ctx),
         Message::CompactDatabase(m) => spawn_compact(rid, m.name, started, ctx),
+        Message::CreateFullTextIndex(m) => spawn_resource(rid, started, ctx, move |b, u| {
+            let spec = FullTextSpec {
+                units: m.units,
+                inline: m.inline,
+                replace_inline: m.replace_inline,
+                skip: m.skip,
+                language: m.language,
+                no_latin_rules: m.no_latin_rules,
+            };
+            b.create_fulltext_index(u, &m.database, &m.collection, &m.name, &spec)
+        }),
+        Message::DropFullTextIndex(m) => spawn_resource(rid, started, ctx, move |b, u| {
+            b.drop_fulltext_index(u, &m.database, &m.collection, &m.name)
+        }),
         Message::ListUsers(_) => spawn_list(rid, started, ctx, |b, u, budget| {
             b.list_users(u).map(|l| admin::user_lists(&l, budget))
         }),
@@ -668,6 +682,8 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::RetrieveDocument
             | FrameType::DeleteDocument
             | FrameType::CompactDatabase
+            | FrameType::CreateFullTextIndex
+            | FrameType::DropFullTextIndex
             | FrameType::BackupDatabase
             | FrameType::ListBackups
             | FrameType::RestoreDatabase

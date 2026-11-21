@@ -134,7 +134,9 @@ like a single rarer word. Ties keep document order.
 
 **Snippets.** `snippet` cuts about `width` bytes of a unit's text around
 its first matching word, starting at a word, and marks every matching word
-in it (`FullTextHandle::highlight_terms` lists them for a query).
+in it (`FullTextHandle::highlight_terms` lists them for a query). Runs of
+whitespace, such as the source's indentation, become one space, and the
+width counts the text after that.
 
 **Packing.** A new document's postings are kept in records of its own, so
 loading documents in parallel never conflicts. Before compacting, the
@@ -175,7 +177,7 @@ is read by `urdr_xq_functions::ft::parse_query`.
 | `ft:search($nodes as node()*, $query as xs:string)` | The nodes that match, best first by BM25, ties in document order, without duplicates |
 | `ft:search($nodes, $query, $options as map(*))` | The same; option `limit` (a non-negative integer) keeps only the best so many |
 | `ft:score($node as node()?) as xs:double?` | The best score an `ft:search` of this query gave the node; 0 if none found it; empty for `()` |
-| `ft:snippet($node as node()?, $query as xs:string)` | A `snippet` element with about 160 bytes of the node's text around its first matching word, every matching word in a `mark` element, `…` where text was left out; empty for `()` |
+| `ft:snippet($node as node()?, $query as xs:string)` | A `snippet` element with about 160 bytes of the node's text around its first matching word, whitespace runs made one space, every matching word in a `mark` element, `…` where text was left out; empty for `()` |
 | `ft:snippet($node, $query, $options as map(*))` | The same; option `width` sets the size in bytes |
 
 ```xquery
@@ -241,9 +243,19 @@ each node's text is read and analyzed, and a collection's documents are
 read whole.
 
 **Declaring an index.** `Session::create_fulltext_index` (Rust) declares
-one; there is no protocol message for it yet.
+one, and so do clients, with the protocol message `CreateFullTextIndex`
+(`DropFullTextIndex` drops one). The message carries the definition as
+text, which `FullTextSpec::to_def` in `urdr-engine` reads: unit paths,
+element names, language. `choice` and `prefer` keep their defaults.
+`FullTextDef::check` refuses a unit path with an attribute step, since a
+unit is an element.
 
-**Tests.** `crates/urdr-engine/tests/fulltext.rs` checks that the index
+**Tests.** `clients/typescript/live/fulltext.test.ts` is the scenario
+suite: a client declares an index over the Haller fixture and checks the
+hits, their order and the snippets for words, phrases, prefixes and the
+operators, the limit, `EXPLAIN`, and the same hits after the index is
+dropped. `crates/urdr-client/tests/client.rs` declares and drops one from
+Rust. `crates/urdr-engine/tests/fulltext.rs` checks that the index
 gives the hits and scores of a direct search, reads only the documents
 with hits under a tight memory limit, answers part of the units, one
 document and external variables, and shows in `EXPLAIN`;

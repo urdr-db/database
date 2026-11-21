@@ -127,11 +127,22 @@ impl FullTextDef {
     }
 
     /// Checks the definition: it needs at least one unit path, no empty
-    /// one, and must fit in [`MAX_DEF_BYTES`] when stored.
+    /// one, only element steps (a unit is an element), and must fit in
+    /// [`MAX_DEF_BYTES`] when stored.
     pub fn check(&self) -> Result<()> {
         if self.units.is_empty() || self.units.iter().any(Vec::is_empty) {
             return Err(IndexError::Definition(
                 "a full-text index needs a unit path".into(),
+            ));
+        }
+        if self
+            .units
+            .iter()
+            .flatten()
+            .any(|s| s.kind != NodeTest::Element)
+        {
+            return Err(IndexError::Definition(
+                "a full-text unit is an element: its path has no attribute step".into(),
             ));
         }
         let len = self.encode().len();
@@ -364,5 +375,15 @@ mod tests {
         assert!(!inline(TEI_NS, "persName"));
         assert!(FullTextDef::new(Vec::new()).check().is_err());
         assert!(def.check().is_ok());
+        let mut attribute = def.clone();
+        attribute.units[0].push(Step {
+            axis: StepAxis::Child,
+            kind: NodeTest::Attribute,
+            name: NameTest {
+                uri: Some(String::new()),
+                local: Some("n".into()),
+            },
+        });
+        assert!(attribute.check().is_err());
     }
 }

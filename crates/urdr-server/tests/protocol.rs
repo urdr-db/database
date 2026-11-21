@@ -13,8 +13,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_engine::{
-    BackupInfo, CancelToken, CompactReport, Engine, EngineError, Grant, ItemKind, QueryRequest,
-    SerializedItem, StoreMode, UserInfo,
+    BackupInfo, CancelToken, CompactReport, Engine, EngineError, FullTextSpec, Grant, ItemKind,
+    QueryRequest, SerializedItem, StoreMode, UserInfo,
 };
 use urdr_protocol::v1;
 use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, Message};
@@ -66,6 +66,19 @@ impl Backend for TestBackend {
     }
     fn compact_database(&self, u: &str, n: &str) -> Result<CompactReport, EngineError> {
         self.0.compact_database(u, n)
+    }
+    fn create_fulltext_index(
+        &self,
+        u: &str,
+        d: &str,
+        c: &str,
+        n: &str,
+        spec: &FullTextSpec,
+    ) -> Result<(), EngineError> {
+        self.0.create_fulltext_index(u, d, c, n, spec)
+    }
+    fn drop_fulltext_index(&self, u: &str, d: &str, c: &str, n: &str) -> Result<(), EngineError> {
+        self.0.drop_fulltext_index(u, d, c, n)
     }
     fn execute(
         &self,

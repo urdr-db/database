@@ -4,9 +4,34 @@ Full-text search finds words inside running text: a word in a dictionary
 example, a phrase in an edition, ranked best match first. It differs from
 the [value index](indexes.md), which matches whole values.
 
-> **Where to set this today.** Full-text indexes are declared with the
-> Rust API (`Session::create_fulltext_index` with a `FullTextDef`); a
-> client cannot declare one yet. Queries search with `ft:search` (below).
+## Declaring an index
+
+A full-text index belongs to a collection. Declare it from a client, or
+with the Rust API (`Session::create_fulltext_index` with a
+`FullTextDef`). The server builds it for the documents already stored and
+keeps it up to date as documents are stored, replaced and deleted. From
+the TypeScript client:
+
+```ts
+await db.createFullTextIndex("dict", "haller", "entries", {
+  units: ["//entry", "//example"],
+  skip: ["note"],
+  language: "cs",
+});
+const hits = await db.queryJson(
+  "ft:search(collection('dict/haller')//entry, '\"nebe a země\"') ! string(@num)",
+); // ["1"]
+await db.dropFullTextIndex("dict", "haller", "entries");
+```
+
+The Rust client has `create_fulltext_index` and `drop_fulltext_index`,
+and both send the protocol messages `CreateFullTextIndex` and
+`DropFullTextIndex`. Declaring or dropping an index needs `manage` on the
+collection. A wrong definition fails with `urdr:INDX0001`, and a name the
+collection already uses with `urdr:RES0002`.
+
+Queries search with `ft:search` (below) whether or not an index covers the
+nodes; with one, they read only the documents with hits.
 
 ## How text becomes searchable words
 
@@ -34,7 +59,7 @@ languages; each part is analysed with its own rules.
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `units` | (required) | Paths of the nodes to find and rank, such as `//entry` or `//sense/example`. Each match is one search result, ranked on its own. |
+| `units` | (required) | Paths of the elements to find and rank, such as `//entry` or `//sense/example`: `/` and `//` steps with element names. Each match is one search result, ranked on its own. |
 | `inline` | TEI inline elements, see below | Elements whose text joins the words around them. At every other element, a word ends. |
 | `skip` | none | Elements left out entirely, such as `note`. |
 | `choice` | TEI `choice` | Elements whose children are alternative readings of the same text. |
@@ -43,6 +68,12 @@ languages; each part is analysed with its own rules.
 | `latin_rules` | on | Medieval Latin spelling rules for Latin text. |
 
 The whole definition must fit in 640 bytes; the defaults use about 300.
+
+Over the protocol, element names are written `local` (no namespace),
+`Q{uri}local`, `*:local` (any namespace), `Q{uri}*` or `*`. `inline` adds
+to the default list unless `replaceInline` (`replace_inline`) is set;
+`language` is `cs`, `la`, `en` or empty; `noLatinRules` turns the Latin
+rules off. `choice` and `prefer` keep their defaults there.
 
 ### Inline elements
 

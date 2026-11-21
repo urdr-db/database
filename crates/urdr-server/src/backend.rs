@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use urdr_engine::{
-    BackupInfo, CancelToken, CompactReport, Engine, EngineError, Grant, QueryRequest,
+    BackupInfo, CancelToken, CompactReport, Engine, EngineError, FullTextSpec, Grant, QueryRequest,
     ScramCredential, SerializedItem, StoreMode, UserInfo,
 };
 
@@ -81,6 +81,23 @@ pub trait Backend: Send + Sync + 'static {
     fn delete_document(&self, user: &str, database: &str, path: &str) -> Result<(), EngineError>;
     /// Compacts a database (decision 77).
     fn compact_database(&self, user: &str, name: &str) -> Result<CompactReport, EngineError>;
+    /// Declares a full-text index on a collection (FT-03).
+    fn create_fulltext_index(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+        name: &str,
+        spec: &FullTextSpec,
+    ) -> Result<(), EngineError>;
+    /// Drops a full-text index of a collection.
+    fn drop_fulltext_index(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+        name: &str,
+    ) -> Result<(), EngineError>;
     fn execute(
         &self,
         user: &str,
@@ -192,6 +209,29 @@ impl Backend for Engine {
 
     fn compact_database(&self, user: &str, name: &str) -> Result<CompactReport, EngineError> {
         self.session(user).compact_database(name)
+    }
+
+    fn create_fulltext_index(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+        name: &str,
+        spec: &FullTextSpec,
+    ) -> Result<(), EngineError> {
+        self.session(user)
+            .create_fulltext_index(database, collection, name, spec.to_def()?)
+    }
+
+    fn drop_fulltext_index(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+        name: &str,
+    ) -> Result<(), EngineError> {
+        self.session(user)
+            .drop_fulltext_index(database, collection, name)
     }
 
     fn execute(

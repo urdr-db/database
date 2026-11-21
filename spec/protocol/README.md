@@ -75,6 +75,8 @@ Frame types:
 | 56 | `ResourceDone` | server → client | that of the resource request |
 | 57 | `CompactDatabase` | client → server | client-chosen, non-zero |
 | 58 | `DatabaseCompacted` | server → client | that of the `CompactDatabase` |
+| 59 | `CreateFullTextIndex` | client → server | client-chosen, non-zero |
+| 60 | `DropFullTextIndex` | client → server | client-chosen, non-zero |
 | 64 | `CreateUser` | client → server | client-chosen, non-zero |
 | 65 | `DropUser` | client → server | client-chosen, non-zero |
 | 66 | `SetCredential` | client → server | client-chosen, non-zero |
@@ -96,7 +98,7 @@ Frame types:
 | 82 | `DeleteBackup` | client → server | client-chosen, non-zero |
 | 127 | `Error` | server → client | that of the failed request, or 0 |
 
-Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 59–63 (more resource messages: listing, binary resources, metadata), 83–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
+Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 61–63 (more resource messages: listing, binary resources, metadata), 83–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
 
 A receiver MUST treat these as protocol errors: a length below 6, an unknown type, a set flag, a payload that does not decode as the message for its type, and a payload larger than the limit it announced.
 
@@ -175,13 +177,14 @@ Each resource request runs in its own transaction, committed before the server a
 
 | Request | Answer on success |
 | --- | --- |
-| `CreateDatabase`, `DropDatabase`, `CreateCollection`, `DropCollection`, `DeleteDocument` | `ResourceDone` |
+| `CreateDatabase`, `DropDatabase`, `CreateCollection`, `DropCollection`, `DeleteDocument`, `CreateFullTextIndex`, `DropFullTextIndex` | `ResourceDone` |
 | `StoreDocument` | `ResourceDone`, after the last piece is stored |
 | `RetrieveDocument` | one or more `DocumentData`, then `ResourceDone` |
 | `CompactDatabase` | `DatabaseCompacted` |
 
 - **Storing.** `StoreDocument.data` carries the document's bytes exactly as they are to be stored. `mode` chooses between create only, replace only, and create-or-replace (the default). If the document does not fit in one frame, `StoreDocument` carries the first piece with `continued = true`, and `DocumentData` frames with the same request id carry the rest, the last one with `continued = false`. The client MUST NOT send other frames for that request id in between. The server parses the whole document under the same security limits as any stored document (architecture invariant 16) and stores nothing if it is not well-formed.
 - **Retrieving.** The server sends the document exactly as stored (architecture invariant 21), in `DocumentData` pieces no larger than the client's frame limit, the last with `continued = false`.
+- **Full-text indexes.** `CreateFullTextIndex` declares a full-text index on a collection (work packages FT-02 and FT-03): its units (paths such as `//entry` or `//sense/example`, each matching node one search result), elements whose text joins the words around it (`inline`, added to the default TEI list or replacing it), elements left out (`skip`), the language of text without `xml:lang` (`cs`, `la`, `en` or none) and whether Latin text uses the medieval spelling rules. The server builds it for the stored documents in the same transaction and keeps it up to date; queries use it for `ft:search` over its unit paths. An element name is written `local` (no namespace), `Q{uri}local`, `*:local`, `Q{uri}*` or `*`. `DropFullTextIndex` removes one. Both need `manage` on the collection. An invalid definition fails with `urdr:INDX0001`, a taken name with `urdr:RES0002`.
 - **Compacting.** `CompactDatabase` copies the newest version of every record of a database, packed, into fresh files that replace the old ones, so the files shrink to what the data needs (decision 77). It needs `manage` on the database. Writes to that database wait until it finishes; reads go on. `DatabaseCompacted` reports the records copied and the data file's size before and after. A failed compaction leaves the database as it was. `Cancel` does not stop a compaction once it has started.
 
 ## 4b. Users, roles and grants
@@ -248,11 +251,13 @@ A **backup** is a packed copy of one database's newest committed data, taken at 
 | `urdr:TIME0001` | Request exceeded its time limit | no |
 | `urdr:LIMT0001` | Query exceeded the server's memory limit | no |
 | `urdr:LIMT0002` | Query results exceeded the server's result-size limit; results already sent stand | no |
-| `urdr:RES0001` | Database, collection, document, user, role or backup not found | no |
-| `urdr:RES0002` | Database, collection, document, user or role already exists | no |
+| `urdr:RES0001` | Database, collection, document, user, role, backup or full-text index not found | no |
+| `urdr:RES0002` | Database, collection, document, user, role or full-text index already exists | no |
 | `urdr:RES0003` | Invalid name or credential, or an attempt to change the built-in administrator | no |
 | `urdr:DOC0001` | Document is not well-formed XML or breaks a parser limit | no |
 | `urdr:PERM0001` | The user lacks the permission for this operation | no |
+| `urdr:INDX0001` | An index definition is invalid, or a store was refused because an index key expression failed on it | no |
+| `urdr:FTQY0001` | A full-text query given to `ft:search` or `ft:snippet` is invalid | no |
 | `urdr:NIMP0001` | The query or request uses a feature not implemented in this server build | no |
 | `urdr:STOR0001` | The server's storage failed (a disk error or damaged database files); the request had no effect | no |
 

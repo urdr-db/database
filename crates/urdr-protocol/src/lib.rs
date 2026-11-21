@@ -90,6 +90,10 @@ pub enum Message {
     CompactDatabase(v1::CompactDatabase),
     /// `FRAME_TYPE_DATABASE_COMPACTED`
     DatabaseCompacted(v1::DatabaseCompacted),
+    /// `FRAME_TYPE_CREATE_FULL_TEXT_INDEX`
+    CreateFullTextIndex(v1::CreateFullTextIndex),
+    /// `FRAME_TYPE_DROP_FULL_TEXT_INDEX`
+    DropFullTextIndex(v1::DropFullTextIndex),
     /// `FRAME_TYPE_CREATE_USER`
     CreateUser(v1::CreateUser),
     /// `FRAME_TYPE_DROP_USER`
@@ -158,6 +162,8 @@ impl Message {
             Message::ResourceDone(_) => FrameType::ResourceDone,
             Message::CompactDatabase(_) => FrameType::CompactDatabase,
             Message::DatabaseCompacted(_) => FrameType::DatabaseCompacted,
+            Message::CreateFullTextIndex(_) => FrameType::CreateFullTextIndex,
+            Message::DropFullTextIndex(_) => FrameType::DropFullTextIndex,
             Message::CreateUser(_) => FrameType::CreateUser,
             Message::DropUser(_) => FrameType::DropUser,
             Message::SetCredential(_) => FrameType::SetCredential,
@@ -208,6 +214,8 @@ impl Message {
             Message::ResourceDone(m) => m.encode_raw(buf),
             Message::CompactDatabase(m) => m.encode_raw(buf),
             Message::DatabaseCompacted(m) => m.encode_raw(buf),
+            Message::CreateFullTextIndex(m) => m.encode_raw(buf),
+            Message::DropFullTextIndex(m) => m.encode_raw(buf),
             Message::CreateUser(m) => m.encode_raw(buf),
             Message::DropUser(m) => m.encode_raw(buf),
             Message::SetCredential(m) => m.encode_raw(buf),
@@ -256,6 +264,8 @@ impl Message {
             Message::ResourceDone(m) => m.encoded_len(),
             Message::CompactDatabase(m) => m.encoded_len(),
             Message::DatabaseCompacted(m) => m.encoded_len(),
+            Message::CreateFullTextIndex(m) => m.encoded_len(),
+            Message::DropFullTextIndex(m) => m.encoded_len(),
             Message::CreateUser(m) => m.encoded_len(),
             Message::DropUser(m) => m.encoded_len(),
             Message::SetCredential(m) => m.encoded_len(),
@@ -339,6 +349,12 @@ impl Message {
             }
             FrameType::CompactDatabase => {
                 Message::CompactDatabase(v1::CompactDatabase::decode(payload).map_err(bad)?)
+            }
+            FrameType::CreateFullTextIndex => {
+                Message::CreateFullTextIndex(v1::CreateFullTextIndex::decode(payload).map_err(bad)?)
+            }
+            FrameType::DropFullTextIndex => {
+                Message::DropFullTextIndex(v1::DropFullTextIndex::decode(payload).map_err(bad)?)
             }
             FrameType::DatabaseCompacted => {
                 Message::DatabaseCompacted(v1::DatabaseCompacted::decode(payload).map_err(bad)?)
