@@ -552,7 +552,7 @@ impl<F: Fs + Clone> Catalog<F> {
         let mut build = self.fulltext.build(&h, BUILD_MEMORY);
         for d in docs {
             if let Some(doc) = self.nodes.read(&s, d.id).await? {
-                build.add(txn, &self.paths, &doc).await?;
+                build.add(txn, &self.paths, Arc::new(doc)).await?;
             }
         }
         build.finish(txn).await?;
