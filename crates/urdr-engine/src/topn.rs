@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn other_uses_read_every_hit() {
         for q in [
-            format!("{SEARCH}"),
+            SEARCH.to_owned(),
             format!("count({SEARCH})"),
             format!("({SEARCH})[position() ge 3]"),
             format!("({SEARCH})[3]"),
