@@ -19,7 +19,9 @@ mod split;
 use std::io::{IsTerminal as _, Read as _};
 use std::path::PathBuf;
 
-use urdr_client::{Client, ClientError, Compaction, ConnectOptions, ImportReport, Query, v1};
+use urdr_client::{
+    Bulk, Client, ClientError, Compaction, ConnectOptions, ImportOptions, ImportReport, Query, v1,
+};
 
 /// How to reach and log in to the server, for `urdr shell` and
 /// `urdr import`. The password comes from `URDR_PASSWORD` or is asked for.
@@ -291,17 +293,29 @@ pub struct ImportArgs {
     /// Do not compact the database afterwards.
     #[arg(long)]
     pub no_compact: bool,
+    /// Keep the value index of each collection as documents are stored,
+    /// however much is imported. Without this, an import of 16 MB or more
+    /// turns it off while it stores the documents, several times faster,
+    /// and builds it in one step at the end.
+    #[arg(long)]
+    pub no_bulk: bool,
 }
 
 impl ImportArgs {
-    fn compaction(&self) -> Compaction {
-        if self.compact {
+    fn options(&self) -> ImportOptions {
+        let compaction = if self.compact {
             Compaction::Always
         } else if self.no_compact {
             Compaction::Never
         } else {
             Compaction::Auto
-        }
+        };
+        let bulk = if self.no_bulk {
+            Bulk::Never
+        } else {
+            Bulk::Auto
+        };
+        ImportOptions { compaction, bulk }
     }
 }
 
@@ -364,7 +378,7 @@ pub fn import_main(args: &ImportArgs) -> i32 {
             &args.source,
             &args.database,
             &args.collection,
-            args.compaction(),
+            args.options(),
         ))?;
         print_report(&report, &mut std::io::stdout())?;
         if let Some(r) = &report.compacted {
@@ -394,11 +408,16 @@ pub(crate) fn print_report(
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     writeln!(
         out,
-        "stored {}, created {}, skipped {}, {} failed",
+        "stored {}, created {}, skipped {}, {} failed{}",
         plural(report.stored, "document", "documents"),
         plural(report.collections, "collection", "collections"),
         plural(report.skipped.len(), "file", "files"),
-        report.failed.len()
+        report.failed.len(),
+        if report.bulk {
+            ", value index built at the end"
+        } else {
+            ""
+        }
     )
 }
 

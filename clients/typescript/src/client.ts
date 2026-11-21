@@ -544,6 +544,25 @@ export class Client {
     return this.resource(v1.FrameType.DROP_FULL_TEXT_INDEX, { database, collection, name });
   }
 
+  /**
+   * Turns off the value index of a collection for a big import: the
+   * documents stored next go in several times faster, and each is visible
+   * at once. Queries in the collection give the same answers, more slowly,
+   * until {@link buildValueIndexes}. Needs `write` on the collection.
+   */
+  deferValueIndex(database: string, collection: string): Promise<void> {
+    return this.resource(v1.FrameType.DEFER_VALUE_INDEX, { database, collection });
+  }
+
+  /**
+   * Builds every value index of the database that {@link deferValueIndex}
+   * turned off, in one step. Writes to the database wait meanwhile. Needs
+   * `write` on `collection`, the collection the import filled.
+   */
+  buildValueIndexes(database: string, collection: string): Promise<void> {
+    return this.resource(v1.FrameType.BUILD_VALUE_INDEXES, { database, collection });
+  }
+
   deleteDocument(database: string, path: string): Promise<void> {
     return this.resource(v1.FrameType.DELETE_DOCUMENT, { database, path });
   }

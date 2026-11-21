@@ -65,6 +65,8 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.BACKUP_LIST]: v1.BackupListSchema,
   [v1.FrameType.RESTORE_DATABASE]: v1.RestoreDatabaseSchema,
   [v1.FrameType.DELETE_BACKUP]: v1.DeleteBackupSchema,
+  [v1.FrameType.DEFER_VALUE_INDEX]: v1.DeferValueIndexSchema,
+  [v1.FrameType.BUILD_VALUE_INDEXES]: v1.BuildValueIndexesSchema,
   [v1.FrameType.ERROR]: v1.ErrorSchema,
 } as const;
 

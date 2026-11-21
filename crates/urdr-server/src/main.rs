@@ -104,8 +104,11 @@ enum Command {
     /// password comes from URDR_PASSWORD or is asked for. Exits with 1 if
     /// some files failed, listing them.
     ///
-    /// An import of 16 MB or more then compacts the database, if the user
-    /// may; --compact and --no-compact decide otherwise.
+    /// An import of 16 MB or more turns off the value index of each
+    /// collection it fills while it stores the documents, several times
+    /// faster, and builds it in one step at the end; --no-bulk keeps it
+    /// on. Such an import then compacts the database, if the user may;
+    /// --compact and --no-compact decide otherwise.
     Import(urdr_shell::ImportArgs),
     /// Compact a database of a running server: copy it, packed, into fresh
     /// files that replace the old ones, so it takes less disk space.

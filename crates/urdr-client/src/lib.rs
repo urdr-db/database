@@ -49,7 +49,9 @@ use urdr_security::scram::{
 
 pub use error::{ClientError, ServerError};
 pub use grant::{Grant, Holder, Privilege, RoleInfo, UserInfo};
-pub use import::{COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportReport};
+pub use import::{
+    BULK_IMPORT_BYTES, Bulk, COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportOptions, ImportReport,
+};
 pub use urdr_protocol::v1;
 
 /// ALPN protocol id of Ratatoskr 1.
@@ -570,6 +572,40 @@ impl Client {
             database: database.into(),
             collection: collection.into(),
             name: name.into(),
+        }))
+        .await
+    }
+
+    /// Turns off the value index of `collection` for a big import
+    /// (decision `bulk-import`): the documents stored next go in several
+    /// times faster, and each is visible at once. Queries in the
+    /// collection give the same answers, more slowly, until
+    /// [`build_value_indexes`](Self::build_value_indexes). Needs `write`
+    /// on the collection.
+    pub async fn defer_value_index(
+        &mut self,
+        database: &str,
+        collection: &str,
+    ) -> Result<(), ClientError> {
+        self.resource(Message::DeferValueIndex(v1::DeferValueIndex {
+            database: database.into(),
+            collection: collection.into(),
+        }))
+        .await
+    }
+
+    /// Builds every value index of `database` that
+    /// [`defer_value_index`](Self::defer_value_index) turned off, in one
+    /// step. Writes to the database wait meanwhile. Needs `write` on
+    /// `collection`, the collection the import filled.
+    pub async fn build_value_indexes(
+        &mut self,
+        database: &str,
+        collection: &str,
+    ) -> Result<(), ClientError> {
+        self.resource(Message::BuildValueIndexes(v1::BuildValueIndexes {
+            database: database.into(),
+            collection: collection.into(),
         }))
         .await
     }
