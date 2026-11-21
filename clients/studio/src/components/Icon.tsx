@@ -40,6 +40,11 @@ const PATHS = {
   book: "M4 4.5h4.5A1.5 1.5 0 0 1 10 6v10a1.5 1.5 0 0 0-1.5-1.5H4zM16 4.5h-4.5A1.5 1.5 0 0 0 10 6v10a1.5 1.5 0 0 1 1.5-1.5H16z",
   openquery: "M3.5 6.5l3 3-3 3M8.5 13h3M12 3.5h4.5V8M16.5 3.5 11 9",
   search: "M14 9a5 5 0 1 1-10 0 5 5 0 0 1 10 0zM13 13l4 4",
+  edit: "M12.5 4.5l3 3L7 16H4v-3zM11 6l3 3",
+  xml: "M5 3h6l4 4v10H5zM11 3v4h4M8.5 10.5 7 12l1.5 1.5M11.5 10.5 13 12l-1.5 1.5",
+  save: "M4 4h9.5L16 6.5V16H4zM7 4v3.5h5V4M7 16v-5h6v5",
+  format: "M4 5h12M7 9h9M7 13h9M4 17h12",
+  alert: "M10 3.5 17 16H3zM10 8.5v3.5M10 14.2v.1",
 } as const;
 
 export type IconName = keyof typeof PATHS | "play";

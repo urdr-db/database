@@ -12,6 +12,8 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 | ST-D4 | How Studio looks | Decided (decision `studio-design`): the design language in `docs/studio/design.md` |
 | ST-D5 | Which theme Studio opens in | Open: follow the system setting is recommended |
 | ST-D6 | How Studio shows the server's own log | Decided (decision `server-log`): the server keeps its newest requests in memory, and in a file if asked; administrators read them with `ReadServerLog` |
+| ST-D7 | How Studio checks XML while editing | Decided (21 Nov 2026): well-formedness in the browser as the user types; schema validation through a new `Validate` request to the server (ST-08 part 2, needs review), not a copy of the validator in the browser and not only when a store is refused |
+| ST-D8 | Where documents are edited | Decided (21 Nov 2026): in document tabs of the query workbench, opened from Browse's "Edit as XML", beside the query tabs |
 
 ## Packages
 
@@ -49,3 +51,9 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 - **Crates:** `urdr-protocol`, `urdr-server`, `urdr-client`; `clients/typescript`, `clients/studio`. **Depends on:** ST-03. **Review** (wire protocol).
 - **Do:** the server keeps its newest logins and requests in memory, and appends them to a file if configured; `ReadServerLog` and `ServerLog` (spec/protocol §4d) let administrators read them; the Rust and TypeScript clients read it; Studio's Logs page shows it beside Studio's own log (decision `server-log`).
 - **Done when:** protocol tests see logins, failed logins, requests, errors, cancelled and cut-off requests logged, a user who is not an administrator refused, even with `MANAGE_USERS`; the log file gets one JSON line per entry; the test vectors pass in Rust and TypeScript; an end-to-end test reads the server's log in Studio and sees a new request appear.
+
+### ST-08 XML editing
+- **Location:** `clients/studio`; part 2 also `spec/protocol`, `urdr-protocol`, `urdr-engine`, `urdr-server`, `urdr-client`, `clients/typescript`. **Depends on:** ST-04; part 2 on SA-03. **Review:** part 2 (wire protocol).
+- **Do, part 1:** "Edit as XML" in Browse opens the document in a document tab of the workbench (ST-D8), or switches to its tab if open; XML highlighting, folding and closing tags; well-formedness checked in the browser a moment after each change, marked in the text and listed under Problems; Format, which indents element-only content and leaves text, mixed content and `xml:space="preserve"` exactly as written; Save (Ctrl/⌘S), refused in Studio when the text is not well-formed, and asking first when the stored document changed since Studio read it; unsaved changes marked on the tab, kept in the browser up to 1 MB, and asked about before the tab closes; read only for users who may not write the document.
+- **Do, part 2:** a `Validate` request that checks a text against XSD with the server's validator (SA-03), with schemas found as for stored documents (decision `schema-sources`), answering each error with its line and column; Studio sends it after the well-formedness check passes and lists the errors under Problems.
+- **Done when:** end-to-end tests open, break, fix, format and save a document, see a changed document make Save ask first and a reader's tab stay read only; for part 2, protocol tests and an end-to-end test see a schema error listed at its line.

@@ -9,6 +9,7 @@ import {
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
+  tooltips,
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
@@ -16,7 +17,7 @@ import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import type { SourceSpan } from "@urdr/client";
 import { highlighter, xqueryLanguage } from "./highlight";
 
-const theme = EditorView.theme({
+export const editorTheme = EditorView.theme({
   "&": { height: "100%", fontSize: "13px", backgroundColor: "var(--surface)", color: "var(--text)" },
   ".cm-scroller": { fontFamily: "var(--font-code)", lineHeight: "21px" },
   ".cm-content": { padding: "6px 0", caretColor: "var(--text)" },
@@ -38,10 +39,14 @@ const theme = EditorView.theme({
     textDecoration: "underline wavy var(--danger)",
     textUnderlineOffset: "3px",
   },
+  // Tooltips float, so they are glass (docs/studio/design.md); the
+  // document editor draws them on the page's body so that the blur works.
   ".cm-tooltip": {
     border: "1px solid var(--border)",
     borderRadius: "8px",
-    backgroundColor: "var(--surface)",
+    backgroundColor: "var(--glass)",
+    backdropFilter: "blur(24px) saturate(150%)",
+    boxShadow: "var(--float)",
     color: "var(--text)",
   },
   ".cm-gutter-lint": { width: "10px" },
@@ -67,7 +72,8 @@ export function editorExtensions(handlers: { current: EditorHandlers }): Extensi
     lintGutter(),
     xqueryLanguage,
     syntaxHighlighting(highlighter),
-    theme,
+    editorTheme,
+    tooltips({ parent: document.body }),
     EditorView.contentAttributes.of({ "aria-label": "Query" }),
     keymap.of([
       { key: "Mod-Enter", run: () => (handlers.current.onRun(), true) },
