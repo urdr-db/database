@@ -1,1 +1,0 @@
-- CI: a cancelled run no longer reports a red `Test (ubuntu-latest)` check.

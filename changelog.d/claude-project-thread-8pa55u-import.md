@@ -1,1 +1,0 @@
-- `urdr import`, `\import` in the shell, `Client::import` and `Session::import`: bulk import of a file or folder tree, with sub-folders as sub-collections, through a running server with the user's permissions (P1-20, decision 65).

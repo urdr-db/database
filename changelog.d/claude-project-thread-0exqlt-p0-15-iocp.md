@@ -1,1 +1,0 @@
-- `urdr-io`: I/O completion port backend `IocpFs` for Windows, with overlapped requests that own their buffers until completion and the shared I/O test suite (P0-15, part 3).

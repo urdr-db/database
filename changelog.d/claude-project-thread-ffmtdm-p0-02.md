@@ -1,1 +1,0 @@
-- `urdr-qt3-runner`: `Processor` trait, spec and dependency filtering, result grading, JSON and HTML reports per test set, the `urdr-qt3` binary with a stub processor, and a CI job that uploads the report (P0-02).

@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use urdr_engine::{
-    BackupInfo, CancelToken, CompactReport, Engine, EngineError, FullTextSpec, Grant, QueryRequest,
-    ResourceInfo, ScramCredential, SerializedItem, StoreMode, UserInfo,
+    BackupInfo, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError, FullTextSpec,
+    Grant, QueryRequest, ResourceInfo, ScramCredential, SerializedItem, StoreMode, UserInfo,
 };
 
 /// Result items of a query, produced one at a time.
@@ -113,6 +113,14 @@ pub trait Backend: Send + Sync + 'static {
         database: &str,
         collection: &str,
     ) -> Result<(), EngineError>;
+    /// The indexes of `collection`, or of every collection `user` may
+    /// read when it is empty (decision `list-indexes`).
+    fn list_indexes(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+    ) -> Result<Vec<CollectionIndexes>, EngineError>;
     fn execute(
         &self,
         user: &str,
@@ -280,6 +288,15 @@ impl Backend for Engine {
         collection: &str,
     ) -> Result<(), EngineError> {
         self.session(user).build_value_indexes(database, collection)
+    }
+
+    fn list_indexes(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+    ) -> Result<Vec<CollectionIndexes>, EngineError> {
+        self.session(user).indexes(database, collection)
     }
 
     fn execute(

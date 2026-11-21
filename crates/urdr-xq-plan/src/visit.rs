@@ -241,11 +241,13 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
         OpKind::ElementConstructor {
             name,
             namespaces,
+            inherited,
             content,
             copy,
         } => OpKind::ElementConstructor {
             name: map_name(name, &mut *f),
             namespaces,
+            inherited,
             content: content.into_iter().map(&mut *f).collect(),
             copy,
         },

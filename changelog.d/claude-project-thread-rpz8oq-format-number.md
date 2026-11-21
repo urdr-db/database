@@ -1,1 +1,0 @@
-- `urdr-xq-functions`, `urdr-xq-exec`, `urdr-xq-plan`: `fn:format-number` with declared and host-supplied decimal formats; `lower_in` takes the static context's namespaces; the QT3 runner passes environment decimal formats and namespaces (P1-03, P1-05).

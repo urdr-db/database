@@ -615,6 +615,31 @@ impl Client {
         .await
     }
 
+    /// The indexes of `collection`, or of every collection of `database`
+    /// the user may read when `collection` is empty, in path order: each
+    /// with its value index state and its full-text indexes as they were
+    /// declared (decision `list-indexes`). Needs `read` on the collection.
+    pub async fn list_indexes(
+        &mut self,
+        database: &str,
+        collection: &str,
+    ) -> Result<Vec<v1::CollectionIndexes>, ClientError> {
+        let mut out = Vec::new();
+        let msg = Message::ListIndexes(v1::ListIndexes {
+            database: database.into(),
+            collection: collection.into(),
+        });
+        self.request(msg, |m| match m {
+            Message::IndexList(l) => {
+                out.extend(l.collections);
+                Ok(())
+            }
+            m => Err(unexpected("IndexList", &m)),
+        })
+        .await?;
+        Ok(out)
+    }
+
     /// Stores a document, in pieces if it is larger than a frame.
     pub async fn store_document(
         &mut self,

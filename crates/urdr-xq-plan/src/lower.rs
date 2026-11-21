@@ -238,6 +238,9 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
     ))
 }
 
+/// A namespace binding, as `(prefix, uri)`.
+type Binding = (Arc<str>, Arc<str>);
+
 /// Lowering state: the global variables declared so far, the local
 /// variables in scope, and prolog settings.
 #[derive(Default)]
@@ -272,6 +275,9 @@ struct Lower<'m> {
     copy: CopyNamespaces,
     /// The static base URI.
     base_uri: Option<Arc<str>>,
+    /// Namespace declaration attributes of the enclosing direct element
+    /// constructors, innermost last.
+    direct_namespaces: Vec<Binding>,
     /// Collations the host defines ([`LowerOptions::collations`]).
     collations: Arc<[(Arc<str>, Arc<str>)]>,
 }
@@ -1165,6 +1171,7 @@ impl<'m> Lower<'m> {
             ExprKind::CompElement(name, body) => OpKind::ElementConstructor {
                 name: self.node_name(name, true)?,
                 namespaces: Vec::new(),
+                inherited: self.direct_namespaces.clone().into(),
                 content: body.iter().map(|b| self.expr(b)).collect::<R<_>>()?,
                 copy: self.copy,
             },
@@ -1295,6 +1302,8 @@ impl<'m> Lower<'m> {
         content: &[ast::DirContent],
     ) -> R<OpKind> {
         let mark = self.namespaces.len();
+        let direct_mark = self.direct_namespaces.len();
+        let inherited: Arc<[Binding]> = self.direct_namespaces.clone().into();
         let mut namespaces = Vec::new();
         for a in attributes {
             let n = &a.name;
@@ -1312,10 +1321,12 @@ impl<'m> Lower<'m> {
             let uri = value.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
             let binding = (Arc::from(prefix), Arc::from(uri.as_str()));
             namespaces.push(binding.clone());
+            self.direct_namespaces.push(binding.clone());
             self.namespaces.push(binding);
         }
-        let result = self.dir_element_inner(name, attributes, content, namespaces);
+        let result = self.dir_element_inner(name, attributes, content, namespaces, inherited);
         self.namespaces.truncate(mark);
+        self.direct_namespaces.truncate(direct_mark);
         result
     }
 
@@ -1325,6 +1336,7 @@ impl<'m> Lower<'m> {
         attributes: &[ast::DirAttribute],
         content: &[ast::DirContent],
         namespaces: Vec<(Arc<str>, Arc<str>)>,
+        inherited: Arc<[Binding]>,
     ) -> R<OpKind> {
         let mut ops = Vec::new();
         for a in attributes {
@@ -1403,6 +1415,7 @@ impl<'m> Lower<'m> {
         Ok(OpKind::ElementConstructor {
             name: NodeName::Static(qname(name)),
             namespaces,
+            inherited,
             content: ops,
             copy: self.copy,
         })

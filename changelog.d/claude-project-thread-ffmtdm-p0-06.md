@@ -1,1 +1,0 @@
-- `urdr-bench`: seeded XMark-shaped document generator (`urdr-xmark`), a parse-only criterion baseline, and a nightly workflow that archives results per commit on the `bench-results` branch (P0-06).

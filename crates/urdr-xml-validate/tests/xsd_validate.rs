@@ -427,3 +427,29 @@ fn user_defined_simple_types_check_their_facets() {
         vec![ValidationErrorKind::Invalid("cvc-enumeration-valid")]
     );
 }
+
+#[test]
+fn named_groups_validate_like_their_content() {
+    let schema = schema(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+             <xs:group name="pair"><xs:sequence>
+               <xs:element name="k"/><xs:element name="v" type="xs:int"/>
+             </xs:sequence></xs:group>
+             <xs:attributeGroup name="common"><xs:attribute name="id" type="xs:ID" use="required"/></xs:attributeGroup>
+             <xs:element name="map">
+               <xs:complexType>
+                 <xs:group ref="pair" maxOccurs="unbounded"/>
+                 <xs:attributeGroup ref="common"/>
+               </xs:complexType>
+             </xs:element>
+           </xs:schema>"#,
+    );
+    let check = |text: &str| xsd::validate(&schema, &doc(text)).is_ok();
+    assert!(check(r#"<map id="m"><k/><v>1</v><k/><v>2</v></map>"#));
+    assert!(!check(r#"<map id="m"><k/><v>x</v></map>"#), "v is an int");
+    assert!(
+        !check(r#"<map id="m"><k/><k/></map>"#),
+        "pairs stay in order"
+    );
+    assert!(!check(r#"<map><k/><v>1</v></map>"#), "id is required");
+}

@@ -1,4 +1,0 @@
-- `urdr-xq-plan`, `urdr-xq-exec`: casts and constructor functions for the list types `xs:NMTOKENS`, `xs:IDREFS` and `xs:ENTITIES`, also as function items and through `fn:function-lookup` (P1-05).
-- `urdr-xq-exec`, `urdr-xq-functions`: an untyped value converted to `xs:QName` or `xs:NOTATION` raises `XPTY0117` (P1-05).
-- `urdr-xq-functions`: `fn:min` and `fn:max` reject a lone value of an unordered type and keep `xs:anyURI` when every value is one; `fn:sum` rejects `xs:duration` (`FORG0006`) (P1-05).
-- `urdr-qt3-runner`: answer the `xsd-version` dependency with XML Schema 1.1, which the casting rules follow (P1-05).

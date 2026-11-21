@@ -1,2 +1,0 @@
-- `clients/studio`: admin screens: the user's own account and password; users, roles and grants; backups (back up, list, restore, delete); and database compaction from the browser. Each shows only the actions the user may take (ST-06).
-- `clients/typescript`: export the `BackupInfo` type (ST-06).

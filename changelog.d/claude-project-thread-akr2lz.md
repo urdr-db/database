@@ -1,1 +1,0 @@
-- `urdr-xq-syntax`: context-sensitive XPath/XQuery lexer (P0-09) with parser-driven modes, source spans, comments kept as trivia, and a stand-alone `tokenize` driver; every applicable QT3 query tokenizes. New `fuzz/` crate with a lexer fuzz target, run for 10 minutes in CI.

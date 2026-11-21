@@ -536,6 +536,23 @@ async fn fulltext_indexes() {
         .unwrap_err();
     assert_eq!(e.code(), Some("urdr:INDX0001"), "{e}");
 
+    // The index is listed as declared.
+    let listed = db.list_indexes("dictdb", "").await.unwrap();
+    assert_eq!(
+        listed,
+        [v1::CollectionIndexes {
+            collection: "dict".into(),
+            value_index: true,
+            value_index_deferred: false,
+            full_text: vec![v1::FullTextIndexInfo {
+                name: "defs".into(),
+                units: vec!["//def".into()],
+                language: "cs".into(),
+                ..v1::FullTextIndexInfo::default()
+            }],
+        }]
+    );
+
     let q = "ft:search(collection('dictdb/dict')//def, '\"černý pes\"') ! string()";
     let plan = db.explain(&Query::new(q)).await.unwrap();
     assert!(
@@ -551,6 +568,8 @@ async fn fulltext_indexes() {
         .unwrap();
     let plan = db.explain(&Query::new(q)).await.unwrap();
     assert!(!plan.contains("FullTextScan"), "{plan}");
+    let listed = db.list_indexes("dictdb", "dict").await.unwrap();
+    assert!(listed[0].full_text.is_empty(), "{listed:?}");
     let e = db
         .drop_fulltext_index("dictdb", "dict", "defs")
         .await
