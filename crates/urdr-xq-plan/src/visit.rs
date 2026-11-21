@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use crate::{
-    Catch, Clause, InlineFunction, LookupKey, NodeName, Op, OpKind, OrderSpec, TypeCase,
-    UserFunction, VarSource, Window, WindowCondition,
+    Catch, Clause, ContextItemDecl, InlineFunction, LookupKey, NodeName, Op, OpKind, OrderSpec,
+    TypeCase, UserFunction, VarSource, Window, WindowCondition,
 };
 
 fn name_op(name: &NodeName) -> Option<&Op> {
@@ -49,9 +49,15 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
             out
         }
         OpKind::Program {
-            functions, body, ..
+            functions,
+            context_item,
+            body,
+            ..
         } => {
             let mut out: Vec<&Op> = functions.iter().filter_map(|f| f.body.as_deref()).collect();
+            if let Some(v) = context_item.as_ref().and_then(|c| c.value.as_deref()) {
+                out.push(v);
+            }
             out.push(body);
             out
         }
@@ -268,11 +274,16 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
             default_collation,
             decimal_formats,
             base_uri,
+            context_item,
             body,
         } => OpKind::Program {
             default_collation,
             decimal_formats,
             base_uri,
+            context_item: context_item.map(|c| ContextItemDecl {
+                value: c.value.map(|v| Box::new(f(*v))),
+                ..c
+            }),
             functions: functions
                 .iter()
                 .map(|u| UserFunction {
@@ -386,11 +397,13 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
             target,
             optional,
             castable,
+            namespaces,
         } => OpKind::Cast {
             input: r!(input),
             target,
             optional,
             castable,
+            namespaces,
         },
         OpKind::Switch {
             operand,

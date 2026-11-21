@@ -1,6 +1,9 @@
 //! Functions on strings (Functions and Operators 3.1, sections 5 to 7).
 //! Positions and lengths count Unicode codepoints.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use urdr_xdm::{AtomicValue, Item, Sequence, XdmError, XdmResult};
@@ -29,9 +32,9 @@ pub(super) fn call(
         "concat" => concat(args),
         "string-join" => string_join(args),
         "substring" => substring(args),
-        "contains" => with_collation(args, cx, |a, b| a.contains(b)),
-        "starts-with" => with_collation(args, cx, |a, b| a.starts_with(b)),
-        "ends-with" => with_collation(args, cx, |a, b| a.ends_with(b)),
+        "contains" => with_collation(args, cx, |c, a, b| c.contains(a, b)),
+        "starts-with" => with_collation(args, cx, |c, a, b| c.starts_with(a, b)),
+        "ends-with" => with_collation(args, cx, |c, a, b| c.ends_with(a, b)),
         "substring-before" => substring_around(args, cx, true),
         "substring-after" => substring_around(args, cx, false),
         "upper-case" => string_or_empty(&args[0]).map(|s| string(s.to_uppercase())),
@@ -52,8 +55,69 @@ pub(super) fn call(
         "matches" => matches(args),
         "replace" => replace(args),
         "tokenize" => tokenize(args),
+        "contains-token" => contains_token(args, cx),
+        "normalize-unicode" => normalize_unicode(args),
+        "collation-key" => collation_key(args, cx),
         _ => return None,
     })
+}
+
+/// `fn:contains-token($input, $token, $collation?)`: whether one of the
+/// whitespace-separated tokens of the input strings equals the token,
+/// under the collation.
+fn contains_token(args: &[Sequence], cx: &dyn Context) -> XdmResult<Sequence> {
+    let c = collation(args.get(2), cx)?;
+    let token = required_string(&args[1])?;
+    let token = token.trim_matches(is_xml_space);
+    if token.is_empty() {
+        return Ok(boolean(false));
+    }
+    for value in atomize(&args[0])? {
+        let s = atomic_string(&value);
+        if s.split(is_xml_space)
+            .any(|t| !t.is_empty() && c.equals(t, token))
+        {
+            return Ok(boolean(true));
+        }
+    }
+    Ok(boolean(false))
+}
+
+/// `fn:normalize-unicode($arg, $form?)`: NFC unless `$form` names
+/// another form; an empty `$form` leaves the string as it is.
+fn normalize_unicode(args: &[Sequence]) -> XdmResult<Sequence> {
+    use urdr_collation::{NormalizationForm, normalize};
+    let s = string_or_empty(&args[0])?;
+    let form = match args.get(1) {
+        None => NormalizationForm::Nfc,
+        Some(f) => {
+            let name = required_string(f)?;
+            if name.trim().is_empty() {
+                return Ok(string(s));
+            }
+            NormalizationForm::from_name(&name).ok_or_else(|| {
+                XdmError::new(
+                    "FOCH0003",
+                    format!("'{}' is not a supported normalization form", name.trim()),
+                )
+            })?
+        }
+    };
+    Ok(string(normalize(&s, form)))
+}
+
+/// `fn:collation-key($key, $collation?)`: an `xs:base64Binary` value
+/// that is equal for two strings exactly when the collation finds them
+/// equal, and orders as the collation orders them.
+fn collation_key(args: &[Sequence], cx: &dyn Context) -> XdmResult<Sequence> {
+    let c = collation(args.get(1), cx)?;
+    let key = required_string(&args[0])?;
+    let bytes: Arc<[u8]> = c.sort_key(&key).into();
+    AtomicValue::new(
+        urdr_xdm::AtomicType::Base64Binary,
+        urdr_xdm::Payload::Binary(bytes),
+    )
+    .map(Sequence::one)
 }
 
 fn count(s: &str) -> Sequence {
@@ -127,49 +191,24 @@ fn round(d: f64) -> f64 {
 /// function's collation: as they are for the codepoint collation, folded
 /// for the fold collation. `FOCH0004` for a collation without collation
 /// units (UCA, so far).
-fn match_forms(args: &[Sequence], cx: &dyn Context) -> XdmResult<(Arc<str>, Arc<str>)> {
-    let c = collation(args.get(2), cx)?;
-    let a = string_or_empty(&args[0])?;
-    let b = string_or_empty(&args[1])?;
-    if c.is_codepoint() {
-        return Ok((a, b));
-    }
-    match (c.match_form(&a), c.match_form(&b)) {
-        (Some(x), Some(y)) => Ok((Arc::from(x), Arc::from(y))),
-        _ => Err(XdmError::new(
-            "FOCH0004",
-            format!("the collation {} cannot match parts of strings", c.uri()),
-        )),
-    }
-}
-
 fn with_collation(
     args: &[Sequence],
     cx: &dyn Context,
-    f: impl Fn(&str, &str) -> bool,
+    f: impl Fn(&urdr_collation::Collation, &str, &str) -> bool,
 ) -> XdmResult<Sequence> {
-    let (a, b) = match_forms(args, cx)?;
-    Ok(boolean(f(&a, &b)))
+    let c = collation(args.get(2), cx)?;
+    let a = string_or_empty(&args[0])?;
+    let b = string_or_empty(&args[1])?;
+    Ok(boolean(f(&c, &a, &b)))
 }
 
 fn substring_around(args: &[Sequence], cx: &dyn Context, before: bool) -> XdmResult<Sequence> {
     let c = collation(args.get(2), cx)?;
-    if !c.is_codepoint() {
-        // The match is found in the folded form, whose positions are not
-        // the original's.
-        return Err(XdmError::new(
-            "NIMP0001",
-            format!(
-                "fn:substring-before and fn:substring-after with the collation {} are not implemented yet",
-                c.uri()
-            ),
-        ));
-    }
     let a = string_or_empty(&args[0])?;
     let b = string_or_empty(&args[1])?;
-    let out = match a.find(&*b) {
-        Some(i) if before => &a[..i],
-        Some(i) => &a[i + b.len()..],
+    let out = match c.find(&a, &b) {
+        Some(r) if before => &a[..r.start],
+        Some(r) => &a[r.end..],
         None => "",
     };
     Ok(string(out))
@@ -228,13 +267,47 @@ fn regex_error(e: &RegexError) -> XdmError {
     XdmError::new(e.code(), e.message())
 }
 
-fn regex(args: &[Sequence], at: usize) -> XdmResult<Regex> {
+/// Most compiled regular expressions each thread keeps for reuse.
+const KEPT_REGEXES: usize = 64;
+
+/// Compiled regular expressions by pattern and flags.
+type Kept = HashMap<(Arc<str>, Arc<str>), Rc<Regex>>;
+
+thread_local! {
+    /// Compiled regular expressions by pattern and flags. A query calls a
+    /// regular-expression function once per item, nearly always with the
+    /// same pattern, and compiling a pattern can take far longer than
+    /// matching it: `[^\p{L}\p{N}]+` takes about 0.35 ms to compile and
+    /// about a microsecond to match a short text.
+    static REGEXES: RefCell<Kept> = RefCell::new(HashMap::new());
+}
+
+/// `pattern` with `flags`, compiled, or taken from the ones this thread
+/// compiled before. A compiled pattern matches the same way each time,
+/// so reusing it changes no result.
+pub(super) fn compiled(pattern: &Arc<str>, flags: &Arc<str>) -> Result<Rc<Regex>, RegexError> {
+    let key = (pattern.clone(), flags.clone());
+    if let Some(re) = REGEXES.with(|kept| kept.borrow().get(&key).cloned()) {
+        return Ok(re);
+    }
+    let re = Rc::new(Regex::new(pattern, flags)?);
+    REGEXES.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if kept.len() >= KEPT_REGEXES {
+            kept.clear();
+        }
+        kept.insert(key, re.clone());
+    });
+    Ok(re)
+}
+
+fn regex(args: &[Sequence], at: usize) -> XdmResult<Rc<Regex>> {
     let pattern = required_string(&args[at])?;
     let flags = match args.get(at + 1) {
         Some(f) => required_string(f)?,
         None => Arc::from(""),
     };
-    Regex::new(&pattern, &flags).map_err(|e| regex_error(&e))
+    compiled(&pattern, &flags).map_err(|e| regex_error(&e))
 }
 
 fn matches(args: &[Sequence]) -> XdmResult<Sequence> {
@@ -253,7 +326,7 @@ fn replace(args: &[Sequence]) -> XdmResult<Sequence> {
         Some(f) => required_string(f)?,
         None => Arc::from(""),
     };
-    let re = Regex::new(&pattern, &flags).map_err(|e| regex_error(&e))?;
+    let re = compiled(&pattern, &flags).map_err(|e| regex_error(&e))?;
     re.replace(&input, &replacement)
         .map(string)
         .map_err(|e| regex_error(&e))
@@ -277,4 +350,35 @@ fn tokenize(args: &[Sequence]) -> XdmResult<Sequence> {
         .into_iter()
         .map(|s| Item::Atomic(AtomicValue::string(s)))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+    use super::*;
+
+    #[test]
+    fn compiled_patterns_are_reused_per_pattern_and_flags() {
+        let s = |v: &str| Arc::<str>::from(v);
+        let a = compiled(&s("[^\\p{L}]+"), &s("")).unwrap();
+        let again = compiled(&s("[^\\p{L}]+"), &s("")).unwrap();
+        assert!(Rc::ptr_eq(&a, &again));
+        // Other flags are another pattern.
+        let i = compiled(&s("[^\\p{L}]+"), &s("i")).unwrap();
+        assert!(!Rc::ptr_eq(&a, &i));
+        assert_eq!(a.replace("a, b", " ").unwrap(), "a b");
+        // Errors are not kept, and come back the same each time.
+        for _ in 0..2 {
+            assert_eq!(compiled(&s("("), &s("")).unwrap_err().code(), "FORX0002");
+            assert_eq!(compiled(&s("a"), &s("z")).unwrap_err().code(), "FORX0001");
+        }
+        // The cache stays bounded, and patterns compiled again still work.
+        for n in 0..3 * KEPT_REGEXES {
+            let re = compiled(&s(&format!("x{{{n}}}")), &s("")).unwrap();
+            assert!(re.is_match(&"x".repeat(n)).unwrap());
+        }
+        assert!(REGEXES.with(|kept| kept.borrow().len()) <= KEPT_REGEXES);
+        let back = compiled(&s("[^\\p{L}]+"), &s("")).unwrap();
+        assert_eq!(back.replace("a, b", " ").unwrap(), "a b");
+    }
 }

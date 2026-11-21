@@ -6,7 +6,10 @@
 //! Most of those records are tiny, and the key and page slot of each
 //! cost far more than its data. Packing (before compaction) moves each
 //! term's postings into shared records of up to about 640 bytes that hold
-//! many documents.
+//! many documents. An index built over documents already stored writes
+//! its postings into shared records at once ([`FullTextIndex::build`]).
+//!
+//! [`FullTextIndex::build`]: crate::FullTextIndex::build
 //!
 //! A shared record's key is the index ID, the term, and the document,
 //! unit and position of the *last* position it holds, so the record that

@@ -20,7 +20,7 @@ mod names;
 mod output;
 mod types;
 
-pub use analyze::{analyze, analyze_query};
+pub use analyze::{Program, analyze, analyze_program, analyze_query, analyze_with_libraries};
 pub use context::{ModuleResolver, NoModules, StaticContext};
 pub use error::StaticError;
 pub use names::{ExpandedName, ns};

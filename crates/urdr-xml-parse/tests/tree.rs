@@ -88,3 +88,51 @@ fn fixtures_load() {
         }
     }
 }
+
+/// A parsed tree is not validated, so it gives the untyped annotations of
+/// the data model (SA-04).
+#[test]
+fn parsed_trees_are_untyped() {
+    use urdr_xdm::{AtomicType, TypeAnnotation};
+    let xml = b"<a xml:id='x' b='1'><!--c--><?p d?>t<e/></a>";
+    let tree = parse_tree(xml, ParseOptions::default()).unwrap();
+    let doc = tree.root_handle();
+    assert_eq!(doc.type_annotation(), None);
+    assert_eq!(doc.nilled(), None);
+    let a = doc.children().next().unwrap();
+    assert_eq!(a.type_annotation(), Some(TypeAnnotation::Untyped));
+    assert_eq!(a.nilled(), Some(false));
+    assert_eq!(
+        a.typed_value(),
+        Some(vec![urdr_xdm::AtomicValue::untyped("t")])
+    );
+    let attrs: Vec<NodeHandle> = a.attributes().collect();
+    let untyped_atomic = Some(TypeAnnotation::Atomic(AtomicType::UntypedAtomic));
+    for attr in &attrs {
+        assert_eq!(attr.type_annotation(), untyped_atomic);
+        assert!(!attr.is_idrefs());
+    }
+    let id = attrs
+        .iter()
+        .find(|n| n.name().unwrap().local_name() == "id")
+        .unwrap();
+    let b = attrs
+        .iter()
+        .find(|n| n.name().unwrap().local_name() == "b")
+        .unwrap();
+    assert!(id.is_id());
+    assert!(!b.is_id());
+    let kids: Vec<NodeHandle> = a.children().collect();
+    assert_eq!(kids[0].kind(), NodeKind::Comment);
+    assert_eq!(
+        kids[0].typed_value(),
+        Some(vec![urdr_xdm::AtomicValue::string("c")])
+    );
+    assert_eq!(kids[0].type_annotation(), None);
+    assert_eq!(
+        kids[1].typed_value(),
+        Some(vec![urdr_xdm::AtomicValue::string("d")])
+    );
+    assert_eq!(kids[2].type_annotation(), untyped_atomic);
+    assert!(!kids[3].is_id());
+}

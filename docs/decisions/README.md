@@ -25,18 +25,26 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`fulltext-default-inline`](fulltext-default-inline.md) | 2026-11-20 | Full-text indexes start with TEI elements that sit inside words as inline, in the TEI namespace or none |
 | [`fulltext-functions`](fulltext-functions.md) | 2026-11-21 | Queries search full text with `ft:search`, `ft:score` and `ft:snippet` in `urn:urdr:ft` and a search-box syntax, searching the nodes directly when no index covers them |
 | [`fulltext-inline-elements`](fulltext-inline-elements.md) | 2026-11-20 | Words break at every element in full-text units, except listed inline elements |
-| [`fulltext-shared-records`](fulltext-shared-records.md) | 2026-11-20 | Full-text postings are packed into records shared by many documents before compaction |
+| [`fulltext-shared-records`](fulltext-shared-records.md) | 2026-11-20 | Full-text postings are packed into records shared by many documents before compaction, and at once when an index is built over stored documents |
 | [`fulltext-stop-words`](fulltext-stop-words.md) | 2026-11-20 | The full-text index keeps stop words; searches ignore them when ranking |
 | [`implicit-timezone`](implicit-timezone.md) | 2026-11-20 | Queries take UTC as the implicit timezone, configurable per server and query |
 | [`medieval-latin-rules`](medieval-latin-rules.md) | 2026-11-20 | Medieval Latin spelling rules are on for Latin text by default, switchable per collection |
 | [`mysql-baseline`](mysql-baseline.md) | 2026-11-21 | MySQL is a relational speed reference: entry rows plus a folded lemma table, with XML parsing counted in its load |
 | [`output-precedence`](output-precedence.md) | 2026-11-21 | Server results follow the query's output declarations unless the request sets a method or parameter explicitly |
 | [`page-cache-size`](page-cache-size.md) | 2026-11-20 | Each database caches up to 1 GiB of pages by default, configurable per server |
-| [`partial-reads`](partial-reads.md) | 2026-11-20 | Documents read only for index hits are read in part when the query provably looks only inside the hits |
+| [`partial-reads`](partial-reads.md) | 2026-11-20 | Documents read only for index hits are read in part when the query, with the functions it declares, provably looks only inside the hits |
 | [`path-index-lists`](path-index-lists.md) | 2026-11-20 | Path index entries are lists per path and document |
 | [`qt3-references`](qt3-references.md) | 2026-11-21 | BaseX and eXist-db run QT3 weekly through Urdr's runner and grader, charted per area next to Urdr |
 | [`range-index-removal`](range-index-removal.md) | 2026-11-20 | Range index entries are found again by recomputing, checked by a count and checksum |
+| [`schema-languages`](schema-languages.md) | 2026-11-21 | The schema track covers XSD 1.1, RELAX NG, Schematron and DTD validation, behind one validation entry point |
+| [`schema-sources`](schema-sources.md) | 2026-11-21 | Schemas are stored in a database or fetched over HTTPS from sites an admin lists, and cached there |
+| [`schema-types-in-memory`](schema-types-in-memory.md) | 2026-11-21 | Schema type annotations exist only in memory; stored documents stay untyped and the on-disk format does not change |
+| [`schematron-xslt-parts`](schematron-xslt-parts.md) | 2026-11-21 | Schematron runs on the XPath evaluator; its XSLT-only parts come with the XSLT track |
+| [`static-typing`](static-typing.md) | 2026-11-21 | Every query gets sure-fail type checks; strict static typing (the QT3 `staticTyping` feature) applies when a query asks for it |
+| [`type-annotations`](type-annotations.md) | 2026-11-21 | A validated node links to its type itself, through a small `SchemaType` trait in `urdr-xdm` |
 | [`unlogged-copies`](unlogged-copies.md) | 2026-11-21 | Compaction and backup copies are built page by page, unlogged, and checkpointed before use |
 | [`user-guide`](user-guide.md) | 2026-11-20 | User docs live in `docs/guide/` as plain Markdown, refreshed daily |
+| [`validation-functions`](validation-functions.md) | 2026-11-21 | Queries run RELAX NG, Schematron and DTD validation with Urdr functions in `urn:urdr:validate` |
 | [`value-index-lists`](value-index-lists.md) | 2026-11-20 | Value index entries are shared per path, folded value and document |
 | [`xml-to-json`](xml-to-json.md) | 2026-11-20 | A direct XML-to-JSON mapping with no XML strings |
+| [`xsd-version`](xsd-version.md) | 2026-11-21 | The validator follows XSD 1.1 in full from the start, with XPath in schemas run through a trait the engine implements |

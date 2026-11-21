@@ -1,0 +1,903 @@
+//! Reading schema documents into components (SA-01).
+//!
+//! This first part reads what the schema slice needs: global and local
+//! element and attribute declarations, complex types with sequence, choice
+//! and all groups or simple content extending a simple type, and the
+//! built-in types including the list types. Every other construct is
+//! reported as [`SchemaErrorKind::Unsupported`], never silently ignored.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use urdr_xdm::{AtomicType, NodeHandle, NodeKind, QName, TypeAnnotation, XS_NAMESPACE};
+
+use super::components::{
+    AttributeDecl, AttributeId, AttributeUse, ComplexType, Content, ElementDecl, ElementId, Name,
+    Particle, Schema, SimpleType, Term, TypeId, TypeInfo, TypeKind, TypeRef, builtin,
+};
+use super::error::{SchemaError, SchemaErrorKind};
+
+/// The namespace of `xsi:type`, `xsi:nil` and the location hints.
+pub(crate) const XSI_NAMESPACE: &str = "http://www.w3.org/2001/XMLSchema-instance";
+
+type R<T> = Result<T, SchemaError>;
+
+fn invalid(constraint: &'static str, message: impl Into<String>) -> SchemaError {
+    SchemaError::new(SchemaErrorKind::Invalid(constraint), message)
+}
+
+fn unsupported(what: impl Into<String>) -> SchemaError {
+    SchemaError::new(SchemaErrorKind::Unsupported, what)
+}
+
+/// Builds one schema from schema documents (document nodes), read in order.
+///
+/// # Errors
+/// [`SchemaErrorKind::Invalid`] when the documents do not make a valid
+/// schema, naming the constraint broken; [`SchemaErrorKind::Unsupported`]
+/// for constructs this version does not read yet.
+pub fn load(documents: &[NodeHandle]) -> R<Schema> {
+    let mut reader = Reader::default();
+    reader.declare_xsi_attributes();
+    for doc in documents {
+        reader.collect(doc)?;
+    }
+    reader.build()
+}
+
+/// What a schema document says about the names it declares.
+#[derive(Debug, Clone)]
+struct DocContext {
+    target: Arc<str>,
+    elements_qualified: bool,
+    attributes_qualified: bool,
+}
+
+#[derive(Default)]
+struct Reader {
+    schema: Schema,
+    /// Global components not built yet, by name.
+    types: HashMap<Name, (NodeHandle, DocContext)>,
+    elements: Vec<(NodeHandle, DocContext, ElementId)>,
+    attributes: HashMap<Name, (NodeHandle, DocContext)>,
+    /// Named types whose definition is being built, to catch circular
+    /// derivations.
+    building: HashSet<Name>,
+    /// Built-in list types, made on first use.
+    lists: HashMap<AtomicType, TypeId>,
+}
+
+fn is_xs(node: &NodeHandle, local: &str) -> bool {
+    node.name()
+        .is_some_and(|n| n.namespace() == Some(XS_NAMESPACE) && n.local_name() == local)
+}
+
+/// Child elements that conditional inclusion keeps.
+fn elements(node: &NodeHandle) -> impl Iterator<Item = NodeHandle> + '_ {
+    node.children()
+        .filter(|c| c.kind() == NodeKind::Element && included(c))
+}
+
+/// The namespace of the conditional inclusion attributes (XSD 1.1 §4.2.2).
+pub(super) const VC_NAMESPACE: &str = "http://www.w3.org/2007/XMLSchema-versioning";
+
+/// The XSD version this processor implements, for `vc:minVersion` and
+/// `vc:maxVersion`.
+const VERSION: f64 = 1.1;
+
+/// The facets of XSD 1.1, for `vc:facetAvailable`. Urdr has no
+/// implementation-defined facets.
+const FACETS: &[&str] = &[
+    "length",
+    "minLength",
+    "maxLength",
+    "pattern",
+    "enumeration",
+    "whiteSpace",
+    "maxInclusive",
+    "maxExclusive",
+    "minInclusive",
+    "minExclusive",
+    "totalDigits",
+    "fractionDigits",
+    "assertion",
+    "explicitTimezone",
+];
+
+/// Whether conditional inclusion (XSD 1.1 §4.2.2) keeps an element of a
+/// schema document: its `vc:` attributes must all hold. A version that is
+/// not a decimal excludes nothing.
+pub(super) fn included(node: &NodeHandle) -> bool {
+    node.attributes().all(|a| {
+        let Some(n) = a.name() else { return true };
+        if n.namespace() != Some(VC_NAMESPACE) {
+            return true;
+        }
+        let value = a.string_value();
+        let version = || collapse(&value).parse::<f64>().ok();
+        let names = || {
+            value
+                .split_ascii_whitespace()
+                .map(|v| qname(node, v).ok())
+                .collect::<Vec<_>>()
+        };
+        let known_type = |n: &Option<Name>| n.as_ref().is_some_and(type_known);
+        let known_facet = |n: &Option<Name>| {
+            n.as_ref()
+                .is_some_and(|n| &*n.0 == XS_NAMESPACE && FACETS.contains(&&*n.1))
+        };
+        match n.local_name() {
+            "minVersion" => version().is_none_or(|v| VERSION >= v),
+            "maxVersion" => version().is_none_or(|v| VERSION < v),
+            "typeAvailable" => names().iter().all(known_type),
+            "typeUnavailable" => !names().iter().all(known_type),
+            "facetAvailable" => names().iter().all(known_facet),
+            "facetUnavailable" => !names().iter().all(known_facet),
+            _ => true,
+        }
+    })
+}
+
+/// Whether a type is built in, for `vc:typeAvailable`.
+fn type_known(name: &Name) -> bool {
+    builtin(&name.0, &name.1).is_some()
+        || (&*name.0 == XS_NAMESPACE
+            && matches!(&*name.1, "NMTOKENS" | "IDREFS" | "ENTITIES" | "error"))
+}
+
+/// Child elements other than `xs:annotation`.
+fn content(node: &NodeHandle) -> impl Iterator<Item = NodeHandle> + '_ {
+    elements(node).filter(|c| !is_xs(c, "annotation"))
+}
+
+fn attr(node: &NodeHandle, local: &str) -> Option<String> {
+    node.attributes()
+        .find(|a| {
+            a.name()
+                .is_some_and(|n| n.namespace().is_none() && n.local_name() == local)
+        })
+        .map(|a| a.string_value())
+}
+
+fn local_name(node: &NodeHandle) -> String {
+    node.name()
+        .map(|n| n.local_name().to_owned())
+        .unwrap_or_default()
+}
+
+fn collapse(s: &str) -> String {
+    s.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn boolean(node: &NodeHandle, name: &str) -> R<bool> {
+    match attr(node, name).map(|v| collapse(&v)).as_deref() {
+        None | Some("false" | "0") => Ok(false),
+        Some("true" | "1") => Ok(true),
+        Some(v) => Err(invalid(
+            "s4s-att-invalid",
+            format!("'{v}' is not a boolean in @{name}"),
+        )),
+    }
+}
+
+/// Resolves a QName-valued attribute against the element's namespaces.
+fn qname(node: &NodeHandle, value: &str) -> R<Name> {
+    let value = collapse(value);
+    let (prefix, local) = match value.split_once(':') {
+        Some((p, l)) => (p, l),
+        None => ("", value.as_str()),
+    };
+    if local.is_empty() || local.contains(':') {
+        return Err(invalid(
+            "s4s-att-invalid",
+            format!("'{value}' is not a QName"),
+        ));
+    }
+    let namespaces = node.tree().in_scope_namespaces(node.key());
+    let uri = namespaces
+        .iter()
+        .find(|(p, _)| &**p == prefix)
+        .map(|(_, u)| Arc::clone(u));
+    let name: Name = match uri {
+        Some(u) => (u, Arc::from(local)),
+        None if prefix.is_empty() => (Arc::from(""), Arc::from(local)),
+        None => {
+            return Err(invalid(
+                "src-resolve.4.1",
+                format!("the prefix '{prefix}' in '{value}' is not declared"),
+            ));
+        }
+    };
+    // A name in another namespace needs an xs:import of it (none is
+    // read yet), except the XSD and XSI namespaces.
+    let target = node
+        .root()
+        .children()
+        .find(|c| c.kind() == NodeKind::Element)
+        .and_then(|r| attr(&r, "targetNamespace"))
+        .unwrap_or_default();
+    if *name.0 != *target && &*name.0 != XS_NAMESPACE && &*name.0 != XSI_NAMESPACE {
+        return Err(invalid(
+            "src-resolve.4.2",
+            format!("'{value}' is in a namespace this document does not import"),
+        ));
+    }
+    Ok(name)
+}
+
+fn occurs(node: &NodeHandle) -> R<(u32, Option<u32>)> {
+    let number = |name: &str, v: &str| {
+        let digits = v.strip_prefix('+').unwrap_or(v);
+        v.parse::<u32>().map_err(|_| {
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                unsupported(format!("@{name} {v} is larger than this version handles"))
+            } else {
+                invalid("s4s-att-invalid", format!("'{v}' is not a valid @{name}"))
+            }
+        })
+    };
+    let min = match attr(node, "minOccurs") {
+        Some(v) => number("minOccurs", &collapse(&v))?,
+        None => 1,
+    };
+    let max = match attr(node, "maxOccurs").map(|v| collapse(&v)) {
+        Some(v) if v == "unbounded" => None,
+        Some(v) => Some(number("maxOccurs", &v)?),
+        None => Some(1),
+    };
+    if max.is_some_and(|m| m < min) {
+        return Err(invalid(
+            "p-props-correct.2.1",
+            format!("minOccurs {min} is greater than maxOccurs"),
+        ));
+    }
+    Ok((min, max))
+}
+
+fn display(name: &Name) -> String {
+    if name.0.is_empty() {
+        name.1.to_string()
+    } else {
+        format!("Q{{{}}}{}", name.0, name.1)
+    }
+}
+
+fn to_qname(name: &Name) -> QName {
+    let ns = (!name.0.is_empty()).then_some(&*name.0);
+    QName::new(ns, None, &name.1)
+}
+
+/// Attributes on schema elements whose meaning this version does not
+/// apply yet; a schema using them is reported unsupported.
+const UNSUPPORTED_ATTRIBUTES: &[&str] =
+    &["default", "fixed", "substitutionGroup", "targetNamespace"];
+
+fn check_supported_attributes(node: &NodeHandle) -> R<()> {
+    if boolean(node, "abstract")? {
+        return Err(unsupported(format!(
+            "abstract xs:{} is not supported yet",
+            local_name(node)
+        )));
+    }
+    for name in UNSUPPORTED_ATTRIBUTES {
+        if attr(node, name).is_some() {
+            return Err(unsupported(format!(
+                "@{name} on xs:{} is not supported yet",
+                local_name(node)
+            )));
+        }
+    }
+    Ok(())
+}
+
+impl Reader {
+    /// The four `xsi:` attributes every schema declares (XSD 1.1 §3.2.7).
+    fn declare_xsi_attributes(&mut self) {
+        let locations = self.schema.add_type(
+            TypeInfo {
+                name: None,
+                base: TypeAnnotation::AnySimpleType,
+                simple: true,
+            },
+            TypeKind::Simple(SimpleType::List {
+                item: TypeRef::Builtin(AtomicType::AnyUri),
+            }),
+        );
+        let attributes = [
+            ("type", TypeRef::Builtin(AtomicType::QName)),
+            ("nil", TypeRef::Builtin(AtomicType::Boolean)),
+            ("schemaLocation", TypeRef::Defined(locations)),
+            (
+                "noNamespaceSchemaLocation",
+                TypeRef::Builtin(AtomicType::AnyUri),
+            ),
+        ];
+        for (local, type_def) in attributes {
+            let name: Name = (Arc::from(XSI_NAMESPACE), Arc::from(local));
+            let id = AttributeId(self.schema.attributes.len());
+            self.schema.attributes.push(AttributeDecl {
+                name: name.clone(),
+                type_def,
+            });
+            self.schema.global_attributes.insert(name, id);
+        }
+    }
+
+    /// First pass: registers a document's global components by name.
+    fn collect(&mut self, doc: &NodeHandle) -> R<()> {
+        let root = doc
+            .children()
+            .find(|c| c.kind() == NodeKind::Element)
+            .ok_or_else(|| invalid("schema_reference", "the document is empty"))?;
+        if !included(&root) {
+            return Ok(());
+        }
+        if !is_xs(&root, "schema") {
+            return Err(invalid(
+                "schema_reference",
+                "the document element is not xs:schema",
+            ));
+        }
+        super::s4s::check(&root)?;
+        let form = |name: &str| match attr(&root, name).map(|v| collapse(&v)).as_deref() {
+            None | Some("unqualified") => Ok(false),
+            Some("qualified") => Ok(true),
+            Some(v) => Err(invalid(
+                "s4s-att-invalid",
+                format!("'{v}' is not a valid @{name}"),
+            )),
+        };
+        let ctx = DocContext {
+            target: Arc::from(attr(&root, "targetNamespace").unwrap_or_default().as_str()),
+            elements_qualified: form("elementFormDefault")?,
+            attributes_qualified: form("attributeFormDefault")?,
+        };
+        for child in content(&root) {
+            if child.name().and_then(|n| n.namespace().map(str::to_owned))
+                != Some(XS_NAMESPACE.to_owned())
+            {
+                return Err(invalid(
+                    "s4s-elt-invalid",
+                    format!("{} is not allowed in xs:schema", local_name(&child)),
+                ));
+            }
+            let kind = local_name(&child);
+            match kind.as_str() {
+                "element" | "complexType" | "simpleType" | "attribute" => {
+                    let Some(n) = attr(&child, "name") else {
+                        return Err(invalid(
+                            "s4s-att-must-appear",
+                            format!("a global xs:{kind} needs @name"),
+                        ));
+                    };
+                    let name: Name = (Arc::clone(&ctx.target), Arc::from(collapse(&n).as_str()));
+                    let duplicate = match kind.as_str() {
+                        "element" => {
+                            let id = ElementId(self.schema.elements.len());
+                            self.schema.elements.push(ElementDecl {
+                                name: name.clone(),
+                                type_def: TypeRef::AnyType,
+                                nillable: false,
+                            });
+                            self.elements.push((child.clone(), ctx.clone(), id));
+                            self.schema
+                                .global_elements
+                                .insert(name.clone(), id)
+                                .is_some()
+                        }
+                        "attribute" if &*name.0 == XSI_NAMESPACE => {
+                            return Err(invalid(
+                                "no-xsi",
+                                format!("{} cannot be declared", display(&name)),
+                            ));
+                        }
+                        "attribute" => self
+                            .attributes
+                            .insert(name.clone(), (child.clone(), ctx.clone()))
+                            .is_some(),
+                        _ => {
+                            builtin(&name.0, &name.1).is_some()
+                                || self
+                                    .types
+                                    .insert(name.clone(), (child.clone(), ctx.clone()))
+                                    .is_some()
+                        }
+                    };
+                    if duplicate {
+                        return Err(invalid(
+                            "sch-props-correct.2",
+                            format!(
+                                "two global xs:{kind} declarations are named {}",
+                                display(&name)
+                            ),
+                        ));
+                    }
+                }
+                "include" | "import" | "redefine" | "override" | "group" | "attributeGroup"
+                | "notation" | "defaultOpenContent" => {
+                    return Err(unsupported(format!("xs:{kind} is not supported yet")));
+                }
+                other => {
+                    return Err(invalid(
+                        "s4s-elt-invalid",
+                        format!("xs:{other} is not allowed in xs:schema"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Second pass: builds every global component.
+    fn build(mut self) -> R<Schema> {
+        // In document order, so that which error a schema with several
+        // gets is always the same.
+        let mut names: Vec<Name> = self.types.keys().cloned().collect();
+        names.sort_by(|a, b| self.types[a].0.cmp(&self.types[b].0));
+        for name in names {
+            self.named_type(&name)?;
+        }
+        let mut names: Vec<Name> = self.attributes.keys().cloned().collect();
+        names.sort_by(|a, b| self.attributes[a].0.cmp(&self.attributes[b].0));
+        for name in names {
+            self.global_attribute(&name)?;
+        }
+        let elements = std::mem::take(&mut self.elements);
+        for (node, ctx, id) in elements {
+            check_supported_attributes(&node)?;
+            let type_def = self.element_type(&node, &ctx)?;
+            let decl = &mut self.schema.elements[id.0];
+            decl.type_def = type_def;
+            decl.nillable = boolean(&node, "nillable")?;
+        }
+        for t in &self.schema.types {
+            if let TypeKind::Complex(ComplexType {
+                content: Content::Elements { particle, .. },
+                ..
+            }) = &t.kind
+            {
+                super::content::check_model(&self.schema, particle)?;
+            }
+        }
+        Ok(self.schema)
+    }
+
+    /// The type a type-valued attribute names.
+    fn resolve_type(&mut self, node: &NodeHandle, value: &str) -> R<TypeRef> {
+        let name = qname(node, value)?;
+        if let Some(t) = self.schema.global_types.get(&name) {
+            return Ok(*t);
+        }
+        if name.0.as_ref() == XS_NAMESPACE {
+            let item = match name.1.as_ref() {
+                "NMTOKENS" => Some(AtomicType::NmToken),
+                "IDREFS" => Some(AtomicType::IdRef),
+                "ENTITIES" => Some(AtomicType::Entity),
+                _ => None,
+            };
+            if let Some(item) = item {
+                return Ok(TypeRef::Defined(self.list_type(&name, item)));
+            }
+            if let Some(t) = builtin(&name.0, &name.1) {
+                return Ok(t);
+            }
+            if &*name.1 == "error" {
+                return Err(unsupported("xs:error is not supported yet"));
+            }
+        }
+        if self.types.contains_key(&name) {
+            return self.named_type(&name);
+        }
+        Err(invalid(
+            "src-resolve",
+            format!("no type named {} is defined", display(&name)),
+        ))
+    }
+
+    fn list_type(&mut self, name: &Name, item: AtomicType) -> TypeId {
+        if let Some(id) = self.lists.get(&item) {
+            return *id;
+        }
+        let info = TypeInfo {
+            name: Some(to_qname(name)),
+            base: TypeAnnotation::AnySimpleType,
+            simple: true,
+        };
+        let id = self.schema.add_type(
+            info,
+            TypeKind::Simple(SimpleType::List {
+                item: TypeRef::Builtin(item),
+            }),
+        );
+        self.lists.insert(item, id);
+        self.schema
+            .global_types
+            .insert(name.clone(), TypeRef::Defined(id));
+        id
+    }
+
+    fn named_type(&mut self, name: &Name) -> R<TypeRef> {
+        if let Some(t) = self.schema.global_types.get(name) {
+            return Ok(*t);
+        }
+        if !self.building.insert(name.clone()) {
+            return Err(invalid(
+                "ct-props-correct.3",
+                format!("{} is derived from itself", display(name)),
+            ));
+        }
+        let (node, ctx) = self.types[name].clone();
+        let t = if is_xs(&node, "complexType") {
+            self.complex_type(&node, &ctx, Some(name))?
+        } else {
+            return Err(unsupported("xs:simpleType is not supported yet"));
+        };
+        self.building.remove(name);
+        Ok(t)
+    }
+
+    /// The type of an element declaration: `@type`, an inline type, or
+    /// `xs:anyType`.
+    fn element_type(&mut self, node: &NodeHandle, ctx: &DocContext) -> R<TypeRef> {
+        let inline: Vec<NodeHandle> = content(node)
+            .filter(|c| is_xs(c, "complexType") || is_xs(c, "simpleType"))
+            .collect();
+        for c in content(node) {
+            let k = local_name(&c);
+            if !matches!(k.as_str(), "complexType" | "simpleType") {
+                return Err(unsupported(format!(
+                    "xs:{k} in xs:element is not supported yet"
+                )));
+            }
+        }
+        match (attr(node, "type"), inline.as_slice()) {
+            (Some(_), [_, ..]) => Err(invalid(
+                "src-element.3",
+                "an element declaration has both @type and an inline type",
+            )),
+            (Some(t), []) => self.resolve_type(node, &t),
+            (None, [t]) if is_xs(t, "complexType") => self.complex_type(t, ctx, None),
+            (None, [_]) => Err(unsupported("xs:simpleType is not supported yet")),
+            (None, [_, _, ..]) => Err(invalid(
+                "s4s-elt-invalid",
+                "an element declaration has more than one inline type",
+            )),
+            (None, []) => Ok(TypeRef::AnyType),
+        }
+    }
+
+    fn complex_type(
+        &mut self,
+        node: &NodeHandle,
+        ctx: &DocContext,
+        name: Option<&Name>,
+    ) -> R<TypeRef> {
+        let children: Vec<NodeHandle> = content(node).collect();
+        let mixed = boolean(node, "mixed")?;
+        let is_abstract = boolean(node, "abstract")?;
+        let simple_content = children.iter().find(|c| is_xs(c, "simpleContent"));
+        // The base type and how the content is given.
+        let (base, derivation) = match simple_content {
+            Some(sc) => {
+                let parts: Vec<NodeHandle> = content(sc).collect();
+                let [derivation] = parts.as_slice() else {
+                    return Err(invalid(
+                        "s4s-elt-must-match",
+                        "xs:simpleContent needs one xs:extension or xs:restriction",
+                    ));
+                };
+                if !is_xs(derivation, "extension") {
+                    return Err(unsupported(
+                        "xs:restriction in xs:simpleContent is not supported yet",
+                    ));
+                }
+                let Some(b) = attr(derivation, "base") else {
+                    return Err(invalid("s4s-att-must-appear", "xs:extension needs @base"));
+                };
+                let base = self.resolve_type(derivation, &b)?;
+                if !self.is_simple(base) {
+                    return Err(unsupported(
+                        "simple content extending a complex type is not supported yet",
+                    ));
+                }
+                (base, Some(derivation.clone()))
+            }
+            None => (TypeRef::AnyType, None),
+        };
+        let info = TypeInfo {
+            name: name.map(to_qname),
+            base: self.schema.annotation(base),
+            simple: false,
+        };
+        let id = self.schema.add_type(
+            info,
+            TypeKind::Complex(ComplexType {
+                is_abstract,
+                content: Content::Empty,
+                attributes: Vec::new(),
+            }),
+        );
+        if let Some(n) = name {
+            self.schema
+                .global_types
+                .insert(n.clone(), TypeRef::Defined(id));
+        }
+        let mut attributes = Vec::new();
+        let content_type = match derivation {
+            Some(ext) => {
+                for c in content(&ext) {
+                    if is_xs(&c, "attribute") {
+                        if let Some(u) = self.attribute_use(&c, ctx)? {
+                            attributes.push(u);
+                        }
+                    } else {
+                        return Err(unsupported(format!(
+                            "xs:{} in xs:extension is not supported yet",
+                            local_name(&c)
+                        )));
+                    }
+                }
+                Content::Simple(base)
+            }
+            None => {
+                let mut particle = None;
+                for c in &children {
+                    let k = local_name(c);
+                    match k.as_str() {
+                        "sequence" | "choice" | "all"
+                            if particle.is_none() && attributes.is_empty() =>
+                        {
+                            particle = Some(self.group(c, ctx)?);
+                        }
+                        "attribute" => {
+                            if let Some(u) = self.attribute_use(c, ctx)? {
+                                attributes.push(u);
+                            }
+                        }
+                        "sequence" | "choice" | "all" => {
+                            return Err(invalid(
+                                "s4s-elt-must-match",
+                                format!("xs:{k} is out of place in xs:complexType"),
+                            ));
+                        }
+                        "complexContent" | "group" | "attributeGroup" | "anyAttribute"
+                        | "assert" | "openContent" => {
+                            return Err(unsupported(format!("xs:{k} is not supported yet")));
+                        }
+                        _ => {
+                            return Err(invalid(
+                                "s4s-elt-invalid",
+                                format!("xs:{k} is not allowed in xs:complexType"),
+                            ));
+                        }
+                    }
+                }
+                match particle {
+                    Some(p) => Content::Elements { particle: p, mixed },
+                    None if mixed => Content::Elements {
+                        particle: Particle {
+                            min: 1,
+                            max: Some(1),
+                            term: Term::Sequence(Vec::new()),
+                        },
+                        mixed: true,
+                    },
+                    None => Content::Empty,
+                }
+            }
+        };
+        let mut seen = HashSet::new();
+        for u in &attributes {
+            if !seen.insert(self.schema.attributes[u.declaration.0].name.clone()) {
+                return Err(invalid(
+                    "ct-props-correct.4",
+                    "a complex type declares the same attribute twice",
+                ));
+            }
+        }
+        self.schema.types[id.0].kind = TypeKind::Complex(ComplexType {
+            is_abstract,
+            content: content_type,
+            attributes,
+        });
+        Ok(TypeRef::Defined(id))
+    }
+
+    fn is_simple(&self, t: TypeRef) -> bool {
+        match t {
+            TypeRef::AnyType => false,
+            TypeRef::AnySimpleType | TypeRef::Builtin(_) => true,
+            TypeRef::Defined(id) => matches!(self.schema.types[id.0].kind, TypeKind::Simple(_)),
+        }
+    }
+
+    /// A model group (`xs:sequence`, `xs:choice`, `xs:all`) as a particle.
+    fn group(&mut self, node: &NodeHandle, ctx: &DocContext) -> R<Particle> {
+        let (min, max) = occurs(node)?;
+        let mut particles = Vec::new();
+        for c in content(node) {
+            let k = local_name(&c);
+            let p = match k.as_str() {
+                "element" => self.local_element(&c, ctx)?,
+                "sequence" | "choice" if !is_xs(node, "all") => self.group(&c, ctx)?,
+                "any" | "group" => {
+                    return Err(unsupported(format!("xs:{k} is not supported yet")));
+                }
+                _ => {
+                    return Err(invalid(
+                        "s4s-elt-invalid",
+                        format!("xs:{k} is not allowed in xs:{}", local_name(node)),
+                    ));
+                }
+            };
+            particles.push(p);
+        }
+        let term = match local_name(node).as_str() {
+            "sequence" => Term::Sequence(particles),
+            "choice" => Term::Choice(particles),
+            _ => Term::All(particles),
+        };
+        Ok(Particle { min, max, term })
+    }
+
+    fn local_element(&mut self, node: &NodeHandle, ctx: &DocContext) -> R<Particle> {
+        let (min, max) = occurs(node)?;
+        if let Some(r) = attr(node, "ref") {
+            if attr(node, "name").is_some() || attr(node, "type").is_some() {
+                return Err(invalid(
+                    "src-element.2.1",
+                    "an element reference also has @name or @type",
+                ));
+            }
+            let name = qname(node, &r)?;
+            let id = self
+                .schema
+                .global_elements
+                .get(&name)
+                .copied()
+                .ok_or_else(|| {
+                    invalid(
+                        "src-resolve",
+                        format!("no element named {} is declared", display(&name)),
+                    )
+                })?;
+            return Ok(Particle {
+                min,
+                max,
+                term: Term::Element(id),
+            });
+        }
+        check_supported_attributes(node)?;
+        let Some(local) = attr(node, "name") else {
+            return Err(invalid(
+                "src-element.2.1",
+                "a local element needs @name or @ref",
+            ));
+        };
+        let qualified = match attr(node, "form").map(|v| collapse(&v)).as_deref() {
+            None => ctx.elements_qualified,
+            Some("qualified") => true,
+            Some("unqualified") => false,
+            Some(v) => {
+                return Err(invalid(
+                    "s4s-att-invalid",
+                    format!("'{v}' is not a valid @form"),
+                ));
+            }
+        };
+        let ns = if qualified {
+            Arc::clone(&ctx.target)
+        } else {
+            Arc::from("")
+        };
+        let type_def = self.element_type(node, ctx)?;
+        let nillable = boolean(node, "nillable")?;
+        let id = ElementId(self.schema.elements.len());
+        self.schema.elements.push(ElementDecl {
+            name: (ns, Arc::from(collapse(&local).as_str())),
+            type_def,
+            nillable,
+        });
+        Ok(Particle {
+            min,
+            max,
+            term: Term::Element(id),
+        })
+    }
+
+    fn global_attribute(&mut self, name: &Name) -> R<AttributeId> {
+        if let Some(id) = self.schema.global_attributes.get(name) {
+            return Ok(*id);
+        }
+        let (node, _) = self.attributes[name].clone();
+        check_supported_attributes(&node)?;
+        let type_def = self.attribute_type(&node)?;
+        let id = AttributeId(self.schema.attributes.len());
+        self.schema.attributes.push(AttributeDecl {
+            name: name.clone(),
+            type_def,
+        });
+        self.schema.global_attributes.insert(name.clone(), id);
+        Ok(id)
+    }
+
+    fn attribute_type(&mut self, node: &NodeHandle) -> R<TypeRef> {
+        if content(node).next().is_some() {
+            return Err(unsupported(
+                "xs:simpleType in xs:attribute is not supported yet",
+            ));
+        }
+        let t = match attr(node, "type") {
+            Some(t) => self.resolve_type(node, &t)?,
+            None => TypeRef::AnySimpleType,
+        };
+        if !self.is_simple(t) {
+            return Err(invalid(
+                "src-resolve",
+                "an attribute's type must be a simple type",
+            ));
+        }
+        Ok(t)
+    }
+
+    /// A local attribute declaration or reference; `None` when prohibited.
+    fn attribute_use(&mut self, node: &NodeHandle, ctx: &DocContext) -> R<Option<AttributeUse>> {
+        check_supported_attributes(node)?;
+        let required = match attr(node, "use").map(|v| collapse(&v)).as_deref() {
+            None | Some("optional") => false,
+            Some("required") => true,
+            Some("prohibited") => return Ok(None),
+            Some(v) => {
+                return Err(invalid(
+                    "s4s-att-invalid",
+                    format!("'{v}' is not a valid @use"),
+                ));
+            }
+        };
+        let declaration = if let Some(r) = attr(node, "ref") {
+            let name = qname(node, &r)?;
+            if !self.attributes.contains_key(&name)
+                && !self.schema.global_attributes.contains_key(&name)
+            {
+                return Err(invalid(
+                    "src-resolve",
+                    format!("no attribute named {} is declared", display(&name)),
+                ));
+            }
+            self.global_attribute(&name)?
+        } else {
+            let Some(local) = attr(node, "name") else {
+                return Err(invalid(
+                    "src-attribute.3.1",
+                    "a local attribute needs @name or @ref",
+                ));
+            };
+            let qualified = match attr(node, "form").map(|v| collapse(&v)).as_deref() {
+                None => ctx.attributes_qualified,
+                Some("qualified") => true,
+                Some("unqualified") => false,
+                Some(v) => {
+                    return Err(invalid(
+                        "s4s-att-invalid",
+                        format!("'{v}' is not a valid @form"),
+                    ));
+                }
+            };
+            let ns = if qualified {
+                Arc::clone(&ctx.target)
+            } else {
+                Arc::from("")
+            };
+            let type_def = self.attribute_type(node)?;
+            self.schema.attributes.push(AttributeDecl {
+                name: (ns, Arc::from(collapse(&local).as_str())),
+                type_def,
+            });
+            AttributeId(self.schema.attributes.len() - 1)
+        };
+        Ok(Some(AttributeUse {
+            required,
+            declaration,
+        }))
+    }
+}

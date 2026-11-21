@@ -26,15 +26,38 @@ pub fn analyze_query(
     ctx: &StaticContext,
     resolver: &dyn ModuleResolver,
 ) -> Result<Module, StaticError> {
-    let mut module = parse(
+    analyze_program(src, ctx, resolver).map(|p| p.main)
+}
+
+/// A main module with the library modules it imports, directly or through
+/// other libraries, all analyzed.
+#[derive(Debug, Clone)]
+pub struct Program {
+    /// The main module.
+    pub main: Module,
+    /// Each library module file once, in the order they were loaded.
+    pub libraries: Vec<Module>,
+}
+
+/// Parses and analyzes a query and keeps the library modules it imports,
+/// which the planner needs to lower their functions and variables.
+///
+/// # Errors
+/// The first syntax or static error found.
+pub fn analyze_program(
+    src: &str,
+    ctx: &StaticContext,
+    resolver: &dyn ModuleResolver,
+) -> Result<Program, StaticError> {
+    let mut main = parse(
         src,
         ParseOptions {
             language: ctx.language,
             version: ctx.version,
         },
     )?;
-    analyze(&mut module, ctx, resolver)?;
-    Ok(module)
+    let libraries = analyze_with_libraries(&mut main, ctx, resolver)?;
+    Ok(Program { main, libraries })
 }
 
 /// Analyzes a parsed main module in `ctx`, resolving names in place.
@@ -51,13 +74,28 @@ pub fn analyze(
     ctx: &StaticContext,
     resolver: &dyn ModuleResolver,
 ) -> Result<(), StaticError> {
+    analyze_with_libraries(module, ctx, resolver).map(drop)
+}
+
+/// Analyzes a parsed main module as [`analyze`] does and returns the
+/// library modules it imports, analyzed.
+///
+/// # Errors
+/// As [`analyze`].
+pub fn analyze_with_libraries(
+    module: &mut Module,
+    ctx: &StaticContext,
+    resolver: &dyn ModuleResolver,
+) -> Result<Vec<Module>, StaticError> {
     let mut global = Global {
         ctx,
         resolver,
         modules: HashMap::new(),
         files: 0,
+        libraries: Vec::new(),
     };
-    ModuleAnalyzer::new(&mut global, None, 0).run(module)
+    ModuleAnalyzer::new(&mut global, None, 0).run(module)?;
+    Ok(global.libraries)
 }
 
 /// What a library module makes visible to modules that import it.
@@ -79,6 +117,8 @@ struct Global<'c> {
     modules: HashMap<String, Exports>,
     /// Number of library module files loaded so far, to tell them apart.
     files: usize,
+    /// The library modules analyzed so far.
+    libraries: Vec<Module>,
 }
 
 /// The namespace prefixes no declaration may bind.
@@ -410,8 +450,10 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
         Ok(())
     }
 
-    fn known_collation(&self, uri: &str) -> bool {
-        let resolved = self.resolve_uri(uri);
+    /// The collation `uri` names, as an absolute URI: `uri` itself, or
+    /// `uri` resolved against the static base URI. `None` if neither is a
+    /// collation the processor knows.
+    fn known_collation(&self, uri: &str) -> Option<String> {
         let check = |u: &str| {
             BUILTIN_COLLATIONS.contains(&u)
                 || u == UCA_COLLATION
@@ -419,7 +461,11 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                     .is_some_and(|rest| rest.starts_with('?'))
                 || self.ctx().collations.iter().any(|c| c == u)
         };
-        check(uri) || check(&resolved)
+        if check(uri) {
+            return Some(uri.to_owned());
+        }
+        let resolved = self.resolve_uri(uri);
+        check(&resolved).then_some(resolved)
     }
 
     /// Resolves a relative URI against the static base URI.
@@ -466,8 +512,11 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                 }
                 PrologDecl::DefaultCollation { uri, span } => {
                     once("default collation", "XQST0038", *span)?;
-                    if !self.known_collation(uri) {
-                        return err("XQST0038", *span, format!("unknown collation '{uri}'"));
+                    match self.known_collation(uri) {
+                        Some(absolute) => *uri = absolute,
+                        None => {
+                            return err("XQST0038", *span, format!("unknown collation '{uri}'"));
+                        }
                     }
                 }
                 PrologDecl::Construction { span, .. } => {
@@ -991,11 +1040,15 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
         Ok(n)
     }
 
-    fn collation(&self, uri: &str, span: Span) -> R {
-        if self.known_collation(uri) {
-            Ok(())
-        } else {
-            err("XQST0076", span, format!("unknown collation '{uri}'"))
+    /// Checks the collation of an `order by` or `group by` spec, and
+    /// makes a relative URI absolute.
+    fn collation(&self, uri: &mut String, span: Span) -> R {
+        match self.known_collation(uri) {
+            Some(absolute) => {
+                *uri = absolute;
+                Ok(())
+            }
+            None => err("XQST0076", span, format!("unknown collation '{uri}'")),
         }
     }
 
@@ -1360,7 +1413,7 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                         if let Some(t) = &mut s.ty {
                             self.sequence_type(t)?;
                         }
-                        if let Some(c) = &s.collation {
+                        if let Some(c) = &mut s.collation {
                             self.collation(c, s.var.span)?;
                         }
                         match &mut s.expr {
@@ -1388,7 +1441,7 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                 Clause::OrderBy { specs, .. } => {
                     for s in specs {
                         self.expr(&mut s.expr)?;
-                        if let Some(c) = &s.collation {
+                        if let Some(c) = &mut s.collation {
                             self.collation(c, s.expr.span)?;
                         }
                     }
@@ -1683,6 +1736,7 @@ fn load_library(
             format!("the module found for '{namespace}' has namespace '{declared}'"),
         );
     }
+    g.libraries.extend(modules.into_iter().map(|(m, _, _)| m));
     Ok(g.modules.get(namespace).cloned().unwrap_or_default())
 }
 

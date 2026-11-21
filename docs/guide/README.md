@@ -17,6 +17,10 @@ you want the full detail, but you should not need to.
 ## Pages
 
 - [Getting started](getting-started.md): install, initialise, start, log in.
+- [Your first database](first-database.md): a short guided session: store
+  documents, query them, search the text, add a user, use HTTP.
+- [What works today](what-works.md): which features you can use, and from
+  which tool (shell, HTTP, TypeScript or Rust client).
 - [Configuration reference](configuration.md): every server setting, flag,
   config-file key and environment variable, with defaults.
 - [Indexes](indexes.md): which indexes exist, which are automatic, and what

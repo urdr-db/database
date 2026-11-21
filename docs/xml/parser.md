@@ -21,7 +21,13 @@ nodes.
 - **DTD**: the internal subset is read for entity declarations and for
   attribute types and defaults. Element declarations are only checked for
   syntax: the parser does not validate (validation comes in Phase 2,
-  decision 20 in `docs/decisions.md`).
+  decision 20 in `docs/decisions.md`). Each attribute event says which
+  identifier type the DTD declares for it (`Attribute::declared`: `ID`,
+  `IDREF`, `IDREFS`, another type, or `CDATA`); `xml:id` is always `ID`.
+  In-memory trees keep the type, so `fn:id` and `fn:idref` can find
+  elements by their IDs (`NodeHandle::is_id`, `is_idrefs`). Stored
+  documents do not keep attribute types yet, so in the database only
+  `xml:id` counts as an ID.
 - **Entities**: references are expanded, and the parser reports where each
   expansion starts and ends.
 
@@ -99,6 +105,12 @@ Each limit can be changed in `ParseOptions::limits`.
 `Tree` that queries can walk: it implements `urdr_xdm::TreeSource`. It is
 used for `fn:doc`, `fn:parse-xml`, constructed nodes and test documents;
 stored documents use the node store instead.
+
+A parsed tree is not validated, so its nodes are untyped: elements are
+`xs:untyped`, attributes and text `xs:untypedAtomic`, and only `xml:id`
+attributes are IDs. These are the `TreeSource` defaults
+(`type_annotation`, `typed_value`, `nilled`, `is_id`, `is_idrefs`); a tree
+built by schema validation overrides them (decision `type-annotations`).
 
 Think of the tree as one long list of nodes in the order they appear in
 the file: the document node, then each element followed by its attributes

@@ -22,6 +22,10 @@ every namespace prefix declared, are prolog settings given at most once.
    `Name::uri` is set; the empty string means no namespace) and checks
    scopes.
 
+`analyze_program(src, &static_context, &resolver)` parses and analyzes a
+query and returns the main module with the analyzed library modules, which
+the planner needs to lower calls into them.
+
 The result is the same AST with names resolved (decision D14: annotate the
 parser's AST rather than build a second tree). The planner lowers it into its
 own plan representation.

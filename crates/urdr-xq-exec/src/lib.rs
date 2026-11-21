@@ -27,6 +27,7 @@ mod eval;
 mod flwor;
 mod fulltext;
 mod functions;
+mod random;
 mod resources;
 
 use std::collections::HashMap;

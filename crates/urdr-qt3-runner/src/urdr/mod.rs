@@ -27,15 +27,16 @@ use urdr_xdm::{Item, NodeHandle, Sequence};
 use urdr_xml_parse::ParseOptions;
 use urdr_xml_parse::tree::{Tree, parse_tree};
 use urdr_xml_serialize::Params;
+use urdr_xml_validate::xsd;
 use urdr_xq_analyze::{
-    ExpandedName, ModuleResolver, OutputDeclarations, StaticContext, analyze_query,
+    ExpandedName, ModuleResolver, OutputDeclarations, StaticContext, analyze_program,
     output_declarations,
 };
 use urdr_xq_exec::{DynamicContext, DynamicError, Interrupt, VarName, evaluate_to_sequence};
-use urdr_xq_plan::{Op, lower_with_base};
+use urdr_xq_plan::{LowerOptions, Op, lower_with};
 use urdr_xq_syntax::{Language, Version};
 
-use crate::catalog::{Assertion, Environment, Expected};
+use crate::catalog::{self, Assertion, Environment, Expected};
 use crate::run::{Execution, Processor, QueryValue, TestRequest};
 use crate::spec::Spec;
 
@@ -65,6 +66,11 @@ const CALL_DEPTH: usize = 20_000;
 pub struct UrdrProcessor {
     /// Parsed source documents by file.
     documents: HashMap<PathBuf, Result<Arc<Tree>, String>>,
+    /// Schemas built from environments' schema documents, by files.
+    schemas: HashMap<Vec<PathBuf>, Result<Arc<xsd::Schema>, String>>,
+    /// Validated source documents, by file and schema files, so that a
+    /// document keeps its node identity across the tests that share it.
+    validated: HashMap<(PathBuf, Vec<PathBuf>), Result<NodeHandle, String>>,
     /// Namespaces of the environment of the last test, for checks.
     namespaces: Vec<(String, String)>,
 }
@@ -206,6 +212,83 @@ impl UrdrProcessor {
         Ok(tree.root_handle())
     }
 
+    /// The schema built from an environment's schema documents.
+    fn schema(
+        &mut self,
+        schemas: &[catalog::Schema],
+    ) -> Result<(Vec<PathBuf>, Arc<xsd::Schema>), Failure> {
+        let mut files = Vec::new();
+        for s in schemas {
+            match &s.file {
+                Some(f) => files.push(f.clone()),
+                None => return Err(Failure::Unsupported("a schema without a file".into())),
+            }
+        }
+        let schema = self
+            .schemas
+            .entry(files.clone())
+            .or_insert_with(|| {
+                let mut roots = Vec::new();
+                for file in &files {
+                    let bytes = std::fs::read(file)
+                        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+                    let uri = available::file_uri(file);
+                    let tree = parse_tree(
+                        &bytes,
+                        ParseOptions {
+                            base_uri: Some(&uri),
+                            ..ParseOptions::default()
+                        },
+                    )
+                    .map_err(|e| format!("cannot parse {}: {e}", file.display()))?;
+                    roots.push(tree.root_handle());
+                }
+                xsd::load(&roots)
+                    .map(Arc::new)
+                    .map_err(|e| format!("schema {}: {e}", files[0].display()))
+            })
+            .clone()
+            .map_err(Failure::Unsupported)?;
+        Ok((files, schema))
+    }
+
+    /// A source document, validated when the environment asks for it.
+    fn source(
+        &mut self,
+        file: &Path,
+        validation: Option<&str>,
+        schema: Option<&(Vec<PathBuf>, Arc<xsd::Schema>)>,
+    ) -> Result<NodeHandle, Failure> {
+        let doc = self
+            .document(file)
+            .map_err(|e| Failure::Error("err:FODC0002".into(), e))?;
+        match validation {
+            None | Some("skip") => Ok(doc),
+            Some("strict") => {
+                let Some((files, schema)) = schema else {
+                    return Err(Failure::Unsupported(
+                        "validation without a schema in the environment".into(),
+                    ));
+                };
+                self.validated
+                    .entry((file.to_path_buf(), files.clone()))
+                    .or_insert_with(|| {
+                        xsd::validate(schema, &doc).map_err(|errors| {
+                            let messages: Vec<String> =
+                                errors.iter().take(3).map(ToString::to_string).collect();
+                            format!("{}: {}", file.display(), messages.join("; "))
+                        })
+                    })
+                    .clone()
+                    // A document the validator cannot type is not the
+                    // test's fault, and must never pass a test that expects
+                    // an error.
+                    .map_err(Failure::Unsupported)
+            }
+            Some(other) => Err(Failure::Unsupported(format!("{other} validation"))),
+        }
+    }
+
     /// Compiles `query` in `static_context`.
     fn compile(
         query: &str,
@@ -213,9 +296,9 @@ impl UrdrProcessor {
         modules: &Modules,
     ) -> Result<(Op, OutputDeclarations), Failure> {
         let base_uri = static_context.base_uri.as_deref();
-        let module = analyze_query(query, static_context, modules)
+        let program = analyze_program(query, static_context, modules)
             .map_err(|e| Failure::Error(format!("err:{}", e.code()), e.message().to_owned()))?;
-        let outputs = output_declarations(&module, static_context);
+        let outputs = output_declarations(&program.main, static_context);
         let mut namespaces = static_context.namespaces.clone();
         if !static_context.default_element_namespace.is_empty() {
             namespaces.push((
@@ -224,7 +307,16 @@ impl UrdrProcessor {
             ));
         }
         Ok((
-            lower_with_base(&module, &namespaces, base_uri).map_err(plan_error)?,
+            lower_with(
+                &program.main,
+                &LowerOptions {
+                    namespaces: &namespaces,
+                    base_uri,
+                    default_collation: static_context.default_collation.as_deref(),
+                    libraries: &program.libraries,
+                },
+            )
+            .map_err(plan_error)?,
             outputs,
         ))
     }
@@ -275,9 +367,6 @@ impl UrdrProcessor {
             Language::XQuery
         };
         let env = request.environment;
-        if env.is_some_and(|e| !e.schemas.is_empty()) {
-            return Err(Failure::Unsupported("schema import".into()));
-        }
         let mut sc = StaticContext::new(language, Version::V3_1);
         self.namespaces = env
             .map(|e| {
@@ -358,6 +447,11 @@ impl UrdrProcessor {
         dc: &mut DynamicContext,
         available: &mut available::Available,
     ) -> Result<(), Failure> {
+        let schema = if env.schemas.is_empty() {
+            None
+        } else {
+            Some(self.schema(&env.schemas)?)
+        };
         match env.static_base_uri.as_deref() {
             Some("#UNDEFINED") => sc.base_uri = None,
             Some(u) => sc.base_uri = Some(u.to_owned()),
@@ -365,6 +459,9 @@ impl UrdrProcessor {
         }
         sc.collations
             .extend(env.collations.iter().map(|c| c.uri.clone()));
+        if let Some(c) = env.collations.iter().find(|c| c.default) {
+            sc.default_collation = Some(c.uri.clone());
+        }
         for f in &env.decimal_formats {
             // A prefix may be declared on the decimal-format element itself.
             let mut namespaces = self.namespaces.clone();
@@ -408,10 +505,7 @@ impl UrdrProcessor {
                 let Some(file) = &s.file else {
                     return Err(Failure::Unsupported("a source without a file".into()));
                 };
-                nodes.push(
-                    self.document(file)
-                        .map_err(|e| Failure::Error("err:FODC0002".into(), e))?,
-                );
+                nodes.push(self.source(file, s.validation.as_deref(), schema.as_ref())?);
             }
             available.collections.insert(c.uri.clone(), nodes);
         }
@@ -419,9 +513,7 @@ impl UrdrProcessor {
             let Some(file) = &s.file else {
                 return Err(Failure::Unsupported("a source without a file".into()));
             };
-            let doc = self
-                .document(file)
-                .map_err(|e| Failure::Error("err:FODC0002".into(), e))?;
+            let doc = self.source(file, s.validation.as_deref(), schema.as_ref())?;
             if let Some(uri) = &s.uri {
                 if let Some(base) = &sc.base_uri
                     && let Ok(u) = urdr_xq_functions::builtins::resolve_uri(uri, base)
@@ -473,9 +565,16 @@ impl UrdrProcessor {
     }
 
     /// Evaluates a check with `$result` bound, as a boolean.
+    /// Whether an `assert` holds. The catalog binds `$result`; when the
+    /// result is one item it is the context item too, as other test
+    /// drivers do, since some assertions are paths such as `/result/a`.
     fn holds(&self, expr: &str, result: &Sequence) -> Result<bool, String> {
+        let context_item = match result.len() {
+            1 => result.iter().next().cloned(),
+            _ => None,
+        };
         let value = self
-            .xpath(expr, &[("result", result.clone())], None)
+            .xpath(expr, &[("result", result.clone())], context_item)
             .map_err(|f| match f {
                 Failure::Unsupported(why) => format!("cannot evaluate check: {why}"),
                 Failure::Error(code, message) => format!("check raised {code}: {message}"),

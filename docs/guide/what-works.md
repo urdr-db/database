@@ -1,0 +1,74 @@
+# What works today
+
+Urdr is pre-alpha: much works, some is still missing, and some features
+exist in the server but are not yet reachable from every tool. This page
+says which is which, so you do not have to find out by trial. It was
+checked against `main` on 21 Nov 2026.
+
+## Where each feature can be used
+
+The columns are the shell (`urdr shell` and the other `urdr` commands),
+the HTTP API (`/v1`), the TypeScript client (`clients/typescript`) and the
+Rust client (`urdr-client`). "Rust API" means only programs that embed
+Urdr as a Rust library can use it.
+
+| Feature | Shell | HTTP | TypeScript | Rust client |
+| --- | --- | --- | --- | --- |
+| Run XQuery and XPath queries | yes | yes | yes | yes |
+| Results as XML, JSON, text, HTML | yes | XML or JSON | yes | yes |
+| External variables (safe user input) | no | yes | yes | yes |
+| Show a query's plan (`explain`) | `\explain` | no | yes | yes |
+| Create and drop databases and collections | yes | yes | yes | yes |
+| Store, fetch and delete documents | yes | yes | yes | yes |
+| Store binary files (images, PDFs) | no | yes | yes | yes |
+| Import a folder tree | `urdr import`, `\import` | no | no | yes |
+| Users, roles and grants | yes | no | yes | yes |
+| Compact a database | `urdr compact`, `\compact` | no | yes | yes |
+| Back up, list, restore and delete backups | no | no | yes | no |
+| Declare a full-text index | no | no | yes | yes |
+| Declare a range index, collection settings | Rust API only | | | |
+
+Missing entries are gaps in the tools, not in the server; they will be
+filled as the tools catch up. The shell reference
+([`docs/shell.md`](../shell.md)) and the HTTP reference
+([`docs/http-api.md`](../http-api.md)) list exactly what each one has.
+
+## The query language
+
+- **XPath 3.1 and XQuery 3.1** are largely there: about 95% of the W3C
+  test suite passes (see [How Urdr is measured](measurements.md)). That
+  includes FLWOR expressions, user-defined functions, library modules,
+  maps and arrays, JSON functions (`parse-json`, `json-to-xml`,
+  `xml-to-json`), regular expressions, dates and times, and collations.
+  A construct that is not there yet answers `urdr:NIMP0001` with its
+  line and column, never a wrong result.
+- **Full-text search** works through Urdr's own functions, `ft:search`,
+  `ft:score` and `ft:snippet` ([Full-text search](full-text.md)), with
+  or without an index. The W3C Full Text syntax (`contains text`) is not
+  supported yet.
+- **XQuery Update** (`insert node`, `replace value of node`,
+  `delete node`) is not supported yet: such a query is a syntax error.
+  To change a document, store it again.
+- **XSLT** (`fn:transform`) is not supported yet: it answers
+  `urdr:NIMP0001`.
+- **Schema validation** (XSD, RELAX NG, Schematron, DTD) is being built.
+  Parts of it work in the Rust API (see
+  [`docs/xml/validation.md`](../xml/validation.md)), but queries cannot
+  validate yet: the `validate { }` expression answers `urdr:NIMP0001`.
+
+## Server and storage
+
+These work from every tool, since they need no command:
+
+- Documents survive restarts and crashes; each request is one
+  transaction ([`docs/server.md`](../server.md)).
+- TLS on every connection, logins with SCRAM, and the sandbox that keeps
+  queries away from files, the network and programs unless you open them
+  ([Users, security and limits](security.md)).
+- The path index and value index are always on and need no setup
+  ([Indexes](indexes.md)).
+- Limits on query memory, result size and query time
+  ([Configuration reference](configuration.md)).
+
+The file format can still change between builds, so keep your source XML:
+a database made by one build may need to be re-imported in a later one.

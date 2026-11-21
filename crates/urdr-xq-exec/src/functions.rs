@@ -45,6 +45,11 @@ pub(crate) enum Callable {
     Focused(&'static BuiltinFunction, Option<Focus>),
     /// The constructor function of an atomic type.
     Constructor(AtomicType),
+    /// The `next` function of a random number generator, with its state.
+    RandomNext(u64),
+    /// The `permute` function of a random number generator, with its
+    /// state.
+    RandomPermute(u64),
 }
 
 fn type_error(message: impl Into<String>, span: Span) -> DynamicError {
@@ -214,6 +219,11 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
                 Some(Callable::User(i)) => call_user(*i, args, cx, span),
                 Some(Callable::Focused(f, focus)) => focused(f, focus.as_ref(), args, cx, span),
                 Some(Callable::Constructor(t)) => construct_atomic(*t, args, span),
+                Some(Callable::RandomNext(state)) => Ok(crate::random::next_generator(*state)),
+                Some(Callable::RandomPermute(state)) => Ok(crate::random::permute(
+                    *state,
+                    args.into_iter().next().unwrap_or_default(),
+                )),
                 Some(Callable::Partial(base, fixed)) => {
                     let mut args = args.into_iter();
                     let full = fixed
@@ -388,6 +398,9 @@ pub(crate) fn builtin(
     cx.q.ctx.interrupt.check(span)?;
     if f.namespace == Namespace::Fn && f.local == "error" {
         return Err(raise(args, span));
+    }
+    if f.namespace == Namespace::Fn && f.local == "random-number-generator" {
+        return crate::random::generator(&args, cx, span);
     }
     if f.namespace == Namespace::Fn && f.local == "format-number" {
         return format_number(&args, cx, span);

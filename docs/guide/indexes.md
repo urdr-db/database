@@ -72,6 +72,14 @@ programs can do the same as an import with
 `Session::defer_value_index` before storing and
 `Session::build_value_indexes` after.
 
+Building the index at the end pauses every write to the whole database,
+not just the collection being imported, like a shop closing its doors
+while it restocks one shelf. So it needs `manage` on the database, the
+same right compacting needs; `write` on the collection is enough only to
+turn the index off and store documents. An import by a user without
+`manage` keeps the index entry by entry (engine), or leaves the build to
+the server's five-minute idle build (client and shell).
+
 **Also per collection:** `CollectionSettings::collation`, the default
 sort order for the collection's indexes (see
 [`docs/query/collations.md`](../query/collations.md)).

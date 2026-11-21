@@ -1,0 +1,100 @@
+# Validation (`urdr-xml-validate`)
+
+This crate will check documents against XSD 1.1, RELAX NG, Schematron and
+DTD schemas (decision `schema-languages`), and give validated documents
+their types. The plan is the "schema awareness and validation" track in
+`docs/work-packages/schema.md`. This page says what works today.
+
+## XSD: reading schemas (SA-01, first part)
+
+`xsd::load` takes schema documents, parsed by `urdr-xml-parse`, and builds
+one `xsd::Schema` from them: the schema's components with every name
+resolved. Components point at each other by index into the schema's
+tables, so an element whose type contains the same element needs no
+reference cycle. Every type in the table has a `TypeAnnotation`, the
+object that validated nodes will link to (decision `type-annotations`).
+
+What it reads so far, which is what the QT3 `atomic` schema needs:
+
+- global and local element declarations (`name`, `ref`, `type`, an inline
+  complex type, `form`, `minOccurs`, `maxOccurs`, `nillable`);
+- global and local attribute declarations and uses (`name`, `ref`, `type`,
+  `form`, `use`), and the four built-in `xsi:` attributes;
+- named and anonymous complex types with `xs:sequence`, `xs:choice` and
+  `xs:all` (nested), `mixed`, and simple content extending a simple type;
+- the built-in types, including the list types `xs:NMTOKENS`,
+  `xs:IDREFS` and `xs:ENTITIES`;
+- several schema documents with the same or different target namespaces,
+  with names resolved across them;
+- conditional inclusion (`vc:minVersion`, `vc:maxVersion`,
+  `vc:typeAvailable`, `vc:typeUnavailable`, `vc:facetAvailable`,
+  `vc:facetUnavailable`), as an XSD 1.1 processor.
+
+Abstract complex types are read too. Everything else (`xs:simpleType`,
+`xs:include` and `xs:import`, model groups and attribute groups,
+wildcards, `xs:complexContent`, default and fixed values, substitution
+groups, abstract elements, `targetNamespace` on local declarations,
+assertions, identity constraints and the rest) gives `SchemaErrorKind::Unsupported`, never a schema that
+silently leaves it out. A schema that breaks a rule the reader checks gives
+`SchemaErrorKind::Invalid` with the name of the constraint, as the
+specification writes it (for example `src-resolve` or
+`p-props-correct.2.1`).
+
+Each schema document is checked against the schema for schema documents
+for the elements the reader reads: only the attributes it allows, with
+values of their types (names, IDs unique in the document, occurrence
+counts, `form`, `use`, booleans, derivation sets, `xml:lang`, the
+conditional inclusion attributes), and children in the order it gives;
+`xs:appinfo` and `xs:documentation` may hold anything. Each complex type's
+content model is checked for Element Declarations Consistent (one name,
+one type) and Unique Particle Attribution (no child can match two
+particles), the latter by exploring the model's automaton; models of more
+than 5,000 states are not checked for it yet. A QName in a namespace
+other than the document's target, XSD or XSI namespace needs an
+`xs:import`, which is not read yet, so it is invalid (`src-resolve.4.2`).
+Global components are built in document order, so a schema with several
+problems always reports the same one.
+
+## XSD: validating documents (SA-03, first part)
+
+`xsd::validate` checks a document (or an element) against a schema,
+strictly, starting from the global declaration of its element. It
+returns a new tree over the same nodes: each validated node carries its
+type, typed value, `nilled`, `is-id` and `is-idrefs`, through the
+`TreeSource` methods of `urdr-xdm` (decision `type-annotations`). The new
+tree has a tree identifier of its own, so its nodes are new nodes, as
+XQuery's `validate` requires. Nothing is stored: types live in memory only
+(decision `schema-types-in-memory`).
+
+What it checks so far:
+
+- content models: sequences, choices and all groups with their
+  occurrence ranges, text in element-only content, empty content;
+- values of the built-in atomic and list types, in elements, simple
+  content and attributes, with QNames resolved against the element's
+  namespaces;
+- attributes: undeclared ones and missing required ones;
+- `xsi:nil`, and abstract types;
+- IDs and IDREFs, the XSD 1.1 way: an ID belongs to the element that
+  holds it as an attribute or child, so one element may repeat an ID, two
+  may not; every IDREF must name an ID;
+- content of `xs:anyType`, validated laxly: elements and attributes with a
+  global declaration are validated against it, the rest is `xs:anyType`
+  and `xs:untypedAtomic`.
+
+Typed values follow the data model: element-only content has none
+(`typed_value` gives `None`, and atomizing it is `FOTY0012`), mixed and
+`xs:anyType` content gives the string value as `xs:untypedAtomic`, a
+nilled element gives the empty sequence.
+
+A content model is matched by a nondeterministic automaton built from
+it, so matching takes time in proportion to the children times the
+model's size, whatever the model. `minOccurs` and `maxOccurs` are
+expanded into copies; a model that would need more than 100,000 states is
+reported unsupported until SA-01 compiles models into automata with
+counters.
+
+Errors name the constraint (`cvc-complex-type.2.4`, `cvc-datatype-valid.1`,
+...) and the path of the node. `xsi:type` and schema location hints are
+not followed yet; a document that needs them gets
+`ValidationErrorKind::Unsupported`.

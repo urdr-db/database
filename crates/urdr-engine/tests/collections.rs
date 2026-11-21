@@ -370,12 +370,13 @@ fn the_fold_collation_ignores_accents_and_case() {
         code(run(&a, "declare default collation 'urn:nope'; 1")),
         "err:XQST0038"
     );
+    // Substring matching under UCA: some stretch of the text compares equal.
     assert_eq!(
-        code(run(
+        one(
             &a,
-            "contains('a', 'b', 'http://www.w3.org/2013/collation/UCA')"
-        )),
-        "err:FOCH0004"
+            "contains('Le Café', 'CAFE', 'http://www.w3.org/2013/collation/UCA?strength=primary')"
+        ),
+        "true"
     );
 }
 
@@ -445,6 +446,28 @@ fn lookups_that_stay_inside_their_hits_give_whole_answers() {
              collection('dict/dict')//*:entry[@search = 'zebra']//x:sense/@n/string()"
         ),
         "1"
+    );
+    // Through declared functions: one whose body stays inside the hit
+    // reads it in part; one whose body steps up to the parent, also by
+    // way of another function, gets the whole document.
+    assert_eq!(
+        one(
+            &a,
+            "declare namespace d = 'urn:d'; \
+             declare function local:lemma($e) { $e/d:lemma/string() }; \
+             collection('dict/dict')//d:entry[@search = 'zebra'] ! local:lemma(.)"
+        ),
+        "zebra"
+    );
+    assert_eq!(
+        one(
+            &a,
+            "declare namespace d = 'urn:d'; \
+             declare function local:siblings($e) { local:up($e)/d:entry/@search/string() }; \
+             declare function local:up($e) { $e/.. }; \
+             string-join(collection('dict/dict')//d:entry[@search = 'zebra'] ! local:siblings(.), ',')"
+        ),
+        "zebra,zeď"
     );
     assert_eq!(
         run(

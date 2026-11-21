@@ -11,10 +11,10 @@ use urdr_xq_syntax::ast::{
 use urdr_xsd_types::{Comparison, NoPrefixes};
 
 use crate::{
-    ArithOp, Axis, CATCH_VARIABLES, Catch, Clause, CopyNamespaces, DecimalFormatDecl, ErrorTest,
-    FunctionRef, InlineFunction, ItemTest, LocalVar, LookupKey, NodeName, NodeOrder, NodeTest,
-    Occurrence, Op, OpKind, OrderSpec, Param, PlanError, SeqType, SetOp, Span, TypeCase,
-    UserFunction, VarName, VarSource, Window, WindowCondition,
+    ArithOp, Axis, CATCH_VARIABLES, Catch, Clause, ContextItemDecl, CopyNamespaces,
+    DecimalFormatDecl, ErrorTest, FunctionRef, InlineFunction, ItemTest, LocalVar, LookupKey,
+    NodeName, NodeOrder, NodeTest, Occurrence, Op, OpKind, OrderSpec, Param, PlanError, SeqType,
+    SetOp, Span, TypeCase, UserFunction, VarName, VarSource, Window, WindowCondition,
 };
 
 type R<T = Op> = Result<T, PlanError>;
@@ -53,7 +53,43 @@ pub fn lower_with_base(
     namespaces: &[(String, String)],
     base_uri: Option<&str>,
 ) -> R {
-    let mut base_uri = base_uri.map(str::to_owned);
+    lower_with(
+        module,
+        &LowerOptions {
+            namespaces,
+            base_uri,
+            default_collation: None,
+            libraries: &[],
+        },
+    )
+}
+
+/// What the host's static context gives lowering.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LowerOptions<'a> {
+    /// Namespace bindings besides the predeclared prefixes, as
+    /// `(prefix, uri)` (see [`lower_in`]).
+    pub namespaces: &'a [(String, String)],
+    /// The static base URI; `declare base-uri` resolves against it.
+    pub base_uri: Option<&'a str>,
+    /// The default collation, an absolute URI, unless the query declares
+    /// its own (`declare default collation`). `None` for the codepoint
+    /// collation. An XPath expression has no prolog, so this is the only
+    /// way to give it another default collation.
+    pub default_collation: Option<&'a str>,
+    /// The library modules the main module imports, analyzed
+    /// (`urdr_xq_analyze::analyze_program`). Their functions and variables
+    /// are lowered with the main module's.
+    pub libraries: &'a [Module],
+}
+
+/// Lowers a main module with the host's static context.
+///
+/// # Errors
+/// As [`lower`], and `XQST0038` for a default collation Urdr does not know.
+pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
+    let namespaces = options.namespaces;
+    let mut base_uri = options.base_uri.map(str::to_owned);
     for d in &module.prolog {
         if let PrologDecl::BaseUri { uri, .. } = d {
             base_uri = Some(match &base_uri {
@@ -64,43 +100,81 @@ pub fn lower_with_base(
             });
         }
     }
+    let host_namespaces: Vec<(Arc<str>, Arc<str>)> = PREDECLARED
+        .iter()
+        .map(|(p, u)| (Arc::from(*p), Arc::from(*u)))
+        .chain(
+            namespaces
+                .iter()
+                .map(|(p, u)| (Arc::from(p.as_str()), Arc::from(u.as_str()))),
+        )
+        .collect();
     let mut l = Lower {
         base_uri: base_uri.as_deref().map(Arc::from),
-        namespaces: PREDECLARED
-            .iter()
-            .map(|(p, u)| (Arc::from(*p), Arc::from(*u)))
-            .chain(
-                namespaces
-                    .iter()
-                    .map(|(p, u)| (Arc::from(p.as_str()), Arc::from(u.as_str()))),
-            )
-            .collect(),
         ..Lower::default()
     };
-    // Global variables may refer to ones declared later (XQuery 3.0):
-    // each is lowered when first needed. Functions are numbered first, so
-    // that any expression may call any of them.
+    if let Some(uri) = options.default_collation.filter(|u| *u != CODEPOINT) {
+        if urdr_collation::Collation::from_uri(uri).is_err() {
+            return Err(PlanError::w3c(
+                "XQST0038",
+                format!("the default collation {uri} is not a collation Urdr knows"),
+                module.span,
+            ));
+        }
+        l.default_collation = Some(Arc::from(uri));
+    }
+    // The main module is module 0, the libraries follow. Global variables
+    // may refer to ones declared later (XQuery 3.0), in any module: each
+    // is lowered when first needed, with the prolog settings of its own
+    // module. Functions are numbered first, so that any expression may
+    // call any of them.
+    let modules: Vec<&Module> = std::iter::once(module)
+        .chain(options.libraries.iter())
+        .collect();
     let mut function_decls = Vec::new();
-    for decl in &module.prolog {
-        match decl {
-            PrologDecl::Variable { name, .. } => {
-                l.declared.insert(var_name(name), decl);
+    for (m, module) in modules.iter().enumerate() {
+        for decl in &module.prolog {
+            match decl {
+                PrologDecl::Variable { name, .. } => {
+                    l.declared.insert(var_name(name), (decl, m));
+                }
+                PrologDecl::Function { name, params, .. } => {
+                    l.functions
+                        .insert((var_name(name), params.len()), function_decls.len());
+                    function_decls.push((decl, m));
+                }
+                _ => {}
             }
-            PrologDecl::Function { name, params, .. } => {
-                l.functions
-                    .insert((var_name(name), params.len()), function_decls.len());
-                function_decls.push(decl);
-            }
-            _ => {}
         }
     }
-    for decl in &module.prolog {
-        l.declaration(decl)?;
+    // First the settings of every module, which variables need.
+    for (m, module) in modules.iter().enumerate() {
+        l.namespaces.clone_from(&host_namespaces);
+        l.boundary_preserve = false;
+        l.copy = CopyNamespaces::default();
+        l.empty_greatest = false;
+        l.module = m;
+        for decl in &module.prolog {
+            if !matches!(decl, PrologDecl::Variable { .. }) {
+                l.declaration(decl)?;
+            }
+        }
+        l.settings.push(l.save());
+    }
+    l.restore(l.settings[0].clone());
+    l.module = 0;
+    for (m, module) in modules.iter().enumerate() {
+        for decl in &module.prolog {
+            if matches!(decl, PrologDecl::Variable { .. }) {
+                l.in_module(m, |l| l.declaration(decl))?;
+            }
+        }
     }
     let mut functions = Vec::with_capacity(function_decls.len());
-    for decl in function_decls {
-        functions.push(l.function(decl)?);
+    for (decl, m) in function_decls {
+        functions.push(l.in_module(m, |l| l.function(decl))?);
     }
+    let context_item = l.context_item_decl(&modules)?;
     let body = match &module.body {
         Some(body) => l.expr(body)?,
         None => {
@@ -127,6 +201,7 @@ pub fn lower_with_base(
         && decimal_formats.is_empty()
         && l.default_collation.is_none()
         && l.base_uri.is_none()
+        && context_item.is_none()
     {
         return Ok(body);
     }
@@ -137,6 +212,7 @@ pub fn lower_with_base(
             default_collation: l.default_collation.clone(),
             decimal_formats: decimal_formats.into(),
             base_uri: l.base_uri.clone(),
+            context_item,
             body: Box::new(body),
         },
         span,
@@ -147,8 +223,14 @@ pub fn lower_with_base(
 /// variables in scope, and prolog settings.
 #[derive(Default)]
 struct Lower<'m> {
-    /// Global variable declarations of the prolog, by name.
-    declared: HashMap<VarName, &'m PrologDecl>,
+    /// Global variable declarations of every module, by name, with the
+    /// module they are declared in.
+    declared: HashMap<VarName, (&'m PrologDecl, usize)>,
+    /// The module being lowered: 0 for the main module, then the
+    /// libraries in [`LowerOptions::libraries`] order.
+    module: usize,
+    /// The prolog settings of each module.
+    settings: Vec<Settings>,
     /// Global variables being lowered, to find circular definitions.
     in_progress: Vec<VarName>,
     globals: HashMap<VarName, VarSource>,
@@ -171,6 +253,15 @@ struct Lower<'m> {
     copy: CopyNamespaces,
     /// The static base URI.
     base_uri: Option<Arc<str>>,
+}
+
+/// The prolog settings that differ between modules.
+#[derive(Clone)]
+struct Settings {
+    namespaces: Vec<(Arc<str>, Arc<str>)>,
+    boundary_preserve: bool,
+    copy: CopyNamespaces,
+    empty_greatest: bool,
 }
 
 /// Prefixes every query knows (XQuery 3.1, section C.2), and Urdr's `ft`.
@@ -309,6 +400,13 @@ impl<'m> Lower<'m> {
                 self.empty_greatest = *greatest;
                 Ok(())
             }
+            // A library's own default collation is not kept apart from
+            // the main module's yet.
+            PrologDecl::DefaultCollation { .. } if self.module != 0 => Ok(()),
+            // Lowered after the other declarations, by
+            // `context_item_decl`; module imports are lowered with the
+            // libraries.
+            PrologDecl::ContextItem { .. } | PrologDecl::ModuleImport { .. } => Ok(()),
             PrologDecl::DefaultCollation { uri, span } => {
                 if urdr_collation::Collation::from_uri(uri).is_err() {
                     return Err(PlanError::w3c(
@@ -325,19 +423,15 @@ impl<'m> Lower<'m> {
             // Lowered after the other declarations, by `function`.
             PrologDecl::Function { .. } => Ok(()),
             PrologDecl::Variable {
-                annotations,
                 name,
                 ty,
                 external,
                 value,
                 span,
+                ..
             } => {
-                if !annotations.is_empty() {
-                    return Err(PlanError::not_implemented(
-                        "annotations on a variable declaration",
-                        *span,
-                    ));
-                }
+                // `%public` and `%private` only matter to the analyzer,
+                // and other annotations have no effect.
                 let key = var_name(name);
                 if self.globals.contains_key(&key) {
                     return Ok(());
@@ -372,6 +466,73 @@ impl<'m> Lower<'m> {
                 prolog_span(decl),
             )),
         }
+    }
+
+    fn save(&self) -> Settings {
+        Settings {
+            namespaces: self.namespaces.clone(),
+            boundary_preserve: self.boundary_preserve,
+            copy: self.copy,
+            empty_greatest: self.empty_greatest,
+        }
+    }
+
+    fn restore(&mut self, s: Settings) {
+        self.namespaces = s.namespaces;
+        self.boundary_preserve = s.boundary_preserve;
+        self.copy = s.copy;
+        self.empty_greatest = s.empty_greatest;
+    }
+
+    /// Runs `f` with the prolog settings of module `m`.
+    fn in_module<T>(&mut self, m: usize, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if m == self.module {
+            return f(self);
+        }
+        let saved = self.save();
+        let outer = std::mem::replace(&mut self.module, m);
+        self.restore(self.settings[m].clone());
+        let result = f(self);
+        self.module = outer;
+        self.restore(saved);
+        result
+    }
+
+    /// The context item declarations: the main module's value, and the
+    /// types every module requires of the initial context item.
+    fn context_item_decl(&mut self, modules: &[&'m Module]) -> R<Option<ContextItemDecl>> {
+        let mut decl: Option<ContextItemDecl> = None;
+        for (m, module) in modules.iter().enumerate() {
+            for d in &module.prolog {
+                let PrologDecl::ContextItem {
+                    ty,
+                    external,
+                    value,
+                    span,
+                } = d
+                else {
+                    continue;
+                };
+                let decl = decl.get_or_insert_with(|| ContextItemDecl {
+                    types: Vec::new(),
+                    external: true,
+                    value: None,
+                });
+                if let Some(ty) = ty {
+                    decl.types.push(item_test(ty, *span)?);
+                }
+                // Only the main module may give a value (the analyzer
+                // checks it).
+                if m == 0 {
+                    decl.external = *external;
+                    let scope = std::mem::take(&mut self.scope);
+                    let v = value.as_ref().map(|v| self.boxed(v)).transpose();
+                    self.scope = scope;
+                    decl.value = v?;
+                }
+            }
+        }
+        Ok(decl)
     }
 
     /// Brings a new local variable into scope.
@@ -598,6 +759,7 @@ impl<'m> Lower<'m> {
                 target,
                 optional: true,
                 castable: false,
+                namespaces: None,
             }));
         }
         let Some(function) = urdr_xq_functions::lookup(uri, &name.local, Version::V4_0)
@@ -731,9 +893,9 @@ impl<'m> Lower<'m> {
                     OpKind::LocalVariable(local.clone())
                 } else {
                     if !self.globals.contains_key(&name)
-                        && let Some(decl) = self.declared.get(&name).copied()
+                        && let Some((decl, m)) = self.declared.get(&name).copied()
                     {
-                        self.declaration(decl)?;
+                        self.in_module(m, |l| l.declaration(decl))?;
                     }
                     // A name the prolog does not declare was declared by the
                     // host in the static context (the analyzer checked it).
@@ -803,6 +965,7 @@ impl<'m> Lower<'m> {
                     target: cast_target(&ty.name, e.span)?,
                     optional: ty.optional,
                     castable: matches!(e.kind, ExprKind::CastableAs(..)),
+                    namespaces: None,
                 })
             }
             ExprKind::Switch {
@@ -931,14 +1094,16 @@ impl<'m> Lower<'m> {
     }
 
     /// Casts a string literal to `xs:QName` or `xs:NOTATION` while
-    /// lowering, with the statically known namespaces: at run time the
-    /// evaluator knows no prefixes. Other casts are left as they are.
+    /// lowering, with the statically known namespaces. Any other operand
+    /// of such a cast gets the namespaces to resolve its prefix at run
+    /// time. Other casts are left as they are.
     fn qname_cast(&self, kind: OpKind) -> OpKind {
         let OpKind::Cast {
             input,
             target,
             optional,
             castable,
+            ..
         } = kind
         else {
             return kind;
@@ -956,11 +1121,14 @@ impl<'m> Lower<'m> {
                 (Err(_), false) => {}
             }
         }
+        let namespaces = matches!(target, AtomicType::QName | AtomicType::Notation)
+            .then(|| Arc::from(self.namespaces.as_slice()));
         OpKind::Cast {
             input,
             target,
             optional,
             castable,
+            namespaces,
         }
     }
 

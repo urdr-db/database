@@ -56,7 +56,7 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\delete DB PATH` | delete a document |
 | `\import SOURCE DB COLLECTION` | import a file or a folder tree (see below) |
 | `\compact DB` | compact a database (see below) |
-| `\reindex DB COLLECTION` | build the value indexes an import cut short left off (see below) |
+| `\reindex DB COLLECTION` | build the value indexes an import cut short left off; needs `manage` on the database (see below) |
 | `\users`, `\roles` | list users and roles with their grants |
 | `\create-user NAME`, `\password [NAME]` | asks for the password twice; only a SCRAM credential is sent (decision 50) |
 | `\drop-user NAME`, `\create-role NAME`, `\drop-role NAME` | users and roles |
@@ -94,9 +94,9 @@ A folder's `.xml` files (any case) are stored in the collection, and each sub-fo
 
 An import that stored 16 MB of XML or more then compacts the database, if the user has `manage` on it, and prints a second line such as `compacted dict: 1204331 records, 137.4 MB -> 61.2 MB in 4.3 s` (decision `compaction-schedule`). `--compact` compacts after any import (an error without `manage`), and `--no-compact` never does.
 
-An import of 16 MB of XML or more also turns off the value index of each collection it fills while it stores the documents, and builds it in one step at the end (decision `bulk-import`). That stores the documents several times faster. Each document can be queried as soon as it is stored; until the index is built, lookups by value in those collections give the same answers, only more slowly. The report line then ends with `, value index built at the end`. `--no-bulk` keeps the index on throughout, as for a small import. It needs `write` on the collection, as the import itself does.
+An import of 16 MB of XML or more also turns off the value index of each collection it fills while it stores the documents, and builds it in one step at the end (decision `bulk-import`). That stores the documents several times faster. Each document can be queried as soon as it is stored; until the index is built, lookups by value in those collections give the same answers, only more slowly. The report line then ends with `, value index built at the end`. `--no-bulk` keeps the index on throughout, as for a small import. Turning the index off needs `write` on the collection, as the import itself does. Building it at the end pauses every write to the database, so that needs `manage` on the database, as compacting does; without it the report line ends with `, value index built by the server once the database is idle` instead, and the server builds it after five minutes without requests to that database.
 
-If an import stops halfway, for example because the connection dropped, the index stays off until the server builds it: after five minutes without requests to that database, or when the database next opens. `\reindex DB COLLECTION` in the shell, or `Session::build_value_indexes`, builds it at once.
+If an import stops halfway, for example because the connection dropped, the index stays off until the server builds it: after five minutes without requests to that database, or when the database next opens. `\reindex DB COLLECTION` in the shell, or `Session::build_value_indexes`, builds it at once; both need `manage` on the database.
 
 ## Compacting a database
 

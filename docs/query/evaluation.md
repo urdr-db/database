@@ -133,12 +133,13 @@ collection, reads only the documents with hits, and hands the evaluator
 the found nodes through `IndexResults::scan_source` (decision
 `collection-reads`). When every axis step in the query goes down
 (child, descendant, attribute, self), and the query has no `/` root
-expression, no function items or user functions, and no call of a
-function that reaches the root, the ancestors or the whole document
-(`fn:root`, `fn:id`, `fn:lang`, `fn:path` and a few more), a document
-read only for scan hits is read in part: each hit's subtree and its
-ancestors with their attributes (`NodeStore::read_partial`, decision
-`partial-reads`). A call that is not the start of such a scan, such as
+expression, no function items, no call of an external function, and no
+call of a function that reaches the root, the ancestors or the whole
+document (`fn:root`, `fn:id`, `fn:lang`, `fn:path` and a few more), a
+document read only for scan hits is read in part: each hit's subtree
+and its ancestors with their attributes (`NodeStore::read_partial`,
+decision `partial-reads`). The bodies of the functions the query
+declares are part of its plan, so the same check covers them. A call that is not the start of such a scan, such as
 `count(collection("dictdb/dict"))`, needs its documents whole: the
 engine reads them all before the query, and refuses with `urdr:LIMT0001`
 if they would not fit in the query's memory limit. `document_calls`
@@ -328,11 +329,8 @@ P1-03 and P1-05 widen.
 
 Collations (P1-34 b) apply to `=`, `eq` and the other comparisons,
 `order by`, `group by`, `declare default collation` and the built-ins
-that take a collation argument; see [collations.md](collations.md). The
-substring functions (`contains`, `starts-with`, `ends-with`) refuse a UCA
-collation with `err:FOCH0004`, and `substring-before`,
-`substring-after` and `deep-equal` take only the codepoint collation for
-now (`urdr:NIMP0001`).
+that take a collation argument, including the substring functions and
+`deep-equal`; see [collations.md](collations.md).
 
 ### Local variables and FLWOR
 
@@ -424,6 +422,46 @@ functions (`abs`, `floor`, `ceiling`, `round`, `round-half-to-even`,
 codepoint collation is accepted (`FOCH0002` otherwise). Any other
 function raises `urdr:NIMP0001`.
 
+Functions on a node's place in its tree (`builtins::tree`): `innermost`
+and `outermost` keep the nodes that have no descendant, or no ancestor,
+in the input; `path` writes every name as `Q{uri}local`, and starts with
+`Q{http://www.w3.org/2005/xpath-functions}root()` when the tree's root is
+not a document node; `generate-id` is `d<tree>n<node>`, the same for the
+same node for the life of its tree; `lang` reads the nearest `xml:lang`
+and matches sublanguages case-insensitively (`lang('en')` is true for
+`en-GB`). `contains-token` compares whitespace-separated tokens under the
+collation.
+
+`id` and `element-with-id` find the elements whose ID (an attribute the
+DTD declares as `ID`, `xml:id`, or in a validated document an attribute
+or element of type `xs:ID`) is one of the given names; `idref` finds the
+`IDREF` and `IDREFS` attributes and elements that refer to one. An ID
+attribute identifies its element; an element of type `xs:ID` identifies
+itself for `id` and its parent for `element-with-id`, the only case where
+the two differ. `nilled` reads the node's `nilled` property, true only
+for an element validation found nilled. The node must be in a tree with a document node
+at its root (`FODC0001` otherwise).
+
+`analyze-string` splits a string into `fn:match` and `fn:non-match`
+elements, with `fn:group nr="N"` elements nested as the pattern's
+parentheses are (`urdr_xsd_regex::Regex::parent_group`). `parse-xml` and
+`parse-xml-fragment` parse a string into a new document whose base URI is
+the static base URI; the parser loads no external entities and no
+external DTD subset, so a query cannot make the server read a file or
+fetch a URL this way (a reference to an external entity is skipped).
+`random-number-generator` returns the map of F&O 17.3 with SplitMix64
+numbers: the same seed gives the same numbers, and without a seed the
+query's current date and time is the seed, so every call in one query
+agrees. It is not meant for cryptography.
+
+Functions that read the dynamic context go through `builtins::Context`:
+`default-collation`, `default-language` (`en` unless the host says
+otherwise), `static-base-uri`, `trace` (which hands its value to the host
+and returns it unchanged; by default the output is dropped),
+`environment-variable` and `available-environment-variables`. No
+environment variable is visible to queries unless the host chooses to
+expose one, so a query cannot read the server's settings or secrets.
+
 `fn:format-number` lives in `urdr-xq-functions`
 (`builtins::format_number`) and runs through the evaluator, which knows
 the decimal formats: those the query declares (`declare decimal-format`),
@@ -453,7 +491,9 @@ spaces.
 `lower_in` lowers a module whose static context declares namespaces
 beyond the prolog (a host's or a test environment's): lowering needs them
 for `xs:QName('p:n')`, computed constructor names and decimal-format
-names.
+names. A cast to `xs:QName` of a value only known at run time
+(`xs:QName("fn:" || $p)`) carries the statically known namespaces in the
+plan, so its prefix resolves when it runs.
 
 ### Declared functions and function items
 
@@ -561,13 +601,43 @@ declare variable $word as xs:string external;
   every variable an XPath request carries.
 - Initializers and defaults are evaluated with the initial context item,
   once per query, when first used. A variable may refer to one declared
-  after it; a variable that depends on itself fails with `XQDY0054`.
+  after it; a variable that depends on itself fails with `XQDY0054`,
+  also when the loop runs through a function call
+  (`declare variable $v := f(); declare function f() { $v };`).
+- Annotations on a variable (`%private`) are checked by the analyzer and
+  have no effect on evaluation.
+
+`declare context item` sets the initial context item (XQuery 3.1,
+section 4.17):
+
+- `declare context item := 17;` uses the value even when the host gives
+  an item. The value is computed before the query body, with no context
+  item, so an initializer that needs one raises `XPDY0002`.
+- `declare context item as xs:integer external := 3;` uses the host's item
+  and falls back to the default when the host gives none.
+- The item must be exactly one item and match every type the main module
+  and the libraries declare for it, or the query fails with `XPTY0004`.
+
+### Library modules
+
+`analyze_program` returns the main module together with each library
+module it imports, directly or through other libraries, and
+`LowerOptions::libraries` hands them to the planner. Their functions and
+variables join the main module's in one `Program`, so a call into a
+library is an ordinary `UserCall`. Each declaration is lowered with the
+prolog settings of its own module: namespace declarations, boundary-space,
+copy-namespaces and the empty order. A library's own default collation
+and base URI are not kept apart from the main module's yet (`declare
+base-uri` in a library is ignored).
+
+The host decides where libraries come from through the `ModuleResolver`
+it passes to the analyzer. The engine passes none yet, so `import module`
+works in the QT3 runner and in tests, not over the protocol.
 
 The plan shows a reference as `Variable $name external` or
 `Variable $name`, with its default or initializer below it.
 
-Other prolog declarations except namespace declarations still fail with
-`urdr:NIMP0001`.
+A schema import still fails with `urdr:NIMP0001`.
 
 ## Evaluation (P1-03, decision 27)
 
@@ -583,6 +653,14 @@ as `//lemma/ancestor::entry` may reach the same `entry` from many lemmas,
 and the result must be in document order without duplicates, so that step
 collects, sorts and removes duplicates. Paths that start from one node and
 step along a forward axis (`/a/b`, `//a`) are already in order and stream.
+
+Atomizing a node gives its typed value (`TreeSource::typed_value`). In
+a document nobody validated that is the string value as
+`xs:untypedAtomic`; in a document validated against an XSD schema
+(`urdr_xml_validate::xsd::validate`) it is the values of the node's type,
+so `/root/n + 1` on an `xs:integer` element is integer arithmetic, and an
+element whose type allows only child elements has no typed value:
+atomizing it raises `FOTY0012`.
 
 A running query can be stopped from outside through
 `DynamicContext::interrupt`: the client cancels it (`urdr:CANC0001`) or
