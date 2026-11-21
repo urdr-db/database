@@ -51,6 +51,7 @@ use urdr_storage_api::{
 use urdr_storage_page::node::{Node, NodeError, NodeRef};
 use urdr_wal::{RecordKind, Recovered, Wal};
 
+pub use crate::bulk::{BulkLoad, FILL_PERCENT};
 use crate::manager::{BufferManager, PageWrite};
 
 /// Walks that restart more often than this report an error: the tree is
@@ -62,14 +63,14 @@ const DEAD_LEVEL: u8 = 0xff;
 
 const LSN_AT: usize = 16;
 
-fn corrupt(what: impl std::fmt::Display) -> StorageError {
+pub(crate) fn corrupt(what: impl std::fmt::Display) -> StorageError {
     StorageError::Io(std::io::Error::new(
         std::io::ErrorKind::InvalidData,
         format!("B+tree: {what}"),
     ))
 }
 
-fn node_error(e: NodeError) -> StorageError {
+pub(crate) fn node_error(e: NodeError) -> StorageError {
     match e {
         NodeError::TooLarge => StorageError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,

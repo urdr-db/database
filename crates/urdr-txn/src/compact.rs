@@ -29,7 +29,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use urdr_bufmgr::btree::BTree;
+use urdr_bufmgr::btree::{BTree, BulkLoad};
 use urdr_io::{DirectIo, File, Fs, IO_ALIGN, IoBuf, OpenOptions};
 use urdr_storage_api::{ChecksumAlgorithm, StorageBackend};
 use urdr_wal::Wal;
@@ -308,6 +308,9 @@ impl<F: Fs + Clone> Database<F> {
                 copy.mark_versioned(&name).await?;
             }
             let from = BTree::open(root);
+            // The copy is not used before its final checkpoint, and a
+            // crash before then discards it, so its pages need no log.
+            let mut load = BulkLoad::new(copy.trees(), to).await?;
             let mut start: Vec<u8> = Vec::new();
             loop {
                 let batch = if versioned {
@@ -338,7 +341,7 @@ impl<F: Fs + Clone> Database<F> {
                     } else {
                         v.clone()
                     };
-                    to.put(copy.trees(), k, &stored).await?;
+                    load.push(copy.trees(), k, &stored).await?;
                     stats.records += 1;
                 }
                 copy.checkpoint_if_due(CHECKPOINT_LOG_BYTES).await?;
@@ -346,6 +349,7 @@ impl<F: Fs + Clone> Database<F> {
                     break;
                 }
             }
+            load.finish(copy.trees()).await?;
         }
         drop(snapshot);
         copy.checkpoint().await?;

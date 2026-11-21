@@ -38,6 +38,9 @@ use urdr_storage_api::{PAGE_HEADER_SIZE, PAGE_PAYLOAD_SIZE, PAGE_SIZE, PageBuf, 
 
 const HEADER: usize = 32;
 const SLOT: usize = 12;
+
+/// Bytes a slot takes, besides its entry's suffix and value.
+pub const SLOT_SIZE: usize = SLOT;
 const PAYLOAD: usize = PAGE_PAYLOAD_SIZE;
 
 /// The largest key plus value a node accepts, so that any page can hold at
@@ -307,6 +310,22 @@ impl<'a> NodeRef<'a> {
     }
 }
 
+/// The separator between two neighbouring leaves whose keys end with `last`
+/// and start with `next` (`last < next`): the left leaf keeps keys up to
+/// and including it, the right one gets the keys above it.
+///
+/// Suffix truncation: the shortest prefix of `next` that is still greater
+/// than `last`, if it is strictly below `next` (the right page's lower fence
+/// is exclusive). Otherwise `last` itself.
+pub fn leaf_separator(last: &[u8], next: &[u8]) -> Vec<u8> {
+    let short = &next[..(common_prefix(last, next) + 1).min(next.len())];
+    if short > last && short < next {
+        short.to_vec()
+    } else {
+        last.to_vec()
+    }
+}
+
 fn common_prefix(a: &[u8], b: &[u8]) -> usize {
     a.iter().zip(b).take_while(|(x, y)| x == y).count()
 }
@@ -517,17 +536,7 @@ impl<'a> Node<'a> {
             (0..n).map(|i| (r.key(i), r.value(i).to_vec())).collect();
         // Left keeps keys <= separator, right gets keys > separator.
         let separator = if level == 0 {
-            // Suffix truncation: the shortest prefix of the first right key
-            // that is still greater than the last left key, if it is
-            // strictly below the first right key (the right page's lower
-            // fence is exclusive). Otherwise the last left key itself.
-            let (a, b) = (&entries[at - 1].0, &entries[at].0);
-            let short = &b[..(common_prefix(a, b) + 1).min(b.len())];
-            if short > a.as_slice() && short < b.as_slice() {
-                short.to_vec()
-            } else {
-                a.clone()
-            }
+            leaf_separator(&entries[at - 1].0, &entries[at].0)
         } else {
             entries[at - 1].0.clone()
         };
