@@ -16,7 +16,7 @@ Settled earlier and binding here: XSLT is built natively in Rust from Phase 2 (d
 - Everything an XSLT 3.0 basic processor offers, plus the optional features "higher-order functions" and "serialization"; `fn:transform` from XQuery; `xsl:result-document` writing to collections; stylesheet packages (`xsl:package`, `xsl:use-package`).
 - Stylesheets stored in the database and compiled once, cached per version.
 - A run API on every interface: the wire protocol, the HTTP API (`/v1/transform`) and the TypeScript client.
-- **Later:** streaming (`xsl:stream`, `xsl:source-document streamable`) in its own package at the end of the track; schema-aware XSLT only with Phase 2 validation.
+- **Later:** streaming (`xsl:stream`, `xsl:source-document streamable`) in its own package at the end of the track; schema-aware XSLT only with Phase 2 validation. Once `xsl:key` and `xsl:function` exist, Schematron's XSLT query bindings use them (decision `schematron-xslt-parts`).
 
 ## Packages
 
