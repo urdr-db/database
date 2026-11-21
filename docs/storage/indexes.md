@@ -120,6 +120,13 @@ only lookups on wrapper paths get slower. Elements with their own text,
 including mixed content such as `<lemma><usg>zř.</usg> prospůst</lemma>`,
 keep their value entries.
 
+A document's entries are made in one pass over its records, in document
+order: text is appended to one buffer as it comes, each open element
+remembers where in it its text starts and whether it has a child element
+or a child text with more than whitespace, and when the element ends its
+string value is the buffer from that point on. Path IDs come from the
+path index once per name under each parent path.
+
 The escaping keeps keys in value order, so a value that is a prefix of
 another sorts first. The tree `idx.value.meta` records the `FOLD_VERSION`
 and the entry layout version the index was built with; when the catalog
@@ -183,7 +190,14 @@ in the document the way a caller would, and the test fails if one is not a
 wrapper or a value longer than a key, or if a wrapper is reported as
 certain; the random documents put whitespace between children for some
 elements so that wrappers occur. `urdr-collation/tests/fold.rs` checks that
-`fold_prefix` gives a prefix of the folded whole for any Unicode string. `catalog.rs` finds the Haller headword
+`fold_prefix` gives a prefix of the folded whole for any Unicode string.
+The fold's unit tests check its per-character keys for Latin text (the
+quick path that skips ICU4X for Latin-1, Latin Extended and General
+Punctuation) against the full rules, character by character, in pairs and
+in random strings. The value index's unit tests check that the one pass
+over a document's records gives every node the entry it would get by
+finding it and reading its string value, on the fixtures and on random
+trees. `catalog.rs` finds the Haller headword
 `všemír` exactly and as `VSEMIR`, checks the per-collection opt-out, and
 checks the rebuild when the fold version is missing. `path_index.rs` then
 rebuilds the value index from half of the documents, keeping the entries
