@@ -108,7 +108,7 @@ Following decision 28, the first goal is a thin end-to-end slice before any pack
 - **Must not:** edit, filter or special-case the suite's test cases; any case left out is left out by a rule in the harness that the report states.
 
 ### SA-01 Schema documents to components
-- **Crate:** `urdr-xml-validate` (module `xsd::schema`). **Depends on:** SA-00.
+- **Crate:** `urdr-xml-validate` (module `xsd`; what it reads so far is in `docs/xml/validation.md`). **Depends on:** SA-00.
 - **Do:** read XSD 1.1 schema documents (as `urdr-xml-parse` trees) into an immutable component model, keeping the text of every assertion and type alternative for SA-09; apply conditional inclusion (`vc:minVersion`, `vc:maxVersion`); resolve QNames, `include`, `import`, `redefine` and `override` through a resolver the caller supplies (the crate opens no files and no URLs); check the schema component constraints, including Unique Particle Attribution and Element Declarations Consistent; compile content models into automata with counters, so `maxOccurs="5000"` does not unroll into 5,000 states; report schema errors with the constraint name and source position.
 - **Done when:** 90% or more of applicable schema tests in the W3C suite give the expected verdict, counting the XSD 1.1-only tests whose schemas need no XPath beyond the subset; a fuzz target that parses random schema documents never panics; compiling the largest schema in the suite takes under one second.
 

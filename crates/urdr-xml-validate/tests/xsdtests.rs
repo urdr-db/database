@@ -7,8 +7,8 @@
 //! which cases apply to Urdr's processor configuration, runs them through a
 //! [`Processor`] and prints a report per contributor and test set.
 //!
-//! Until SA-01 and SA-03 provide a validator, the processor is
-//! [`NotYetImplemented`], which answers every case "not supported".
+//! The processor is [`Urdr`]: it reads schemas (SA-01) and answers every
+//! instance test "not supported" until SA-03 validates instances.
 //!
 //! Set `URDR_XSDTESTS_REPORT` to a directory to also write `summary.md`
 //! and `results.tsv` (one line per case) there.
@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use urdr_xdm::{NodeHandle, NodeKind};
 use urdr_xml_parse::{ParseOptions, parse_tree};
+use urdr_xml_validate::xsd::{self, Schema, SchemaErrorKind};
 
 const TS: &str = "http://www.w3.org/XML/2004/xml-schema-test-suite/";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
@@ -320,21 +321,43 @@ trait Processor {
     fn validate(&mut self, dir: &Path, schema: Option<&Self::Schema>, instance: &str) -> Verdict;
 }
 
-/// The processor until SA-01 and SA-03 provide one.
-struct NotYetImplemented;
+/// Urdr's validator: schemas are read (SA-01); instances are not yet
+/// validated (SA-03).
+struct Urdr;
 
-impl Processor for NotYetImplemented {
-    type Schema = ();
+impl Processor for Urdr {
+    type Schema = Schema;
 
-    fn load(&mut self, _: &Path, _: &[String]) -> (Verdict, Option<()>) {
-        (
-            Verdict::NotSupported("no XSD validator yet (SA-01)".into()),
-            None,
-        )
+    fn load(&mut self, dir: &Path, documents: &[String]) -> (Verdict, Option<Schema>) {
+        let mut roots = Vec::new();
+        for doc in documents {
+            let path = dir.join(doc);
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(e) => return (Verdict::NotSupported(format!("{doc}: {e}")), None),
+            };
+            let base = path.to_string_lossy();
+            let options = ParseOptions {
+                base_uri: Some(&base),
+                ..ParseOptions::default()
+            };
+            match parse_tree(&bytes, options) {
+                Ok(tree) => roots.push(tree.root_handle()),
+                // A schema document that is not well-formed gives no schema.
+                Err(_) => return (Verdict::Invalid, None),
+            }
+        }
+        match xsd::load(&roots) {
+            Ok(schema) => (Verdict::Valid, Some(schema)),
+            Err(e) => match e.kind {
+                SchemaErrorKind::Invalid(_) => (Verdict::Invalid, None),
+                SchemaErrorKind::Unsupported => (Verdict::NotSupported(e.message), None),
+            },
+        }
     }
 
-    fn validate(&mut self, _: &Path, _: Option<&()>, _: &str) -> Verdict {
-        Verdict::NotSupported("no XSD validator yet (SA-03)".into())
+    fn validate(&mut self, _: &Path, _: Option<&Schema>, _: &str) -> Verdict {
+        Verdict::NotSupported("instances are not validated yet (SA-03)".into())
     }
 }
 
@@ -534,7 +557,7 @@ fn xsd_test_suite() {
         return;
     }
     let groups = read_suite(&dir);
-    let outcomes = run(&mut NotYetImplemented, &dir, &groups);
+    let outcomes = run(&mut Urdr, &dir, &groups);
     let cases: Vec<&Case> = groups.iter().flatten().collect();
     let (report, by_kind) = summary(&cases, &outcomes);
     println!("{report}");

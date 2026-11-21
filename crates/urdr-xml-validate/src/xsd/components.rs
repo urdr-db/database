@@ -1,0 +1,248 @@
+//! The schema component model: what a set of XSD documents describes,
+//! with every name resolved.
+//!
+//! Components refer to each other by index into the [`Schema`]'s tables,
+//! so recursive content models (an element whose type contains the same
+//! element) need no reference cycles. Each user-defined or built-in list
+//! type also has a [`TypeAnnotation`] object, which validated nodes link to
+//! (decision `type-annotations`).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use urdr_xdm::{AtomicType, QName, SchemaType, TypeAnnotation};
+
+/// An expanded name: namespace URI (empty for none) and local name.
+pub type Name = (Arc<str>, Arc<str>);
+
+/// Index of a type definition in [`Schema::types`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TypeId(pub(crate) usize);
+
+/// Index of an element declaration in [`Schema::elements`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ElementId(pub(crate) usize);
+
+/// Index of an attribute declaration in [`Schema::attributes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AttributeId(pub(crate) usize);
+
+/// A reference to a type definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeRef {
+    /// `xs:anyType`.
+    AnyType,
+    /// `xs:anySimpleType`.
+    AnySimpleType,
+    /// A built-in atomic type.
+    Builtin(AtomicType),
+    /// A type in the schema's table: user-defined, or a built-in list type.
+    Defined(TypeId),
+}
+
+/// A type definition in the schema's table.
+#[derive(Debug)]
+pub struct TypeDef {
+    /// The object validated nodes link to.
+    pub annotation: TypeAnnotation,
+    /// What the type allows.
+    pub kind: TypeKind,
+}
+
+/// Simple or complex.
+#[derive(Debug)]
+pub enum TypeKind {
+    /// A simple type.
+    Simple(SimpleType),
+    /// A complex type.
+    Complex(ComplexType),
+}
+
+/// A simple type definition.
+#[derive(Debug)]
+pub enum SimpleType {
+    /// A list of values of the item type, separated by whitespace.
+    List {
+        /// The item type: atomic or union.
+        item: TypeRef,
+    },
+}
+
+/// A complex type definition.
+#[derive(Debug)]
+pub struct ComplexType {
+    /// What the element's children may be.
+    pub content: Content,
+    /// The attributes the type declares.
+    pub attributes: Vec<AttributeUse>,
+}
+
+/// A complex type's content type.
+#[derive(Debug)]
+pub enum Content {
+    /// No children.
+    Empty,
+    /// Text only, of a simple type.
+    Simple(TypeRef),
+    /// Child elements, as the particle allows; text between them only when
+    /// `mixed`.
+    Elements {
+        /// The content model.
+        particle: Particle,
+        /// Whether text may appear between the child elements.
+        mixed: bool,
+    },
+    /// Anything: the content of `xs:anyType`.
+    Any,
+}
+
+/// A term with its occurrence range.
+#[derive(Debug, Clone)]
+pub struct Particle {
+    /// `minOccurs`.
+    pub min: u32,
+    /// `maxOccurs`, or `None` for `unbounded`.
+    pub max: Option<u32>,
+    /// What occurs.
+    pub term: Term,
+}
+
+/// What a particle holds.
+#[derive(Debug, Clone)]
+pub enum Term {
+    /// An element.
+    Element(ElementId),
+    /// Each in order.
+    Sequence(Vec<Particle>),
+    /// One of them.
+    Choice(Vec<Particle>),
+    /// Each, in any order.
+    All(Vec<Particle>),
+}
+
+/// An attribute a complex type allows.
+#[derive(Debug, Clone)]
+pub struct AttributeUse {
+    /// Whether the attribute must be present.
+    pub required: bool,
+    /// The declaration.
+    pub declaration: AttributeId,
+}
+
+/// An element declaration, global or local.
+#[derive(Debug)]
+pub struct ElementDecl {
+    /// The element's expanded name.
+    pub name: Name,
+    /// Its type.
+    pub type_def: TypeRef,
+    /// Whether `xsi:nil` may be used.
+    pub nillable: bool,
+}
+
+/// An attribute declaration, global or local.
+#[derive(Debug)]
+pub struct AttributeDecl {
+    /// The attribute's expanded name.
+    pub name: Name,
+    /// Its simple type.
+    pub type_def: TypeRef,
+}
+
+/// A schema: the components built from one or more schema documents.
+#[derive(Debug, Default)]
+pub struct Schema {
+    pub(crate) types: Vec<TypeDef>,
+    pub(crate) elements: Vec<ElementDecl>,
+    pub(crate) attributes: Vec<AttributeDecl>,
+    pub(crate) global_elements: HashMap<Name, ElementId>,
+    pub(crate) global_attributes: HashMap<Name, AttributeId>,
+    pub(crate) global_types: HashMap<Name, TypeRef>,
+}
+
+impl Schema {
+    /// The global element declaration named `name`.
+    pub fn element(&self, namespace: &str, local: &str) -> Option<ElementId> {
+        self.global_elements
+            .get(&(Arc::from(namespace), Arc::from(local)))
+            .copied()
+    }
+
+    /// The global type definition named `name`, built-in types included.
+    pub fn type_named(&self, namespace: &str, local: &str) -> Option<TypeRef> {
+        self.global_types
+            .get(&(Arc::from(namespace), Arc::from(local)))
+            .copied()
+            .or_else(|| builtin(namespace, local))
+    }
+
+    /// An element declaration.
+    pub fn element_decl(&self, id: ElementId) -> &ElementDecl {
+        &self.elements[id.0]
+    }
+
+    /// An attribute declaration.
+    pub fn attribute_decl(&self, id: AttributeId) -> &AttributeDecl {
+        &self.attributes[id.0]
+    }
+
+    /// A type definition of the table.
+    pub fn type_def(&self, id: TypeId) -> &TypeDef {
+        &self.types[id.0]
+    }
+
+    /// The annotation object of a type reference.
+    pub fn annotation(&self, t: TypeRef) -> TypeAnnotation {
+        match t {
+            TypeRef::AnyType => TypeAnnotation::AnyType,
+            TypeRef::AnySimpleType => TypeAnnotation::AnySimpleType,
+            TypeRef::Builtin(a) => TypeAnnotation::Atomic(a),
+            TypeRef::Defined(id) => self.types[id.0].annotation.clone(),
+        }
+    }
+
+    pub(crate) fn add_type(&mut self, info: TypeInfo, kind: TypeKind) -> TypeId {
+        self.types.push(TypeDef {
+            annotation: TypeAnnotation::Schema(Arc::new(info)),
+            kind,
+        });
+        TypeId(self.types.len() - 1)
+    }
+}
+
+/// The built-in types an XSD document can name, other than the list types
+/// (which a [`Schema`] defines in its table when it first needs them).
+pub(crate) fn builtin(namespace: &str, local: &str) -> Option<TypeRef> {
+    if namespace != urdr_xdm::XS_NAMESPACE {
+        return None;
+    }
+    match local {
+        "anyType" => Some(TypeRef::AnyType),
+        "anySimpleType" => Some(TypeRef::AnySimpleType),
+        // Not XSD types: the data model's own.
+        "untypedAtomic" | "untyped" => None,
+        _ => AtomicType::from_local_name(local).map(TypeRef::Builtin),
+    }
+}
+
+/// The identity of a schema-defined type, for the data model.
+#[derive(Debug)]
+pub(crate) struct TypeInfo {
+    pub(crate) name: Option<QName>,
+    pub(crate) base: TypeAnnotation,
+    pub(crate) simple: bool,
+}
+
+impl SchemaType for TypeInfo {
+    fn name(&self) -> Option<QName> {
+        self.name.clone()
+    }
+
+    fn base(&self) -> TypeAnnotation {
+        self.base.clone()
+    }
+
+    fn is_simple(&self) -> bool {
+        self.simple
+    }
+}
