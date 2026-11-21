@@ -50,4 +50,4 @@ A case passes when the validator's verdict (valid or invalid) equals the expecte
 | Schema tests | 0% today | SA-01, to 90% |
 | Instance tests | 0% today | SA-03, to 90% |
 
-Until SA-01 and SA-03 land, the harness runs a stand-in processor that answers "not supported" for every case. The harness also checks that it read the whole suite: more than 40,000 cases, more than 30,000 of them applicable.
+The processor reads schemas with `xsd::load` (see `docs/xml/validation.md`) and answers "not supported" for every instance test until SA-03. With the first part of SA-01, 894 schema tests pass and 240 fail: the failures are invalid schemas it accepts because it does not yet check schema documents against the schema for schema documents. No valid schema is rejected. The harness also checks that it read the whole suite: more than 40,000 cases, more than 30,000 of them applicable.

@@ -12,7 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+urdr-xdm = { path = "../urdr-xdm" }
 
 [dev-dependencies]
-urdr-xdm = { path = "../urdr-xdm" }
 urdr-xml-parse = { path = "../urdr-xml-parse" }
