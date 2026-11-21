@@ -53,7 +53,14 @@ cleanup() {
   for pid in "${pids[@]}"; do
     kill "$pid" 2>/dev/null || true
   done
-  docker stop "$EXIST_CONTAINER" >/dev/null 2>&1 || true
+  # A stopped eXist-db means it died during the run: say how, with the
+  # end of its log, before the container is removed.
+  if [ "$(docker inspect -f '{{.State.Running}}' "$EXIST_CONTAINER" 2>/dev/null)" = false ]; then
+    docker inspect -f 'eXist-db stopped: exit code {{.State.ExitCode}}, killed for memory: {{.State.OOMKilled}}' \
+      "$EXIST_CONTAINER" >&2 || true
+    docker logs --tail 40 "$EXIST_CONTAINER" >&2 2>&1 || true
+  fi
+  docker rm -f "$EXIST_CONTAINER" >/dev/null 2>&1 || true
   docker stop "$MYSQL_CONTAINER" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -93,11 +100,14 @@ java -Xmx1536m -Dorg.basex.DBPATH="$servers/basex" -cp "$jar" org.basex.BaseXSer
 pids+=($!)
 
 # eXist-db in Docker, with its data folder on the host so its size can be
-# measured, and 2 GB of memory (75% of it heap, as the image sets).
+# measured. Its heap is 1.5 GB, as BaseX's; the container gets 3 GB, as
+# the JVM needs memory beyond its heap (Lucene, metaspace, threads) and with
+# 2 GB it died mid-run in CI. Not removed on exit, so cleanup can
+# report how it died.
 chmod 777 "$servers/exist"
 docker rm -f "$EXIST_CONTAINER" >/dev/null 2>&1 || true
-docker run -d --rm --name "$EXIST_CONTAINER" --memory 2g -p "$EXIST_PORT:8080" \
-  -v "$servers/exist:/exist/data" "existdb/existdb:$EXIST_VERSION" >/dev/null
+docker run -d --name "$EXIST_CONTAINER" --memory 3g -e _JAVA_OPTIONS=-Xmx1536m \
+  -p "$EXIST_PORT:8080" -v "$servers/exist:/exist/data" "existdb/existdb:$EXIST_VERSION" >/dev/null
 
 # MySQL in Docker, as a relational reference (decision mysql-baseline):
 # 2 GB of memory with a 1 GB buffer pool, LOAD DATA LOCAL allowed, and no
