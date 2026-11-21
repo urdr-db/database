@@ -28,6 +28,8 @@ you want the full detail, but you should not need to.
   `choice`, languages, Latin spelling rules and stop words.
 - [Compaction and disk space](compaction.md): why the database file grows,
   how compaction shrinks it, and when it runs.
+- [Backups and restore](backups.md): packed copies of a database kept in
+  the data directory, and new databases restored from them.
 - [Users, security and limits](security.md): logging in, users and roles,
   the sandbox, login rate limits and query limits.
 - [How Urdr is measured](measurements.md): the disk size target, speed

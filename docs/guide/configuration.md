@@ -76,8 +76,13 @@ These share the connection options:
 | `--ca FILE` | system roots | Certificate to trust, such as a self-signed `server.crt`. |
 | `--server-name NAME` | the host | Name the server's certificate must carry, if different from the host. |
 
-`urdr shell` also takes `--format xml|json|adaptive|text` (default `xml`),
+`urdr shell` also takes `--format auto|xml|json|adaptive|text|html|xhtml`,
 `--raw`, `-c STATEMENT` and `-f FILE`; see [`docs/shell.md`](../shell.md).
+The output method decides how results are written out: as XML, JSON,
+plain text and so on. The default, `auto`, lets each query choose with
+its own `declare option output:method "..."`, and uses `xml` for a query
+that does not say. A method you set with `--format` or `\format` wins
+over the query's own choice (decision `output-precedence`).
 `urdr import` takes `--compact` and `--no-compact`; see
 [Compaction](compaction.md).
 

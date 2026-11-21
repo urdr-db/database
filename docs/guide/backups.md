@@ -1,0 +1,76 @@
+# Backups and restore
+
+## What a backup is
+
+A **backup** is a packed copy of one database, taken at one moment: the
+same tight copy that [compaction](compaction.md) makes, but kept aside
+instead of replacing the database. Think of it as photocopying a whole
+notebook and filing the copy in a drawer: you can keep working in the
+notebook, and if something goes wrong you can start a new notebook from
+the copy.
+
+It matters because a database file holds data that exists nowhere else
+once you edit it inside Urdr. A crash does not lose committed data (the
+log takes care of that), but a wrong update or a dropped database does,
+and only a backup brings it back.
+
+Decision `database-backup`; full protocol detail in
+[`spec/protocol/README.md` §4c](../../spec/protocol/README.md).
+
+## Where backups live
+
+The server keeps backups in its data directory, in `backups/`, one
+folder per database and one subfolder per backup
+(`<data-dir>/backups/<database>/<id>/`). There is no setting for the
+place. A backup stays there until someone deletes it, also after its
+database is dropped.
+
+Copying backups to another machine or disk is up to you for now: copy
+the backup's folder with your usual tools. Urdr cannot send a backup to a
+client yet.
+
+Each backup has an **id** made from the time it was taken, in UTC, such
+as `20261121T054500Z`. Ids sort in the order the backups were made. A
+backup is named by its database and its id.
+
+## What you can do
+
+| Action | Who may do it | What happens |
+| --- | --- | --- |
+| Back up a database | `manage` on the database | Writes to that database wait while the copy is made; queries go on. When it answers, the backup is safely on disk. A failed backup leaves nothing behind. Cancelling does not stop a backup once it has started. |
+| List backups | anyone | `manage-users` sees every backup; anyone else sees the backups of the databases they may manage now. You can list one database's backups only. |
+| Restore a backup | `manage-users` | Creates a **new** database from the backup, as it was when the copy was taken. The name must be free (`urdr:RES0002` otherwise). |
+| Delete a backup | `manage-users` | Removes the backup's files. |
+
+**Restore never overwrites.** To put a backup in place of a database,
+drop the database first, then restore under its name. This is on purpose,
+so that one wrong call cannot wipe current data.
+
+**Grants are not part of a backup.** Whoever restores gets `manage` on the
+restored database, as on any database they create, and nobody else gets
+anything. That is also why only `manage-users` may restore: a backup can
+hold data whose access was taken away since, and a new manager of a
+database with the same name must not get the old data back.
+
+Errors: an unknown database or backup id is `urdr:RES0001`, a malformed
+name `urdr:RES0003`.
+
+## How to use it
+
+Backups are available over the protocol, so from programs, but **not yet
+from `urdr shell` or a command of its own**:
+
+| Where | How |
+| --- | --- |
+| TypeScript client | `backupDatabase(name)`, `listBackups(database?)`, `restoreDatabase(database, id, newName)`, `deleteBackup(database, id)` ([`clients/typescript/README.md`](../../clients/typescript/README.md)) |
+| Protocol | `BackupDatabase`, `ListBackups`, `RestoreDatabase`, `DeleteBackup` |
+| Rust (embedding Urdr) | `Session::backup_database`, `list_backups`, `restore_database`, `delete_backup`, after `Engine::with_backups(folder)`. Without a backups folder these fail with `urdr:NIMP0001`. |
+
+The Rust client crate (`urdr-client`) does not send these requests yet.
+
+## How much space it takes
+
+A backup is about the size of the database after compaction: in the
+nightly dictionary benchmark, about 3 times the size of the XML (see
+[How Urdr is measured](measurements.md#disk-size)). Making one also
+needs that much free space while the copy is written.

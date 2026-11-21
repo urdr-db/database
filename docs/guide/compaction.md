@@ -40,6 +40,9 @@ URDR_PASSWORD=... urdr compact --ca server.crt dict
 - **Writes wait** until it finishes; **queries go on**.
 - Exit code 0 on success, 2 with the error on standard error.
 
+A [backup](backups.md) is the same packed copy, kept aside in the data
+directory instead of replacing the database.
+
 ## How we measure disk use
 
 The target is a database at most **3 times** the size of its XML,

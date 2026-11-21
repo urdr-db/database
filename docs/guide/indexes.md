@@ -87,4 +87,28 @@ store of the document, so a broken definition cannot silently miss data.
 
 You never rebuild an index by hand. Each index records the version of its
 layout and of its folding rules; when you open a database built by an
-older Urdr, the out-of-date indexes are rebuilt in one transaction.
+older Urdr, the out-of-date indexes are rebuilt before it is used.
+
+The value index is rebuilt from the documents in bulk: its entries are
+sorted (in temporary run files next to the database once they outgrow
+64 MiB of memory), written page by page and swapped in at once. Other
+work waits while that runs. For 100 MB of dictionary XML it takes about
+14.5 s (decision `bulk-import`).
+
+## Bulk imports: building the value index at the end
+
+Keeping the value index up to date for every stored document is the
+biggest cost of a large load. A program that loads a lot at once can
+**defer** a collection's value index instead: documents are then stored
+without value entries, and the index is built once at the end, the same
+bulk way as a rebuild. While it is deferred, every document is visible as
+soon as it is stored and queries in that collection still give correct
+answers, but take the slower path-index route, as with `path_index` off.
+If the server stops before the build, the next open of the database
+finishes it.
+
+**API (Rust only):** `Catalog::defer_value_index(collection)` turns it
+off, `Catalog::build_value_indexes()` builds every deferred index, and
+`CollectionInfo::values_deferred` shows the state. `urdr import` and the
+protocol do not use this yet (decision `bulk-import`; the protocol
+requests are still to come).
