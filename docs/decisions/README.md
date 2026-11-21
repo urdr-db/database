@@ -40,3 +40,4 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`user-guide`](user-guide.md) | 2026-11-20 | User docs live in `docs/guide/` as plain Markdown, refreshed daily |
 | [`value-index-lists`](value-index-lists.md) | 2026-11-20 | Value index entries are shared per path, folded value and document |
 | [`xml-to-json`](xml-to-json.md) | 2026-11-20 | A direct XML-to-JSON mapping with no XML strings |
+| [`xsd-version`](xsd-version.md) | 2026-11-21 | The validator follows XSD 1.1 in full from the start, with XPath in schemas run through a trait the engine implements |

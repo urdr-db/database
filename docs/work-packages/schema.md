@@ -29,19 +29,19 @@ The validator itself is measured on the W3C XML Schema test suite (`w3c/xsdtests
 
 | ID | Question | Status |
 | --- | --- | --- |
-| SA-D1 | Which XSD version the validator follows | Proposed: XSD 1.1 rules, without assertions and type alternatives at first; those come in SA-09 through a hook the engine supplies |
-| SA-D2 | Whether stored documents keep type annotations | Proposed: not in this track. Types exist in memory, after `validate` or in QT3 environments. Collections may require valid documents on store, but stored nodes stay untyped |
+| SA-D1 | Which XSD version the validator follows | Decided (decision `xsd-version`): XSD 1.1 in full from the start, including assertions and type alternatives, with XPath in schemas run through a trait the engine implements |
+| SA-D2 | Whether stored documents keep type annotations | Proposed: no. Types exist in memory, after `validate` or in QT3 environments. Collections may require valid documents on store, but stored nodes stay untyped |
 | SA-D3 | Where schemas come from | Proposed: schemas are stored in the database and registered by target namespace; location hints never reach the file system or the network |
 | SA-D4 | Which schema languages this track covers | Proposed: XSD only. RELAX NG, Schematron and DTD validation get their own track, since they check documents but do not type them |
 | SA-D5 | Whether static typing is in scope | Proposed: no. The optional `staticTyping` feature stays unsupported |
 
-Each is put to the maintainer with its options and pitfalls; the decided ones get a file in `docs/decisions/` and this table is updated.
+Each is put to the maintainer with its options and pitfalls; a decided one gets a file in `docs/decisions/` and its row here is updated.
 
 Settled earlier and binding here: XML Schema 1.1 rules for atomic types (decision D15); one parser, analyzer and runtime for every language version (invariant 11); optional features named as in QT3 and reported in the handshake (invariant 12); W3C error codes with spans (invariant 13); file system and network off by default (invariant 15); stored documents round-trip exactly (invariant 21).
 
 ## Scope
 
-- **Schemas:** XSD documents with `include`, `import`, `redefine` and (1.1) `override`; every component kind: element and attribute declarations, simple and complex types, model and attribute groups, wildcards, substitution groups, identity constraints (`unique`, `key`, `keyref`), notations. Schema errors are reported with the constraint they break.
+- **Schemas:** XSD 1.1 documents with `include`, `import`, `redefine` and `override`; every component kind: element and attribute declarations, simple and complex types, model and attribute groups, wildcards, substitution groups, identity constraints (`unique`, `key`, `keyref`), notations. The XSD 1.1 additions are in from the start (decision `xsd-version`): assertions, conditional type assignment, open content, default attribute groups, `notQName` and `notNamespace` wildcards, `xs:all` groups with repeated particles, inheritable attributes and conditional inclusion (`vc:minVersion`). Schema errors are reported with the constraint they break.
 - **User-defined simple types:** restriction with every facet, list and union types; casting and constructor functions for them in queries.
 - **Validation** in strict, lax and skip modes, `xsi:type`, `xsi:nil`, default and fixed values, IDs and identity constraints. Its result is the set of annotations the data model needs: type, typed value, nilled, is-id and is-idrefs per node.
 - **Queries:** `import schema`, the `validate` expression, user types in sequence types (`element(*, my:t)`, `schema-element(my:e)`, `instance of`, `typeswitch`, `treat as`, function signatures), typed atomization, and the functions that depend on it (`fn:data`, `fn:nilled`, `fn:id`, `fn:idref`, `fn:element-with-id`).
@@ -58,7 +58,9 @@ schema documents ──SA-01──▶ schema components ──SA-03──▶ ann
                                                        SA-07 QT3 environments ◀──────┘
 ```
 
-Everything that reads schemas and validates lives in layer 2 (`urdr-xml-validate`) and needs nothing from layers 3 and up. Identity constraints use the small XPath subset the XSD spec defines, implemented in the validator, so validation never calls the query engine. The one place that needs full XPath, XSD 1.1 assertions, goes through a trait the engine implements (SA-09), so the layers are never crossed upwards.
+Everything that reads schemas and validates lives in layer 2 (`urdr-xml-validate`) and needs nothing from layers 3 and up. Identity constraints use the small XPath subset the XSD spec defines, implemented in the validator. Assertions and type alternatives need full XPath, so `urdr-xml-validate` defines a trait for compiling and running XPath inside schemas, and the query engine implements it on its own parser and evaluator (SA-09). The validator calls down into the trait and never depends on layer 5. Without an implementation, validation still works for every schema whose type alternatives stay inside the XPath subset and that has no assertions; a schema that needs more fails with an error that says so.
+
+An assertion sees the element it belongs to with all its descendants, already typed. So the validator keeps an element's subtree in memory until its assertions have run; an assertion on the document element holds the whole document. Schemas without assertions keep the memory bound of SA-03.
 
 User-defined types must be visible in layer 1, because atomic values carry them. The proposed shape: `AtomicType` stays the closed list of built-in types, and an atomic value gains an optional reference to a user-defined simple type (its name, its built-in base and its ancestors). Existing code that asks for the built-in type keeps working; code that needs the user type asks for it. Facet checking lives in `urdr-xsd-types`. The exact API is decided in SA-02 and put to the maintainer there.
 
@@ -76,8 +78,8 @@ Following decision 28, the first goal is a thin end-to-end slice before any pack
 
 ### SA-01 Schema documents to components
 - **Crate:** `urdr-xml-validate` (module `xsd::schema`). **Depends on:** SA-00.
-- **Do:** read schema documents (as `urdr-xml-parse` trees) into an immutable component model; resolve QNames, `include`, `import`, `redefine` and `override` through a resolver the caller supplies (the crate opens no files and no URLs); check the schema component constraints, including Unique Particle Attribution and Element Declarations Consistent; compile content models into automata with counters, so `maxOccurs="5000"` does not unroll into 5,000 states; report schema errors with the constraint name and source position.
-- **Done when:** 90% or more of applicable schema tests in the W3C suite give the expected verdict; a fuzz target that parses random schema documents never panics; compiling the largest schema in the suite takes under one second.
+- **Do:** read XSD 1.1 schema documents (as `urdr-xml-parse` trees) into an immutable component model, keeping the text of every assertion and type alternative for SA-09; apply conditional inclusion (`vc:minVersion`, `vc:maxVersion`); resolve QNames, `include`, `import`, `redefine` and `override` through a resolver the caller supplies (the crate opens no files and no URLs); check the schema component constraints, including Unique Particle Attribution and Element Declarations Consistent; compile content models into automata with counters, so `maxOccurs="5000"` does not unroll into 5,000 states; report schema errors with the constraint name and source position.
+- **Done when:** 90% or more of applicable schema tests in the W3C suite give the expected verdict, counting the XSD 1.1-only tests whose schemas need no XPath beyond the subset; a fuzz target that parses random schema documents never panics; compiling the largest schema in the suite takes under one second.
 
 ### SA-02 User-defined simple types
 - **Crates:** `urdr-xsd-types`, `urdr-xdm`. **Can start with SA-01.**
@@ -87,8 +89,8 @@ Following decision 28, the first goal is a thin end-to-end slice before any pack
 
 ### SA-03 Validation and annotations
 - **Crate:** `urdr-xml-validate` (module `xsd::validate`). **Depends on:** SA-01, SA-02.
-- **Do:** validate a tree or a stream of parser events in strict, lax or skip mode, starting from a declaration, a type or the document element; `xsi:type`, `xsi:nil`, substitution groups and their blocks, wildcards with `processContents`, default and fixed values, ID and IDREF, identity constraints with the XSD XPath subset; `xsi:schemaLocation` ignored unless the caller's resolver allows it. The result is an annotation per node (type, typed value, nilled, is-id, is-idrefs) plus the list of validation errors with paths, in a form the query engine maps to `XQDY0027`.
-- **Done when:** 90% or more of applicable instance tests in the W3C suite give the expected verdict; a fuzz target that validates random documents against the suite's schemas never panics; validating a 100 MB document from parser events holds memory in proportion to its depth and its IDs and keys, not its size.
+- **Do:** validate a tree or a stream of parser events in strict, lax or skip mode, starting from a declaration, a type or the document element; `xsi:type`, `xsi:nil`, substitution groups and their blocks, wildcards with `processContents`, open content, default and fixed values, inheritable attributes, ID and IDREF, identity constraints and type alternatives with the XSD XPath subset; calls into SA-09's trait for assertions and full-XPath type alternatives; `xsi:schemaLocation` ignored unless the caller's resolver allows it. The result is an annotation per node (type, typed value, nilled, is-id, is-idrefs) plus the list of validation errors with paths, in a form the query engine maps to `XQDY0027`.
+- **Done when:** 90% or more of applicable instance tests in the W3C suite give the expected verdict, counting the XSD 1.1-only tests that need no assertions; a fuzz target that validates random documents against the suite's schemas never panics; validating a 100 MB document from parser events holds memory in proportion to its depth and its IDs and keys, not its size.
 
 ### SA-04 Typed nodes in the data model
 - **Crates:** `urdr-xdm`, `urdr-xml-parse` (module `tree`), and every `TreeSource` implementation. **Can start any time.**
@@ -117,11 +119,12 @@ Following decision 28, the first goal is a thin end-to-end slice before any pack
 - **Do:** store schema documents in a database and register them by target namespace (SA-D3); the engine's schema resolver for queries; a collection option that checks documents on store (strict, lax or off), with the errors returned to the caller and the document rejected when invalid; the operations in the engine API, then on the protocol, the HTTP API and the shell in follow-up pull requests in their own lanes.
 - **Done when:** a scenario test through the TypeScript client stores a schema, sets a collection to strict, has an invalid document rejected with its errors and a valid one accepted, and runs `import schema` with `validate { doc(...) }` getting typed values back; stored documents still round-trip exactly (invariant 21).
 
-### SA-09 Assertions and type alternatives (XSD 1.1)
-- **Crates:** `urdr-xml-validate`, `urdr-engine`. **Depends on:** SA-03, SA-06.
-- **Do:** `xs:assert` and `xs:assertion` facets, conditional type assignment (`xs:alternative`), evaluated through an XPath trait defined in `urdr-xml-validate` and implemented by the engine on the query evaluator, so layer 2 never depends on layer 5.
-- **Done when:** 85% or more of the W3C suite's XSD 1.1-only cases give the expected verdict.
+### SA-09 XPath in schemas: assertions and type alternatives
+- **Crates:** `urdr-xml-validate` (the trait), `urdr-xq-exec` (its implementation). **Depends on:** SA-01 for the trait, SA-03 and SA-04 for running assertions on typed subtrees.
+- **Do:** the trait in `urdr-xml-validate` that compiles an XPath expression with a schema's namespaces and default namespace and runs it on a node, with `$value` bound for assertion facets; its implementation on the query engine's parser and evaluator, with the XPath 2.0 rules XSD 1.1 asks for (no context outside the subtree, no `fn:doc`, implicit timezone from the caller); `xs:assert`, the `xs:assertion` facet and full-XPath `xs:alternative` tests; static errors in schema XPath reported as schema errors when the schema loads. The QT3 runner and the W3C suite harness use the implementation, so their reports count assertions.
+- **Done when:** 85% or more of the W3C suite's assertion and type alternative cases give the expected verdict; a property test shows that an assertion's result does not depend on anything outside the element's subtree.
+- **Must not:** make `urdr-xml-validate` depend on any layer 5 crate.
 
 ## Order
 
-SA-00 first. SA-01, SA-02 and SA-04 then run in parallel; SA-03 needs SA-01 and SA-02; SA-07 needs SA-03 and SA-04; SA-05 can start once SA-01 and SA-02 give a component model; SA-06 closes the QT3 part; SA-08 and SA-09 come last. The slice above cuts across SA-01, SA-03, SA-04 and SA-07 and comes before each widens.
+SA-00 first. SA-01, SA-02 and SA-04 then run in parallel; SA-03 needs SA-01 and SA-02; SA-07 needs SA-03 and SA-04; SA-05 can start once SA-01 and SA-02 give a component model; SA-09 starts with its trait as soon as SA-01 exists and runs alongside SA-05 and SA-06, which close the QT3 part; SA-08 comes last. The slice above cuts across SA-01, SA-03, SA-04 and SA-07 and comes before each widens.
