@@ -6,6 +6,11 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 ## 0.1.1
 
+- `urdr-engine`: a lookup in a collection no longer lists every document
+  of the collection first. Each database keeps its collection lists from
+  query to query until the next commit, so exact lemma lookups in the
+  1 GB dictionary take 0.9 ms at p99 instead of 9.4 ms (performance lane
+  after P1-33).
 - `urdr-xq-exec`: `DynamicContext::xpath1_compatibility` runs a query in XPath 1.0 compatibility mode: built-in function arguments, arithmetic and general comparisons follow the XPath 1.0 conversions (P1-05).
 - `urdr-qt3-runner`: tests that need the `xpath-1.0-compatibility` feature run in that mode (P1-05).
 - CI: pull requests that change only the TypeScript client, Urðr Studio or the Docker files skip the Rust build, lint and test jobs (decision `ci-split`).
