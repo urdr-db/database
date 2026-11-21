@@ -87,6 +87,7 @@ impl<F: Fs + Clone> std::fmt::Debug for Database<F> {
 }
 
 pub(crate) struct Inner<F: Fs + Clone> {
+    fs: F,
     dir: PathBuf,
     pub(crate) trees: Rc<Trees<Store<F>, F>>,
     pub(crate) log: PageLog<Store<F>, F>,
@@ -201,7 +202,7 @@ impl<F: Fs + Clone> Database<F> {
             &(CLOCK_START + CLOCK_STEP).to_le_bytes(),
         )
         .await?;
-        let db = Self::assemble(dir, trees, meta);
+        let db = Self::assemble(fs, dir, trees, meta);
         {
             let mut s = db.inner.state.borrow_mut();
             s.clock = CLOCK_START;
@@ -231,15 +232,16 @@ impl<F: Fs + Clone> Database<F> {
         let bm = BufferManager::new(store, Rc::clone(&wal), config.buffer)?;
         let trees = Rc::new(Trees::new(bm, wal, recovered.redo_start));
         let meta = BTree::open(META_ROOT);
-        let db = Self::assemble(dir, trees, meta);
+        let db = Self::assemble(fs, dir, trees, meta);
         db.load_meta().await?;
         db.roll_back_unfinished().await?;
         Ok(db)
     }
 
-    fn assemble(dir: &Path, trees: Rc<Trees<Store<F>, F>>, meta: BTree) -> Self {
+    fn assemble(fs: &F, dir: &Path, trees: Rc<Trees<Store<F>, F>>, meta: BTree) -> Self {
         Self {
             inner: Rc::new(Inner {
+                fs: fs.clone(),
                 dir: dir.to_path_buf(),
                 log: PageLog {
                     trees: Rc::clone(&trees),
@@ -250,6 +252,12 @@ impl<F: Fs + Clone> Database<F> {
                 readers: Rc::default(),
             }),
         }
+    }
+
+    /// The file system the database's files are on, for files that go
+    /// with it, such as the sorted runs of an index rebuild.
+    pub fn fs(&self) -> &F {
+        &self.inner.fs
     }
 
     /// The database's directory.

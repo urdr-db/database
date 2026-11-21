@@ -2,7 +2,7 @@
 //! after random loads, replacements, deletes and aborts, for the current
 //! snapshot and for older ones. So does the value index, once its
 //! uncertain hits (wrapper elements, decision 74) are re-checked in the
-//! document.
+//! document, and again after it is rebuilt from the documents.
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -413,6 +413,27 @@ fn run(ops: Vec<Op>) -> Result<(), String> {
             // Older snapshots still see the index as it was.
             for s in &snapshots {
                 check(&cat, s).await?;
+            }
+            drop(snapshots);
+            // A rebuild from the documents (decision `bulk-import`) gives
+            // the same index: first of half the documents, keeping the
+            // entries of the others, then of all, sorting through run
+            // files.
+            for half in [true, false] {
+                let mut r = cat.values().rebuild(256).await.unwrap();
+                let s = r.snapshot().clone();
+                for d in cat.documents(&s, "c").await.unwrap() {
+                    if !half || d.id % 2 == 0 {
+                        let doc = cat.read_xml(&s, "c", &d.name).await.unwrap().unwrap();
+                        r.add(cat.paths(), &doc).await.unwrap();
+                    }
+                }
+                if half {
+                    r.finish_keeping(|d| d % 2 == 1).await.unwrap();
+                } else {
+                    r.finish().await.unwrap();
+                }
+                check(&cat, &db.snapshot()).await?;
             }
             Ok(())
         })

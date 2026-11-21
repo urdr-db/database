@@ -18,6 +18,7 @@
 
 mod path;
 mod range;
+mod sort;
 mod value;
 
 pub use path::{
@@ -27,4 +28,4 @@ pub use range::{
     KeyEvaluator, KeyField, KeyType, MAX_KEYS_PER_NODE, MAX_STRING_KEY, RangeIndex, RangeIndexDef,
     RangeIndexHandle, SimpleKeyEvaluator,
 };
-pub use value::{KeyForm, MAX_KEY_VALUE, ValueHit, ValueIndex};
+pub use value::{KeyForm, MAX_KEY_VALUE, REBUILD_MEMORY, ValueHit, ValueIndex, ValueRebuild};

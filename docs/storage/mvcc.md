@@ -228,6 +228,10 @@ and the fresh pages allocated but unused until the next compaction; a
 crash after it leaves the new records, and possibly some old pages not
 yet freed. `finish` returns once the record is durable.
 
+A rebuild that sorts more records than fit in memory, such as the value
+index's (`docs/storage/indexes.md`), keeps its sorted runs in files next
+to the database, through `Database::fs` and `Database::dir`.
+
 ## Not yet (when P1-10 widens)
 
 - Serializable isolation (SSI).
