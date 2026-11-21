@@ -31,7 +31,10 @@ fn run(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>>
     let href = string_argument(&args[0], "the URI", span)?;
     let encoding = match (local, args.get(1)) {
         ("json-doc", _) | (_, None) => None,
-        (_, Some(e)) => string_argument(e, "the encoding", span)?,
+        // The encoding is an xs:string, not optional.
+        (_, Some(e)) => Some(
+            string_argument(e, "the encoding", span)?.ok_or_else(|| type_error_encoding(span))?,
+        ),
     };
     if local == "unparsed-text-available" {
         let ok = href.is_some_and(|h| text(&h, encoding.as_deref(), cx, span).is_ok());
@@ -40,7 +43,11 @@ fn run(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>>
     let Some(href) = href else {
         return Ok(Vec::new());
     };
-    let text = text(&href, encoding.as_deref(), cx, span)?;
+    let text = if local == "json-doc" {
+        json_text(&href, cx, span)?
+    } else {
+        text(&href, encoding.as_deref(), cx, span)?
+    };
     match local {
         "unparsed-text" => Ok(vec![Item::Atomic(AtomicValue::string(text))]),
         "unparsed-text-lines" => Ok(lines(&text)
@@ -100,6 +107,10 @@ fn string_argument(arg: &[Item], what: &str, span: Span) -> R<Option<String>> {
     }
 }
 
+fn type_error_encoding(span: Span) -> DynamicError {
+    DynamicError::w3c("XPTY0004", "the encoding must be a single string", span)
+}
+
 fn cannot_read(href: &str, why: &str, span: Span) -> DynamicError {
     DynamicError::w3c("FOUT1170", format!("cannot read '{href}': {why}"), span)
 }
@@ -143,6 +154,78 @@ fn text(href: &str, encoding: Option<&str>, cx: &Cx<'_>, span: Span) -> R<String
     Ok(text)
 }
 
+/// The text of a JSON resource for `fn:json-doc`: UTF-8, UTF-16 or
+/// UTF-32, told apart by a byte order mark or by the pattern of zero bytes
+/// in the first four (RFC 4627, section 3). Bytes that do not decode
+/// raise `FOUT1200`. Characters XML cannot hold are left for the JSON
+/// parser, which rejects them outside strings (Functions and Operators
+/// 3.1, section 17.5.4).
+fn json_text(href: &str, cx: &Cx<'_>, span: Span) -> R<String> {
+    if href.contains('#') {
+        return Err(cannot_read(href, "a URI with a fragment", span));
+    }
+    let uri = resolve(href, cx).map_err(|why| cannot_read(href, &why, span))?;
+    let documents =
+        cx.q.ctx
+            .documents
+            .as_deref()
+            .ok_or_else(|| cannot_read(href, "this query has no text resources", span))?;
+    let bytes = documents.resource_bytes(&uri).map_err(|mut e| {
+        e.span = span;
+        e
+    })?;
+    decode_json(&bytes).ok_or_else(|| {
+        DynamicError::w3c(
+            "FOUT1200",
+            format!("'{href}' is not UTF-8, UTF-16 or UTF-32 text"),
+            span,
+        )
+    })
+}
+
+fn decode_json(bytes: &[u8]) -> Option<String> {
+    fn wide(bytes: &[u8], size: usize, big: bool) -> Option<String> {
+        if bytes.len() % size != 0 {
+            return None;
+        }
+        if size == 2 {
+            let units = bytes.chunks(2).map(|c| {
+                if big {
+                    u16::from_be_bytes([c[0], c[1]])
+                } else {
+                    u16::from_le_bytes([c[0], c[1]])
+                }
+            });
+            return char::decode_utf16(units)
+                .collect::<Result<String, _>>()
+                .ok();
+        }
+        bytes
+            .chunks(4)
+            .map(|c| {
+                let b = [c[0], c[1], c[2], c[3]];
+                char::from_u32(if big {
+                    u32::from_be_bytes(b)
+                } else {
+                    u32::from_le_bytes(b)
+                })
+            })
+            .collect()
+    }
+    match bytes {
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8(rest.to_vec()).ok(),
+        [0, 0, 0xFE, 0xFF, rest @ ..] => wide(rest, 4, true),
+        [0xFF, 0xFE, 0, 0, rest @ ..] => wide(rest, 4, false),
+        [0xFE, 0xFF, rest @ ..] => wide(rest, 2, true),
+        [0xFF, 0xFE, rest @ ..] => wide(rest, 2, false),
+        [0, 0, 0, _, ..] => wide(bytes, 4, true),
+        [_, 0, 0, 0, ..] => wide(bytes, 4, false),
+        [0, _, 0, _, ..] => wide(bytes, 2, true),
+        [_, 0, _, 0, ..] => wide(bytes, 2, false),
+        _ => String::from_utf8(bytes.to_vec()).ok(),
+    }
+}
+
 fn xml_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
 }
@@ -150,6 +233,18 @@ fn xml_char(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::lines;
+
+    #[test]
+    fn json_encodings() {
+        use super::decode_json;
+        let d = |b: &[u8]| decode_json(b);
+        assert_eq!(d(b"[1]").as_deref(), Some("[1]"));
+        assert_eq!(d(b"\0[\x001\0]").as_deref(), Some("[1]"));
+        assert_eq!(d(b"[\x001\0]\0").as_deref(), Some("[1]"));
+        assert_eq!(d(b"\xFF\xFE[\0]\0").as_deref(), Some("[]"));
+        assert_eq!(d(b"[\0]").as_deref(), Some("[\0]"));
+        assert_eq!(d(b"[\"\xE9\"]"), None);
+    }
 
     #[test]
     fn line_breaks() {

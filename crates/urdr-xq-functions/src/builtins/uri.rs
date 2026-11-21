@@ -16,15 +16,34 @@ fn plausible(uri: &str) -> bool {
             ' ' | '<' | '>' | '"' | '{' | '}' | '|' | '\\' | '^' | '`'
         )
     }) && uri.matches('#').count() <= 1
-        && !uri.contains("%%")
+        && percent_escapes_valid(uri)
+        && (has_scheme(uri) || !first_segment_has_colon(uri))
+}
+
+/// Whether every `%` starts an escape of two hexadecimal digits.
+fn percent_escapes_valid(uri: &str) -> bool {
+    let b = uri.as_bytes();
+    b.iter().enumerate().all(|(i, &c)| {
+        c != b'%'
+            || (b.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit))
+    })
+}
+
+/// A relative reference whose first path segment holds a `:` would read
+/// as a scheme (RFC 3986, section 4.2), so it is not a valid reference.
+fn first_segment_has_colon(uri: &str) -> bool {
+    uri.split(['/', '?', '#'])
+        .next()
+        .is_some_and(|s| s.contains(':'))
 }
 
 /// Resolves `relative` against the absolute URI `base` (RFC 3986,
 /// section 5.2).
 ///
 /// # Errors
-/// `FORG0002` if either is not a valid URI, and `FORG0009` if `base` is
-/// relative.
+/// `FORG0002` if either is not a valid URI, or `base` is relative or has
+/// a fragment.
 pub fn resolve_uri(relative: &str, base: &str) -> XdmResult<String> {
     if !plausible(relative) {
         return Err(invalid("the relative reference", relative));
@@ -33,10 +52,12 @@ pub fn resolve_uri(relative: &str, base: &str) -> XdmResult<String> {
         return Err(invalid("the base", base));
     }
     resolve_reference(relative, base).ok_or_else(|| {
+        // A relative base is not a suitable base (Functions and Operators
+        // 3.1, section 5.1.1), like one with a fragment.
         if has_scheme(base) {
             XdmError::new("FORG0002", format!("the base URI '{base}' has a fragment"))
         } else {
-            XdmError::new("FORG0009", format!("the base URI '{base}' is not absolute"))
+            XdmError::new("FORG0002", format!("the base URI '{base}' is not absolute"))
         }
     })
 }
@@ -145,7 +166,16 @@ mod tests {
         ] {
             assert_eq!(resolve_uri(r, base).unwrap(), expected, "{r}");
         }
-        assert_eq!(resolve_uri("x", "rel").unwrap_err().code(), "FORG0009");
+        assert_eq!(resolve_uri("x", "rel").unwrap_err().code(), "FORG0002");
+        assert_eq!(
+            resolve_uri(":", "http://a/").unwrap_err().code(),
+            "FORG0002"
+        );
+        assert_eq!(
+            resolve_uri("%gg", "http://a/").unwrap_err().code(),
+            "FORG0002"
+        );
+        assert_eq!(resolve_uri("a%20b", "http://a/").unwrap(), "http://a/a%20b");
     }
 
     #[test]
