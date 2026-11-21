@@ -468,6 +468,17 @@ pub enum OpKind {
         /// `castable as` rather than `cast as`.
         castable: bool,
     },
+    /// `cast as xs:error` and `castable as xs:error`: `xs:error` is the
+    /// XSD 1.1 union type with no members, so no value can be cast to it;
+    /// only the empty sequence, with `?`, gives a result.
+    CastError {
+        /// The operand.
+        input: Box<Op>,
+        /// `xs:error?`: the empty sequence is allowed.
+        optional: bool,
+        /// `castable as` rather than `cast as`.
+        castable: bool,
+    },
     /// `switch (operand) case ... return ... default return ...`.
     Switch {
         /// The operand, atomized to at most one value.
@@ -726,6 +737,8 @@ pub enum FunctionRef {
     Focused(&'static urdr_xq_functions::BuiltinFunction, usize),
     /// The constructor function `xs:T#1`.
     Constructor(AtomicType),
+    /// `xs:error#1`, which accepts only the empty sequence.
+    ErrorConstructor,
     /// The constructor function of a built-in list type, by its item
     /// type: `xs:NMTOKENS#1` is `ListConstructor(NmToken)`.
     ListConstructor(AtomicType),
@@ -990,6 +1003,9 @@ pub enum ItemTest {
     AnyArray,
     /// `function(*)`
     AnyFunction,
+    /// `xs:error`, the XSD 1.1 union type with no members: no item has
+    /// it, so `xs:error?` holds only the empty sequence.
+    Error,
     /// `function(T1, ..., Tn) as R`: a function of that arity whose
     /// parameter types accept `T1` to `Tn` and whose result type is
     /// within `R` (XPath 3.1, section 2.5.6.2).
@@ -1029,6 +1045,35 @@ impl Occurrence {
             Self::OneOrMore => n >= 1,
         }
     }
+}
+
+/// `n` if the predicate `op` is `position() le n` or `position() lt
+/// n + 1` (or `<=`, `<`) with `n` an integer literal: it keeps the first
+/// `n` items, and every item after them fails it.
+#[must_use]
+pub fn position_limit(op: &Op) -> Option<usize> {
+    let (cmp, lhs, rhs) = match &op.kind {
+        OpKind::GeneralComparison { op, lhs, rhs } | OpKind::ValueComparison { op, lhs, rhs } => {
+            (*op, lhs, rhs)
+        }
+        _ => return None,
+    };
+    if lhs.kind != OpKind::Position {
+        return None;
+    }
+    let OpKind::Literal(v) = &rhs.kind else {
+        return None;
+    };
+    let urdr_xdm::Payload::Integer(i) = v.payload() else {
+        return None;
+    };
+    let k = i.to_i64()?;
+    let n = match cmp {
+        Comparison::Le => k,
+        Comparison::Lt => k.saturating_sub(1),
+        _ => return None,
+    };
+    Some(usize::try_from(n.max(0)).unwrap_or(usize::MAX))
 }
 
 impl OpKind {

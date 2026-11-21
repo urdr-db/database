@@ -944,6 +944,12 @@ impl Resources {
     /// Reading the context document needs read access to its collection,
     /// as before; other documents the user may not read are simply not
     /// available, and the function naming them raises `FODC0002`.
+    ///
+    /// With `best_first`, a full-text search whose hits the query uses
+    /// only through `(SCAN[P])[position() le N]` gets only its best few
+    /// hits, and only their documents are read (decision
+    /// `best-hits-first`); the caller runs the query again without it if
+    /// the query runs past them.
     pub(crate) fn prepare(
         &self,
         user: &str,
@@ -951,6 +957,7 @@ impl Resources {
         plan: Op,
         values: HashMap<VarName, AtomicValue>,
         memory: Option<usize>,
+        best_first: bool,
     ) -> Result<(Op, Available), EngineError> {
         let context = match context {
             Some(doc) => {
@@ -967,7 +974,7 @@ impl Resources {
             }
             None => None,
         };
-        let wanted = available::Plan::of(&plan, context.as_ref(), &values);
+        let wanted = available::Plan::of(&plan, context.as_ref(), &values, best_first);
         let mut out = Available {
             default: wanted.default.clone(),
             ..Available::default()

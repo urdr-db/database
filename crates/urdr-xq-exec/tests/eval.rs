@@ -217,6 +217,45 @@ fn evaluation_is_lazy() {
     assert_eq!(evaluate_to_sequence(&p, &ctx).unwrap().len(), 1);
     let calls = counting.calls.load(AtomicOrdering::Relaxed);
     assert!(calls < 100, "(//v)[2] made {calls} navigation calls");
+    // So does `[position() le N]`, after the N-th item, also when a
+    // filter before it drops most items.
+    for q in [
+        "(//v)[position() le 3]",
+        "(//v)[position() lt 4]",
+        "(//e[v = ('1', '2', '3')])[position() le 3]",
+    ] {
+        counting.calls.store(0, AtomicOrdering::Relaxed);
+        assert_eq!(
+            evaluate_to_sequence(&plan(q), &ctx).unwrap().len(),
+            3,
+            "{q}"
+        );
+        let calls = counting.calls.load(AtomicOrdering::Relaxed);
+        assert!(calls < 100, "{q} made {calls} navigation calls");
+    }
+}
+
+#[test]
+fn position_limits_keep_the_first_items_and_their_errors() {
+    let joined = |q: &str| -> String {
+        let seq = run(&format!("string-join(({q}) ! string(.), ' ')"), None).unwrap();
+        seq.iter()
+            .next()
+            .unwrap()
+            .as_atomic()
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(joined("(1 to 10)[position() le 3]"), "1 2 3");
+    assert_eq!(joined("(1 to 10)[position() lt 3]"), "1 2");
+    assert_eq!(joined("(1 to 10)[position() <= 0]"), "");
+    assert_eq!(joined("(1 to 2)[position() le 5]"), "1 2");
+    // Items after the last kept one are not evaluated...
+    assert_eq!(joined("(1, 2, error())[position() le 2]"), "1 2");
+    // ...but an error before it still is one.
+    assert!(run("(1, error(), 3)[position() le 2]", None).is_err());
 }
 
 // ---- axes against a reference walk ----

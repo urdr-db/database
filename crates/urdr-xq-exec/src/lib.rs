@@ -481,6 +481,18 @@ pub trait IndexResults: fmt::Debug + Send + Sync {
         let _ = id;
         None
     }
+
+    /// Called when the query has used every hit [`fulltext`](Self::fulltext)
+    /// gave for full-text scan `id` and asks for the next one, unless the
+    /// scan's `limit` option cut them first. A host that gave only the
+    /// best few hits learns that the query may need more: it can run the
+    /// query again with all of them. The evaluator stops pulling hits as
+    /// soon as the query has what it needs (`[position() le N]` stops
+    /// after `N` items), so a query that finds enough among the first few
+    /// never calls it. The default does nothing.
+    fn fulltext_ran_out(&self, id: usize) {
+        let _ = id;
+    }
 }
 
 /// The available documents and collections of the dynamic context, as the
