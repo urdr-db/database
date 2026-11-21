@@ -1,0 +1,118 @@
+// The workbench keeps each tab's results and plan, names tabs from their
+// query, renames them on double-click, clears history and messages, and
+// downloads JSON results as valid JSON (Studio after 0.1.0, ST-03).
+import { readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+import { PASSWORD } from "./server";
+
+async function login(page: Page) {
+  await page.goto("./");
+  await page.evaluate(() => {
+    localStorage.removeItem("urdr-studio.tabs");
+    localStorage.removeItem("urdr-studio.history");
+  });
+  await page.reload();
+  await page.getByLabel("Address").fill(`localhost:${process.env.URDR_PORT}`);
+  await page.getByLabel("User").fill("admin");
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+}
+
+async function type(page: Page, query: string) {
+  // Studio opens on Home; the rail's Query button opens the workbench.
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Query", exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "Query" });
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Delete");
+  await editor.pressSequentially(query);
+}
+
+const queryTabs = (page: Page) => page.getByRole("tablist", { name: "Queries" }).getByRole("tab");
+
+test("names tabs from their query until the user renames them", async ({ page }) => {
+  await login(page);
+  await type(page, "count((<a><b/><b/></a>)//b)");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page.locator(".result pre")).toHaveText(["2"]);
+  await expect(queryTabs(page).first().locator(".title")).toHaveText("count b");
+
+  // Double-click renames; the name then stays whatever runs.
+  await queryTabs(page).first().locator(".title").dblclick();
+  const input = page.getByRole("textbox", { name: "Tab name" });
+  await input.fill("Two bees");
+  await input.press("Enter");
+  await expect(queryTabs(page).first().locator(".title")).toHaveText("Two bees");
+  await type(page, "1 + 1");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page.locator(".result pre")).toHaveText(["2"]);
+  await expect(queryTabs(page).first().locator(".title")).toHaveText("Two bees");
+
+  // An empty name hands naming back to the query.
+  await queryTabs(page).first().locator(".title").dblclick();
+  await page.getByRole("textbox", { name: "Tab name" }).fill("");
+  await page.getByRole("textbox", { name: "Tab name" }).press("Enter");
+  await expect(queryTabs(page).first().locator(".title")).toHaveText("1 + 1");
+
+  // Escape keeps the old name.
+  await queryTabs(page).first().locator(".title").dblclick();
+  await page.getByRole("textbox", { name: "Tab name" }).fill("Not this");
+  await page.getByRole("textbox", { name: "Tab name" }).press("Escape");
+  await expect(queryTabs(page).first().locator(".title")).toHaveText("1 + 1");
+});
+
+test("keeps a tab's results and plan until the tab closes", async ({ page }) => {
+  await login(page);
+  await type(page, "(1, 2, 3) ! (. * 2)");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page.locator(".result pre")).toHaveText(["2", "4", "6"]);
+  await page.getByRole("button", { name: "Explain" }).click();
+  await expect(page.locator(".plan")).not.toBeEmpty();
+  await expect(page.getByText(/^Planned in/)).toBeVisible();
+  const plan = await page.locator(".plan").textContent();
+
+  // Explaining kept the results; running again keeps the plan.
+  await page.getByRole("tab", { name: "Results" }).click();
+  await expect(page.locator(".result pre")).toHaveText(["2", "4", "6"]);
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.getByRole("tab", { name: "Plan" }).click();
+  await expect(page.locator(".plan")).toHaveText(plan!);
+
+  // Another tab has its own; going back finds them again.
+  await page.getByRole("button", { name: "New query tab" }).click();
+  await expect(page.getByText("Run a query to see its results.")).toBeVisible();
+  await queryTabs(page).first().click();
+  await page.getByRole("tab", { name: "Results" }).click();
+  await expect(page.locator(".result pre")).toHaveText(["2", "4", "6"]);
+});
+
+test("clears the history and the messages", async ({ page }) => {
+  await login(page);
+  await type(page, "$nope");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page.getByRole("alert")).toContainText("XPST0008");
+  const history = page.getByRole("complementary", { name: "History" });
+  await expect(history.getByRole("button", { name: "$nope" })).toBeVisible();
+
+  await page.getByRole("tabpanel").getByRole("alert").waitFor();
+  await page.getByRole("button", { name: "Clear" }).last().click();
+  await expect(page.getByText("No messages.")).toBeVisible();
+
+  await history.getByRole("button", { name: "Clear" }).click();
+  await expect(history.getByText("Queries you run appear here.")).toBeVisible();
+  await page.reload();
+  await page.getByLabel("Password", { exact: true }).waitFor();
+  expect(await page.evaluate(() => localStorage.getItem("urdr-studio.history"))).toBeNull();
+});
+
+test("downloads several JSON items as one JSON array", async ({ page }) => {
+  await login(page);
+  await type(page, '(1, "two", map { "three": 3 })');
+  await page.getByRole("combobox", { name: "Output" }).selectOption("json");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page.locator(".result pre")).toHaveCount(3);
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download results" }).click()]);
+  const text = readFileSync((await download.path())!, "utf8");
+  expect(JSON.parse(text)).toEqual([1, "two", { three: 3 }]);
+});

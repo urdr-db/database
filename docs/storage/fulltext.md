@@ -64,8 +64,10 @@ increasing documents, as packing leaves them. Documents stored later get
 records of their own again.
 
 The build uses several threads (decision `parallel-builds`). The
-database's thread reads each document and finds its units; helper
-threads read the units' text, cut it into words and group them by term;
+database's thread reads each document as stored
+(`NodeStore::read_encoded`); helper threads decode it, find its units
+through a copy of the path summary (`PathIndex::table`), read the units'
+text, cut it into words and group them by term;
 the database's thread then writes each document's unit and stats
 records and merges its terms into the kept postings, in ID order, 16
 documents after reading it, waiting for its helper if need be. It does

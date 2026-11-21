@@ -2,14 +2,15 @@
 //! ([`FullTextIndex::build`]), reading their text on several threads
 //! (decision `parallel-builds`).
 //!
-//! The calling thread, which owns the database, finds each document's
-//! units and hands the document to helper threads. A helper reads the
-//! units' text, cuts it into words and groups them by term, which is
-//! most of the work and needs no storage. The calling thread takes the
-//! results back in document order, writes each document's records, and
-//! adds its postings to the kept postings exactly as reading it there
-//! would have. Meanwhile it reads the next documents, so reading and
-//! analyzing overlap.
+//! The calling thread, which owns the database, reads each document as
+//! stored and hands it to helper threads ([`Pipeline`]). A helper decodes
+//! it, finds its units through a copy of the path summary, reads their
+//! text, cuts it into words and groups them by term: all the work that
+//! needs no storage. The calling thread takes the results back in
+//! document order, writes each document's records, and adds its postings
+//! to the kept postings exactly as reading it there would have.
+//! Meanwhile it reads the next documents, so reading and analyzing
+//! overlap.
 //!
 //! A document is merged a fixed number of documents later
 //! ([`IN_FLIGHT`]), waiting for its helper if need be, never earlier.
@@ -18,13 +19,10 @@
 //! the index is the same, and a simulated run replays exactly. The
 //! documents in flight bound the memory the pipeline takes.
 
-use std::collections::{BTreeMap, HashMap};
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::collections::{HashMap, HashSet};
 
-use urdr_index::{PathIndex, Result};
+use urdr_index::pipeline::{self, BuildDoc, Pipeline, PipelineFailed};
+use urdr_index::{PathId, PathIndex, Result};
 use urdr_io::Fs;
 use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_txn::Txn;
@@ -40,13 +38,10 @@ use crate::shared;
 /// postings, roughly: the map's slot and the term's and buffer's headers.
 const BUILD_TERM_BYTES: usize = 96;
 
-/// Most threads a [`FullTextBuild`] uses by default, its own included.
-const MAX_BUILD_THREADS: usize = 8;
-
 /// Documents a [`FullTextBuild`] has taken but not yet merged, at most:
 /// document `n` is merged when document `n + IN_FLIGHT` is added, or at
 /// the end, whatever the number of threads.
-const IN_FLIGHT: u64 = 2 * MAX_BUILD_THREADS as u64;
+const IN_FLIGHT: usize = 2 * pipeline::MAX_PIPELINE_THREADS;
 
 /// Kept postings, by term.
 type TermMap = HashMap<String, Kept, foldhash::fast::RandomState>;
@@ -218,84 +213,11 @@ impl Grouper {
     }
 }
 
-/// A document for a helper: its place in the order of documents added,
-/// the document and the labels of its units.
-type Job = (u64, Arc<StoredDocument>, Vec<OrdPath>);
+/// Reads documents' words on helper threads.
+type Words = Pipeline<Grouper, BuildDoc, Result<DocWords>>;
 
-/// A helper's answer: the job's place and the document's words.
-type Done = (u64, Result<DocWords>);
-
-/// Helper threads of a build.
-struct Helpers {
-    /// Closed to stop them.
-    jobs: Option<Sender<Job>>,
-    done: Receiver<Done>,
-    threads: Vec<JoinHandle<()>>,
-}
-
-impl Helpers {
-    /// Starts up to `n` helpers; `None` if none would start.
-    fn start(index: &FullTextHandle, n: usize) -> Option<Self> {
-        let index = Arc::new(index.clone());
-        let (jobs, job_rx) = mpsc::channel::<Job>();
-        let job_rx = Arc::new(Mutex::new(job_rx));
-        let (done_tx, done) = mpsc::channel::<Done>();
-        let threads: Vec<JoinHandle<()>> = (0..n)
-            .filter_map(|_| {
-                let index = Arc::clone(&index);
-                let job_rx = Arc::clone(&job_rx);
-                let done_tx = done_tx.clone();
-                std::thread::Builder::new()
-                    .name("urdr-fulltext-build".into())
-                    .spawn(move || help(&index, &job_rx, &done_tx))
-                    .ok()
-            })
-            .collect();
-        if threads.is_empty() {
-            return None;
-        }
-        Some(Self {
-            jobs: Some(jobs),
-            done,
-            threads,
-        })
-    }
-}
-
-impl Drop for Helpers {
-    fn drop(&mut self) {
-        // Closing the channel ends each helper after its current document.
-        self.jobs = None;
-        for t in self.threads.drain(..) {
-            let _ = t.join();
-        }
-    }
-}
-
-/// A helper thread: reads the documents it is given until the build
-/// closes the channel or stops listening.
-fn help(index: &FullTextHandle, jobs: &Mutex<Receiver<Job>>, done: &Sender<Done>) {
-    let mut grouper = Grouper::default();
-    loop {
-        let job = match jobs.lock() {
-            Ok(rx) => rx.recv(),
-            Err(_) => return,
-        };
-        let Ok((n, doc, labels)) = job else {
-            return;
-        };
-        // A bug that panics fails the build instead of leaving it waiting
-        // for this document forever.
-        let words = catch_unwind(AssertUnwindSafe(|| grouper.read(index, &doc, &labels)))
-            .unwrap_or_else(|_| {
-                grouper = Grouper::default();
-                Err(corrupt("a full-text build thread failed"))
-            });
-        drop(doc);
-        if done.send((n, words)).is_err() {
-            return;
-        }
-    }
+fn helper_failed(e: PipelineFailed) -> urdr_index::IndexError {
+    corrupt(e.to_string())
 }
 
 /// Documents being added to a full-text index at once, from
@@ -325,17 +247,8 @@ pub struct FullTextBuild<'a, F: Fs + Clone> {
     /// About how much memory `terms` takes.
     bytes: usize,
     last_doc: Option<u64>,
-    /// The helpers, once started.
-    helpers: Option<Helpers>,
-    /// Documents taken, and how many of them are merged.
-    sent: u64,
-    merged: u64,
-    /// Documents read but not merged yet, by their place among those
-    /// taken.
-    waiting: BTreeMap<u64, Result<DocWords>>,
-    /// Groups words when no helper runs: documents are then read as they
-    /// come, and merged as late as with helpers.
-    grouper: Grouper,
+    /// Reads the documents' words, once the first is added.
+    words: Option<Words>,
 }
 
 impl<F: Fs + Clone> std::fmt::Debug for FullTextBuild<'_, F> {
@@ -344,7 +257,7 @@ impl<F: Fs + Clone> std::fmt::Debug for FullTextBuild<'_, F> {
             .field("threads", &self.threads)
             .field("terms", &self.terms.len())
             .field("bytes", &self.bytes)
-            .field("in_flight", &(self.sent - self.merged))
+            .field("in_flight", &self.words.as_ref().map_or(0, Words::pending))
             .finish_non_exhaustive()
     }
 }
@@ -359,17 +272,11 @@ impl<'a, F: Fs + Clone> FullTextBuild<'a, F> {
             fulltext,
             index,
             memory,
-            threads: std::thread::available_parallelism()
-                .map_or(1, |n| n.get())
-                .min(MAX_BUILD_THREADS),
+            threads: pipeline::default_threads(),
             terms: TermMap::default(),
             bytes: 0,
             last_doc: None,
-            helpers: None,
-            sent: 0,
-            merged: 0,
-            waiting: BTreeMap::new(),
-            grouper: Grouper::default(),
+            words: None,
         }
     }
 
@@ -382,7 +289,12 @@ impl<'a, F: Fs + Clone> FullTextBuild<'a, F> {
         self
     }
 
-    /// Adds the units of `doc`, in `txn`.
+    /// Adds the units of `doc`, in `txn`: a decoded document, or one as
+    /// stored with its name table, which a helper thread decodes.
+    ///
+    /// The paths of the documents' nodes are found in the path summary as
+    /// it was at the first call, so every document must have been stored
+    /// before it, as those of a snapshot taken earlier have.
     ///
     /// # Errors
     /// A document whose ID is not above every one added before, or
@@ -392,8 +304,9 @@ impl<'a, F: Fs + Clone> FullTextBuild<'a, F> {
         &mut self,
         txn: &Txn<F>,
         paths: &PathIndex<F>,
-        doc: Arc<StoredDocument>,
+        doc: impl Into<BuildDoc>,
     ) -> Result<()> {
+        let doc = doc.into();
         let id = doc.doc_id();
         if self.last_doc.is_some_and(|d| d >= id) {
             return Err(corrupt("documents added to a full-text build out of order"));
@@ -402,48 +315,44 @@ impl<'a, F: Fs + Clone> FullTextBuild<'a, F> {
             return Err(corrupt("document ID too large"));
         }
         self.last_doc = Some(id);
-        let labels = paths.nodes_matching(&doc, &self.index.def().units).await?;
-        if self.helpers.is_none() && self.threads > 1 {
-            self.helpers = Helpers::start(self.index, self.threads - 1);
-        }
-        let n = self.sent;
-        match &self.helpers {
-            Some(helpers) => {
-                let sent = helpers
-                    .jobs
-                    .as_ref()
-                    .is_some_and(|jobs| jobs.send((n, doc, labels)).is_ok());
-                if !sent {
-                    return Err(corrupt("the full-text build threads stopped"));
-                }
-            }
-            None => {
-                let words = self.grouper.read(self.index, &doc, &labels);
-                self.waiting.insert(n, words);
-            }
-        }
-        self.sent += 1;
-        while self.sent - self.merged > IN_FLIGHT {
-            self.merge_next(txn).await?;
+        let words = match &mut self.words {
+            Some(w) => w,
+            None => self.words.insert(self.start(paths)),
+        };
+        let done = words.push(doc).map_err(helper_failed)?;
+        if let Some(words) = done {
+            self.apply(txn, words?).await?;
         }
         Ok(())
     }
 
-    /// Merges the earliest document not merged yet, waiting for the
-    /// helpers to read it if need be.
-    async fn merge_next(&mut self, txn: &Txn<F>) -> Result<()> {
-        let n = self.merged;
-        let words = loop {
-            if let Some(words) = self.waiting.remove(&n) {
-                break words;
-            }
-            let stopped = || corrupt("the full-text build threads stopped");
-            let helpers = self.helpers.as_ref().ok_or_else(stopped)?;
-            let (k, words) = helpers.done.recv().map_err(|_| stopped())?;
-            self.waiting.insert(k, words);
-        };
-        self.merged += 1;
-        self.apply(txn, words?).await
+    /// The pipeline reading the documents' words: decoding each, finding
+    /// its units and grouping their words.
+    fn start(&self, paths: &PathIndex<F>) -> Words {
+        let table = paths.table();
+        let units: HashSet<PathId> = self
+            .index
+            .def()
+            .units
+            .iter()
+            .flat_map(|steps| paths.match_paths(steps))
+            .collect();
+        let index = self.index.clone();
+        Pipeline::new(
+            self.threads,
+            IN_FLIGHT,
+            "urdr-fulltext-build",
+            move |grouper: &mut Grouper, doc: BuildDoc| {
+                let doc = doc.decode()?;
+                let labels: Vec<OrdPath> = table
+                    .postings_of(&doc)?
+                    .into_iter()
+                    .filter(|(p, _)| units.contains(p))
+                    .map(|(_, l)| l)
+                    .collect();
+                grouper.read(&index, &doc, &labels)
+            },
+        )
     }
 
     /// Writes one document's records and merges its words into the kept
@@ -499,10 +408,12 @@ impl<'a, F: Fs + Clone> FullTextBuild<'a, F> {
     /// # Errors
     /// Storage errors, or an error in reading a document.
     pub async fn finish(mut self, txn: &Txn<F>) -> Result<()> {
-        while self.merged < self.sent {
-            self.merge_next(txn).await?;
+        if let Some(mut words) = self.words.take() {
+            while words.pending() > 0 {
+                let done = words.take_next().map_err(helper_failed)?;
+                self.apply(txn, done?).await?;
+            }
         }
-        self.helpers = None;
         self.write(txn).await
     }
 

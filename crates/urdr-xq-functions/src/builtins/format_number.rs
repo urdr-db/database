@@ -40,6 +40,10 @@ pub struct DecimalFormat {
     pub digit: char,
     /// `pattern-separator`.
     pub pattern_separator: char,
+    /// Whether a picture may have an exponent, as from version 3.1. Without
+    /// it the exponent separator is an ordinary passive character, as in
+    /// 3.0, so `9.99e9` is an invalid picture (`FODF1310`).
+    pub exponents: bool,
 }
 
 impl Default for DecimalFormat {
@@ -56,6 +60,7 @@ impl Default for DecimalFormat {
             zero_digit: '0',
             digit: '#',
             pattern_separator: ';',
+            exponents: true,
         }
     }
 }
@@ -152,7 +157,8 @@ fn analyse(picture: &[char], f: &DecimalFormat) -> XdmResult<SubPicture> {
     let mut active: Vec<bool> = picture.iter().map(|c| f.is_active(*c)).collect();
     let mut exponent_at = None;
     for i in 0..picture.len() {
-        if picture[i] == f.exponent_separator
+        if f.exponents
+            && picture[i] == f.exponent_separator
             && !active[i]
             && active[..i].iter().any(|a| *a)
             && picture.get(i + 1).is_some_and(|c| f.is_active(*c))

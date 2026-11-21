@@ -397,6 +397,7 @@ pub fn run_xslt_catalog(
             .map(|c| {
                 if options.budget.is_some_and(|b| started.elapsed() > b) {
                     return CaseResult {
+                        spec: None,
                         name: c.name.clone(),
                         outcome: Outcome::Error("the time budget of the run was spent".into()),
                     };
@@ -408,6 +409,7 @@ pub fn run_xslt_catalog(
                     eprintln!("slow: {} took {:.1} s", c.name, took.as_secs_f64());
                 }
                 CaseResult {
+                    spec: None,
                     name: c.name.clone(),
                     outcome,
                 }
