@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+foldhash = "0.2.0"
 unicode-segmentation = "1.13.3"
 urdr-collation = { path = "../urdr-collation" }
 urdr-index = { path = "../urdr-index" }
