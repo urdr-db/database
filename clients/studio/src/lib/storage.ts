@@ -71,3 +71,10 @@ export function pushHistory(query: string): string[] {
   localStorage.setItem(HISTORY, JSON.stringify(h));
   return changed(h);
 }
+
+/** Forgets one query in the history and returns the new history. */
+export function removeHistory(query: string): string[] {
+  const h = loadHistory().filter((q) => q !== query);
+  localStorage.setItem(HISTORY, JSON.stringify(h));
+  return changed(h);
+}

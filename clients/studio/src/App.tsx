@@ -138,7 +138,16 @@ export function App() {
         </div>
         {browsed && (
           <div className="page" hidden={page !== "browse"}>
-            <Browse client={session.client} perms={perms} onQuery={openQuery} goto={goto} />
+            <Browse
+              client={session.client}
+              perms={perms}
+              onQuery={openQuery}
+              onContext={(context) => {
+                setOpen((o) => ({ context, n: (o?.n ?? 0) + 1 }));
+                setPage("query");
+              }}
+              goto={goto}
+            />
           </div>
         )}
         {page === "admin" && (

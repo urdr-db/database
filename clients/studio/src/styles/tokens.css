@@ -23,6 +23,8 @@
   --ok: #0f6b55;
   --glass: rgba(255, 255, 255, 0.72);
   --glass-line: rgba(255, 255, 255, 0.7);
+  /* What floats (menus, drop-downs, popovers, dialogs): a shadow, no border. */
+  --float: inset 0 1px 0 var(--glass-line), 0 12px 32px rgba(8, 28, 22, 0.18), 0 2px 6px rgba(8, 28, 22, 0.08);
 
   --kw: #7a3e9d;
   --fn: #1f5fad;
@@ -69,6 +71,7 @@
   --ok: #4cc9a4;
   --glass: rgba(22, 34, 29, 0.72);
   --glass-line: rgba(255, 255, 255, 0.05);
+  --float: inset 0 1px 0 var(--glass-line), 0 12px 32px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
 
   --kw: #cfa6ee;
   --fn: #86b7f2;
