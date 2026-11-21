@@ -28,3 +28,12 @@ gives the right answer, only more slowly.
 
 At 100 MB in the comparison, `path` p99 went from about 10 to 4.5 ms and
 `fetch` from about 9.7 to 4.0 ms.
+
+Updated on 21 Nov 2026 by the maintainer: calls of functions the query
+declares no longer turn partial reads off. Their bodies are part of the
+query plan, so the same check runs over them, and a body that steps up,
+sideways or to the root still turns partial reads off for the whole
+query. A call of an external function, whose body the plan does not
+show, still does. In the comparison's phrase lookup, which declares a
+helper function to strip punctuation, the slowest phrase went from
+2.5 s to 0.33 s.

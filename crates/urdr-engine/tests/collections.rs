@@ -447,6 +447,28 @@ fn lookups_that_stay_inside_their_hits_give_whole_answers() {
         ),
         "1"
     );
+    // Through declared functions: one whose body stays inside the hit
+    // reads it in part; one whose body steps up to the parent, also by
+    // way of another function, gets the whole document.
+    assert_eq!(
+        one(
+            &a,
+            "declare namespace d = 'urn:d'; \
+             declare function local:lemma($e) { $e/d:lemma/string() }; \
+             collection('dict/dict')//d:entry[@search = 'zebra'] ! local:lemma(.)"
+        ),
+        "zebra"
+    );
+    assert_eq!(
+        one(
+            &a,
+            "declare namespace d = 'urn:d'; \
+             declare function local:siblings($e) { local:up($e)/d:entry/@search/string() }; \
+             declare function local:up($e) { $e/.. }; \
+             string-join(collection('dict/dict')//d:entry[@search = 'zebra'] ! local:siblings(.), ',')"
+        ),
+        "zebra,zeď"
+    );
     assert_eq!(
         run(
             &a,

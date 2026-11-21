@@ -133,12 +133,13 @@ collection, reads only the documents with hits, and hands the evaluator
 the found nodes through `IndexResults::scan_source` (decision
 `collection-reads`). When every axis step in the query goes down
 (child, descendant, attribute, self), and the query has no `/` root
-expression, no function items or user functions, and no call of a
-function that reaches the root, the ancestors or the whole document
-(`fn:root`, `fn:id`, `fn:lang`, `fn:path` and a few more), a document
-read only for scan hits is read in part: each hit's subtree and its
-ancestors with their attributes (`NodeStore::read_partial`, decision
-`partial-reads`). A call that is not the start of such a scan, such as
+expression, no function items, no call of an external function, and no
+call of a function that reaches the root, the ancestors or the whole
+document (`fn:root`, `fn:id`, `fn:lang`, `fn:path` and a few more), a
+document read only for scan hits is read in part: each hit's subtree
+and its ancestors with their attributes (`NodeStore::read_partial`,
+decision `partial-reads`). The bodies of the functions the query
+declares are part of its plan, so the same check covers them. A call that is not the start of such a scan, such as
 `count(collection("dictdb/dict"))`, needs its documents whole: the
 engine reads them all before the query, and refuses with `urdr:LIMT0001`
 if they would not fit in the query's memory limit. `document_calls`

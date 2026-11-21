@@ -35,8 +35,9 @@ use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_xdm::{AtomicValue, NodeHandle, NodeKey, TreeId, TreeSource};
 use urdr_xq_exec::{AvailableDocuments, DynamicError, IndexResults};
 use urdr_xq_plan::{
-    Axis, DocumentCall, IndexPath, KeyKind, Op, OpKind, ScanRef, ValueTest, VarName, any_operator,
-    document_calls, fulltext_scans, index_scans, operand_fits, range_scans, use_range_indexes,
+    Axis, DocumentCall, IndexPath, KeyKind, Op, OpKind, ScanRef, UserFunction, ValueTest, VarName,
+    any_operator, document_calls, fulltext_scans, index_scans, operand_fits, range_scans,
+    use_range_indexes,
 };
 
 use crate::error::{EngineError, ErrorCode};
@@ -105,12 +106,21 @@ const LEAVES_SUBTREE: &[&str] = &[
 /// their subtrees and their ancestors' names and namespaces, so that a
 /// document read only for scan hits may be read in part (decision
 /// `partial-reads`). Deliberately strict: every axis step anywhere in the
-/// query goes down (child, descendant, attribute, self), there is no `/`
-/// root expression, no call of a function that reaches the root, the
-/// ancestors or the whole document, and no function item or user
-/// function, whose bodies could do any of that out of sight.
+/// query, the bodies of the functions it declares included, goes down
+/// (child, descendant, attribute, self), there is no `/` root expression,
+/// no call of a function that reaches the root, the ancestors or the
+/// whole document, no call of a declared function without a body (an
+/// external one), and no function item, whose body could do any of that
+/// out of sight.
 pub(crate) fn stays_inside_hits(plan: &Op) -> bool {
     const FN: &str = "http://www.w3.org/2005/xpath-functions";
+    // The bodies of the declared functions are part of the plan, so the
+    // check below goes through them too: a call of one stays inside when
+    // its body does.
+    let declared: &[UserFunction] = match &plan.kind {
+        OpKind::Program { functions, .. } => functions,
+        _ => &[],
+    };
     !any_operator(plan, &|op| match &op.kind {
         OpKind::AxisStep { axis, .. } => !matches!(
             axis,
@@ -120,8 +130,10 @@ pub(crate) fn stays_inside_hits(plan: &Op) -> bool {
                 | Axis::SelfAxis
                 | Axis::DescendantOrSelf
         ),
+        OpKind::UserCall { function, .. } => {
+            declared.get(*function).is_none_or(|f| f.body.is_none())
+        }
         OpKind::Root
-        | OpKind::UserCall { .. }
         | OpKind::FunctionRef(_)
         | OpKind::InlineFunction(_)
         | OpKind::DynamicCall { .. }
@@ -1344,6 +1356,47 @@ mod tests {
     use urdr_index::{Posting, ValueHit};
 
     type Hit = (ValueHit, Option<String>);
+
+    /// Calls of declared functions keep partial reads on when every
+    /// declared function's body stays inside the hits too.
+    #[test]
+    fn declared_functions_stay_inside_when_their_bodies_do() {
+        let inside = |q: &str| stays_inside_hits(&crate::keys::compile(q).unwrap());
+        let hits = "collection('d/c')//e[@a = 'x']";
+        assert!(inside(hits));
+        // The phrase lookup's helper, and a recursive function going down.
+        assert!(inside(&format!(
+            "declare function local:words($s as xs:string?) as xs:string {{ \
+             normalize-space(replace($s, '[^\\p{{L}}\\p{{N}}]+', ' ')) }}; \
+             {hits}[some $t in text() satisfies local:words($t) = 'x']"
+        )));
+        assert!(inside(&format!(
+            "declare function local:down($n, $k) {{ \
+             if ($k = 0) then $n else local:down($n/*, $k - 1) }}; {hits} ! local:down(., 2)"
+        )));
+        // A body that goes up, sideways or to the root, also through
+        // another function, and one that is declared but not called.
+        for body in [
+            "$n/..",
+            "$n/ancestor::*",
+            "$n/following-sibling::*",
+            "root($n)",
+        ] {
+            let q = format!("declare function local:f($n) {{ {body} }}; {hits} ! local:f(.)");
+            assert!(!inside(&q), "{q}");
+        }
+        assert!(!inside(&format!(
+            "declare function local:f($n) {{ local:other($n) }}; \
+             declare function local:other($n) {{ $n/preceding::* }}; {hits} ! local:f(.)"
+        )));
+        assert!(!inside(&format!(
+            "declare function local:up($n) {{ $n/.. }}; {hits}"
+        )));
+        // A function item still turns partial reads off.
+        assert!(!inside(&format!(
+            "declare function local:f($n) {{ $n }}; {hits} ! local:f#1(.)"
+        )));
+    }
 
     /// `keep_top` gives the first `n` of sorting every hit, whichever order
     /// the hits come in: the index's folded order, its reverse, or none.
