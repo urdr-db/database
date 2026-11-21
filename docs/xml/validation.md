@@ -17,9 +17,12 @@ object that validated nodes will link to (decision `type-annotations`).
 What it reads so far, which is what the QT3 `atomic` schema needs:
 
 - global and local element declarations (`name`, `ref`, `type`, an inline
-  complex type, `form`, `minOccurs`, `maxOccurs`, `nillable`);
+  simple or complex type, `form`, `minOccurs`, `maxOccurs`, `nillable`);
 - global and local attribute declarations and uses (`name`, `ref`, `type`,
-  `form`, `use`), and the four built-in `xsi:` attributes;
+  an inline simple type, `form`, `use`), and the four built-in `xsi:`
+  attributes;
+- named and anonymous simple types (SA-02): restrictions with every facet
+  but `xs:assertion`, lists and unions, `final` and `finalDefault`;
 - named and anonymous complex types with `xs:sequence`, `xs:choice` and
   `xs:all` (nested), `mixed`, and simple content extending a simple type;
 - the built-in types, including the list types `xs:NMTOKENS`,
@@ -30,8 +33,8 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   `vc:typeAvailable`, `vc:typeUnavailable`, `vc:facetAvailable`,
   `vc:facetUnavailable`), as an XSD 1.1 processor.
 
-Abstract complex types are read too. Everything else (`xs:simpleType`,
-`xs:include` and `xs:import`, model groups and attribute groups,
+Abstract complex types are read too. Everything else (`xs:assertion`,
+restrictions of `xs:NOTATION`, `xs:include` and `xs:import`, model groups and attribute groups,
 wildcards, `xs:complexContent`, default and fixed values, substitution
 groups, abstract elements, `targetNamespace` on local declarations,
 assertions, identity constraints and the rest) gives `SchemaErrorKind::Unsupported`, never a schema that
@@ -55,6 +58,24 @@ other than the document's target, XSD or XSI namespace needs an
 Global components are built in document order, so a schema with several
 problems always reports the same one.
 
+A simple type's restriction is checked against its base type (XSD 1.1
+Part 2, section 4.3): each facet must apply to the base type's variety and
+primitive type (`cos-applicable-facets`), have a value of the right kind
+(an enumeration value or a bound must be a value of the base type), and
+narrow what the base allows, not widen it (`maxLength-valid-restriction`,
+`whiteSpace-valid-restriction` and the like), including the bounds the
+built-in integer types have and the facets a base type marks `fixed`.
+The facets of one type must agree with each other (`minLength` at most
+`maxLength`, the lower bound below the upper one, `fractionDigits` at most
+`totalDigits`). A list's item type may be atomic or a union without lists
+(`cos-st-restricts.2.1`); no user-defined type may derive directly from
+`xs:anySimpleType` or `xs:anyAtomicType`, and `final` forbids the
+derivations it names. Patterns are compiled in XML Schema's own dialect
+of regular expressions (`urdr_xsd_regex::Regex::xsd`): no anchors, a
+pattern matches the whole value, block names the processor does not know
+match every character (as XSD 1.1 allows), and an unescaped `-` cannot
+end a range.
+
 ## XSD: validating documents (SA-03, first part)
 
 `xsd::validate` checks a document (or an element) against a schema,
@@ -70,17 +91,29 @@ What it checks so far:
 
 - content models: sequences, choices and all groups with their
   occurrence ranges, text in element-only content, empty content;
-- values of the built-in atomic and list types, in elements, simple
+- values of built-in and user-defined simple types, in elements, simple
   content and attributes, with QNames resolved against the element's
-  namespaces;
+  namespaces: the type's whitespace facet first, then its lexical space,
+  then its facets (`cvc-pattern-valid`, `cvc-enumeration-valid`,
+  `cvc-maxLength-valid`, ...); a list item by item and then as a whole; a
+  union by its first member type that accepts the value, whose whitespace
+  facet also gives the string the union's own facets see;
 - attributes: undeclared ones and missing required ones;
 - `xsi:nil`, and abstract types;
-- IDs and IDREFs, the XSD 1.1 way: an ID belongs to the element that
-  holds it as an attribute or child, so one element may repeat an ID, two
-  may not; every IDREF must name an ID;
+- IDs and IDREFs, the XSD 1.1 way: every value of a type derived from
+  `xs:ID` or `xs:IDREF` counts, also inside lists and unions; an ID belongs
+  to the element that holds it as an attribute or child (an ID in the
+  document element's own content belongs to none), so one element may
+  repeat an ID, two may not; every IDREF must name an ID;
 - content of `xs:anyType`, validated laxly: elements and attributes with a
   global declaration are validated against it, the rest is `xs:anyType`
   and `xs:untypedAtomic`.
+
+Atomic values in a typed value carry the nearest built-in type of the
+type that accepted them (`xs:token` for a restriction of `xs:token`); the
+node's type annotation links to the user-defined type itself. Values
+linking to their user-defined type too (decision `user-type-values`) come
+in the next part of SA-02.
 
 Typed values follow the data model: element-only content has none
 (`typed_value` gives `None`, and atomizing it is `FOTY0012`), mixed and

@@ -1,0 +1,128 @@
+//! Checking a string against a simple type (XSD 1.1 Part 2, section 4.1.4,
+//! String Valid), shared by the validator and by the reader, which checks
+//! facet values such as enumerations against the base type.
+
+use std::sync::Arc;
+
+use urdr_xdm::{AtomicType, AtomicValue, NodeHandle};
+use urdr_xsd_types::PrefixResolver;
+use urdr_xsd_types::restriction::WhiteSpace;
+
+use super::components::{Schema, TypeKind, TypeRef, Variety};
+
+/// Resolves prefixes in QName values with an element's in-scope namespaces.
+pub(super) struct Scope(pub(super) Vec<(Arc<str>, Arc<str>)>);
+
+impl Scope {
+    pub(super) fn of(element: &NodeHandle) -> Self {
+        Self(element.tree().in_scope_namespaces(element.key()))
+    }
+}
+
+impl PrefixResolver for Scope {
+    fn resolve(&self, prefix: &str) -> Option<String> {
+        match self.0.iter().find(|(p, _)| &**p == prefix) {
+            Some((_, uri)) => Some(uri.to_string()),
+            None if prefix.is_empty() => Some(String::new()),
+            None => None,
+        }
+    }
+}
+
+/// Why a string is not a valid value: the rule broken and a message.
+pub(super) type Invalid = (&'static str, String);
+
+/// The typed value of `text` as a value of `t`, or why it is not one.
+/// Values carry the nearest built-in type of the type that accepted them.
+pub(super) fn value(
+    schema: &Schema,
+    t: TypeRef,
+    text: &str,
+    prefixes: &dyn PrefixResolver,
+) -> Result<Vec<AtomicValue>, Invalid> {
+    normalized_value(schema, t, text, prefixes).map(|(_, v)| v)
+}
+
+/// [`value`], with `text` after the whitespace facet of the type that
+/// accepted it (for a union, of the member type).
+fn normalized_value(
+    schema: &Schema,
+    t: TypeRef,
+    text: &str,
+    prefixes: &dyn PrefixResolver,
+) -> Result<(String, Vec<AtomicValue>), Invalid> {
+    match t {
+        TypeRef::AnySimpleType | TypeRef::AnyType => {
+            Ok((text.to_owned(), vec![AtomicValue::untyped(text)]))
+        }
+        // Any string is in the lexical space of xs:anyAtomicType, the union
+        // of the primitive types' lexical spaces.
+        TypeRef::Builtin(AtomicType::AnyAtomicType) => {
+            Ok((text.to_owned(), vec![AtomicValue::untyped(text)]))
+        }
+        TypeRef::Builtin(a) => {
+            let lexical = WhiteSpace::of(a).apply(text).into_owned();
+            let v = atomic(a, &lexical, prefixes)?;
+            Ok((lexical, vec![v]))
+        }
+        TypeRef::Defined(id) => {
+            let TypeKind::Simple(st) = &schema.type_def(id).kind else {
+                return Ok((text.to_owned(), Vec::new()));
+            };
+            let (lexical, values) = match &st.variety {
+                Variety::Atomic(a) => {
+                    let ws = st.facets.white_space.unwrap_or_else(|| WhiteSpace::of(*a));
+                    let lexical = ws.apply(text).into_owned();
+                    let v = atomic(*a, &lexical, prefixes)?;
+                    (lexical, vec![v])
+                }
+                Variety::List(item) => {
+                    let lexical = urdr_xsd_types::collapse(text).into_owned();
+                    let mut values = Vec::new();
+                    for part in lexical.split(' ').filter(|p| !p.is_empty()) {
+                        values.extend(value(schema, *item, part, prefixes)?);
+                    }
+                    (lexical, values)
+                }
+                Variety::Union(members) => members
+                    .iter()
+                    .find_map(|m| normalized_value(schema, *m, text, prefixes).ok())
+                    .ok_or_else(|| {
+                        (
+                            "cvc-datatype-valid.1.2.3",
+                            format!("'{text}' is not a value of any member of the union"),
+                        )
+                    })?,
+            };
+            let list = matches!(st.variety, Variety::List(_));
+            st.facets
+                .check(&lexical, &values, list)
+                .map_err(|rule| (rule, format!("'{lexical}' breaks a facet ({rule})")))?;
+            Ok((lexical, values))
+        }
+    }
+}
+
+fn atomic(
+    a: AtomicType,
+    text: &str,
+    prefixes: &dyn PrefixResolver,
+) -> Result<AtomicValue, Invalid> {
+    urdr_xsd_types::parse(a, text, prefixes).map_err(|e| ("cvc-datatype-valid.1", e.to_string()))
+}
+
+/// The nearest built-in atomic type of an atomic type, `None` for list and
+/// union types.
+pub(super) fn builtin(schema: &Schema, t: TypeRef) -> Option<AtomicType> {
+    match t {
+        TypeRef::Builtin(a) => Some(a),
+        TypeRef::Defined(id) => match &schema.type_def(id).kind {
+            TypeKind::Simple(st) => match st.variety {
+                Variety::Atomic(a) => Some(a),
+                _ => None,
+            },
+            TypeKind::Complex(_) => None,
+        },
+        TypeRef::AnyType | TypeRef::AnySimpleType => None,
+    }
+}
