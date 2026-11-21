@@ -40,6 +40,7 @@ use urdr_xdm::{NodeKey, TreeSource};
 use crate::analysis::{ANALYZER_VERSION, AnalysisConfig, Analyzer, Language};
 use crate::build::FullTextBuild;
 use crate::def::{FullTextDef, corrupt};
+use crate::postings::{Postings, UnitKey, phrases};
 use crate::shared;
 use crate::unit::{Langs, NameLists, Out, UnitText, Words};
 
@@ -531,9 +532,6 @@ fn collapse_whitespace(text: &str) -> (String, Vec<usize>) {
     (out, at)
 }
 
-/// A unit: document and the unit's number in it (its place in document
-/// order among the document's units).
-type UnitKey = (u64, u32);
 /// The units one part of a query matches, each with how often each leaf
 /// (word, phrase or prefix) occurs in it.
 type Matches = BTreeMap<UnitKey, Vec<(usize, u32)>>;
@@ -913,11 +911,9 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         Ok(out)
     }
 
-    /// Decodes postings records into `out`: unit → positions.
-    fn decode_postings(
-        records: &[(Vec<u8>, Vec<u8>)],
-        out: &mut BTreeMap<UnitKey, Vec<u32>>,
-    ) -> Result<()> {
+    /// Decodes postings records into `out`.
+    fn decode_postings(records: &[(Vec<u8>, Vec<u8>)], out: &mut Postings) -> Result<()> {
+        let mut ps = Vec::new();
         for (k, v) in records {
             let (_, rest) = read_doc(k)?;
             let (_, rest) = split_term(rest)?;
@@ -929,7 +925,7 @@ impl<F: Fs + Clone> FullTextIndex<F> {
                 unit += varint(v, &mut at)?;
                 let n = varint(v, &mut at)?;
                 let unit32 = u32::try_from(unit).map_err(|_| corrupt("bad unit number"))?;
-                let ps = out.entry((doc, unit32)).or_default();
+                ps.clear();
                 let mut p = 0u32;
                 for _ in 0..n {
                     p = p
@@ -937,18 +933,16 @@ impl<F: Fs + Clone> FullTextIndex<F> {
                         .ok_or_else(|| corrupt("full-text position overflows"))?;
                     ps.push(p);
                 }
+                out.push((doc, unit32), &ps);
             }
         }
         Ok(())
     }
 
-    /// Decodes shared records into `out`: unit → positions.
-    fn decode_shared(
-        records: &[(Vec<u8>, Vec<u8>)],
-        out: &mut BTreeMap<UnitKey, Vec<u32>>,
-    ) -> Result<()> {
+    /// Decodes shared records into `out`.
+    fn decode_shared(records: &[(Vec<u8>, Vec<u8>)], out: &mut Postings) -> Result<()> {
         for (_, v) in records {
-            shared::decode(v, |d, u, ps| out.entry((d, u)).or_default().extend(ps))?;
+            shared::decode_each(v, |d, u, ps| out.push((d, u), ps))?;
         }
         Ok(())
     }
@@ -1025,7 +1019,7 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             let term = k[..k.len() - after.len()].to_vec();
             let own = self.post.prefix(&self.db, txn.snapshot(), &term).await?;
             let old = self.shared.prefix(&self.db, txn.snapshot(), &term).await?;
-            let mut all: BTreeMap<UnitKey, Vec<u32>> = BTreeMap::new();
+            let mut all = Postings::new();
             Self::decode_postings(&own, &mut all)?;
             Self::decode_shared(&old, &mut all)?;
             for (k, _) in &own {
@@ -1034,8 +1028,11 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             for (k, _) in &old {
                 self.shared.delete(txn, k).await?;
             }
-            let postings: Vec<shared::Posting> =
-                all.into_iter().map(|((d, u), ps)| (d, u, ps)).collect();
+            let postings: Vec<shared::Posting> = all
+                .finish()
+                .iter()
+                .map(|((d, u), ps)| (d, u, ps.to_vec()))
+                .collect();
             for (k, v) in shared::encode(&term, &postings) {
                 self.shared.put(txn, &k, &v).await?;
             }
@@ -1054,25 +1051,25 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         snapshot: &Snapshot,
         index: &FullTextHandle,
         term: &str,
-    ) -> Result<BTreeMap<UnitKey, Vec<u32>>> {
+    ) -> Result<Postings> {
         let prefix = term_key(index.id, term);
         let records = self.post.prefix(&self.db, snapshot, &prefix).await?;
-        let mut out = BTreeMap::new();
+        let mut out = Postings::new();
         Self::decode_postings(&records, &mut out)?;
         let records = self.shared.prefix(&self.db, snapshot, &prefix).await?;
         Self::decode_shared(&records, &mut out)?;
-        Ok(out)
+        Ok(out.finish())
     }
 
-    /// Every unit containing a word that starts with `prefix`, with how
-    /// often such words occur in it.
+    /// Adds to `out` every unit containing a word that starts with
+    /// `prefix`, with the positions of those words, not yet in order.
     async fn prefix_postings(
         &self,
         snapshot: &Snapshot,
         index: &FullTextHandle,
         prefix: &str,
         terms: &mut HashSet<Vec<u8>>,
-        out: &mut BTreeMap<UnitKey, Vec<u32>>,
+        out: &mut Postings,
     ) -> Result<()> {
         let mut from = post_id(index.id);
         put_escaped(&mut from, prefix.as_bytes());
@@ -1113,15 +1110,13 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             out.terms.insert(t, p);
         }
         for (text, forms) in needed.prefixes {
-            let mut found = BTreeMap::new();
+            let mut found = Postings::new();
             let mut terms = HashSet::new();
             for p in forms {
-                let mut one = BTreeMap::new();
-                self.prefix_postings(snapshot, index, &p, &mut terms, &mut one)
+                self.prefix_postings(snapshot, index, &p, &mut terms, &mut found)
                     .await?;
-                merge_positions(&mut found, one);
             }
-            out.prefixes.insert(text, found);
+            out.prefixes.insert(text, found.finish());
         }
         Ok(out)
     }
@@ -1211,14 +1206,16 @@ impl FullTextHandle {
         needed.collect(self, query);
         let mut lookups = Lookups::default();
         for t in needed.terms {
-            let p = all.get(&t).cloned().unwrap_or_default();
+            let mut p = Postings::new();
+            for (u, ps) in all.get(&t).into_iter().flatten() {
+                p.push(*u, ps);
+            }
             lookups.terms.insert(t, p);
         }
         for (text, forms) in needed.prefixes {
-            let mut found = BTreeMap::new();
+            let mut found = Postings::new();
             let mut terms = HashSet::new();
             for p in forms {
-                let mut one: BTreeMap<UnitKey, Vec<u32>> = BTreeMap::new();
                 for (t, ps) in all
                     .range(p.clone()..)
                     .take_while(|(t, _)| t.starts_with(&p))
@@ -1228,15 +1225,11 @@ impl FullTextHandle {
                         return Err(too_many(&p));
                     }
                     for (u, positions) in ps {
-                        one.entry(*u).or_default().extend(positions);
+                        found.push(*u, positions);
                     }
                 }
-                for ps in one.values_mut() {
-                    ps.sort_unstable();
-                }
-                merge_positions(&mut found, one);
             }
-            lookups.prefixes.insert(text, found);
+            lookups.prefixes.insert(text, found.finish());
         }
         let mut leaves = Vec::new();
         let found = combine(self, query, &lookups, &mut leaves)?;
@@ -1286,19 +1279,8 @@ impl Needed {
 /// positions.
 #[derive(Default)]
 struct Lookups {
-    terms: HashMap<String, BTreeMap<UnitKey, Vec<u32>>>,
-    prefixes: HashMap<String, BTreeMap<UnitKey, Vec<u32>>>,
-}
-
-/// Adds the positions of `one` to `found`, each position once: two
-/// search forms of a prefix can share words (`ca` and `cae`).
-fn merge_positions(found: &mut BTreeMap<UnitKey, Vec<u32>>, one: BTreeMap<UnitKey, Vec<u32>>) {
-    for (u, ps) in one {
-        let all = found.entry(u).or_default();
-        all.extend(ps);
-        all.sort_unstable();
-        all.dedup();
-    }
+    terms: HashMap<String, Postings>,
+    prefixes: HashMap<String, Postings>,
 }
 
 fn too_many(prefix: &str) -> IndexError {
@@ -1315,26 +1297,27 @@ fn combine(
     lookups: &Lookups,
     leaves: &mut Vec<Leaf>,
 ) -> Result<Matches> {
-    let none = BTreeMap::new();
+    let none = Postings::new();
     match query {
         FtQuery::Words(text) => {
             let mut units: BTreeMap<UnitKey, u32> = BTreeMap::new();
             let mut stop = true;
             for seq in index.forms(text) {
                 stop &= seq.len() == 1 && seq[0].1;
-                let lists: Vec<&BTreeMap<UnitKey, Vec<u32>>> = seq
+                let lists: Vec<&Postings> = seq
                     .iter()
                     .map(|(t, _)| lookups.terms.get(t).unwrap_or(&none))
                     .collect();
-                for (unit, first) in lists[0] {
-                    let tf = if lists.len() == 1 {
-                        first.len() as u32
-                    } else {
-                        phrase_count(first, unit, &lists[1..])
-                    };
-                    if tf > 0 {
-                        *units.entry(*unit).or_default() += tf;
+                let mut add = |unit, tf| *units.entry(unit).or_default() += tf;
+                match lists.as_slice() {
+                    [word] => {
+                        for (unit, ps) in word.iter() {
+                            if !ps.is_empty() {
+                                add(unit, ps.len() as u32);
+                            }
+                        }
                     }
+                    _ => phrases(&lists, add),
                 }
             }
             Ok(leaf(leaves, units, stop))
@@ -1345,7 +1328,7 @@ fn combine(
                 .get(text)
                 .unwrap_or(&none)
                 .iter()
-                .map(|(u, ps)| (*u, ps.len() as u32))
+                .map(|(u, ps)| (u, ps.len() as u32))
                 .collect();
             Ok(leaf(leaves, units, false))
         }
@@ -1443,29 +1426,6 @@ fn leaf(leaves: &mut Vec<Leaf>, units: BTreeMap<UnitKey, u32>, stop: bool) -> Ma
         .into_iter()
         .map(|(u, tf)| (u, vec![(i, tf)]))
         .collect()
-}
-
-/// How often the phrase whose first word occurs at `first` in `unit`, and
-/// whose following words have postings `rest`, occurs there.
-fn phrase_count(first: &[u32], unit: &UnitKey, rest: &[&BTreeMap<UnitKey, Vec<u32>>]) -> u32 {
-    let mut lists = Vec::with_capacity(rest.len());
-    for r in rest {
-        match r.get(unit) {
-            Some(ps) => lists.push(ps),
-            None => return 0,
-        }
-    }
-    let mut count = 0;
-    'start: for &p in first {
-        for (i, ps) in lists.iter().enumerate() {
-            let want = p + 1 + i as u32;
-            if ps.binary_search(&want).is_err() {
-                continue 'start;
-            }
-        }
-        count += 1;
-    }
-    count
 }
 
 #[cfg(test)]
