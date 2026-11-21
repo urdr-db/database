@@ -128,7 +128,15 @@ fn count(s: &str) -> Sequence {
 fn fn_string(arg: &Sequence) -> XdmResult<String> {
     match arg.len() {
         0 => Ok(String::new()),
-        1 => arg.get(0).map_or(Ok(String::new()), string_value),
+        // The parameter is an xs:string?, so a map or function item fails
+        // atomization (FOTY0013) rather than lacking a string value.
+        1 => match arg.get(0) {
+            Some(Item::Function(_) | Item::Map(_)) => Err(XdmError::new(
+                "FOTY0013",
+                "a function item cannot be atomized",
+            )),
+            i => i.map_or(Ok(String::new()), string_value),
+        },
         _ => Err(super::type_error("expected at most one item")),
     }
 }

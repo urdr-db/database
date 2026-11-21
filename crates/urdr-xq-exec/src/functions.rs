@@ -802,6 +802,20 @@ fn json_with_fallback(
 /// `fn:error`: an error with any QName as its code (`err:FOER0000` by
 /// default), a description and an error object.
 fn raise(mut args: Vec<Vec<Item>>, span: Span) -> DynamicError {
+    // The code is an xs:QName? (an untyped value cannot become one), and
+    // the description an xs:string.
+    match args.first().map(Vec::as_slice) {
+        None | Some([]) => {}
+        Some([Item::Atomic(a)]) if matches!(a.payload(), urdr_xdm::Payload::QName(_)) => {}
+        Some([Item::Atomic(a)]) if a.type_annotation() == AtomicType::UntypedAtomic => {
+            return DynamicError::w3c(
+                "XPTY0117",
+                "an untyped value cannot be converted to an xs:QName",
+                span,
+            );
+        }
+        Some(_) => return type_error("the error code must be an xs:QName", span),
+    }
     let value = if args.len() > 2 {
         Sequence::from(args.remove(2))
     } else {

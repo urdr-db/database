@@ -157,14 +157,25 @@ and `fn:json-doc` ask `AvailableDocuments::unparsed_text`, whose default
 answer is `FOUT1170`: the server's engine offers no text resources, so
 these functions read no files (see
 [`../security/permissions.md`](../security/permissions.md)). A text that
-holds a character XML cannot hold raises `FOUT1190`.
+holds a character XML cannot hold raises `FOUT1190`, and so does an
+encoding name Urdr does not know.
+
+`fn:json-doc` asks `AvailableDocuments::resource_bytes` instead, which by
+default encodes what `unparsed_text` returns as UTF-8. It decodes the bytes
+as RFC 7159 says: a byte order mark if there is one, otherwise the pattern
+of zero bytes in the first four (UTF-32 or UTF-16, big or little endian),
+otherwise UTF-8. Bytes that are not valid in that encoding raise
+`FOUT1200`.
 
 Relative URIs given to these functions and to `fn:doc` resolve against the
 static base URI, which the host passes to `lower_with_base` and
 `declare base-uri` may change; the plan keeps it in its `Program` root.
 Without one they reach the host as written. `fn:static-base-uri()` is
 folded while lowering, and `fn:resolve-uri($r)` gets the static base URI
-as its second argument (`FONS0005` without one). Resolution follows RFC
+as its second argument (`FONS0005` without one). A `$relative` or
+`$base` that is not a valid URI (a bad `%` escape, or a colon in the first
+segment of a relative reference) raises `FORG0002`, and so does a relative
+`$base` (erratum FO.E1). Resolution follows RFC
 3986 (`urdr_xml_parse::uri`, shared with `xml:base`). Constructed elements
 and documents take the static base URI as their base URI.
 
@@ -404,7 +415,8 @@ for now.
 default). `DynamicError::raised` carries that code and the error object;
 `DynamicError::code_name` and `prefixed_code` report it (as `Q{uri}local`
 outside the `err` namespace). Hosts that read only the static `namespace`
-and `code` fields see `err:FOER0000`.
+and `code` fields see `err:FOER0000`. A code that is not an `xs:QName`
+raises `XPTY0004` instead (`XPTY0117` for an `xs:untypedAtomic` code).
 
 A string literal cast to `xs:QName` or `xs:NOTATION`
 (`xs:QName('p:local')`) is resolved while lowering, with the namespaces
