@@ -1,0 +1,38 @@
+# Urðr Studio
+
+A web app for administering Urdr and trying XQuery and XPath (track ST, `docs/work-packages/studio.md`). It talks to the server over the Ratatoskr protocol's WebSocket transport with `@urdr/client` (decision `studio-client`), follows the design language in `docs/studio/design.md`, and builds to static files with no server-side code.
+
+This first version has the connect screen and the query workbench: query tabs kept in the browser, CodeMirror with XQuery highlighting, Run (Ctrl+Enter) and Explain (Shift+Ctrl+Enter), the context document, output method and timeout, streamed results with Load all, Cancel (Esc), errors marked at their span, history, and light, dark or system themes. The database browser and the admin screens follow (ST-04, ST-06).
+
+## Develop
+
+Studio uses the TypeScript client from this repository, so build that first:
+
+```sh
+(cd ../typescript && npm ci && npm run build)
+npm ci
+npm run dev          # http://localhost:5173
+npm run build        # type-checks and writes dist/
+```
+
+Connect to a server's address (`localhost:7878`, or a full `wss://` URL). The connection always uses TLS. A browser refuses a self-signed certificate without saying why; Studio then links to the server's HTTPS page, where you accept the certificate once.
+
+Saved servers, the open tabs and the query history live in the browser's local storage. A password is saved only when "Remember password in this browser" is ticked.
+
+## Test
+
+The end-to-end tests run the built app in headless Chromium against a live server (`cargo build -p urdr-server`, or set `URDR_BIN`):
+
+```sh
+npm run build
+npm run e2e
+```
+
+## Layout
+
+- `src/screens`: the connect screen and the workbench.
+- `src/editor`: the CodeMirror setup, and highlighting shared by the editor and the results.
+- `src/lib`: themes, saved servers, the session, and what is kept in the browser.
+- `src/components`: icons, the mark and the login illustration.
+- `src/styles`: design tokens (`tokens.css`) and the interface (`app.css`).
+- `e2e`: Playwright tests.

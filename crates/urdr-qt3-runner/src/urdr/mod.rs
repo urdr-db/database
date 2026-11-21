@@ -679,8 +679,19 @@ impl Processor for UrdrProcessor {
             Assertion::AssertType(ty) => self.holds(&format!("$result instance of {ty}"), result),
             Assertion::AssertEq(expr) => {
                 let expected = self.expected(expr)?;
-                Ok(match (result.as_singleton(), expected.as_singleton()) {
-                    (Some(Item::Atomic(a)), Some(Item::Atomic(b))) => compare::atomic_equal(a, b),
+                // "Under the rules of the XPath 'eq' operator", which
+                // atomizes: a single node compares by its typed value.
+                let actual = match result.as_singleton() {
+                    Some(Item::Atomic(a)) => Some(a.clone()),
+                    // `None`: element-only content, which has no typed value.
+                    Some(Item::Node(n)) => n
+                        .typed_value()
+                        .filter(|values| values.len() == 1)
+                        .and_then(|values| values.into_iter().next()),
+                    _ => None,
+                };
+                Ok(match (actual, expected.as_singleton()) {
+                    (Some(a), Some(Item::Atomic(b))) => compare::atomic_equal(&a, b),
                     _ => false,
                 })
             }

@@ -771,6 +771,13 @@ impl<'m> Lower<'m> {
             return Ok(OpKind::UserCall { function, args });
         }
         let uri = name.uri.as_deref().unwrap_or_default();
+        if uri == XS && args.len() == 1 && name.local == "numeric" {
+            return Ok(OpKind::CastNumeric {
+                input: Box::new(args.remove(0)),
+                optional: true,
+                castable: false,
+            });
+        }
         if uri == XS && args.len() == 1 {
             // xs:T($v) is $v cast as T? (XPath 3.1, section 3.1.5.2).
             let (target, list) = cast_target(name, span)?;
@@ -839,9 +846,42 @@ impl<'m> Lower<'m> {
         Ok(OpKind::Call { function, args })
     }
 
+    /// A string constructor (XQuery 3.1, section 3.10.2) is
+    /// `string-join((text, string-join(e1, " "), text, ...), "")`: each
+    /// interpolation is atomized and its values joined by a space.
+    fn string_constructor(&mut self, parts: &[ast::StringPart], span: Span) -> R<OpKind> {
+        let join = urdr_xq_functions::lookup(FN, "string-join", Version::V4_0)
+            .ok_or_else(|| PlanError::not_implemented("fn:string-join", span))?;
+        let mut ops = Vec::with_capacity(parts.len());
+        for part in parts {
+            match part {
+                ast::StringPart::Text(t) => ops.push(string_literal(t, span)),
+                ast::StringPart::Interpolation(None) => {}
+                ast::StringPart::Interpolation(Some(e)) => {
+                    let value = self.expr(e)?;
+                    ops.push(Op::new(
+                        OpKind::Call {
+                            function: join,
+                            args: vec![value, string_literal(" ", e.span)],
+                        },
+                        e.span,
+                    ));
+                }
+            }
+        }
+        Ok(OpKind::Call {
+            function: join,
+            args: vec![
+                Op::new(OpKind::Sequence(ops), span),
+                string_literal("", span),
+            ],
+        })
+    }
+
     #[allow(clippy::too_many_lines)] // One arm per kind of expression.
     fn expr(&mut self, e: &Expr) -> R {
         let kind = match &e.kind {
+            ExprKind::StringConstructor(parts) => self.string_constructor(parts, e.span)?,
             ExprKind::Sequence(items) if items.is_empty() => OpKind::Empty,
             ExprKind::Sequence(items) => OpKind::Sequence(self.exprs(items)?),
             ExprKind::Literal(l) => OpKind::Literal(literal(l, e)?),
@@ -979,6 +1019,15 @@ impl<'m> Lower<'m> {
                 input: self.boxed(input)?,
                 ty: seq_type(ty, e.span)?,
             },
+            ExprKind::CastAs(input, ty) | ExprKind::CastableAs(input, ty)
+                if ty.name.uri.as_deref() == Some(XS) && ty.name.local == "numeric" =>
+            {
+                OpKind::CastNumeric {
+                    input: self.boxed(input)?,
+                    optional: ty.optional,
+                    castable: matches!(e.kind, ExprKind::CastableAs(..)),
+                }
+            }
             ExprKind::CastAs(input, ty) | ExprKind::CastableAs(input, ty) => {
                 let input = self.boxed(input)?;
                 let (target, list) = cast_target(&ty.name, e.span)?;
@@ -1758,10 +1807,75 @@ fn node_test(test: &ast::NodeTest, axis: Axis, span: Span) -> R<NodeTest> {
     }
 }
 
+/// The built-in types a kind test may name besides the atomic types:
+/// the list types have no `AtomicType` variant.
+const BUILTIN_NON_ATOMIC: [&str; 7] = [
+    "numeric",
+    "anyType",
+    "untyped",
+    "anySimpleType",
+    "NMTOKENS",
+    "IDREFS",
+    "ENTITIES",
+];
+
+/// `test` restricted to nodes of the type `ty`. Only built-in types can
+/// be named until schemas can be imported.
+fn typed(test: NodeTest, ty: &ast::Name, nillable: bool, span: Span) -> R<NodeTest> {
+    let namespace = ty.uri.as_deref().unwrap_or("");
+    let known = namespace == XS
+        && (AtomicType::from_local_name(&ty.local).is_some()
+            || BUILTIN_NON_ATOMIC.contains(&ty.local.as_str()));
+    if !known {
+        return Err(PlanError::not_implemented(
+            "a kind test with a schema-defined type",
+            span,
+        ));
+    }
+    Ok(NodeTest::Typed {
+        test: Box::new(test),
+        namespace: Arc::from(namespace),
+        local: Arc::from(ty.local.as_str()),
+        nillable,
+    })
+}
+
 fn kind_test(test: &KindTest, span: Span) -> R<NodeTest> {
     Ok(match test {
         KindTest::AnyKind => NodeTest::AnyKind,
         KindTest::Document(None) => NodeTest::Kind(NodeKind::Document),
+        KindTest::Document(Some(inner)) => match &**inner {
+            KindTest::Element { .. } => NodeTest::Document(Box::new(kind_test(inner, span)?)),
+            _ => {
+                return Err(PlanError::not_implemented(
+                    "document-node(schema-element(...))",
+                    span,
+                ));
+            }
+        },
+        KindTest::Element {
+            name,
+            ty: Some((ty, nillable)),
+        } => {
+            let base = kind_test(
+                &KindTest::Element {
+                    name: name.clone(),
+                    ty: None,
+                },
+                span,
+            )?;
+            typed(base, ty, *nillable, span)?
+        }
+        KindTest::Attribute { name, ty: Some(ty) } => {
+            let base = kind_test(
+                &KindTest::Attribute {
+                    name: name.clone(),
+                    ty: None,
+                },
+                span,
+            )?;
+            typed(base, ty, true, span)?
+        }
         KindTest::Element {
             name: None,
             ty: None,
@@ -1809,6 +1923,9 @@ fn item_test(t: &ast::ItemType, span: Span) -> R<ItemTest> {
     Ok(match t {
         ast::ItemType::AnyItem => ItemTest::Any,
         ast::ItemType::Kind(k) => ItemTest::Node(kind_test(k, span)?),
+        ast::ItemType::Atomic(n) if n.uri.as_deref() == Some(XS) && n.local == "numeric" => {
+            ItemTest::Numeric
+        }
         ast::ItemType::Atomic(n) if n.uri.as_deref() == Some(XS) => {
             match AtomicType::from_local_name(&n.local) {
                 Some(ty) => ItemTest::Atomic(ty),
@@ -1838,6 +1955,9 @@ fn item_test(t: &ast::ItemType, span: Span) -> R<ItemTest> {
 
 /// The XML Schema namespace.
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
+
+/// The namespace of the built-in functions.
+const FN: &str = "http://www.w3.org/2005/xpath-functions";
 
 fn prolog_span(decl: &PrologDecl) -> Span {
     match decl {

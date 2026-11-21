@@ -575,13 +575,42 @@ is in effect; character references and CDATA always count as content.
 
 Computed names may be `xs:QName` values or strings, resolved against the
 namespaces declared in the prolog and by enclosing direct constructors
-(`XQDY0074` if that fails). Namespace fixup declares the prefixes that an
+(`XQDY0074` if that fails). A string may also be an EQName,
+`Q{urn:x}local`, which names the namespace directly; whitespace in the
+URI is collapsed as it is in a literal EQName. Namespace fixup declares the prefixes that an
 element's name and attributes use, inventing `ns0`, `ns1`, … for an
 attribute in a namespace without a usable prefix. Copied elements keep
 their in-scope namespaces, or only those their names use under `declare
 copy-namespaces no-preserve`. `no-inherit` is not honoured yet:
 constructed elements always inherit their parent's namespaces. Building
 counts against the query's memory limit and checks the interrupt.
+
+### String constructors
+
+A string constructor (``` ``[Hello `{$name}`!]`` ```, XQuery 3.1 section
+3.10) lowers to `string-join((...), "")` over its literal parts and its
+interpolations. Each interpolation is joined with single spaces first, so
+`` `{1 to 3}` `` gives `1 2 3`, and an empty interpolation gives nothing.
+
+### Kind tests with types, and xs:numeric
+
+`element(a, xs:integer)`, `attribute(*, xs:date)` and
+`element(a, xs:anyType?)` match a node whose type annotation is the named
+type or derives from it; `?` also accepts a nilled element. Without schema
+validation every element is `xs:untyped` and every attribute
+`xs:untypedAtomic`, so a test for a narrower type matches only nodes from
+a validated document. `document-node(element(a))` matches a document whose
+only element child matches the inner test; comments and processing
+instructions may sit beside it, text may not. Only the built-in XSD types
+can be named so far: a type from an imported schema is reported as not
+implemented (`urdr:NIMP0001`) until schema imports exist.
+
+`xs:numeric` (XPath 3.1, section 2.5.6) is the union of `xs:double`,
+`xs:float` and `xs:decimal`, with the types derived from them. It can be
+used in `instance of`, in function signatures, where an
+`xs:untypedAtomic` argument becomes an `xs:double`, and in
+`cast as xs:numeric` and the `xs:numeric()` constructor, which keep a
+number as it is and cast anything else to `xs:double`.
 
 ### Variables
 

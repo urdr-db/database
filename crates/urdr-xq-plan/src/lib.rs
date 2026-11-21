@@ -161,6 +161,23 @@ pub enum NodeTest {
         /// The local name to match; `None` matches any.
         local: Option<Arc<str>>,
     },
+    /// `document-node(element(...))`: a document node with exactly one
+    /// element child, besides comments and processing instructions, that
+    /// matches the inner test.
+    Document(Box<NodeTest>),
+    /// `element(name, type)` or `attribute(name, type)`: a node that
+    /// passes `test` and whose type annotation is the named type or
+    /// derived from it.
+    Typed {
+        /// The test without the type.
+        test: Box<NodeTest>,
+        /// The type's namespace URI.
+        namespace: Arc<str>,
+        /// The type's local name.
+        local: Arc<str>,
+        /// `element(name, type?)`: also a nilled element.
+        nillable: bool,
+    },
 }
 
 /// One plan operator with the source span it came from.
@@ -437,6 +454,17 @@ pub enum OpKind {
         /// uri)`, innermost last, which resolve its prefix; `None`
         /// otherwise.
         namespaces: Option<Namespaces>,
+    },
+    /// `cast as xs:numeric` and `castable as xs:numeric`: a numeric value
+    /// stays as it is, anything else is cast to `xs:double`, the first
+    /// member of the union.
+    CastNumeric {
+        /// The operand.
+        input: Box<Op>,
+        /// `xs:numeric?`: the empty sequence is allowed.
+        optional: bool,
+        /// `castable as` rather than `cast as`.
+        castable: bool,
     },
     /// `switch (operand) case ... return ... default return ...`.
     Switch {
@@ -949,6 +977,9 @@ pub enum ItemTest {
     Any,
     /// An atomic type: matches values of that type or a subtype.
     Atomic(AtomicType),
+    /// `xs:numeric`, the union of `xs:double`, `xs:float` and
+    /// `xs:decimal`.
+    Numeric,
     /// A node kind test.
     Node(NodeTest),
     /// `map(*)`
