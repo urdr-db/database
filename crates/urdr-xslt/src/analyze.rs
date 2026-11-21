@@ -163,6 +163,107 @@ impl<'s> Checker<'s> {
         for d in &self.s.declarations {
             self.element(&d.element)?;
             walk(&d.element.children, &mut |e| self.element(e))?;
+            let children: Vec<&Instr> = d.element.children.iter().collect();
+            self.tails(&children, false, None)?;
+        }
+        Ok(())
+    }
+
+    /// `xsl:break` and `xsl:next-iteration` must be inside an
+    /// `xsl:iterate` of the same template or function (XTSE0010), in tail
+    /// position (XTSE3120), and may set only the iteration's parameters
+    /// (XTSE3130). `xsl:on-empty` must come last (XTSE0010). `tail` says
+    /// whether the end of `instrs` is in tail position; `params` are the
+    /// parameters of the enclosing `xsl:iterate`, if any.
+    fn tails(&self, instrs: &[&'s Instr], tail: bool, params: Option<&[Name]>) -> Result<()> {
+        for (k, i) in instrs.iter().enumerate() {
+            let last = instrs[k + 1..]
+                .iter()
+                .all(|x| matches!(x, Instr::Xsl(f) if f.name == "fallback"));
+            let all = |x: &'s XslElement| x.children.iter().collect::<Vec<_>>();
+            match i {
+                Instr::Xsl(x) => match x.name {
+                    "break" | "next-iteration" => {
+                        let Some(declared) = params else {
+                            return Err(self.err(
+                                "XTSE0010",
+                                format!("xsl:{} must be inside xsl:iterate", x.name),
+                                x.pos,
+                            ));
+                        };
+                        if !(tail && last) {
+                            return Err(self.err(
+                                "XTSE3120",
+                                format!("xsl:{} must be the last instruction of its xsl:iterate", x.name),
+                                x.pos,
+                            ));
+                        }
+                        for w in xsl_children(x, "with-param") {
+                            if let Some(n) = name(w, "name")
+                                && !declared.contains(&n)
+                            {
+                                return Err(self.err(
+                                    "XTSE3130",
+                                    format!("xsl:iterate has no parameter ${}", display(&n)),
+                                    w.pos,
+                                ));
+                            }
+                        }
+                        self.tails(&all(x), false, None)?;
+                    }
+                    "on-empty" if !last => {
+                        return Err(self.err(
+                            "XTSE0010",
+                            "xsl:on-empty must be the last instruction",
+                            x.pos,
+                        ));
+                    }
+                    "iterate" => {
+                        let own: Vec<Name> = xsl_children(x, "param")
+                            .filter_map(|p| name(p, "name"))
+                            .collect();
+                        let mut body = Vec::new();
+                        for c in &x.children {
+                            match c {
+                                Instr::Xsl(p) if p.name == "param" || p.name == "on-completion" => {
+                                    self.tails(&all(p), false, None)?;
+                                }
+                                c => body.push(c),
+                            }
+                        }
+                        self.tails(&body, true, Some(&own))?;
+                    }
+                    "if" | "when" | "otherwise" | "catch" => {
+                        self.tails(&all(x), tail && last, params)?;
+                    }
+                    "choose" => {
+                        for c in &x.children {
+                            if let Instr::Xsl(w) = c {
+                                self.tails(&all(w), tail && last, params)?;
+                            }
+                        }
+                    }
+                    "try" => {
+                        let (catches, body): (Vec<&Instr>, Vec<&Instr>) = x
+                            .children
+                            .iter()
+                            .partition(|c| matches!(c, Instr::Xsl(c) if c.name == "catch"));
+                        self.tails(&body, tail && last, params)?;
+                        self.tails(&catches, tail && last, params)?;
+                    }
+                    "template" | "function" => self.tails(&all(x), false, None)?,
+                    _ => self.tails(&all(x), false, params)?,
+                },
+                Instr::Literal(l) => {
+                    let children: Vec<&Instr> = l.children.iter().collect();
+                    self.tails(&children, false, params)?;
+                }
+                Instr::Unknown(u) => {
+                    let children: Vec<&Instr> = u.fallbacks.iter().collect();
+                    self.tails(&children, tail && last, params)?;
+                }
+                Instr::Text(..) | Instr::TextTemplate(..) => {}
+            }
         }
         Ok(())
     }
