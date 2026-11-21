@@ -54,33 +54,149 @@ pub(crate) fn held<'a>(
     }))
 }
 
-/// State shared by every operator of one query run.
+/// State shared by every operator of one query run, as one program of
+/// the run sees it.
 pub(crate) struct Query<'a> {
     pub(crate) ctx: &'a DynamicContext,
     /// Values of global variables computed so far: each is evaluated once,
     /// so a constructed node keeps its identity.
-    globals: RefCell<HashMap<VarName, Sequence>>,
-    /// The functions the query declares.
+    globals: Rc<RefCell<HashMap<VarName, Sequence>>>,
+    /// The functions the program declares.
     pub(crate) functions: Arc<[urdr_xq_plan::UserFunction]>,
-    /// The decimal formats the query declares.
+    /// The decimal formats the program declares.
     pub(crate) decimal_formats: Arc<[urdr_xq_plan::DecimalFormatDecl]>,
     /// The static base URI.
     pub(crate) base_uri: Option<Arc<str>>,
-    /// How deeply function calls are nested right now.
-    depth: std::cell::Cell<usize>,
-    /// The current date and time, fixed for the whole query.
+    /// How deeply function calls are nested right now, counted across
+    /// every program of the run.
+    depth: Rc<std::cell::Cell<usize>>,
+    /// The current date and time, fixed for the whole run.
     pub(crate) now: urdr_xdm::DateTime,
     /// The default collation (`declare default collation`).
     pub(crate) collation: Collation,
     /// The best score `ft:search` gave each node it found, for
     /// `ft:score`.
-    pub(crate) scores: RefCell<HashMap<urdr_xdm::NodeHandle, f64>>,
-    /// The initial context item: the host's, or the one the query
+    pub(crate) scores: Rc<RefCell<HashMap<urdr_xdm::NodeHandle, f64>>>,
+    /// The initial context item: the caller's, or the one the program
     /// declares.
-    pub(crate) context_item: RefCell<Option<Item>>,
+    pub(crate) context_item: Rc<RefCell<Option<Item>>>,
     /// Global variables whose values are being computed, to find one
     /// that depends on itself through a function call (`XQDY0054`).
-    evaluating: RefCell<Vec<VarName>>,
+    evaluating: Rc<RefCell<Vec<VarName>>>,
+    /// Which program of the run this is: 0 for the query itself, then one
+    /// for each module `fn:load-xquery-module` loads. Function items keep
+    /// the number, since a function index means something only within its
+    /// own program.
+    pub(crate) program: usize,
+    /// Every program of the run, by number.
+    programs: Rc<RefCell<Vec<Program>>>,
+    /// The context item the caller gives: the host's for the query, the
+    /// `context-item` option for a loaded module.
+    host_item: Option<Item>,
+    /// For a loaded module, the values of its external variables (the
+    /// `variables` option); `None` reads the host's.
+    externals: Option<Rc<HashMap<VarName, Sequence>>>,
+}
+
+/// One program of a run: what [`Query`] holds that differs between
+/// programs. Cheap to clone; the clones share their caches.
+#[derive(Clone)]
+pub(crate) struct Program {
+    globals: Rc<RefCell<HashMap<VarName, Sequence>>>,
+    functions: Arc<[urdr_xq_plan::UserFunction]>,
+    decimal_formats: Arc<[urdr_xq_plan::DecimalFormatDecl]>,
+    base_uri: Option<Arc<str>>,
+    collation: Collation,
+    context_item: Rc<RefCell<Option<Item>>>,
+    evaluating: Rc<RefCell<Vec<VarName>>>,
+    host_item: Option<Item>,
+    externals: Option<Rc<HashMap<VarName, Sequence>>>,
+}
+
+impl Program {
+    fn new(
+        parts: &Parts<'_>,
+        host_item: Option<Item>,
+        externals: Option<HashMap<VarName, Sequence>>,
+    ) -> Self {
+        Program {
+            globals: Rc::default(),
+            functions: Arc::clone(&parts.functions),
+            decimal_formats: Arc::clone(&parts.decimal_formats),
+            base_uri: parts.base_uri.clone(),
+            collation: parts.collation.clone().unwrap_or_else(Collation::codepoint),
+            context_item: Rc::default(),
+            evaluating: Rc::default(),
+            host_item,
+            externals: externals.map(Rc::new),
+        }
+    }
+}
+
+impl<'a> Query<'a> {
+    /// Program `p` of the run, seen with this query's dynamic context.
+    fn view(&self, p: usize, program: Program) -> Query<'a> {
+        Query {
+            ctx: self.ctx,
+            globals: program.globals,
+            functions: program.functions,
+            decimal_formats: program.decimal_formats,
+            base_uri: program.base_uri,
+            depth: Rc::clone(&self.depth),
+            now: self.now,
+            collation: program.collation,
+            scores: Rc::clone(&self.scores),
+            context_item: program.context_item,
+            evaluating: program.evaluating,
+            program: p,
+            programs: Rc::clone(&self.programs),
+            host_item: program.host_item,
+            externals: program.externals,
+        }
+    }
+}
+
+/// The parts of a planned program the evaluator needs.
+struct Parts<'o> {
+    functions: Arc<[urdr_xq_plan::UserFunction]>,
+    collation: Option<Collation>,
+    decimal_formats: Arc<[urdr_xq_plan::DecimalFormatDecl]>,
+    base_uri: Option<Arc<str>>,
+    context_item: Option<&'o ContextItemDecl>,
+    body: &'o Op,
+}
+
+impl<'o> Parts<'o> {
+    fn of(op: &'o Op) -> Self {
+        match &op.kind {
+            OpKind::Program {
+                functions,
+                default_collation,
+                decimal_formats,
+                base_uri,
+                context_item,
+                body,
+            } => Parts {
+                functions: Arc::clone(functions),
+                // The planner checked the URI.
+                collation: default_collation
+                    .as_deref()
+                    .and_then(|u| Collation::from_uri(u).ok()),
+                decimal_formats: Arc::clone(decimal_formats),
+                base_uri: base_uri.clone(),
+                context_item: context_item.as_ref(),
+                body,
+            },
+            _ => Parts {
+                functions: Arc::from(Vec::new()),
+                collation: None,
+                decimal_formats: Arc::from(Vec::new()),
+                base_uri: None,
+                context_item: None,
+                body: op,
+            },
+        }
+    }
 }
 
 /// The current date and time for a query: the host's value, or the system
@@ -285,63 +401,91 @@ impl<'a> Cx<'a> {
 }
 
 pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
-    let (functions, collation, decimal_formats, base_uri, context_decl, op) = match &op.kind {
-        OpKind::Program {
-            functions,
-            default_collation,
-            decimal_formats,
-            base_uri,
-            context_item,
-            body,
-        } => (
-            Arc::clone(functions),
-            // The planner checked the URI.
-            default_collation
-                .as_deref()
-                .and_then(|u| Collation::from_uri(u).ok()),
-            Arc::clone(decimal_formats),
-            base_uri.clone(),
-            context_item.as_ref(),
-            &**body,
-        ),
-        _ => (
-            Arc::from(Vec::new()),
-            None,
-            Arc::from(Vec::new()),
-            None,
-            None,
-            op,
-        ),
-    };
-    let q = Rc::new(Query {
+    let parts = Parts::of(op);
+    let program = Program::new(&parts, ctx.context_item.clone(), None);
+    let q = Query {
         ctx,
-        globals: RefCell::new(HashMap::new()),
-        functions,
-        decimal_formats,
-        base_uri,
-        depth: std::cell::Cell::new(0),
+        globals: Rc::default(),
+        functions: Arc::from(Vec::new()),
+        decimal_formats: Arc::from(Vec::new()),
+        base_uri: None,
+        depth: Rc::default(),
         now: query_now(ctx),
-        collation: collation.unwrap_or_else(Collation::codepoint),
-        scores: RefCell::new(HashMap::new()),
-        // Until a declared context item is known, there is none.
-        context_item: RefCell::new(match context_decl {
-            Some(_) => None,
-            None => ctx.context_item.clone(),
-        }),
-        evaluating: RefCell::new(Vec::new()),
-    });
+        collation: Collation::codepoint(),
+        scores: Rc::default(),
+        context_item: Rc::default(),
+        evaluating: Rc::default(),
+        program: 0,
+        programs: Rc::new(RefCell::new(vec![program.clone()])),
+        host_item: None,
+        externals: None,
+    };
     let cx = Cx {
-        q,
+        q: Rc::new(q.view(0, program)),
         focus: None,
         env: Env::default(),
     };
-    if let Some(decl) = context_decl {
-        match initial_context_item(decl, &cx, op.span) {
-            Ok(item) => *cx.q.context_item.borrow_mut() = item,
-            Err(e) => return fail(e),
-        }
+    if let Err(e) = set_context_item(parts.context_item, &cx, parts.body.span) {
+        return fail(e);
     }
-    eval(op, cx.initial())
+    eval(parts.body, cx.initial())
+}
+
+/// Sets a program's initial context item: the caller's, or the one its
+/// prolog declares.
+fn set_context_item(decl: Option<&ContextItemDecl>, cx: &Cx<'_>, span: Span) -> R<()> {
+    let item = match decl {
+        Some(decl) => initial_context_item(decl, cx, span)?,
+        None => cx.q.host_item.clone(),
+    };
+    *cx.q.context_item.borrow_mut() = item;
+    Ok(())
+}
+
+/// Starts a module `fn:load-xquery-module` loaded, as a new program of
+/// the run: `plan` is its lowered main module, `host_item` and
+/// `externals` the options the caller gave. Returns a context for it in
+/// which the plan's body may be evaluated.
+pub(crate) fn start_program<'a>(
+    plan: &Op,
+    host_item: Option<Item>,
+    externals: HashMap<VarName, Sequence>,
+    cx: &Cx<'a>,
+    span: Span,
+) -> R<Cx<'a>> {
+    let parts = Parts::of(plan);
+    let program = Program::new(&parts, host_item, Some(externals));
+    let p = {
+        let mut programs = cx.q.programs.borrow_mut();
+        programs.push(program.clone());
+        programs.len() - 1
+    };
+    let inner = Cx {
+        q: Rc::new(cx.q.view(p, program)),
+        focus: None,
+        env: Env::default(),
+    };
+    set_context_item(parts.context_item, &inner, span)?;
+    Ok(inner.initial())
+}
+
+/// A context for calling into program `p` of the run.
+pub(crate) fn in_program<'a>(p: usize, cx: &Cx<'a>, span: Span) -> R<Cx<'a>> {
+    if p == cx.q.program {
+        return Ok(cx.clone());
+    }
+    let program = cx.q.programs.borrow().get(p).cloned().ok_or_else(|| {
+        DynamicError::w3c(
+            "XPTY0004",
+            "the function item belongs to another query",
+            span,
+        )
+    })?;
+    Ok(Cx {
+        q: Rc::new(cx.q.view(p, program)),
+        focus: None,
+        env: Env::default(),
+    })
 }
 
 /// The initial context item of a query with `declare context item`
@@ -352,10 +496,11 @@ pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
 /// `XPDY0002`.
 fn initial_context_item(decl: &ContextItemDecl, cx: &Cx<'_>, span: Span) -> R<Option<Item>> {
     let host = if decl.external {
-        cx.ctx().context_item.clone()
+        cx.q.host_item.clone()
     } else {
         None
     };
+    let from_host = host.is_some();
     let item = match (host, &decl.value) {
         (Some(item), _) => Some(item),
         (None, Some(value)) => {
@@ -375,10 +520,13 @@ fn initial_context_item(decl: &ContextItemDecl, cx: &Cx<'_>, span: Span) -> R<Op
     };
     if let Some(item) = &item {
         if !decl.types.iter().all(|t| matches_item(item, t)) {
-            return Err(type_error(
-                "the context item does not match its declared type",
-                span,
-            ));
+            let message = "the context item does not match its declared type";
+            // A loaded module's caller gave the wrong item (F&O 3.1,
+            // section 16.3.2).
+            if from_host && cx.q.externals.is_some() {
+                return Err(DynamicError::w3c("FOQM0005", message, span));
+            }
+            return Err(type_error(message, span));
         }
     }
     Ok(item)
@@ -763,10 +911,28 @@ fn variable(name: &VarName, source: &VarSource, cx: &Cx<'_>, span: Span) -> R<Ve
 
 /// Computes a global variable's value and checks its type.
 fn global_value(name: &VarName, source: &VarSource, cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
-    let ctx = cx.ctx();
+    let supplied = match &cx.q.externals {
+        Some(values) => values.get(name),
+        None => cx.ctx().variables.get(name),
+    };
     let (ty, value) = match source {
-        VarSource::External { ty, default } => match (ctx.variables.get(name), default) {
-            (Some(v), _) => (ty, v.iter().cloned().collect()),
+        VarSource::External { ty, default } => match (supplied, default) {
+            (Some(v), _) => {
+                let value: Vec<Item> = v.iter().cloned().collect();
+                // A loaded module's caller gave a value of the wrong type
+                // (F&O 3.1, section 16.3.2).
+                if cx.q.externals.is_some()
+                    && let Some(ty) = ty
+                    && !matches_type(&value, ty)
+                {
+                    return Err(DynamicError::w3c(
+                        "FOQM0005",
+                        format!("the value given for {name} does not match its declared type"),
+                        span,
+                    ));
+                }
+                (ty, value)
+            }
             (None, Some(d)) => (ty, values(d, &cx.initial())?),
             (None, None) => {
                 return Err(DynamicError::w3c(

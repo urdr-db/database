@@ -1,0 +1,3 @@
+- `urdr-xq-exec`: add `fn:load-xquery-module`, which loads library modules from the host's `DynamicContext::modules` (a `ModuleSource`); function items remember the program they belong to (P1-05).
+- `urdr-xq-plan`: library modules' decimal formats are lowered with the main module's; module and import prefixes are statically known namespaces (P1-05).
+- `urdr-qt3-runner`: offer a test's modules to `fn:load-xquery-module`, and read namespaces declared on a `param` element (P1-05).
