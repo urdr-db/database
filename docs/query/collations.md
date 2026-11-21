@@ -103,7 +103,8 @@ collation searches the folded forms, as the value index does.
 and `FULLY-NORMALIZED` (NFC, with a space put in front of a string that
 starts with a composing character), ignoring case and surrounding spaces.
 Any other form raises `err:FOCH0003`. The data is ICU4X's, so the Unicode
-version is the one ICU4X ships (16.0 for ICU4X 2.4).
+version is the one ICU4X ships (`urdr_collation::UNICODE_VERSION`, 18.0
+for ICU4X 2.4).
 
 The value index answers `=` and `starts-with` under the fold collation
 with its folded keys, so `starts-with(lemma, "vse", "urn:urdr:collation:fold")`

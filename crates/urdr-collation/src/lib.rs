@@ -54,6 +54,11 @@ pub use uri::UcaOptions;
 pub use icu_collator::options::{AlternateHandling, CaseLevel, MaxVariable, Strength};
 pub use icu_collator::preferences::{CollationCaseFirst, CollationNumericOrdering};
 
+/// The Unicode version of the character data that collation and
+/// normalization use: the version the ICU4X data crates were generated
+/// from. Update it when the ICU4X dependency is upgraded.
+pub const UNICODE_VERSION: &str = "18.0";
+
 /// The Unicode code point collation.
 pub const CODEPOINT_URI: &str = "http://www.w3.org/2005/xpath-functions/collation/codepoint";
 
