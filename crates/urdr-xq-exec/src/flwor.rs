@@ -342,7 +342,7 @@ fn order_by<'a>(specs: &'a [OrderSpec], tuples: Tuples<'a>, cx: &Cx<'a>) -> R<Ve
     // and checked it.
     let collations: Vec<Collation> = specs
         .iter()
-        .map(|s| resolve(s.collation.as_deref()))
+        .map(|s| resolve(s.collation.as_deref(), cx))
         .collect();
     let mut rows: Vec<(Vec<Key>, Env)> = Vec::new();
     for t in tuples {
@@ -383,7 +383,10 @@ fn group_by<'a>(
     cx: &Cx<'a>,
 ) -> R<Vec<Env>> {
     let tz = cx.q.ctx.implicit_timezone;
-    let collations: Vec<Collation> = keys.iter().map(|(_, c)| resolve(c.as_deref())).collect();
+    let collations: Vec<Collation> = keys
+        .iter()
+        .map(|(_, c)| resolve(c.as_deref(), cx))
+        .collect();
     // Each group: its key values, the first tuple, and the collected
     // values of the other variables.
     let mut groups: Vec<(Vec<Key>, Env, Vec<Vec<Item>>)> = Vec::new();
@@ -483,8 +486,8 @@ pub(crate) fn try_sort<T, E>(
 }
 
 /// A collation the planner checked; the codepoint collation for `None`.
-fn resolve(uri: Option<&str>) -> Collation {
-    uri.and_then(|u| Collation::from_uri(u).ok())
+fn resolve(uri: Option<&str>, cx: &Cx<'_>) -> Collation {
+    uri.and_then(|u| cx.q.find_collation(u).ok())
         .unwrap_or_else(Collation::codepoint)
 }
 
