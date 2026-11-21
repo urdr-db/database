@@ -504,3 +504,78 @@ fn lookups_that_stay_inside_their_hits_give_whole_answers() {
         "2"
     );
 }
+
+#[test]
+fn top_n_lookups_give_the_first_hits_of_the_whole_order() {
+    // `(for … order by … return $l)[position() le N]` sorts the hits from
+    // the index before reading; the answer must
+    // be the first N of sorting them all. Each is checked against the
+    // same order cut with `subsequence`, which takes the plain path.
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    let words = [
+        ["čočka", "cedr", "Cesta", "chata", "cibule"],
+        ["cesta", "čáp", "celek", "cedr", "hrad"],
+        ["ceník", "Čech", "cesta", "cín", "chléb"],
+    ];
+    for (i, ws) in words.iter().enumerate() {
+        let lemmas: String = ws
+            .iter()
+            .map(|w| format!("<entry><lemma>{w}</lemma></entry>"))
+            .collect();
+        a.store_document(
+            "dict",
+            &format!("dict/w{i}.xml"),
+            StoreMode::Create,
+            format!("<dict>{lemmas}</dict>").into_bytes(),
+        )
+        .unwrap();
+    }
+    let fold = "'urn:urdr:collation:fold'";
+    let cs = "'http://www.w3.org/2013/collation/UCA?lang=cs'";
+    // Lemmas carry their document and position so ties are visible.
+    let show = "concat(string($l), '@', string((root($l)//lemma)[1]), '#', \
+                count($l/../preceding-sibling::entry))";
+    for (prefix, order, n) in [
+        ("c", format!("collation {cs}"), 4),
+        ("c", format!("descending collation {cs}"), 3),
+        ("ce", String::new(), 2),
+        ("ce", "descending".to_owned(), 5),
+        ("c", format!("collation {cs}"), 100),
+        ("č", format!("collation {cs}"), 1),
+        ("c", format!("collation {fold}"), 3),
+    ] {
+        let hits = format!("collection('dict/dict')//lemma[starts-with(., '{prefix}', {fold})]");
+        let top = format!(
+            "for $l in (for $l in {hits} order by string($l) {order} return $l)[position() le {n}] \
+             return {show}"
+        );
+        let all = format!(
+            "for $l in subsequence((for $l in {hits} order by string($l) {order} return $l), 1, {n}) \
+             return {show}"
+        );
+        let got = run(&a, &top).unwrap();
+        assert_eq!(got, run(&a, &all).unwrap(), "{prefix} {order} {n}");
+        assert!(
+            !got.is_empty() && got.len() <= n,
+            "{prefix} {order} {n}: {got:?}"
+        );
+        // The shape the comparison sends, which also reads only the hits.
+        let plain =
+            format!("(for $l in {hits} order by string($l) {order} return $l)[position() le {n}]");
+        let strings: Vec<String> = got
+            .iter()
+            .map(|g| format!("<lemma>{}</lemma>", g.split('@').next().unwrap()))
+            .collect();
+        assert_eq!(run(&a, &plain).unwrap(), strings, "{prefix} {order} {n}");
+    }
+    // Exact matches with ties: every `cesta` is equal under the fold.
+    let q = format!(
+        "count((for $l in collection('dict/dict')//lemma[. = 'cesta'] order by $l collation {fold} \
+         return $l)[position() lt 3])"
+    );
+    assert_eq!(
+        one(&a, &format!("declare default collation {fold}; {q}")),
+        "2"
+    );
+}

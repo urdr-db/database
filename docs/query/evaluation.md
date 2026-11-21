@@ -151,6 +151,45 @@ The evaluator itself knows nothing of storage: `fn:doc`,
 `AvailableDocuments` the host put in the dynamic context, which answers
 from what was read. Without one, they raise `FODC0002`.
 
+`fn:unparsed-text`, `fn:unparsed-text-lines`, `fn:unparsed-text-available`
+and `fn:json-doc` ask `AvailableDocuments::unparsed_text`, whose default
+answer is `FOUT1170`: the server's engine offers no text resources, so
+these functions read no files (see
+[`../security/permissions.md`](../security/permissions.md)). A text that
+holds a character XML cannot hold raises `FOUT1190`.
+
+Relative URIs given to these functions and to `fn:doc` resolve against the
+static base URI, which the host passes to `lower_with_base` and
+`declare base-uri` may change; the plan keeps it in its `Program` root.
+Without one they reach the host as written. `fn:static-base-uri()` is
+folded while lowering, and `fn:resolve-uri($r)` gets the static base URI
+as its second argument (`FONS0005` without one). Resolution follows RFC
+3986 (`urdr_xml_parse::uri`, shared with `xml:base`). Constructed elements
+and documents take the static base URI as their base URI.
+
+### Top-N lookups
+
+A query that sorts an index scan's hits and keeps the first few,
+
+```xquery
+(for $l in collection("dictdb/dict")//lemma[starts-with(., "pro", "urn:urdr:collation:fold")]
+ order by string($l) collation "http://www.w3.org/2013/collation/UCA?lang=cs"
+ return $l)[position() le 50]
+```
+
+would read every hit's document to sort them all and keep 50. When the
+value index holds every hit's whole string value (values of up to 200
+bytes, not wrapper elements) and decides every hit, the engine sorts the
+hits by those values itself, in the `order by` collation, and reads only
+the first `N` (`crates/urdr-engine/src/topn.rs`). Ties are broken by
+document path and document order, which is the order the evaluator
+receives the hits in; its sort is stable, so it then gives the same
+first `N` it would have given from all of them. Only this exact shape
+counts: one `for` over a scan filtered by exactly the comparison the
+value key came from, one `order by` on `string($x)` or `$x`, `return
+$x`, and `[position() le N]` or `[position() lt N]` with an integer
+literal. Anything else reads every hit as before.
+
 ### Range indexes
 
 A declared range index (P1-14c, `Session::create_index`) knows what a value
@@ -368,6 +407,11 @@ function's number, so functions may call each other in any order and
 recursively. Inline functions (`function($x) { $x + $n }`) become function
 items that keep the local variables in scope where they are written, and
 named references (`count#1`, `local:f#2`) give function items too.
+A reference to a constructor function (`xs:int#1`) casts its argument
+like `xs:int($v)`. A reference to a function that reads the focus
+(`name#0`, `position#0`, `last#0`, `lang#1`) keeps the focus where the
+reference, or the `function-lookup` call, is evaluated; with no focus
+there, calling it raises `XPDY0002`.
 `$f(...)` calls a function item, a map (`$m('key')`) or an array
 (`$a(2)`).
 

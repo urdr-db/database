@@ -26,6 +26,7 @@ mod documents;
 mod eval;
 mod flwor;
 mod functions;
+mod resources;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -478,6 +479,23 @@ pub trait AvailableDocuments: fmt::Debug + Send + Sync {
     /// # Errors
     /// As for [`AvailableDocuments::collection`].
     fn uri_collection(&self, uri: Option<&str>) -> Result<Vec<String>, DynamicError>;
+
+    /// The text of the resource `uri`, decoded with `encoding` when it is
+    /// given and the resource does not declare one, for
+    /// `fn:unparsed-text` and `fn:json-doc`. A relative URI has already
+    /// been resolved against the static base URI, if the query has one.
+    ///
+    /// # Errors
+    /// `FOUT1170` if the resource cannot be read (the default: no text
+    /// resources), or `FOUT1190` if it cannot be decoded.
+    fn unparsed_text(&self, uri: &str, encoding: Option<&str>) -> Result<String, DynamicError> {
+        let _ = encoding;
+        Err(DynamicError::w3c(
+            "FOUT1170",
+            format!("there is no text resource '{uri}'"),
+            urdr_xq_plan::Span::default(),
+        ))
+    }
 }
 
 /// A lazy stream of result items. Errors end the stream.

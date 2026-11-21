@@ -1,0 +1,217 @@
+//! The documents, collections and text resources a test environment
+//! makes available to `fn:doc`, `fn:collection` and `fn:unparsed-text`.
+//!
+//! Besides what the environment lists, any file inside the test suite is
+//! available by its `file:` URI, as relative URIs resolve against the
+//! test set's location. Nothing outside the suite directory is read.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use urdr_xdm::NodeHandle;
+use urdr_xml_parse::ParseOptions;
+use urdr_xml_parse::tree::{Tree, parse_tree};
+use urdr_xq_exec::{AvailableDocuments, DynamicError};
+use urdr_xq_plan::Span;
+
+/// A text resource the environment declares.
+#[derive(Debug, Clone)]
+pub struct TextResource {
+    /// The file.
+    pub file: PathBuf,
+    /// The declared encoding, which takes precedence over the query's.
+    pub encoding: Option<String>,
+}
+
+/// What one test can read.
+#[derive(Debug, Default)]
+pub struct Available {
+    /// The suite directory: files outside it are never read.
+    pub root: PathBuf,
+    /// Documents by URI.
+    pub documents: HashMap<String, NodeHandle>,
+    /// Collections by URI; `None` is the default collection.
+    pub collections: HashMap<Option<String>, Vec<NodeHandle>>,
+    /// Text resources by URI.
+    pub resources: HashMap<String, TextResource>,
+    /// Suite files parsed through `fn:doc`, so the same URI gives the
+    /// same node.
+    pub parsed: Mutex<HashMap<PathBuf, Arc<Tree>>>,
+}
+
+fn error(code: &'static str, message: String) -> DynamicError {
+    DynamicError::w3c(code, message, Span::default())
+}
+
+/// The `file:` URI of a path.
+#[must_use]
+pub fn file_uri(path: &Path) -> String {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    format!("file://{}", path.display())
+}
+
+impl Available {
+    /// The suite file a `file:` URI names, if it is inside the suite.
+    fn suite_file(&self, uri: &str) -> Option<PathBuf> {
+        let path = uri.strip_prefix("file://")?;
+        let path = percent_decode(path)?;
+        let path = Path::new(&path).canonicalize().ok()?;
+        let root = self.root.canonicalize().ok()?;
+        path.starts_with(&root).then_some(path)
+    }
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+impl AvailableDocuments for Available {
+    fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
+        if let Some(d) = self.documents.get(uri) {
+            return Ok(d.clone());
+        }
+        let not_found = || error("FODC0002", format!("there is no document '{uri}'"));
+        let file = self.suite_file(uri).ok_or_else(not_found)?;
+        let mut parsed = self
+            .parsed
+            .lock()
+            .map_err(|_| error("FODC0002", "the document cache is poisoned".into()))?;
+        if let Some(t) = parsed.get(&file) {
+            return Ok(t.root_handle());
+        }
+        let bytes = std::fs::read(&file).map_err(|_| not_found())?;
+        let tree = parse_tree(
+            &bytes,
+            ParseOptions {
+                base_uri: Some(uri),
+                ..ParseOptions::default()
+            },
+        )
+        .map_err(|e| error("FODC0002", format!("cannot parse '{uri}': {e}")))?;
+        parsed.insert(file, Arc::clone(&tree));
+        Ok(tree.root_handle())
+    }
+
+    fn collection(&self, uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
+        self.collections
+            .get(&uri.map(str::to_owned))
+            .cloned()
+            .ok_or_else(|| {
+                error(
+                    "FODC0002",
+                    match uri {
+                        Some(u) => format!("there is no collection '{u}'"),
+                        None => "there is no default collection".into(),
+                    },
+                )
+            })
+    }
+
+    fn uri_collection(&self, uri: Option<&str>) -> Result<Vec<String>, DynamicError> {
+        // Documents of a collection are only reachable as nodes here.
+        let nodes = self.collection(uri)?;
+        Ok(nodes
+            .iter()
+            .filter_map(|n| n.tree().document_uri(n.key()))
+            .map(|u| u.to_string())
+            .collect())
+    }
+
+    fn unparsed_text(&self, uri: &str, encoding: Option<&str>) -> Result<String, DynamicError> {
+        let (file, declared) = match self.resources.get(uri) {
+            Some(r) => (r.file.clone(), r.encoding.as_deref()),
+            None => (
+                self.suite_file(uri)
+                    .ok_or_else(|| error("FOUT1170", format!("there is no resource '{uri}'")))?,
+                None,
+            ),
+        };
+        let bytes = std::fs::read(&file)
+            .map_err(|e| error("FOUT1170", format!("cannot read '{uri}': {e}")))?;
+        decode(&bytes, declared.or(encoding))
+            .ok_or_else(|| error("FOUT1190", format!("cannot decode '{uri}'")))
+    }
+}
+
+/// Decodes a text resource: a byte order mark wins, then `encoding`, then
+/// UTF-8.
+fn decode(bytes: &[u8], encoding: Option<&str>) -> Option<String> {
+    if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
+        return String::from_utf8(rest.to_vec()).ok();
+    }
+    if let Some(rest) = bytes.strip_prefix(b"\xFF\xFE") {
+        return utf16(rest, false);
+    }
+    if let Some(rest) = bytes.strip_prefix(b"\xFE\xFF") {
+        return utf16(rest, true);
+    }
+    match encoding.map(|e| e.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("utf-8" | "utf8") => String::from_utf8(bytes.to_vec()).ok(),
+        Some("utf-16" | "utf-16be") => utf16(bytes, true),
+        Some("utf-16le") => utf16(bytes, false),
+        Some("iso-8859-1" | "latin1" | "latin-1") => {
+            Some(bytes.iter().map(|&b| char::from(b)).collect())
+        }
+        Some("us-ascii" | "ascii") => bytes
+            .is_ascii()
+            .then(|| bytes.iter().map(|&b| char::from(b)).collect()),
+        Some(_) => None,
+    }
+}
+
+fn utf16(bytes: &[u8], big_endian: bool) -> Option<String> {
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    let units = pairs.iter().map(|&c| {
+        if big_endian {
+            u16::from_be_bytes(c)
+        } else {
+            u16::from_le_bytes(c)
+        }
+    });
+    char::decode_utf16(units)
+        .collect::<Result<String, _>>()
+        .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn decoding() {
+        assert_eq!(decode(b"\xEF\xBB\xBFa", None).unwrap(), "a");
+        assert_eq!(decode(b"\xFF\xFEa\0", None).unwrap(), "a");
+        assert_eq!(decode(b"\0a", Some("UTF-16")).unwrap(), "a");
+        assert_eq!(decode(b"\xE9", Some("iso-8859-1")).unwrap(), "é");
+        assert!(decode(b"\xE9", None).is_none());
+        assert!(decode(b"a", Some("klingon")).is_none());
+    }
+
+    #[test]
+    fn files_outside_the_suite_are_not_read() {
+        let a = Available {
+            root: std::env::temp_dir().join("urdr-no-such-suite"),
+            ..Available::default()
+        };
+        assert!(a.unparsed_text("file:///etc/hostname", None).is_err());
+        assert!(a.doc("file:///etc/hostname").is_err());
+    }
+}
