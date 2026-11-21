@@ -52,8 +52,30 @@ pub(super) fn call(
         "matches" => matches(args),
         "replace" => replace(args),
         "tokenize" => tokenize(args),
+        "contains-token" => contains_token(args, cx),
         _ => return None,
     })
+}
+
+/// `fn:contains-token($input, $token, $collation?)`: whether one of the
+/// whitespace-separated tokens of the input strings equals the token,
+/// under the collation.
+fn contains_token(args: &[Sequence], cx: &dyn Context) -> XdmResult<Sequence> {
+    let c = collation(args.get(2), cx)?;
+    let token = required_string(&args[1])?;
+    let token = token.trim_matches(is_xml_space);
+    if token.is_empty() {
+        return Ok(boolean(false));
+    }
+    for value in atomize(&args[0])? {
+        let s = atomic_string(&value);
+        if s.split(is_xml_space)
+            .any(|t| !t.is_empty() && c.equals(t, token))
+        {
+            return Ok(boolean(true));
+        }
+    }
+    Ok(boolean(false))
 }
 
 fn count(s: &str) -> Sequence {

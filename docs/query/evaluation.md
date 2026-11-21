@@ -424,6 +424,24 @@ functions (`abs`, `floor`, `ceiling`, `round`, `round-half-to-even`,
 codepoint collation is accepted (`FOCH0002` otherwise). Any other
 function raises `urdr:NIMP0001`.
 
+Functions on a node's place in its tree (`builtins::tree`): `innermost`
+and `outermost` keep the nodes that have no descendant, or no ancestor,
+in the input; `path` writes every name as `Q{uri}local`, and starts with
+`Q{http://www.w3.org/2005/xpath-functions}root()` when the tree's root is
+not a document node; `generate-id` is `d<tree>n<node>`, the same for the
+same node for the life of its tree; `lang` reads the nearest `xml:lang`
+and matches sublanguages case-insensitively (`lang('en')` is true for
+`en-GB`). `contains-token` compares whitespace-separated tokens under the
+collation.
+
+Functions that read the dynamic context go through `builtins::Context`:
+`default-collation`, `default-language` (`en` unless the host says
+otherwise), `static-base-uri`, `trace` (which hands its value to the host
+and returns it unchanged; by default the output is dropped),
+`environment-variable` and `available-environment-variables`. No
+environment variable is visible to queries unless the host chooses to
+expose one, so a query cannot read the server's settings or secrets.
+
 `fn:format-number` lives in `urdr-xq-functions`
 (`builtins::format_number`) and runs through the evaluator, which knows
 the decimal formats: those the query declares (`declare decimal-format`),
