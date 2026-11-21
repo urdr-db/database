@@ -5,9 +5,10 @@
 // that collection. Arrow keys move through the list, Enter picks, Escape
 // leaves (docs/studio/design.md, "Layout").
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { Client } from "@urdr/client";
 import { ORDER } from "../guides/content";
-import { useDismiss } from "../lib/dismiss";
+import { below, useDismiss } from "../lib/dismiss";
 import { Icon, type IconName } from "./Icon";
 
 /** One of Studio's commands. */
@@ -72,6 +73,7 @@ function best<T>(items: T[], text: (t: T) => string, q: string): T[] {
 
 export function Search({ client, commands, onBrowse, onGuide }: SearchProps) {
   const input = useRef<HTMLInputElement>(null);
+  const field = useRef<HTMLSpanElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const returnTo = useRef<Element | null>(null);
   const [text, setText] = useState("");
@@ -93,6 +95,13 @@ export function Search({ client, commands, onBrowse, onGuide }: SearchProps) {
   // A right-click menu opened on the field (Select all, Paste) keeps it open.
   const menu = useMemo(() => ({ get current() { return document.querySelector<HTMLElement>(".menu"); } }), []);
   useDismiss([box, input, menu], () => close(false), open);
+
+  // The list hangs under the field, drawn on the page's body so that its
+  // glass blurs what is behind it (a resize closes it, see useDismiss).
+  const [at, setAt] = useState<{ left: number; top: number; width: number }>();
+  useLayoutEffect(() => {
+    if (open && field.current) setAt(below(field.current, 6));
+  }, [open]);
 
   // Ctrl+K or ⌘K from anywhere, from the moment the search is drawn.
   useLayoutEffect(() => {
@@ -206,7 +215,7 @@ export function Search({ client, commands, onBrowse, onGuide }: SearchProps) {
   };
 
   return (
-    <span className="search-box">
+    <span ref={field} className="search-box">
       <label className="search-field">
         <Icon name="search" size={14} />
         <input
@@ -245,28 +254,38 @@ export function Search({ client, commands, onBrowse, onGuide }: SearchProps) {
         />
         {!open && <kbd>{SEARCH_KEY}</kbd>}
       </label>
-      {open && (
-        <div ref={box} id="search-results" className="listbox search-results" role="listbox" aria-label="Search results" onMouseDown={(e) => e.preventDefault()}>
-          {results.length === 0 && <div className="empty">{q ? `Nothing matches “${text.trim()}”.` : "Type to search."}</div>}
-          {results.map((r, i) => (
-            <div key={r.key} style={{ display: "contents" }}>
-              {(i === 0 || results[i - 1]!.group !== r.group) && <div className="group">{r.group}</div>}
-              <div
-                id={`search-${i}`}
-                role="option"
-                aria-selected={i === active}
-                className={i === active ? "option active" : "option"}
-                onMouseMove={() => setActive(i)}
-                onClick={() => pick(r)}
-              >
-                <Icon name={r.icon} size={14} />
-                <span className="text">{r.label}</span>
-                {r.hint && <span className="hint">{r.hint}</span>}
+      {open &&
+        createPortal(
+          <div
+            ref={box}
+            id="search-results"
+            className="listbox search-results"
+            role="listbox"
+            aria-label="Search results"
+            style={at ? { left: at.left, top: at.top, width: at.width } : { visibility: "hidden" }}
+            onMouseDown={(e) => e.preventDefault()}
+          >
+            {results.length === 0 && <div className="empty">{q ? `Nothing matches “${text.trim()}”.` : "Type to search."}</div>}
+            {results.map((r, i) => (
+              <div key={r.key} style={{ display: "contents" }}>
+                {(i === 0 || results[i - 1]!.group !== r.group) && <div className="group">{r.group}</div>}
+                <div
+                  id={`search-${i}`}
+                  role="option"
+                  aria-selected={i === active}
+                  className={i === active ? "option active" : "option"}
+                  onMouseMove={() => setActive(i)}
+                  onClick={() => pick(r)}
+                >
+                  <Icon name={r.icon} size={14} />
+                  <span className="text">{r.label}</span>
+                  {r.hint && <span className="hint">{r.hint}</span>}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
-      )}
+            ))}
+          </div>,
+          document.body,
+        )}
     </span>
   );
 }

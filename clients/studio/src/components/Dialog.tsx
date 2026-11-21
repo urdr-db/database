@@ -1,6 +1,7 @@
 // A small floating dialog on frosted glass (docs/studio/design.md: glass only
 // for what floats). Escape or a click outside closes it.
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 export function Dialog({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null);
@@ -10,13 +11,15 @@ export function Dialog({ title, children, onClose }: { title: string; children: 
     box.current?.querySelector<HTMLElement>("input, button.primary, button.danger")?.focus();
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  return (
+  // On the page's body, so that its glass blurs what is behind it.
+  return createPortal(
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog" role="dialog" aria-modal="true" aria-label={title} ref={box}>
         <h2>{title}</h2>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

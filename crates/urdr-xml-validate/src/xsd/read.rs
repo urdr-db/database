@@ -18,9 +18,10 @@ use urdr_xdm::{
 use super::components::{
     AttributeDecl, AttributeId, AttributeUse, ComplexType, Content, ElementDecl, ElementId, Name,
     Namespaces, Particle, Process, Schema, SimpleType, Term, TypeId, TypeInfo, TypeKind, TypeRef,
-    Variety, Wildcard, WildcardId, builtin,
+    ValueConstraint, Variety, Wildcard, WildcardId, builtin,
 };
 use super::error::{SchemaError, SchemaErrorKind};
+use super::simple::Scope;
 use urdr_xsd_types::restriction::{Facets, WhiteSpace};
 
 /// The namespace of `xsi:type`, `xsi:nil` and the location hints.
@@ -180,6 +181,8 @@ struct Reader {
     /// The `defaultAttributes` of each schema document, which must name an
     /// attribute group.
     default_attributes: Vec<(NodeHandle, String)>,
+    /// Namespaces imported from a location the resolver did not give.
+    unread: HashSet<Arc<str>>,
 }
 
 fn is_xs(node: &NodeHandle, local: &str) -> bool {
@@ -384,8 +387,44 @@ fn to_qname(name: &Name) -> QName {
 
 /// Attributes on schema elements whose meaning this version does not
 /// apply yet; a schema using them is reported unsupported.
-const UNSUPPORTED_ATTRIBUTES: &[&str] =
-    &["default", "fixed", "substitutionGroup", "targetNamespace"];
+const UNSUPPORTED_ATTRIBUTES: &[&str] = &["substitutionGroup", "targetNamespace"];
+
+/// `@default` or `@fixed` (whether fixed, and the value); both together
+/// break `constraint`.
+fn value_attribute(node: &NodeHandle, constraint: &'static str) -> R<Option<(bool, String)>> {
+    match (attr(node, "default"), attr(node, "fixed")) {
+        (Some(_), Some(_)) => Err(invalid(
+            constraint,
+            "a declaration cannot have both @default and @fixed",
+        )),
+        (Some(d), None) => Ok(Some((false, d))),
+        (None, Some(f)) => Ok(Some((true, f))),
+        (None, None) => Ok(None),
+    }
+}
+
+fn which(fixed: bool) -> &'static str {
+    if fixed { "fixed" } else { "default" }
+}
+
+/// Whether two typed values are equal, item by item, as XSD compares
+/// values.
+pub(super) fn same_values(a: &[AtomicValue], b: &[AtomicValue]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| urdr_xsd_types::restriction::equal(x, y))
+}
+
+/// Whether a particle can match no children.
+fn emptiable(p: &Particle) -> bool {
+    p.min == 0
+        || match &p.term {
+            Term::Sequence(ps) | Term::All(ps) => ps.iter().all(emptiable),
+            Term::Choice(ps) => ps.iter().any(emptiable),
+            Term::Element(_) | Term::Any(_) => false,
+        }
+}
 
 fn check_supported_attributes(node: &NodeHandle) -> R<()> {
     if boolean(node, "abstract")? {
@@ -440,6 +479,7 @@ impl Reader {
             self.schema.attributes.push(AttributeDecl {
                 name: name.clone(),
                 type_def,
+                value: None,
             });
             self.schema.global_attributes.insert(name, id);
         }
@@ -516,6 +556,7 @@ impl Reader {
             self.schema.attributes.push(AttributeDecl {
                 name: name.clone(),
                 type_def,
+                value: None,
             });
             self.schema.global_attributes.insert(name, id);
         }
@@ -624,6 +665,7 @@ impl Reader {
                                 name: name.clone(),
                                 type_def: TypeRef::AnyType,
                                 nillable: false,
+                                value: None,
                             });
                             self.elements.push((child.clone(), ctx.clone(), id));
                             self.schema
@@ -719,6 +761,8 @@ impl Reader {
                         })?;
                     if found.is_none() && *ns == *XML_NAMESPACE {
                         self.declare_xml_attributes();
+                    } else if found.is_none() && location.is_some() {
+                        self.unread.insert(Arc::clone(&ns));
                     }
                     if let Some(d) = found {
                         let imported = d
@@ -780,15 +824,19 @@ impl Reader {
         for (node, ctx, id) in elements {
             check_supported_attributes(&node)?;
             let type_def = self.element_type(&node, &ctx)?;
+            let value = self.element_value(&node, type_def)?;
             let decl = &mut self.schema.elements[id.0];
             decl.type_def = type_def;
             decl.nillable = boolean(&node, "nillable")?;
+            decl.value = value;
         }
         // Building a type can declare more local elements.
         let mut next = 0;
         while let Some((node, ctx, id)) = self.local_elements.get(next).cloned() {
             next += 1;
-            self.schema.elements[id.0].type_def = self.element_type(&node, &ctx)?;
+            let type_def = self.element_type(&node, &ctx)?;
+            self.schema.elements[id.0].value = self.element_value(&node, type_def)?;
+            self.schema.elements[id.0].type_def = type_def;
         }
         // The constraints on model groups hold for named groups too, even
         // those no type uses.
@@ -835,6 +883,20 @@ impl Reader {
         Ok(name)
     }
 
+    /// A reference to a component that does not exist: `src-resolve`, or
+    /// unsupported when its namespace was imported from a location the
+    /// resolver did not give, since the document there might declare it.
+    fn missing(&self, name: &Name, message: String) -> SchemaError {
+        if self.unread.contains(&name.0) {
+            unsupported(format!(
+                "{message}: the schema document for '{}' could not be read",
+                name.0
+            ))
+        } else {
+            invalid("src-resolve", message)
+        }
+    }
+
     /// The type a type-valued attribute names.
     fn resolve_type(&mut self, node: &NodeHandle, value: &str) -> R<TypeRef> {
         let name = self.qname(node, value)?;
@@ -861,8 +923,8 @@ impl Reader {
         if self.types.contains_key(&name) {
             return self.named_type(&name);
         }
-        Err(invalid(
-            "src-resolve",
+        Err(self.missing(
+            &name,
             format!("no type named {} is defined", display(&name)),
         ))
     }
@@ -1390,8 +1452,8 @@ impl Reader {
             return Ok(p.clone());
         }
         let Some((node, ctx)) = self.groups.get(name).cloned() else {
-            return Err(invalid(
-                "src-resolve",
+            return Err(self.missing(
+                name,
                 format!("no model group named {} is defined", display(name)),
             ));
         };
@@ -1442,8 +1504,8 @@ impl Reader {
                 continue;
             }
             let Some((node, _)) = self.attribute_groups.get(&n).cloned() else {
-                return Err(invalid(
-                    "src-resolve",
+                return Err(self.missing(
+                    &n,
                     format!("no attribute group named {} is defined", display(&n)),
                 ));
             };
@@ -1646,8 +1708,8 @@ impl Reader {
                 .get(&name)
                 .copied()
                 .ok_or_else(|| {
-                    invalid(
-                        "src-resolve",
+                    self.missing(
+                        &name,
                         format!("no element named {} is declared", display(&name)),
                     )
                 })?;
@@ -1687,11 +1749,17 @@ impl Reader {
         } else {
             self.element_type(node, ctx)?
         };
+        let value = if in_group {
+            None
+        } else {
+            self.element_value(node, type_def)?
+        };
         let id = ElementId(self.schema.elements.len());
         self.schema.elements.push(ElementDecl {
             name: (ns, Arc::from(collapse(&local).as_str())),
             type_def,
             nillable,
+            value,
         });
         if in_group {
             self.local_elements.push((node.clone(), ctx.clone(), id));
@@ -1710,10 +1778,12 @@ impl Reader {
         let (node, ctx) = self.attributes[name].clone();
         check_supported_attributes(&node)?;
         let type_def = self.attribute_type(&node, &ctx)?;
+        let value = self.attribute_value(&node, type_def)?;
         let id = AttributeId(self.schema.attributes.len());
         self.schema.attributes.push(AttributeDecl {
             name: name.clone(),
             type_def,
+            value,
         });
         self.schema.global_attributes.insert(name.clone(), id);
         Ok(id)
@@ -1750,7 +1820,19 @@ impl Reader {
     /// A local attribute declaration or reference; `None` when prohibited.
     fn attribute_use(&mut self, node: &NodeHandle, ctx: &DocContext) -> R<Option<AttributeUse>> {
         check_supported_attributes(node)?;
-        let required = match attr(node, "use").map(|v| collapse(&v)).as_deref() {
+        // A default needs an optional attribute; a prohibited one can have
+        // neither a default nor (in XSD 1.1) a fixed value.
+        let use_ = attr(node, "use").map(|v| collapse(&v));
+        match (use_.as_deref(), value_attribute(node, "src-attribute.1")?) {
+            (Some("prohibited"), Some(_)) | (Some("required"), Some((false, _))) => {
+                return Err(invalid(
+                    "src-attribute.2",
+                    "a default needs use=\"optional\", and a prohibited attribute takes no value",
+                ));
+            }
+            _ => {}
+        }
+        let required = match use_.as_deref() {
             None | Some("optional") => false,
             Some("required") => true,
             Some("prohibited") => return Ok(None),
@@ -1766,8 +1848,8 @@ impl Reader {
             if !self.attributes.contains_key(&name)
                 && !self.schema.global_attributes.contains_key(&name)
             {
-                return Err(invalid(
-                    "src-resolve",
+                return Err(self.missing(
+                    &name,
                     format!("no attribute named {} is declared", display(&name)),
                 ));
             }
@@ -1808,12 +1890,102 @@ impl Reader {
             self.schema.attributes.push(AttributeDecl {
                 name: (ns, Arc::from(collapse(&local).as_str())),
                 type_def,
+                value: None,
             });
             AttributeId(self.schema.attributes.len() - 1)
         };
+        let decl = &self.schema.attributes[declaration.0];
+        let own = self.attribute_value(node, decl.type_def)?;
+        // A reference cannot change the declaration's fixed value.
+        if let (Some(d), Some(u)) = (&decl.value, &own)
+            && d.fixed
+            && !(u.fixed && same_values(&d.values, &u.values))
+        {
+            return Err(invalid(
+                "au-props-correct.2",
+                "a reference to an attribute with a fixed value must keep that value",
+            ));
+        }
+        let value = own.or_else(|| decl.value.clone());
         Ok(Some(AttributeUse {
             required,
             declaration,
+            value,
         }))
+    }
+
+    /// The `@default` or `@fixed` of an attribute declaration or use,
+    /// checked against its type (`a-props-correct.2`).
+    fn attribute_value(&self, node: &NodeHandle, t: TypeRef) -> R<Option<ValueConstraint>> {
+        let Some((fixed, text)) = value_attribute(node, "src-attribute.1")? else {
+            return Ok(None);
+        };
+        let scope = Scope::of(node);
+        match super::simple::normalized_value(&self.schema, t, &text, &scope) {
+            Ok((lexical, values)) => Ok(Some(ValueConstraint {
+                fixed,
+                lexical,
+                values,
+            })),
+            Err((_, m)) => Err(invalid(
+                "a-props-correct.2",
+                format!(
+                    "the attribute's {} value '{text}' is not valid: {m}",
+                    which(fixed)
+                ),
+            )),
+        }
+    }
+
+    /// The `@default` or `@fixed` of an element declaration: valid for a
+    /// simple type or simple content, any text for mixed content that may
+    /// be empty (`cos-valid-default`, `e-props-correct.2`).
+    fn element_value(&self, node: &NodeHandle, t: TypeRef) -> R<Option<ValueConstraint>> {
+        let Some((fixed, text)) = value_attribute(node, "src-element.1")? else {
+            return Ok(None);
+        };
+        let simple = match t {
+            TypeRef::AnyType => None,
+            TypeRef::Defined(id) => match &self.schema.types[id.0].kind {
+                TypeKind::Simple(_) => Some(t),
+                TypeKind::Complex(ct) => match &ct.content {
+                    Content::Simple(s) => Some(*s),
+                    Content::Elements {
+                        particle,
+                        mixed: true,
+                    } if emptiable(particle) => None,
+                    Content::Any => None,
+                    _ => {
+                        return Err(invalid(
+                            "cos-valid-default.2.1",
+                            "an element with a default or fixed value needs simple or mixed content",
+                        ));
+                    }
+                },
+            },
+            _ => Some(t),
+        };
+        let Some(simple) = simple else {
+            return Ok(Some(ValueConstraint {
+                fixed,
+                values: vec![AtomicValue::untyped(text.clone())],
+                lexical: text,
+            }));
+        };
+        let scope = Scope::of(node);
+        match super::simple::normalized_value(&self.schema, simple, &text, &scope) {
+            Ok((lexical, values)) => Ok(Some(ValueConstraint {
+                fixed,
+                lexical,
+                values,
+            })),
+            Err((_, m)) => Err(invalid(
+                "e-props-correct.2",
+                format!(
+                    "the element's {} value '{text}' is not valid: {m}",
+                    which(fixed)
+                ),
+            )),
+        }
     }
 }

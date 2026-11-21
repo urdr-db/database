@@ -248,7 +248,7 @@ fn constructs_not_read_yet_are_reported_not_ignored() {
         r#"<xs:simpleType name="s"><xs:restriction base="xs:int">
              <xs:assertion test="$value gt 0"/>
            </xs:restriction></xs:simpleType>"#,
-        r#"<xs:element name="a" default="1"/>"#,
+        r#"<xs:element name="a" substitutionGroup="b"/><xs:element name="b"/>"#,
         r#"<xs:complexType name="t"><xs:complexContent><xs:extension base="xs:anyType"/></xs:complexContent></xs:complexType>"#,
         r#"<xs:complexType name="t"><xs:sequence>
              <xs:element name="a" maxOccurs="99999999999999"/>
@@ -805,4 +805,74 @@ fn wildcards_are_read() {
         r###"<xs:complexType name="u"><xs:choice><xs:element name="a"/><xs:any namespace="##any"/></xs:choice></xs:complexType>"###,
     )])
     .unwrap();
+}
+
+#[test]
+fn default_and_fixed_values_are_checked_against_their_type() {
+    let xs = |body: &str| {
+        format!(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">{body}</xs:schema>"#)
+    };
+    let schema = load(&[&xs(r#"
+        <xs:attribute name="g" type="xs:int" fixed="+07"/>
+        <xs:element name="e" type="xs:decimal" default="1.50"/>
+        <xs:complexType name="t">
+          <xs:attribute name="a" type="xs:token" default="  x   y "/>
+          <xs:attribute ref="g"/>
+        </xs:complexType>"#)])
+    .unwrap();
+    let e = schema.element_decl(schema.element("", "e").unwrap());
+    let v = e.value.as_ref().unwrap();
+    assert!(!v.fixed);
+    assert_eq!(v.lexical, "1.50");
+    let t = complex(&schema, schema.type_named("", "t").unwrap());
+    let a = t.attributes[0].value.as_ref().unwrap();
+    assert_eq!(
+        a.lexical, "x y",
+        "normalized by the type's whitespace facet"
+    );
+    let g = t.attributes[1].value.as_ref().unwrap();
+    assert!(g.fixed, "a reference takes the declaration's fixed value");
+
+    let cases = [
+        (
+            r#"<xs:attribute name="a" type="xs:int" default="x"/>"#,
+            "a-props-correct.2",
+        ),
+        (
+            r#"<xs:attribute name="a" default="1" fixed="1"/>"#,
+            "src-attribute.1",
+        ),
+        (
+            r#"<xs:element name="e" type="xs:int" fixed="x"/>"#,
+            "e-props-correct.2",
+        ),
+        (
+            r#"<xs:element name="e" default="1" fixed="1"/>"#,
+            "src-element.1",
+        ),
+        (
+            r#"<xs:complexType name="t"><xs:attribute name="a" use="required" default="1"/></xs:complexType>"#,
+            "src-attribute.2",
+        ),
+        (
+            r#"<xs:complexType name="t"><xs:attribute name="a" use="prohibited" fixed="1"/></xs:complexType>"#,
+            "src-attribute.2",
+        ),
+        (
+            r#"<xs:attribute name="g" fixed="1"/>
+               <xs:complexType name="t"><xs:attribute ref="g" fixed="2"/></xs:complexType>"#,
+            "au-props-correct.2",
+        ),
+        (
+            r#"<xs:element name="e" default="x"><xs:complexType><xs:sequence><xs:element name="c"/></xs:sequence></xs:complexType></xs:element>"#,
+            "cos-valid-default.2.1",
+        ),
+    ];
+    for (body, constraint) in cases {
+        assert_eq!(
+            error(&[&xs(body)]),
+            SchemaErrorKind::Invalid(constraint),
+            "{body}"
+        );
+    }
 }

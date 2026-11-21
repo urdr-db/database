@@ -62,15 +62,25 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   with another namespace than the import names (`src-import.3.1`). An
   import of the XML namespace that the resolver cannot find declares
   `xml:lang`, `xml:space`, `xml:base` and `xml:id` as the W3C's schema
-  document for that namespace does;
+  document for that namespace does. A reference into a namespace that
+  was imported from a location the resolver did not give is reported
+  unsupported rather than `src-resolve`, since the document there might
+  declare it;
+- default and fixed values (`@default`, `@fixed`) on element and
+  attribute declarations and attribute uses, each checked against its
+  type when the schema is read (`a-props-correct.2`, `e-props-correct.2`;
+  for an element of mixed content any text, if the content may be empty,
+  `cos-valid-default.2.1`). Not both on one declaration
+  (`src-attribute.1`, `src-element.1`); a default needs an optional
+  attribute, and a prohibited one takes neither (`src-attribute.2`); a
+  reference keeps a declaration's fixed value (`au-props-correct.2`);
 - conditional inclusion (`vc:minVersion`, `vc:maxVersion`,
   `vc:typeAvailable`, `vc:typeUnavailable`, `vc:facetAvailable`,
   `vc:facetUnavailable`), as an XSD 1.1 processor.
 
 Abstract complex types are read too. Everything else (`xs:assertion`,
 restrictions of `xs:NOTATION`, `xs:redefine` and `xs:override`,
-`xs:complexContent`, default and fixed values, substitution
-groups, abstract elements, `targetNamespace` on local declarations,
+`xs:complexContent`, substitution groups, abstract elements, `targetNamespace` on local declarations,
 assertions, identity constraints and the rest) gives `SchemaErrorKind::Unsupported`, never a schema that
 silently leaves it out. A schema that breaks a rule the reader checks gives
 `SchemaErrorKind::Invalid` with the name of the constraint, as the
@@ -147,6 +157,16 @@ What it checks so far:
   union by its first member type that accepts the value, whose whitespace
   facet also gives the string the union's own facets see;
 - attributes: undeclared ones and missing required ones;
+- default and fixed values: an absent attribute with a default or fixed
+  value is added to the validated tree, after the element's own
+  attributes, with its type and typed value; an empty element takes its
+  declaration's value as its typed value (its string value stays empty,
+  as there is no text node). A present value must equal a fixed one in
+  the type's value space (`cvc-au.1`, `cvc-elt.5.2.2.2.2`; for mixed
+  content the same string and no child elements), and an element with a
+  fixed value cannot be nilled (`cvc-elt.3.2.2`). Values of types derived
+  from `xs:ENTITY` are reported unsupported, since checking them needs
+  the document's unparsed entities, which the tree does not give yet;
 - `xsi:nil`, and abstract types;
 - IDs and IDREFs, the XSD 1.1 way: every value of a type derived from
   `xs:ID` or `xs:IDREF` counts, also inside lists and unions; an ID belongs

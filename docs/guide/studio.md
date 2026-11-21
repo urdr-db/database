@@ -22,9 +22,11 @@ page: open it once, accept the certificate, and connect again.
 ## Home
 
 Studio opens on Home, and the logo at the top of the left rail always
-leads back to it. It lists the databases you can read, each with
-**Browse** and **Query**, your recent queries, what Studio last asked
-the server, and pages of this guide.
+leads back to it. It says which server you are on and the roles you
+signed in with, and lists the databases you can read (how many
+collections each has, with **Browse** and **Query**), your recent
+queries and when you last ran them, what Studio last asked the server,
+and pages of this guide.
 
 ## Searching Studio
 
@@ -68,10 +70,14 @@ A step with steps under it folds when you click it. **Show as text**
 shows the plan as the server writes it. **Messages** shows errors; an
 error with a position is also marked in the editor.
 
-**History**, on the left, keeps the last 50 queries you ran. Click one to
-open it in a new tab.
+**History**, on the left, keeps the last 50 queries you ran, each with
+how its last run went: how many items, how long it took and when. Click
+one to open it in a new tab.
 
 ## Opening the guide's examples
+
+The list of pages under **Guides** keeps its groups folded until you
+open one, and remembers which you opened.
 
 Under **Guides**, an example query has a small button at its top right,
 a prompt with an arrow pointing out. It opens the example in a new query

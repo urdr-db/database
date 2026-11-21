@@ -197,6 +197,8 @@ pub(super) enum Numbering {
     Table(&'static [char]),
     /// Letters of an alphabet, as `a`: a, b, ..., z, aa, ab...
     Letters(&'static [char]),
+    /// Japanese kanji numerals, as `一`: 一, 二, ..., 十, 十一...
+    Kanji,
 }
 
 /// The language numbers are spelled out in.
@@ -204,6 +206,22 @@ pub(super) enum Numbering {
 pub(super) enum WordLang {
     English,
     German,
+    French,
+    Italian,
+}
+
+impl WordLang {
+    /// The language of a tag such as `fr-CA`, if Urdr spells numbers in it.
+    pub(super) fn of(tag: &str) -> Option<WordLang> {
+        let primary = tag.split(['-', '_']).next().unwrap_or("");
+        match primary.to_ascii_lowercase().as_str() {
+            "en" => Some(WordLang::English),
+            "de" => Some(WordLang::German),
+            "fr" => Some(WordLang::French),
+            "it" => Some(WordLang::Italian),
+            _ => None,
+        }
+    }
 }
 
 const CIRCLED: [char; 20] = [
@@ -286,6 +304,7 @@ impl Numbering {
             "⒈" => Numbering::Table(&FULL_STOP),
             "Α" => Numbering::Letters(&GREEK_UPPER),
             "α" => Numbering::Letters(&GREEK_LOWER),
+            "\u{4e00}" => Numbering::Kanji,
             _ => Numbering::Digits(DigitPattern::parse(token)?),
         })
     }
@@ -304,7 +323,7 @@ impl Numbering {
     /// Formats `n` (non-negative), at least `min` digits (or characters,
     /// padded with spaces) wide. `ordinal` asks for an ordinal, with the
     /// variant written in parentheses after `o` (`-er` in `o(-er)`).
-    /// Words are in German for [`WordLang::German`], else in English.
+    /// Words are in the language `lang` names.
     pub(super) fn format(
         &self,
         n: u128,
@@ -346,8 +365,11 @@ impl Numbering {
             }
             Numbering::Words(case) => match lang {
                 WordLang::German if n < 1_000_000 => case.apply(&german_words(n, ordinal)),
+                WordLang::French => case.apply(&super::number_words::french(n, ordinal)),
+                WordLang::Italian => case.apply(&super::number_words::italian(n, ordinal)),
                 _ => case.apply(&words(n, ordinal.is_some())),
             },
+            Numbering::Kanji => super::number_words::kanji(n).unwrap_or_else(|| n.to_string()),
             Numbering::Table(table) => match usize::try_from(n) {
                 Ok(i) if (1..=table.len()).contains(&i) => table[i - 1].to_string(),
                 _ => n.to_string(),

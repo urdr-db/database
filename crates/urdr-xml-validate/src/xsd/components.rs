@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use urdr_xdm::{AtomicType, QName, SchemaType, SchemaTypeId, TypeAnnotation};
+use urdr_xdm::{AtomicType, AtomicValue, QName, SchemaType, SchemaTypeId, TypeAnnotation};
 use urdr_xsd_types::restriction::Facets;
 
 /// An expanded name: namespace URI (empty for none) and local name.
@@ -210,6 +210,19 @@ pub struct AttributeUse {
     pub required: bool,
     /// The declaration.
     pub declaration: AttributeId,
+    /// The use's default or fixed value: its own, else the declaration's.
+    pub value: Option<ValueConstraint>,
+}
+
+/// A default or fixed value (`@default`, `@fixed`).
+#[derive(Debug, Clone)]
+pub struct ValueConstraint {
+    /// Fixed: an instance may only have this value. Otherwise a default.
+    pub fixed: bool,
+    /// The value as written, whitespace normalized by the type.
+    pub lexical: String,
+    /// The typed value, checked against the type when the schema was read.
+    pub values: Vec<AtomicValue>,
 }
 
 /// An element declaration, global or local.
@@ -221,6 +234,8 @@ pub struct ElementDecl {
     pub type_def: TypeRef,
     /// Whether `xsi:nil` may be used.
     pub nillable: bool,
+    /// Its default or fixed value.
+    pub value: Option<ValueConstraint>,
 }
 
 /// An attribute declaration, global or local.
@@ -230,6 +245,8 @@ pub struct AttributeDecl {
     pub name: Name,
     /// Its simple type.
     pub type_def: TypeRef,
+    /// Its default or fixed value.
+    pub value: Option<ValueConstraint>,
 }
 
 /// A schema: the components built from one or more schema documents.

@@ -467,6 +467,9 @@ pub(crate) fn join(db: &str, path: &str) -> String {
     }
 }
 
+/// A hit and its whole value.
+type Valued = (urdr_index::ValueHit, String);
+
 /// The first `top.n` hits of a top-N query ([`crate::topn`]) in its
 /// order, ties in document order (by document path, then label, the order
 /// the evaluator gets them in), kept as the hits are offered: each new hit
@@ -483,7 +486,7 @@ struct Top<'a> {
     top: &'a crate::topn::TopN,
     collation: urdr_collation::Collation,
     known: &'a Known,
-    best: Vec<(urdr_index::ValueHit, String)>,
+    best: Vec<Valued>,
     /// The hits that cannot be ordered here.
     others: Vec<urdr_index::ValueHit>,
     /// In an ascending order whose collation has one, the bound that tells
@@ -566,9 +569,9 @@ impl<'a> Top<'a> {
         self.best.truncate(self.top.n);
     }
 
-    /// The first hits, in the query's order, and the hits that cannot be
-    /// ordered here.
-    fn finish(self) -> (Vec<(urdr_index::ValueHit, String)>, Vec<urdr_index::ValueHit>) {
+    /// The first hits, in the query's order, with their values, and the
+    /// hits that cannot be ordered here.
+    fn finish(self) -> (Vec<Valued>, Vec<urdr_index::ValueHit>) {
         (self.best, self.others)
     }
 }
