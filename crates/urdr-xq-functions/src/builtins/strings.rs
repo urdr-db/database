@@ -1,6 +1,9 @@
 //! Functions on strings (Functions and Operators 3.1, sections 5 to 7).
 //! Positions and lengths count Unicode codepoints.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use urdr_xdm::{AtomicValue, Item, Sequence, XdmError, XdmResult};
@@ -264,13 +267,47 @@ fn regex_error(e: &RegexError) -> XdmError {
     XdmError::new(e.code(), e.message())
 }
 
-fn regex(args: &[Sequence], at: usize) -> XdmResult<Regex> {
+/// Most compiled regular expressions each thread keeps for reuse.
+const KEPT_REGEXES: usize = 64;
+
+/// Compiled regular expressions by pattern and flags.
+type Kept = HashMap<(Arc<str>, Arc<str>), Rc<Regex>>;
+
+thread_local! {
+    /// Compiled regular expressions by pattern and flags. A query calls a
+    /// regular-expression function once per item, nearly always with the
+    /// same pattern, and compiling a pattern can take far longer than
+    /// matching it: `[^\p{L}\p{N}]+` takes about 0.35 ms to compile and
+    /// about a microsecond to match a short text.
+    static REGEXES: RefCell<Kept> = RefCell::new(HashMap::new());
+}
+
+/// `pattern` with `flags`, compiled, or taken from the ones this thread
+/// compiled before. A compiled pattern matches the same way each time,
+/// so reusing it changes no result.
+pub(super) fn compiled(pattern: &Arc<str>, flags: &Arc<str>) -> Result<Rc<Regex>, RegexError> {
+    let key = (pattern.clone(), flags.clone());
+    if let Some(re) = REGEXES.with(|kept| kept.borrow().get(&key).cloned()) {
+        return Ok(re);
+    }
+    let re = Rc::new(Regex::new(pattern, flags)?);
+    REGEXES.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if kept.len() >= KEPT_REGEXES {
+            kept.clear();
+        }
+        kept.insert(key, re.clone());
+    });
+    Ok(re)
+}
+
+fn regex(args: &[Sequence], at: usize) -> XdmResult<Rc<Regex>> {
     let pattern = required_string(&args[at])?;
     let flags = match args.get(at + 1) {
         Some(f) => required_string(f)?,
         None => Arc::from(""),
     };
-    Regex::new(&pattern, &flags).map_err(|e| regex_error(&e))
+    compiled(&pattern, &flags).map_err(|e| regex_error(&e))
 }
 
 fn matches(args: &[Sequence]) -> XdmResult<Sequence> {
@@ -289,7 +326,7 @@ fn replace(args: &[Sequence]) -> XdmResult<Sequence> {
         Some(f) => required_string(f)?,
         None => Arc::from(""),
     };
-    let re = Regex::new(&pattern, &flags).map_err(|e| regex_error(&e))?;
+    let re = compiled(&pattern, &flags).map_err(|e| regex_error(&e))?;
     re.replace(&input, &replacement)
         .map(string)
         .map_err(|e| regex_error(&e))
@@ -313,4 +350,35 @@ fn tokenize(args: &[Sequence]) -> XdmResult<Sequence> {
         .into_iter()
         .map(|s| Item::Atomic(AtomicValue::string(s)))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+    use super::*;
+
+    #[test]
+    fn compiled_patterns_are_reused_per_pattern_and_flags() {
+        let s = |v: &str| Arc::<str>::from(v);
+        let a = compiled(&s("[^\\p{L}]+"), &s("")).unwrap();
+        let again = compiled(&s("[^\\p{L}]+"), &s("")).unwrap();
+        assert!(Rc::ptr_eq(&a, &again));
+        // Other flags are another pattern.
+        let i = compiled(&s("[^\\p{L}]+"), &s("i")).unwrap();
+        assert!(!Rc::ptr_eq(&a, &i));
+        assert_eq!(a.replace("a, b", " ").unwrap(), "a b");
+        // Errors are not kept, and come back the same each time.
+        for _ in 0..2 {
+            assert_eq!(compiled(&s("("), &s("")).unwrap_err().code(), "FORX0002");
+            assert_eq!(compiled(&s("a"), &s("z")).unwrap_err().code(), "FORX0001");
+        }
+        // The cache stays bounded, and patterns compiled again still work.
+        for n in 0..3 * KEPT_REGEXES {
+            let re = compiled(&s(&format!("x{{{n}}}")), &s("")).unwrap();
+            assert!(re.is_match(&"x".repeat(n)).unwrap());
+        }
+        assert!(REGEXES.with(|kept| kept.borrow().len()) <= KEPT_REGEXES);
+        let back = compiled(&s("[^\\p{L}]+"), &s("")).unwrap();
+        assert_eq!(back.replace("a, b", " ").unwrap(), "a b");
+    }
 }
