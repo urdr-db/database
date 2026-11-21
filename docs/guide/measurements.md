@@ -17,18 +17,27 @@ bigger than its files: they are extra copies of your data, sorted for fast
 lookup. 3× buys automatic indexing of every path and value plus a
 full-text index.
 
-Where the space goes, per part, as a multiple of the XML size (10 MB
-dictionary, after the changes recorded in the decisions linked):
+The last nightly run, 100 MB of dictionary XML (night of 21 Nov 2026,
+commit `4a4cd5f`), measured **3.08×** after compaction (308.4 MB for
+100.0 MB of XML), against 9.2× the night before (commit `230cbad`),
+which predated compaction and the list layouts. Before compaction the
+same database was 6.0×.
 
-| Part | Before | Now | Decision |
-| --- | --- | --- | --- |
-| Path index | 1.01× | 0.13× | `path-index-lists` |
-| Full-text index | 1.07× | 0.35× | `fulltext-shared-records` |
-| Whole data file | | about 3.3× | `fulltext-shared-records` |
+Where the space goes, per part, as a multiple of the XML size:
 
-The last nightly run at 100 MB (night of 20 Nov 2026, commit `230cbad`) measured
-9.2×, but it predates compaction and the list layouts above; the next
-nightly run on `main` will show the current figure.
+| Part | 100 MB, 21 Nov 2026 (`4a4cd5f`) | Decision |
+| --- | --- | --- |
+| Documents | 0.57× | |
+| Path index | 0.13× | `path-index-lists` |
+| Value index | 1.19× | |
+| Range index | 0.61× | |
+| Full-text index | 0.27× | `fulltext-shared-records` |
+| Page slack and old versions | 0.14× | |
+| Log file | 0.17× | |
+| Catalog | under 0.01× | |
+| **Whole database** | **3.08×** | |
+
+The value index is now the largest part.
 
 **Where to see it:** chart `dict-size-ratio` and `dict-size-parts` in the
 maintainer's chart notebook, and the JSON on the `bench-results` branch.
@@ -54,13 +63,22 @@ hides.
 Also: on the real najdislovo.cz queries, Urdr's median and p95 must be no
 worse than the current MySQL site's.
 
-Last nightly (100 MB, night of 20 Nov 2026, commit `230cbad`, shared CI runner):
+Last nightly (100 MB, night of 21 Nov 2026, commit `4a4cd5f`, shared CI
+runner, 1,000 samples each):
 
 | Lookup | p99 | Target |
 | --- | --- | --- |
-| Exact lemma | 0.81 ms | 5 ms |
-| Lemma prefix, first 50 | 33.8 ms | 20 ms (not met yet) |
-| Undeclared path | 0.84 ms | 50 ms |
+| Exact lemma | 0.28 ms | 5 ms |
+| Lemma prefix, first 50 | 9.4 ms | 20 ms |
+| Undeclared path | 0.28 ms | 50 ms |
+| Full-text phrase, top 20 with snippets | 20.9 ms | 50 ms |
+
+All four meet their targets at 100 MB; the night before (`230cbad`) the
+prefix lookup took 33.8 ms and missed. The same run loaded the 100 MB in
+160 s, plus 35 s of compaction, with 370 MB of server memory. The load
+target is for 1 GB in under 3 minutes, so loading is still far from it;
+the bulk import mode on the [Indexes](indexes.md#bulk-imports-building-the-value-index-at-the-end)
+page is the work aimed at it.
 
 **How it runs:** `urdr-dictbench` every night at 100 MB and every Sunday
 at 1 GB, plus parse benchmarks on XMark data. Shared CI runners are
@@ -84,10 +102,12 @@ improvements and not tuned to particular tests.
 
 **Phase 1 target: 80%** for both XQuery 3.1 and XPath 3.1.
 
-| Suite | 19 Nov 2026 baseline | 20 Nov 2026 (`0519b9a`) | Holdout |
-| --- | --- | --- | --- |
-| XQuery 3.1 | 7.4% | 62.4% (16,996 of 27,226) | 62.9% |
-| XPath 3.1 | 6.0% | 72.9% (14,392 of 19,738) | 72.9% |
+| Suite | 19 Nov 2026 baseline | 20 Nov 2026 (`0519b9a`) | 21 Nov 2026 (`4a4cd5f`) | Holdout, 21 Nov 2026 |
+| --- | --- | --- | --- | --- |
+| XQuery 3.1 | 7.4% | 62.4% (16,996 of 27,226) | 94.7% (25,770 of 27,226) | 94.7% (2,880 of 3,042) |
+| XPath 3.1 | 6.0% | 72.9% (14,392 of 19,738) | 95.7% (18,890 of 19,738) | 95.8% (2,126 of 2,220) |
+
+Both suites are now past the 80% target, and the holdout keeps pace.
 
 **Where to see it:** the `QT3 report` job on every pull request and push
 to `main` uploads an HTML report; the chart `qt3-pass-rate` tracks it.
@@ -106,6 +126,10 @@ Details: [`docs/testing/qt3.md`](../testing/qt3.md).
 - **Speed and size next to BaseX and eXist-db:** the same dictionary is
   loaded into all three every Saturday, and load time, size on disk and
   lookup latency are compared, with the same indexes and over each server's
-  network interface. Urdr runs every lookup except phrase search, which
-  follows with full-text search in XQuery (FT-03)
-  ([`docs/testing/comparison.md`](../testing/comparison.md)).
+  network interface. MySQL 8.4 runs beside them as a relational reference
+  for the exact, prefix and fetch lookups: it cannot query XML, so it shows
+  how fast a table database handles the same amount of data and is not
+  ranked with the XML databases (decision `mysql-baseline`). Urdr runs
+  every lookup except phrase search: full-text search from XQuery
+  (`ft:search`) has landed, but the comparison does not use it for Urdr
+  yet ([`docs/testing/comparison.md`](../testing/comparison.md)).
