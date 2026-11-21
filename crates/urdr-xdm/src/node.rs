@@ -12,6 +12,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
+use crate::annotation::TypeAnnotation;
+use crate::atomic::{AtomicType, AtomicValue};
 use crate::qname::QName;
 
 /// The seven XDM node kinds.
@@ -110,7 +112,63 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
 
     /// Compares two nodes of this tree in document order.
     fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering;
+
+    /// The type annotation (`dm:type-name`): `None` for document, comment,
+    /// processing-instruction and namespace nodes.
+    ///
+    /// The default is the answer for a tree that was not validated:
+    /// `xs:untyped` for elements, `xs:untypedAtomic` for attributes and
+    /// text. Trees built by schema validation override it.
+    fn type_annotation(&self, node: NodeKey) -> Option<TypeAnnotation> {
+        match self.kind(node) {
+            NodeKind::Element => Some(TypeAnnotation::Untyped),
+            NodeKind::Attribute | NodeKind::Text => {
+                Some(TypeAnnotation::Atomic(AtomicType::UntypedAtomic))
+            }
+            _ => None,
+        }
+    }
+
+    /// The typed value (`dm:typed-value`).
+    ///
+    /// The default is the answer for a tree that was not validated: the
+    /// string value as `xs:string` for comments, processing instructions
+    /// and namespace nodes, and as `xs:untypedAtomic` for every other node.
+    fn typed_value(&self, node: NodeKey) -> Vec<AtomicValue> {
+        let s = self.string_value(node);
+        match self.kind(node) {
+            NodeKind::Comment | NodeKind::ProcessingInstruction | NodeKind::Namespace => {
+                vec![AtomicValue::string(s)]
+            }
+            _ => vec![AtomicValue::untyped(s)],
+        }
+    }
+
+    /// The `nilled` property: `Some` for elements, `None` for other nodes.
+    /// The default is `Some(false)` for elements, as for a tree that was not
+    /// validated.
+    fn nilled(&self, node: NodeKey) -> Option<bool> {
+        (self.kind(node) == NodeKind::Element).then_some(false)
+    }
+
+    /// The `is-id` property. The default is `true` only for `xml:id`
+    /// attributes, which are IDs without validation.
+    fn is_id(&self, node: NodeKey) -> bool {
+        self.kind(node) == NodeKind::Attribute
+            && self
+                .name(node)
+                .is_some_and(|n| n.namespace() == Some(XML_NAMESPACE) && n.local_name() == "id")
+    }
+
+    /// The `is-idrefs` property. The default is `false`: only validation
+    /// makes a node an IDREF.
+    fn is_idrefs(&self, _node: NodeKey) -> bool {
+        false
+    }
 }
+
+/// The namespace URI bound to the `xml` prefix.
+pub const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// A reference to one node: the tree it belongs to and its key in that tree.
 ///
@@ -192,6 +250,31 @@ impl NodeHandle {
     /// The string value.
     pub fn string_value(&self) -> String {
         self.tree.string_value(self.key)
+    }
+
+    /// The type annotation, if the node kind has one.
+    pub fn type_annotation(&self) -> Option<TypeAnnotation> {
+        self.tree.type_annotation(self.key)
+    }
+
+    /// The typed value.
+    pub fn typed_value(&self) -> Vec<AtomicValue> {
+        self.tree.typed_value(self.key)
+    }
+
+    /// The `nilled` property of an element.
+    pub fn nilled(&self) -> Option<bool> {
+        self.tree.nilled(self.key)
+    }
+
+    /// Whether the node is an ID.
+    pub fn is_id(&self) -> bool {
+        self.tree.is_id(self.key)
+    }
+
+    /// Whether the node is an IDREF or IDREFS.
+    pub fn is_idrefs(&self) -> bool {
+        self.tree.is_idrefs(self.key)
     }
 }
 
