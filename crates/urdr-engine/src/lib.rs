@@ -89,6 +89,9 @@ pub use urdr_index::{KeyField, KeyType};
 pub use urdr_security::access::{AccessControl, Grant, Privilege, ServerPrivilege, UserInfo};
 pub use urdr_security::sandbox::{Sandbox, SandboxConfig};
 pub use urdr_security::scram::ScramCredential;
+/// The namespace of Urdr's own serialization parameters, which a request
+/// names as `Q{urn:urdr:serialization}json-nodes` and `...json-arrays`.
+pub use urdr_xml_serialize::URDR_SERIALIZATION_NAMESPACE;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

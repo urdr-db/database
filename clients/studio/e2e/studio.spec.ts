@@ -128,10 +128,38 @@ test("never keeps a password in the browser's storage", async ({ page }) => {
   await expect(page.getByText("Remember password")).toHaveCount(0);
   const stored = () => page.evaluate(() => localStorage.getItem("urdr-studio.servers") ?? "");
   expect(await stored()).not.toContain("kept-in-plain-text");
-  expect(JSON.parse(await stored())).toEqual([{ name: "Old", address: address(), user: "admin", lastUsed: 1 }]);
+  expect(JSON.parse(await stored())).toEqual([{ name: "Old", address: address(), user: "admin", color: "#0f6b55", lastUsed: 1 }]);
 
   // Connecting saves the server again, still without the password.
   await login(page);
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
   expect(await stored()).not.toContain("password");
+});
+
+test("every server has a colour that marks the title bar", async ({ page }) => {
+  await page.goto("./");
+  await page.evaluate(() => localStorage.removeItem("urdr-studio.servers"));
+  await page.reload();
+  const colours = page.getByRole("radiogroup", { name: "Colour" }).getByRole("radio");
+  await expect(colours).toHaveCount(6);
+  // One is always picked.
+  await expect(page.getByRole("radio", { checked: true })).toHaveCount(1);
+  await page.getByRole("radio", { name: "Plum" }).click();
+  await expect(page.getByRole("radio", { name: "Plum" })).toBeChecked();
+  await page.getByLabel("Address").fill(address());
+  await page.getByLabel("User").fill("admin");
+  await page.getByLabel("Server label").fill("Test server");
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  const bar = page.locator(".titlebar");
+  await expect(bar.getByText("Urðr", { exact: true })).toBeVisible();
+  await expect(bar.getByText(address(), { exact: true })).toBeVisible();
+  await expect(bar.locator(".server-dot")).toHaveCSS("background-color", "rgb(138, 63, 160)");
+  // The logo goes home; it does not disconnect.
+  await page.getByRole("button", { name: "Browse" }).click();
+  await page.getByRole("button", { name: "Home" }).click();
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  const saved = JSON.parse(await page.evaluate(() => localStorage.getItem("urdr-studio.servers") ?? "[]"));
+  expect(saved[0]).toMatchObject({ name: "Test server", color: "#8a3fa0" });
 });

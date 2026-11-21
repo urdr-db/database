@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use std::collections::HashMap;
 
 use urdr_xdm::{AtomicValue, Item, NodeHandle, NodeKey, NodeKind, Sequence, TreeSource};
-use urdr_xml_serialize::{Method, Params, serialize};
+use urdr_xml_serialize::{JsonNodes, Method, Params, URDR_SERIALIZATION_NAMESPACE, serialize};
 use urdr_xq_analyze::{
     ExpandedName, NoModules, OutputDeclarations, StaticContext, analyze_query, output_declarations,
 };
@@ -324,6 +324,10 @@ fn serialize_item(item: Item, params: &Params) -> Result<SerializedItem, EngineE
 /// `output-precedence`): Urdr's defaults for result items, then what the
 /// query declares with `declare option output:...`, then what the request
 /// sets explicitly, which wins.
+///
+/// Requests may also set Urdr's own parameters, named
+/// `Q{urn:urdr:serialization}json-nodes` and `...json-arrays`
+/// ([`Params::set_extension`]).
 fn params(request: &QueryRequest, outputs: &OutputDeclarations) -> Result<Params, EngineError> {
     let mut params = Params {
         // Items are serialized one by one; an XML declaration on each
@@ -332,8 +336,26 @@ fn params(request: &QueryRequest, outputs: &OutputDeclarations) -> Result<Params
         // Attributes come back as their values in JSON (maintainer's
         // decision, slice 1 of Phase 1).
         json_attribute_values: true,
+        // Elements and documents come back as plain JSON, not as a string
+        // of their XML (decision `xml-to-json`).
+        json_nodes: JsonNodes::Direct,
         ..Params::default()
     };
+    let extension_prefix = format!("Q{{{URDR_SERIALIZATION_NAMESPACE}}}");
+    // Asking for a node output method asks for the W3C way of writing
+    // nodes in JSON, unless `json-nodes` is set as well.
+    let names = || {
+        outputs
+            .options
+            .iter()
+            .chain(&request.output_parameters)
+            .map(|(name, _)| name.as_str())
+    };
+    if names().any(|n| n == "json-node-output-method")
+        && !names().any(|n| n.strip_prefix(extension_prefix.as_str()) == Some("json-nodes"))
+    {
+        params.json_nodes = JsonNodes::W3c;
+    }
     let resolve = |p: &str| outputs.resolve(p);
     for (name, value) in &outputs.options {
         if name == "parameter-document" {
@@ -361,9 +383,11 @@ fn params(request: &QueryRequest, outputs: &OutputDeclarations) -> Result<Params
                 "the serialization parameter {name} in a request"
             )));
         }
-        params
-            .set(name, value, &resolve)
-            .map_err(serialization_error)?;
+        match name.strip_prefix(extension_prefix.as_str()) {
+            Some(local) => params.set_extension(local, value),
+            None => params.set(name, value, &resolve),
+        }
+        .map_err(serialization_error)?;
     }
     Ok(params)
 }

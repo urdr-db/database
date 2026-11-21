@@ -185,6 +185,15 @@ transaction can start until it ends. The caller reads each document from
 document's entries and sorts them: entries collect in memory until they
 hold `memory` bytes (`REBUILD_MEMORY`, 64 MiB, for the catalog), then are
 sorted and written to a run file `~sort-run-N` in the database directory.
+The rebuild uses several threads (decision `parallel-builds`): the
+catalog hands each document as stored (`BuildDoc::Encoded`, from
+`NodeStore::read_encoded`, with the name table), helper threads decode
+it, find its nodes' paths with `PathIndex::table()` and compute its
+entries, and the entries go to the sort in document order, 16 documents
+after the document was added, also on one thread
+(`ValueRebuild::threads`). Each buffer of entries is sorted on several
+threads, its slices merged after, with equal keys in the order they came.
+The disk sees the same operations whatever the number of threads.
 `finish` merges the runs in key order and writes the entries page by page
 into a new tree that replaces the old one in one logged step
 (`VTree::rebuild`, `docs/storage/mvcc.md`); `finish_keeping(keep)` also
@@ -232,7 +241,14 @@ entries and that the build waits for a running transaction, then checks
 that the built index finds the documents a transaction would have
 indexed, with the other collections' entries kept. The sort's unit tests check
 key order from memory and from runs, the removal of runs an unfinished
-sort left, and the refusal of records over 64 KiB.
+sort left, the refusal of records over 64 KiB, and that any number of
+threads gives the same records in the same order. The value index's unit
+tests check that a rebuild on 1, 2, 4 and 8 threads makes the same disk
+operations (the simulator's trace) and finds the same nodes, and that a
+path table finds the paths the index finds, on another thread, and
+reports a path it does not know. The pipeline's unit tests check that
+results come back in order a window later and that a job that panics
+fails without stopping the others.
 
 ## Declared range indexes (P1-14c)
 

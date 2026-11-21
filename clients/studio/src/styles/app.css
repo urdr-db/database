@@ -422,6 +422,60 @@ button:disabled {
   background: var(--accent-2);
 }
 
+.saved-row .badge {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+}
+
+.servers-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: -6px;
+}
+
+.servers-head .btn {
+  color: var(--accent);
+}
+
+.connect .more {
+  align-self: flex-start;
+  margin: -8px 0 0 -4px;
+  color: var(--accent);
+}
+
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+
+/* Rounded, so no border: the ring shows the pick (docs/studio/design.md). */
+.swatch {
+  height: 36px;
+  border: 0;
+  border-radius: 8px;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.swatch[aria-checked="true"] {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px currentColor;
+}
+
+.swatch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
 /* ---------- window frame ---------- */
 .window {
   height: 100%;
@@ -449,13 +503,29 @@ button:disabled {
   justify-content: flex-end;
 }
 
-.titlebar .server {
+.titlebar .app {
+  font-size: var(--lg);
   font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--accent);
+  margin-right: 4px;
 }
 
-.titlebar .server + span {
-  color: var(--muted);
+.titlebar .server-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  flex: none;
+}
+
+.titlebar .address {
+  font-family: var(--font-code);
   font-size: var(--sm);
+  color: var(--muted);
+}
+
+.titlebar .user {
+  color: var(--muted);
 }
 
 .avatar {
@@ -569,7 +639,7 @@ button:disabled {
   width: 7px;
   height: 7px;
   border-radius: 4px;
-  background: var(--accent);
+  background: var(--server, var(--accent));
 }
 
 .statusline .dot.off::before {
@@ -626,7 +696,7 @@ button:disabled {
 }
 
 .row[aria-current="true"] {
-  background: var(--selected);
+  background: var(--tint);
   color: var(--text);
   font-weight: 500;
 }
@@ -1145,7 +1215,8 @@ button:disabled {
 .table-wrap {
   flex: 1;
   overflow: auto;
-  padding: 8px;
+  /* No top padding: the sticky header sits flush under the panel's edge. */
+  padding: 0 8px 8px;
 }
 
 .table {
@@ -1187,7 +1258,7 @@ button:disabled {
 
 /* Selected is stronger than hover, so the open document stays clear. */
 .table tr[aria-selected="true"] td {
-  background: var(--hover);
+  background: var(--tint);
 }
 
 .table tr[aria-selected="true"] .cell-name span {
