@@ -1019,6 +1019,36 @@
         "lastId": "43"
       },
       "frame": "000000d95a000000001b0a62082a1080bcd9f29e341a10396632633461316237653364356336302206656469746f722a093139322e302e322e3730103a076c6962726172794211626f6f6b732f636174616c6f672e786d6c520d636f756e74282f2f626f6f6b29600168a60e70010a6b082b10fabdd9f29e34220567756573742a093139322e302e322e3930034a0d534352414d2d5348412d32353660026880287a380a0f75726e3a757264723a6572726f72731204757264721a084155544830303031221561757468656e7469636174696f6e206661696c6564102b"
+    },
+    {
+      "name": "server-log-http",
+      "requestId": 28,
+      "type": "FRAME_TYPE_SERVER_LOG",
+      "message": {
+        "entries": [
+          {
+            "id": "44",
+            "startedUnixMillis": "1795000000500",
+            "user": "editor",
+            "address": "192.0.2.7",
+            "request": "FRAME_TYPE_STORE_DOCUMENT",
+            "database": "library",
+            "path": "books/new.xml",
+            "outcome": "SERVER_LOG_OUTCOME_ERROR",
+            "elapsedMicros": "910",
+            "error": {
+              "namespaceUri": "urn:urdr:errors",
+              "prefix": "urdr",
+              "localName": "PERM0001",
+              "message": "write is not granted"
+            },
+            "httpRoute": "PUT /v1/databases/{database}/documents/{path}",
+            "httpStatus": 403
+          }
+        ],
+        "lastId": "44"
+      },
+      "frame": "000000b35a000000001c0aa801082c10f4bfd9f29e342206656469746f722a093139322e302e322e3730343a076c696272617279420d626f6f6b732f6e65772e786d6c6002688e077a370a0f75726e3a757264723a6572726f72731204757264721a085045524d3030303122147772697465206973206e6f74206772616e74656482012d505554202f76312f6461746162617365732f7b64617461626173657d2f646f63756d656e74732f7b706174687d88019303102c"
     }
   ]
 }

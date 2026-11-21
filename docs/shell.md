@@ -60,6 +60,7 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\indexes DB [COLLECTION]` | list each collection you may read, or COLLECTION, with its value index (on, off, or deferred until `\reindex`) and its full-text indexes as they were declared: unit paths, then what differs from the defaults (decision `list-indexes`) |
 | `\reindex DB COLLECTION` | build the value indexes an import cut short left off; needs `manage` on the database (see below) |
 | `\users`, `\roles` | list users and roles with their grants |
+| `\log [N \| all]` | print the server's newest N logins and requests (20 by default; `all` for every one it keeps), oldest first, one per line: time (UTC), user and address, the request and what it named, the HTTP route for an HTTP API request, how it ended and how long it took. Needs `manage-users` (spec/protocol §4d) |
 | `\whoami` | show your user, roles and every grant that applies to you; any user may run it |
 | `\create-user NAME`, `\password [NAME]` | asks for the password twice; only a SCRAM credential is sent (decision 50) |
 | `\drop-user NAME`, `\create-role NAME`, `\drop-role NAME` | users and roles |

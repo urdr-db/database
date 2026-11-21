@@ -49,3 +49,8 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 - **Crates:** `urdr-protocol`, `urdr-server`, `urdr-client`; `clients/typescript`, `clients/studio`. **Depends on:** ST-03. **Review** (wire protocol).
 - **Do:** the server keeps its newest logins and requests in memory; `ReadServerLog` and `ServerLog` (spec/protocol §4d) read them with `MANAGE_USERS`; the Rust and TypeScript clients read it; Studio's Logs page shows it beside Studio's own log (decision `server-log`).
 - **Done when:** protocol tests see logins, failed logins, requests, errors, cancelled and cut-off requests logged, and a user without `MANAGE_USERS` refused; the test vectors pass in Rust and TypeScript; an end-to-end test reads the server's log in Studio and sees a new request appear.
+
+### ST-08 HTTP API requests in the server log, and `\log` in the shell
+- **Crates:** `urdr-http-api`, `urdr-server`, `urdr-protocol`, `urdr-shell`; `clients/typescript`, `clients/studio`. **Depends on:** ST-07. **Review** (wire protocol).
+- **Do:** every HTTP API request for a route is written to the server log as the Ratatoskr request that does the same, with two new `ServerLogEntry` fields, `http_route` and `http_status` (spec/protocol §4d, decision `server-log`); `\log [N | all]` in the shell prints the newest entries; the TypeScript client and Studio show HTTP entries as such.
+- **Done when:** API tests see requests logged with their route, user, address, database, path, query and status, a cut-off request logged, and no body, credential or variable value in the log; a protocol test reads an HTTP request back with `ReadServerLog`; a shell test runs `\log`; the new test vector passes in Rust and TypeScript.

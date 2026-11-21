@@ -7,12 +7,14 @@
 //! resources and queries, with answers in JSON or XML as `Accept` asks.
 //! Callers log in with HTTP Basic or a bearer token ([`auth`]). The routes
 //! are listed in [`ROUTES`] and described in `docs/http-api.openapi.json`;
-//! `docs/http-api.md` explains them.
+//! `docs/http-api.md` explains them. Each request for a route is recorded
+//! in the server's request log ([`log`]).
 #![forbid(unsafe_code)]
 
 pub mod auth;
 pub mod error;
 pub mod format;
+pub mod log;
 mod query;
 
 use std::net::IpAddr;
@@ -63,6 +65,7 @@ pub struct Api {
     tokens: Tokens,
     logins: Logins,
     max_body: usize,
+    log: Option<Arc<dyn log::RequestLog>>,
 }
 
 impl std::fmt::Debug for Api {
@@ -75,12 +78,14 @@ impl Api {
     /// The API over `engine`, logging users in against `access`.
     /// `fake_key` is the server secret that keeps unknown users' fake
     /// credentials stable, as for SCRAM logins; `max_body` is the largest
-    /// request body accepted, in bytes.
+    /// request body accepted, in bytes. Each request is recorded in `log`,
+    /// if there is one ([`log`]).
     pub fn new(
         engine: Engine,
         access: Arc<AccessControl>,
         fake_key: Vec<u8>,
         max_body: usize,
+        log: Option<Arc<dyn log::RequestLog>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             engine,
@@ -89,6 +94,7 @@ impl Api {
             tokens: Tokens::default(),
             logins: Logins::default(),
             max_body,
+            log,
         })
     }
 
@@ -110,6 +116,10 @@ impl Api {
             )
             .route(&r(9), get(retrieve).put(store).delete(delete_document))
             .route(&r(12), post(query::run))
+            .route_layer(axum::middleware::from_fn_with_state(
+                Arc::clone(self),
+                log::record,
+            ))
             .fallback(not_found)
             .with_state(Arc::clone(self))
     }

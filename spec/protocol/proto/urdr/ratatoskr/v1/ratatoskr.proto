@@ -876,9 +876,9 @@ message Privileges {
 // ---------------------------------------------------------------------------
 //
 // The server keeps, in memory, an entry for every login attempt and every
-// request of a Ratatoskr session (decision `server-log`). A ReadServerLog
-// that succeeds is not logged, so a client that polls does not fill the
-// log; a refused one is.
+// request of a Ratatoskr session or of the HTTP API (decision
+// `server-log`). A ReadServerLog that succeeds is not logged, so a client
+// that polls does not fill the log; a refused one is.
 
 // Asks for the log's entries newer than `after`: at most `limit` of them,
 // the newest, in id order. `after` 0 and `limit` 0 ask for every entry the
@@ -940,6 +940,15 @@ message ServerLogEntry {
   uint64 items = 14;
   // The error that ended it, without its span, when `outcome` is ERROR.
   Error error = 15;
+  // For a request over the HTTP API: its method and route, such as
+  // "PUT /v1/databases/{database}/documents/{path}"; empty for a Ratatoskr
+  // request. `request` is then the Ratatoskr request that does the same,
+  // FRAME_TYPE_AUTH_START for POST /v1/tokens, or FRAME_TYPE_UNSPECIFIED
+  // when there is none; `session` is empty.
+  string http_route = 16;
+  // For a request over the HTTP API: the status of its answer; 0 when the
+  // connection closed first.
+  uint32 http_status = 17;
 }
 
 // Entries in id order. A long answer may be split over several frames; the

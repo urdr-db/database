@@ -267,11 +267,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let limits = Limits::default();
             // The HTTP API takes request bodies up to the size of a stored
             // document (decision 75).
+            // One request log for Ratatoskr sessions and the HTTP API.
+            let log = std::sync::Arc::new(urdr_server::log::ServerLog::default());
             let http = Api::new(
                 engine.clone(),
                 loaded.users.clone(),
                 loaded.login_secret.clone(),
                 limits.max_document_size,
+                Some(log.clone()),
             )
             .service();
             let shared = Shared {
@@ -284,7 +287,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     origins: settings.origins.clone(),
                     studio,
                 },
-                log: Default::default(),
+                log,
             };
             // Queries run on the runtime's blocking threads. Their default
             // 2 MiB stack fits the deepest query the parser accepts only

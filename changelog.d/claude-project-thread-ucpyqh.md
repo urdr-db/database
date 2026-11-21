@@ -1,0 +1,3 @@
+- `urdr-http-api` and `urdr-server`: write every HTTP API request to the server log, as the Ratatoskr request that does the same, with its method, route and status in the new `http_route` and `http_status` fields (spec/protocol §4d, decision `server-log`, ST-08).
+- `urdr-shell`: `\log [N | all]` prints the server's newest logins and requests; needs `manage-users` (ST-08).
+- `@urdr/client` and Urðr Studio: server log entries carry `httpRoute` and `httpStatus`, and Studio marks HTTP API requests (ST-08).

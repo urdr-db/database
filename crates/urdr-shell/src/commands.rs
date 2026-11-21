@@ -85,6 +85,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "DB COLLECTION",
         "build the value indexes an import cut short left off",
     ),
+    (
+        "log",
+        "[N | all]",
+        "show the server's newest N requests (20 by default); needs manage-users",
+    ),
     ("whoami", "", "show your user, roles and grants"),
     ("users", "", "list users with their roles and own grants"),
     ("roles", "", "list roles with their grants"),
@@ -238,6 +243,20 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         ("indexes", [d]) => print_indexes(&rt.block_on(client.list_indexes(d, ""))?, out)?,
         ("indexes", [d, c]) => print_indexes(&rt.block_on(client.list_indexes(d, c))?, out)?,
         ("reindex", [d, c]) => rt.block_on(client.build_value_indexes(d, c))?,
+        ("log", a) if a.len() <= 1 => {
+            let limit = match a.first() {
+                None => crate::serverlog::DEFAULT_COUNT,
+                Some(&"all") => 0,
+                Some(n) => match n.parse() {
+                    Ok(0) | Err(_) => return Err(usage("log")),
+                    Ok(n) => n,
+                },
+            };
+            let (entries, _) = rt.block_on(client.read_server_log(0, limit))?;
+            for line in crate::serverlog::lines(&entries) {
+                writeln!(out, "{line}")?;
+            }
+        }
         ("whoami", []) => {
             let p = rt.block_on(client.privileges())?;
             let grants: Vec<String> = p.grants.iter().map(ToString::to_string).collect();

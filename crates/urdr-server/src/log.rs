@@ -2,6 +2,10 @@
 //! an entry for every login attempt and every request of a Ratatoskr
 //! session, kept in memory, the newest [`KEEP`] of them.
 //!
+//! The HTTP API's requests reach the same log through its
+//! [`urdr_http_api::log::RequestLog`], as the Ratatoskr request that does
+//! the same, with their method, route and status.
+//!
 //! A connection opens a [`Journal`] once its user has logged in. The
 //! journal holds the requests still running; it writes each one to the
 //! log when the request's last frame is queued, so the log needs no help
@@ -11,6 +15,8 @@ use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use urdr_http_api::log::{Record, RequestLog};
 
 use urdr_protocol::Message;
 use urdr_protocol::v1::{self, FrameType, ServerLogEntry, ServerLogOutcome};
@@ -255,6 +261,95 @@ impl Journal {
     }
 }
 
+/// The Ratatoskr request an HTTP API route does the same as.
+fn http_request(method: &str, route: &str) -> FrameType {
+    let collection = "/v1/databases/{database}/collections/{path}";
+    let document = "/v1/databases/{database}/documents/{path}";
+    match (method, route) {
+        ("POST", "/v1/tokens") => FrameType::AuthStart,
+        ("GET", "/v1/databases") => FrameType::ListDatabases,
+        ("PUT", "/v1/databases/{database}") => FrameType::CreateDatabase,
+        ("DELETE", "/v1/databases/{database}") => FrameType::DropDatabase,
+        ("GET", "/v1/databases/{database}/collections") => FrameType::ListCollection,
+        ("GET", r) if r == collection => FrameType::ListCollection,
+        ("PUT", r) if r == collection => FrameType::CreateCollection,
+        ("DELETE", r) if r == collection => FrameType::DropCollection,
+        ("GET", r) if r == document => FrameType::RetrieveDocument,
+        ("PUT", r) if r == document => FrameType::StoreDocument,
+        ("DELETE", r) if r == document => FrameType::DeleteDocument,
+        ("POST", "/v1/query") => FrameType::Execute,
+        _ => FrameType::Unspecified,
+    }
+}
+
+/// An HTTP API error code, such as `urdr:PERM0001`, as an error.
+fn http_error(code: &str, message: &str) -> v1::Error {
+    let (prefix, local_name) = code.split_once(':').unwrap_or(("", code));
+    let namespace_uri = match prefix {
+        "urdr" => urdr_engine::URDR_ERRORS,
+        "err" => urdr_engine::W3C_ERRORS,
+        _ => "",
+    };
+    v1::Error {
+        namespace_uri: namespace_uri.to_owned(),
+        prefix: prefix.to_owned(),
+        local_name: local_name.to_owned(),
+        message: message.to_owned(),
+        span: None,
+        fatal: false,
+    }
+}
+
+impl RequestLog for ServerLog {
+    fn record(&self, r: Record) {
+        let request = http_request(&r.method, &r.route);
+        let started = r
+            .started
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let outcome = match r.status {
+            None => ServerLogOutcome::Disconnected,
+            Some(200..=299) => ServerLogOutcome::Ok,
+            Some(_) => ServerLogOutcome::Error,
+        };
+        let error = match (&r.error, r.status) {
+            (Some((code, message)), Some(s)) if !(200..=299).contains(&s) => {
+                Some(http_error(code, message))
+            }
+            _ => None,
+        };
+        let error = error.or_else(|| match (outcome, r.status) {
+            // An answer axum made itself, such as a malformed path.
+            (ServerLogOutcome::Error, Some(s)) => Some(http_error(
+                "urdr:HTTP0001",
+                &format!("the API answered with status {s}"),
+            )),
+            _ => None,
+        });
+        let detail = match request {
+            FrameType::AuthStart => "HTTP Basic".to_owned(),
+            _ => String::new(),
+        };
+        self.push(ServerLogEntry {
+            started_unix_millis: started,
+            user: r.user,
+            address: r.address.map(|a| a.to_string()).unwrap_or_default(),
+            request: request as i32,
+            database: r.database,
+            path: r.path,
+            detail,
+            query: shorten(&r.query),
+            outcome: outcome as i32,
+            elapsed_micros: u64::try_from(r.elapsed.as_micros()).unwrap_or(u64::MAX),
+            items: r.items,
+            error,
+            http_route: format!("{} {}", r.method, r.route),
+            http_status: r.status.map_or(0, u32::from),
+            ..ServerLogEntry::default()
+        });
+    }
+}
+
 /// Fills in what `message` names: its database, path and, in words, the
 /// rest.
 fn describe(message: &Message, e: &mut ServerLogEntry) {
@@ -456,6 +551,55 @@ mod tests {
         );
         assert_eq!(all[1].outcome, ServerLogOutcome::Cancelled as i32);
         assert!(all[1].error.is_none());
+    }
+
+    #[test]
+    fn every_http_route_but_one_has_a_ratatoskr_request() {
+        for (method, route) in urdr_http_api::ROUTES {
+            let request = http_request(method, route);
+            let none = (*method, *route) == ("DELETE", "/v1/tokens/current");
+            assert_eq!(request == FrameType::Unspecified, none, "{method} {route}");
+        }
+    }
+
+    #[test]
+    fn http_requests_are_logged_as_entries() {
+        let log = ServerLog::default();
+        let record = Record {
+            started: UNIX_EPOCH + std::time::Duration::from_millis(7),
+            elapsed: std::time::Duration::from_micros(30),
+            address: "192.0.2.7".parse().ok(),
+            user: "ada".into(),
+            method: "POST".into(),
+            route: "/v1/query".into(),
+            database: String::new(),
+            path: String::new(),
+            query: "x".repeat(QUERY_BYTES + 10),
+            items: 0,
+            status: Some(403),
+            error: Some(("urdr:PERM0001".into(), "no".into())),
+        };
+        log.record(record.clone());
+        log.record(Record {
+            status: None,
+            error: None,
+            ..record
+        });
+        let (all, _) = log.read(0, 0);
+        let e = &all[0];
+        assert_eq!(e.request, FrameType::Execute as i32);
+        assert_eq!(
+            (e.http_route.as_str(), e.http_status),
+            ("POST /v1/query", 403)
+        );
+        assert_eq!((e.started_unix_millis, e.elapsed_micros), (7, 30));
+        assert_eq!(e.query.len(), QUERY_BYTES);
+        assert_eq!(e.outcome, ServerLogOutcome::Error as i32);
+        let error = e.error.as_ref().expect("an error");
+        assert_eq!(error.namespace_uri, "urn:urdr:errors");
+        assert_eq!(error.local_name, "PERM0001");
+        assert_eq!(all[1].outcome, ServerLogOutcome::Disconnected as i32);
+        assert_eq!(all[1].http_status, 0);
     }
 
     #[test]

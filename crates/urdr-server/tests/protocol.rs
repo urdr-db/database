@@ -164,6 +164,11 @@ struct TestServer {
 }
 
 async fn start() -> TestServer {
+    start_with(false).await
+}
+
+/// A test server, with the HTTP API beside Ratatoskr when `http`.
+async fn start_with(http: bool) -> TestServer {
     let dir = tempfile::tempdir().unwrap();
     let (cert_pem, key_pem) = tls::generate_self_signed(&["localhost".into()]).unwrap();
     let cert_path = dir.path().join("c.pem");
@@ -174,22 +179,32 @@ async fn start() -> TestServer {
     let users = Arc::new(AccessControl::in_memory(
         ScramCredential::new(PASSWORD, 4096).unwrap(),
     ));
+    let engine = Engine::open(dir.path().join("db"), users.clone())
+        .unwrap()
+        .with_backups(dir.path().join("backups"))
+        .unwrap();
+    let log = Arc::new(urdr_server::log::ServerLog::default());
+    let http = http.then(|| {
+        urdr_http_api::Api::new(
+            engine.clone(),
+            users.clone(),
+            vec![1; 32],
+            1 << 20,
+            Some(log.clone()),
+        )
+        .service()
+    });
     let shared = Shared {
-        backend: Arc::new(TestBackend(
-            Engine::open(dir.path().join("db"), users.clone())
-                .unwrap()
-                .with_backups(dir.path().join("backups"))
-                .unwrap(),
-        )),
+        backend: Arc::new(TestBackend(engine)),
         users,
         login_secret: vec![1; 32],
         limits: Limits {
             chunk_size: 64 << 10,
             ..Limits::default()
         },
-        http: None,
+        http,
         web: Default::default(),
-        log: Default::default(),
+        log,
     };
     let server = Server::bind("127.0.0.1:0".parse().unwrap(), config, shared)
         .await
@@ -1648,4 +1663,81 @@ async fn the_server_log_records_logins_and_requests() {
         assert!(std::time::Instant::now() < deadline, "{after:?}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// Sends `request`, an HTTP/1.1 request head, over TLS without the
+/// Ratatoskr ALPN, and returns the answer's status line.
+async fn http(server: &TestServer, request: &str) -> String {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(server.cert.clone()).unwrap();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let tcp = TcpStream::connect(server.addr).await.unwrap();
+    let mut stream = TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer).await;
+    let answer = String::from_utf8_lossy(&answer).into_owned();
+    answer.lines().next().unwrap_or_default().to_owned()
+}
+
+#[tokio::test]
+async fn the_server_log_records_http_api_requests() {
+    use base64::Engine as _;
+    let server = start_with(true).await;
+    let mut admin = Client::ready(&server, 0).await;
+    let (_, before) = read_log(&mut admin, 1, 0, 0).await;
+    let basic = |password: &str| {
+        base64::engine::general_purpose::STANDARD.encode(format!("admin:{password}"))
+    };
+    let get = |auth: String| {
+        format!(
+            "GET /v1/databases HTTP/1.1\r\nHost: localhost\r\n\
+             Authorization: Basic {auth}\r\nConnection: close\r\n\r\n"
+        )
+    };
+    assert!(http(&server, &get(basic(PASSWORD))).await.contains(" 200 "));
+    assert!(http(&server, &get(basic("wrong"))).await.contains(" 401 "));
+    let (entries, _) = read_log(&mut admin, 2, before, 0).await;
+    use v1::{FrameType as T, ServerLogOutcome as O};
+    let seen: Vec<_> = entries
+        .iter()
+        .map(|e| {
+            (
+                e.request(),
+                e.http_route.as_str(),
+                e.http_status,
+                e.outcome(),
+                e.user.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (T::ListDatabases, "GET /v1/databases", 200, O::Ok, "admin"),
+            (
+                T::ListDatabases,
+                "GET /v1/databases",
+                401,
+                O::Error,
+                "admin"
+            ),
+        ]
+    );
+    assert_eq!(entries[0].address, "127.0.0.1");
+    assert!(entries[0].session.is_empty());
+    let e = entries[1].error.as_ref().unwrap();
+    assert_eq!(
+        (e.namespace_uri.as_str(), e.local_name.as_str()),
+        ("urn:urdr:errors", "AUTH0001")
+    );
 }

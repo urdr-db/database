@@ -20,6 +20,7 @@ use urdr_security::scram::verify_password;
 
 use crate::Api;
 use crate::error::ApiError;
+use crate::log::Note;
 
 /// How long a token stays valid.
 pub const TOKEN_LIFETIME: Duration = Duration::from_secs(60 * 60);
@@ -242,6 +243,9 @@ impl FromRequestParts<Arc<Api>> for Caller {
                 .tokens
                 .user(value, |u| stored_key(&api.access, u))
                 .ok_or_else(|| ApiError::unauthorized("the token is not valid or has expired"))?;
+            if let Some(note) = parts.extensions.get::<Note>() {
+                note.user(&user);
+            }
             return Ok(Caller {
                 user,
                 token: Some(value.to_owned()),
@@ -259,6 +263,9 @@ impl FromRequestParts<Arc<Api>> for Caller {
             .split_once(':')
             .ok_or_else(|| ApiError::unauthorized("malformed Basic credentials"))?;
         let (user, password) = (user.to_owned(), password.to_owned());
+        if let Some(note) = parts.extensions.get::<Note>() {
+            note.user(&user);
+        }
         let peer = parts.extensions.get::<Peer>().map(|p| p.0);
         if let Some(wait) = peer.and_then(|ip| api.logins.blocked(ip)) {
             return Err(ApiError::too_many_requests(

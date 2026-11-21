@@ -1,7 +1,7 @@
 //! The `/v1` routes against a real engine, without TLS (P1-23).
 #![allow(clippy::unwrap_used)]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
@@ -13,6 +13,7 @@ use tower::ServiceExt;
 use urdr_engine::{AccessControl, Engine, ScramCredential};
 use urdr_http_api::Api;
 use urdr_http_api::auth::{FREE_FAILURES, Peer};
+use urdr_http_api::log::{Record, RequestLog};
 
 const PASSWORD: &str = "a long enough password";
 
@@ -20,6 +21,23 @@ struct Setup {
     _dir: tempfile::TempDir,
     engine: Engine,
     router: Router,
+    log: Arc<Records>,
+}
+
+/// A request log that keeps what it is given.
+#[derive(Default)]
+struct Records(Mutex<Vec<Record>>);
+
+impl RequestLog for Records {
+    fn record(&self, record: Record) {
+        self.0.lock().unwrap().push(record);
+    }
+}
+
+impl Records {
+    fn take(&self) -> Vec<Record> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
 }
 
 fn setup() -> Setup {
@@ -32,11 +50,19 @@ fn setup() -> Setup {
         .session("admin")
         .create_user("reader", PASSWORD)
         .unwrap();
-    let api = Api::new(engine.clone(), access, b"fake key".to_vec(), 1 << 20);
+    let log = Arc::new(Records::default());
+    let api = Api::new(
+        engine.clone(),
+        access,
+        b"fake key".to_vec(),
+        1 << 20,
+        Some(log.clone()),
+    );
     Setup {
         _dir: dir,
         engine,
         router: api.router(),
+        log,
     }
 }
 
@@ -571,4 +597,103 @@ async fn queries_may_set_their_timezone() {
     let r = tz(serde_json::json!({"query": q, "timezone": "Europe/Prague"})).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.json()["code"], "urdr:HTTP0001");
+}
+
+#[tokio::test]
+async fn requests_are_logged() {
+    let s = setup();
+    let peer = Some("192.0.2.7");
+    let xml = [("content-type", "application/xml")];
+    let put = "/v1/databases/lib/documents/books/a%20b.xml";
+    call_from(&s, peer, "PUT", "/v1/databases/lib", &admin(), &[], vec![]).await;
+    let books = "/v1/databases/lib/collections/books";
+    call_from(&s, peer, "PUT", books, &admin(), &[], vec![]).await;
+    call_from(&s, peer, "PUT", put, &admin(), &xml, b"<secret/>".to_vec()).await;
+    let body = serde_json::json!({
+        "query": "declare variable $n external; string-length($n)",
+        "variables": {"n": "a variable value"},
+        "context": {"database": "lib", "path": "books/a b.xml"},
+    });
+    let json = [("content-type", "application/json")];
+    let body = body.to_string().into_bytes();
+    call_from(&s, peer, "POST", "/v1/query", &admin(), &json, body).await;
+    call_from(
+        &s,
+        peer,
+        "GET",
+        "/v1/databases",
+        &basic("reader", "wrong password"),
+        &[],
+        vec![],
+    )
+    .await;
+    call(&s, "GET", "/v1/nothing", &admin(), &[], vec![]).await;
+    let log = s.log.take();
+    let seen: Vec<_> = log
+        .iter()
+        .map(|r| (r.method.as_str(), r.route.as_str(), r.status))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("PUT", "/v1/databases/{database}", Some(201)),
+            (
+                "PUT",
+                "/v1/databases/{database}/collections/{path}",
+                Some(201)
+            ),
+            (
+                "PUT",
+                "/v1/databases/{database}/documents/{path}",
+                Some(204)
+            ),
+            ("POST", "/v1/query", Some(200)),
+            ("GET", "/v1/databases", Some(401)),
+        ],
+        "a request for no route is not logged"
+    );
+    let store = &log[2];
+    assert_eq!(
+        (store.database.as_str(), store.path.as_str()),
+        ("lib", "books/a b.xml")
+    );
+    assert_eq!(store.user, "admin");
+    assert_eq!(store.address, "192.0.2.7".parse().ok());
+    let q = &log[3];
+    assert_eq!(q.query, "declare variable $n external; string-length($n)");
+    assert_eq!(
+        (q.database.as_str(), q.path.as_str()),
+        ("lib", "books/a b.xml")
+    );
+    assert_eq!(q.items, 1);
+    let refused = &log[4];
+    assert_eq!(refused.user, "reader", "the name a failed login gave");
+    let (code, _) = refused.error.as_ref().unwrap();
+    assert_eq!(code, "urdr:AUTH0001");
+    // Never a body, a credential or a variable's value.
+    let all = format!("{log:?}");
+    for secret in ["secret", "wrong password", "a variable value", PASSWORD] {
+        assert!(!all.contains(secret), "the log holds {secret:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_request_cut_off_is_logged() {
+    let s = setup();
+    call(&s, "PUT", "/v1/databases/lib", &admin(), &[], vec![]).await;
+    s.log.take();
+    // A body that never arrives; the client gives up first.
+    let (_sender, body) = http_body_util::Channel::<axum::body::Bytes>::new(1);
+    let request = Request::builder()
+        .method("PUT")
+        .uri("/v1/databases/lib/documents/a.xml")
+        .header(header::AUTHORIZATION, admin())
+        .body(Body::new(body))
+        .unwrap();
+    let answer = s.router.clone().oneshot(request);
+    let waited = tokio::time::timeout(std::time::Duration::from_millis(200), answer).await;
+    assert!(waited.is_err(), "the request should still be waiting");
+    let log = s.log.take();
+    assert_eq!(log.len(), 1);
+    assert_eq!((log[0].status, log[0].user.as_str()), (None, "admin"));
 }

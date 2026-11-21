@@ -12,7 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "matched-path", "query", "tokio"] }
 base64 = "0.22"
 getrandom = "0.3"
 http-body-util = "0.1"
@@ -30,5 +30,5 @@ urdr-security = { path = "../urdr-security" }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tower = { version = "0.5", features = ["util"] }
-http-body-util = "0.1"
+http-body-util = { version = "0.1", features = ["channel"] }
 base64 = "0.22"

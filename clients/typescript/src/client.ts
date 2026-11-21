@@ -355,6 +355,13 @@ export interface ServerLogEntry {
   code?: string;
   /** The error's message. */
   error?: string;
+  /** For a request over the HTTP API: its method and route, such as
+   * `GET /v1/databases`; `request` is then the Ratatoskr request that does
+   * the same, or `Unspecified` if none does. */
+  httpRoute?: string;
+  /** For a request over the HTTP API: its answer's status; 0 when the
+   * connection closed first. */
+  httpStatus?: number;
 }
 
 /** Entries of the server log, and the id of the newest one the server has. */
@@ -399,6 +406,7 @@ function logEntryFromWire(e: v1.ServerLogEntry): ServerLogEntry {
     ms: Number(e.elapsedMicros) / 1000,
     items: Number(e.items),
     ...(e.error ? { code: `${e.error.prefix}:${e.error.localName}`, error: e.error.message } : {}),
+    ...(e.httpRoute ? { httpRoute: e.httpRoute, httpStatus: e.httpStatus } : {}),
   };
 }
 

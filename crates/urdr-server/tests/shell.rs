@@ -408,3 +408,27 @@ fn urdr_toml_sets_the_limits() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("urdr:LIMT0002"), "{err}");
 }
+
+#[test]
+fn log_shows_the_servers_requests() {
+    let (_dir, data) = init();
+    let live = serve(&data);
+    let o = shell(&data, live.port, &["-c", r"\create-database d"], None);
+    stdout(&o);
+    // The log read itself is not logged: the newest two entries are the
+    // \create-database and this shell's login.
+    let o = shell(&data, live.port, &["-c", r"\log 2"], None);
+    let log = stdout(&o);
+    let lines: Vec<_> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert!(
+        lines[0].contains("  admin@127.0.0.1  CreateDatabase d  ok  "),
+        "{log}"
+    );
+    assert!(
+        lines[1].contains("  Login SCRAM-SHA-256-PLUS  ok  "),
+        "{log}"
+    );
+    let o = shell(&data, live.port, &["-c", r"\log 0"], None);
+    assert!(String::from_utf8_lossy(&o.stderr).contains(r"usage: \log [N | all]"));
+}

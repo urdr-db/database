@@ -26,7 +26,13 @@ function words(request: string): string {
 
 /** What the request was, in Studio's words. */
 export function requestAction(e: ServerLogEntry): string {
+  const action = ownAction(e);
+  return e.httpRoute ? `${action} (HTTP)` : action;
+}
+
+function ownAction(e: ServerLogEntry): string {
   if (e.request === "Login") return "Log in";
+  if (e.request === "Unspecified" && e.httpRoute) return e.httpRoute;
   if (e.request === "Execute") return e.explain ? "Explain query" : "Run query";
   if (e.request === "RetrieveDocument") return "Read document";
   return words(e.request);
@@ -37,7 +43,7 @@ export function serverRow(e: ServerLogEntry): ServerRow {
   const detail =
     e.request === "Execute"
       ? firstLine(e.query)
-      : e.request === "Login"
+      : e.request === "Login" && !e.httpRoute
         ? e.address && `from ${e.address}`
         : [at, e.detail].filter(Boolean).join(" · ");
   return {

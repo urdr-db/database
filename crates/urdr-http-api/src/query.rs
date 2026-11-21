@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
@@ -15,6 +16,7 @@ use urdr_engine::{
 use crate::auth::Caller;
 use crate::error::ApiError;
 use crate::format::{Format, escape};
+use crate::log::Note;
 use crate::{Api, WholeBody, answer, blocking};
 
 /// Namespace of the elements wrapping XML query results.
@@ -64,6 +66,7 @@ struct Context {
 pub(crate) async fn run(
     State(api): State<Arc<Api>>,
     caller: Caller,
+    note: Option<Extension<Note>>,
     headers: HeaderMap,
     Query(options): Query<Options>,
     WholeBody(body): WholeBody,
@@ -81,6 +84,10 @@ pub(crate) async fn run(
     let format = Format::from_headers(&headers)?;
     let body: Body = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request(format!("the request body: {e}")))?;
+    if let Some(note) = &note {
+        let context = body.context.as_ref().map(|c| (&*c.database, &*c.path));
+        note.query(&body.query, context);
+    }
     let language = match body.language.as_deref() {
         None | Some("xquery") => QueryLanguage::XQuery,
         Some("xpath") => QueryLanguage::XPath,
@@ -125,6 +132,9 @@ pub(crate) async fn run(
             .collect::<Result<Vec<_>, _>>()
     })
     .await?;
+    if let Some(note) = &note {
+        note.items(items.len());
+    }
     Ok(answer(format, json(&items), xml(&items)))
 }
 

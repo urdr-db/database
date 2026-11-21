@@ -14,6 +14,7 @@
 mod commands;
 mod pretty;
 mod repl;
+mod serverlog;
 mod split;
 
 use std::io::{IsTerminal as _, Read as _};
