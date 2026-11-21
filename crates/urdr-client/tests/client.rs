@@ -352,3 +352,64 @@ async fn queries_search_whole_collections() {
         .unwrap();
     assert_eq!(texts(r), ["auto"]);
 }
+
+#[tokio::test]
+async fn fulltext_indexes() {
+    // FT-03: a client declares an index and `ft:search` uses it.
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dictdb").await.unwrap();
+    db.create_collection("dictdb", "dict").await.unwrap();
+    for (name, text) in [("a.xml", "černý pes"), ("b.xml", "pes a kočka")] {
+        let doc = format!("<dict><entry><def>{text}</def></entry></dict>");
+        db.store_document(
+            "dictdb",
+            &format!("dict/{name}"),
+            v1::StoreMode::Create,
+            doc.as_bytes(),
+        )
+        .await
+        .unwrap();
+    }
+    let index = v1::CreateFullTextIndex {
+        database: "dictdb".into(),
+        collection: "dict".into(),
+        name: "defs".into(),
+        units: vec!["//def".into()],
+        language: "cs".into(),
+        ..v1::CreateFullTextIndex::default()
+    };
+    db.create_fulltext_index(index.clone()).await.unwrap();
+    let e = db.create_fulltext_index(index.clone()).await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0002"), "{e}");
+    let e = db
+        .create_fulltext_index(v1::CreateFullTextIndex {
+            name: "other".into(),
+            language: "tlh".into(),
+            ..index.clone()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("urdr:INDX0001"), "{e}");
+
+    let q = "ft:search(collection('dictdb/dict')//def, '\"černý pes\"') ! string()";
+    let plan = db.explain(&Query::new(q)).await.unwrap();
+    assert!(
+        plan.contains("FullTextScan #0 fulltext-index defs"),
+        "{plan}"
+    );
+    let r = db.query(&Query::new(q)).await.unwrap();
+    let texts: Vec<String> = r.items.iter().map(urdr_client::Item::text).collect();
+    assert_eq!(texts, ["černý pes"]);
+
+    db.drop_fulltext_index("dictdb", "dict", "defs")
+        .await
+        .unwrap();
+    let plan = db.explain(&Query::new(q)).await.unwrap();
+    assert!(!plan.contains("FullTextScan"), "{plan}");
+    let e = db
+        .drop_fulltext_index("dictdb", "dict", "defs")
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"), "{e}");
+}

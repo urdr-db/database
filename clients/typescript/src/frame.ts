@@ -44,6 +44,8 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.RESOURCE_DONE]: v1.ResourceDoneSchema,
   [v1.FrameType.COMPACT_DATABASE]: v1.CompactDatabaseSchema,
   [v1.FrameType.DATABASE_COMPACTED]: v1.DatabaseCompactedSchema,
+  [v1.FrameType.CREATE_FULL_TEXT_INDEX]: v1.CreateFullTextIndexSchema,
+  [v1.FrameType.DROP_FULL_TEXT_INDEX]: v1.DropFullTextIndexSchema,
   [v1.FrameType.CREATE_USER]: v1.CreateUserSchema,
   [v1.FrameType.DROP_USER]: v1.DropUserSchema,
   [v1.FrameType.SET_CREDENTIAL]: v1.SetCredentialSchema,
