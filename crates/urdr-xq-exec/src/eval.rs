@@ -989,8 +989,36 @@ pub(crate) fn matches_item(item: &Item, test: &ItemTest) -> bool {
         (ItemTest::AnyMap, Item::Map(_)) | (ItemTest::AnyArray, Item::Array(_)) => true,
         // Maps and arrays are functions too.
         (ItemTest::AnyFunction, i) => i.is_function(),
-        (ItemTest::Function(n), Item::Function(f)) => f.arity() == *n,
-        (ItemTest::Function(n), Item::Map(_) | Item::Array(_)) => *n == 1,
+        (ItemTest::Function { params, ret }, Item::Function(f)) => {
+            f.arity() == params.len() && {
+                let (fp, fr) = crate::functions::signature(f);
+                params
+                    .iter()
+                    .zip(&fp)
+                    .all(|(t, p)| urdr_xq_plan::is_subtype(t, p))
+                    && urdr_xq_plan::is_subtype(&fr, ret)
+            }
+        }
+        // A map is a function from an atomic key to its value or nothing,
+        // an array one from an integer position to its member.
+        (ItemTest::Function { params, ret }, Item::Map(m)) => {
+            let [key] = params.as_slice() else {
+                return false;
+            };
+            urdr_xq_plan::is_subtype(key, &one_atomic(AtomicType::AnyAtomicType))
+                && ret.occurrence.allows(0)
+                && m.iter()
+                    .all(|(_, v)| matches_type(&v.iter().cloned().collect::<Vec<_>>(), ret))
+        }
+        (ItemTest::Function { params, ret }, Item::Array(a)) => {
+            let [key] = params.as_slice() else {
+                return false;
+            };
+            urdr_xq_plan::is_subtype(key, &one_atomic(AtomicType::Integer))
+                && a.members()
+                    .iter()
+                    .all(|m| matches_type(&m.iter().cloned().collect::<Vec<_>>(), ret))
+        }
         (ItemTest::Map(k, v), Item::Map(m)) => m.iter().all(|(key, value)| {
             key.type_annotation().is_subtype_of(*k)
                 && matches_type(&value.iter().cloned().collect::<Vec<_>>(), v)
@@ -1000,6 +1028,14 @@ pub(crate) fn matches_item(item: &Item, test: &ItemTest) -> bool {
             .iter()
             .all(|m| matches_type(&m.iter().cloned().collect::<Vec<_>>(), t)),
         _ => false,
+    }
+}
+
+/// The sequence type of exactly one value of type `t`.
+fn one_atomic(t: AtomicType) -> SeqType {
+    SeqType {
+        item: Some(ItemTest::Atomic(t)),
+        occurrence: urdr_xq_plan::Occurrence::One,
     }
 }
 

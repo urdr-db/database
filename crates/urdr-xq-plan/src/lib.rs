@@ -47,6 +47,7 @@ mod fulltext;
 mod index;
 mod lower;
 mod range;
+mod types;
 mod visit;
 
 use std::fmt;
@@ -65,6 +66,7 @@ pub use range::{
     KeyKind, RangeBound, RangeField, RangeIndexSpec, RangeScanRef, operand_fits, range_scans,
     same_expression, use_range_indexes,
 };
+pub use types::{any_sequence, empty_sequence, is_item_subtype, is_subtype, parse_seq_type};
 pub use urdr_xq_functions::ops::ArithOp;
 pub use urdr_xq_syntax::Span;
 pub use urdr_xsd_types::Comparison;
@@ -988,8 +990,15 @@ pub enum ItemTest {
     AnyArray,
     /// `function(*)`
     AnyFunction,
-    /// `function(T1, ..., Tn) as R`: checked by arity only so far.
-    Function(usize),
+    /// `function(T1, ..., Tn) as R`: a function of that arity whose
+    /// parameter types accept `T1` to `Tn` and whose result type is
+    /// within `R` (XPath 3.1, section 2.5.6.2).
+    Function {
+        /// The parameter types.
+        params: Vec<SeqType>,
+        /// The result type.
+        ret: Box<SeqType>,
+    },
     /// `map(K, V)`: every key is a `K`, every value a `V`.
     Map(AtomicType, Box<SeqType>),
     /// `array(T)`: every member is a `T`.

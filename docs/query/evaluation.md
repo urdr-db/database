@@ -532,8 +532,29 @@ not catch. The QT3 runner, whose thread has a 512 MB stack, allows 20,000.
 The built-ins that take functions (`for-each`, `filter`, `fold-left`,
 `fold-right`, `for-each-pair`, `sort`, `apply`, `function-lookup`,
 `function-name`, `function-arity`) are evaluated by the evaluator itself,
-since they call back into it. `function(T) as R` type tests check the
-arity only so far.
+since they call back into it. The result of a `filter` predicate is
+converted to `xs:boolean`, so an untyped value such as `<a>1</a>` counts.
+
+`instance of function(T1, T2) as R` compares signatures (XPath 3.1,
+section 2.5.6.2): the function must have that arity, each of its
+parameters must accept `T1` and `T2` (parameter types are compared the
+other way round), and its result type must fit within `R`. A declared or
+inline function has its declared types, `item()*` where none is given; a
+built-in function has the types *Functions and Operators 3.1* writes for
+it (`urdr_xq_functions::types`, generated from the specification's
+function catalog), so `floor#1 instance of function(xs:numeric) as
+xs:numeric` is false because `floor` may return the empty sequence. A
+partial application has the types of the parameters left open. A map
+matches `function(K) as R` when `K` is atomic and every value, and the
+empty sequence for a missing key, matches `R`; an array when `K` is
+`xs:integer` and every member matches `R`.
+
+Passing a function item where a function type is declared (a parameter
+`$f as function(xs:double) as xs:double`, or a declared return type)
+checks only its arity; when its own signature does not already fit, it is
+wrapped so that each call converts the arguments and the result to the
+declared types (function coercion, XPath 3.1, section 3.1.5.3). Maps and
+arrays are passed unchanged.
 
 A call with placeholders (`substring(?, 2)`, `$f(?, 10)`,
 `$x => f(?)`) is a partial application (`PartialApply`): its arguments are
