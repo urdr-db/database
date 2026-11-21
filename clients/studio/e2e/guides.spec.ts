@@ -24,6 +24,10 @@ test("reads the guide, in the README's order and groups", async ({ page }) => {
   await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Guides", exact: true }).click();
   await expect(article(page).getByRole("heading", { level: 1 })).toHaveText("Getting started");
   await expect(pages(page).getByRole("button", { name: "Getting started" })).toHaveAttribute("aria-current", "page");
+  // The page's own styles apply (in 0.1.1 an unclosed rule above them
+  // left the guide unstyled).
+  await expect(article(page)).toHaveCSS("padding-left", "48px");
+  await expect(page.getByRole("navigation", { name: "On this page" })).toBeVisible();
 
   // Groups fold.
   const querying = pages(page).getByRole("button", { name: "Querying" });

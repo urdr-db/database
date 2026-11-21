@@ -2168,6 +2168,8 @@ body[data-resizing="y"] {
 
 .activity-row.error .mark {
   color: var(--danger);
+}
+
 .home-row.guide {
   min-height: 34px;
 }
