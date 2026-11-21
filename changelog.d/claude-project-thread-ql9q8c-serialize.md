@@ -1,0 +1,3 @@
+- `urdr-xml-serialize`: `doctype-system` and `standalone` with a result that is not one element raise `SEPM0004`, and unprefixed element names in a parameter document use its default namespace (P1-05).
+- `urdr-xml-parse`: `xml:id` values are whitespace-collapsed (P1-05).
+- `urdr-qt3-runner`: a result that cannot be serialized fails `serialization-matches` instead of stopping the check, so an `any-of` can still accept the serialization error (P1-05).

@@ -269,6 +269,28 @@ impl<'o, 'p> Markup<'o, 'p> {
                 ));
             }
         }
+        // A doctype or a standalone declaration needs a well-formed
+        // document: one element and no text at the top (Serialization
+        // 3.1, section 5.1.7 and 5.1.8).
+        if matches!(self.method, Method::Xml | Method::Xhtml)
+            && (self.params.doctype_system.is_some() || self.params.standalone.is_some())
+        {
+            let elements = parts
+                .iter()
+                .filter(|p| matches!(p, Part::Node(n) if n.kind() == NodeKind::Element))
+                .count();
+            let text = parts.iter().any(|p| match p {
+                Part::Text(_) => true,
+                Part::Node(n) => n.kind() == NodeKind::Text,
+            });
+            if elements != 1 || text {
+                return Err(XdmError::new(
+                    "SEPM0004",
+                    "doctype-system and standalone need a result with one element and no text \
+                     at the top",
+                ));
+            }
+        }
         if declaration && self.method != Method::Html {
             if self.params.omit_xml_declaration {
                 if self.params.standalone.is_some()

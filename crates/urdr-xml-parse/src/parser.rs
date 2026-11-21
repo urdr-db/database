@@ -655,10 +655,12 @@ impl<'a> Parser<'a> {
                 &mut normalized,
             )?;
             let written = literal.contains('&').then(|| literal.into_owned());
-            let ty = if attr == "xml:id" {
-                AttributeType::Id
+            // An xml:id value is normalized as an ID is (xml:id 1.0,
+            // section 4): whitespace collapsed.
+            let (ty, normalized) = if attr == "xml:id" {
+                (AttributeType::Id, collapse(&normalized))
             } else {
-                AttributeType::Cdata
+                (AttributeType::Cdata, normalized)
             };
             attributes.push((attr.to_owned(), normalized, written, true, ty));
         }
