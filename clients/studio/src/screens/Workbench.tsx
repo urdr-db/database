@@ -8,6 +8,7 @@ import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { UrdrError, type OutputMethod, type QueryOptions, type ResultItem, type SourceSpan } from "@urdr/client";
 import { Icon } from "../components/Icon";
+import { HeadButton, PanelHead } from "../components/PanelHead";
 import { useContextMenu } from "../components/Menu";
 import { PlanLegend, PlanTree } from "../components/PlanTree";
 import { Select } from "../components/Select";
@@ -15,7 +16,7 @@ import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
 import { highlighted, type CodeKind } from "../editor/highlight";
 import { useDismiss } from "../lib/dismiss";
-import { EDITOR, EXPLORER, useStoredSize } from "../lib/layout";
+import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import { clearHistory, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type StoredTab } from "../lib/storage";
 import { tabName } from "../lib/tabname";
 
@@ -135,7 +136,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
   const [contextOpen, setContextOpen] = useState(false);
   const [renaming, setRenaming] = useState<number>();
   const [planAsText, setPlanAsText] = useState(false);
-  const [explorerWidth, setExplorerWidth] = useStoredSize("explorer", EXPLORER);
+  const [explorerWidth, setExplorerWidth] = useStoredSize(explorerName("query"), EXPLORER, "explorer");
   const [editorHeight, setEditorHeight] = useStoredSize("editor", EDITOR);
   const contextMenu = useContextMenu();
   const contextButton = useRef<HTMLButtonElement>(null);
@@ -359,14 +360,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
   return (
     <>
       <aside className="panel explorer" aria-label="History" style={{ flexBasis: explorerWidth }}>
-        <div className="head label">
-          <span>History</span>
-          {history.length > 0 && (
-            <button type="button" className="btn ghost clear" onClick={() => setHistory(clearHistory())}>
-              Clear
-            </button>
-          )}
-        </div>
+        <PanelHead label="History">{history.length > 0 && <HeadButton label="Clear" onClick={() => setHistory(clearHistory())} />}</PanelHead>
         {history.length === 0 && <div className="empty">Queries you run appear here.</div>}
         <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
           {history.map((q, i) => (
@@ -461,22 +455,6 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
             <button type="button" className="btn ghost add icon" aria-label="New query tab" onClick={() => addTab()}>
               <Icon name="plus" size={14} />
             </button>
-            <span className="tools">
-              <button type="button" className="btn ghost icon" aria-label="Explain" title="Explain (Shift+Ctrl+Enter)" disabled={running} onClick={() => void execute("explain")}>
-                <Icon name="plan" />
-              </button>
-              {running ? (
-                <button type="button" className="btn" onClick={cancel}>
-                  <Icon name="stop" size={14} />
-                  Cancel <span className="kbd">Esc</span>
-                </button>
-              ) : (
-                <button type="button" className="btn primary" onClick={() => void execute("run")}>
-                  <Icon name="play" size={14} />
-                  Run <span className="kbd">{navigator.platform.startsWith("Mac") ? "⌘↵" : "Ctrl ↵"}</span>
-                </button>
-              )}
-            </span>
           </div>
           <div className="pickers">
             <span style={{ position: "relative" }}>
@@ -504,6 +482,22 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
               options={TIMEOUTS.some((t) => t.value === active.timeoutMs) ? TIMEOUTS : [...TIMEOUTS, { value: active.timeoutMs, label: formatMs(active.timeoutMs) }]}
               onChange={(timeoutMs) => patch(active.id, () => ({ timeoutMs }))}
             />
+            <span className="tools">
+              <button type="button" className="btn" title="Explain (Shift+Ctrl+Enter)" disabled={running} onClick={() => void execute("explain")}>
+                Explain
+              </button>
+              {running ? (
+                <button type="button" className="btn" onClick={cancel}>
+                  <Icon name="stop" size={14} />
+                  Cancel <span className="kbd">Esc</span>
+                </button>
+              ) : (
+                <button type="button" className="btn primary" onClick={() => void execute("run")}>
+                  <Icon name="play" size={14} />
+                  Run <span className="kbd">{navigator.platform.startsWith("Mac") ? "⌘↵" : "Ctrl ↵"}</span>
+                </button>
+              )}
+            </span>
           </div>
           <QueryEditor state={editorState} onView={(v) => (view.current = v)} />
         </section>
