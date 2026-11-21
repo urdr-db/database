@@ -28,9 +28,9 @@ use std::fmt;
 
 use urdr_collation::{FOLD_VERSION, fold, fold_prefix};
 use urdr_io::Fs;
+use urdr_nodestore::record::Body;
 use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_txn::{Database, Rebuild, Snapshot, Txn, VTree, prefix_end};
-use urdr_xdm::{NodeKey, NodeKind, TreeSource};
 
 use crate::path::{
     IndexError, LIST_BYTES, PathId, PathIndex, Posting, Result, Step, corrupt, put_label,
@@ -241,33 +241,6 @@ fn split_key(k: &[u8]) -> Result<(Vec<u8>, u64, &[u8])> {
     Err(corrupt("value index key has no terminator"))
 }
 
-/// Whether `node` only wraps other elements: it has an element child, and
-/// every text child is whitespace.
-fn is_wrapper(doc: &StoredDocument, node: NodeKey) -> bool {
-    if doc.kind(node) != NodeKind::Element {
-        return false;
-    }
-    let mut has_element = false;
-    let mut child = doc.first_child(node);
-    while let Some(c) = child {
-        match doc.kind(c) {
-            NodeKind::Element => has_element = true,
-            NodeKind::Text => {
-                let text = doc.string_value(c);
-                if !text
-                    .bytes()
-                    .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-                {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-        child = doc.next_sibling(c);
-    }
-    has_element
-}
-
 /// A node's whole exact string value, from its entry: the stored exact
 /// value, or the folded key when the two are the same; `None` when the
 /// entry holds only the first [`MAX_KEY_VALUE`] bytes.
@@ -342,28 +315,57 @@ async fn entries_of<F: Fs + Clone>(
     // (head, label, the node's bytes after its label)
     let mut nodes: Vec<(Vec<u8>, OrdPath, Vec<u8>)> = Vec::new();
     let id = doc.doc_id();
-    for (path, label) in paths.postings_of(doc).await? {
-        let node = doc
-            .find(&label)
-            .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
-        if is_wrapper(doc, node) {
-            nodes.push((marker_head(path, id), label, Vec::new()));
-            continue;
-        }
-        let value = doc.string_value(node);
-        let folded = fold(&value);
-        let (f, truncated) = cut(&folded);
-        let mut entry = vec![if truncated { TRUNCATED } else { 0 }];
-        if value != folded {
-            let (v, exact_cut) = cut(&value);
-            entry[0] |= HAS_EXACT;
-            if exact_cut {
-                entry[0] |= EXACT_TRUNCATED;
+    // One pass over the records, in document order. The text of the
+    // document goes into `text` as it comes, so an element's string value
+    // is the text added between its start and its end.
+    let mut postings = paths.postings_of(doc).await?.into_iter();
+    let mut text = String::new();
+    let mut open: Vec<OpenElement> = Vec::new();
+    for r in doc.records() {
+        let Some(label) = &r.label else { continue };
+        while open.last().is_some_and(|e| !e.label.is_ancestor_of(label)) {
+            if let Some(e) = open.pop() {
+                nodes.push(e.close(id, &text));
             }
-            put_varint(v.len(), &mut entry);
-            entry.extend_from_slice(v.as_bytes());
         }
-        nodes.push((entry_head(path, f.as_bytes(), id), label, entry));
+        match &r.body {
+            Body::Element { .. } | Body::Attribute { .. } => {
+                let (path, l) = postings
+                    .next()
+                    .filter(|(_, l)| l == label)
+                    .ok_or_else(|| corrupt(format!("node {label} has no path")))?;
+                if let Body::Attribute { value, .. } = &r.body {
+                    nodes.push(value_entry(path, id, l, value));
+                } else {
+                    if let Some(parent) = open.last_mut() {
+                        parent.has_element = true;
+                    }
+                    open.push(OpenElement {
+                        label: l,
+                        path,
+                        start: text.len(),
+                        has_element: false,
+                        has_text: false,
+                    });
+                }
+            }
+            Body::Text(segments) => {
+                let start = text.len();
+                for s in segments {
+                    text.push_str(s.chars());
+                }
+                let blank = text[start..]
+                    .bytes()
+                    .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
+                if let Some(parent) = open.last_mut() {
+                    parent.has_text |= !blank;
+                }
+            }
+            _ => {}
+        }
+    }
+    while let Some(e) = open.pop() {
+        nodes.push(e.close(id, &text));
     }
     // No head is a prefix of another (values end in `0x00 0x00`, which
     // escaping never writes inside; document IDs carry their length),
@@ -389,6 +391,48 @@ async fn entries_of<F: Fs + Clone>(
         prev = l;
     }
     Ok(out)
+}
+
+/// An element [`entries_of`] has seen the start of but not the end.
+struct OpenElement {
+    label: OrdPath,
+    path: PathId,
+    /// Where its text starts in the document's text.
+    start: usize,
+    /// Whether it has a child element.
+    has_element: bool,
+    /// Whether it has a child text node with more than whitespace.
+    has_text: bool,
+}
+
+impl OpenElement {
+    /// Its entry: a wrapper marker if it holds only elements and
+    /// whitespace, else its string value, the document's text from its
+    /// start on.
+    fn close(self, doc: u64, text: &str) -> (Vec<u8>, OrdPath, Vec<u8>) {
+        if self.has_element && !self.has_text {
+            return (marker_head(self.path, doc), self.label, Vec::new());
+        }
+        value_entry(self.path, doc, self.label, &text[self.start..])
+    }
+}
+
+/// The entry of a node with string value `value`: its head, its label and
+/// the bytes after the label.
+fn value_entry(path: PathId, doc: u64, label: OrdPath, value: &str) -> (Vec<u8>, OrdPath, Vec<u8>) {
+    let folded = fold(value);
+    let (f, truncated) = cut(&folded);
+    let mut entry = vec![if truncated { TRUNCATED } else { 0 }];
+    if value != folded {
+        let (v, exact_cut) = cut(value);
+        entry[0] |= HAS_EXACT;
+        if exact_cut {
+            entry[0] |= EXACT_TRUNCATED;
+        }
+        put_varint(v.len(), &mut entry);
+        entry.extend_from_slice(v.as_bytes());
+    }
+    (entry_head(path, f.as_bytes(), doc), label, entry)
 }
 
 /// The path-value index of one database.
@@ -831,6 +875,8 @@ impl<F: Fs + Clone> OldEntries<'_, F> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    use urdr_xdm::{NodeKey, NodeKind, TreeSource};
+
     use super::*;
 
     #[test]
@@ -940,6 +986,169 @@ mod tests {
         assert_eq!(d(Test::ExactEq(&long), l, TRUNCATED, b""), None);
         assert_eq!(d(Test::ExactPrefix("aaa"), l, TRUNCATED, b""), Some(true));
         assert_eq!(d(Test::ExactPrefix(&query), l, TRUNCATED, b""), Some(false));
+    }
+
+    fn is_wrapper(doc: &StoredDocument, node: NodeKey) -> bool {
+        if doc.kind(node) != NodeKind::Element {
+            return false;
+        }
+        let mut has_element = false;
+        let mut child = doc.first_child(node);
+        while let Some(c) = child {
+            match doc.kind(c) {
+                NodeKind::Element => has_element = true,
+                NodeKind::Text => {
+                    let text = doc.string_value(c);
+                    if !text
+                        .bytes()
+                        .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+                    {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+            child = doc.next_sibling(c);
+        }
+        has_element
+    }
+
+    /// [`entries_of`] node by node, through the document's navigation:
+    /// what the one pass must give.
+    async fn entries_node_by_node(
+        paths: &PathIndex<urdr_sim::SimFs>,
+        doc: &StoredDocument,
+    ) -> Vec<(Vec<u8>, OrdPath, Vec<u8>)> {
+        let mut nodes = Vec::new();
+        for (path, label) in paths.postings_of(doc).await.unwrap() {
+            let node = doc.find(&label).unwrap();
+            if is_wrapper(doc, node) {
+                nodes.push((marker_head(path, doc.doc_id()), label, Vec::new()));
+            } else {
+                let value = doc.string_value(node);
+                nodes.push(value_entry(path, doc.doc_id(), label, &value));
+            }
+        }
+        nodes.sort();
+        nodes
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../testdata/fixtures")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    /// Stores `docs` and checks that [`entries_of`] gives each the
+    /// entries [`entries_node_by_node`] does, grouped the same way.
+    fn check_entries(docs: &[Vec<u8>]) {
+        let sim = urdr_sim::Sim::new(3);
+        let fs = sim.fs();
+        let config = urdr_txn::DbConfig {
+            buffer: urdr_bufmgr::BufferConfig {
+                capacity: 256,
+                max_pages: 1 << 16,
+            },
+            wal: urdr_wal::WalConfig {
+                segment_size: 4 * 1024 * 1024,
+            },
+        };
+        sim.handle()
+            .block_on(async {
+                let path = std::path::Path::new("/db");
+                let db = Database::create(&fs, path, *b"value-one-pass!!", config)
+                    .await
+                    .unwrap();
+                let store = urdr_nodestore::NodeStore::open(&db).await.unwrap();
+                let paths = PathIndex::open(&db).await.unwrap();
+                let txn = db.begin().await.unwrap();
+                for (i, x) in docs.iter().enumerate() {
+                    store.store_xml(&txn, i as u64 + 1, x).await.unwrap();
+                }
+                txn.commit().await.unwrap();
+                let snap = db.snapshot();
+                for i in 1..=docs.len() as u64 {
+                    let doc = store.read(&snap, i).await.unwrap().unwrap();
+                    let want = entries_node_by_node(&paths, &doc).await;
+                    assert!(!want.is_empty());
+                    // The same nodes, grouped into lists: compare the
+                    // labels and bytes each key's list holds.
+                    let got = entries_of(&paths, &doc).await.unwrap();
+                    let mut flat = Vec::new();
+                    for (key, list) in &got {
+                        let marker = key[4] == WRAPPER_MARKER;
+                        let (head, first) = if marker {
+                            let (_, rest) = take_doc(&key[5..]).unwrap();
+                            (key[..key.len() - rest.len()].to_vec(), rest)
+                        } else {
+                            let (_, _, rest) = split_key(key).unwrap();
+                            (key[..key.len() - rest.len()].to_vec(), rest)
+                        };
+                        for (label, flags, exact) in nodes_of(first, list, marker).unwrap() {
+                            let mut entry = Vec::new();
+                            if !marker {
+                                entry.push(flags);
+                                if flags & HAS_EXACT != 0 {
+                                    put_varint(exact.len(), &mut entry);
+                                    entry.extend_from_slice(exact);
+                                }
+                            }
+                            flat.push((head.clone(), label, entry));
+                        }
+                    }
+                    assert_eq!(flat, want, "document {i}");
+                }
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn one_pass_gives_the_entries_of_each_node() {
+        let mixed = "<r a='Á' b=''>  <w>\n <x>Vše</x> <!-- c --> <y z='1'/>\n</w>\
+            <m>a<i>b</i>c<![CDATA[ d ]]></m><e/><t> </t><n><o>x</o>y</n>\
+            <deep><d1><d2><d3>Hluboko</d3></d2> </d1></deep></r>";
+        check_entries(&[
+            fixture("haller1_0001-0017.xml"),
+            fixture("Sermo_de_die_iudicii.xml"),
+            mixed.as_bytes().to_vec(),
+        ]);
+    }
+
+    /// Small documents of nested elements, text and attributes.
+    fn xml() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        let leaf = prop_oneof![
+            "[a-zé \n]{0,4}".prop_map(|t| t),
+            Just("<e/>".to_owned()),
+            "[a-zÁ ]{0,3}".prop_map(|v| format!("<a v='{v}'/>")),
+        ];
+        leaf.prop_recursive(4, 40, 4, |inner| {
+            (
+                prop::sample::select(vec!["a", "b", "c"]),
+                proptest::option::of("[a-z ]{0,3}"),
+                prop::collection::vec(inner, 0..4),
+            )
+                .prop_map(|(name, attr, kids)| {
+                    let attr = attr.map_or(String::new(), |v| format!(" k='{v}'"));
+                    format!("<{name}{attr}>{}</{name}>", kids.concat())
+                })
+        })
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(16))]
+
+        #[test]
+        fn one_pass_agrees_on_any_tree(
+            docs in proptest::collection::vec(xml(), 1..24)
+        ) {
+            let docs: Vec<Vec<u8>> =
+                docs.iter().map(|d| format!("<r>{d}</r>").into_bytes()).collect();
+            check_entries(&docs);
+        }
     }
 
     #[test]
