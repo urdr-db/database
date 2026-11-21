@@ -66,6 +66,9 @@ pub struct Generated {
     /// The stylesheet's global parameters: name, and whether it is
     /// required.
     pub params: Vec<(QName, bool)>,
+    /// The namespaces of each `xsl:result-document`, by the index its
+    /// marker carries, for the names in its `format` and settings.
+    pub result_document_names: Vec<crate::xpath::NameContext>,
 }
 
 fn sp() -> Span {
@@ -625,6 +628,8 @@ struct Gen<'s> {
     /// The map keys that mark `xsl:next-iteration` and `xsl:break` of the
     /// `xsl:iterate` instructions being generated, innermost last.
     iterations: Vec<String>,
+    /// See [`Generated::result_document_names`].
+    result_document_names: Vec<crate::xpath::NameContext>,
     /// Named templates by name: index into `templates`.
     named: HashMap<QName, usize>,
     /// All templates.
@@ -675,6 +680,7 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         keys: Vec::new(),
         attribute_sets: Vec::new(),
         iterations: Vec::new(),
+        result_document_names: Vec::new(),
         names: crate::xpath::NameContext::default(),
         base_uri: s.settings.base_uri.clone(),
         chains: Vec::new(),
@@ -837,6 +843,7 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
             span: sp(),
         },
         params,
+        result_document_names: g.result_document_names,
     })
 }
 
@@ -2910,13 +2917,32 @@ impl Gen<'_> {
                 // A marker item that rises to the top of the result, where
                 // `transform` takes it out (see `lift_result_documents`).
                 let href = self.avt_attr(x, "href")?.unwrap_or_else(|| string(""));
+                // The output definition: `format`, then the serialization
+                // attributes, evaluated here; `names` points to the
+                // namespaces that resolve the names in them.
+                let format = self.avt_attr(x, "format")?.unwrap_or_else(|| string(""));
+                let mut settings = Vec::new();
+                for a in ["method", "output-version", "use-character-maps"]
+                    .into_iter()
+                    .chain(crate::output::SERIALIZATION_ATTRIBUTES.iter().copied())
+                {
+                    if let Some(v) = self.avt_attr(x, a)? {
+                        settings.push((a.to_owned(), fn_("string", vec![v])));
+                    }
+                }
+                self.result_document_names.push(x.settings.names.clone());
                 let c = content(self)?;
                 map_of(vec![
                     (RESULT_DOCUMENT_KEY.into(), fn_("string", vec![href])),
+                    ("format".into(), fn_("string", vec![format])),
+                    ("settings".into(), map_of(settings)),
                     (
-                        "value".into(),
-                        ex(ExprKind::CompDocument(Some(Box::new(c)))),
+                        "names".into(),
+                        integer(self.result_document_names.len() - 1),
                     ),
+                    // Wrapped in a document node in `transform` when the
+                    // output builds a tree.
+                    ("value".into(), c),
                 ])
             }
             "iterate" => self.iterate(x)?,

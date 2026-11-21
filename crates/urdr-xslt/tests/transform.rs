@@ -188,3 +188,103 @@ fn dynamic_errors() {
         "XTMM9000"
     );
 }
+
+/// Runs `body` with no source and returns the transformation result.
+fn result(body: &str) -> urdr_xslt::TransformResult {
+    let text =
+        format!(r#"<xsl:stylesheet {XSL} version="3.0" expand-text="yes">{body}</xsl:stylesheet>"#);
+    let s = read_stylesheet(
+        text.as_bytes(),
+        "file:///s/main.xsl",
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    let options = TransformOptions {
+        entry: Some(Entry::Template((
+            "http://www.w3.org/1999/XSL/Transform".to_owned(),
+            "initial-template".to_owned(),
+        ))),
+        ..TransformOptions::default()
+    };
+    transform(&s, options).unwrap()
+}
+
+fn serialized(
+    value: &Sequence,
+    output: &Result<urdr_xml_serialize::Params, urdr_xslt::XsltError>,
+) -> String {
+    let params = output.clone().unwrap();
+    urdr_xml_serialize::serialize(value, &params).unwrap()
+}
+
+#[test]
+fn output_declarations_and_character_maps() {
+    let r = result(
+        r#"
+        <xsl:output method="xml" omit-xml-declaration="yes" use-character-maps="m"/>
+        <xsl:output indent="no"/>
+        <xsl:character-map name="m"><xsl:output-character character="§" string="[S]"/></xsl:character-map>
+        <xsl:template name="xsl:initial-template"><out>a§b</out></xsl:template>
+    "#,
+    );
+    assert_eq!(serialized(&r.principal, &r.output), "<out>a[S]b</out>");
+    // Without a method, an html element in no namespace selects html.
+    let r = result(
+        r#"<xsl:template name="xsl:initial-template"><html><body><br/></body></html></xsl:template>"#,
+    );
+    assert!(serialized(&r.principal, &r.output).contains("<br>"));
+    // An unknown character map is a static error.
+    let text = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0"><xsl:output use-character-maps="nope"/><xsl:template name="xsl:initial-template"/></xsl:stylesheet>"#
+    );
+    let e =
+        read_stylesheet(text.as_bytes(), "file:///s.xsl", &CompileOptions::default()).unwrap_err();
+    assert_eq!(e.code(), "XTSE1590");
+}
+
+#[test]
+fn result_documents() {
+    let r = result(
+        r#"
+        <xsl:output name="text" method="text"/>
+        <xsl:template name="xsl:initial-template">
+          <main/>
+          <xsl:result-document href="a.txt" format="text"><x>one</x></xsl:result-document>
+          <xsl:result-document href="b.xml" omit-xml-declaration="yes"><b/></xsl:result-document>
+        </xsl:template>
+    "#,
+    );
+    assert_eq!(r.result_documents.len(), 2);
+    let a = &r.result_documents[0];
+    assert_eq!(a.href, "a.txt");
+    assert_eq!(serialized(&a.value, &a.output), "one");
+    let b = &r.result_documents[1];
+    assert_eq!(serialized(&b.value, &b.output), "<b/>");
+    // Two result documents with the same URI.
+    let text = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0"><xsl:template name="xsl:initial-template"><xsl:result-document href="a"/><xsl:result-document href="a"/></xsl:template></xsl:stylesheet>"#
+    );
+    let s = read_stylesheet(text.as_bytes(), "file:///s.xsl", &CompileOptions::default()).unwrap();
+    let e = transform(&s, TransformOptions::default()).unwrap_err();
+    assert_eq!(e.code(), "XTDE1490");
+}
+
+#[test]
+fn build_tree() {
+    // The json method serializes the raw result, a map here.
+    let r = result(
+        r#"
+        <xsl:output method="json"/>
+        <xsl:template name="xsl:initial-template"><xsl:sequence select="map { 'a': 1 }"/></xsl:template>
+    "#,
+    );
+    assert!(matches!(r.principal.iter().next(), Some(Item::Map(_))));
+    assert_eq!(serialized(&r.principal, &r.output), r#"{"a":1}"#);
+    // A map in a result tree is a serialization error.
+    let text = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0"><xsl:template name="xsl:initial-template"><xsl:sequence select="map {{ 'a': 1 }}"/></xsl:template></xsl:stylesheet>"#
+    );
+    let s = read_stylesheet(text.as_bytes(), "file:///s.xsl", &CompileOptions::default()).unwrap();
+    let e = transform(&s, TransformOptions::default()).unwrap_err();
+    assert_eq!(e.code(), "SENR0001");
+}
