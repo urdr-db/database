@@ -807,6 +807,71 @@
       "frame": "000000253c00000000190a0c64696374696f6e6172696573120668616c6c65721a07656e7472696573"
     },
     {
+      "name": "list-databases",
+      "requestId": 22,
+      "type": "FRAME_TYPE_LIST_DATABASES",
+      "message": {},
+      "frame": "000000063d0000000016"
+    },
+    {
+      "name": "list-collection-top-level",
+      "requestId": 23,
+      "type": "FRAME_TYPE_LIST_COLLECTION",
+      "message": {
+        "database": "dictionaries"
+      },
+      "frame": "000000143e00000000170a0c64696374696f6e6172696573"
+    },
+    {
+      "name": "list-collection",
+      "requestId": 24,
+      "type": "FRAME_TYPE_LIST_COLLECTION",
+      "message": {
+        "database": "dictionaries",
+        "path": "dict/a"
+      },
+      "frame": "0000001c3e00000000180a0c64696374696f6e61726965731206646963742f61"
+    },
+    {
+      "name": "resource-list-databases",
+      "requestId": 22,
+      "type": "FRAME_TYPE_RESOURCE_LIST",
+      "message": {
+        "databases": [
+          "dictionaries",
+          "letters"
+        ]
+      },
+      "frame": "0000001d3f00000000160a0c64696374696f6e61726965730a076c657474657273"
+    },
+    {
+      "name": "resource-list-collection",
+      "requestId": 24,
+      "type": "FRAME_TYPE_RESOURCE_LIST",
+      "message": {
+        "collections": [
+          "dict/a/drafts"
+        ],
+        "resources": [
+          {
+            "name": "abbas.xml",
+            "kind": "RESOURCE_KIND_XML",
+            "size": "4301",
+            "createdUnixMicros": "1795203649123456",
+            "changedUnixMicros": "1795203649123456"
+          },
+          {
+            "name": "facsimile-a1.jpg",
+            "kind": "RESOURCE_KIND_BINARY",
+            "size": "831488",
+            "createdUnixMicros": "1795251720000000",
+            "changedUnixMicros": "1795251720000000"
+          }
+        ]
+      },
+      "frame": "000000653f0000000018120d646963742f612f6472616674731a220a0961626261732e786d6c100118cd212080e9b8dea69798032880e9b8dea69798031a2a0a1066616373696d696c652d61312e6a706710021880e0322080a4b6e8d99898032880a4b6e8d9989803"
+    },
+    {
       "name": "defer-value-index",
       "requestId": 26,
       "type": "FRAME_TYPE_DEFER_VALUE_INDEX",
