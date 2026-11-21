@@ -1,0 +1,2 @@
+- `spec/protocol`: add `ListDatabases` and `ListCollection` requests, answered with `ResourceList` frames, so clients can list the databases and collections a user may read (decision `listing-requests`, ST-01). The server answers them with `urdr:NIMP0001` until ST-02 lands.
+- `docs`: add the Urðr Studio track (`docs/work-packages/studio.md`), its design language (`docs/studio/design.md`) and decisions `studio-client` and `studio-design`.

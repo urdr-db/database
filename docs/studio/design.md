@@ -1,0 +1,75 @@
+# Urðr Studio design language
+
+The reference for Studio's look (decision `studio-design`). The approved mockups are on the design canvas "Urdr Studio design"; this page holds the values code must use.
+
+## Principles
+
+- **Flat surfaces, rare glass.** No gradients, shadows or raised effects in the interface. Frosted glass (translucent fill, blur, hairline edge, no shadow) only for what floats over content: result ribbons, toasts, the command palette.
+- **Illustration only where there is room.** The marbled phthalo-and-ink illustration appears only on the login screen's left half and on empty states. It moves slowly where the browser allows; a still image otherwise and when the system asks for reduced motion.
+- **Colour marks, it does not fill.** Phthalo green marks what is selected or what runs. Copper marks, sparingly, what needs a glance: unsaved, counts, the current line, "last used". Selected rows and the current page get a faint neutral wash with a phthalo icon.
+- **Inset panels.** Each area is a panel with a hairline border and 10 px corners on a slightly darker window, 6 px apart. Panels separate themselves; few lines inside them.
+- **Readable code.** Code and documents sit on solid surfaces, never on glass, and are always highlighted.
+
+## Colour tokens
+
+| Token | Light | Dark | Use |
+| --- | --- | --- | --- |
+| `bg` | `#F1F3F1` | `#09100D` | window, tab strip |
+| `surface` | `#FCFDFC` | `#101915` | panels, inputs |
+| `border` | `#DEE4DF` | `#1B2823` | panel and control borders |
+| `strong` | `#C9D3CC` | `#283832` | tab dividers |
+| `hover` | `#E3E9E5` | `#16221D` | chips, hover |
+| `line` | `#F1F4F2` | `#131E1A` | current editor line |
+| `text` | `#0E1915` | `#E4EDE8` | text |
+| `muted` | `#52605A` | `#9AADA5` | secondary text |
+| `faint` | `#67746E` | `#82958D` | line numbers, rail icons |
+| `selected` | `rgba(14,25,21,.05)` | `rgba(255,255,255,.06)` | selected rows and pages |
+| `accent` (phthalo) | `#0F5C4C` | `#17785F` | primary button, focus, selection icon, active underline |
+| `accent-2` (copper) | `#A4521F` | `#E08A4E` | small markers only |
+| `danger` | `#B3261E` | `#F2857C` | destructive actions, errors |
+
+Text keeps a contrast of at least 4.5:1 on its background in both themes.
+
+## Syntax colours
+
+| Token | Light | Dark | XQuery | XML |
+| --- | --- | --- | --- | --- |
+| `kw` | `#7A3E9D` | `#CFA6EE` | keywords | processing-instruction names |
+| `fn` | `#1F5FAD` | `#86B7F2` | function names | — |
+| `tag` | `#1F5FAD` | `#86B7F2` | direct element constructors | element names |
+| `attr` | `#8F5100` | `#EDBB72` | attribute steps (`@n`) | attribute names |
+| `ns` | `#0E6684` | `#73C7E3` | — | `xmlns`, prefixes |
+| `var` | `#0E6684` | `#73C7E3` | variables | — |
+| `str` | `#9A4A1F` | `#E9AA7C` | strings | attribute values |
+| `num` | `#8F5100` | `#EDBB72` | numbers | entity references |
+| `com` | `#626F69` italic | `#8A9C95` italic | comments | comments |
+| `punct` | `#76817C` | `#7E908A` | `{ } ( ) [ ] / := ,` | `< > /> = <?` |
+
+## Type
+
+Inter for the interface, JetBrains Mono for code, Instrument Serif for the wordmark only. All three are under the SIL Open Font License and are bundled, not loaded from a CDN.
+
+| Size | px | Use |
+| --- | --- | --- |
+| `xs` | 11 | section labels (uppercase, 600, +0.04em) |
+| `sm` | 12 | metadata, hints, status line |
+| `md` | 13 | body text and code |
+| `lg` | 15 | panel titles |
+| `xl` | 18 | page headings |
+| `2xl` | 24 | large headings, login tagline |
+| `3xl` | 32 | largest headings |
+
+Only headings use `xl` and above. The login wordmark is part of the illustration, not the scale.
+
+## Controls and spacing
+
+- Two control heights: **30 px** in toolbars and panels (buttons, icon buttons as 30×30 squares, segmented switches, pickers), **36 px** in forms. Controls on one line share one height. Chips and inline tags are 22 px. Every control counts its border inside its height.
+- Radii: 6 px chips, 7 px toolbar controls, 8 px form controls and tabs, 10 px panels.
+- Spacing on a 4 px grid; panels 6 px apart; rows 28–32 px.
+- Buttons are flat: primary is solid phthalo with white text; secondary has a hairline border; ghost is text only; danger is red text with a hairline border.
+
+## Layout
+
+- **Window:** a title bar with the centred search and command field (32 px, ⌘K); the icon rail (Query, Browse, Users, Backups, Indexes; Settings at the bottom; the ð mark switches server); the status line, whose dot sits under the rail and whose text starts where the explorer's text starts.
+- **Workbench:** explorer panel; editor panel with the tab strip on the window colour (the open tab takes the panel colour with rounded top corners and outward-curving bottom corners; the first tab sits flush left; inactive tabs are divided by 14 px hairlines), quiet pickers for context, output and timeout, then the code; results panel with Results, Plan and Messages above a hairline.
+- **Login:** split; the illustration on the left, the form on the right in the current theme.
