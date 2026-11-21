@@ -1,0 +1,4 @@
+- `urdr-xq-syntax`: queries can be parsed as XQuery 1.0 and 3.0 or XPath 2.0 and 3.0 (`Version::V1_0`, `Version::V3_0`): later syntax is a syntax error and reserved function names follow the version (P1-05).
+- `urdr-xq-analyze`: built-in functions and arities follow the language version, and XQuery 1.0's prolog rules apply in 1.0 (variables in scope only after their declaration, `XQST0054` for circular variables, `XQST0093` for circular modules, `XPST0051` for casts to non-atomic types) (P1-05).
+- `urdr-xq-exec`: `DynamicContext::version` applies the pre-3.1 argument rules of `fn:error`, `fn:string-join` and `fn:format-number`, and XQuery 1.0's `xs:QName` cast rules (P1-05).
+- `urdr-qt3-runner`: tests written only for earlier language versions run in that version within the XQuery and XPath 3.1 reports; `--exact-spec` restores the old counting (P1-05).

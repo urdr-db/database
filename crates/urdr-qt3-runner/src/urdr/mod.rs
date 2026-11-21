@@ -455,7 +455,7 @@ impl UrdrProcessor {
             Language::XQuery
         };
         let env = request.environment;
-        let mut sc = StaticContext::new(language, Version::V3_1);
+        let mut sc = StaticContext::new(language, language_version(request.spec));
         // A test that needs XML 1.1, and cannot run with 1.0, runs with it.
         let xml11 = request
             .test_set
@@ -500,6 +500,7 @@ impl UrdrProcessor {
                 .find(|d| d.kind == "default-language" && d.satisfied)
                 .map(|d| d.value.trim().to_owned()),
             xml11,
+            version: sc.version,
             ..DynamicContext::default()
         };
         // The static base URI is the test set's location unless the
@@ -872,4 +873,14 @@ impl Processor for UrdrProcessor {
 #[must_use]
 pub fn is_xquery(spec: Spec) -> bool {
     spec.code().starts_with("XQ")
+}
+
+/// The language version a spec's tests run in: XPath 2.0 is the XQuery 1.0
+/// edition.
+fn language_version(spec: Spec) -> Version {
+    match spec {
+        Spec::XP20 | Spec::XQ10 => Version::V1_0,
+        Spec::XP30 | Spec::XQ30 => Version::V3_0,
+        Spec::XP31 | Spec::XQ31 | Spec::XT30 => Version::V3_1,
+    }
 }

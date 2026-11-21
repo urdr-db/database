@@ -628,6 +628,9 @@ pub(crate) fn builtin(
     span: Span,
 ) -> R<Vec<Item>> {
     cx.q.ctx.interrupt.check(span)?;
+    if cx.q.ctx.version < urdr_xq_syntax::Version::V3_1 {
+        older_signature(f, &args, cx.q.ctx.version, span)?;
+    }
     if f.namespace == Namespace::Fn && f.local == "error" {
         return Err(raise(args, span));
     }
@@ -674,6 +677,63 @@ pub(crate) fn builtin(
 /// `fn:format-number`, with the query's declared decimal formats. A
 /// format name is `Q{uri}local` (lowering resolves literal prefixes) or
 /// an unprefixed local name.
+/// The argument types functions had before version 3.1, where they were
+/// narrower: `fn:error#1` took an `xs:QName` (not the empty sequence),
+/// `fn:string-join` strings, and in 1.0 the function conversion rules could
+/// not turn an untyped value into an `xs:QName` (`XPTY0004`, where 3.0 has
+/// `XPTY0117`).
+fn older_signature(
+    f: &BuiltinFunction,
+    args: &[Vec<Item>],
+    version: urdr_xq_syntax::Version,
+    span: Span,
+) -> R<()> {
+    if f.namespace != Namespace::Fn {
+        return Ok(());
+    }
+    match (f.local, args) {
+        ("error", [code]) if code.is_empty() => Err(type_error(
+            "before version 3.1, fn:error#1 takes an xs:QName, not the empty sequence",
+            span,
+        )),
+        ("string-join", [parts, ..]) => {
+            let atoms = atomize_all(Box::new(parts.iter().cloned().map(Ok)), span)?;
+            let string_like = |a: &AtomicValue| {
+                matches!(
+                    a.type_annotation().primitive(),
+                    AtomicType::String | AtomicType::UntypedAtomic | AtomicType::AnyUri
+                )
+            };
+            match atoms.iter().find(|a| !string_like(a)) {
+                Some(a) => Err(type_error(
+                    format!(
+                        "before version 3.1, fn:string-join joins strings, not {}",
+                        a.type_annotation()
+                    ),
+                    span,
+                )),
+                None => Ok(()),
+            }
+        }
+        ("local-name-from-QName" | "namespace-uri-from-QName" | "prefix-from-QName", [arg])
+            if version < urdr_xq_syntax::Version::V3_0 =>
+        {
+            let atoms = atomize_all(Box::new(arg.iter().cloned().map(Ok)), span)?;
+            if atoms
+                .iter()
+                .any(|a| a.type_annotation() == AtomicType::UntypedAtomic)
+            {
+                return Err(type_error(
+                    "in version 1.0, an untyped value cannot be converted to an xs:QName",
+                    span,
+                ));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 fn format_number(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     use urdr_xq_functions::builtins::{DecimalFormat, format_number};
     let atoms = |v: &[Item]| atomize_all(Box::new(v.iter().cloned().map(Ok)), span);
@@ -733,6 +793,10 @@ fn format_number(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
                 span,
             ));
         }
+    };
+    let format = DecimalFormat {
+        exponents: cx.q.ctx.version >= urdr_xq_syntax::Version::V3_1,
+        ..format
     };
     let s = format_number(value.first(), &picture, &format).map_err(|e| xdm_error(&e, span))?;
     Ok(vec![Item::Atomic(AtomicValue::string(s))])
