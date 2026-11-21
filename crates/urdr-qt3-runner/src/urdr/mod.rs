@@ -647,8 +647,10 @@ impl Processor for UrdrProcessor {
             "feature" => FEATURES.contains(&value),
             // XML 1.1 is not supported; names follow XML 1.0 fifth edition.
             "xml-version" => !(value.contains("1.1") || value.contains("1.0:4-")),
-            // Not schema-aware, so no XSD 1.1 types either.
-            "xsd-version" => value == "1.0",
+            // Lexical forms and casts follow XSD 1.1, as the validator
+            // does: +INF, year 0000, lenient xs:anyURI (maintainer's
+            // choice).
+            "xsd-version" => value == "1.1",
             // The character data is that of one Unicode version; tests
             // written against older data expect characters that version
             // left unassigned (maintainer's choice: report it, do not

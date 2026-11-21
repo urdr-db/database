@@ -693,6 +693,11 @@ impl<'m> Lower<'m> {
                 {
                     Ok(OpKind::FunctionRef(FunctionRef::Constructor(t)))
                 }
+                None if arity == 1
+                    && let Some(t) = crate::list_item_type(&name.local) =>
+                {
+                    Ok(OpKind::FunctionRef(FunctionRef::ListConstructor(t)))
+                }
                 _ => Err(PlanError::w3c(
                     "XPST0017",
                     format!("there is no function xs:{}#{arity}", name.local),
@@ -768,12 +773,13 @@ impl<'m> Lower<'m> {
         let uri = name.uri.as_deref().unwrap_or_default();
         if uri == XS && args.len() == 1 {
             // xs:T($v) is $v cast as T? (XPath 3.1, section 3.1.5.2).
-            let target = cast_target(name, span)?;
+            let (target, list) = cast_target(name, span)?;
             return Ok(self.qname_cast(OpKind::Cast {
                 input: Box::new(args.remove(0)),
                 target,
                 optional: true,
                 castable: false,
+                list,
                 namespaces: None,
             }));
         }
@@ -975,11 +981,13 @@ impl<'m> Lower<'m> {
             },
             ExprKind::CastAs(input, ty) | ExprKind::CastableAs(input, ty) => {
                 let input = self.boxed(input)?;
+                let (target, list) = cast_target(&ty.name, e.span)?;
                 self.qname_cast(OpKind::Cast {
                     input,
-                    target: cast_target(&ty.name, e.span)?,
+                    target,
                     optional: ty.optional,
                     castable: matches!(e.kind, ExprKind::CastableAs(..)),
+                    list,
                     namespaces: None,
                 })
             }
@@ -1118,6 +1126,7 @@ impl<'m> Lower<'m> {
             target,
             optional,
             castable,
+            list,
             ..
         } = kind
         else {
@@ -1143,6 +1152,7 @@ impl<'m> Lower<'m> {
             target,
             optional,
             castable,
+            list,
             namespaces,
         }
     }
@@ -1510,12 +1520,16 @@ fn catch_test(t: &ast::NameTest, span: Span) -> R<ErrorTest> {
     })
 }
 
-/// The atomic type of `cast as` and `castable as`.
-fn cast_target(name: &ast::Name, span: Span) -> R<AtomicType> {
-    if name.uri.as_deref() == Some(XS)
-        && let Some(t) = AtomicType::from_local_name(&name.local)
-    {
-        return Ok(t);
+/// The atomic type of `cast as` and `castable as`, and whether it is the
+/// item type of a built-in list type instead.
+fn cast_target(name: &ast::Name, span: Span) -> R<(AtomicType, bool)> {
+    if name.uri.as_deref() == Some(XS) {
+        if let Some(t) = AtomicType::from_local_name(&name.local) {
+            return Ok((t, false));
+        }
+        if let Some(t) = crate::list_item_type(&name.local) {
+            return Ok((t, true));
+        }
     }
     Err(PlanError::not_implemented(
         format!("casting to {}", name.local),

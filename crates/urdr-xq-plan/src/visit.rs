@@ -397,12 +397,14 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
             target,
             optional,
             castable,
+            list,
             namespaces,
         } => OpKind::Cast {
             input: r!(input),
             target,
             optional,
             castable,
+            list,
             namespaces,
         },
         OpKind::Switch {
