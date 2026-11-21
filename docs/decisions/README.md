@@ -38,6 +38,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`range-index-removal`](range-index-removal.md) | 2026-11-20 | Range index entries are found again by recomputing, checked by a count and checksum |
 | [`schema-languages`](schema-languages.md) | 2026-11-21 | The schema track covers XSD 1.1, RELAX NG, Schematron and DTD validation, behind one validation entry point |
 | [`schema-types-in-memory`](schema-types-in-memory.md) | 2026-11-21 | Schema type annotations exist only in memory; stored documents stay untyped and the on-disk format does not change |
+| [`schematron-xslt-parts`](schematron-xslt-parts.md) | 2026-11-21 | Schematron runs on the XPath evaluator; its XSLT-only parts come with the XSLT track |
 | [`static-typing`](static-typing.md) | 2026-11-21 | Urdr offers the optional XQuery static typing feature |
 | [`unlogged-copies`](unlogged-copies.md) | 2026-11-21 | Compaction and backup copies are built page by page, unlogged, and checkpointed before use |
 | [`user-guide`](user-guide.md) | 2026-11-20 | User docs live in `docs/guide/` as plain Markdown, refreshed daily |

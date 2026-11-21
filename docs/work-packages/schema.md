@@ -57,7 +57,7 @@ Real schemas are measured too. `testdata/fixtures/Sermo_de_die_iudicii.xml` name
 | SA-D5 | Whether static typing is in scope | Decided (decision `static-typing`): yes, the optional `staticTyping` feature (SA-14) |
 | SA-D6 | When static typing applies to a query | Proposed: only when the query or request asks for it; otherwise queries compile as today |
 | SA-D7 | How queries run RELAX NG, Schematron and DTD validation | Decided (decision `validation-functions`): Urdr functions in `urn:urdr:validate`, giving a yes or no answer or a report; XSD keeps the standard `validate` expression |
-| SA-D8 | How Schematron's XSLT parts run | Proposed: rules written in XPath run now on every query binding; the XSLT-only parts (`xsl:key`, `xsl:function`, `xsl:copy-of` in properties) come with the XSLT track |
+| SA-D8 | How Schematron's XSLT parts run | Decided (decision `schematron-xslt-parts`): rules written in XPath run now on every query binding; the XSLT-only parts (`xsl:key`, `xsl:function`, `xsl:copy-of` in properties) come with the XSLT track |
 
 Each is put to the maintainer with its options and pitfalls; a decided one gets a file in `docs/decisions/` and its row here is updated.
 
@@ -167,7 +167,7 @@ Following decision 28, the first goal is a thin end-to-end slice before any pack
 
 ### SA-12 Schematron
 - **Crate:** `urdr-xml-validate` (module `schematron`). **Depends on:** SA-00, SA-09 (the XPath trait).
-- **Do:** ISO Schematron (2020 edition): patterns, rules, `assert` and `report`, `let` at every level, phases, abstract patterns and abstract rules, `include` and `extends`, diagnostics, properties, `value-of` and `name`; query bindings `xpath2`, `xpath3`, `xpath31`, `xslt2` and `xslt3`, all on SA-09's trait; the XSLT-only parts as SA-D8 decides; results as SVRL.
+- **Do:** ISO Schematron (2020 edition): patterns, rules, `assert` and `report`, `let` at every level, phases, abstract patterns and abstract rules, `include` and `extends`, diagnostics, properties, `value-of` and `name`; query bindings `xpath2`, `xpath3`, `xpath31`, `xslt2` and `xslt3`, all on SA-09's trait; the XSLT-only parts (`xsl:key`, `xsl:function`, `xsl:copy-of` in properties) fail with an error naming the construct until the XSLT track provides them (decision `schematron-xslt-parts`); results as SVRL.
 - **Done when:** 90% or more of the conformance suite (or of the golden tests, if the suite cannot be pinned) passes; TEI's Schematron rules from `tei_all` run on the TEI fixture and give the same SVRL as a reference processor (the ISO skeleton or SchXslt on Saxon), recorded once as a golden file.
 
 ### SA-13 Validation in queries for RELAX NG, Schematron and DTD
