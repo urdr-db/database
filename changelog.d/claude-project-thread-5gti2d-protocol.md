@@ -1,0 +1,1 @@
+- `spec/protocol`: a request's output method and parameters take precedence over the query prolog's output declarations, and an unspecified method keeps the query's declared one (decision `output-precedence`).
