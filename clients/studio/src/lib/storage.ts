@@ -10,7 +10,22 @@ export interface StoredTab {
   context: DocumentRef | null;
   output: OutputMethod | "auto";
   timeoutMs: number;
+  /** Set on a document tab, which edits a stored XML document instead of
+   * a query. Its `text` is kept only while it has unsaved changes. */
+  document?: StoredDocument;
 }
+
+export interface StoredDocument extends DocumentRef {
+  /** When the server last changed the document, as Studio last saw it
+   * (milliseconds since the epoch). */
+  changed?: number;
+  /** The tab's text differs from the stored document. */
+  dirty?: boolean;
+}
+
+/** Unsaved document text longer than this is not kept in the browser;
+ * the tab opens the stored document again on the next visit. */
+export const KEEP_UNSAVED = 1_000_000;
 
 const TABS = "urdr-studio.tabs";
 const HISTORY = "urdr-studio.history";

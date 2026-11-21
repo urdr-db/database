@@ -11,6 +11,7 @@ import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
 import { useContextMenu, type MenuEntry } from "../components/Menu";
 import { Splitter } from "../components/Splitter";
+import { EDIT_LIMIT } from "../editor/documentEditor";
 import { highlighted } from "../editor/highlight";
 import { EXPLORER, explorerName, PREVIEW, useStoredSize } from "../lib/layout";
 import type { Permissions } from "../lib/perms";
@@ -63,12 +64,14 @@ export interface BrowseProps {
   onQuery(text: string, context: DocumentRef | null): void;
   /** Makes a document the context of the current query tab. */
   onContext(ref: DocumentRef): void;
+  /** Opens a document in a document tab of the workbench. */
+  onEdit(ref: DocumentRef): void;
   /** A database or collection to show, such as Home's Browse button or the
    * search asks for, and a document in it to preview. */
   goto?: { database: string; path?: string; document?: string; n: number };
 }
 
-export function Browse({ client, perms, onQuery, onContext, goto }: BrowseProps) {
+export function Browse({ client, perms, onQuery, onContext, onEdit, goto }: BrowseProps) {
   const [databases, setDatabases] = useState<string[]>();
   const [treeError, setTreeError] = useState<string>();
   const [children, setChildren] = useState<Map<string, string[]>>(new Map());
@@ -251,6 +254,12 @@ export function Browse({ client, perms, onQuery, onContext, goto }: BrowseProps)
           </>
         ),
         onSelect: () => onQuery(`let $doc := doc("${uri(ref.database, ref.path)}")\nreturn $doc/*\n`, null),
+      },
+      xml && {
+        label: "Edit as XML",
+        disabled: r.size > EDIT_LIMIT,
+        hint: r.size > EDIT_LIMIT ? "Too large" : undefined,
+        onSelect: () => onEdit(ref),
       },
       "-",
       { label: "Copy path", hint: uri(ref.database, ref.path), onSelect: () => void navigator.clipboard?.writeText(uri(ref.database, ref.path)) },
@@ -481,6 +490,7 @@ export function Browse({ client, perms, onQuery, onContext, goto }: BrowseProps)
             entry={doc}
             canDelete={perms.canWrite(at.database, at.path)}
             onQuery={onQuery}
+            onEdit={onEdit}
             onDelete={(ref) => setModal({ kind: "delete", ref })}
           />
         )}
@@ -586,6 +596,7 @@ function Preview({
   entry,
   canDelete,
   onQuery,
+  onEdit,
   onDelete,
 }: {
   width: number;
@@ -594,6 +605,7 @@ function Preview({
   entry: ResourceEntry;
   canDelete: boolean;
   onQuery: BrowseProps["onQuery"];
+  onEdit: BrowseProps["onEdit"];
   onDelete: (ref: DocumentRef) => void;
 }) {
   const ref: DocumentRef = { database: place.database, path: join(place.path, entry.name) };
@@ -622,6 +634,11 @@ function Preview({
           {entry.kind === "xml" && (
             <button type="button" className="btn ghost icon" aria-label="Query this document" title="Query this document" onClick={() => onQuery("/*\n", ref)}>
               <Icon name="query" />
+            </button>
+          )}
+          {entry.kind === "xml" && entry.size <= EDIT_LIMIT && (
+            <button type="button" className="btn ghost icon" aria-label="Edit as XML" title="Edit as XML" onClick={() => onEdit(ref)}>
+              <Icon name="edit" />
             </button>
           )}
           <button type="button" className="btn ghost icon" aria-label="Download" title="Download" onClick={() => void downloadDocument(client, ref, entry)}>

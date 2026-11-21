@@ -25,6 +25,7 @@ export function App() {
   const [connected, setConnected] = useState(true);
   const [status, setStatus] = useState("Ready");
   const [cursor, setCursor] = useState("Ln 1, Col 1");
+  const [language, setLanguage] = useState("XQuery 3.1");
   const [page, setPage] = useState<"home" | "query" | "browse" | "admin" | "logs" | "guides">("home");
   const [guide, setGuide] = useState<{ file: string; n: number }>();
   // Guides keep their place once opened.
@@ -199,8 +200,14 @@ export function App() {
           <Workbench
             client={session.client}
             open={open}
+            canWrite={(database, path) => perms.canWrite(database, path)}
+            onReveal={(ref) => {
+              const cut = ref.path.lastIndexOf("/");
+              browse(ref.database, cut < 0 ? "" : ref.path.slice(0, cut), ref.path.slice(cut + 1));
+            }}
             onStatus={setStatus}
             onCursor={setCursor}
+            onLanguage={setLanguage}
             onDisconnected={() => setConnected(false)}
           />
         </div>
@@ -210,6 +217,10 @@ export function App() {
               client={session.client}
               perms={perms}
               onQuery={openQuery}
+              onEdit={(edit) => {
+                setOpen((o) => ({ edit, context: null, n: (o?.n ?? 0) + 1 }));
+                setPage("query");
+              }}
               onContext={(context) => {
                 setOpen((o) => ({ context, n: (o?.n ?? 0) + 1 }));
                 setPage("query");
@@ -243,7 +254,7 @@ export function App() {
         <span role="status">{status}</span>
         {page === "query" && (
           <>
-            <span className="right">XQuery 3.1</span>
+            <span className="right">{language}</span>
             <span>{cursor}</span>
           </>
         )}

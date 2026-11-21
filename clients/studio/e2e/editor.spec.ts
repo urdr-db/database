@@ -1,0 +1,139 @@
+// XML editing in document tabs against a live server: open a stored
+// document from Browse, see well-formedness problems as you type, format
+// it, save it, and be asked first when someone else saved it meanwhile.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import { connect } from "@urdr/client";
+import { PASSWORD } from "./server";
+
+function admin() {
+  return connect({
+    port: Number(process.env.URDR_PORT),
+    ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+    username: "admin",
+    password: PASSWORD,
+  });
+}
+
+async function login(page: Page, user = "admin", password = PASSWORD) {
+  await page.goto("./");
+  await page.getByLabel("Address").fill(`localhost:${process.env.URDR_PORT}`);
+  await page.getByLabel("User").fill(user);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
+}
+
+const editor = (page: Page) => page.getByRole("textbox", { name: "Document" });
+const mod = process.platform === "darwin" ? "Meta" : "Control";
+
+/** Replaces the editor's whole text. */
+async function typeAll(page: Page, text: string) {
+  await editor(page).click();
+  await page.keyboard.press(`${mod}+A`);
+  // Typing would add closing tags as it goes; inserting does not.
+  await page.keyboard.insertText(text);
+}
+
+const SOURCE = '<letters><letter n="1"><p>Dear <persName>Haller</persName>, thanks.</p></letter></letters>';
+
+test("edits, checks, formats and saves a stored document", async ({ page }) => {
+  const c = await admin();
+  await c.createDatabase("editing");
+  await c.createCollection("editing", "box");
+  await c.storeDocument("editing", "box/one.xml", SOURCE);
+
+  await login(page);
+  await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "editing" }).click();
+  await page.getByRole("row", { name: /box Collection/ }).click();
+  await page.getByRole("row", { name: /one\.xml/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit as XML" }).click();
+
+  // A document tab, named after the document, with its text.
+  const tab = page.getByRole("tab", { name: /one\.xml/ });
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await expect(editor(page)).toHaveText(SOURCE);
+  await expect(page.getByRole("button", { name: /^Document editing \/ box\/one\.xml/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Problems", exact: true })).toHaveText(/Well-formed/);
+  const save = page.getByRole("button", { name: /^Save/ });
+  await expect(save).toBeDisabled();
+
+  // A broken end tag is a problem, listed with where it is.
+  await typeAll(page, SOURCE.replace("</letters>", "</letter>"));
+  await expect(page.getByRole("button", { name: "Problems", exact: true })).toHaveText("1 problem");
+  const checks = page.getByRole("region", { name: "Checks" });
+  await expect(checks.locator(".message.problem")).toHaveCount(1);
+  await expect(checks.locator(".message.problem .where")).toHaveText(/^line 1, column \d+$/);
+  await expect(tab.getByLabel("Unsaved changes")).toBeVisible();
+  // Saving a document that is not well-formed is refused in Studio.
+  await save.click();
+  await expect(page.locator(".statusline")).toContainText("Not saved: the document is not well-formed");
+
+  // Fixed and formatted: element-only content gets a line each, the mixed
+  // content of <p> stays exactly as written.
+  await typeAll(page, SOURCE);
+  await expect(page.getByRole("button", { name: "Problems", exact: true })).toHaveText(/Well-formed/);
+  await page.getByRole("button", { name: "Format" }).click();
+  const formatted = ['<letters>', '  <letter n="1">', "    <p>Dear <persName>Haller</persName>, thanks.</p>", "  </letter>", "</letters>"].join("\n");
+  await expect.poll(() => editor(page).evaluate((el) => (el as HTMLElement).innerText.trimEnd())).toBe(formatted.trimEnd());
+
+  // Saved: the server has the new text, and the tab is clean again.
+  await page.keyboard.press(`${mod}+S`);
+  await expect(page.locator(".statusline")).toContainText("Saved");
+  await expect(tab.getByLabel("Unsaved changes")).toHaveCount(0);
+  expect(await c.retrieveDocumentText("editing", "box/one.xml")).toBe(formatted);
+
+  // Someone else saves it meanwhile: Studio asks before replacing it.
+  await new Promise((r) => setTimeout(r, 1100));
+  await c.storeDocument("editing", "box/one.xml", "<letters/>");
+  await typeAll(page, "<letters><letter n=\"2\"/></letters>");
+  await save.click();
+  const dialog = page.getByRole("dialog", { name: "The stored document has changed" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  expect(await c.retrieveDocumentText("editing", "box/one.xml")).toBe("<letters/>");
+  await save.click();
+  await dialog.getByRole("button", { name: "Replace it" }).click();
+  await expect(page.locator(".statusline")).toContainText("Saved");
+  expect(await c.retrieveDocumentText("editing", "box/one.xml")).toBe('<letters><letter n="2"/></letters>');
+
+  // Opening the same document again switches to its tab.
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
+  await page.getByRole("row", { name: /one\.xml/ }).click();
+  await page.getByRole("region", { name: "Preview" }).getByRole("button", { name: "Edit as XML" }).click();
+  await expect(page.getByRole("tab", { name: /one\.xml/ })).toHaveCount(1);
+
+  // Closing a tab with unsaved changes asks first.
+  await typeAll(page, "<letters/>");
+  await tab.getByRole("button", { name: "Close one.xml" }).click();
+  const closing = page.getByRole("dialog", { name: "Close one.xml?" });
+  await closing.getByRole("button", { name: "Cancel" }).click();
+  await expect(tab).toBeVisible();
+  await tab.getByRole("button", { name: "Close one.xml" }).click();
+  await closing.getByRole("button", { name: "Close without saving" }).click();
+  await expect(page.getByRole("tab", { name: /one\.xml/ })).toHaveCount(0);
+  expect(await c.retrieveDocumentText("editing", "box/one.xml")).toBe('<letters><letter n="2"/></letters>');
+  c.close();
+});
+
+test("a reader can open a document but not change it", async ({ page }) => {
+  const c = await admin();
+  await c.createDatabase("readonly");
+  await c.createCollection("readonly", "c");
+  await c.storeDocument("readonly", "c/r.xml", "<r/>");
+  await c.createUser("reader-ed", "reader password");
+  await c.grant({ user: "reader-ed" }, { privilege: "read", database: "readonly" });
+  c.close();
+
+  await login(page, "reader-ed", "reader password");
+  await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "readonly" }).click();
+  await page.getByRole("row", { name: /c Collection/ }).click();
+  await page.getByRole("row", { name: /r\.xml/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit as XML" }).click();
+  await expect(editor(page)).toHaveText("<r/>");
+  await expect(page.getByText("Read only")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Save/ })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Format" })).toBeDisabled();
+  await expect(editor(page)).toHaveAttribute("aria-readonly", "true");
+});
