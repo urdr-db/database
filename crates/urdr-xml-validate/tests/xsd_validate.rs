@@ -504,3 +504,49 @@ fn wildcards_check_what_they_match_as_they_say() {
     let skipped = element(&element(&root, "y"), "z");
     assert_eq!(skipped.type_annotation(), Some(TypeAnnotation::AnyType));
 }
+
+#[test]
+fn defaults_fill_in_and_fixed_values_must_match() {
+    let schema = schema(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+             <xs:element name="root">
+               <xs:complexType>
+                 <xs:sequence>
+                   <xs:element name="n" type="xs:int" default="7" minOccurs="0"/>
+                   <xs:element name="f" type="xs:decimal" fixed="1.5" minOccurs="0"/>
+                 </xs:sequence>
+                 <xs:attribute name="escaped" type="xs:boolean" default="false"/>
+                 <xs:attribute name="v" type="xs:int" fixed="3"/>
+               </xs:complexType>
+             </xs:element>
+           </xs:schema>"#,
+    );
+    let typed = xsd::validate(&schema, &doc(r#"<root><n/><f>1.50</f></root>"#)).unwrap();
+    let typed = element(&typed, "root");
+    // The absent attributes are added, after the element's own, with
+    // their types.
+    let names: Vec<String> = typed
+        .attributes()
+        .map(|a| a.name().unwrap().local_name().to_owned())
+        .collect();
+    assert_eq!(names, ["escaped", "v"]);
+    let escaped = attribute(&typed, "escaped");
+    assert_eq!(escaped.string_value(), "false");
+    assert_eq!(
+        escaped.type_annotation(),
+        Some(TypeAnnotation::Atomic(AtomicType::Boolean))
+    );
+    assert_eq!(escaped.parent().unwrap(), typed);
+    let n = element(&typed, "n");
+    assert!(escaped < n, "added attributes come before the children");
+    assert_eq!(
+        n.typed_value().unwrap()[0].type_annotation(),
+        AtomicType::Int,
+        "an empty element takes its default"
+    );
+
+    let check = |text: &str| xsd::validate(&schema, &doc(text)).is_ok();
+    assert!(check(r#"<root v="03"/>"#), "03 equals 3");
+    assert!(!check(r#"<root v="4"/>"#));
+    assert!(!check(r#"<root><f>2</f></root>"#));
+}

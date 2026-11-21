@@ -45,7 +45,7 @@ pub(super) fn value(
 
 /// [`value`], with `text` after the whitespace facet of the type that
 /// accepted it (for a union, of the member type).
-fn normalized_value(
+pub(super) fn normalized_value(
     schema: &Schema,
     t: TypeRef,
     text: &str,
