@@ -21,7 +21,7 @@ npm run build        # type-checks and writes dist/
 
 `npm run dev` serves Studio from its own origin, so start the server with `--allow-origin http://localhost:5173` to let it connect (decision `websocket-origin`). Connect to a server's address (`localhost:7878`, or a full `wss://` URL). The connection always uses TLS. A browser refuses a self-signed certificate without saying why; Studio then links to the server's HTTPS page, where you accept the certificate once.
 
-Saved servers, the open tabs and the query history live in the browser's local storage. A password is saved only when "Remember password in this browser" is ticked.
+Saved servers, the open tabs and the query history live in the browser's local storage. Studio never saves a password there: the browser's own password manager can remember it, and any password an older Studio saved is deleted the next time Studio starts.
 
 ## Test
 

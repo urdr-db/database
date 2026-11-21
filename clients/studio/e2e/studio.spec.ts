@@ -1,5 +1,5 @@
 // Studio against a live server: log in, run a query, cancel a long one, show
-// an error at its span and switch themes (work package ST-03).
+// an error at its span, switch themes and keep no password (work package ST-03).
 import { expect, test, type Page } from "@playwright/test";
 import { PASSWORD } from "./server";
 
@@ -114,4 +114,24 @@ test("switches themes and keeps the choice", async ({ page }) => {
   await expect(html).toHaveAttribute("data-theme", "dark");
   await page.emulateMedia({ colorScheme: "light" });
   await expect(html).toHaveAttribute("data-theme", "light");
+});
+
+test("never keeps a password in the browser's storage", async ({ page }) => {
+  // Studio 0.1.0 could save a password with a server; it is deleted on load.
+  await page.goto("./");
+  await page.evaluate((address) => {
+    const old = [{ name: "Old", address, user: "admin", password: "kept-in-plain-text", lastUsed: 1 }];
+    localStorage.setItem("urdr-studio.servers", JSON.stringify(old));
+  }, address());
+  await page.reload();
+  await expect(page.getByLabel("Password", { exact: true })).toHaveValue("");
+  await expect(page.getByText("Remember password")).toHaveCount(0);
+  const stored = () => page.evaluate(() => localStorage.getItem("urdr-studio.servers") ?? "");
+  expect(await stored()).not.toContain("kept-in-plain-text");
+  expect(JSON.parse(await stored())).toEqual([{ name: "Old", address: address(), user: "admin", lastUsed: 1 }]);
+
+  // Connecting saves the server again, still without the password.
+  await login(page);
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  expect(await stored()).not.toContain("password");
 });

@@ -20,8 +20,7 @@ export function Connect({ onConnected }: { onConnected: (s: Session) => void }) 
   const [address, setAddress] = useState(first?.address ?? defaultAddress());
   const [user, setUser] = useState(first?.user ?? "admin");
   const [name, setName] = useState(first?.name ?? "");
-  const [password, setPassword] = useState(first?.password ?? "");
-  const [remember, setRemember] = useState(!!first?.password);
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>();
 
@@ -29,8 +28,7 @@ export function Connect({ onConnected }: { onConnected: (s: Session) => void }) 
     setAddress(s.address);
     setUser(s.user);
     setName(s.name);
-    setPassword(s.password ?? "");
-    setRemember(!!s.password);
+    setPassword("");
     setNotice(undefined);
   };
 
@@ -45,7 +43,7 @@ export function Connect({ onConnected }: { onConnected: (s: Session) => void }) 
         s.client.close();
         setNotice({ kind: "ok", text: `Connected to urdr${version ? " " + version : ""} as ${user}.` });
       } else {
-        setServers(rememberServer({ name: label, address: address.trim(), user, password: remember ? password : undefined }));
+        setServers(rememberServer({ name: label, address: address.trim(), user }));
         onConnected(s);
       }
     } catch (e) {
@@ -100,10 +98,6 @@ export function Connect({ onConnected }: { onConnected: (s: Session) => void }) 
           <label className="field">
             <span>Password</span>
             <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-            Remember password in this browser
           </label>
           {notice && (
             <div className={`notice ${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>
