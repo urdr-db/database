@@ -13,7 +13,7 @@ async function login(page: Page, user = "admin", password = PASSWORD) {
   await page.getByLabel("User").fill(user);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await page.getByRole("button", { name: "Browse" }).click();
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
 }
 
 /** The server as admin, from Node, to set things up. */
@@ -73,7 +73,7 @@ test("creates, browses, previews, uploads and deletes", async ({ page }) => {
 
   // Delete a document, then drop the collection.
   // The browser kept its place.
-  await page.getByRole("button", { name: "Browse" }).click();
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
   await expect(page.getByRole("navigation", { name: "Path" })).toHaveText("letters/1750");
   await page.getByRole("row", { name: /b\.xml/ }).click();
   await page.getByRole("button", { name: "Delete document" }).click();

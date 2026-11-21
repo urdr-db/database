@@ -46,15 +46,28 @@ export function loadHistory(): string[] {
   return Array.isArray(h) ? h : [];
 }
 
+const listeners = new Set<(history: string[]) => void>();
+
+/** Calls `f` with the new history whenever it changes; returns the unsubscribe. */
+export function onHistory(f: (history: string[]) => void): () => void {
+  listeners.add(f);
+  return () => listeners.delete(f);
+}
+
+function changed(h: string[]): string[] {
+  for (const f of listeners) f(h);
+  return h;
+}
+
 /** Forgets every query in the history. */
 export function clearHistory(): string[] {
   localStorage.removeItem(HISTORY);
-  return [];
+  return changed([]);
 }
 
 /** Adds a query to the front of the history and returns the new history. */
 export function pushHistory(query: string): string[] {
   const h = [query, ...loadHistory().filter((q) => q !== query)].slice(0, HISTORY_SIZE);
   localStorage.setItem(HISTORY, JSON.stringify(h));
-  return h;
+  return changed(h);
 }

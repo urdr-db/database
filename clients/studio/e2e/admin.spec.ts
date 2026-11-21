@@ -44,7 +44,7 @@ test("manages users, roles and grants, which then apply", async ({ page, browser
   await setup.close();
 
   await login(page);
-  await page.getByRole("button", { name: "Admin" }).click();
+  await page.getByRole("button", { name: "Admin", exact: true }).click();
   await expect(page.getByRole("region", { name: "My account" })).toContainText("Everything");
 
   // A user, created with a password typed twice.
@@ -92,7 +92,7 @@ test("manages users, roles and grants, which then apply", async ({ page, browser
   // As lena: she may upload in drafts but not manage it, and has no
   // user administration.
   const as = await loginAs(browser, "lena", "lena's password");
-  await as.getByRole("button", { name: "Admin" }).click();
+  await as.getByRole("button", { name: "Admin", exact: true }).click();
   await expect(sections(as).getByRole("button")).toHaveText(["My account", "Backups", "Indexes"]);
   const account = as.getByRole("region", { name: "My account" });
   await expect(account).toContainText("editors");
@@ -100,7 +100,7 @@ test("manages users, roles and grants, which then apply", async ({ page, browser
   await sections(as).getByRole("button", { name: "Backups" }).click();
   await expect(as.getByText("No backups of the databases you manage.")).toBeVisible();
   await expect(as.getByRole("button", { name: "Back up a database" })).toHaveCount(0);
-  await as.getByRole("button", { name: "Browse" }).click();
+  await as.getByRole("button", { name: "Browse", exact: true }).click();
   await as.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "drafts" }).click();
   await expect(as.getByRole("button", { name: "Compact" })).toHaveCount(0);
   await expect(as.getByRole("button", { name: "Drop database" })).toHaveCount(0);
@@ -108,7 +108,7 @@ test("manages users, roles and grants, which then apply", async ({ page, browser
   await expect(as.getByRole("button", { name: "Upload" })).toBeVisible();
 
   // She changes her own password, and the new one works.
-  await as.getByRole("button", { name: "Admin" }).click();
+  await as.getByRole("button", { name: "Admin", exact: true }).click();
   await as.getByRole("button", { name: "Change password" }).click();
   await dialog(as).getByLabel("Password", { exact: true }).fill("lena's new password");
   await dialog(as).getByLabel("Password again").fill("lena's new password");
@@ -141,7 +141,7 @@ test("backs up, compacts, restores and deletes backups", async ({ page, browser 
   await setup.close();
 
   await login(page);
-  await page.getByRole("button", { name: "Browse" }).click();
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
   await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "archive" }).click();
   await page.getByRole("button", { name: "Back up" }).click();
   await expect(page.getByText(/^Backed up archive:/)).toBeVisible();
@@ -152,7 +152,7 @@ test("backs up, compacts, restores and deletes backups", async ({ page, browser 
   // A manager of the database sees its backups and may make one, but may
   // not restore or delete (§4c).
   const as = await loginAs(browser, "mia", "mia's password");
-  await as.getByRole("button", { name: "Admin" }).click();
+  await as.getByRole("button", { name: "Admin", exact: true }).click();
   await sections(as).getByRole("button", { name: "Backups" }).click();
   await expect(as.getByRole("table").getByRole("row")).toHaveCount(2);
   await expect(as.getByRole("button", { name: "Restore" })).toHaveCount(0);
@@ -164,7 +164,7 @@ test("backs up, compacts, restores and deletes backups", async ({ page, browser 
   await as.context().close();
 
   // The administrator restores one under a new name and deletes it.
-  await page.getByRole("button", { name: "Admin" }).click();
+  await page.getByRole("button", { name: "Admin", exact: true }).click();
   await sections(page).getByRole("button", { name: "Backups" }).click();
   const rows = page.getByRole("table").getByRole("row");
   await expect(rows).toHaveCount(3);
@@ -176,7 +176,7 @@ test("backs up, compacts, restores and deletes backups", async ({ page, browser 
   await dialog(page).getByRole("button", { name: "Delete" }).click();
   await expect(rows).toHaveCount(2);
 
-  await page.getByRole("button", { name: "Browse" }).click();
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
   await page.getByRole("button", { name: "Refresh databases" }).click();
   await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "archive-restored" }).click();
   await page.getByRole("row", { name: /c Collection/ }).click();
@@ -194,7 +194,7 @@ test("lists, creates and drops full-text indexes and defers and builds value ind
   await setup.close();
 
   await login(page);
-  await page.getByRole("button", { name: "Admin" }).click();
+  await page.getByRole("button", { name: "Admin", exact: true }).click();
   await sections(page).getByRole("button", { name: "Indexes" }).click();
   await page.getByLabel("Database").selectOption("lexicon");
   const table = page.getByRole("table");
@@ -228,7 +228,7 @@ test("lists, creates and drops full-text indexes and defers and builds value ind
   // build it (that needs manage on the database, §4a) nor declare or drop
   // full-text indexes (manage on the collection).
   const as = await loginAs(browser, "ota", "ota's password");
-  await as.getByRole("button", { name: "Admin" }).click();
+  await as.getByRole("button", { name: "Admin", exact: true }).click();
   await expect(sections(as).getByRole("button", { name: "Users" })).toHaveCount(0);
   await sections(as).getByRole("button", { name: "Indexes" }).click();
   await as.getByLabel("Database").selectOption("lexicon");
