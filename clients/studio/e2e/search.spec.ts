@@ -35,6 +35,7 @@ test("Ctrl+K finds commands, guide pages, collections and documents", async ({ p
   await setup.close();
 
   await login(page);
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("admin");
   await page.keyboard.press("ControlOrMeta+k");
   await expect(search(page)).toBeFocused();
   await expect(results(page)).toBeVisible();

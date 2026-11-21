@@ -4,7 +4,7 @@
 // the guide's pages. Typing a path such as `dict/haller/` lists what is in
 // that collection. Arrow keys move through the list, Enter picks, Escape
 // leaves (docs/studio/design.md, "Layout").
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Client } from "@urdr/client";
 import { ORDER } from "../guides/content";
 import { useDismiss } from "../lib/dismiss";
@@ -94,8 +94,8 @@ export function Search({ client, commands, onBrowse, onGuide }: SearchProps) {
   const menu = useMemo(() => ({ get current() { return document.querySelector<HTMLElement>(".menu"); } }), []);
   useDismiss([box, input, menu], () => close(false), open);
 
-  // Ctrl+K or ⌘K from anywhere.
-  useEffect(() => {
+  // Ctrl+K or ⌘K from anywhere, from the moment the search is drawn.
+  useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key.toLowerCase() === "k" && (mac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey) {
         e.preventDefault();
