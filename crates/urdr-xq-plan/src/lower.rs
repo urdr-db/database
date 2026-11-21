@@ -173,8 +173,8 @@ struct Lower<'m> {
     base_uri: Option<Arc<str>>,
 }
 
-/// Prefixes every query knows (XQuery 3.1, section C.2).
-const PREDECLARED: [(&str, &str); 9] = [
+/// Prefixes every query knows (XQuery 3.1, section C.2), and Urdr's `ft`.
+const PREDECLARED: [(&str, &str); 10] = [
     ("xml", "http://www.w3.org/XML/1998/namespace"),
     ("xs", XS),
     ("xsi", "http://www.w3.org/2001/XMLSchema-instance"),
@@ -184,6 +184,7 @@ const PREDECLARED: [(&str, &str); 9] = [
     ("map", "http://www.w3.org/2005/xpath-functions/map"),
     ("array", "http://www.w3.org/2005/xpath-functions/array"),
     ("err", ERR),
+    ("ft", urdr_xq_functions::FT_NAMESPACE),
 ];
 
 /// A dynamic call, or a partial application if an argument is `?`.

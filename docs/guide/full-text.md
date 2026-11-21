@@ -6,7 +6,8 @@ the [value index](indexes.md), which matches whole values.
 
 > **Where to set this today.** Full-text indexes are declared with the
 > Rust API (`Catalog::create_fulltext_index` with a `FullTextDef`). Queries
-> cannot use them from XQuery yet; that arrives with work package FT-03.
+> search with `ft:search` (below), which does not use the index yet: it
+> reads the nodes it is given, which is slow on a large collection.
 
 ## How text becomes searchable words
 
@@ -106,6 +107,36 @@ The query text is analysed with every language's rules, so a Latin
 ranking of search engines: a word counts more when it appears more often
 in a result (with diminishing returns), less when the result is long, and
 more when few results contain it. Parameters are k1 = 1.2, b = 0.75.
+
+## Searching from a query
+
+```xquery
+for $hit in ft:search(collection("dict/dict")//example, 'nebe NOT země', map { "limit": 20 })
+return <hit score="{ ft:score($hit) }">{ ft:snippet($hit, 'nebe NOT země') }</hit>
+```
+
+- `ft:search(nodes, query)` gives back the nodes that match, best first.
+  Each node is ranked on its own. `map { "limit": 20 }` keeps the best 20.
+- `ft:score(node)` is the score the search gave it (0 if it found
+  nothing there).
+- `ft:snippet(node, query)` gives a `<snippet>` of about 160 bytes of the
+  node's text around the first match, with the matching words in
+  `<mark>`. `map { "width": 300 }` makes it longer.
+
+The query is written like in a search box:
+
+| Write | To find |
+| --- | --- |
+| `nebe` | the word, ignoring accents and case |
+| `"v nebi"` | the words next to each other |
+| `neb*` | words starting with `neb` |
+| `nebe země` | both words (same as `nebe AND země`) |
+| `nebe OR ráj` | either word |
+| `nebe NOT země` | the first without the second |
+| `(nebe OR ráj) země` | grouping |
+
+`AND`, `OR` and `NOT` must be in capitals. A query Urdr cannot read fails
+with `urdr:FTQY0001`, which says what is wrong.
 
 ## Disk space
 

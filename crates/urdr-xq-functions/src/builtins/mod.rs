@@ -110,6 +110,8 @@ pub fn call(f: &BuiltinFunction, args: &[Sequence], cx: &dyn Context) -> XdmResu
         Namespace::Math => numeric::math(f.local, args),
         Namespace::Map => maps::call(f.local, args),
         Namespace::Array => arrays::call(f.local, args),
+        // The evaluator runs them: they need the query's state.
+        Namespace::Ft => None,
     };
     result.unwrap_or_else(|| Err(not_implemented(f, args.len())))
 }
@@ -120,6 +122,7 @@ fn not_implemented(f: &BuiltinFunction, arity: usize) -> XdmError {
         Namespace::Math => "math",
         Namespace::Map => "map",
         Namespace::Array => "array",
+        Namespace::Ft => "ft",
     };
     XdmError::new(
         "NIMP0001",

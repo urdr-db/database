@@ -12,8 +12,9 @@
 #![deny(missing_docs)]
 
 pub mod builtins;
+pub mod ft;
 pub mod ops;
 pub mod signatures;
 mod temporal;
 
-pub use signatures::{BuiltinFunction, Namespace, lookup};
+pub use signatures::{BuiltinFunction, FT_NAMESPACE, Namespace, lookup};

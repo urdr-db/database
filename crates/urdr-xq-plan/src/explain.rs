@@ -284,6 +284,7 @@ fn label(kind: &OpKind) -> String {
                 urdr_xq_functions::Namespace::Math => "math",
                 urdr_xq_functions::Namespace::Map => "map",
                 urdr_xq_functions::Namespace::Array => "array",
+                urdr_xq_functions::Namespace::Ft => "ft",
             },
             function.local,
             args.len()

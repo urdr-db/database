@@ -147,10 +147,14 @@ different documents with words in common may conflict, and one retries.
 its layout version; when the catalog opens a database built with others,
 it rebuilds every full-text index in one transaction.
 
-**Not yet.** Queries reach the index from XQuery with FT-03
-(`ft:search`, `ft:snippet`, and the planner using the index); lemmas
-(FT-07) are not indexed yet; `lb`, `pb` and `cb` with `break="no"` do not
-join words yet (FT-05).
+**Searching units directly.** `FullTextHandle::search_units` searches
+units held in memory, read with `read_unit`, as `search` searches an index
+holding exactly those units: same matches, same BM25 scores, same order.
+`ft:search` uses it for nodes no index covers.
+
+**Not yet.** The planner does not answer `ft:search` from the index yet
+(FT-03, next part); lemmas (FT-07) are not indexed yet; `lb`, `pb` and
+`cb` with `break="no"` do not join words yet (FT-05).
 
 **Tests.** `crates/urdr-fulltext/tests/units.rs` covers how a unit's text
 is read. `crates/urdr-catalog/tests/fulltext.rs` checks under a property
@@ -159,3 +163,69 @@ random loads, replacements, deletes and aborts, for the current snapshot
 and every older one; that the index survives a crash and is rebuilt when
 its versions change; ranking and snippets; and postings that span many
 records.
+
+## Search functions (FT-03)
+
+Queries search full text with three functions (decision
+`fulltext-functions`) in namespace `urn:urdr:ft`, whose prefix `ft` every
+query knows. They run in `urdr-xq-exec` (`fulltext.rs`); the query syntax
+is read by `urdr_xq_functions::ft::parse_query`.
+
+| Function | Returns |
+| --- | --- |
+| `ft:search($nodes as node()*, $query as xs:string)` | The nodes that match, best first by BM25, ties in document order, without duplicates |
+| `ft:search($nodes, $query, $options as map(*))` | The same; option `limit` (a non-negative integer) keeps only the best so many |
+| `ft:score($node as node()?) as xs:double?` | The best score an `ft:search` of this query gave the node; 0 if none found it; empty for `()` |
+| `ft:snippet($node as node()?, $query as xs:string)` | A `snippet` element with about 160 bytes of the node's text around its first matching word, every matching word in a `mark` element, `…` where text was left out; empty for `()` |
+| `ft:snippet($node, $query, $options as map(*))` | The same; option `width` sets the size in bytes |
+
+```xquery
+for $hit in ft:search(collection("dict/dict")//example, '"v nebi"', map { "limit": 20 })
+return <hit score="{ ft:score($hit) }">{ ft:snippet($hit, '"v nebi"') }</hit>
+```
+
+**Units.** Each node of `$nodes` is one unit, read as a full-text index
+reads its units (`read_unit`) with the default definition: the TEI inline
+elements join words, TEI `choice` keeps the editor's reading, nothing is
+skipped, and each part's language comes from the inherited `xml:lang`,
+"other" without one. Attributes and text nodes are units too: their value.
+Units are ranked among the nodes given, so the same node can score
+differently in a different set.
+
+**Query syntax.** A search-box syntax:
+
+| Written | Finds units with |
+| --- | --- |
+| `nebe` | the word, in search form (accents and case folded) |
+| `"v nebi"` | the words next to each other, in order |
+| `neb*` | a word starting with `neb`; `*` only at the end of a word of letters and digits |
+| `nebe země`, `nebe AND země` | both |
+| `nebe OR ráj` | either |
+| `nebe NOT země` | the first and not the second; `NOT` only inside `AND`, with a part to subtract from |
+| `(nebe OR ráj) AND země` | grouping |
+
+`NOT` binds tightest, then `AND`, then `OR`. Operators are written in
+capitals; `and`, `or` and `not` are words. A bare word with punctuation
+inside, such as `Rakousko-Uhersko`, is a phrase of its words. Text with no
+letter or digit is left out. An invalid query (unbalanced quotes or
+parentheses, an operator without an operand, `NOT` alone or inside `OR`,
+`NOT NOT`, a misplaced `*`, no word at all) raises `urdr:FTQY0001`, as does
+a prefix matching more than 10,000 different words.
+
+**Errors.** `$nodes` holding an atomic value, or `$query` that is not one
+string, raise `err:XPTY0004`; so does an option of the wrong type.
+A negative `limit` or `width` raises `err:FORG0001`. Other option keys are
+ignored, as Functions and Operators does for its options maps.
+
+**Without an index.** The nodes are searched directly
+(`FullTextHandle::search_units`), so the answer is the same with or without
+an index, only slower: each node's text is read and analyzed. The next part
+of FT-03 lets the planner answer `ft:search` from a declared index, shown
+in `EXPLAIN`.
+
+**Tests.** `crates/urdr-xq-exec/tests/fulltext.rs` covers words, phrases,
+prefixes, operators, Latin rules, ranking, limits, scores, snippets,
+function items and errors; the query syntax has unit tests in
+`urdr-xq-functions`; `crates/urdr-catalog/tests/fulltext.rs` checks under
+its property test that searching the stored units directly gives the
+index's hits and scores.
