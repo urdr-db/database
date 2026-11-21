@@ -17,6 +17,7 @@
 //! its database into [`COMPACT_DIR`], closes it, and opens it again, which
 //! swaps the copy in.
 
+use std::cell::RefCell;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -62,6 +63,8 @@ pub(crate) const COMPACT_DIR: &str = "compact";
 pub(crate) struct Ctx {
     pub(crate) db: Database<PoolFs>,
     pub(crate) catalog: Catalog<PoolFs>,
+    /// Collection listings kept between queries until the next commit.
+    pub(crate) listings: RefCell<crate::available::Listings>,
 }
 
 /// A future that runs on a database thread.
@@ -261,7 +264,11 @@ async fn open_database(
         .map_err(|e| storage_error(format!("catalog in {}: {e}", dir.display())))?;
     // Key expressions of declared indexes are XQuery (decision 51).
     catalog.set_key_evaluator(Rc::new(XQueryKeys::default()));
-    Ok(Ctx { db, catalog })
+    Ok(Ctx {
+        db,
+        catalog,
+        listings: RefCell::default(),
+    })
 }
 
 /// Removes the compaction directory of `dir` with whatever is in it.
