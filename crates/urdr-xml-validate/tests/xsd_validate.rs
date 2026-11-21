@@ -453,3 +453,54 @@ fn named_groups_validate_like_their_content() {
     );
     assert!(!check(r#"<map><k/><v>1</v></map>"#), "id is required");
 }
+
+#[test]
+fn wildcards_check_what_they_match_as_they_say() {
+    let schema = schema(
+        r###"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+             <xs:element name="n" type="xs:int"/>
+             <xs:attribute name="at" type="xs:int"/>
+             <xs:element name="root">
+               <xs:complexType>
+                 <xs:sequence>
+                   <xs:element name="n" type="xs:integer" minOccurs="0"/>
+                   <xs:any namespace="##local" processContents="strict" minOccurs="0"/>
+                   <xs:any namespace="urn:lax" processContents="lax" minOccurs="0"/>
+                   <xs:any namespace="urn:skip" processContents="skip" minOccurs="0"/>
+                 </xs:sequence>
+                 <xs:anyAttribute processContents="lax"/>
+               </xs:complexType>
+             </xs:element>
+           </xs:schema>"###,
+    );
+    let check = |body: &str| {
+        let text = format!(r###"<root xmlns:l="urn:lax" xmlns:s="urn:skip">{body}</root>"###);
+        xsd::validate(&schema, &doc(&text)).is_ok()
+    };
+    // The element particle n comes first; a second n goes to the strict
+    // wildcard, against its global declaration (an xs:int, derived from
+    // the particle's xs:integer).
+    assert!(check("<n>1</n><n>2</n>"));
+    assert!(!check("<n>1</n><n>x</n>"), "the global n is an int");
+    assert!(!check("<n>1</n><m/>"), "strict: m has no declaration");
+    assert!(check("<l:x><anything/></l:x><s:y>whatever</s:y>"));
+    assert!(!check("<s:y/><l:x/>"), "the wildcards stay in order");
+    assert!(!check(r###"<n at="1">1</n>"###), "n has no attributes");
+    let typed = xsd::validate(
+        &schema,
+        &doc(r###"<root xmlns:s="urn:skip" at="5" free="x"><s:y><z/></s:y></root>"###),
+    )
+    .unwrap();
+    let root = element(&typed, "root");
+    assert_eq!(
+        attribute(&root, "at").type_annotation(),
+        Some(TypeAnnotation::Atomic(AtomicType::Int)),
+        "a lax wildcard validates an attribute with a global declaration"
+    );
+    assert!(
+        xsd::validate(&schema, &doc(r###"<root at="x"/>"###)).is_err(),
+        "the global at is an int"
+    );
+    let skipped = element(&element(&root, "y"), "z");
+    assert_eq!(skipped.type_annotation(), Some(TypeAnnotation::AnyType));
+}

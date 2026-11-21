@@ -5,6 +5,18 @@ pub(crate) fn is_char(c: char) -> bool {
     matches!(u32::from(c), 0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10_FFFF)
 }
 
+/// `RestrictedChar` of XML 1.1: allowed in a 1.1 document only as a
+/// character reference.
+pub(crate) fn is_restricted(c: char) -> bool {
+    matches!(u32::from(c), 0x1..=0x8 | 0xB..=0xC | 0xE..=0x1F | 0x7F..=0x84 | 0x86..=0x9F)
+}
+
+/// A character a reference may produce: `Char`, which in XML 1.1 also
+/// holds the C0 controls other than NUL.
+pub(crate) fn is_referable(c: char, xml11: bool) -> bool {
+    is_char(c) || (xml11 && matches!(u32::from(c), 0x1..=0x1F))
+}
+
 /// `S` (production 3).
 pub(crate) fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
@@ -64,6 +76,30 @@ pub(crate) fn is_pubid_char(c: char) -> bool {
                 | '_'
                 | '%'
         )
+}
+
+/// Line-end normalization for `version`: [`normalize_newlines`] for XML
+/// 1.0; XML 1.1 also turns `\r\u{85}`, `\u{85}` and `\u{2028}` into `\n`
+/// (XML 1.1, section 2.11).
+pub(crate) fn normalize_line_ends(s: &str, xml11: bool) -> std::borrow::Cow<'_, str> {
+    if !xml11 || !s.contains(['\u{85}', '\u{2028}']) {
+        return normalize_newlines(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if matches!(chars.peek(), Some('\n' | '\u{85}')) {
+                    chars.next();
+                }
+                out.push('\n');
+            }
+            '\u{85}' | '\u{2028}' => out.push('\n'),
+            c => out.push(c),
+        }
+    }
+    out.into()
 }
 
 /// Replaces `\r\n` and lone `\r` by `\n` (section 2.11).

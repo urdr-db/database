@@ -34,6 +34,13 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   gets the union of their attributes, once each. Two different
   declarations of one attribute name in a type are an error
   (`ct-props-correct.4`, `ag-props-correct.2`);
+- wildcards (`xs:any`, `xs:anyAttribute`) with `namespace` (`##any`,
+  `##other`, `##local`, `##targetNamespace` and URIs), `notNamespace`,
+  `notQName` (names, `##defined`, `##definedSibling`) and
+  `processContents`. A name in `notQName` must be in a namespace the
+  wildcard allows (`wc-props-correct.4`). A type's attribute wildcard is
+  the intersection of its own and those of the attribute groups it
+  refers to, with the type's own `processContents`;
 - `defaultAttributes` on `xs:schema`: every complex type of that document
   gets the attribute group it names, unless it says
   `defaultAttributesApply="false"`;
@@ -62,7 +69,7 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
 
 Abstract complex types are read too. Everything else (`xs:assertion`,
 restrictions of `xs:NOTATION`, `xs:redefine` and `xs:override`,
-wildcards, `xs:complexContent`, default and fixed values, substitution
+`xs:complexContent`, default and fixed values, substitution
 groups, abstract elements, `targetNamespace` on local declarations,
 assertions, identity constraints and the rest) gives `SchemaErrorKind::Unsupported`, never a schema that
 silently leaves it out. A schema that breaks a rule the reader checks gives
@@ -118,6 +125,20 @@ What it checks so far:
 
 - content models: sequences, choices and all groups with their
   occurrence ranges, text in element-only content, empty content;
+- wildcards: an element particle that matches a child takes precedence
+  over a wildcard that also does, as in XSD 1.1, so the two never compete
+  in Unique Particle Attribution (two wildcards that can match one name
+  do). What a wildcard matches is checked as `processContents` says:
+  `strict` needs a global declaration and validates against it, `lax`
+  validates against one if there is one, `skip` checks nothing (the
+  element and its descendants get `xs:anyType`, attributes stay untyped).
+  An element a wildcard matches whose global declaration's type is not
+  derived from that of an element particle with the same name in the
+  content model is invalid (`cvc-complex-type.5`, the dynamic Element
+  Declarations Consistent check). Schema location hints are not followed,
+  so in a document that has them, an element or attribute a `strict` or
+  `lax` wildcard matches without a declaration is reported unsupported:
+  a hinted schema might declare it;
 - values of built-in and user-defined simple types, in elements, simple
   content and attributes, with QNames resolved against the element's
   namespaces: the type's whitespace facet first, then its lexical space,

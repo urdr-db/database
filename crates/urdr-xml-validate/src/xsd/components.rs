@@ -24,6 +24,10 @@ pub struct TypeId(pub(crate) usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ElementId(pub(crate) usize);
 
+/// Index of an element wildcard in [`Schema::wildcards`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WildcardId(pub(crate) usize);
+
 /// Index of an attribute declaration in [`Schema::attributes`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AttributeId(pub(crate) usize);
@@ -100,6 +104,8 @@ pub struct ComplexType {
     pub content: Content,
     /// The attributes the type declares.
     pub attributes: Vec<AttributeUse>,
+    /// The attributes it allows besides those, if any (`xs:anyAttribute`).
+    pub attribute_wildcard: Option<Wildcard>,
 }
 
 /// A complex type's content type.
@@ -143,6 +149,58 @@ pub enum Term {
     Choice(Vec<Particle>),
     /// Each, in any order.
     All(Vec<Particle>),
+    /// Any element the wildcard allows (`xs:any`).
+    Any(WildcardId),
+}
+
+/// A wildcard: which names it allows and how what it allows is checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wildcard {
+    /// The namespaces it allows.
+    pub namespaces: Namespaces,
+    /// Names it does not allow (`notQName`).
+    pub not_names: Vec<Name>,
+    /// `##defined` in `notQName`: no name with a global declaration.
+    pub not_defined: bool,
+    /// `##definedSibling` in `notQName`: no name an element particle of
+    /// the same content model has.
+    pub not_sibling: bool,
+    /// `processContents`.
+    pub process: Process,
+}
+
+/// The namespaces a wildcard allows; the empty string stands for no
+/// namespace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Namespaces {
+    /// Every namespace, and none.
+    Any,
+    /// Only these.
+    Only(Vec<Arc<str>>),
+    /// All but these.
+    Not(Vec<Arc<str>>),
+}
+
+impl Namespaces {
+    /// Whether the namespace `ns` is allowed.
+    pub fn allows(&self, ns: &str) -> bool {
+        match self {
+            Namespaces::Any => true,
+            Namespaces::Only(l) => l.iter().any(|n| **n == *ns),
+            Namespaces::Not(l) => !l.iter().any(|n| **n == *ns),
+        }
+    }
+}
+
+/// How the elements or attributes a wildcard allows are checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Process {
+    /// Each must have a global declaration and is validated against it.
+    Strict,
+    /// Each is validated against its global declaration if there is one.
+    Lax,
+    /// Not checked at all.
+    Skip,
 }
 
 /// An attribute a complex type allows.
@@ -180,6 +238,7 @@ pub struct Schema {
     pub(crate) types: Vec<TypeDef>,
     pub(crate) elements: Vec<ElementDecl>,
     pub(crate) attributes: Vec<AttributeDecl>,
+    pub(crate) wildcards: Vec<Wildcard>,
     pub(crate) global_elements: HashMap<Name, ElementId>,
     pub(crate) global_attributes: HashMap<Name, AttributeId>,
     pub(crate) global_types: HashMap<Name, TypeRef>,
@@ -209,6 +268,24 @@ impl Schema {
     /// An attribute declaration.
     pub fn attribute_decl(&self, id: AttributeId) -> &AttributeDecl {
         &self.attributes[id.0]
+    }
+
+    /// An element wildcard.
+    pub fn wildcard(&self, id: WildcardId) -> &Wildcard {
+        &self.wildcards[id.0]
+    }
+
+    /// Whether `wildcard` allows the element or attribute name `name`,
+    /// apart from `##definedSibling`, which depends on the content model.
+    pub(crate) fn wildcard_allows(&self, wildcard: &Wildcard, name: &Name, element: bool) -> bool {
+        wildcard.namespaces.allows(&name.0)
+            && !wildcard.not_names.contains(name)
+            && !(wildcard.not_defined
+                && if element {
+                    self.global_elements.contains_key(name)
+                } else {
+                    self.global_attributes.contains_key(name)
+                })
     }
 
     /// A type definition of the table.
@@ -270,4 +347,55 @@ impl SchemaType for TypeInfo {
     fn is_simple(&self) -> bool {
         self.simple
     }
+}
+
+impl Wildcard {
+    /// The intersection of two attribute wildcards (§3.10.6.4), keeping
+    /// this one's `processContents`.
+    pub(crate) fn intersect(&self, other: &Wildcard) -> Wildcard {
+        use Namespaces::{Any, Not, Only};
+        let namespaces = match (&self.namespaces, &other.namespaces) {
+            (Any, n) | (n, Any) => n.clone(),
+            (Only(a), Only(b)) => Only(a.iter().filter(|n| b.contains(n)).cloned().collect()),
+            (Not(a), Not(b)) => Not(union(a, b)),
+            (Only(a), Not(b)) | (Not(b), Only(a)) => {
+                Only(a.iter().filter(|n| !b.contains(n)).cloned().collect())
+            }
+        };
+        // A name either one disallows, if the other would allow it.
+        let mut not_names: Vec<Name> = Vec::new();
+        for n in self.not_names.iter().chain(&other.not_names) {
+            if namespaces.allows(&n.0) && !not_names.contains(n) {
+                not_names.push(n.clone());
+            }
+        }
+        Wildcard {
+            namespaces,
+            not_names,
+            not_defined: self.not_defined || other.not_defined,
+            not_sibling: self.not_sibling || other.not_sibling,
+            process: self.process,
+        }
+    }
+
+    /// Whether two element wildcards can allow one name.
+    pub(crate) fn overlaps(&self, other: &Wildcard) -> bool {
+        use Namespaces::{Any, Not, Only};
+        match (&self.namespaces, &other.namespaces) {
+            (Only(a), Only(b)) => a.iter().any(|n| b.contains(n)),
+            (Only(a), Not(b)) | (Not(b), Only(a)) => a.iter().any(|n| !b.contains(n)),
+            (Only(a), Any) | (Any, Only(a)) => !a.is_empty(),
+            (Any | Not(_), Any | Not(_)) => true,
+        }
+    }
+}
+
+fn union(a: &[Arc<str>], b: &[Arc<str>]) -> Vec<Arc<str>> {
+    let mut out = a.to_vec();
+    for n in b {
+        if !out.contains(n) {
+            out.push(n.clone());
+        }
+    }
+    out
 }

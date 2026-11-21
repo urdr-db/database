@@ -1,11 +1,46 @@
 //! Content models as automata: matching children against them (SA-03)
 //! and the constraints on them (SA-01): Element Declarations Consistent
 //! and Unique Particle Attribution.
+//!
+//! A child may match an element particle or a wildcard. As XSD 1.1 says
+//! (§3.8.4.2), an element particle that matches takes precedence over a
+//! wildcard that also does, so the two never compete.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
-use super::components::{ElementId, Name, Particle, Schema, Term, TypeRef};
+use super::components::{ElementId, Name, Namespaces, Particle, Schema, Term, TypeRef, WildcardId};
 use super::error::{SchemaError, SchemaErrorKind};
+
+/// What a child matched: an element particle's declaration or a wildcard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Matched {
+    Element(ElementId),
+    Any(WildcardId),
+}
+
+/// The names of the element particles of a content model, for
+/// `##definedSibling`.
+fn siblings(schema: &Schema, p: &Particle, out: &mut HashSet<Name>) {
+    match &p.term {
+        Term::Element(id) => {
+            out.insert(schema.element_decl(*id).name.clone());
+        }
+        Term::Sequence(ps) | Term::Choice(ps) | Term::All(ps) => {
+            for p in ps {
+                siblings(schema, p, out);
+            }
+        }
+        Term::Any(_) => {}
+    }
+}
+
+/// Whether a wildcard of a content model with these element names allows
+/// `name`.
+fn wildcard_allows(schema: &Schema, w: WildcardId, siblings: &HashSet<Name>, name: &Name) -> bool {
+    let w = schema.wildcard(w);
+    schema.wildcard_allows(w, name, true) && !(w.not_sibling && siblings.contains(name))
+}
 
 /// The most states a content model may expand to. `minOccurs` and
 /// `maxOccurs` are expanded into copies of their term; a model that would
@@ -20,12 +55,14 @@ pub(super) const MAX_STATES: usize = 100_000;
 pub(super) struct Nfa {
     /// Moves that read nothing.
     empty: Vec<Vec<usize>>,
-    /// Moves that read one child with the declaration's name.
+    /// Moves that read one child the declaration or wildcard matches.
     /// Each with the particle it belongs to (its address in the schema,
     /// the same for every copy `minOccurs` and `maxOccurs` make).
-    moves: Vec<Vec<(ElementId, usize, usize)>>,
+    moves: Vec<Vec<(Matched, usize, usize)>>,
     start: usize,
     accept: usize,
+    /// The names of the model's element particles.
+    siblings: HashSet<Name>,
 }
 
 impl Nfa {
@@ -35,7 +72,9 @@ impl Nfa {
             moves: Vec::new(),
             start: 0,
             accept: 0,
+            siblings: HashSet::new(),
         };
+        siblings(schema, p, &mut nfa.siblings);
         let (start, accept) = nfa.particle(schema, p)?;
         nfa.start = start;
         nfa.accept = accept;
@@ -93,7 +132,12 @@ impl Nfa {
         match &p.term {
             Term::Element(id) => {
                 let (s, e) = (self.state()?, self.state()?);
-                self.moves[s].push((*id, particle, e));
+                self.moves[s].push((Matched::Element(*id), particle, e));
+                Some((s, e))
+            }
+            Term::Any(w) => {
+                let (s, e) = (self.state()?, self.state()?);
+                self.moves[s].push((Matched::Any(*w), particle, e));
                 Some((s, e))
             }
             Term::Sequence(ps) => {
@@ -132,26 +176,58 @@ impl Nfa {
         seen
     }
 
-    /// Matches the children's names; `Err` with the index of the first
-    /// child out of place (the number of children when more are needed).
-    pub(super) fn run(&self, schema: &Schema, names: &[Name]) -> Result<(), usize> {
+    /// The moves from `states` that read `name`: those of element
+    /// particles if any match, else those of wildcards. Each with its
+    /// particle and target state.
+    fn step<'a>(
+        &'a self,
+        schema: &Schema,
+        states: impl Iterator<Item = usize>,
+        name: &Name,
+    ) -> Vec<&'a (Matched, usize, usize)> {
+        let mut elements = Vec::new();
+        let mut wildcards = Vec::new();
+        for s in states {
+            for m in &self.moves[s] {
+                match m.0 {
+                    Matched::Element(id) if schema.element_decl(id).name == *name => {
+                        elements.push(m);
+                    }
+                    Matched::Any(w) if wildcard_allows(schema, w, &self.siblings, name) => {
+                        wildcards.push(m);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if elements.is_empty() {
+            wildcards
+        } else {
+            elements
+        }
+    }
+
+    /// Matches the children's names, giving what each matched; `Err` with
+    /// the index of the first child out of place (the number of children
+    /// when more are needed).
+    pub(super) fn run(&self, schema: &Schema, names: &[Name]) -> Result<Vec<Matched>, usize> {
         let mut current = self.closure(vec![self.start]);
+        let mut matched = Vec::with_capacity(names.len());
         for (i, name) in names.iter().enumerate() {
-            let next: Vec<usize> = current
+            let on = current
                 .iter()
                 .enumerate()
                 .filter(|(_, on)| **on)
-                .flat_map(|(s, _)| self.moves[s].iter())
-                .filter(|(id, _, _)| schema.element_decl(*id).name == *name)
-                .map(|(_, _, t)| *t)
-                .collect();
-            if next.is_empty() {
+                .map(|(s, _)| s);
+            let moves = self.step(schema, on, name);
+            let Some(first) = moves.first() else {
                 return Err(i);
-            }
-            current = self.closure(next);
+            };
+            matched.push(first.0);
+            current = self.closure(moves.iter().map(|m| m.2).collect());
         }
         if current[self.accept] {
-            Ok(())
+            Ok(matched)
         } else {
             Err(names.len())
         }
@@ -159,32 +235,50 @@ impl Nfa {
 }
 
 /// Matches the children against an all group: each particle's element in
-/// any order, as often as its occurrence range allows.
+/// any order, as often as its occurrence range allows; an element
+/// particle before a wildcard.
 pub(super) fn all_group(
     schema: &Schema,
     group: &Particle,
     ps: &[Particle],
     names: &[Name],
-) -> Result<(), usize> {
+) -> Result<Vec<Matched>, usize> {
     if names.is_empty() && group.min == 0 {
-        return Ok(());
+        return Ok(Vec::new());
     }
     if group.max == Some(0) {
         return Err(0);
     }
+    let mut sibling_names = HashSet::new();
+    siblings(schema, group, &mut sibling_names);
     let mut counts = vec![0u32; ps.len()];
+    let mut matched = Vec::with_capacity(names.len());
     for (i, name) in names.iter().enumerate() {
-        let k = ps.iter().enumerate().position(|(k, p)| {
+        let room = |k: usize, p: &Particle| p.max.is_none_or(|m| counts[k] < m);
+        let element = ps.iter().enumerate().position(|(k, p)| {
             matches!(p.term, Term::Element(id) if schema.element_decl(id).name == *name)
-                && p.max.is_none_or(|m| counts[k] < m)
+                && room(k, p)
+        });
+        let k = element.or_else(|| {
+            ps.iter().enumerate().position(|(k, p)| {
+                matches!(p.term, Term::Any(w) if wildcard_allows(schema, w, &sibling_names, name))
+                    && room(k, p)
+            })
         });
         match k {
-            Some(k) => counts[k] += 1,
+            Some(k) => {
+                counts[k] += 1;
+                matched.push(match ps[k].term {
+                    Term::Element(id) => Matched::Element(id),
+                    Term::Any(w) => Matched::Any(w),
+                    _ => return Err(i),
+                });
+            }
             None => return Err(i),
         }
     }
     if ps.iter().zip(&counts).all(|(p, c)| *c >= p.min) {
-        Ok(())
+        Ok(matched)
     } else {
         Err(names.len())
     }
@@ -217,22 +311,59 @@ impl Nfa {
                 .map(|(s, _)| s)
                 .collect()
         };
+        // Names that stand for every name a wildcard may match: one per
+        // namespace that the model names, and one in no namespace it names.
+        let mut others: Vec<Name> = Vec::new();
+        let fresh: Arc<str> = Arc::from("\u{1}");
+        let mut namespaces: BTreeSet<Arc<str>> =
+            self.siblings.iter().map(|n| n.0.clone()).collect();
+        namespaces.insert(Arc::from("\u{1}"));
+        namespaces.insert(Arc::from(""));
+        for ms in &self.moves {
+            for (m, _, _) in ms {
+                if let Matched::Any(w) = m
+                    && let Namespaces::Only(l) | Namespaces::Not(l) =
+                        &schema.wildcard(*w).namespaces
+                {
+                    namespaces.extend(l.iter().cloned());
+                }
+            }
+        }
+        for ns in namespaces {
+            others.push((ns, fresh.clone()));
+        }
         let start = set(vec![self.start]);
         let mut seen: HashSet<Vec<usize>> = HashSet::from([start.clone()]);
         let mut queue = vec![start];
         while let Some(states) = queue.pop() {
-            let mut by_name: BTreeMap<&Name, (usize, Vec<usize>)> = BTreeMap::new();
+            let mut names: BTreeSet<&Name> = BTreeSet::new();
+            let mut any = false;
             for &s in &states {
-                for (id, particle, target) in &self.moves[s] {
-                    let name = &schema.element_decl(*id).name;
-                    let entry = by_name.entry(name).or_insert((*particle, Vec::new()));
-                    if entry.0 != *particle {
-                        return Some(name.clone());
+                for (m, _, _) in &self.moves[s] {
+                    match m {
+                        Matched::Element(id) => {
+                            names.insert(&schema.element_decl(*id).name);
+                        }
+                        Matched::Any(_) => any = true,
                     }
-                    entry.1.push(*target);
                 }
             }
-            for (_, (_, targets)) in by_name {
+            if any {
+                names.extend(others.iter());
+            }
+            let mut by_name: BTreeMap<&Name, Vec<usize>> = BTreeMap::new();
+            for name in names {
+                let moves = self.step(schema, states.iter().copied(), name);
+                if let Some(first) = moves.first()
+                    && moves.iter().any(|m| m.1 != first.1)
+                {
+                    return Some(name.clone());
+                }
+                if !moves.is_empty() {
+                    by_name.insert(name, moves.iter().map(|m| m.2).collect());
+                }
+            }
+            for (_, targets) in by_name {
                 let next = set(targets);
                 if seen.len() >= MAX_SUBSETS {
                     return None;
@@ -276,18 +407,35 @@ pub(super) fn check_model(schema: &Schema, p: &Particle) -> Result<(), SchemaErr
                 }
             }
             Term::Sequence(ps) | Term::Choice(ps) | Term::All(ps) => stack.extend(ps),
+            Term::Any(_) => {}
         }
     }
     let ambiguous = match &p.term {
         Term::All(ps) => {
             let mut names = BTreeSet::new();
-            ps.iter().find_map(|q| match q.term {
-                Term::Element(id) => {
-                    let n = &schema.element_decl(id).name;
-                    (!names.insert(n.clone())).then(|| n.clone())
-                }
-                _ => None,
-            })
+            let wildcards: Vec<WildcardId> = ps
+                .iter()
+                .filter_map(|q| match q.term {
+                    Term::Any(w) => Some(w),
+                    _ => None,
+                })
+                .collect();
+            let overlap = wildcards.iter().enumerate().any(|(i, a)| {
+                wildcards[i + 1..]
+                    .iter()
+                    .any(|b| schema.wildcard(*a).overlaps(schema.wildcard(*b)))
+            });
+            if overlap {
+                Some((Arc::from(""), Arc::from("*")))
+            } else {
+                ps.iter().find_map(|q| match q.term {
+                    Term::Element(id) => {
+                        let n = &schema.element_decl(id).name;
+                        (!names.insert(n.clone())).then(|| n.clone())
+                    }
+                    _ => None,
+                })
+            }
         }
         _ => Nfa::build(schema, p).and_then(|nfa| nfa.ambiguous_name(schema)),
     };

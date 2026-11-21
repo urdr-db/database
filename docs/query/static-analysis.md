@@ -30,6 +30,19 @@ The result is the same AST with names resolved (decision D14: annotate the
 parser's AST rather than build a second tree). The planner lowers it into its
 own plan representation.
 
+### XML 1.1
+
+Queries follow XML 1.0 by default. A host that sets `StaticContext::xml11`
+(and `DynamicContext::xml11` at run time) gets the XML 1.1 rules the
+XQuery specification leaves to the implementation: in the query text, NEL
+(U+0085) and LS (U+2028) are line ends, alone or after `\r`, and character
+references may name C0 control characters other than NUL; direct element
+constructors may undeclare a prefix (`xmlns:p=""`) instead of raising
+`XQST0085`, after which the prefix is unbound (`XPST0081`) inside.
+`fn:codepoints-to-string` then accepts C0 controls, and `fn:parse-xml`
+reads documents that declare XML 1.1 by the 1.1 rules. Names are the same
+in both, as in the fifth edition of XML 1.0.
+
 ## Errors raised
 
 All static errors of XQuery 3.1 and XPath 3.1 that need no static typing,

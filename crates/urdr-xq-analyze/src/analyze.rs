@@ -54,6 +54,7 @@ pub fn analyze_program(
         ParseOptions {
             language: ctx.language,
             version: ctx.version,
+            xml11: ctx.xml11,
         },
     )?;
     let libraries = analyze_with_libraries(&mut main, ctx, resolver)?;
@@ -1583,7 +1584,7 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                         format!("the prefix '{prefix}' cannot be bound to '{uri}'"),
                     );
                 }
-                if uri.is_empty() {
+                if uri.is_empty() && !self.ctx().xml11 {
                     return err(
                         "XQST0085",
                         n.span,
@@ -1691,6 +1692,7 @@ fn load_library(
         let options = ParseOptions {
             language: Language::XQuery,
             version: g.ctx.version,
+            xml11: g.ctx.xml11,
         };
         let module = parse(&src, options).map_err(|e| StaticError::from(e).in_module(namespace))?;
         let Some(decl) = &module.module_decl else {
