@@ -49,6 +49,7 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\explain QUERY` | show the plan QUERY would run with, one operator per line, without running it; uses the current `\context`, so it shows the indexes the query would use there (decision 58) |
 | `\timing on\|off` | show how long each query took |
 | `\timeout MS` | stop queries after MS milliseconds (0: no limit) |
+| `\ls [DB [PATH]]` | list the databases you may read; with DB, its top-level collections; with PATH, that collection's sub-collections (ending in `/`) and its documents with their sizes. Only what you may read is shown (decision `listing-requests`) |
 | `\create-database NAME`, `\drop-database NAME` | databases |
 | `\create-collection DB PATH`, `\drop-collection DB PATH` | collections |
 | `\store DB PATH FILE` | store a file as a document, replacing one that exists |

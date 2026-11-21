@@ -8,7 +8,7 @@
 //! [`Client::connect`] opens a TLS 1.3 connection, negotiates the protocol
 //! and logs in with SCRAM-SHA-256-PLUS, checking the server's signature
 //! before anything else is sent. After that the client runs one request at
-//! a time: queries, databases, collections, full-text indexes, documents,
+//! a time: queries, databases, collections, listings, full-text indexes, documents,
 //! and users, roles and grants. New passwords are turned into SCRAM credentials here and never
 //! sent (decision 50).
 //!
@@ -808,6 +808,45 @@ impl Client {
         .await
     }
 
+    /// The databases the user may read, in name order.
+    pub async fn list_databases(&mut self) -> Result<Vec<String>, ClientError> {
+        let mut out = Vec::new();
+        self.request(Message::ListDatabases(v1::ListDatabases {}), |m| match m {
+            Message::ResourceList(l) => {
+                out.extend(l.databases);
+                Ok(())
+            }
+            m => Err(unexpected("ResourceList", &m)),
+        })
+        .await?;
+        Ok(out)
+    }
+
+    /// What is directly inside a collection, or the top-level collections
+    /// of the database when `path` is empty. Only what the user may read is
+    /// shown.
+    pub async fn list_collection(
+        &mut self,
+        database: &str,
+        path: &str,
+    ) -> Result<Listing, ClientError> {
+        let mut out = Listing::default();
+        let msg = Message::ListCollection(v1::ListCollection {
+            database: database.into(),
+            path: path.into(),
+        });
+        self.request(msg, |m| match m {
+            Message::ResourceList(l) => {
+                out.collections.extend(l.collections);
+                out.resources.extend(l.resources);
+                Ok(())
+            }
+            m => Err(unexpected("ResourceList", &m)),
+        })
+        .await?;
+        Ok(out)
+    }
+
     /// Every user, `admin` first.
     pub async fn list_users(&mut self) -> Result<Vec<UserInfo>, ClientError> {
         let mut out = Vec::new();
@@ -865,6 +904,15 @@ impl Client {
         .await?;
         Ok(out)
     }
+}
+
+/// One level of a database, as [`Client::list_collection`] returns it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Listing {
+    /// Full paths of the child collections, in name order.
+    pub collections: Vec<String>,
+    /// The documents and binary resources, in name order.
+    pub resources: Vec<v1::ResourceEntry>,
 }
 
 fn wire_credential(password: &str) -> Result<v1::ScramCredential, ClientError> {

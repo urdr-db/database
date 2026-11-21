@@ -1,0 +1,1 @@
+- `urdr-server`: answer `ListDatabases` and `ListCollection` with what the user may read, split over frames under the client's frame limit; `list_databases` and `list_collection` in the Rust client, `listDatabases` and `listCollection` in the TypeScript client, and `\ls` in the shell (decision `listing-requests`, ST-02).

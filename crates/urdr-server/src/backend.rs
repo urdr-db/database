@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use urdr_engine::{
     BackupInfo, CancelToken, CompactReport, Engine, EngineError, FullTextSpec, Grant, QueryRequest,
-    ScramCredential, SerializedItem, StoreMode, UserInfo,
+    ResourceInfo, ScramCredential, SerializedItem, StoreMode, UserInfo,
 };
 
 /// Result items of a query, produced one at a time.
@@ -122,6 +122,17 @@ pub trait Backend: Send + Sync + 'static {
     /// The query's plan as text, without running it (decision 58).
     fn explain(&self, user: &str, request: &QueryRequest) -> Result<String, EngineError>;
     fn manage_users(&self, user: &str, command: UserCommand) -> Result<(), EngineError>;
+    /// The databases `user` can see, by name.
+    fn list_databases(&self, user: &str) -> Result<Vec<String>, EngineError>;
+    /// What is directly in collection `path` of `database` (its top level
+    /// when `path` is empty): sub-collection paths the user may read, in
+    /// order, and documents by name (spec/protocol §4a).
+    fn list_collection(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+    ) -> Result<(Vec<String>, Vec<ResourceInfo>), EngineError>;
     fn list_users(&self, user: &str) -> Result<Vec<UserInfo>, EngineError>;
     fn list_roles(&self, user: &str) -> Result<Vec<(String, Vec<Grant>)>, EngineError>;
     /// The user's roles and every grant that applies to them.
@@ -288,6 +299,28 @@ impl Backend for Engine {
         run_user_command(&self.session(user), command)
     }
 
+    fn list_databases(&self, user: &str) -> Result<Vec<String>, EngineError> {
+        self.session(user).databases()
+    }
+
+    fn list_collection(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+    ) -> Result<(Vec<String>, Vec<ResourceInfo>), EngineError> {
+        let session = self.session(user);
+        // Listing the contents first checks read access to the collection,
+        // so a user without it learns nothing about the sub-collections.
+        let resources = if path.is_empty() {
+            Vec::new()
+        } else {
+            session.list(database, path)?
+        };
+        let all = session.collections(database)?;
+        Ok((children(&all, path), resources))
+    }
+
     fn list_users(&self, user: &str) -> Result<Vec<UserInfo>, EngineError> {
         self.session(user).users()
     }
@@ -324,5 +357,39 @@ impl Backend for Engine {
 
     fn delete_backup(&self, user: &str, database: &str, id: &str) -> Result<(), EngineError> {
         self.session(user).delete_backup(database, id)
+    }
+}
+
+/// The paths in `all` directly inside `path`, or at the top level when
+/// `path` is empty, in their order.
+pub(crate) fn children(all: &[String], path: &str) -> Vec<String> {
+    all.iter()
+        .filter(|c| {
+            if path.is_empty() {
+                !c.contains('/')
+            } else {
+                c.strip_prefix(path)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::children;
+
+    #[test]
+    fn children_are_one_level_down() {
+        let all: Vec<String> = ["a", "a/x", "a/x/y", "ab", "ab/z", "b"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(children(&all, ""), ["a", "ab", "b"]);
+        assert_eq!(children(&all, "a"), ["a/x"]);
+        assert_eq!(children(&all, "a/x"), ["a/x/y"]);
+        assert!(children(&all, "b").is_empty());
     }
 }

@@ -3,6 +3,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { request as httpsRequest } from "node:https";
 import { fileURLToPath } from "node:url";
 import { connect, UrdrError, type Client } from "../src/index.js";
 import { PASSWORD, cleanup, init, serve, type LiveServer } from "./server.js";
@@ -197,6 +198,74 @@ test("manages users, roles and grants", async () => {
   await db.dropUser("ada");
   assert.deepEqual(await db.listRoles(), []);
 });
+
+test("lists databases and collections", async () => {
+  await db.createDatabase("tree");
+  await db.createCollection("tree", "a");
+  await db.createCollection("tree", "a/deep");
+  await db.storeDocument("tree", "a/2.xml", "<e/>", { mode: "create" });
+  await db.storeDocument("tree", "a/1.xml", "<e/>", { mode: "create" });
+
+  const dbs = await db.listDatabases();
+  assert.ok(dbs.includes("tree"));
+  assert.deepEqual(dbs, [...dbs].sort());
+  assert.deepEqual(await db.listCollection("tree"), { collections: ["a"], resources: [] });
+
+  const a = await db.listCollection("tree", "a");
+  assert.deepEqual(a.collections, ["a/deep"]);
+  assert.deepEqual(
+    a.resources.map((r) => [r.name, r.kind]),
+    [
+      ["1.xml", "xml"],
+      ["2.xml", "xml"],
+    ],
+  );
+  assert.ok(a.resources[0]!.size > 0);
+  assert.ok(a.resources[0]!.changed.getTime() > Date.UTC(2020, 0));
+  await assert.rejects(
+    db.listCollection("tree", "none"),
+    (e: unknown) => e instanceof UrdrError && e.code === "urdr:RES0001",
+  );
+
+  // The same tree as the HTTP API shows.
+  const http = (await httpJson("/v1/databases/tree/collections/a")) as {
+    collections: string[];
+    resources: { name: string; kind: string; size: number }[];
+  };
+  assert.deepEqual(http.collections, a.collections);
+  assert.deepEqual(
+    http.resources.map((r) => [r.name, r.kind, r.size]),
+    a.resources.map((r) => [r.name, r.kind, r.size]),
+  );
+  assert.deepEqual(await httpJson("/v1/databases"), dbs);
+});
+
+/** A GET on the HTTP API as admin, answered in JSON. */
+function httpJson(path: string): Promise<unknown> {
+  const auth = `Basic ${Buffer.from(`admin:${PASSWORD}`).toString("base64")}`;
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest(
+      {
+        host: "127.0.0.1",
+        servername: "localhost",
+        port: server.port,
+        ca: server.ca,
+        path,
+        headers: { authorization: auth, accept: "application/json" },
+      },
+      (res) => {
+        const parts: Buffer[] = [];
+        res.on("data", (c: Buffer) => parts.push(c));
+        res.on("end", () => {
+          if (res.statusCode !== 200) reject(new Error(`${path}: ${res.statusCode}`));
+          else resolve(JSON.parse(Buffer.concat(parts).toString("utf8")));
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
 
 test("backs up, restores under a new name and deletes backups", async () => {
   await db.createDatabase("journal");

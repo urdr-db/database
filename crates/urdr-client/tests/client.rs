@@ -556,3 +556,54 @@ async fn fulltext_indexes() {
         .unwrap_err();
     assert_eq!(e.code(), Some("urdr:RES0001"), "{e}");
 }
+
+#[tokio::test]
+async fn listing_databases_and_collections() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    db.create_database("arch").await.unwrap();
+    db.create_collection("dict", "c").await.unwrap();
+    db.create_collection("dict", "c/sub").await.unwrap();
+    for name in ["c/2.xml", "c/1.xml"] {
+        db.store_document("dict", name, v1::StoreMode::Create, b"<e/>")
+            .await
+            .unwrap();
+    }
+
+    let dbs = db.list_databases().await.unwrap();
+    assert!(dbs.contains(&"dict".to_string()) && dbs.contains(&"arch".to_string()));
+    assert!(dbs.windows(2).all(|w| w[0] < w[1]), "{dbs:?}");
+
+    let top = db.list_collection("dict", "").await.unwrap();
+    assert_eq!(top.collections, ["c"]);
+    assert!(top.resources.is_empty());
+
+    let c = db.list_collection("dict", "c").await.unwrap();
+    assert_eq!(c.collections, ["c/sub"]);
+    let names: Vec<&str> = c.resources.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["1.xml", "2.xml"]);
+    assert!(
+        c.resources
+            .iter()
+            .all(|r| r.kind() == v1::ResourceKind::Xml)
+    );
+
+    let e = db.list_collection("dict", "none").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"), "{e:?}");
+
+    // A user sees only what they may read.
+    db.create_user("ada", "ada's long password").await.unwrap();
+    db.grant(
+        &Holder::User("ada".into()),
+        &Grant::collection(Privilege::Read, "dict", "c/sub"),
+    )
+    .await
+    .unwrap();
+    let mut ada = Client::connect(&options(&server, "ada", "ada's long password"))
+        .await
+        .unwrap();
+    assert_eq!(ada.list_databases().await.unwrap(), ["dict"]);
+    let e = ada.list_collection("arch", "").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"), "{e:?}");
+}

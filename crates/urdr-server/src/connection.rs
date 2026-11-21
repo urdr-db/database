@@ -669,13 +669,14 @@ async fn dispatch<B: Backend>(
                 spawn_store(rid, upload, ctx);
             }
         }
-        Message::ListDatabases(_) | Message::ListCollection(_) => {
-            // Specified in spec/protocol §4a; answered once work package
-            // ST-02 lands.
-            lock(&ctx.requests).remove(&rid);
-            let error = urdr_error("NIMP0001", "listing is not implemented yet", false);
-            ctx.out.send(rid, Message::Error(error)).await;
-        }
+        Message::ListDatabases(_) => spawn_list(rid, started, ctx, |b, u, budget| {
+            b.list_databases(u)
+                .map(|l| admin::database_lists(l, budget))
+        }),
+        Message::ListCollection(m) => spawn_list(rid, started, ctx, move |b, u, budget| {
+            b.list_collection(u, &m.database, &m.path)
+                .map(|(c, r)| admin::collection_lists(c, &r, budget))
+        }),
         other => match admin::command(other) {
             Some(Ok(command)) => {
                 spawn_resource(rid, started, ctx, move |b, u| b.manage_users(u, command));
