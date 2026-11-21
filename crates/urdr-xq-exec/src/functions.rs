@@ -96,6 +96,16 @@ pub(crate) fn signature(f: &FunctionItem) -> Signature {
             )],
             optional(*t, urdr_xq_plan::Occurrence::ZeroOrMore),
         ),
+        Some(Callable::ErrorConstructor) => (
+            vec![optional(
+                AtomicType::AnyAtomicType,
+                urdr_xq_plan::Occurrence::Optional,
+            )],
+            SeqType {
+                item: Some(ItemTest::Error),
+                occurrence: urdr_xq_plan::Occurrence::Optional,
+            },
+        ),
         Some(Callable::Constructor(t)) => (
             vec![optional(
                 AtomicType::AnyAtomicType,
@@ -132,6 +142,8 @@ pub(crate) enum Callable {
     Focused(&'static BuiltinFunction, Option<Focus>),
     /// The constructor function of an atomic type.
     Constructor(AtomicType),
+    /// `xs:error#1`, which accepts only the empty sequence.
+    ErrorConstructor,
     /// A function item coerced to a function type: calls convert the
     /// arguments and the result to the signature's types.
     Coerced(Item, Arc<Signature>),
@@ -168,6 +180,11 @@ pub(crate) fn reference(r: FunctionRef, cx: &Cx<'_>) -> Item {
         FunctionRef::Constructor(t) => (
             Callable::Constructor(t),
             QName::new(Some(XS), Some("xs"), t.local_name()),
+            1,
+        ),
+        FunctionRef::ErrorConstructor => (
+            Callable::ErrorConstructor,
+            QName::new(Some(XS), Some("xs"), "error"),
             1,
         ),
         FunctionRef::ListConstructor(t) => (
@@ -406,6 +423,18 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
                 }
                 Some(Callable::Focused(f, focus)) => focused(f, focus.as_ref(), args, cx, span),
                 Some(Callable::Constructor(t)) => construct_atomic(*t, args, span),
+                Some(Callable::ErrorConstructor) => {
+                    let arg = args.into_iter().next().unwrap_or_default();
+                    match atomize_all(Box::new(arg.into_iter().map(Ok)), span)?.len() {
+                        0 => Ok(Vec::new()),
+                        1 => Err(DynamicError::w3c(
+                            "FORG0001",
+                            "no value can be cast to xs:error",
+                            span,
+                        )),
+                        _ => Err(type_error("xs:error takes at most one value", span)),
+                    }
+                }
                 Some(Callable::ListConstructor(t)) => construct_list(*t, args, span),
                 Some(Callable::RandomNext(state)) => Ok(crate::random::next_generator(*state)),
                 Some(Callable::RandomPermute(state)) => Ok(crate::random::permute(
@@ -1018,6 +1047,9 @@ fn function_lookup(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> 
         &*f.name.namespace == ns && &*f.name.local == name.local_name() && f.params.len() == arity
     }) {
         return Ok(vec![reference(FunctionRef::User(i), cx)]);
+    }
+    if ns == XS && name.local_name() == "error" && arity == 1 {
+        return Ok(vec![reference(FunctionRef::ErrorConstructor, cx)]);
     }
     if ns == XS {
         return Ok(match AtomicType::from_local_name(name.local_name()) {

@@ -287,6 +287,9 @@ fn label(kind: &OpKind) -> String {
         ) => {
             format!("FunctionRef {}#{n}", f.local)
         }
+        OpKind::FunctionRef(crate::FunctionRef::ErrorConstructor) => {
+            "FunctionRef xs:error#1".into()
+        }
         OpKind::FunctionRef(crate::FunctionRef::Constructor(t)) => {
             format!("FunctionRef xs:{}#1", t.local_name())
         }
@@ -365,6 +368,13 @@ fn label(kind: &OpKind) -> String {
             castable, optional, ..
         } => format!(
             "{} xs:numeric{}",
+            if *castable { "Castable" } else { "Cast" },
+            if *optional { "?" } else { "" }
+        ),
+        OpKind::CastError {
+            castable, optional, ..
+        } => format!(
+            "{} xs:error{}",
             if *castable { "Castable" } else { "Cast" },
             if *optional { "?" } else { "" }
         ),
