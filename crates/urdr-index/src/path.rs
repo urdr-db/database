@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use urdr_bufmgr::btree::BTree;
 use urdr_io::Fs;
@@ -47,6 +48,15 @@ impl std::error::Error for IndexError {
 impl From<TxnError> for IndexError {
     fn from(e: TxnError) -> Self {
         Self::Txn(e)
+    }
+}
+
+impl From<urdr_nodestore::NodeStoreError> for IndexError {
+    fn from(e: urdr_nodestore::NodeStoreError) -> Self {
+        match e {
+            urdr_nodestore::NodeStoreError::Txn(e) => Self::Txn(e),
+            other => Self::Corrupt(other.to_string()),
+        }
     }
 }
 
@@ -311,6 +321,133 @@ impl<F: Fs + Clone> fmt::Debug for PathIndex<F> {
     }
 }
 
+/// A walk over a stored document's elements and attributes finding each
+/// one's path, which can stop at a path it does not know and go on once
+/// that path is added.
+#[derive(Default)]
+struct Walk {
+    /// Each element and attribute walked, with its path.
+    out: Vec<(PathId, OrdPath)>,
+    /// Open elements: (label, path ID). The document node is path 0.
+    stack: Vec<(OrdPath, PathId)>,
+    /// The path of each name under each parent path met so far, so most
+    /// nodes need no name lookup and no summary lookup.
+    seen: HashMap<(PathId, NodeTest, u32), PathId>,
+    /// The next record to walk.
+    at: usize,
+}
+
+impl Walk {
+    /// Walks on through `doc`, finding paths with `known`. Stops at the
+    /// first node whose path `known` does not give, returning its parent
+    /// path and step; `None` once every node is walked.
+    fn run(
+        &mut self,
+        doc: &StoredDocument,
+        known: impl Fn(PathId, &PathStep) -> Option<PathId>,
+    ) -> Result<Option<(PathId, PathStep)>> {
+        let records = doc.records();
+        while let Some(r) = records.get(self.at) {
+            let Some(label) = &r.label else {
+                self.at += 1;
+                continue;
+            };
+            let (kind, name) = match &r.body {
+                Body::Document => {
+                    self.stack.clear();
+                    self.stack.push((label.clone(), 0));
+                    self.at += 1;
+                    continue;
+                }
+                Body::Element { name, .. } => (NodeTest::Element, *name),
+                Body::Attribute { name, .. } => (NodeTest::Attribute, *name),
+                _ => {
+                    self.at += 1;
+                    continue;
+                }
+            };
+            while self.stack.len() > 1
+                && !self
+                    .stack
+                    .last()
+                    .is_some_and(|(l, _)| l.is_parent_of(label))
+            {
+                self.stack.pop();
+            }
+            let parent = self
+                .stack
+                .last()
+                .filter(|(l, _)| l.is_parent_of(label))
+                .map(|&(_, p)| p)
+                .ok_or_else(|| corrupt(format!("node {label} has no parent element")))?;
+            let id = match self.seen.get(&(parent, kind, name)) {
+                Some(&id) => id,
+                None => {
+                    let n = doc.name_by_id(name).ok_or_else(|| {
+                        corrupt(format!("name {name} is missing from the document"))
+                    })?;
+                    let step = PathStep {
+                        kind,
+                        uri: n.uri.clone().unwrap_or_default(),
+                        local: n.local.clone(),
+                    };
+                    let Some(id) = known(parent, &step) else {
+                        return Ok(Some((parent, step)));
+                    };
+                    self.seen.insert((parent, kind, name), id);
+                    id
+                }
+            };
+            self.out.push((id, label.clone()));
+            if kind == NodeTest::Element {
+                self.stack.push((label.clone(), id));
+            }
+            self.at += 1;
+        }
+        Ok(None)
+    }
+}
+
+/// The path summary as [`PathIndex::table`] took it: finds the paths of a
+/// stored document's nodes without the index, so on any thread. Cloning
+/// it is cheap.
+#[derive(Debug, Clone, Default)]
+pub struct PathTable {
+    /// (parent, step) -> path ID.
+    ids: Arc<HashMap<(PathId, PathStep), PathId>>,
+}
+
+impl PathTable {
+    /// The path of every element and attribute of `doc`, in document
+    /// order, as the index gives them.
+    ///
+    /// # Errors
+    /// A path the table does not know (it was taken before a snapshot
+    /// holding `doc`), or a damaged document.
+    pub fn postings_of(&self, doc: &StoredDocument) -> Result<Vec<(PathId, OrdPath)>> {
+        let mut walk = Walk::default();
+        let known =
+            |parent: PathId, step: &PathStep| self.ids.get(&(parent, step.clone())).copied();
+        match walk.run(doc, known)? {
+            None => Ok(walk.out),
+            Some((parent, step)) => Err(corrupt(format!(
+                "path {parent}/{step:?} of document {} is not in the path table",
+                doc.doc_id()
+            ))),
+        }
+    }
+
+    /// How many paths the table knows.
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// Whether the table knows no path.
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+}
+
 impl<F: Fs + Clone> PathIndex<F> {
     /// The path index of `db`, creating its trees on first use. The whole
     /// summary is loaded into memory: it holds one entry per distinct path,
@@ -396,54 +533,27 @@ impl<F: Fs + Clone> PathIndex<F> {
 
     /// The path of every element and attribute of `doc`, in document order.
     pub(crate) async fn postings_of(&self, doc: &StoredDocument) -> Result<Vec<(PathId, OrdPath)>> {
-        let mut out = Vec::new();
-        // Open elements: (label, path ID). The document node is path 0.
-        let mut stack: Vec<(OrdPath, PathId)> = Vec::new();
-        // The path of each name under each parent path met so far, so
-        // most nodes need no name lookup and no summary lookup.
-        let mut seen: HashMap<(PathId, NodeTest, u32), PathId> = HashMap::new();
-        for r in doc.records() {
-            let Some(label) = &r.label else { continue };
-            let (kind, name) = match &r.body {
-                Body::Document => {
-                    stack.clear();
-                    stack.push((label.clone(), 0));
-                    continue;
-                }
-                Body::Element { name, .. } => (NodeTest::Element, *name),
-                Body::Attribute { name, .. } => (NodeTest::Attribute, *name),
-                _ => continue,
-            };
-            while stack.len() > 1 && !stack.last().is_some_and(|(l, _)| l.is_parent_of(label)) {
-                stack.pop();
-            }
-            let parent = stack
-                .last()
-                .filter(|(l, _)| l.is_parent_of(label))
-                .map(|&(_, p)| p)
-                .ok_or_else(|| corrupt(format!("node {label} has no parent element")))?;
-            let id = match seen.get(&(parent, kind, name)) {
-                Some(&id) => id,
-                None => {
-                    let n = doc.name_by_id(name).ok_or_else(|| {
-                        corrupt(format!("name {name} is missing from the document"))
-                    })?;
-                    let step = PathStep {
-                        kind,
-                        uri: n.uri.clone().unwrap_or_default(),
-                        local: n.local.clone(),
-                    };
-                    let id = self.intern(parent, &step).await?;
-                    seen.insert((parent, kind, name), id);
-                    id
-                }
-            };
-            out.push((id, label.clone()));
-            if kind == NodeTest::Element {
-                stack.push((label.clone(), id));
-            }
+        let mut walk = Walk::default();
+        // A path whose summary entry is still being written counts as
+        // unknown, so `intern` waits until it is logged.
+        let known = |parent: PathId, step: &PathStep| {
+            let id = self.ids.borrow().get(&(parent, step.clone())).copied()?;
+            (!self.pending.borrow().contains(&id)).then_some(id)
+        };
+        while let Some((parent, step)) = walk.run(doc, known)? {
+            self.intern(parent, &step).await?;
         }
-        Ok(out)
+        Ok(walk.out)
+    }
+
+    /// The summary as it is now, for [`PathTable::postings_of`] on any
+    /// thread. Paths are never removed, and a document's paths are in the
+    /// summary before it commits, so a table taken after a snapshot knows
+    /// every path of the documents that snapshot sees.
+    pub fn table(&self) -> PathTable {
+        PathTable {
+            ids: Arc::new(self.ids.borrow().clone()),
+        }
     }
 
     /// The entries of `doc`, in key order: for each path, its nodes'

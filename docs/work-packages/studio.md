@@ -26,7 +26,7 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 
 ### ST-03 Studio scaffold and workbench
 - **Location:** `clients/studio`. **Depends on:** ST-01.
-- **Do:** a Vite and TypeScript app with the design tokens of `docs/studio/design.md` in light and dark; the connect screen (saved servers, password kept only if the user asks, in the browser's storage); the workbench: query tabs, CodeMirror with XQuery and XML highlighting, Run, Explain, output method, context document, timeout, streamed results with Load all and Cancel, errors shown at their span; the status line.
+- **Do:** a Vite and TypeScript app with the design tokens of `docs/studio/design.md` in light and dark; the connect screen (saved servers, never with a password: the browser's password manager remembers it); the workbench: query tabs, CodeMirror with XQuery and XML highlighting, Run, Explain, output method, context document, timeout, streamed results with Load all and Cancel, errors shown at their span; the status line.
 - **Done when:** end-to-end tests in a headless browser against a live server log in, run a query, cancel a long one, show an error at its span and switch themes; the app builds to static files with no server-side code.
 
 ### ST-04 Browser

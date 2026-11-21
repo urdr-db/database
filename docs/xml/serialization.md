@@ -26,6 +26,8 @@ paper format, and the *serialization parameters* are the print settings.
   booleans stay themselves, other atomic values become strings, the empty
   sequence becomes `null`, and an element or document becomes a string of
   its markup (written with `json-node-output-method`, `xml` by default).
+  Server results write elements and documents as plain JSON objects
+  instead ([below](#xml-as-plain-json)).
   More than one item is an error (`SERE0023`), as are NaN and infinity
   (`SERE0020`), function items (`SERE0021`) and duplicate keys
   (`SERE0022`, unless `allow-duplicate-names`).
@@ -102,6 +104,53 @@ for a dictionary lookup, so the maintainer chose to allow it (Phase 1
 slice 1). `fn:serialize` follows the specification and raises `SENR0001`
 (maintainer's choice, 21 Nov 2026). In the library this is the
 `json_attribute_values` parameter, off by default.
+
+## XML as plain JSON
+
+Server results with the `json` method write elements and documents as
+plain JSON objects (decision `xml-to-json`), not as a string holding their
+XML. XML and JSON are shaped differently: XML has names, attributes and
+text mixed in between child elements, JSON only objects, arrays and
+strings. So the mapping is a convention, chosen to read naturally for
+dictionary entries and to lose no text in TEI-style mixed content:
+
+| XML | JSON |
+| --- | --- |
+| `<form>dům</form>` | `{"form": "dům"}` |
+| `<form/>` | `{"form": ""}` |
+| `<form n="1"/>` | `{"form": {"@n": "1"}}` |
+| `<form n="1">dům</form>` | `{"form": {"@n": "1", "#text": "dům"}}` |
+| `<e><a>1</a><b>2</b><a>3</a></e>` | `{"e": {"a": ["1", "3"], "b": "2"}}` |
+| `<p>Vidím <hi>nebe</hi>.</p>` | `{"p": {"#text": "Vidím nebe.", "#content": ["Vidím ", {"hi": "nebe"}, "."]}}` |
+
+- An element is a member named by its prefixed name (`tei:hi`); its
+  attributes are `"@name"` members (`"@xml:lang"`).
+- Child elements are members by name, in the order each name first
+  occurs. Siblings with the same name become one array.
+- Mixed content, child elements with text that is not only whitespace,
+  keeps both forms: `"#text"` is the element's whole text (its string
+  value) and `"#content"` the parts in order.
+- Values stay strings. Whitespace-only text between elements, comments,
+  processing instructions and namespace declarations are left out.
+- A document is mapped as its content: `{"TEI": {...}}`. A text, comment
+  or processing-instruction node is its text, an attribute its value.
+
+Two parameters of Urdr's own, in the namespace `urn:urdr:serialization`,
+change this. A request names them `Q{urn:urdr:serialization}json-arrays`
+and `Q{urn:urdr:serialization}json-nodes`; the HTTP API takes them as
+`?arrays=` and `?json=` (`docs/http-api.md`).
+
+- `json-arrays`: element names, separated by spaces or commas, that are
+  always arrays, even when one occurs alone. With `sense`, a dictionary
+  entry's senses are always `entry.sense[0]`, `entry.sense[1]`, ...
+- `json-nodes`: `direct` (the default for server results) or `w3c`, the
+  string of markup that Serialization 3.1 describes.
+
+Setting `json-node-output-method`, in the query or the request, also asks
+for the W3C form, unless `json-nodes` is set as well. `fn:serialize`
+always follows the specification. In the library these are
+`Params::json_nodes` and `Params::json_arrays`, `W3c` and empty by
+default.
 
 ## Canonical XML
 
