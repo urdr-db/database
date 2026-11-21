@@ -413,7 +413,9 @@ pub(crate) fn print_report(
         plural(report.collections, "collection", "collections"),
         plural(report.skipped.len(), "file", "files"),
         report.failed.len(),
-        if report.bulk {
+        if report.build_left_to_server {
+            ", value index built by the server once the database is idle"
+        } else if report.bulk {
             ", value index built at the end"
         } else {
             ""

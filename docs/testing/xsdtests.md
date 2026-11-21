@@ -1,0 +1,53 @@
+# XSD test suite (`urdr-xml-validate`)
+
+The W3C XML Schema test suite ([w3c/xsdtests](https://github.com/w3c/xsdtests)) measures the XSD validator of the schema track (`docs/work-packages/schema.md`, packages SA-01 to SA-03 and SA-09). It has about 41,700 cases: schema tests ("is this schema valid?") and instance tests ("is this document valid against the group's schema?"). It is about 220 MB unpacked and is never committed. The suite is © W3C, under the W3C Document License.
+
+## Getting the suite
+
+```sh
+scripts/fetch-xsdtests.sh     # or scripts/fetch-testdata.sh, which fetches every suite
+```
+
+This downloads the suite at the commit pinned in `crates/urdr-xml-validate/xsdtests-commit.txt` into `testdata/xsdtests/` (ignored by git) and writes the commit to `testdata/xsdtests/.urdr-commit`. Running it again is a no-op until the pin changes. Set `URDR_XSDTESTS_DIR` to keep the suite elsewhere; the harness reads the same variable.
+
+Without the suite, the harness prints `SKIPPED: XSD test suite not found …` and passes. CI fetches it with the other suites and sets `URDR_REQUIRE_TESTDATA=1`, which turns a missing suite into a failure.
+
+## Running it
+
+```sh
+cargo test -p urdr-xml-validate --test xsdtests -- --nocapture
+URDR_XSDTESTS_REPORT=target/xsdtests cargo test -p urdr-xml-validate --test xsdtests
+```
+
+The harness (`crates/urdr-xml-validate/tests/xsdtests.rs`) prints a summary: totals for schema and instance tests, then one row per contributor and test set. With `URDR_XSDTESTS_REPORT` set to a directory, it also writes `summary.md` and `results.tsv` there, one line per case with its result and reason, so two runs can be compared with `diff`. It runs in the regular test job in CI.
+
+## Which cases count
+
+The harness follows the rules in the suite's own metadata schema (`common/xsts.xsd`), with Urdr's processor configuration:
+
+| Token | Why |
+| --- | --- |
+| `1.1` | The validator follows XSD 1.1 (decision `xsd-version`). Cases only for `1.0` do not apply. |
+| `full-xpath-in-CTA` | Type alternatives run full XPath (SA-09). |
+| `Unicode_6.0.0` | Of the two Unicode versions the suite names, the one closer to the tables Urdr uses. |
+
+- A `version` on a test set, group or test lists alternatives: the element applies when Urdr supports any of them.
+- A `version` on an `expected` outcome lists requirements: the outcome applies when Urdr supports all of them. A case with no applicable outcome does not apply; one with two is a suite error.
+- Tests whose current status is `disputed-test` or `disputed-spec` are not run. `queried` tests are run.
+- Outcomes the specification leaves open (`indeterminate`, `implementation-defined`, `implementation-dependent`) are not run.
+- A case naming a document missing from the suite is a suite error and is not run.
+
+Every case that is not run is listed in `results.tsv` with its reason. No case is edited or special-cased (`CLAUDE.md`).
+
+A group's schema is built once from its schema test, whenever any case of the group runs, and its instance tests are validated against it. A group without a schema test validates its instances against the built-in components and the instances' own location hints. When the validator reports a group's schema invalid, the group's instance tests count as failed.
+
+## Pass rates
+
+A case passes when the validator's verdict (valid or invalid) equals the expected outcome; it fails when it differs; it is "not supported" when the validator cannot decide yet. The pass rate is passed divided by passed, failed and not supported together.
+
+| Cases | Required | Raised by |
+| --- | --- | --- |
+| Schema tests | 0% today | SA-01, to 90% |
+| Instance tests | 0% today | SA-03, to 90% |
+
+Until SA-01 and SA-03 land, the harness runs a stand-in processor that answers "not supported" for every case. The harness also checks that it read the whole suite: more than 40,000 cases, more than 30,000 of them applicable.
