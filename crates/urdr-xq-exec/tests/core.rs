@@ -753,3 +753,60 @@ fn xs_numeric() {
         "true false true true false true"
     );
 }
+
+#[test]
+fn function_types() {
+    assert_eq!(
+        eval(
+            "declare function local:f($x as xs:long, $y as xs:NCName) as element(e) { <e/> }; \
+             (local:f#2 instance of function(xs:long, xs:NCName) as element(e), \
+             local:f#2 instance of function(xs:anyAtomicType?, xs:anyAtomicType?) as element(e), \
+             local:f#2 instance of function(xs:int, xs:NCName) as node())"
+        ),
+        "true false true"
+    );
+    // Built-in functions have the types Functions and Operators gives them.
+    assert_eq!(
+        eval(
+            "(floor#1 instance of function(xs:integer) as xs:numeric?, \
+             floor#1 instance of function(xs:numeric) as xs:numeric, \
+             name#1 instance of function(node()?) as xs:string, \
+             concat(?, 'x') instance of function(xs:string) as xs:string)"
+        ),
+        "true false true true"
+    );
+    // Maps and arrays are functions of their keys and positions.
+    assert_eq!(
+        eval(
+            "(map { 1: 'a' } instance of function(xs:integer) as xs:string?, \
+             map { 1: 'a' } instance of function(xs:integer) as xs:string, \
+             ['a'] instance of function(xs:integer) as xs:string, \
+             ['a'] instance of function(xs:string) as xs:string)"
+        ),
+        "true false true false"
+    );
+}
+
+#[test]
+fn function_coercion() {
+    // The coerced function converts its argument to xs:double, which the
+    // inner function, expecting xs:float, does not accept.
+    assert_eq!(
+        error(
+            "declare function local:g($f as function(xs:double) as xs:double) { $f(1.5) }; \
+             local:g(function($x as xs:float) { $x })"
+        ),
+        "err:XPTY0004"
+    );
+    assert_eq!(
+        eval(
+            "declare function local:g($f as function(xs:double) as xs:double) { $f(1) }; \
+             local:g(function($x) { $x + 1 }) instance of xs:double"
+        ),
+        "true"
+    );
+    assert_eq!(
+        eval("filter(1 to 4, function($i) { <a>{$i mod 2}</a> })"),
+        "1 3"
+    );
+}

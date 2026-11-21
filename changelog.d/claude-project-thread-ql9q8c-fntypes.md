@@ -1,0 +1,3 @@
+- `urdr-xq-functions`: the parameter and return types of every built-in function, generated from the Functions and Operators 3.1 function catalog (`types::types`) (P1-05).
+- `urdr-xq-plan`: `ItemTest::Function` keeps its parameter and result types; `parse_seq_type` and `is_subtype` implement the subtype relation of XPath 3.1, section 2.5.6 (P1-05).
+- `urdr-xq-exec`: `instance of function(T) as R` compares signatures, for declared, inline, built-in and partially applied functions, maps and arrays; function items passed where a function type is declared are coerced; a `filter` predicate's result is converted to `xs:boolean` (P1-05).

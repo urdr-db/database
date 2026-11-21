@@ -29,14 +29,91 @@ use crate::eval::{
     Cx, Env, FunctionContext, R, atomize_all, eval, matches_type, values, xdm_error,
 };
 
+/// The parameter types and result type of a function item.
+pub(crate) type Signature = (Vec<SeqType>, SeqType);
+
+/// The signature of a declared or inline function: undeclared types are
+/// `item()*`.
+pub(crate) fn declared_signature(params: &[Param], ret: Option<&SeqType>) -> Signature {
+    (
+        params
+            .iter()
+            .map(|p| p.ty.clone().unwrap_or_else(urdr_xq_plan::any_sequence))
+            .collect(),
+        ret.cloned().unwrap_or_else(urdr_xq_plan::any_sequence),
+    )
+}
+
+/// The signature of a function item (XPath 3.1, section 2.8.1): what its
+/// parameters accept and what it returns. A built-in function has the
+/// types *Functions and Operators* gives it, a partial application those
+/// of the parameters left open.
+pub(crate) fn signature(f: &FunctionItem) -> Signature {
+    let any = || {
+        (
+            vec![urdr_xq_plan::any_sequence(); f.arity()],
+            urdr_xq_plan::any_sequence(),
+        )
+    };
+    let builtin = |b: &BuiltinFunction| {
+        let Some((params, ret)) = urdr_xq_functions::types::types(b, f.arity()) else {
+            return any();
+        };
+        let parsed = params
+            .iter()
+            .map(|p| urdr_xq_plan::parse_seq_type(p))
+            .collect::<Option<Vec<_>>>()
+            .zip(urdr_xq_plan::parse_seq_type(ret));
+        parsed.unwrap_or_else(any)
+    };
+    let optional = |t: AtomicType, occurrence| SeqType {
+        item: Some(ItemTest::Atomic(t)),
+        occurrence,
+    };
+    match f.body().downcast_ref::<Callable>() {
+        Some(Callable::Builtin(b) | Callable::Focused(b, _)) => builtin(b),
+        Some(Callable::User(_, _, sig) | Callable::Coerced(_, sig)) => (**sig).clone(),
+        Some(Callable::Closure(inline, ..)) => {
+            declared_signature(&inline.params, inline.ret.as_ref())
+        }
+        Some(Callable::Partial(base, fixed)) => {
+            let Item::Function(base) = base else {
+                return any();
+            };
+            let (params, ret) = signature(base);
+            let open = params
+                .into_iter()
+                .zip(fixed)
+                .filter(|(_, a)| a.is_none())
+                .map(|(p, _)| p)
+                .collect();
+            (open, ret)
+        }
+        Some(Callable::Constructor(t)) => (
+            vec![optional(
+                AtomicType::AnyAtomicType,
+                urdr_xq_plan::Occurrence::Optional,
+            )],
+            optional(*t, urdr_xq_plan::Occurrence::Optional),
+        ),
+        // The record fn:random-number-generator returns (Functions and
+        // Operators 3.1, section 17.3).
+        Some(Callable::RandomNext(_)) => (
+            Vec::new(),
+            urdr_xq_plan::parse_seq_type("map(xs:string, item())").unwrap_or_else(|| any().1),
+        ),
+        _ => any(),
+    }
+}
+
 /// What a function item runs. Stored as the body of a [`FunctionItem`].
 pub(crate) enum Callable {
     /// A built-in function.
     Builtin(&'static BuiltinFunction),
     /// A declared function: the program of the run it belongs to (0 for
     /// the query, then the modules `fn:load-xquery-module` loads) and its
-    /// index into that program's functions.
-    User(usize, usize),
+    /// index into that program's functions, and its signature.
+    User(usize, usize, Arc<Signature>),
     /// An inline function, the local variables it closes over, and the
     /// program it was made in.
     Closure(Arc<InlineFunction>, Env, usize),
@@ -48,6 +125,9 @@ pub(crate) enum Callable {
     Focused(&'static BuiltinFunction, Option<Focus>),
     /// The constructor function of an atomic type.
     Constructor(AtomicType),
+    /// A function item coerced to a function type: calls convert the
+    /// arguments and the result to the signature's types.
+    Coerced(Item, Arc<Signature>),
     /// The `next` function of a random number generator, with its state.
     RandomNext(u64),
     /// The `permute` function of a random number generator, with its
@@ -85,7 +165,11 @@ pub(crate) fn reference(r: FunctionRef, cx: &Cx<'_>) -> Item {
             let f = &cx.q.functions[i];
             let ns = (!f.name.namespace.is_empty()).then_some(&*f.name.namespace);
             (
-                Callable::User(cx.q.program, i),
+                Callable::User(
+                    cx.q.program,
+                    i,
+                    Arc::new(declared_signature(&f.params, f.ret.as_ref())),
+                ),
                 QName::new(ns, None, &f.name.local),
                 f.params.len(),
             )
@@ -129,6 +213,26 @@ fn convert(value: Vec<Item>, ty: Option<&SeqType>, what: &str, span: Span) -> R<
             })
             .map(|r| r.map(Item::Atomic))
             .collect::<R<Vec<_>>>()?,
+        // Function coercion (XPath 3.1, section 3.1.5.3): a function item
+        // passed where a typed function is expected needs the right arity;
+        // its arguments and result are converted to the expected types
+        // when it is called. Maps and arrays are passed as they are.
+        Some(ItemTest::Function { params, ret })
+            if ty.occurrence.allows(value.len())
+                && value.iter().all(|i| match i {
+                    Item::Function(f) => f.arity() == params.len(),
+                    Item::Map(_) | Item::Array(_) => params.len() == 1,
+                    _ => false,
+                }) =>
+        {
+            return Ok(value
+                .into_iter()
+                .map(|i| match i {
+                    Item::Function(f) => Item::Function(coerce(f, params, ret)),
+                    other => other,
+                })
+                .collect());
+        }
         _ => value,
     };
     if matches_type(&value, ty) {
@@ -139,6 +243,30 @@ fn convert(value: Vec<Item>, ty: Option<&SeqType>, what: &str, span: Span) -> R<
             span,
         ))
     }
+}
+
+/// `f` coerced to `function(params) as ret`, unless its own signature
+/// already fits.
+fn coerce(f: FunctionItem, params: &[SeqType], ret: &SeqType) -> FunctionItem {
+    let (own_params, own_ret) = signature(&f);
+    let fits = params
+        .iter()
+        .zip(&own_params)
+        .all(|(t, p)| urdr_xq_plan::is_subtype(t, p))
+        && urdr_xq_plan::is_subtype(&own_ret, ret);
+    if fits {
+        return f;
+    }
+    let name = f.name().cloned();
+    let arity = f.arity();
+    FunctionItem::new(
+        name,
+        arity,
+        Arc::new(Callable::Coerced(
+            Item::Function(f),
+            Arc::new((params.to_vec(), ret.clone())),
+        )),
+    )
 }
 
 /// Casts an untyped value to `target`, and promotes numbers and URIs.
@@ -235,7 +363,16 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
             }
             match func.body().downcast_ref::<Callable>() {
                 Some(Callable::Builtin(b)) => builtin(b, args, cx, span),
-                Some(Callable::User(p, i)) => {
+                Some(Callable::Coerced(inner, sig)) => {
+                    let args = args
+                        .into_iter()
+                        .zip(&sig.0)
+                        .map(|(a, t)| convert(a, Some(t), "an argument", span))
+                        .collect::<R<Vec<_>>>()?;
+                    let result = apply(inner, args, cx, span)?;
+                    convert(result, Some(&sig.1), "the result", span)
+                }
+                Some(Callable::User(p, i, _)) => {
                     call_user(*i, args, &crate::eval::in_program(*p, cx, span)?, span)
                 }
                 Some(Callable::Focused(f, focus)) => focused(f, focus.as_ref(), args, cx, span),
@@ -645,7 +782,15 @@ fn expect_arity(f: &Item, n: usize, span: Span) -> R<()> {
 }
 
 fn boolean_result(v: &[Item], span: Span) -> R<bool> {
-    match v {
+    // The predicate's result is converted to xs:boolean, so an untyped
+    // value is cast.
+    let boolean = SeqType {
+        item: Some(ItemTest::Atomic(AtomicType::Boolean)),
+        occurrence: urdr_xq_plan::Occurrence::One,
+    };
+    let v = convert(v.to_vec(), Some(&boolean), "the predicate's result", span)
+        .map_err(|_| type_error("the predicate must return one boolean", span))?;
+    match v.as_slice() {
         [Item::Atomic(a)] => match a.payload() {
             Payload::Boolean(b) => Ok(*b),
             _ => Err(type_error("the predicate must return a boolean", span)),

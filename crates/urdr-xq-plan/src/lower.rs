@@ -1934,7 +1934,13 @@ fn item_test(t: &ast::ItemType, span: Span) -> R<ItemTest> {
         ast::ItemType::Array(member) => ItemTest::Array(Box::new(seq_type(member, span)?)),
         ast::ItemType::AnyArray => ItemTest::AnyArray,
         ast::ItemType::AnyFunction(_) => ItemTest::AnyFunction,
-        ast::ItemType::Function { params, .. } => ItemTest::Function(params.len()),
+        ast::ItemType::Function { params, ret, .. } => ItemTest::Function {
+            params: params
+                .iter()
+                .map(|p| seq_type(p, span))
+                .collect::<R<Vec<_>>>()?,
+            ret: Box::new(seq_type(ret, span)?),
+        },
         _ => return Err(PlanError::not_implemented("this item type", span)),
     })
 }

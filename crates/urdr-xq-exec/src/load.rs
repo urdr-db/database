@@ -130,7 +130,14 @@ pub(crate) fn load_xquery_module(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) ->
             let item = FunctionItem::new(
                 Some(name.clone()),
                 arity,
-                Arc::new(Callable::User(inner.q.program, index)),
+                Arc::new(Callable::User(
+                    inner.q.program,
+                    index,
+                    Arc::new(crate::functions::declared_signature(
+                        &inner.q.functions[index].params,
+                        inner.q.functions[index].ret.as_ref(),
+                    )),
+                )),
             );
             by_arity.insert(
                 AtomicValue::integer(i64::try_from(arity).unwrap_or(i64::MAX)),

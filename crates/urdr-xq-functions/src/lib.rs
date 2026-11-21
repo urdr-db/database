@@ -16,5 +16,6 @@ pub mod ft;
 pub mod ops;
 pub mod signatures;
 mod temporal;
+pub mod types;
 
 pub use signatures::{BuiltinFunction, FT_NAMESPACE, Namespace, lookup};
