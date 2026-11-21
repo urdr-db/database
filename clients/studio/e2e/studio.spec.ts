@@ -44,7 +44,8 @@ test("logs in and runs a query with highlighted results", async ({ page }) => {
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect(items).toHaveCount(2);
   await expect(items.nth(1)).toHaveText("20");
-  await expect(page.getByRole("complementary", { name: "History" }).getByRole("button")).toHaveCount(2);
+  // (The other button in the panel is Clear.)
+  await expect(page.getByRole("complementary", { name: "History" }).getByRole("button", { name: /^(?!Clear$)/ })).toHaveCount(2);
 });
 
 test("shows the first items and loads the rest on request", async ({ page }) => {
