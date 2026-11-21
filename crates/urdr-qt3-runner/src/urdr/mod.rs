@@ -460,6 +460,31 @@ impl UrdrProcessor {
         Ok(evaluate_to_sequence(&plan, &dc)?)
     }
 
+    /// The items a collection's query gives: XPath 3.1 with the static
+    /// base URI `base_uri`, reading what `available` holds.
+    fn collection_query(
+        &self,
+        expr: &str,
+        base_uri: Option<&str>,
+        available: available::Available,
+    ) -> Result<Sequence, Failure> {
+        let mut sc = StaticContext::new(Language::XPath, Version::V3_1);
+        sc.namespaces.extend(self.namespaces.iter().cloned());
+        sc.base_uri = base_uri.map(str::to_owned);
+        let (plan, _) = Self::compile(expr, &sc, &Modules(Vec::new()))?;
+        let dc = DynamicContext {
+            interrupt: Interrupt::with_memory_limit(
+                Some(Instant::now() + TIME_LIMIT),
+                None,
+                Some(MEMORY_LIMIT),
+            ),
+            max_call_depth: Some(CALL_DEPTH),
+            documents: Some(Arc::new(available)),
+            ..DynamicContext::default()
+        };
+        Ok(evaluate_to_sequence(&plan, &dc)?)
+    }
+
     fn run(
         &mut self,
         request: &TestRequest<'_>,
@@ -657,10 +682,7 @@ impl UrdrProcessor {
             available.resources.insert(r.uri.clone(), resource);
         }
         for c in &env.collections {
-            if !c.queries.is_empty() {
-                return Err(Failure::Unsupported("collections built by queries".into()));
-            }
-            let mut nodes = Vec::new();
+            let mut items = Vec::new();
             for s in &c.sources {
                 let Some(file) = &s.file else {
                     return Err(Failure::Unsupported("a source without a file".into()));
@@ -669,9 +691,21 @@ impl UrdrProcessor {
                 if s.role.as_deref() == Some(".") {
                     dc.context_item = Some(Item::Node(doc.clone()));
                 }
-                nodes.push(doc);
+                items.push(Item::Node(doc));
             }
-            available.collections.insert(c.uri.clone(), nodes);
+            // A query's results join the collection: it is XPath, with the
+            // static base URI the test's query has, and reads the suite's
+            // files and the resources declared so far.
+            for q in &c.queries {
+                let reader = available::Available {
+                    root: available.root.clone(),
+                    resources: available.resources.clone(),
+                    ..available::Available::default()
+                };
+                let value = self.collection_query(q, sc.base_uri.as_deref(), reader)?;
+                items.extend(value.iter().cloned());
+            }
+            available.collections.insert(c.uri.clone(), items);
         }
         for s in &env.sources {
             let Some(file) = &s.file else {
