@@ -200,11 +200,15 @@ A query that sorts an index scan's hits and keeps the first few,
  return $l)[position() le 50]
 ```
 
-would read every hit's document to sort them all and keep 50. When the
-value index holds every hit's whole string value (values of up to 200
-bytes, not wrapper elements) and decides every hit, the engine sorts the
+would read every hit's document to sort them all and keep 50. For the
+hits whose whole string value the value index holds (values of up to 200
+bytes, not wrapper elements) and that it decides, the engine sorts the
 hits by those values itself, in the `order by` collation, and reads only
-the first `N` (`crates/urdr-engine/src/topn.rs`). Ties are broken by
+the first `N` (`crates/urdr-engine/src/topn.rs`). It reads the hits it
+cannot order this way too (a long value, a wrapper element's
+candidates), and the query orders them with those `N`: a hit it can
+order but did not keep is behind `N` hits that match, so it cannot be
+among the first `N`. Ties are broken by
 document path and document order, which is the order the evaluator
 receives the hits in; its sort is stable, so it then gives the same
 first `N` it would have given from all of them. The engine keeps the
@@ -219,9 +223,9 @@ an ascending order the hits are kept as the index hands them over
 from the index entries, so only the values of hits that go in are
 copied: making and freeing one string per hit took a quarter of that
 prefix's time. In a `descending` order most hits would go in and be
-pushed out again, so those are collected and taken backwards. When a
-hit turns out to be one the index cannot order (a long value, a wrapper
-element), the engine reads every hit again and reads them all. Only this
+pushed out again, so those are collected and taken backwards. Before,
+one long value among a prefix's hits made the engine read every hit's
+document, which a query memory limit could refuse. Only this
 exact shape counts: one `for` over a scan filtered by exactly the comparison the
 value key came from, one `order by` on `string($x)` or `$x`, `return
 $x`, and `[position() le N]` or `[position() lt N]` with an integer

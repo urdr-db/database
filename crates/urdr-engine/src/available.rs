@@ -472,14 +472,19 @@ pub(crate) fn join(db: &str, path: &str) -> String {
 /// is compared with the last of those kept, and its value is copied only
 /// if it goes in. The order is total, so the hits kept are the same
 /// whatever order they come in.
+///
+/// A hit that cannot be ordered here (not certain, without its whole
+/// value, or in a document the read does not know) is kept as well,
+/// beside them: the query orders it with the first `top.n` itself. A hit
+/// that is neither is behind `top.n` hits that are, so it cannot be among
+/// the query's first `top.n`.
 struct Top<'a> {
     top: &'a crate::topn::TopN,
     collation: urdr_collation::Collation,
     known: &'a Known,
     best: Vec<(urdr_index::ValueHit, String)>,
-    /// A hit was not certain, had no whole value or no known document:
-    /// the query must get every hit, so none are kept.
-    every: bool,
+    /// The hits that cannot be ordered here.
+    others: Vec<urdr_index::ValueHit>,
 }
 
 impl<'a> Top<'a> {
@@ -490,7 +495,7 @@ impl<'a> Top<'a> {
             top,
             known,
             best: Vec::with_capacity(top.n.saturating_add(1).min(1024)),
-            every: false,
+            others: Vec::new(),
         })
     }
 
@@ -516,12 +521,8 @@ impl<'a> Top<'a> {
     }
 
     fn offer(&mut self, hit: urdr_index::ValueHit, value: Option<&str>) {
-        if self.every {
-            return;
-        }
         let Some(value) = value.filter(|_| self.takes(&hit, value)) else {
-            self.every = true;
-            self.best = Vec::new();
+            self.others.push(hit);
             return;
         };
         let less = std::cmp::Ordering::Less;
@@ -540,16 +541,15 @@ impl<'a> Top<'a> {
         self.best.truncate(self.top.n);
     }
 
-    /// The hits kept, in the query's order, or `None` when the query must
-    /// get every hit instead.
-    fn finish(self) -> Option<Vec<(urdr_index::ValueHit, String)>> {
-        (!self.every).then_some(self.best)
+    /// The first hits, in the query's order, and the hits that cannot be
+    /// ordered here.
+    fn finish(self) -> (Vec<(urdr_index::ValueHit, String)>, Vec<urdr_index::ValueHit>) {
+        (self.best, self.others)
     }
 }
 
-/// The hits a top-N query can use, from all of them: when every hit is
-/// certain and its whole value is known, the first `top.n` in the query's
-/// order ([`Top`]); otherwise all of them.
+/// The hits a top-N query can use, from all of them: the first `top.n` in
+/// the query's order of those [`Top`] can order, and all it cannot.
 fn keep_top(
     found: Vec<(urdr_index::ValueHit, Option<String>)>,
     top: &crate::topn::TopN,
@@ -561,9 +561,6 @@ fn keep_top(
     let Some(mut keep) = Top::new(top, known) else {
         return found;
     };
-    if !found.iter().all(|(h, v)| keep.takes(h, v.as_deref())) {
-        return found;
-    }
     // The hits come in the order of their folded values, which is close
     // to the query's order, so taken in that direction (backwards for a
     // descending order) most of them are out after one comparison.
@@ -576,10 +573,10 @@ fn keep_top(
             keep.offer(h, v.as_deref());
         }
     }
-    keep.finish()
-        .unwrap_or_default()
-        .into_iter()
+    let (best, others) = keep.finish();
+    best.into_iter()
         .map(|(h, v)| (h, Some(v)))
+        .chain(others.into_iter().map(|h| (h, None)))
         .collect()
 }
 
@@ -1000,12 +997,15 @@ pub(crate) async fn read(
                         }
                     })
                     .await?;
-                    kept = keep.finish();
+                    kept = Some(keep.finish());
                 }
                 let found: Vec<urdr_index::ValueHit> = match kept {
-                    Some(best) => best.into_iter().map(|(h, _)| h).collect(),
-                    // No top N, or a hit it cannot order (a long value,
-                    // a wrapper element): every hit, read again.
+                    // The first hits, and those the query must order
+                    // itself (a long value, a wrapper element).
+                    Some((best, others)) => {
+                        best.into_iter().map(|(h, _)| h).chain(others).collect()
+                    }
+                    // No top N, or a descending one: every hit.
                     None => {
                         let mut found = Vec::new();
                         value_hits(catalog, &snapshot, &paths, v, only, |h, value| {
@@ -1639,8 +1639,10 @@ mod tests {
         )));
     }
 
-    /// `keep_top` gives the first `n` of sorting every hit, whichever order
-    /// the hits come in: the index's folded order, its reverse, or none.
+    /// `keep_top` gives the first `n` of sorting every hit it can order,
+    /// whichever order the hits come in: the index's folded order, its
+    /// reverse, or none. It gives every hit it cannot order (not certain,
+    /// without a value, or in an unknown document) as well.
     #[test]
     fn keep_top_gives_the_first_of_the_whole_order() {
         let words = [
@@ -1664,24 +1666,36 @@ mod tests {
                 .wrapping_add(1_442_695_040_888_963_407);
             usize::try_from(seed >> 33).unwrap() % m
         };
-        for round in 0..600 {
+        for round in 0..900 {
             let len = next(60);
+            // Every third round, some hits cannot be ordered: not certain,
+            // without a value, or in a document the read does not know.
+            let odd = round % 9 >= 6;
             let mut found: Vec<Hit> = (0..len)
                 .map(|i| {
                     let label = OrdPath::from_ordinals(&[1, 2 * i64::try_from(i).unwrap() + 1]);
-                    let doc = 10 + u64::try_from(next(4)).unwrap();
+                    let mut doc = 10 + u64::try_from(next(4)).unwrap();
+                    let mut certain = true;
+                    let mut value = Some(words[next(words.len())].to_owned());
+                    if odd {
+                        match next(12) {
+                            0 => certain = false,
+                            1 => value = None,
+                            2 => doc = 99,
+                            _ => {}
+                        }
+                    }
                     let hit = ValueHit {
                         posting: Posting { doc, label },
-                        certain: true,
+                        certain,
                     };
-                    (hit, Some(words[next(words.len())].to_owned()))
+                    (hit, value)
                 })
                 .collect();
+            let folded = |v: &Option<String>| urdr_collation::fold(v.as_deref().unwrap_or(""));
             match round % 3 {
-                0 => found.sort_by_key(|(_, v)| urdr_collation::fold(v.as_deref().unwrap())),
-                1 => found.sort_by_key(|(_, v)| {
-                    std::cmp::Reverse(urdr_collation::fold(v.as_deref().unwrap()))
-                }),
+                0 => found.sort_by_key(|(_, v)| folded(v)),
+                1 => found.sort_by_key(|(_, v)| std::cmp::Reverse(folded(v))),
                 _ => {}
             }
             let top = crate::topn::TopN {
@@ -1690,20 +1704,30 @@ mod tests {
                 descending: next(2) == 1,
             };
             let collation = top.collation().unwrap();
-            let mut want = found.clone();
+            let mut got = keep_top(found.clone(), &top, &known);
+            let mut want = found;
             if want.len() > top.n {
-                want.sort_by(|(a, va), (b, vb)| {
+                let orderable =
+                    |(h, v): &Hit| h.certain && v.is_some() && known.path(h.posting.doc).is_some();
+                let (mut best, others): (Vec<Hit>, Vec<Hit>) =
+                    want.into_iter().partition(orderable);
+                best.sort_by(|(a, va), (b, vb)| {
                     top.compare(&collation, va.as_deref().unwrap(), vb.as_deref().unwrap())
                         .then_with(|| known.path(a.posting.doc).cmp(&known.path(b.posting.doc)))
                         .then_with(|| a.posting.label.cmp(&b.posting.label))
                 });
-                want.truncate(top.n);
+                best.truncate(top.n);
+                // The first hits come in the query's order; the others in
+                // any, without their values.
+                let mut rest = got.split_off(best.len().min(got.len()));
+                rest.sort_by(|(a, _), (b, _)| a.posting.cmp(&b.posting));
+                let mut others: Vec<Hit> = others.into_iter().map(|(h, _)| (h, None)).collect();
+                others.sort_by(|(a, _), (b, _)| a.posting.cmp(&b.posting));
+                got.extend(rest);
+                best.extend(others);
+                want = best;
             }
-            assert_eq!(
-                keep_top(found, &top, &known),
-                want,
-                "round {round}: {top:?}"
-            );
+            assert_eq!(got, want, "round {round}: {top:?}");
         }
     }
 }

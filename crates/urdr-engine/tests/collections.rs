@@ -746,6 +746,52 @@ fn top_n_lookups_over_hits_the_index_cannot_order() {
 }
 
 #[test]
+fn top_n_lookups_read_only_the_first_hits_and_those_the_index_cannot_order() {
+    // Twenty documents start with `ce`, and one more holds a value longer
+    // than the index keeps. The first three in Czech order are read, and
+    // the long one, which the query orders itself: well under a memory
+    // limit that every hit's document would break.
+    let (_dir, engine) = setup(QueryLimits {
+        memory: Some(30_000),
+        ..QueryLimits::default()
+    });
+    let a = engine.session("admin");
+    let long = format!("ce{}", "x".repeat(300));
+    let lemmas = (0..20).map(|i| format!("ce{i:02}")).chain([long]);
+    for (i, w) in lemmas.enumerate() {
+        a.store_document(
+            "dict",
+            &format!("dict/p{i:02}.xml"),
+            StoreMode::Create,
+            format!(
+                "<dict><entry><lemma>{w}</lemma></entry><note>{}</note></dict>",
+                padding()
+            )
+            .into_bytes(),
+        )
+        .unwrap();
+    }
+    let fold = "'urn:urdr:collation:fold'";
+    let cs = "'http://www.w3.org/2013/collation/UCA?lang=cs'";
+    let sorted = format!(
+        "for $l in collection('dict/dict')//lemma[starts-with(., 'ce', {fold})] \
+         order by string($l) collation {cs} return $l"
+    );
+    assert_eq!(
+        run(&a, &format!("({sorted})[position() le 3] ! string(.)")).unwrap(),
+        ["ce00", "ce01", "ce02"]
+    );
+    // Cut another way, the order is sorted in the query, from every hit.
+    assert_eq!(
+        code(run(
+            &a,
+            &format!("subsequence(({sorted}), 1, 3) ! string(.)")
+        )),
+        "urdr:LIMT0001"
+    );
+}
+
+#[test]
 fn top_n_exact_matches_keep_ties_in_document_order() {
     // Every `cesta` is equal under the fold, in the setup's documents and
     // these: the first N are the first in document order, across
