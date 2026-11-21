@@ -1,4 +1,4 @@
-# Track: XML Schema awareness
+# Track: schema awareness and validation
 
 An XML Schema (XSD) is a document that describes what a valid document of some kind looks like: which elements it has, in what order, and what their values are. A dictionary schema can say that every `entry` has one `lemma`, that `@num` is a positive integer and that `date` holds an `xs:date`. Two things follow from it:
 
@@ -7,7 +7,18 @@ An XML Schema (XSD) is a document that describes what a valid document of some k
 
 An everyday picture: a schema is a blank form with labelled boxes ("date of birth", "amount in CZK"). Validation is the clerk checking that every box is filled in correctly. The annotation is the clerk's stamp on each box saying what kind of value it holds, so whoever reads the form later treats "03/04" as a date and "100" as an amount, not as text.
 
-Today `urdr-xml-validate` is an empty crate. The query engine rejects `import schema` (`XQST0009`), knows only the built-in `xs:` types, and the QT3 runner fails every test whose environment loads a schema. This track makes Urdr a schema-aware processor in the QT3 sense: the optional features `schemaImport`, `schemaValidation` and `typedData` (invariant 12).
+XSD is one of four schema languages DH projects meet, and this track covers all four (decision `schema-languages`):
+
+| Language | What it checks | Types the data? | Where it shows up |
+| --- | --- | --- | --- |
+| XSD (XML Schema 1.1) | structure and values | yes | QT3, XQuery `import schema` and `validate`, data exchange formats |
+| RELAX NG | structure and values, in a simpler grammar | no | TEI's main schema (`tei_all.rng`, `.rnc`) |
+| Schematron | rules written as XPath ("every `ref` points at an existing `@xml:id`") | no | TEI's ODD constraints, project house rules |
+| DTD | structure and attribute types | IDs only | older documents, the `<!DOCTYPE>` line |
+
+Only XSD gives queries typed values; the others answer "valid or not, and where it breaks". On top of typed values, the track adds static typing (decision `static-typing`): the query compiler checks types before a query runs, and rejects a query that could only fail.
+
+Today `urdr-xml-validate` is an empty crate. The query engine rejects `import schema` (`XQST0009`), knows only the built-in `xs:` types, and the QT3 runner fails every test whose environment loads a schema. This track makes Urdr a schema-aware processor in the QT3 sense, with the optional features `schemaImport`, `schemaValidation`, `typedData` and `staticTyping` (invariant 12), and gives it RELAX NG, Schematron and DTD validation.
 
 Decision 20 placed validation in Phase 2, with Update and XSLT. The maintainer started this track early (November 2026). It runs next to the Phase 1 conformance work and does not change the Phase 1 gate.
 
@@ -19,21 +30,34 @@ Counted on the QT3 suite at the pinned commit (`crates/urdr-qt3-runner/qt3-commi
 | --- | --- |
 | Need `schemaImport`, `schemaValidation` or `typedData` | 843 |
 | Need no schema feature, but their environment loads a schema (for example `atomic`, `qname`, the `fn-json-to-xml` schema) | 303 |
-| Need `staticTyping` (not in this track, see SA-D5) | 75 |
+| Need `staticTyping` (SA-14) | 75 |
+
+One more test runs only on processors without static typing; it stops applying once Urdr offers the feature.
 
 The 843 are mostly XQuery (108 also run as XPath). Only 20 name an XSD version (14 for 1.0, 6 for 1.1). The largest test sets are `prod-CastableExpr` (163), `prod-SchemaImport` (140), `prod-CastExpr.schema` (130) and `prod-ValidateExpr` (86).
 
-The validator itself is measured on the W3C XML Schema test suite (`w3c/xsdtests`): about 14,000 schema tests ("is this schema valid?") and 25,000 instance tests ("is this document valid against it?"), of which about 2,000 apply to XSD 1.1 only. Like the XML conformance suite, it is downloaded by a script at a pinned commit and never committed.
+The validator itself is measured on the W3C XML Schema test suite (`w3c/xsdtests`): about 14,000 schema tests ("is this schema valid?") and 25,000 instance tests ("is this document valid against it?"), of which about 2,000 apply to XSD 1.1 only. Like the XML conformance suite, it is downloaded by a script at a pinned commit and never committed. The other languages have their own measures:
+
+| Language | Suite | Size |
+| --- | --- | --- |
+| RELAX NG | James Clark's `spectest.xml` (in `relaxng/jing-trang`, BSD licence) | 385 test cases |
+| Schematron | the Schematron conformance test suite of the SchXslt project, if a pinned copy can be fetched in CI; otherwise golden tests written in SA-12 | about 50 cases |
+| DTD | the validity tests of the XML conformance suite, already in `testdata/xmlconf/` | 188 invalid, 766 valid documents |
+
+Real schemas are measured too. `testdata/fixtures/Sermo_de_die_iudicii.xml` names TEI's `tei_all` in `xml-model` processing instructions; a pinned TEI P5 release of it, in XSD, RELAX NG and Schematron, is fetched like the suites and checked against the fixture. `haller1_0001-0017.xml` names a project schema, `haller.xsd`, in `xsi:noNamespaceSchemaLocation`; it joins the checks once the maintainer provides it.
 
 ## Design decisions
 
 | ID | Question | Status |
 | --- | --- | --- |
 | SA-D1 | Which XSD version the validator follows | Decided (decision `xsd-version`): XSD 1.1 in full from the start, including assertions and type alternatives, with XPath in schemas run through a trait the engine implements |
-| SA-D2 | Whether stored documents keep type annotations | Proposed: no. Types exist in memory, after `validate` or in QT3 environments. Collections may require valid documents on store, but stored nodes stay untyped |
-| SA-D3 | Where schemas come from | Proposed: schemas are stored in the database and registered by target namespace; location hints never reach the file system or the network |
-| SA-D4 | Which schema languages this track covers | Proposed: XSD only. RELAX NG, Schematron and DTD validation get their own track, since they check documents but do not type them |
-| SA-D5 | Whether static typing is in scope | Proposed: no. The optional `staticTyping` feature stays unsupported |
+| SA-D2 | Whether stored documents keep type annotations | Decided (decision `schema-types-in-memory`): no. Types exist in memory, after `validate` or in QT3 environments. Collections may require valid documents on store, but stored nodes stay untyped |
+| SA-D3 | Where schemas come from | Partly decided: location hints are fetched from the web, and schemas can also be stored in the database. Open: which sites and who may; proposed: HTTPS from sites an admin lists, with a copy kept in the database and reused until refreshed |
+| SA-D4 | Which schema languages this track covers | Decided (decision `schema-languages`): all four, XSD, RELAX NG, Schematron and DTD validation, as decision 20 lists them |
+| SA-D5 | Whether static typing is in scope | Decided (decision `static-typing`): yes, the optional `staticTyping` feature (SA-14) |
+| SA-D6 | When static typing applies to a query | Proposed: only when the query or request asks for it; otherwise queries compile as today |
+| SA-D7 | How queries run RELAX NG, Schematron and DTD validation | Proposed: Urdr functions in `urn:urdr:validate`, giving a yes or no answer or a report; XSD keeps the standard `validate` expression |
+| SA-D8 | How Schematron's XSLT parts run | Proposed: rules written in XPath run now on every query binding; the XSLT-only parts (`xsl:key`, `xsl:function`, `xsl:copy-of` in properties) come with the XSLT track |
 
 Each is put to the maintainer with its options and pitfalls; a decided one gets a file in `docs/decisions/` and its row here is updated.
 
@@ -45,8 +69,12 @@ Settled earlier and binding here: XML Schema 1.1 rules for atomic types (decisio
 - **User-defined simple types:** restriction with every facet, list and union types; casting and constructor functions for them in queries.
 - **Validation** in strict, lax and skip modes, `xsi:type`, `xsi:nil`, default and fixed values, IDs and identity constraints. Its result is the set of annotations the data model needs: type, typed value, nilled, is-id and is-idrefs per node.
 - **Queries:** `import schema`, the `validate` expression, user types in sequence types (`element(*, my:t)`, `schema-element(my:e)`, `instance of`, `typeswitch`, `treat as`, function signatures), typed atomization, and the functions that depend on it (`fn:data`, `fn:nilled`, `fn:id`, `fn:idref`, `fn:element-with-id`).
-- **Database:** schemas stored and registered in the database; collections that check documents on store (SA-08).
-- **Not in scope:** static typing (SA-D5); RELAX NG, Schematron and DTD validation (SA-D4); schema-aware XSLT (`docs/work-packages/xslt.md` waits for this track); `declare revalidation` in Update beyond `skip`; stored type annotations (SA-D2).
+- **Static typing:** the static type of every expression and the static type errors of the `staticTyping` feature (SA-14).
+- **DTD validation:** the validity constraints of XML 1.0: element content, attribute types and defaults, ID and IDREF, standalone; DTD-declared IDs feed `fn:id` (SA-10).
+- **RELAX NG:** XML and compact syntax, the XSD datatype library, TEI's schemas (SA-11).
+- **Schematron:** ISO Schematron with patterns, phases, abstract patterns, `let`, diagnostics and SVRL reports (SA-12).
+- **Database:** schemas of every language stored and registered in the database, or fetched from the web and kept there (SA-D3); collections that check documents on store against any of them (SA-08).
+- **Not in scope:** schema-aware XSLT (`docs/work-packages/xslt.md` waits for this track); `declare revalidation` in Update beyond `skip`; stored type annotations (SA-D2); NVDL and other schema languages.
 
 ## How the parts fit
 
@@ -64,16 +92,18 @@ An assertion sees the element it belongs to with all its descendants, already ty
 
 User-defined types must be visible in layer 1, because atomic values carry them. The proposed shape: `AtomicType` stays the closed list of built-in types, and an atomic value gains an optional reference to a user-defined simple type (its name, its built-in base and its ancestors). Existing code that asks for the built-in type keeps working; code that needs the user type asks for it. Facet checking lives in `urdr-xsd-types`. The exact API is decided in SA-02 and put to the maintainer there.
 
+The four languages share one entry point in `urdr-xml-validate`: load a schema through the caller's resolver, then validate a tree or a stream of parser events against it and get errors with paths back. XSD adds annotations to that result, DTD adds IDs, the other two add nothing. Schematron and XSD assertions both run XPath through SA-09's trait.
+
 ## Slice first
 
 Following decision 28, the first goal is a thin end-to-end slice before any package widens: the QT3 `atomic` environment works. `docs/atomic.xsd` is a small schema with one element per built-in type; the slice parses it (SA-01, only what it uses), validates `docs/atomic.xml` (SA-03, sequences and simple content only), gives the tree typed values (SA-04) and loads the environment in the runner (SA-07). The 201 QT3 tests on the `atomic` and `atomic-xq` environments then run on typed data. Every slice part is a normal pull request in its own package; an agent marks it "schema slice" in the title.
 
 ## Packages
 
-### SA-00 XSD test suite harness
+### SA-00 Test suite harnesses
 - **Crate:** `urdr-xml-validate` (tests only), `scripts/`.
-- **Do:** `scripts/fetch-xsdtests.sh` downloads `w3c/xsdtests` at a pinned commit into `testdata/xsdtests/` (ignored by git), like `scripts/fetch-xmlconf.sh`; a test harness in `crates/urdr-xml-validate/tests/xsdtests.rs` reads `suite.xml`, runs schema and instance tests for XSD 1.1 (and the cases marked for both versions), and prints a report per contributor and test group; a CI job runs it and uploads the report. The report is the measure for SA-01 to SA-03.
-- **Done when:** the harness runs the whole suite against the empty validator in CI and reports every case as failed or not applicable, in under five minutes on a CI runner.
+- **Do:** fetch scripts like `scripts/fetch-xmlconf.sh` that download each suite at a pinned commit into `testdata/` (ignored by git): `w3c/xsdtests`, the RELAX NG `spectest.xml`, the Schematron conformance suite if a pinned copy is reachable from CI, and a pinned TEI P5 release of `tei_all`; harnesses in `crates/urdr-xml-validate/tests/` that run each suite, plus the validity tests of the XML conformance suite, and print a report per suite and test group; a CI job runs them and uploads the reports. XSD cases run for version 1.1 and for both versions. The reports are the measure for SA-01 to SA-03 and SA-10 to SA-12. Can land one suite per pull request, XSD first.
+- **Done when:** every harness runs its whole suite against the empty validator in CI and reports every case as failed or not applicable, all suites together in under five minutes on a CI runner.
 - **Must not:** edit, filter or special-case the suite's test cases; any case left out is left out by a rule in the harness that the report states.
 
 ### SA-01 Schema documents to components
@@ -114,10 +144,10 @@ Following decision 28, the first goal is a thin end-to-end slice before any pack
 - **Done when:** every environment in the catalog that loads a schema loads without error, and its sources validate as the catalog says.
 - **Must not:** change the catalog, the holdout split or the grading of any test.
 
-### SA-08 Schemas in the database
-- **Crates:** `urdr-catalog`, `urdr-engine`. **Depends on:** SA-06, SA-D2, SA-D3. **Review** if it changes permissions.
-- **Do:** store schema documents in a database and register them by target namespace (SA-D3); the engine's schema resolver for queries; a collection option that checks documents on store (strict, lax or off), with the errors returned to the caller and the document rejected when invalid; the operations in the engine API, then on the protocol, the HTTP API and the shell in follow-up pull requests in their own lanes.
-- **Done when:** a scenario test through the TypeScript client stores a schema, sets a collection to strict, has an invalid document rejected with its errors and a valid one accepted, and runs `import schema` with `validate { doc(...) }` getting typed values back; stored documents still round-trip exactly (invariant 21).
+### SA-08 Schemas in the database and from the web
+- **Crates:** `urdr-catalog`, `urdr-engine`, `urdr-security`. **Depends on:** SA-06, SA-D3. **Review:** it adds the list of schema sites to `urdr-security`.
+- **Do:** store schema documents of every language in a database and register them by target namespace or name; find schemas through every kind of location hint: `xsi:schemaLocation`, `xsi:noNamespaceSchemaLocation`, `xml-model` processing instructions (as TEI documents use them) and DOCTYPE system identifiers, with relative hints resolved against the document's URI inside the database; fetch schemas from the web as SA-D3 decides, keep the copy in the database and reuse it until an admin refreshes it, with size and time limits and no addresses inside the server's own network; the admin's list of sites in `urdr.toml` (`[schemas] hosts`, `--allow-schema-host`), separate from the query sandbox's `hosts` and needing no `network` grant, and shell and API commands to list and refresh the cached copies; the engine's schema resolver for queries and validators; a collection option that checks documents on store against a registered schema of any language (strict, lax or off), with the errors returned to the caller and the document rejected when invalid; the operations in the engine API, then on the protocol, the HTTP API and the shell in follow-up pull requests in their own lanes.
+- **Done when:** a scenario test through the TypeScript client stores a schema, sets a collection to strict, has an invalid document rejected with its errors and a valid one accepted, and runs `import schema` with `validate { doc(...) }` getting typed values back; a second scenario validates the TEI fixture against `tei_all.rng` named by its location hint, served by a local test web server and fetched only once; a schema on a site the admin has not listed is refused with `urdr:PERM0001`; stored documents still round-trip exactly (invariant 21).
 
 ### SA-09 XPath in schemas: assertions and type alternatives
 - **Crates:** `urdr-xml-validate` (the trait), `urdr-xq-exec` (its implementation). **Depends on:** SA-01 for the trait, SA-03 and SA-04 for running assertions on typed subtrees.
@@ -125,6 +155,35 @@ Following decision 28, the first goal is a thin end-to-end slice before any pack
 - **Done when:** 85% or more of the W3C suite's assertion and type alternative cases give the expected verdict; a property test shows that an assertion's result does not depend on anything outside the element's subtree.
 - **Must not:** make `urdr-xml-validate` depend on any layer 5 crate.
 
+### SA-10 DTD validation
+- **Crates:** `urdr-xml-parse` (keep element declarations, which the parser reads and drops today), `urdr-xml-validate` (module `dtd`). **Depends on:** SA-00.
+- **Do:** the validity constraints of XML 1.0: element content models (with the same counter automata as SA-01), mixed content, attribute types, required and fixed attributes, defaults, ID uniqueness and IDREF targets, notations, the standalone declaration; external subsets loaded only through the caller's resolver (invariant 16); DTD-declared ID and IDREF attributes reported as is-id and is-idrefs, so `fn:id` finds them without XSD (through SA-04).
+- **Done when:** 95% or more of the XML conformance suite's valid and invalid documents get the expected verdict; well-formedness results of `urdr-xml-parse` do not change.
+
+### SA-11 RELAX NG
+- **Crate:** `urdr-xml-validate` (module `rng`). **Depends on:** SA-00; SA-02 for the XSD datatype library.
+- **Do:** RELAX NG in XML syntax and compact syntax (TEI publishes both); `include`, `externalRef` and `parentRef` through the resolver; the simplification of section 4 of the specification; the schema restrictions of section 7; matching by derivatives (the algorithm James Clark describes), with memoised patterns so large schemas such as `tei_all` stay fast; the built-in datatype library and the XSD datatype library with its facets. Annotations such as `a:defaultValue` are kept, not applied.
+- **Done when:** 95% or more of `spectest.xml` gives the expected verdict; `tei_all.rng` and `tei_all.rnc` load and validate the TEI fixture with the same verdict and errors; validating the TEI fixture takes under 100 ms after the schema is loaded.
+
+### SA-12 Schematron
+- **Crate:** `urdr-xml-validate` (module `schematron`). **Depends on:** SA-00, SA-09 (the XPath trait).
+- **Do:** ISO Schematron (2020 edition): patterns, rules, `assert` and `report`, `let` at every level, phases, abstract patterns and abstract rules, `include` and `extends`, diagnostics, properties, `value-of` and `name`; query bindings `xpath2`, `xpath3`, `xpath31`, `xslt2` and `xslt3`, all on SA-09's trait; the XSLT-only parts as SA-D8 decides; results as SVRL.
+- **Done when:** 90% or more of the conformance suite (or of the golden tests, if the suite cannot be pinned) passes; TEI's Schematron rules from `tei_all` run on the TEI fixture and give the same SVRL as a reference processor (the ISO skeleton or SchXslt on Saxon), recorded once as a golden file.
+
+### SA-13 Validation in queries for RELAX NG, Schematron and DTD
+- **Crates:** `urdr-xq-functions`, `urdr-engine`. **Depends on:** SA-08, SA-10 to SA-12, SA-D7.
+- **Do:** the query functions SA-D7 decides, with schemas given by name, URI or as nodes; reports as XML that can be returned as JSON (decision `xml-to-json`); documentation in `docs/query/`.
+- **Done when:** golden tests for each function and language pass; the TEI scenario of SA-08 also runs from a query.
+
+### SA-14 Static typing
+- **Crates:** `urdr-xq-analyze`, `urdr-xq-syntax` (the switch, if SA-D6 needs syntax). **Depends on:** SA-05.
+- **Do:** the static type of every expression, with schema types from SA-05; the static type errors of the `staticTyping` feature (`XPTY0004`, `XPST0005` and the others QT3 expects); switched on as SA-D6 decides; the feature reported in the handshake. With static typing off, nothing changes for any query (invariant 11).
+- **Done when:** 85% or more of the 75 `staticTyping` QT3 tests pass on the visible set, with the holdout within 3 points; no other QT3 result changes; every query in the dictionary workload compiles with static typing on, or the report lists why not.
+
 ## Order
 
-SA-00 first. SA-01, SA-02 and SA-04 then run in parallel; SA-03 needs SA-01 and SA-02; SA-07 needs SA-03 and SA-04; SA-05 can start once SA-01 and SA-02 give a component model; SA-09 starts with its trait as soon as SA-01 exists and runs alongside SA-05 and SA-06, which close the QT3 part; SA-08 comes last. The slice above cuts across SA-01, SA-03, SA-04 and SA-07 and comes before each widens.
+Three lanes run side by side once SA-00 has its XSD harness:
+
+- **Typed queries:** SA-01, SA-02 and SA-04 in parallel; SA-03 needs SA-01 and SA-02; SA-07 needs SA-03 and SA-04; SA-05 can start once SA-01 and SA-02 give a component model; SA-09 starts with its trait as soon as SA-01 exists; SA-06 closes the QT3 part; SA-14 follows SA-05. The slice above cuts across SA-01, SA-03, SA-04 and SA-07 and comes before each widens.
+- **Other validators:** SA-10 and SA-11 can start at once; SA-12 starts when SA-09's trait exists.
+- **Database:** SA-08 once SA-D3 is decided and SA-06 is in, then SA-13.
