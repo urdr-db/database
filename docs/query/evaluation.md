@@ -948,4 +948,7 @@ code points until collations land (P1-06).
 Errors carry W3C codes and the source span of the expression that raised
 them (`XPDY0002` absent context item, `XPTY0019` and `XPTY0020` for
 non-nodes in paths, `XPTY0004` for incomparable values, `FORG0006` for
-an undefined effective boolean value, and so on).
+an undefined effective boolean value, and so on). A last path step that
+returns both nodes and other items raises `XPTY0018`, unless the path is
+itself the left side of another `/`: then it raises `XPTY0019`, the error
+that `/` would raise for those items anyway.

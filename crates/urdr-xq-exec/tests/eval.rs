@@ -102,6 +102,11 @@ fn errors() {
     assert_eq!(code("(1, 2)/a", d.clone()), "err:XPTY0019");
     assert_eq!(code("//a[b eq 'x']", d.clone()), "err:XPTY0004");
     assert_eq!(code("//a[(1, 2) = 'x']", d.clone()), "err:XPTY0004");
+    // A last step that mixes nodes and other items is XPTY0018, but on the
+    // left of another `/` it is the non-nodes there that are the error.
+    let mixed = "/a/b/(if (position() eq 1) then 1 else .)";
+    assert_eq!(code(mixed, d.clone()), "err:XPTY0018");
+    assert_eq!(code(&format!("{mixed}/c"), d.clone()), "err:XPTY0019");
     // `/` needs a document node at the root.
     let tree = parse_tree(b"<x y='1'/>", ParseOptions::default()).unwrap();
     let x = tree.root_handle().children().next().unwrap();

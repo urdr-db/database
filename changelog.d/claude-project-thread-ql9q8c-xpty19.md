@@ -1,0 +1,1 @@
+- `urdr-xq-exec`: a path step that mixes nodes and other items on the left of another `/` raises `XPTY0019` rather than `XPTY0018` (P1-05).
