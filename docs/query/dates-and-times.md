@@ -91,6 +91,11 @@ Unicode digit family (`01`, `#,##0`, `١`), `a`/`A` letters, `i`/`I` Roman
 numerals, `w`/`W`/`Ww` words, `n`/`N`/`Nn` names, `o` for ordinals, and
 a width such as `,3-3`.
 
+`fn:format-integer` spells numbers in English, German, French and Italian
+(`format-integer(2, 'Ww;o', 'fr')` is `Deuxième`); another language falls
+back to English. The token `一` writes Japanese kanji numerals (二千二十五),
+up to 10^16, after which it falls back to digits.
+
 Names come in English, Czech and German (decision `format-date-languages`);
 another language falls back to English and the result starts with
 `[Language: en]`. Only the Gregorian calendar is offered: `AD` and `ISO`

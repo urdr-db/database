@@ -26,6 +26,7 @@ pub use json::{Fallback, parse_json};
 pub use json_xml::{FN_NAMESPACE, json_to_xml, xml_to_json};
 mod maps;
 mod nodes;
+mod number_words;
 mod numeric;
 mod parse;
 mod picture;
