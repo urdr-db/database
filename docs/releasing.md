@@ -39,4 +39,8 @@ Start **Release** by hand from the Actions tab. Every job runs, and the archives
 
    The first publish needs the `urdr` organisation on npmjs.com, which owns the `@urdr` scope. `package.json` sets public access, so scoped publishing needs no `--access` flag.
 
+## Image-only release
+
+To publish only the Docker image, push an `image-v` tag instead of a `v` tag, after step 1 above: `git tag image-v0.1.0 && git push origin image-v0.1.0`. The workflow then runs the Linux tests, builds only the Linux binary, tests the image with the slice 1 scenario and pushes it to GHCR as `VERSION` (and `latest`, unless the version has a hyphen). It uses no macOS or Windows runners and makes no GitHub release, so there are no archives, npm package or Studio zip to publish. The version must still match `Cargo.toml` and `package.json`. A later full release of the same version can be made by pushing `vVERSION` on the same commit; it pushes the same image tag again.
+
 The first GHCR push creates a private package. To let anyone pull the image, set its visibility to public once under the package's settings on GitHub.
