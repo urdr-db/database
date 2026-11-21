@@ -24,7 +24,19 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
 - named and anonymous simple types (SA-02): restrictions with every facet
   but `xs:assertion`, lists and unions, `final` and `finalDefault`;
 - named and anonymous complex types with `xs:sequence`, `xs:choice` and
-  `xs:all` (nested), `mixed`, and simple content extending a simple type;
+  `xs:all` (nested), `mixed` and `final`. A particle with
+  `maxOccurs="0"` is no particle at all, as XSD 1.1 says;
+- complex types derived from other types (SA-01): `xs:complexContent`
+  extending or restricting a complex type, and `xs:simpleContent`
+  extending a simple type or a type with simple content, or restricting a
+  type with simple content (with facets, and an inline simple type) or
+  with mixed content that may be empty. An extension's content is its
+  base's followed by its own (an all group extending an all group makes
+  one all group), with its base's attributes and the union of the
+  attribute wildcards (`cos-ct-extends`); a restriction keeps the base's
+  attributes it neither declares again nor prohibits. A base may contain
+  an element of the type derived from it: that type gets its content
+  once its base has one;
 - named model groups (`xs:group`) and attribute groups
   (`xs:attributeGroup`), and references to them. A group may hold an
   element whose type refers to the group again, but not a reference to
@@ -78,11 +90,12 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   `vc:typeAvailable`, `vc:typeUnavailable`, `vc:facetAvailable`,
   `vc:facetUnavailable`), as an XSD 1.1 processor.
 
-Abstract complex types are read too. Everything else (`xs:assertion`,
-restrictions of `xs:NOTATION`, `xs:redefine` and `xs:override`,
-`xs:complexContent`, substitution groups, abstract elements, `targetNamespace` on local declarations,
-assertions, identity constraints and the rest) gives `SchemaErrorKind::Unsupported`, never a schema that
-silently leaves it out. A schema that breaks a rule the reader checks gives
+Abstract complex types and the `block` of element declarations are read
+too. Everything else (`xs:assertion`, restrictions of `xs:NOTATION`,
+`xs:redefine` and `xs:override`, open content, substitution groups,
+abstract elements, `targetNamespace` on local declarations, assertions,
+identity constraints and the rest) gives `SchemaErrorKind::Unsupported`,
+never a schema that silently leaves it out. A schema that breaks a rule the reader checks gives
 `SchemaErrorKind::Invalid` with the name of the constraint, as the
 specification writes it (for example `src-resolve` or
 `p-props-correct.2.1`).
@@ -101,6 +114,23 @@ other than the document's target, XSD or XSI namespace needs an
 `xs:import` of that namespace in the same document (`src-resolve.4.2`).
 Global components are built in document order, so a schema with several
 problems always reports the same one.
+
+A complex type's restriction is checked against its base type
+(`derivation-ok-restriction`): an attribute it declares again stays
+required if it was, keeps a fixed value and has a type derived from the
+base's; any other attribute needs the base's attribute wildcard; its own
+wildcard allows no more than the base's, and checks as strictly; empty or
+simple content restricts content that may be empty. A content model
+restricts another when every sequence of children it allows, the other
+allows too, as XSD 1.1 defines it (§3.4.6.4), and each child an element
+particle matches is matched in the base by a wildcard or by an element
+particle whose declaration it restricts: not nillable unless that one is,
+the same fixed value, at least the same `block`, a type derived from that
+one's by restriction. A wildcard cannot restrict an element particle,
+and keeps a `processContents` at least as strict. The reader checks this
+by exploring the two models' automata side by side (an all group's state
+is how often each of its particles matched); models of more than 5,000
+states are reported unsupported for it.
 
 A simple type's restriction is checked against its base type (XSD 1.1
 Part 2, section 4.3): each facet must apply to the base type's variety and
@@ -144,8 +174,9 @@ What it checks so far:
   element and its descendants get `xs:anyType`, attributes stay untyped).
   An element a wildcard matches whose global declaration's type is not
   derived from that of an element particle with the same name in the
-  content model is invalid (`cvc-complex-type.5`, the dynamic Element
-  Declarations Consistent check). Schema location hints are not followed,
+  content model, or in the models of the types it restricts, is invalid
+  (`cvc-complex-type.5`, the dynamic Element Declarations Consistent
+  check). Schema location hints are not followed,
   so in a document that has them, an element or attribute a `strict` or
   `lax` wildcard matches without a declaration is reported unsupported:
   a hinted schema might declare it;

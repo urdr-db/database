@@ -281,6 +281,32 @@ fn model(node: &NodeHandle, scope: Scope) -> Option<(Vec<&'static str>, Vec<Slot
                 Slot(&["assert"], 0, None),
             ];
         }
+        "restriction" if parent_is(node, "simpleContent") => {
+            attributes = vec!["id", "base"];
+            slots = vec![
+                ANNOTATION,
+                Slot(&["simpleType"], 0, Some(1)),
+                Slot(FACETS, 0, None),
+                Slot(&["attribute", "attributeGroup"], 0, None),
+                Slot(&["anyAttribute"], 0, Some(1)),
+                Slot(&["assert"], 0, None),
+            ];
+        }
+        "complexContent" => {
+            attributes = vec!["id", "mixed"];
+            slots = vec![ANNOTATION, Slot(&["restriction", "extension"], 1, Some(1))];
+        }
+        "restriction" | "extension" if parent_is(node, "complexContent") => {
+            attributes = vec!["id", "base"];
+            slots = vec![
+                ANNOTATION,
+                Slot(&["openContent"], 0, Some(1)),
+                Slot(&["group", "all", "choice", "sequence"], 0, Some(1)),
+                Slot(&["attribute", "attributeGroup"], 0, None),
+                Slot(&["anyAttribute"], 0, Some(1)),
+                Slot(&["assert"], 0, None),
+            ];
+        }
         "simpleType" => {
             attributes = if scope == Scope::Global {
                 vec!["id", "name", "final"]

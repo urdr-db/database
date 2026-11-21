@@ -550,3 +550,62 @@ fn defaults_fill_in_and_fixed_values_must_match() {
     assert!(!check(r#"<root v="4"/>"#));
     assert!(!check(r#"<root><f>2</f></root>"#));
 }
+
+#[test]
+fn derived_complex_types_validate_their_whole_content() {
+    let schema = schema(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+             <xs:complexType name="person">
+               <xs:sequence><xs:element name="name" type="xs:string"/></xs:sequence>
+               <xs:attribute name="id" type="xs:int" use="required"/>
+             </xs:complexType>
+             <xs:complexType name="employee">
+               <xs:complexContent>
+                 <xs:extension base="person">
+                   <xs:sequence><xs:element name="salary" type="xs:decimal"/></xs:sequence>
+                   <xs:attribute name="grade" type="xs:int" default="1"/>
+                 </xs:extension>
+               </xs:complexContent>
+             </xs:complexType>
+             <xs:complexType name="price">
+               <xs:simpleContent>
+                 <xs:extension base="xs:decimal"><xs:attribute name="currency"/></xs:extension>
+               </xs:simpleContent>
+             </xs:complexType>
+             <xs:complexType name="small-price">
+               <xs:simpleContent>
+                 <xs:restriction base="price"><xs:maxInclusive value="10"/></xs:restriction>
+               </xs:simpleContent>
+             </xs:complexType>
+             <xs:element name="employee" type="employee"/>
+             <xs:element name="small" type="small-price"/>
+           </xs:schema>"#,
+    );
+    let check = |text: &str| xsd::validate(&schema, &doc(text)).is_ok();
+    // The base's content comes first, then the extension's; the base's
+    // attributes still apply.
+    assert!(check(
+        r#"<employee id="1"><name>A</name><salary>10</salary></employee>"#
+    ));
+    assert!(!check(
+        r#"<employee id="1"><salary>10</salary><name>A</name></employee>"#
+    ));
+    assert!(!check(
+        r#"<employee><name>A</name><salary>10</salary></employee>"#
+    ));
+    let typed = xsd::validate(
+        &schema,
+        &doc(r#"<employee id="1"><name>A</name><salary>10</salary></employee>"#),
+    )
+    .unwrap();
+    let e = element(&typed, "employee");
+    let Some(TypeAnnotation::Schema(t)) = e.type_annotation() else {
+        panic!("a schema type expected")
+    };
+    assert_eq!(t.name().unwrap().local_name(), "employee");
+    assert_eq!(t.base().name().unwrap().local_name(), "person");
+    assert_eq!(attribute(&e, "grade").string_value(), "1");
+    // A restriction's facet applies to the simple content.
+    assert!(check(r#"<small currency="EUR">9.5</small>"#));
+    assert!(!check(r#"<small>11</small>"#));
+}

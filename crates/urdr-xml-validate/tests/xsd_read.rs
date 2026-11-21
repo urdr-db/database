@@ -249,7 +249,7 @@ fn constructs_not_read_yet_are_reported_not_ignored() {
              <xs:assertion test="$value gt 0"/>
            </xs:restriction></xs:simpleType>"#,
         r#"<xs:element name="a" substitutionGroup="b"/><xs:element name="b"/>"#,
-        r#"<xs:complexType name="t"><xs:complexContent><xs:extension base="xs:anyType"/></xs:complexContent></xs:complexType>"#,
+        r#"<xs:complexType name="t"><xs:openContent><xs:any/></xs:openContent><xs:sequence/></xs:complexType>"#,
         r#"<xs:complexType name="t"><xs:sequence>
              <xs:element name="a" maxOccurs="99999999999999"/>
            </xs:sequence></xs:complexType>"#,
@@ -875,4 +875,302 @@ fn default_and_fixed_values_are_checked_against_their_type() {
             "{body}"
         );
     }
+}
+
+#[test]
+fn complex_types_derive_from_complex_types() {
+    let xs = |body: &str| {
+        format!(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:t" xmlns:t="urn:t">{body}</xs:schema>"#
+        )
+    };
+    let schema = load(&[&xs(r#"
+        <xs:complexType name="base">
+          <xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence>
+          <xs:attribute name="x" type="xs:int"/>
+          <xs:anyAttribute namespace="urn:a"/>
+        </xs:complexType>
+        <xs:complexType name="more">
+          <xs:complexContent>
+            <xs:extension base="t:base">
+              <xs:sequence><xs:element name="b" type="xs:int"/></xs:sequence>
+              <xs:attribute name="y" type="xs:int"/>
+              <xs:anyAttribute namespace="urn:b"/>
+            </xs:extension>
+          </xs:complexContent>
+        </xs:complexType>
+        <xs:complexType name="less">
+          <xs:complexContent>
+            <xs:restriction base="t:more">
+              <xs:sequence>
+                <xs:sequence><xs:element name="a" type="xs:token"/></xs:sequence>
+                <xs:sequence><xs:element name="b" type="xs:byte"/></xs:sequence>
+              </xs:sequence>
+              <xs:attribute name="y" use="prohibited"/>
+            </xs:restriction>
+          </xs:complexContent>
+        </xs:complexType>
+        <xs:complexType name="price">
+          <xs:simpleContent>
+            <xs:extension base="xs:decimal"><xs:attribute name="currency"/></xs:extension>
+          </xs:simpleContent>
+        </xs:complexType>
+        <xs:complexType name="small-price">
+          <xs:simpleContent>
+            <xs:restriction base="t:price"><xs:maxInclusive value="10"/></xs:restriction>
+          </xs:simpleContent>
+        </xs:complexType>
+        <!-- A base that contains an element of the type derived from it. -->
+        <xs:complexType name="node">
+          <xs:sequence><xs:element name="child" type="t:leaf" minOccurs="0"/></xs:sequence>
+        </xs:complexType>
+        <xs:complexType name="leaf">
+          <xs:complexContent><xs:extension base="t:node"/></xs:complexContent>
+        </xs:complexType>"#)])
+    .unwrap();
+    let named = |n: &str| schema.type_named("urn:t", n).unwrap();
+    let attribute_names = |t: &xsd::ComplexType| -> Vec<String> {
+        t.attributes
+            .iter()
+            .map(|u| schema.attribute_decl(u.declaration).name.1.to_string())
+            .collect()
+    };
+    // An extension: the base's content, then its own, in a sequence; the
+    // base's attributes and its own; the wildcards' union.
+    let more = complex(&schema, named("more"));
+    assert_eq!(more.base, named("base"));
+    assert_eq!(more.derivation, xsd::Derivation::Extension);
+    let Content::Elements { particle, .. } = &more.content else {
+        panic!("element content expected")
+    };
+    let Term::Sequence(parts) = &particle.term else {
+        panic!("a sequence expected")
+    };
+    assert_eq!(parts.len(), 2);
+    assert_eq!(attribute_names(more), ["x", "y"]);
+    assert_eq!(
+        more.attribute_wildcard.as_ref().unwrap().namespaces,
+        Namespaces::Only(vec!["urn:b".into(), "urn:a".into()])
+    );
+    // A restriction keeps the base's attributes it does not prohibit and
+    // only its own wildcard.
+    let less = complex(&schema, named("less"));
+    assert_eq!(less.derivation, xsd::Derivation::Restriction);
+    assert_eq!(attribute_names(less), ["x"]);
+    assert!(less.attribute_wildcard.is_none());
+    // Simple content restricted with a facet: a new simple type derived
+    // from the base's.
+    let small = complex(&schema, named("small-price"));
+    let Content::Simple(t) = small.content else {
+        panic!("simple content expected")
+    };
+    assert_ne!(t, TypeRef::Builtin(AtomicType::Decimal));
+    assert!(
+        schema
+            .annotation(t)
+            .derives_from(&TypeAnnotation::Atomic(AtomicType::Decimal))
+    );
+    assert_eq!(attribute_names(small), ["currency"]);
+    // The derived type got its base's content although the base needed it
+    // first.
+    assert!(matches!(
+        complex(&schema, named("leaf")).content,
+        Content::Elements { .. }
+    ));
+    // Types may refer to each other in any order: here `t` needs `u`,
+    // whose base `w` needs `u` too.
+    let schema = load(&[&xs(r#"
+        <xs:complexType name="t"><xs:sequence><xs:element name="a" type="t:u"/></xs:sequence></xs:complexType>
+        <xs:complexType name="u"><xs:complexContent><xs:extension base="t:w">
+          <xs:attribute name="x"/>
+        </xs:extension></xs:complexContent></xs:complexType>
+        <xs:complexType name="w"><xs:sequence><xs:element name="b" type="t:u" minOccurs="0"/></xs:sequence></xs:complexType>"#)])
+    .unwrap();
+    let u = complex(&schema, schema.type_named("urn:t", "u").unwrap());
+    assert!(matches!(u.content, Content::Elements { .. }));
+    assert_eq!(u.attributes.len(), 1);
+
+    let cases = [
+        (
+            r#"<xs:complexType name="u"><xs:complexContent><xs:extension base="xs:int"/></xs:complexContent></xs:complexType>"#,
+            "src-ct.1",
+        ),
+        (
+            r#"<xs:complexType name="b" final="extension"/>
+               <xs:complexType name="u"><xs:complexContent><xs:extension base="t:b"/></xs:complexContent></xs:complexType>"#,
+            "cos-ct-extends.1.1",
+        ),
+        (
+            r#"<xs:complexType name="b" mixed="true"><xs:sequence><xs:element name="a"/></xs:sequence></xs:complexType>
+               <xs:complexType name="u"><xs:complexContent><xs:extension base="t:b">
+                 <xs:sequence><xs:element name="c"/></xs:sequence>
+               </xs:extension></xs:complexContent></xs:complexType>"#,
+            "cos-ct-extends.1.4.3.2.2.1",
+        ),
+        (
+            r#"<xs:complexType name="b"><xs:all><xs:element name="a"/></xs:all></xs:complexType>
+               <xs:complexType name="u"><xs:complexContent><xs:extension base="t:b">
+                 <xs:sequence><xs:element name="c"/></xs:sequence>
+               </xs:extension></xs:complexContent></xs:complexType>"#,
+            "cos-all-limited.1.2",
+        ),
+        (
+            r#"<xs:complexType name="u"><xs:simpleContent><xs:restriction base="xs:int"/></xs:simpleContent></xs:complexType>"#,
+            "src-ct.2.1",
+        ),
+        (
+            r#"<xs:complexType name="b"><xs:sequence><xs:element name="a"/></xs:sequence></xs:complexType>
+               <xs:complexType name="u"><xs:complexContent><xs:restriction base="t:b">
+                 <xs:sequence><xs:element name="a"/><xs:element name="c"/></xs:sequence>
+               </xs:restriction></xs:complexContent></xs:complexType>"#,
+            "derivation-ok-restriction.5.4.2",
+        ),
+        (
+            r#"<xs:complexType name="b"><xs:sequence><xs:element name="a" type="xs:int"/></xs:sequence></xs:complexType>
+               <xs:complexType name="u"><xs:complexContent><xs:restriction base="t:b">
+                 <xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence>
+               </xs:restriction></xs:complexContent></xs:complexType>"#,
+            "derivation-ok-restriction.5.4.2",
+        ),
+        (
+            r#"<xs:complexType name="b"><xs:sequence><xs:element name="a"/></xs:sequence></xs:complexType>
+               <xs:complexType name="u"><xs:complexContent><xs:restriction base="t:b"/></xs:complexContent></xs:complexType>"#,
+            "derivation-ok-restriction.5",
+        ),
+        (
+            r#"<xs:complexType name="b"><xs:attribute name="x" use="required"/></xs:complexType>
+               <xs:complexType name="u"><xs:complexContent><xs:restriction base="t:b">
+                 <xs:attribute name="x"/>
+               </xs:restriction></xs:complexContent></xs:complexType>"#,
+            "derivation-ok-restriction.2.1.1",
+        ),
+        (
+            r#"<xs:complexType name="b"/>
+               <xs:complexType name="u"><xs:complexContent><xs:restriction base="t:b">
+                 <xs:attribute name="x"/>
+               </xs:restriction></xs:complexContent></xs:complexType>"#,
+            "derivation-ok-restriction.2.2",
+        ),
+        (
+            r#"<xs:complexType name="b"><xs:attribute name="x" use="required"/></xs:complexType>
+               <xs:complexType name="u"><xs:complexContent><xs:restriction base="t:b">
+                 <xs:attribute name="x" use="prohibited"/>
+               </xs:restriction></xs:complexContent></xs:complexType>"#,
+            "derivation-ok-restriction.3",
+        ),
+        (
+            r#"<xs:complexType name="b"><xs:anyAttribute namespace="urn:a"/></xs:complexType>
+               <xs:complexType name="u"><xs:complexContent><xs:restriction base="t:b">
+                 <xs:anyAttribute/>
+               </xs:restriction></xs:complexContent></xs:complexType>"#,
+            "derivation-ok-restriction.4.2",
+        ),
+        (
+            r#"<xs:complexType name="a"><xs:complexContent><xs:restriction base="t:b"/></xs:complexContent></xs:complexType>
+               <xs:complexType name="b"><xs:complexContent><xs:restriction base="t:a"/></xs:complexContent></xs:complexType>"#,
+            "ct-props-correct.3",
+        ),
+    ];
+    for (body, constraint) in cases {
+        assert_eq!(
+            load(&[&xs(body)]).unwrap_err().kind,
+            SchemaErrorKind::Invalid(constraint),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn restrictions_are_checked_by_what_they_allow() {
+    let xs = |body: &str| {
+        format!(
+            r##"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:t" xmlns:t="urn:t">{body}</xs:schema>"##
+        )
+    };
+    let restriction = |base: &str, derived: &str| {
+        load(&[&xs(&format!(
+            r##"<xs:complexType name="b">{base}</xs:complexType>
+               <xs:complexType name="r"><xs:complexContent><xs:restriction base="t:b">{derived}</xs:restriction></xs:complexContent></xs:complexType>"##
+        ))])
+        .map(|_| ())
+        .map_err(|e| e.kind)
+    };
+    let invalid = Err(SchemaErrorKind::Invalid("derivation-ok-restriction.5.4.2"));
+    // Fewer occurrences, one branch of a choice, a wildcard narrowed to an
+    // element or to fewer namespaces: each allows less.
+    assert_eq!(
+        restriction(
+            r##"<xs:sequence><xs:element name="a" maxOccurs="5"/></xs:sequence>"##,
+            r##"<xs:sequence><xs:element name="a" minOccurs="2" maxOccurs="3"/></xs:sequence>"##
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        restriction(
+            r##"<xs:choice><xs:element name="a"/><xs:element name="b"/></xs:choice>"##,
+            r##"<xs:sequence><xs:element name="b"/></xs:sequence>"##
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        restriction(
+            r###"<xs:sequence><xs:any namespace="##any" processContents="lax" maxOccurs="unbounded"/></xs:sequence>"###,
+            r##"<xs:sequence><xs:element name="a"/><xs:any namespace="urn:x" processContents="strict"/></xs:sequence>"##
+        ),
+        Ok(())
+    );
+    // More occurrences, an element the base does not have, a wildcard for
+    // an element, a weaker processContents: each allows more.
+    assert_eq!(
+        restriction(
+            r##"<xs:sequence><xs:element name="a" maxOccurs="2"/></xs:sequence>"##,
+            r##"<xs:sequence><xs:element name="a" maxOccurs="3"/></xs:sequence>"##
+        ),
+        invalid
+    );
+    assert_eq!(
+        restriction(
+            r##"<xs:sequence><xs:element name="a"/></xs:sequence>"##,
+            r###"<xs:sequence><xs:any namespace="##local"/></xs:sequence>"###
+        ),
+        invalid
+    );
+    assert_eq!(
+        restriction(
+            r##"<xs:sequence><xs:any processContents="strict"/></xs:sequence>"##,
+            r##"<xs:sequence><xs:any processContents="lax"/></xs:sequence>"##
+        ),
+        invalid
+    );
+    // All groups: by what they allow too, in any order.
+    assert_eq!(
+        restriction(
+            r##"<xs:all><xs:element name="a" minOccurs="0"/><xs:element name="b"/></xs:all>"##,
+            r##"<xs:all><xs:element name="b"/></xs:all>"##
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        restriction(
+            r##"<xs:all><xs:element name="a" minOccurs="0"/><xs:element name="b"/></xs:all>"##,
+            r##"<xs:all><xs:element name="a"/></xs:all>"##
+        ),
+        invalid
+    );
+    // A nillable element, or one that blocks less, does not restrict one
+    // that is not nillable or blocks more.
+    assert_eq!(
+        restriction(
+            r##"<xs:sequence><xs:element name="a"/></xs:sequence>"##,
+            r##"<xs:sequence><xs:element name="a" nillable="true"/></xs:sequence>"##
+        ),
+        invalid
+    );
+    assert_eq!(
+        restriction(
+            r##"<xs:sequence><xs:element name="a" block="#all"/></xs:sequence>"##,
+            r##"<xs:sequence><xs:element name="a" block="extension"/></xs:sequence>"##
+        ),
+        invalid
+    );
 }
