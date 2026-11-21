@@ -154,11 +154,8 @@ pub fn parse_avt(
         file: pos.file,
         offset: pos.offset.saturating_add(u32::try_from(offset).unwrap_or(u32::MAX)),
     };
-    let avt_error = |message: &str| {
-        (
-            XsltError::new("XTSE0350", message.to_owned()),
-            Span::default(),
-        )
+    let avt_error = |code: &str, message: &str| {
+        (XsltError::new(code, message.to_owned()), Span::default())
     };
     while i < bytes.len() {
         match bytes[i] {
@@ -170,10 +167,17 @@ pub fn parse_avt(
                 text.push('}');
                 i += 2;
             }
-            b'}' => return Err(avt_error("a '}' in an attribute value template must be doubled")),
+            b'}' => {
+                return Err(avt_error(
+                    "XTSE0370",
+                    "a '}' in an attribute value template must be doubled",
+                ));
+            }
             b'{' => {
                 let end = expression_end(value, i + 1)
-                    .ok_or_else(|| avt_error("an attribute value template has an unclosed '{'"))?;
+                    .ok_or_else(|| {
+                    avt_error("XTSE0350", "an attribute value template has an unclosed '{'")
+                })?;
                 if !text.is_empty() {
                     parts.push(AvtPart::Text(std::mem::take(&mut text)));
                 }
@@ -198,16 +202,26 @@ pub fn parse_avt(
     Ok(parts)
 }
 
-/// Whether an expression text holds nothing but whitespace and comments.
+/// Whether an expression text holds nothing but whitespace and comments
+/// (which nest).
 fn inner_is_empty(s: &str) -> bool {
-    let mut rest = s.trim();
-    while let Some(r) = rest.strip_prefix("(:") {
-        match r.find(":)") {
-            Some(end) => rest = r[end + 2..].trim(),
-            None => return false,
+    let b = s.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'(' && b.get(i + 1) == Some(&b':') {
+            depth += 1;
+            i += 2;
+        } else if depth > 0 && b[i] == b':' && b.get(i + 1) == Some(&b')') {
+            depth -= 1;
+            i += 2;
+        } else if depth > 0 || b[i].is_ascii_whitespace() {
+            i += 1;
+        } else {
+            return false;
         }
     }
-    rest.is_empty()
+    depth == 0
 }
 
 /// Where the expression starting at `start` ends: the offset of its

@@ -72,6 +72,27 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Reads the external entities and DTD of a stylesheet module through
+/// the module loader, so they come from where its modules come from.
+struct EntityLoader<'a> {
+    loader: &'a dyn ModuleLoader,
+}
+
+impl urdr_xml_parse::EntityResolver for EntityLoader<'_> {
+    fn resolve(
+        &self,
+        _public_id: Option<&str>,
+        system_id: &str,
+        base: Option<&str>,
+    ) -> std::io::Result<(Box<dyn std::io::Read>, String)> {
+        let uri = base
+            .and_then(|b| urdr_xml_parse::uri::resolve_reference(system_id, b))
+            .unwrap_or_else(|| system_id.to_owned());
+        let bytes = self.loader.load(&uri).map_err(std::io::Error::other)?;
+        Ok((Box::new(std::io::Cursor::new(bytes)), uri))
+    }
+}
+
 /// Settings for compiling a stylesheet.
 #[derive(Default)]
 pub struct CompileOptions<'a> {
@@ -143,6 +164,10 @@ pub enum Value {
     Type(SequenceType),
     /// Any other value, as written (whitespace trimmed).
     Text(String),
+    /// An expression with a static error in a forwards-compatible region:
+    /// the error is raised only if the expression is evaluated (section
+    /// 3.10).
+    Deferred(XsltError),
 }
 
 /// One attribute of an XSLT element.
@@ -317,6 +342,11 @@ fn parse_yes_no(v: &str) -> Option<bool> {
 /// A version attribute in tenths: `2.0` is 20, `3` is 30, `1.1` is 11.
 fn parse_version(v: &str) -> Option<u32> {
     let v = v.trim();
+    // An xs:decimal: a sign is allowed; a negative version is below 2.0.
+    if let Some(rest) = v.strip_prefix('-') {
+        return parse_version(rest).map(|_| 0);
+    }
+    let v = v.strip_prefix('+').unwrap_or(v);
     let (int, frac) = v.split_once('.').unwrap_or((v, ""));
     if int.is_empty() && frac.is_empty() {
         return None;
@@ -460,8 +490,14 @@ impl Compiler<'_, '_> {
 
     fn principal(&mut self, text: &[u8], uri: &str) -> Result<()> {
         let file = self.out.sources.add(uri, Arc::from(text));
-        let root = tree::read_module(text, file, uri)?;
-        let settings = self.root_settings(&root)?;
+        let resolver = self.options.loader.map(|loader| EntityLoader { loader });
+        let mut root = tree::read_module(
+            text,
+            file,
+            uri,
+            resolver.as_ref().map(|r| r as &dyn urdr_xml_parse::EntityResolver),
+        )?;
+        let settings = self.root_settings(&mut root)?;
         self.out.settings = Arc::clone(&settings);
         self.out.is_package = root.is_xsl("package");
         self.loading.push(uri.to_owned());
@@ -471,7 +507,7 @@ impl Compiler<'_, '_> {
     }
 
     /// Settings of a module's root element, starting from defaults.
-    fn root_settings(&self, root: &Element) -> Result<Arc<Settings>> {
+    fn root_settings(&self, root: &mut Element) -> Result<Arc<Settings>> {
         let base = Settings {
             version: 30,
             base_uri: root.base_uri.clone(),
@@ -486,6 +522,10 @@ impl Compiler<'_, '_> {
                 ),
                 root.pos,
             ));
+        }
+        if is_xsl_root {
+            let s = self.settings(root, &base, true)?;
+            self.shadow_attributes(root, &s)?;
         }
         let settings = self.settings(root, &base, is_xsl_root)?;
         if is_xsl_root && root.attr("version").is_none() {
@@ -606,10 +646,10 @@ impl Compiler<'_, '_> {
                     match e.namespace(prefix) {
                         Some(u) if !u.is_empty() => list.push(u.to_owned()),
                         _ => {
-                            let code = if local == "exclude-result-prefixes" {
-                                "XTSE0809"
-                            } else {
-                                "XTSE1430"
+                            let code = match (local, prefix) {
+                                ("exclude-result-prefixes", "") => "XTSE0808",
+                                ("exclude-result-prefixes", _) => "XTSE0809",
+                                _ => "XTSE1430",
                             };
                             return Err(self.at(
                                 err(code, format!("prefix '{token}' in {local} is not declared")),
@@ -705,12 +745,29 @@ impl Compiler<'_, '_> {
         let name = resolve_qname(&name_attr.value, &settings.names, None)
             .map_err(|err| self.at(err, name_attr.pos))?;
         let key = (name.uri.clone(), name.local.clone());
-        if e.children.iter().any(|n| !matches!(n, Node::Text(t, _) if t.trim().is_empty())) {
+        for n in &e.children {
+            let content = match n {
+                Node::Text(t, _) => !t.trim().is_empty(),
+                // Content that use-when switches off does not count.
+                Node::Element(c) => self.static_tree(c.clone(), settings)?.is_some(),
+            };
+            if content {
+                let code = if e.attr("select").is_some() { "XTSE0620" } else { "XTSE0010" };
+                return Err(self.at(
+                    err(
+                        code,
+                        format!("a static xsl:{} must not have content", e.name.local),
+                    ),
+                    e.pos,
+                ));
+            }
+        }
+        if e.is_xsl("param")
+            && e.value("required").and_then(parse_yes_no) == Some(true)
+            && e.attr("select").is_some()
+        {
             return Err(self.at(
-                err(
-                    "XTSE0010",
-                    format!("a static xsl:{} must not have content", e.name.local),
-                ),
+                err("XTSE0010", "a required xsl:param cannot have a default value"),
                 e.pos,
             ));
         }
@@ -758,7 +815,14 @@ impl Compiler<'_, '_> {
             self.shadow_attributes(&mut e, &s)?;
         }
         let settings = self.settings(&e, parent, xsl)?;
-        if !self.use_when(&e, &settings, xsl)? {
+        let keep = match self.use_when(&e, &settings, xsl) {
+            // An element unknown to a forwards-compatible stylesheet is
+            // ignored or replaced by its fallback, so an error in its
+            // use-when does not matter (section 3.10).
+            Err(_) if xsl && names::element(&e.name.local).is_none() && settings.forwards_compatible() => true,
+            other => other?,
+        };
+        if !keep {
             return Ok(None);
         }
         Ok(Some((e, settings)))
@@ -766,11 +830,16 @@ impl Compiler<'_, '_> {
 
     // ---- modules ----
 
-    fn load(&mut self, href: &str, base: &str, pos: Pos) -> Result<(Element, String)> {
+    fn load(&mut self, href: &str, base: &str, pos: Pos, import: bool) -> Result<(Element, String)> {
         let uri = urdr_xml_parse::uri::resolve_reference(href, base).unwrap_or_else(|| href.to_owned());
         if self.loading.contains(&uri) {
+            let (code, verb) = if import {
+                ("XTSE0210", "imports")
+            } else {
+                ("XTSE0180", "includes")
+            };
             return Err(self.at(
-                err("XTSE0180", format!("the stylesheet module {uri} includes or imports itself")),
+                err(code, format!("the stylesheet module {uri} {verb} itself")),
                 pos,
             ));
         }
@@ -784,7 +853,8 @@ impl Compiler<'_, '_> {
             .load(&uri)
             .map_err(|m| self.at(err("XTSE0165", m), pos))?;
         let file = self.out.sources.add(&uri, Arc::from(text.as_slice()));
-        let root = tree::read_module(&text, file, &uri).map_err(|e| self.at(e, pos))?;
+        let resolver = EntityLoader { loader };
+        let root = tree::read_module(&text, file, &uri, Some(&resolver)).map_err(|e| self.at(e, pos))?;
         Ok((root, uri))
     }
 
@@ -823,7 +893,6 @@ impl Compiler<'_, '_> {
         }
         self.check_attributes(&root, names::element(&root.name.local), settings)?;
         let saved = std::mem::take(&mut self.pending);
-        let mut seen_other = false;
         for child in root.children {
             let el = match child {
                 Node::Text(t, pos) => {
@@ -856,16 +925,12 @@ impl Compiler<'_, '_> {
             let local = el.name.local.clone();
             match local.as_str() {
                 "import" => {
-                    if seen_other {
-                        return Err(self.at(
-                            err("XTSE0200", "xsl:import must come before every other declaration"),
-                            el.pos,
-                        ));
-                    }
+                    // XSLT 3.0 lets xsl:import appear anywhere among the
+                    // declarations (XTSE0200 is gone).
                     self.check_attributes(&el, names::element("import"), &child_settings)?;
                     self.check_empty(&el)?;
                     let href = el.value("href").unwrap_or_default().trim().to_owned();
-                    let (sub, uri) = self.load(&href, &el.base_uri, el.pos)?;
+                    let (mut sub, uri) = self.load(&href, &el.base_uri, el.pos, true)?;
                     if !(sub.is_xsl("stylesheet") || sub.is_xsl("transform")) && sub.name.uri == XSLT_NS {
                         return Err(self.at(
                             err("XTSE0165", format!("{uri} is not a stylesheet module")),
@@ -875,31 +940,29 @@ impl Compiler<'_, '_> {
                     // An imported module gets lower precedence: its
                     // declarations are finished before this module's.
                     let outer = std::mem::take(&mut self.pending);
-                    let sub_settings = self.root_settings(&sub)?;
+                    let sub_settings = self.root_settings(&mut sub)?;
                     self.loading.push(uri);
                     self.module(sub, &sub_settings, false)?;
                     self.loading.pop();
                     self.pending = outer;
                 }
                 "include" => {
-                    seen_other = true;
                     self.check_attributes(&el, names::element("include"), &child_settings)?;
                     self.check_empty(&el)?;
                     let href = el.value("href").unwrap_or_default().trim().to_owned();
-                    let (sub, uri) = self.load(&href, &el.base_uri, el.pos)?;
+                    let (mut sub, uri) = self.load(&href, &el.base_uri, el.pos, false)?;
                     if sub.name.uri == XSLT_NS && !(sub.is_xsl("stylesheet") || sub.is_xsl("transform")) {
                         return Err(self.at(
                             err("XTSE0165", format!("{uri} is not a stylesheet module")),
                             el.pos,
                         ));
                     }
-                    let sub_settings = self.root_settings(&sub)?;
+                    let sub_settings = self.root_settings(&mut sub)?;
                     self.loading.push(uri);
                     self.module_included(sub, &sub_settings)?;
                     self.loading.pop();
                 }
                 _ => {
-                    seen_other = true;
                     self.top_level(el, &child_settings)?;
                 }
             }
@@ -970,13 +1033,19 @@ impl Compiler<'_, '_> {
         let syntax = names::element(&local);
         let is_declaration = syntax.is_some_and(|s| s.role == Role::Declaration);
         if !is_declaration {
-            if syntax.is_none() && settings.forwards_compatible() {
-                // Unknown top-level elements are ignored in
-                // forwards-compatible mode.
+            if settings.forwards_compatible() {
+                // Top-level elements that are not declarations are ignored
+                // in forwards-compatible mode (section 3.10).
                 return Ok(());
             }
             return Err(self.at(
                 err("XTSE0010", format!("xsl:{local} is not allowed at the top level")),
+                el.pos,
+            ));
+        }
+        if local == "import-schema" {
+            return Err(self.at(
+                err("XTSE1650", "xsl:import-schema needs a schema-aware processor"),
                 el.pos,
             ));
         }
@@ -1038,11 +1107,15 @@ impl Compiler<'_, '_> {
     }
 
     fn parse_pattern(&mut self, value: &str, pos: Pos, settings: &Settings) -> Result<Expr> {
-        let mut e = self
-            .out
-            .xpath
-            .expr(value, pos)
-            .map_err(|x| self.at_span(x, pos))?;
+        let mut e = self.out.xpath.expr(value, pos).map_err(|(e, span)| {
+            // A pattern that is not even an expression is not a pattern.
+            let e = if e.code() == "XPST0003" {
+                XsltError::new("XTSE0340", e.message().to_owned())
+            } else {
+                e
+            };
+            self.at_span((e, span), pos)
+        })?;
         resolve_names(&mut e, &settings.names).map_err(|x| self.at_span(x, pos))?;
         crate::pattern::check(&e).map_err(|x| self.at_span(x, pos))?;
         Ok(e)
@@ -1079,7 +1152,24 @@ impl Compiler<'_, '_> {
                 pos,
             ));
         }
-        let value = match kind {
+        let value = match self.attribute_value(kind, name, a, settings) {
+            Err(e) if settings.forwards_compatible() && matches!(kind, Kind::Expr | Kind::Avt) => {
+                Value::Deferred(e)
+            }
+            other => other?,
+        };
+        Ok(Some(Attribute { name, value, pos }))
+    }
+
+    fn attribute_value(
+        &mut self,
+        kind: Kind,
+        name: &str,
+        a: &tree::Attr,
+        settings: &Settings,
+    ) -> Result<Value> {
+        let pos = a.pos;
+        Ok(match kind {
             Kind::Expr => {
                 let mut e = self
                     .out
@@ -1110,8 +1200,7 @@ impl Compiler<'_, '_> {
                 }
                 Value::Text(a.value.trim().to_owned())
             }
-        };
-        Ok(Some(Attribute { name, value, pos }))
+        })
     }
 
     fn avt(&mut self, value: &str, pos: Pos, settings: &Settings) -> Result<Vec<AvtPart>> {
@@ -1147,10 +1236,24 @@ impl Compiler<'_, '_> {
             if let Some(a) = e.attr("static") {
                 if parse_yes_no(&a.value) == Some(true) {
                     return Err(self.at(
-                        err("XTSE0010", format!("only a top-level xsl:{local} can be static")),
+                        err("XTSE0020", format!("only a top-level xsl:{local} can be static")),
                         a.pos,
                     ));
                 }
+            }
+        }
+        if local == "param" && e.value("required").and_then(parse_yes_no) == Some(true) {
+            let has_content = e.children.iter().any(|n| !matches!(n, Node::Text(t, _) if t.trim().is_empty()));
+            if e.attr("select").is_some() || has_content {
+                return Err(self.at(
+                    err("XTSE0010", "a required xsl:param cannot have a default value"),
+                    e.pos,
+                ));
+            }
+        }
+        for a in &e.attrs {
+            if a.name.uri.is_empty() {
+                self.schema_aware_only(&a.name.local, &a.value, a.pos)?;
             }
         }
         let mut attrs = Vec::new();
@@ -1254,7 +1357,7 @@ impl Compiler<'_, '_> {
         let mut seen_catch = false;
         let mut last_leading: Option<&str> = None;
         let mut on_completion = false;
-        for n in nodes {
+        for (i, n) in nodes.iter().enumerate() {
             let el = match n {
                 Node::Text(t, pos) => {
                     if only.is_some() {
@@ -1265,6 +1368,23 @@ impl Compiler<'_, '_> {
                             err("XTSE0010", format!("xsl:{parent} cannot contain text")),
                             *pos,
                         ));
+                    }
+                    let next_is_leading = nodes[i + 1..].iter().find_map(|n| match n {
+                        Node::Element(e) => Some(e),
+                        Node::Text(..) => None,
+                    });
+                    if t.trim().is_empty()
+                        && next_is_leading.is_some_and(|e| {
+                            e.name.uri == XSLT_NS
+                                && matches!(
+                                    e.name.local.as_str(),
+                                    "param" | "sort" | "context-item" | "on-completion"
+                                )
+                        })
+                    {
+                        // Whitespace before these is always stripped
+                        // (section 4.3).
+                        continue;
                     }
                     if phase == 2 {
                         if t.trim().is_empty() {
@@ -1357,6 +1477,13 @@ impl Compiler<'_, '_> {
                 }
                 continue;
             }
+            if l == "include" || l == "import" {
+                let code = if l == "include" { "XTSE0170" } else { "XTSE0190" };
+                return Err(self.at(
+                    err(code, format!("xsl:{l} is allowed only at the top level")),
+                    el.pos,
+                ));
+            }
             if parent == "iterate" && l == "on-completion" {
                 if phase > 0 || on_completion {
                     return Err(self.at(
@@ -1441,13 +1568,7 @@ impl Compiler<'_, '_> {
 
     fn text(&mut self, t: &str, pos: Pos, settings: &Settings) -> Result<Instr> {
         if settings.expand_text {
-            let parts = self.avt(t, pos, settings).map_err(|e| {
-                if e.code() == "XTSE0350" {
-                    XsltError::new("XTSE0350", e.message().to_owned()).at(e.location().cloned())
-                } else {
-                    e
-                }
-            })?;
+            let parts = self.avt(t, pos, settings)?;
             return Ok(Instr::TextTemplate(parts, pos));
         }
         Ok(Instr::Text(t.to_owned(), pos))
@@ -1487,6 +1608,7 @@ impl Compiler<'_, '_> {
                         a.pos,
                     ));
                 }
+                self.schema_aware_only(&a.name.local, &a.value, a.pos)?;
                 match a.name.local.as_str() {
                     "validation" if !["strict", "lax", "preserve", "strip"].contains(&a.value.trim()) => {
                         return Err(self.at(
@@ -1538,6 +1660,26 @@ impl Compiler<'_, '_> {
             fallbacks,
             pos: el.pos,
         }))
+    }
+
+    /// `type` attributes and strict or lax validation need a schema-aware
+    /// processor, which Urdr is not (XTSE1660).
+    fn schema_aware_only(&self, local: &str, value: &str, pos: Pos) -> Result<()> {
+        let needs_schema = match local {
+            "type" => true,
+            "validation" | "default-validation" => value.trim() == "strict",
+            _ => false,
+        };
+        if needs_schema {
+            return Err(self.at(
+                err(
+                    "XTSE1660",
+                    format!("{local}=\"{}\" needs a schema-aware processor", value.trim()),
+                ),
+                pos,
+            ));
+        }
+        Ok(())
     }
 
     /// Elements that may have a `select` attribute or content, not both.

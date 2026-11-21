@@ -247,9 +247,15 @@ fn to_u32(n: usize) -> u32 {
 /// # Errors
 /// `XTSE0165` if the module is not well-formed XML: it then does not
 /// contain a stylesheet module.
-pub fn read_module(text: &[u8], file: u32, uri: &str) -> Result<Element> {
+pub fn read_module(
+    text: &[u8],
+    file: u32,
+    uri: &str,
+    resolver: Option<&dyn urdr_xml_parse::EntityResolver>,
+) -> Result<Element> {
     let options = ParseOptions {
         base_uri: Some(uri),
+        resolver,
         ..ParseOptions::default()
     };
     let not_xml = |e: &urdr_xml_parse::XmlError| {
@@ -395,7 +401,7 @@ mod tests {
     use super::*;
 
     fn read(text: &str) -> Element {
-        read_module(text.as_bytes(), 0, "file:///s.xsl").unwrap()
+        read_module(text.as_bytes(), 0, "file:///s.xsl", None).unwrap()
     }
 
     #[test]
@@ -451,7 +457,7 @@ mod tests {
 
     #[test]
     fn not_well_formed() {
-        let e = read_module(b"<a><b></a>", 0, "file:///s.xsl").unwrap_err();
+        let e = read_module(b"<a><b></a>", 0, "file:///s.xsl", None).unwrap_err();
         assert_eq!(e.code(), "XTSE0165");
     }
 }

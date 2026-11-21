@@ -262,6 +262,7 @@ pub fn evaluate(
             base_uri,
             default_collation: None,
             libraries: &[],
+            collations: &[],
         },
     )
     .map_err(|e| (XsltError::new(e.code, e.message.clone()), e.span))?;
