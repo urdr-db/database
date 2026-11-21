@@ -1297,28 +1297,51 @@ async fn search(
         }));
     };
     let handle = catalog.fulltext_handle(&info).map_err(catalog_error)?;
-    let found = match catalog
-        .fulltext()
-        .search(snapshot, &handle, &query, usize::MAX)
-        .await
-    {
-        Ok(found) => found,
-        Err(urdr_index::IndexError::Definition(why)) => {
-            return Ok(Some(SearchHits {
-                id: s.id,
-                hits: Err(why),
-                filter,
-                limit: None,
-                cut: false,
-            }));
+    // How many of the best hits the query can use: those within its limit
+    // when no hit is filtered out later, and one more than the first few
+    // a top-N query reads first; otherwise all. The index reads the
+    // labels of only those, with any that tie with the last.
+    let mut wanted = [
+        s.limit.filter(|_| filter.is_none()),
+        s.top.map(|t| first_hits(t).saturating_add(1)),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+    .filter(|_| only.is_none());
+    let mut hits: Vec<(String, OrdPath, f64)> = loop {
+        let index = catalog.fulltext();
+        let found = match wanted {
+            Some(n) => index.search_best(snapshot, &handle, &query, n).await,
+            None => index.search(snapshot, &handle, &query, usize::MAX).await,
+        };
+        let found = match found {
+            Ok(found) => found,
+            Err(urdr_index::IndexError::Definition(why)) => {
+                return Ok(Some(SearchHits {
+                    id: s.id,
+                    hits: Err(why),
+                    filter,
+                    limit: None,
+                    cut: false,
+                }));
+            }
+            Err(e) => return Err(storage_error(format!("full-text index: {e}"))),
+        };
+        let total = found.len();
+        let hits: Vec<(String, OrdPath, f64)> = found
+            .into_iter()
+            .filter(|h| only.is_none_or(|d| d == h.doc))
+            .filter_map(|h| Some((known.path(h.doc)?.to_owned(), h.label, h.score)))
+            .collect();
+        // A hit in a document the query does not know is dropped; when
+        // only the best were read, later ones may take its place.
+        if wanted.is_some() && hits.len() < total {
+            wanted = None;
+            continue;
         }
-        Err(e) => return Err(storage_error(format!("full-text index: {e}"))),
+        break hits;
     };
-    let mut hits: Vec<(String, OrdPath, f64)> = found
-        .into_iter()
-        .filter(|h| only.is_none_or(|d| d == h.doc))
-        .filter_map(|h| Some((known.path(h.doc)?.to_owned(), h.label, h.score)))
-        .collect();
     // Ties in document order, as the evaluator gets the documents.
     hits.sort_by(|a, b| {
         b.2.total_cmp(&a.2)

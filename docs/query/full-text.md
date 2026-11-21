@@ -140,7 +140,14 @@ engines: a word counts more when it occurs more often in the unit (with
 diminishing returns), less when the unit is long, and more when few units
 have it. Parameters are k1 = 1.2 and b = 0.75; stop words found by a plain
 word search score 0 (decision `fulltext-stop-words`), and a phrase scores
-like a single rarer word. Ties keep document order.
+like a single rarer word. Ties keep document order. Each posting carries
+its unit's number of words (decision `fulltext-unit-lengths`), so the
+hits are ranked from the postings alone, and only the labels of the hits
+returned are read: `search` takes at most `limit`, and `search_best(n)`
+the best `n` with every hit that ties with the last of them, for a
+caller that breaks ties in its own order. The engine asks for the hits
+the query can use (its `limit`, or one more than the best few of
+decision `best-hits-first`), and for all of them otherwise.
 
 **Snippets.** `snippet` cuts about `width` bytes of a unit's text around
 its first matching word, starting at a word, and marks every matching word

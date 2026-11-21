@@ -48,20 +48,24 @@ type TermMap = HashMap<String, Kept, foldhash::fast::RandomState>;
 
 /// One term's postings kept by a [`FullTextBuild`], as varints: for each
 /// unit its document and number, then its positions, each as the gap
-/// from the one before (the first plus one), so none is 0; a 0 ends the
-/// unit's positions when another unit follows. Words are added one at a
-/// time, so how many positions a unit has is not known when its first
-/// is written.
+/// from the one before (the first plus one), so none is 0, then a 0 and
+/// the unit's number of words. Words are added one at a time, so a unit
+/// is closed, with its number of words, only once it has ended: when the
+/// term's next unit starts, or the document is done.
 #[derive(Default)]
 struct Kept {
     bytes: Vec<u8>,
-    /// The document, unit and position of the last word added.
-    last: Option<(u64, usize, u32)>,
+    /// The document, unit and position of the last word added, while its
+    /// unit is open.
+    open: Option<(u64, usize, u32)>,
 }
 
 impl Kept {
-    fn add(&mut self, doc: u64, unit: usize, position: u32) {
-        let gap = match self.last {
+    /// Adds a word at `position` of unit `unit` of `doc`. `words` holds
+    /// the number of words of each of the document's units that has
+    /// ended, by number.
+    fn add(&mut self, doc: u64, unit: usize, position: u32, words: &[u32]) {
+        let gap = match self.open {
             Some((d, u, p)) if d == doc && u == unit => {
                 if position <= p {
                     // Positions in a unit only grow; one cannot repeat.
@@ -69,31 +73,28 @@ impl Kept {
                 }
                 position - p
             }
-            last => {
-                if last.is_some() {
-                    self.bytes.push(0);
-                }
+            _ => {
+                self.close(words);
                 put_varint(doc as usize, &mut self.bytes);
                 put_varint(unit, &mut self.bytes);
                 position.saturating_add(1)
             }
         };
         put_varint(gap as usize, &mut self.bytes);
-        self.last = Some((doc, unit, position));
+        self.open = Some((doc, unit, position));
     }
 
-    /// Adds `bytes`, kept postings of a later document whose last word is
-    /// `last`: the bytes become the same as if that document's words had
-    /// been added here one by one.
-    fn append(&mut self, bytes: &[u8], last: (u64, usize, u32)) {
-        if self.last.is_some() {
+    /// Closes the open unit, if there is one, with its number of words
+    /// from `words`.
+    fn close(&mut self, words: &[u32]) {
+        if let Some((_, unit, _)) = self.open.take() {
             self.bytes.push(0);
+            let n = words.get(unit).copied().unwrap_or(0);
+            put_varint(n as usize, &mut self.bytes);
         }
-        self.bytes.extend_from_slice(bytes);
-        self.last = Some(last);
     }
 
-    /// The postings, in the order added.
+    /// The postings, in the order added. Every unit must be closed.
     fn postings(&self) -> Result<Vec<shared::Posting>> {
         let b = &self.bytes;
         let bad = || corrupt("bad kept full-text postings");
@@ -104,7 +105,7 @@ impl Kept {
             let unit = u32::try_from(varint(b, &mut at)?).map_err(|_| bad())?;
             let mut positions = Vec::new();
             let mut next = 0u32;
-            while at < b.len() {
+            loop {
                 let gap = u32::try_from(varint(b, &mut at)?).map_err(|_| bad())?;
                 if gap == 0 {
                     break;
@@ -113,7 +114,8 @@ impl Kept {
                 positions.push(p);
                 next = p.checked_add(1).ok_or_else(bad)?;
             }
-            out.push((doc, unit, positions));
+            let words = u32::try_from(varint(b, &mut at)?).map_err(|_| bad())?;
+            out.push((doc, unit, words, positions));
         }
         Ok(out)
     }
@@ -128,9 +130,8 @@ struct DocWords {
     records: DocRecords,
     text: String,
     bytes: Vec<u8>,
-    /// Per term: where its text and its postings end, and the unit and
-    /// position of its last word.
-    terms: Vec<(usize, usize, usize, u32)>,
+    /// Per term: where its text and its postings end.
+    terms: Vec<(usize, usize)>,
 }
 
 /// Groups the words of one document at a time by term, keeping its
@@ -143,6 +144,8 @@ struct Grouper {
     /// Postings per term; those past `ids.len()` are empty, kept for their
     /// memory.
     kept: Vec<Kept>,
+    /// The number of words of each unit read so far, by number.
+    words: Vec<u32>,
 }
 
 impl Terms for Grouper {
@@ -159,8 +162,15 @@ impl Terms for Grouper {
             }
         };
         if let Some(kept) = self.kept.get_mut(i) {
-            kept.add(self.doc, unit, position);
+            kept.add(self.doc, unit, position, &self.words);
         }
+    }
+
+    fn unit_done(&mut self, unit: usize, words: usize) {
+        if self.words.len() <= unit {
+            self.words.resize(unit + 1, 0);
+        }
+        self.words[unit] = u32::try_from(words).unwrap_or(u32::MAX);
     }
 }
 
@@ -189,16 +199,16 @@ impl Grouper {
             terms: Vec::with_capacity(self.ids.len()),
         };
         for (term, &i) in &self.ids {
-            let Some(kept) = self.kept.get(i) else {
+            let Some(kept) = self.kept.get_mut(i) else {
                 continue;
             };
-            let Some((_, unit, position)) = kept.last else {
+            kept.close(&self.words);
+            if kept.bytes.is_empty() {
                 continue;
-            };
+            }
             out.text.push_str(term);
             out.bytes.extend_from_slice(&kept.bytes);
-            out.terms
-                .push((out.text.len(), out.bytes.len(), unit, position));
+            out.terms.push((out.text.len(), out.bytes.len()));
         }
         self.clear();
         Ok(out)
@@ -207,9 +217,10 @@ impl Grouper {
     fn clear(&mut self) {
         for kept in self.kept.iter_mut().take(self.ids.len()) {
             kept.bytes.clear();
-            kept.last = None;
+            kept.open = None;
         }
         self.ids.clear();
+        self.words.clear();
     }
 }
 
@@ -371,7 +382,7 @@ impl<'a, F: Fs + Clone> FullTextBuild<'a, F> {
             )
             .await?;
         let (mut text_at, mut bytes_at) = (0, 0);
-        for &(text_end, bytes_end, unit, position) in &words.terms {
+        for &(text_end, bytes_end) in &words.terms {
             let (Some(term), Some(bytes)) = (
                 words.text.get(text_at..text_end),
                 words.bytes.get(bytes_at..bytes_end),
@@ -379,18 +390,18 @@ impl<'a, F: Fs + Clone> FullTextBuild<'a, F> {
                 return Err(corrupt("bad full-text build words"));
             };
             (text_at, bytes_at) = (text_end, bytes_end);
-            let last = (words.doc, unit, position);
+            // The document's units are closed: its postings follow the
+            // term's earlier ones as they are.
             match self.terms.get_mut(term) {
                 Some(kept) => {
-                    let before = kept.bytes.len();
-                    kept.append(bytes, last);
-                    self.bytes += kept.bytes.len() - before;
+                    kept.bytes.extend_from_slice(bytes);
+                    self.bytes += bytes.len();
                 }
                 None => {
                     self.bytes += term.len() + BUILD_TERM_BYTES + bytes.len();
                     let kept = Kept {
                         bytes: bytes.to_vec(),
-                        last: Some(last),
+                        open: None,
                     };
                     self.terms.insert(term.to_owned(), kept);
                 }
@@ -453,45 +464,57 @@ mod tests {
             (9, 0, 0),
             (1 << 40, 7, u32::MAX - 1),
         ];
+        // The number of words of each unit, by number.
+        let lens = [10, 0, 20, 0, 0, 0, 0, u32::MAX];
         let mut kept = Kept::default();
         for (doc, unit, position) in words {
-            kept.add(doc, unit, position);
+            kept.add(doc, unit, position, &lens);
         }
+        kept.close(&lens);
         assert_eq!(
             kept.postings().unwrap(),
             [
-                (3, 0, vec![0, 5, 300]),
-                (3, 2, vec![1]),
-                (9, 0, vec![0]),
-                (1 << 40, 7, vec![u32::MAX - 1]),
+                (3, 0, 10, vec![0, 5, 300]),
+                (3, 2, 20, vec![1]),
+                (9, 0, 10, vec![0]),
+                (1 << 40, 7, u32::MAX, vec![u32::MAX - 1]),
             ]
         );
         assert!(Kept::default().postings().unwrap().is_empty());
     }
 
-    /// Appending a document's postings gives the bytes adding its words
-    /// one by one gives.
+    /// A later document's closed postings, appended, give the bytes that
+    /// adding its words one by one gives.
     #[test]
     fn appended_postings_match_added_ones() {
         let first = [(3, 0, 1), (3, 1, 4)];
         let later = [(7, 0, 2), (7, 0, 9), (7, 5, 0)];
+        let lens = [4, 6, 0, 0, 0, 2];
         let mut one_by_one = Kept::default();
         for (d, u, p) in first.iter().chain(&later) {
-            one_by_one.add(*d, *u, *p);
+            one_by_one.add(*d, *u, *p, &lens);
         }
+        one_by_one.close(&lens);
         let mut appended = Kept::default();
         for (d, u, p) in first {
-            appended.add(d, u, p);
+            appended.add(d, u, p, &lens);
         }
+        appended.close(&lens);
         let mut alone = Kept::default();
         for (d, u, p) in later {
-            alone.add(d, u, p);
+            alone.add(d, u, p, &lens);
         }
-        appended.append(&alone.bytes, alone.last.unwrap());
+        alone.close(&lens);
+        appended.bytes.extend_from_slice(&alone.bytes);
         assert_eq!(appended.bytes, one_by_one.bytes);
-        assert_eq!(appended.last, one_by_one.last);
-        let mut fresh = Kept::default();
-        fresh.append(&alone.bytes, alone.last.unwrap());
-        assert_eq!(fresh.bytes, alone.bytes);
+        assert_eq!(
+            appended.postings().unwrap(),
+            [
+                (3, 0, 4, vec![1]),
+                (3, 1, 6, vec![4]),
+                (7, 0, 4, vec![2, 9]),
+                (7, 5, 2, vec![0]),
+            ]
+        );
     }
 }

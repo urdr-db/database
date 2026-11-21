@@ -394,3 +394,57 @@ fn a_few_passing_hits_read_the_best_hits_first() {
         "urdr:LIMT0001"
     );
 }
+
+/// Thirty documents stored in reverse path order, so their IDs run
+/// against it, each with three examples that score the same.
+fn setup_ties() -> (tempfile::TempDir, Engine) {
+    let dir = tempfile::tempdir().unwrap();
+    let admin = ScramCredential::new(PASSWORD, 4096).unwrap();
+    let engine = Engine::open(dir.path(), Arc::new(AccessControl::in_memory(admin))).unwrap();
+    let a = engine.session("admin");
+    a.create_database("db").unwrap();
+    a.create_collection("db", "tie").unwrap();
+    for d in (0..30).rev() {
+        let entries: String = (0..3)
+            .map(|e| {
+                format!("<entry><lemma>heslo{d}x{e}</lemma><example>nebe slovo</example></entry>")
+            })
+            .collect();
+        a.store_document(
+            "db",
+            &format!("tie/d{d:02}.xml"),
+            StoreMode::Create,
+            format!("<dict>{entries}</dict>").into_bytes(),
+        )
+        .unwrap();
+    }
+    let mut def = FullTextDef::elements("lemma");
+    def.units.extend(FullTextDef::elements("example").units);
+    a.create_fulltext_index("db", "tie", "text", def).unwrap();
+    (dir, engine)
+}
+
+/// Hits that score the same come in document order, as a direct search
+/// gives them, also when the index hands over only the best: it keeps
+/// every hit that ties with the last one asked for.
+#[test]
+fn tied_hits_keep_document_order_when_only_the_best_are_read() {
+    let (_dir, engine) = setup_ties();
+    let a = engine.session("admin");
+    let units = "collection('db/tie')//lemma | collection('db/tie')//example";
+    let direct = |q: &str| {
+        let q = q.replace("UNITS", "$units");
+        run(&a, &format!("let $units := ({units})[true()] return {q}")).unwrap()
+    };
+    for q in [
+        "(ft:search(UNITS, 'nebe'))[position() le 4] ! base-uri(.)",
+        "(ft:search(UNITS, 'nebe')[contains(., 'slovo')])[position() le 5] ! base-uri(.)",
+        "ft:search(UNITS, 'nebe', map { 'limit': 7 }) ! base-uri(.)",
+        "ft:search(UNITS, 'nebe slovo', map { 'limit': 2 }) ! base-uri(.)",
+    ] {
+        let want = direct(q);
+        assert!(!want.is_empty(), "{q}");
+        assert_eq!(want[0], "/db/tie/d00.xml", "{q}");
+        assert_eq!(run(&a, &q.replace("UNITS", units)).unwrap(), want, "{q}");
+    }
+}

@@ -17,7 +17,7 @@
 //! document. Its value is a list of groups, one per document: the
 //! document (its ID in the record's first group, the gap from the
 //! previous group's after), the number of pieces, and the pieces as in a
-//! document's own records (unit, positions).
+//! document's own records (unit, its number of words, positions).
 
 use urdr_index::Result;
 use urdr_txn::VTree;
@@ -25,8 +25,9 @@ use urdr_txn::VTree;
 use crate::def::corrupt;
 use crate::index::{RECORD_BYTES, put_doc, put_varint, varint};
 
-/// One unit's positions in one document, in order.
-pub(crate) type Posting = (u64, u32, Vec<u32>);
+/// One unit's postings: document, unit, the unit's number of words, and
+/// the term's positions in it, in order.
+pub(crate) type Posting = (u64, u32, u32, Vec<u32>);
 
 /// Most bytes the end of a shared key takes: three numbers written like
 /// document IDs.
@@ -35,8 +36,9 @@ const KEY_TAIL: usize = 27;
 /// Most positions in one piece.
 const PIECE: usize = 64;
 
-fn put_piece(out: &mut Vec<u8>, unit_gap: u32, positions: &[u32]) {
+fn put_piece(out: &mut Vec<u8>, unit_gap: u32, words: u32, positions: &[u32]) {
     put_varint(unit_gap as usize, out);
+    put_varint(words as usize, out);
     put_varint(positions.len(), out);
     let mut prev = 0u32;
     for &p in positions {
@@ -69,10 +71,10 @@ pub(crate) fn encode(prefix: &[u8], postings: &[Posting]) -> Vec<(Vec<u8>, Vec<u
             .iter()
             .position(|p| p.0 != doc)
             .map_or(postings.len(), |n| at + n);
-        // The document's pieces: (unit, positions).
-        let pieces: Vec<(u32, &[u32])> = postings[at..end]
+        // The document's pieces: (unit, words, positions).
+        let pieces: Vec<(u32, u32, &[u32])> = postings[at..end]
             .iter()
-            .flat_map(|(_, u, ps)| ps.chunks(PIECE).map(move |c| (*u, c)))
+            .flat_map(|(_, u, w, ps)| ps.chunks(PIECE).map(move |c| (*u, *w, c)))
             .collect();
         let mut p = 0;
         while p < pieces.len() {
@@ -89,9 +91,9 @@ pub(crate) fn encode(prefix: &[u8], postings: &[Posting]) -> Vec<(Vec<u8>, Vec<u
             let mut n = 0;
             let mut prev_unit = 0u32;
             while p + n < pieces.len() {
-                let (u, ps) = pieces[p + n];
+                let (u, w, ps) = pieces[p + n];
                 let mut piece = Vec::new();
-                put_piece(&mut piece, u - prev_unit, ps);
+                put_piece(&mut piece, u - prev_unit, w, ps);
                 // The piece count takes at most 3 bytes.
                 if value.len() + head.len() + 3 + body.len() + piece.len() > limit {
                     break;
@@ -112,7 +114,7 @@ pub(crate) fn encode(prefix: &[u8], postings: &[Posting]) -> Vec<(Vec<u8>, Vec<u
             value.extend_from_slice(&head);
             put_varint(n, &mut value);
             value.extend_from_slice(&body);
-            let (u, ps) = pieces[p + n - 1];
+            let (u, _, ps) = pieces[p + n - 1];
             last = (doc, u, ps[ps.len() - 1]);
             prev_doc = Some(doc);
             p += n;
@@ -125,15 +127,15 @@ pub(crate) fn encode(prefix: &[u8], postings: &[Posting]) -> Vec<(Vec<u8>, Vec<u
     out
 }
 
-/// Calls `f` with each (document, unit, positions) of a shared record's
-/// value, in order.
-pub(crate) fn decode(v: &[u8], mut f: impl FnMut(u64, u32, Vec<u32>)) -> Result<()> {
-    decode_each(v, |d, u, ps| f(d, u, ps.to_vec()))
+/// Calls `f` with each (document, unit, words, positions) of a shared
+/// record's value, in order.
+pub(crate) fn decode(v: &[u8], mut f: impl FnMut(u64, u32, u32, Vec<u32>)) -> Result<()> {
+    decode_each(v, |d, u, w, ps| f(d, u, w, ps.to_vec()))
 }
 
-/// Calls `f` with each (document, unit, positions) of a shared record's
-/// value, in order, the positions borrowed.
-pub(crate) fn decode_each(v: &[u8], mut f: impl FnMut(u64, u32, &[u32])) -> Result<()> {
+/// Calls `f` with each (document, unit, words, positions) of a shared
+/// record's value, in order, the positions borrowed.
+pub(crate) fn decode_each(v: &[u8], mut f: impl FnMut(u64, u32, u32, &[u32])) -> Result<()> {
     let mut ps = Vec::with_capacity(PIECE);
     let mut at = 0;
     let mut doc: Option<u64> = None;
@@ -152,6 +154,8 @@ pub(crate) fn decode_each(v: &[u8], mut f: impl FnMut(u64, u32, &[u32])) -> Resu
             unit = unit
                 .checked_add(varint(v, &mut at)? as u32)
                 .ok_or_else(|| corrupt("shared full-text record has a bad unit"))?;
+            let words = u32::try_from(varint(v, &mut at)?)
+                .map_err(|_| corrupt("shared full-text record has a bad unit length"))?;
             let count = varint(v, &mut at)?;
             ps.clear();
             let mut p = 0u32;
@@ -161,7 +165,7 @@ pub(crate) fn decode_each(v: &[u8], mut f: impl FnMut(u64, u32, &[u32])) -> Resu
                     .ok_or_else(|| corrupt("full-text position overflows"))?;
                 ps.push(p);
             }
-            f(d, unit, &ps);
+            f(d, unit, words, &ps);
         }
     }
     Ok(())
@@ -184,9 +188,12 @@ mod tests {
         for (k, v) in &recs {
             assert!(v.len() <= RECORD_BYTES);
             assert!(k.starts_with(b"prefix"));
-            decode(v, |d, u, ps| match got.last_mut() {
-                Some((ld, lu, lps)) if *ld == d && *lu == u => lps.extend(ps),
-                _ => got.push((d, u, ps)),
+            decode(v, |d, u, w, ps| match got.last_mut() {
+                Some((ld, lu, lw, lps)) if *ld == d && *lu == u => {
+                    assert_eq!(*lw, w);
+                    lps.extend(ps);
+                }
+                _ => got.push((d, u, w, ps)),
             })
             .unwrap();
         }
@@ -201,7 +208,7 @@ mod tests {
     #[test]
     fn many_documents_share_records() {
         let postings: Vec<Posting> = (1..2000u64)
-            .map(|d| (d * 3, (d % 7) as u32, vec![1, 5]))
+            .map(|d| (d * 3, (d % 7) as u32, 6 + (d % 300) as u32, vec![1, 5]))
             .collect();
         let recs = round_trip(&postings);
         assert!(recs.len() < 30, "{} records", recs.len());
@@ -210,9 +217,14 @@ mod tests {
 
     #[test]
     fn long_units_and_documents_split_across_records() {
-        let mut postings: Vec<Posting> = vec![(5, 0, (0..3000).collect())];
-        postings.push((5, 9, vec![7]));
-        postings.push((1u64 << 40, 2, (0..500).map(|p| p * 1000).collect()));
+        let mut postings: Vec<Posting> = vec![(5, 0, 3000, (0..3000).collect())];
+        postings.push((5, 9, 1, vec![7]));
+        postings.push((
+            1u64 << 40,
+            2,
+            u32::MAX,
+            (0..500).map(|p| p * 1000).collect(),
+        ));
         round_trip(&postings);
         round_trip(&[]);
     }

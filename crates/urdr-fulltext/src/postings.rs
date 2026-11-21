@@ -12,11 +12,13 @@
 /// order among the document's units).
 pub(crate) type UnitKey = (u64, u32);
 
-/// The units holding a word, in (document, unit) order, with the word's
-/// positions in each, in order.
+/// The units holding a word, in (document, unit) order, with each unit's
+/// number of words and the word's positions in it, in order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Postings {
     units: Vec<UnitKey>,
+    /// Each unit's number of words, which ranking needs.
+    lens: Vec<u32>,
     /// Where each unit's positions end in `positions`.
     ends: Vec<usize>,
     positions: Vec<u32>,
@@ -45,16 +47,21 @@ impl Postings {
         Some((unit, &self.positions[start..self.ends[i]]))
     }
 
+    /// The number of words of unit number `i` (in order).
+    pub(crate) fn words(&self, i: usize) -> u32 {
+        self.lens.get(i).copied().unwrap_or(0)
+    }
+
     /// Each unit, in order, with its positions.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (UnitKey, &[u32])> + '_ {
         (0..self.units.len()).filter_map(|i| self.get(i))
     }
 
-    /// Adds positions `ps` (in order) of `unit`. Units may come in any
-    /// order, and a unit more than once; added in order, with a unit's
-    /// later positions following its earlier ones, they cost nothing more
-    /// to put in order.
-    pub(crate) fn push(&mut self, unit: UnitKey, ps: &[u32]) {
+    /// Adds positions `ps` (in order) of `unit`, which has `words` words.
+    /// Units may come in any order, and a unit more than once; added in
+    /// order, with a unit's later positions following its earlier ones,
+    /// they cost nothing more to put in order.
+    pub(crate) fn push(&mut self, unit: UnitKey, words: u32, ps: &[u32]) {
         if let Some(&last) = self.units.last() {
             if last == unit {
                 // The last unit's positions start where the one before
@@ -78,6 +85,7 @@ impl Postings {
         }
         self.positions.extend_from_slice(ps);
         self.units.push(unit);
+        self.lens.push(words);
         self.ends.push(self.positions.len());
     }
 
@@ -87,20 +95,21 @@ impl Postings {
         if self.sorted {
             return self;
         }
-        let mut runs: Vec<(UnitKey, usize, usize)> = (0..self.units.len())
+        let mut runs: Vec<(UnitKey, usize, usize, u32)> = (0..self.units.len())
             .map(|i| {
                 let start = if i == 0 { 0 } else { self.ends[i - 1] };
-                (self.units[i], start, self.ends[i])
+                (self.units[i], start, self.ends[i], self.lens[i])
             })
             .collect();
         runs.sort_by_key(|r| r.0);
         let mut out = Self::new();
         out.units.reserve(runs.len());
+        out.lens.reserve(runs.len());
         out.ends.reserve(runs.len());
         out.positions.reserve(self.positions.len());
         for group in runs.chunk_by(|a, b| a.0 == b.0) {
             let start = out.positions.len();
-            for &(_, s, e) in group {
+            for &(_, s, e, _) in group {
                 out.positions.extend_from_slice(&self.positions[s..e]);
             }
             if group.len() > 1 {
@@ -115,6 +124,7 @@ impl Postings {
                 out.positions.truncate(kept);
             }
             out.units.push(group[0].0);
+            out.lens.push(group[0].3);
             out.ends.push(out.positions.len());
         }
         out
@@ -137,16 +147,16 @@ impl Postings {
 }
 
 /// Calls `f` with each unit where the words whose postings are `words`
-/// (two or more) occur one right after the other, and how often they
-/// do. The rarest word's units are walked, in order, and each other word's
-/// list is sought forward to the same unit.
-pub(crate) fn phrases(words: &[&Postings], mut f: impl FnMut(UnitKey, u32)) {
+/// (two or more) occur one right after the other, the unit's number of
+/// words, and how often they do. The rarest word's units are walked, in
+/// order, and each other word's list is sought forward to the same unit.
+pub(crate) fn phrases(words: &[&Postings], mut f: impl FnMut(UnitKey, u32, u32)) {
     let Some(rare) = (0..words.len()).min_by_key(|&w| words[w].len()) else {
         return;
     };
     let mut at = vec![0usize; words.len()];
     let mut lists: Vec<&[u32]> = vec![&[]; words.len()];
-    'units: for (unit, ps) in words[rare].iter() {
+    'units: for (i, (unit, ps)) in words[rare].iter().enumerate() {
         for (w, list) in words.iter().enumerate() {
             if w == rare {
                 lists[w] = ps;
@@ -160,7 +170,7 @@ pub(crate) fn phrases(words: &[&Postings], mut f: impl FnMut(UnitKey, u32)) {
         }
         let count = phrase_count(&lists);
         if count > 0 {
-            f(unit, count);
+            f(unit, words[rare].words(i), count);
         }
     }
 }
@@ -204,6 +214,11 @@ mod tests {
         (0u64..6, 0u32..6)
     }
 
+    /// A unit's number of words, the same wherever it is added.
+    fn words_of(u: UnitKey) -> u32 {
+        (u.0 * 7 + u64::from(u.1)) as u32 + 1
+    }
+
     fn adds() -> impl proptest::strategy::Strategy<Value = Vec<(UnitKey, Vec<u32>)>> {
         proptest::collection::vec(
             (unit(), proptest::collection::btree_set(0u32..40, 0..6)),
@@ -227,7 +242,7 @@ mod tests {
             let mut p = Postings::new();
             let mut want = Model::new();
             for (u, ps) in &adds {
-                p.push(*u, ps);
+                p.push(*u, words_of(*u), ps);
                 want.entry(*u).or_default().extend(ps);
             }
             for ps in want.values_mut() {
@@ -237,6 +252,9 @@ mod tests {
             let p = p.finish();
             proptest::prop_assert_eq!(model(&p), want);
             proptest::prop_assert!(p.units.windows(2).all(|w| w[0] < w[1]));
+            for (i, u) in p.units.iter().enumerate() {
+                proptest::prop_assert_eq!(p.words(i), words_of(*u));
+            }
         }
 
         /// Seeking finds the first unit at or after the one sought.
@@ -248,7 +266,7 @@ mod tests {
         ) {
             let mut p = Postings::new();
             for (u, ps) in &adds {
-                p.push(*u, ps);
+                p.push(*u, words_of(*u), ps);
             }
             let p = p.finish();
             let from = from.min(p.len());
@@ -266,7 +284,7 @@ mod tests {
                 .map(|adds| {
                     let mut p = Postings::new();
                     for (u, ps) in adds {
-                        p.push(*u, ps);
+                        p.push(*u, words_of(*u), ps);
                     }
                     p.finish()
                 })
@@ -288,7 +306,8 @@ mod tests {
             }
             let refs: Vec<&Postings> = lists.iter().collect();
             let mut got = BTreeMap::new();
-            phrases(&refs, |u, n| {
+            phrases(&refs, |u, w, n| {
+                assert_eq!(w, words_of(u));
                 got.insert(u, n);
             });
             proptest::prop_assert_eq!(got, want);
@@ -298,10 +317,11 @@ mod tests {
     #[test]
     fn a_unit_split_into_pieces_stays_one_unit() {
         let mut p = Postings::new();
-        p.push((1, 2), &[1, 5]);
-        p.push((1, 2), &[9]);
-        p.push((1, 3), &[0]);
+        p.push((1, 2), 10, &[1, 5]);
+        p.push((1, 2), 10, &[9]);
+        p.push((1, 3), 4, &[0]);
         assert!(p.sorted);
+        assert_eq!((p.words(0), p.words(1)), (10, 4));
         assert_eq!(p.get(0), Some(((1, 2), &[1, 5, 9][..])));
         assert_eq!(p.get(1), Some(((1, 3), &[0][..])));
         assert_eq!(p.get(2), None);
