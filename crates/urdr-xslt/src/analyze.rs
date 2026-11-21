@@ -196,10 +196,12 @@ impl<'s> Checker<'s> {
                 pos,
             ));
         }
-        let functions = decls().filter(|d| d.element.name == "function").filter_map(|d| {
-            let arity = xsl_children(&d.element, "param").count();
-            name(&d.element, "name").map(|n| ((n, arity), d.precedence, d.element.pos))
-        });
+        let functions = decls()
+            .filter(|d| d.element.name == "function")
+            .filter_map(|d| {
+                let arity = xsl_children(&d.element, "param").count();
+                name(&d.element, "name").map(|n| ((n, arity), d.precedence, d.element.pos))
+            });
         if let Some(((n, arity), pos)) = unique(functions) {
             return Err(self.err(
                 "XTSE0770",
@@ -208,7 +210,11 @@ impl<'s> Checker<'s> {
             ));
         }
         self.conflicts("mode", "XTSE0545", &["name", "use-accumulators"])?;
-        self.conflicts("output", "XTSE1560", &["name", "use-character-maps", "cdata-section-elements"])?;
+        self.conflicts(
+            "output",
+            "XTSE1560",
+            &["name", "use-character-maps", "cdata-section-elements"],
+        )?;
         self.decimal_formats()?;
         self.cycles()?;
         if self.s.declared_modes {
@@ -225,7 +231,12 @@ impl<'s> Checker<'s> {
     fn conflicts(&self, kind: &str, code: &str, skip: &[&str]) -> Result<()> {
         // (declaration name, attribute) -> (precedence, value, pos)
         let mut seen: HashMap<(Option<Name>, &str), Vec<(u32, String, Pos)>> = HashMap::new();
-        for d in self.s.declarations.iter().filter(|d| d.element.name == kind) {
+        for d in self
+            .s
+            .declarations
+            .iter()
+            .filter(|d| d.element.name == kind)
+        {
             let n = name(&d.element, "name");
             for a in &d.element.attrs {
                 if skip.contains(&a.name) {
@@ -241,7 +252,9 @@ impl<'s> Checker<'s> {
             let top = values.iter().map(|v| v.0).max().unwrap_or(0);
             let at_top: Vec<_> = values.iter().filter(|v| v.0 == top).collect();
             if let Some(other) = at_top.iter().find(|v| v.1 != at_top[0].1) {
-                let what = n.as_ref().map_or_else(|| "the unnamed one".to_owned(), display);
+                let what = n
+                    .as_ref()
+                    .map_or_else(|| "the unnamed one".to_owned(), display);
                 return Err(self.err(
                     code,
                     format!("xsl:{kind} declarations for {what} give {attr} different values"),
@@ -264,7 +277,12 @@ impl<'s> Checker<'s> {
             "exponent-separator",
         ];
         self.conflicts("decimal-format", "XTSE1290", &["name"])?;
-        for d in self.s.declarations.iter().filter(|d| d.element.name == "decimal-format") {
+        for d in self
+            .s
+            .declarations
+            .iter()
+            .filter(|d| d.element.name == "decimal-format")
+        {
             let e = &d.element;
             if let Some(z) = e.text("zero-digit") {
                 let ok = z
@@ -280,20 +298,39 @@ impl<'s> Checker<'s> {
                     ));
                 }
             }
-            // The picture characters must differ from each other.
-            let defaults = [".", ",", "%", "\u{2030}", "0", "#", ";", "e"];
+        }
+        // The picture characters of each format, merged over its
+        // declarations (the highest precedence wins), must differ.
+        let mut formats: HashMap<Option<Name>, Vec<(u32, &XslElement)>> = HashMap::new();
+        for d in self
+            .s
+            .declarations
+            .iter()
+            .filter(|d| d.element.name == "decimal-format")
+        {
+            formats
+                .entry(name(&d.element, "name"))
+                .or_default()
+                .push((d.precedence, &d.element));
+        }
+        let defaults = [".", ",", "%", "\u{2030}", "0", "#", ";", "e"];
+        for decls in formats.values() {
             let mut used: Vec<&str> = Vec::new();
             for (attr, default) in CHARS.iter().zip(defaults) {
-                let v = e.attr(attr).map_or(default, |a| match &a.value {
-                    Value::Text(t) if t.is_empty() => " ",
-                    Value::Text(t) => t.as_str(),
-                    _ => default,
-                });
+                let v = decls
+                    .iter()
+                    .filter_map(|(p, e)| e.attr(attr).map(|a| (*p, &a.value)))
+                    .max_by_key(|(p, _)| *p)
+                    .map_or(default, |(_, v)| match v {
+                        Value::Text(t) if t.is_empty() => " ",
+                        Value::Text(t) => t.as_str(),
+                        _ => default,
+                    });
                 if used.contains(&v) {
                     return Err(self.err(
                         "XTSE1300",
                         format!("'{v}' is used for two roles in a decimal format"),
-                        e.pos,
+                        decls[0].1.pos,
                     ));
                 }
                 used.push(v);
@@ -401,10 +438,15 @@ impl<'s> Checker<'s> {
                 }
             }
             "for-each-group" => {
-                let grouping = ["group-by", "group-adjacent", "group-starting-with", "group-ending-with"]
-                    .iter()
-                    .filter(|a| e.attr(a).is_some())
-                    .count();
+                let grouping = [
+                    "group-by",
+                    "group-adjacent",
+                    "group-starting-with",
+                    "group-ending-with",
+                ]
+                .iter()
+                .filter(|a| e.attr(a).is_some())
+                .count();
                 if grouping != 1 {
                     return Err(self.err(
                         "XTSE1080",
@@ -422,6 +464,19 @@ impl<'s> Checker<'s> {
                         e.pos,
                     ));
                 }
+            }
+            "param" if self.is_global(e) && yes(e, "tunnel") => {
+                return Err(self.err(
+                    "XTSE0020",
+                    "a stylesheet parameter cannot be a tunnel parameter",
+                    e.pos,
+                ));
+            }
+            "mode"
+                if e.attr("name").is_none()
+                    && e.text("visibility").is_some_and(|v| v != "private") =>
+            {
+                return Err(self.err("XTSE0020", "the unnamed mode is always private", e.pos));
             }
             "iterate" => {
                 self.unique_params(e, "param", "XTSE0580")?;
@@ -476,7 +531,10 @@ impl<'s> Checker<'s> {
                 for t in value.split_whitespace() {
                     let n = resolve_qname(t, &l.settings.names, None)
                         .map_err(|e| e.at(Some(self.s.sources.location(l.pos))))?;
-                    if !self.attribute_sets.contains_key(&(n.uri.clone(), n.local.clone())) {
+                    if !self
+                        .attribute_sets
+                        .contains_key(&(n.uri.clone(), n.local.clone()))
+                    {
                         return Err(self.err(
                             "XTSE0710",
                             format!("attribute set {t} is not declared"),
@@ -510,6 +568,8 @@ impl<'s> Checker<'s> {
     fn reserved(&self, e: &XslElement, what: &str) -> Result<()> {
         if let Some(n) = name(e, "name")
             && RESERVED.contains(&n.0.as_str())
+            // The one standard name a stylesheet may define.
+            && !(what == "template" && n.0 == XSLT_NS && n.1 == "initial-template")
         {
             return Err(self.err(
                 "XTSE0080",
@@ -561,7 +621,34 @@ impl<'s> Checker<'s> {
         }
         self.reserved(e, "function")?;
         self.unique_params(e, "param", "XTSE0580")?;
+        if let (Some(a), Some(b)) = (e.text("override"), e.text("override-extension-function"))
+            && yes(e, "override") != yes(e, "override-extension-function")
+        {
+            return Err(self.err(
+                "XTSE0020",
+                format!("override=\"{a}\" and override-extension-function=\"{b}\" disagree"),
+                e.pos,
+            ));
+        }
         for p in xsl_children(e, "param") {
+            for (attr, ok) in [
+                ("tunnel", !yes(p, "tunnel")),
+                (
+                    "required",
+                    p.text("required").is_none_or(|_| yes(p, "required")),
+                ),
+            ] {
+                if !ok {
+                    return Err(self.err(
+                        "XTSE0020",
+                        format!(
+                            "a function parameter cannot have {attr}=\"{}\"",
+                            p.text(attr).unwrap_or_default()
+                        ),
+                        p.pos,
+                    ));
+                }
+            }
             let has_content = p
                 .children
                 .iter()
@@ -595,7 +682,11 @@ impl<'s> Checker<'s> {
             .filter_map(|w| name(w, "name").map(|n| (n, yes(w, "tunnel"), w.pos)))
             .collect();
         for (n, tunnel, pos) in &passed {
-            if !tunnel && !params.iter().any(|(p, _, t)| p == n && !t) {
+            // XSLT 1.0 ignores parameters the template does not declare.
+            if !tunnel
+                && !e.settings.backwards_compatible()
+                && !params.iter().any(|(p, _, t)| p == n && !t)
+            {
                 return Err(self.err(
                     "XTSE0680",
                     format!(
@@ -619,6 +710,13 @@ impl<'s> Checker<'s> {
         Ok(())
     }
 
+    fn is_global(&self, e: &XslElement) -> bool {
+        self.s
+            .declarations
+            .iter()
+            .any(|d| std::ptr::eq(&d.element, e))
+    }
+
     fn template_name(&self, t: &XslElement) -> Name {
         name(t, "name").unwrap_or_default()
     }
@@ -629,12 +727,12 @@ fn char_digit_value(c: char) -> Option<u32> {
     // Every Unicode Nd block is ten consecutive code points starting at a
     // zero; these are the zeros.
     const ZEROS: &[u32] = &[
-        0x30, 0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6,
-        0xD66, 0xDE6, 0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0,
-        0x1A80, 0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0,
-        0xA9F0, 0xAA50, 0xABF0, 0xFF10, 0x104A0, 0x11066, 0x110F0, 0x11136, 0x111D0, 0x112F0,
-        0x11450, 0x114D0, 0x11650, 0x116C0, 0x11730, 0x118E0, 0x16A60, 0x16B50, 0x1D7CE,
-        0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6, 0x1E950,
+        0x30, 0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66,
+        0xDE6, 0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90,
+        0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0,
+        0xFF10, 0x104A0, 0x11066, 0x110F0, 0x11136, 0x111D0, 0x112F0, 0x11450, 0x114D0, 0x11650,
+        0x116C0, 0x11730, 0x118E0, 0x16A60, 0x16B50, 0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6,
+        0x1E950,
     ];
     let c = c as u32;
     ZEROS

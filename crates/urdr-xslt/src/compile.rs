@@ -427,7 +427,9 @@ enum TextSyntax {
     Names,
     /// A mode name or `#default`, `#unnamed` (and `#current`), or with
     /// `list`, a list of them or `#all` (template rules).
-    Mode { list: bool },
+    Mode {
+        list: bool,
+    },
     /// A single character.
     Char,
 }
@@ -435,9 +437,9 @@ enum TextSyntax {
 fn text_syntax(element: &str, attr: &str) -> TextSyntax {
     match (element, attr) {
         (
-            "template" | "function" | "variable" | "param" | "with-param" | "key"
-            | "attribute-set" | "decimal-format" | "mode" | "accumulator" | "character-map"
-            | "output" | "call-template",
+            "template" | "function" | "variable" | "param" | "with-param" | "key" | "attribute-set"
+            | "decimal-format" | "mode" | "accumulator" | "character-map" | "output"
+            | "call-template",
             "name",
         ) => TextSyntax::Name,
         (_, "use-attribute-sets" | "use-character-maps") => TextSyntax::Names,
@@ -450,6 +452,42 @@ fn text_syntax(element: &str, attr: &str) -> TextSyntax {
         ) => TextSyntax::Char,
         _ => TextSyntax::Any,
     }
+}
+
+/// What is wrong with the value of an attribute that is fixed, either as
+/// plain text or as an attribute value template without expressions, for
+/// the attributes not covered by [`is_boolean`] and [`enumeration`].
+fn fixed_value_problem(element: &str, attr: &str, v: &str) -> Option<String> {
+    let ok = match (element, attr) {
+        ("message" | "assert", "terminate")
+        | ("sort" | "merge-key", "stable")
+        | (
+            "result-document",
+            "allow-duplicate-names"
+            | "byte-order-mark"
+            | "escape-uri-attributes"
+            | "include-content-type"
+            | "indent"
+            | "omit-xml-declaration"
+            | "undeclare-prefixes",
+        ) => parse_yes_no(v).is_some(),
+        ("sort" | "merge-key", "order") => matches!(v, "ascending" | "descending"),
+        ("sort" | "merge-key", "case-order") => matches!(v, "upper-first" | "lower-first"),
+        ("number", "start-at") => {
+            !v.is_empty()
+                && v.split_whitespace().all(|n| {
+                    let n = n.strip_prefix('-').unwrap_or(n);
+                    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+                })
+        }
+        ("output" | "result-document", "html-version") => {
+            let d = v.strip_prefix(['+', '-']).unwrap_or(v);
+            !d.is_empty() && d.parse::<f64>().is_ok() && !d.contains(['e', 'E', '+', '-'])
+        }
+        ("merge-source", "name") => crate::xpath::is_ncname(v),
+        _ => true,
+    };
+    (!ok).then(|| format!("{attr} cannot be '{v}'"))
 }
 
 /// Attributes whose value must be `yes` or `no` (or a synonym).
@@ -578,8 +616,8 @@ impl Compiler<'_, '_> {
         let settings = self.root_settings(&mut root)?;
         self.out.settings = Arc::clone(&settings);
         self.out.is_package = root.is_xsl("package");
-        self.out.declared_modes =
-            self.out.is_package && root.value("declared-modes").and_then(parse_yes_no) != Some(false);
+        self.out.declared_modes = self.out.is_package
+            && root.value("declared-modes").and_then(parse_yes_no) != Some(false);
         self.out.root_pos = root.pos;
         self.loading.push(uri.to_owned());
         self.module(root, &settings, true)?;
@@ -1342,6 +1380,18 @@ impl Compiler<'_, '_> {
                 pos,
             ));
         }
+        if kind == Kind::Avt
+            && !a.value.contains(['{', '}'])
+            && let Some(problem) = fixed_value_problem(element, name, a.value.trim())
+        {
+            // A fixed attribute value template can be checked now.
+            return Err(self.at(err("XTSE0020", problem), pos));
+        }
+        if kind == Kind::Text
+            && let Some(problem) = fixed_value_problem(element, name, a.value.trim())
+        {
+            return Err(self.at(err("XTSE0020", problem), pos));
+        }
         let value = match self.attribute_value(kind, element, name, a, settings) {
             Err(e) if settings.forwards_compatible() && matches!(kind, Kind::Expr | Kind::Avt) => {
                 Value::Deferred(e)
@@ -1468,7 +1518,10 @@ impl Compiler<'_, '_> {
                     Ok(())
                 } else {
                     Err(self.at(
-                        err("XTSE0020", format!("{name} must be a single character, not '{value}'")),
+                        err(
+                            "XTSE0020",
+                            format!("{name} must be a single character, not '{value}'"),
+                        ),
                         a.pos,
                     ))
                 }
