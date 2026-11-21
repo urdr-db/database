@@ -170,3 +170,9 @@ fn constructors_lower_to_one_operator_per_node() {
         assert!(p.contains(needle), "{needle} missing in\n{p}");
     }
 }
+
+#[test]
+fn a_library_module_is_not_a_query() {
+    let e = plan("module namespace p = 'urn:p'; declare function p:f() { 1 };").unwrap_err();
+    assert_eq!(e.code, "XPST0003");
+}
