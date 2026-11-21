@@ -1,5 +1,6 @@
 //! XML Schema 1.1 (decision `xsd-version`): reading schema documents into
-//! components ([`load`], SA-01).
+//! components ([`load`], SA-01) and validating documents against them
+//! ([`validate`], SA-03).
 //!
 //! See `docs/work-packages/schema.md` for the plan and
 //! `docs/xml/validation.md` for what is supported so far.
@@ -7,10 +8,12 @@
 mod components;
 mod error;
 mod read;
+mod validate;
 
 pub use components::{
     AttributeDecl, AttributeId, AttributeUse, ComplexType, Content, ElementDecl, ElementId, Name,
     Particle, Schema, SimpleType, Term, TypeDef, TypeId, TypeKind, TypeRef,
 };
-pub use error::{SchemaError, SchemaErrorKind};
+pub use error::{SchemaError, SchemaErrorKind, ValidationError, ValidationErrorKind};
 pub use read::load;
+pub use validate::validate;

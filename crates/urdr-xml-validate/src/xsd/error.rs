@@ -40,3 +40,38 @@ impl fmt::Display for SchemaError {
 }
 
 impl std::error::Error for SchemaError {}
+
+/// Why a node is not valid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValidationErrorKind {
+    /// The node breaks a validation rule of XSD 1.1; the name of the
+    /// constraint, as the specification gives it (for example
+    /// `cvc-complex-type.2.4`).
+    Invalid(&'static str),
+    /// The node uses a construct this version cannot validate yet.
+    Unsupported,
+}
+
+/// An error from validating a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidationError {
+    /// What kind of error.
+    pub kind: ValidationErrorKind,
+    /// The path of the node, such as `/a:root/a:date` or `/a:root/@a:attr`.
+    pub path: String,
+    /// What went wrong, for people.
+    pub message: String,
+}
+
+impl fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.kind {
+            ValidationErrorKind::Invalid(c) => write!(f, "{c} at {}: {}", self.path, self.message),
+            ValidationErrorKind::Unsupported => {
+                write!(f, "not supported at {}: {}", self.path, self.message)
+            }
+        }
+    }
+}
+
+impl std::error::Error for ValidationError {}

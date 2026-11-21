@@ -129,19 +129,21 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
         }
     }
 
-    /// The typed value (`dm:typed-value`).
+    /// The typed value (`dm:typed-value`), or `None` when the node has
+    /// none: a validated element whose type allows only child elements.
+    /// Atomizing such an element is the error `FOTY0012`.
     ///
     /// The default is the answer for a tree that was not validated: the
     /// string value as `xs:string` for comments, processing instructions
     /// and namespace nodes, and as `xs:untypedAtomic` for every other node.
-    fn typed_value(&self, node: NodeKey) -> Vec<AtomicValue> {
+    fn typed_value(&self, node: NodeKey) -> Option<Vec<AtomicValue>> {
         let s = self.string_value(node);
-        match self.kind(node) {
+        Some(match self.kind(node) {
             NodeKind::Comment | NodeKind::ProcessingInstruction | NodeKind::Namespace => {
                 vec![AtomicValue::string(s)]
             }
             _ => vec![AtomicValue::untyped(s)],
-        }
+        })
     }
 
     /// The `nilled` property: `Some` for elements, `None` for other nodes.
@@ -257,8 +259,9 @@ impl NodeHandle {
         self.tree.type_annotation(self.key)
     }
 
-    /// The typed value.
-    pub fn typed_value(&self) -> Vec<AtomicValue> {
+    /// The typed value; `None` when the node has none (see
+    /// [`TreeSource::typed_value`]).
+    pub fn typed_value(&self) -> Option<Vec<AtomicValue>> {
         self.tree.typed_value(self.key)
     }
 

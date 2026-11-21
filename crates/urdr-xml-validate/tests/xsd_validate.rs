@@ -1,0 +1,296 @@
+//! SA-03: validating documents and the typed tree validation gives.
+#![allow(clippy::unwrap_used, clippy::panic)] // Tests may unwrap (CLAUDE.md).
+
+use std::path::Path;
+
+use urdr_xdm::{AtomicType, NodeHandle, NodeKind, Payload, TypeAnnotation};
+use urdr_xml_parse::{ParseOptions, parse_tree};
+use urdr_xml_validate::xsd::{self, Schema, ValidationErrorKind};
+
+fn doc(text: &str) -> NodeHandle {
+    parse_tree(text.as_bytes(), ParseOptions::default())
+        .unwrap()
+        .root_handle()
+}
+
+fn schema(text: &str) -> Schema {
+    xsd::load(&[doc(text)]).unwrap()
+}
+
+fn element(parent: &NodeHandle, local: &str) -> NodeHandle {
+    parent
+        .children()
+        .find(|c| c.kind() == NodeKind::Element && c.name().unwrap().local_name() == local)
+        .unwrap_or_else(|| panic!("no {local}"))
+}
+
+fn attribute(parent: &NodeHandle, local: &str) -> NodeHandle {
+    parent
+        .attributes()
+        .find(|c| c.name().unwrap().local_name() == local)
+        .unwrap_or_else(|| panic!("no @{local}"))
+}
+
+const SCHEMA: &str = r#"
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    targetNamespace="urn:t" xmlns:t="urn:t"
+    elementFormDefault="qualified" attributeFormDefault="qualified">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="date" type="xs:date"/>
+        <xs:element name="decimal">
+          <xs:complexType>
+            <xs:simpleContent>
+              <xs:extension base="xs:decimal">
+                <xs:attribute name="attr" type="xs:decimal" use="required"/>
+              </xs:extension>
+            </xs:simpleContent>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="qname" type="xs:QName"/>
+        <xs:element name="id" type="xs:ID" minOccurs="0" maxOccurs="unbounded"/>
+        <xs:element name="idrefs" type="xs:IDREFS" minOccurs="0"/>
+        <xs:element name="any" minOccurs="0" nillable="true"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+
+fn instance(body: &str) -> String {
+    format!(
+        r#"<t:root xmlns:t="urn:t" xmlns:p="urn:p" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">{body}</t:root>"#
+    )
+}
+
+const VALID: &str = r#"
+  <t:date>2000-01-01+05:00</t:date>
+  <t:decimal t:attr=" 1.50 ">12.5</t:decimal>
+  <t:qname>p:local</t:qname>
+  <t:id>a</t:id>
+  <t:id>b</t:id>
+  <t:idrefs>a b</t:idrefs>
+  <t:any xsi:nil="true"/>
+"#;
+
+#[test]
+fn validation_gives_a_typed_tree() {
+    let schema = schema(SCHEMA);
+    let input = doc(&instance(VALID));
+    let typed = xsd::validate(&schema, &input).unwrap();
+    assert_ne!(typed, input, "validation makes new nodes");
+    assert_eq!(typed.kind(), NodeKind::Document);
+    assert_eq!(typed.type_annotation(), None);
+
+    let root = element(&typed, "root");
+    let annotation = root.type_annotation().unwrap();
+    assert!(matches!(annotation, TypeAnnotation::Schema(_)));
+    assert_eq!(annotation.name(), None, "the root's type is anonymous");
+    assert_eq!(root.typed_value(), None, "element-only content has none");
+    assert_eq!(root.nilled(), Some(false));
+
+    let date = element(&root, "date");
+    assert_eq!(
+        date.type_annotation(),
+        Some(TypeAnnotation::Atomic(AtomicType::Date))
+    );
+    let values = date.typed_value().unwrap();
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0].type_annotation(), AtomicType::Date);
+    assert_eq!(urdr_xsd_types::to_string(&values[0]), "2000-01-01+05:00");
+
+    // Simple content, and an attribute of its own type.
+    let decimal = element(&root, "decimal");
+    let values = decimal.typed_value().unwrap();
+    assert_eq!(values[0].type_annotation(), AtomicType::Decimal);
+    let attr = attribute(&decimal, "attr");
+    assert_eq!(
+        attr.type_annotation(),
+        Some(TypeAnnotation::Atomic(AtomicType::Decimal))
+    );
+    let values = attr.typed_value().unwrap();
+    assert_eq!(urdr_xsd_types::to_string(&values[0]), "1.5");
+
+    // QNames resolve against the element's namespaces.
+    let qname = element(&root, "qname").typed_value().unwrap();
+    let Payload::QName(q) = qname[0].payload() else {
+        panic!("not a QName")
+    };
+    assert_eq!(q.namespace(), Some("urn:p"));
+    assert_eq!(q.local_name(), "local");
+
+    // IDs and IDREFS.
+    let id = element(&root, "id");
+    assert!(id.is_id());
+    assert!(!id.is_idrefs());
+    let idrefs = element(&root, "idrefs");
+    assert!(idrefs.is_idrefs());
+    assert_eq!(idrefs.typed_value().unwrap().len(), 2);
+    assert_eq!(
+        idrefs
+            .type_annotation()
+            .unwrap()
+            .name()
+            .unwrap()
+            .local_name(),
+        "IDREFS"
+    );
+
+    // A nilled element of xs:anyType.
+    let any = element(&root, "any");
+    assert_eq!(any.nilled(), Some(true));
+    assert_eq!(any.typed_value(), Some(Vec::new()));
+    assert_eq!(any.type_annotation(), Some(TypeAnnotation::AnyType));
+
+    // Text keeps xs:untypedAtomic.
+    let text = date.children().next().unwrap();
+    assert_eq!(
+        text.type_annotation(),
+        Some(TypeAnnotation::Atomic(AtomicType::UntypedAtomic))
+    );
+}
+
+#[test]
+fn the_qt3_atomic_document_is_valid() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/qt3/docs");
+    let (Ok(xsd), Ok(xml)) = (
+        std::fs::read_to_string(dir.join("atomic.xsd")),
+        std::fs::read_to_string(dir.join("atomic.xml")),
+    ) else {
+        eprintln!("SKIPPED: QT3 test data not found in {}", dir.display());
+        return;
+    };
+    let schema = schema(&xsd);
+    let typed = xsd::validate(&schema, &doc(&xml)).unwrap();
+    let root = element(&typed, "root");
+    for (local, ty) in [
+        ("duration", AtomicType::Duration),
+        ("gMonthDay", AtomicType::GMonthDay),
+        ("hexBinary", AtomicType::HexBinary),
+        ("unsignedByte", AtomicType::UnsignedByte),
+        ("NCName", AtomicType::NcName),
+    ] {
+        let values = element(&root, local).typed_value().unwrap();
+        assert_eq!(values[0].type_annotation(), ty, "{local}");
+    }
+    assert!(element(&root, "id1").is_id());
+    let idrefs = element(&root, "idrefs");
+    assert!(idrefs.is_idrefs());
+    assert!(attribute(&idrefs, "attr").is_idrefs());
+}
+
+fn errors(body: &str) -> Vec<ValidationErrorKind> {
+    let schema = schema(SCHEMA);
+    match xsd::validate(&schema, &doc(&instance(body))) {
+        Ok(_) => Vec::new(),
+        Err(es) => es.into_iter().map(|e| e.kind).collect(),
+    }
+}
+
+#[test]
+fn invalid_documents_name_the_broken_constraint() {
+    let head =
+        r#"<t:date>2000-01-01</t:date><t:decimal t:attr="1">1</t:decimal><t:qname>a</t:qname>"#;
+    let cases = [
+        (
+            r#"<t:date>yesterday</t:date><t:decimal t:attr="1">1</t:decimal><t:qname>a</t:qname>"#.to_owned(),
+            "cvc-datatype-valid.1",
+        ),
+        (
+            r#"<t:date>2000-01-01</t:date><t:decimal>1</t:decimal><t:qname>a</t:qname>"#.to_owned(),
+            "cvc-complex-type.4",
+        ),
+        (
+            r#"<t:date>2000-01-01</t:date><t:decimal t:attr="1" t:other="2">1</t:decimal><t:qname>a</t:qname>"#.to_owned(),
+            "cvc-complex-type.3.2.2",
+        ),
+        (format!("{head}<t:qname>b</t:qname>"), "cvc-complex-type.2.4"),
+        (
+            r#"<t:date>2000-01-01</t:date><t:decimal t:attr="1">1</t:decimal>"#.to_owned(),
+            "cvc-complex-type.2.4",
+        ),
+        (format!("text{head}"), "cvc-complex-type.2.3"),
+        (format!("{head}<t:idrefs>nowhere</t:idrefs>"), "cvc-id.1"),
+        (
+            r#"<t:date xsi:nil="true"/><t:decimal t:attr="1">1</t:decimal><t:qname>a</t:qname>"#.to_owned(),
+            "cvc-elt.3.1",
+        ),
+        (format!("{head}<t:any xsi:nil='true'>x</t:any>"), "cvc-elt.3.2.1"),
+    ];
+    for (body, constraint) in cases {
+        let found = errors(&body);
+        assert!(
+            found.contains(&ValidationErrorKind::Invalid(constraint)),
+            "{body}: {found:?}"
+        );
+    }
+    assert_eq!(errors(head), Vec::new());
+}
+
+#[test]
+fn an_id_may_repeat_on_one_element_but_not_on_two() {
+    // XSD 1.1: an ID belongs to the element whose attributes or children
+    // hold it, so two t:id children of one t:root bind one element.
+    let head =
+        r#"<t:date>2000-01-01</t:date><t:decimal t:attr="1">1</t:decimal><t:qname>a</t:qname>"#;
+    assert_eq!(
+        errors(&format!("{head}<t:id>a</t:id><t:id>a</t:id>")),
+        Vec::new()
+    );
+
+    let schema = schema(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+             <xs:element name="list">
+               <xs:complexType>
+                 <xs:sequence>
+                   <xs:element name="item" maxOccurs="unbounded">
+                     <xs:complexType>
+                       <xs:attribute name="id" type="xs:ID"/>
+                       <xs:attribute name="other" type="xs:ID"/>
+                     </xs:complexType>
+                   </xs:element>
+                 </xs:sequence>
+               </xs:complexType>
+             </xs:element>
+           </xs:schema>"#,
+    );
+    let ok = doc(r#"<list><item id="a" other="a"/><item id="b"/></list>"#);
+    let typed = xsd::validate(&schema, &ok).unwrap();
+    let item = element(&element(&typed, "list"), "item");
+    assert!(attribute(&item, "id").is_id());
+    let twice = doc(r#"<list><item id="a"/><item id="a"/></list>"#);
+    let kinds: Vec<_> = xsd::validate(&schema, &twice)
+        .unwrap_err()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert_eq!(kinds, vec![ValidationErrorKind::Invalid("cvc-id.2")]);
+}
+
+#[test]
+fn xsi_type_is_reported_unsupported() {
+    let head = r#"<t:date xsi:type="xs:date" xmlns:xs="http://www.w3.org/2001/XMLSchema">2000-01-01</t:date><t:decimal t:attr="1">1</t:decimal><t:qname>a</t:qname>"#;
+    assert!(errors(head).contains(&ValidationErrorKind::Unsupported));
+}
+
+#[test]
+fn long_repetitions_validate_in_linear_time() {
+    let schema = schema(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+             <xs:element name="list">
+               <xs:complexType>
+                 <xs:sequence maxOccurs="unbounded">
+                   <xs:choice minOccurs="0" maxOccurs="unbounded">
+                     <xs:element name="a" minOccurs="0" maxOccurs="unbounded"/>
+                     <xs:element name="b" minOccurs="0"/>
+                   </xs:choice>
+                 </xs:sequence>
+               </xs:complexType>
+             </xs:element>
+           </xs:schema>"#,
+    );
+    let body = "<a/><b/>".repeat(20_000);
+    let start = std::time::Instant::now();
+    xsd::validate(&schema, &doc(&format!("<list>{body}</list>"))).unwrap();
+    assert!(start.elapsed().as_secs() < 10, "took {:?}", start.elapsed());
+}

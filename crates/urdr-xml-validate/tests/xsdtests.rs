@@ -7,8 +7,8 @@
 //! which cases apply to Urdr's processor configuration, runs them through a
 //! [`Processor`] and prints a report per contributor and test set.
 //!
-//! The processor is [`Urdr`]: it reads schemas (SA-01) and answers every
-//! instance test "not supported" until SA-03 validates instances.
+//! The processor is [`Urdr`]: it reads schemas (SA-01) and validates
+//! instances against them (SA-03).
 //!
 //! Set `URDR_XSDTESTS_REPORT` to a directory to also write `summary.md`
 //! and `results.tsv` (one line per case) there.
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use urdr_xdm::{NodeHandle, NodeKind};
 use urdr_xml_parse::{ParseOptions, parse_tree};
-use urdr_xml_validate::xsd::{self, Schema, SchemaErrorKind};
+use urdr_xml_validate::xsd::{self, Schema, SchemaErrorKind, ValidationErrorKind};
 
 const TS: &str = "http://www.w3.org/XML/2004/xml-schema-test-suite/";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
@@ -321,8 +321,8 @@ trait Processor {
     fn validate(&mut self, dir: &Path, schema: Option<&Self::Schema>, instance: &str) -> Verdict;
 }
 
-/// Urdr's validator: schemas are read (SA-01); instances are not yet
-/// validated (SA-03).
+/// Urdr's validator: schemas are read by SA-01 and instances validated by
+/// SA-03.
 struct Urdr;
 
 impl Processor for Urdr {
@@ -343,8 +343,9 @@ impl Processor for Urdr {
             };
             match parse_tree(&bytes, options) {
                 Ok(tree) => roots.push(tree.root_handle()),
-                // A schema document that is not well-formed gives no schema.
-                Err(_) => return (Verdict::Invalid, None),
+                // The suite's documents are well-formed; one the parser
+                // rejects needs something it lacks (XML 1.1, for one).
+                Err(e) => return (Verdict::NotSupported(format!("{doc}: {e}")), None),
             }
         }
         match xsd::load(&roots) {
@@ -356,8 +357,36 @@ impl Processor for Urdr {
         }
     }
 
-    fn validate(&mut self, _: &Path, _: Option<&Schema>, _: &str) -> Verdict {
-        Verdict::NotSupported("instances are not validated yet (SA-03)".into())
+    fn validate(&mut self, dir: &Path, schema: Option<&Schema>, instance: &str) -> Verdict {
+        let Some(schema) = schema else {
+            return Verdict::NotSupported("validation without a schema test".into());
+        };
+        let path = dir.join(instance);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) => return Verdict::NotSupported(format!("{instance}: {e}")),
+        };
+        let base = path.to_string_lossy();
+        let options = ParseOptions {
+            base_uri: Some(&base),
+            ..ParseOptions::default()
+        };
+        let tree = match parse_tree(&bytes, options) {
+            Ok(tree) => tree,
+            Err(e) => return Verdict::NotSupported(format!("{instance}: {e}")),
+        };
+        match xsd::validate(schema, &tree.root_handle()) {
+            Ok(_) => Verdict::Valid,
+            // A construct the validator skipped may hide or cause an error,
+            // so any unsupported part makes the verdict unsupported.
+            Err(errors) => match errors
+                .iter()
+                .find(|e| e.kind == ValidationErrorKind::Unsupported)
+            {
+                Some(e) => Verdict::NotSupported(e.message.clone()),
+                None => Verdict::Invalid,
+            },
+        }
     }
 }
 
