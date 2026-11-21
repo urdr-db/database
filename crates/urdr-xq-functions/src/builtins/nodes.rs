@@ -71,10 +71,7 @@ pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>
                 .base_uri(n.key())
                 .map(|u| AtomicValue::any_uri(u.to_string()))
         })),
-        // Without schema validation no element is nilled.
-        "nilled" => opt(node
-            .filter(|n| n.kind() == NodeKind::Element)
-            .map(|_| AtomicValue::boolean(false))),
+        "nilled" => opt(node.and_then(|n| n.nilled()).map(AtomicValue::boolean)),
         _ => return None,
     }))
 }

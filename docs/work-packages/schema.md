@@ -99,6 +99,8 @@ The four languages share one entry point in `urdr-xml-validate`: load a schema t
 
 Following decision 28, the first goal is a thin end-to-end slice before any package widens: the QT3 `atomic` environment works. `docs/atomic.xsd` is a small schema with one element per built-in type; the slice parses it (SA-01, only what it uses), validates `docs/atomic.xml` (SA-03, sequences and simple content only), gives the tree typed values (SA-04) and loads the environment in the runner (SA-07). The 201 QT3 tests on the `atomic` and `atomic-xq` environments then run on typed data. Every slice part is a normal pull request in its own package; an agent marks it "schema slice" in the title.
 
+Slice status: the four parts have landed. Over the whole QT3 suite (visible and holdout together, totals only), loading environment schemas and validating their sources took XQ31 from 29,347 to 29,548 passing tests and XP31 from 21,616 to 21,679, with no test set passing fewer tests than before.
+
 ## Packages
 
 ### SA-00 Test suite harnesses
