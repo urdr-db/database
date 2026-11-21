@@ -14,8 +14,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use urdr_collation::Collation;
-use urdr_xdm::Payload;
-use urdr_xq_plan::{Clause, Comparison, Op, OpKind, any_operator};
+use urdr_xq_plan::{Clause, Comparison, Op, OpKind, any_operator, position_limit};
 
 /// How many hits of a scan a query can use, and in what order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,33 +54,6 @@ pub(crate) fn top_scans(plan: &Op) -> HashMap<usize, TopN> {
         false
     });
     found.into_inner()
-}
-
-/// `n` for `position() le n` or `position() lt n + 1`, with `n` an
-/// integer literal.
-fn position_limit(op: &Op) -> Option<usize> {
-    let (cmp, lhs, rhs) = match &op.kind {
-        OpKind::GeneralComparison { op, lhs, rhs } | OpKind::ValueComparison { op, lhs, rhs } => {
-            (*op, lhs, rhs)
-        }
-        _ => return None,
-    };
-    if lhs.kind != OpKind::Position {
-        return None;
-    }
-    let OpKind::Literal(v) = &rhs.kind else {
-        return None;
-    };
-    let Payload::Integer(i) = v.payload() else {
-        return None;
-    };
-    let k = i.to_i64()?;
-    let n = match cmp {
-        Comparison::Le => k,
-        Comparison::Lt => k.saturating_sub(1),
-        _ => return None,
-    };
-    Some(usize::try_from(n.max(0)).unwrap_or(usize::MAX))
 }
 
 /// The scan and its top-N if `op` is `(for $x in SCAN[P] order by K
@@ -168,4 +140,144 @@ fn top_of(op: &Op) -> Option<(usize, TopN)> {
             descending: spec.descending,
         },
     ))
+}
+
+/// The full-text scans whose hits a query uses only through
+/// `(SCAN[P1]…[Pk])[position() le N]`, by scan number: at most `N` of
+/// them pass the filters, and the query looks no further once `N` have.
+/// Each `Pi` must be a predicate that always gives one boolean (a
+/// comparison, `and`, `some`, `fn:contains` and the like) or only nodes
+/// (a path ending in an axis step), and use neither `position()` nor
+/// `last()`, so whether a hit passes does not depend on the hits around
+/// it. A query that calls `ft:score`, or might
+/// through a function item, gets none: a score depends on every hit.
+pub(crate) fn top_searches(plan: &Op) -> HashMap<usize, usize> {
+    if any_operator(plan, &asks_for_scores) {
+        return HashMap::new();
+    }
+    let found = std::cell::RefCell::new(HashMap::new());
+    any_operator(plan, &|op| {
+        if let Some((id, n)) = top_search(op) {
+            found.borrow_mut().insert(id, n);
+        }
+        false
+    });
+    found.into_inner()
+}
+
+/// The scan and `N` if `op` is `(SCAN[P1]…[Pk])[position() le N]`, as
+/// [`top_searches`] describes.
+fn top_search(op: &Op) -> Option<(usize, usize)> {
+    let OpKind::Filter { input, predicate } = &op.kind else {
+        return None;
+    };
+    let n = position_limit(predicate)?;
+    let mut input: &Op = input;
+    while let OpKind::Filter {
+        input: inner,
+        predicate: p,
+    } = &input.kind
+    {
+        let positional = any_operator(p, &|o| matches!(o.kind, OpKind::Position | OpKind::Last));
+        if !(p.kind.is_boolean() || gives_nodes(p)) || positional {
+            return None;
+        }
+        input = inner;
+    }
+    match &input.kind {
+        OpKind::FullTextScan { id, .. } => Some((*id, n)),
+        _ => None,
+    }
+}
+
+/// Whether `op` is a path whose last step is an axis step, which gives
+/// only nodes: as a predicate it tests whether there are any, never a
+/// position.
+fn gives_nodes(op: &Op) -> bool {
+    match &op.kind {
+        OpKind::AxisStep { .. } => true,
+        OpKind::Path { step, .. } => gives_nodes(step),
+        OpKind::Filter { input, .. } => gives_nodes(input),
+        _ => false,
+    }
+}
+
+/// Whether `op` calls `ft:score`, names it, or looks a function up by
+/// name, which could find it.
+fn asks_for_scores(op: &Op) -> bool {
+    let is_score = |f: &urdr_xq_functions::BuiltinFunction| {
+        f.namespace == urdr_xq_functions::Namespace::Ft && f.local == "score"
+    };
+    match &op.kind {
+        OpKind::Call { function, .. } => {
+            is_score(function)
+                || (function.namespace == urdr_xq_functions::Namespace::Fn
+                    && function.local == "function-lookup")
+        }
+        OpKind::FunctionRef(
+            urdr_xq_plan::FunctionRef::Builtin(f, _) | urdr_xq_plan::FunctionRef::Focused(f, _),
+        ) => is_score(f),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+    use super::*;
+
+    /// The top searches of `query`, with every `ft:search` an index could
+    /// answer answered by one.
+    fn tops(query: &str) -> Vec<(usize, usize)> {
+        let plan = urdr_xq_plan::use_path_index(crate::keys::compile(query).unwrap());
+        let plan = urdr_xq_plan::use_fulltext_indexes(plan, &mut |_| Some("text".into()));
+        let mut out: Vec<_> = top_searches(&plan).into_iter().collect();
+        out.sort_unstable();
+        out
+    }
+
+    const SEARCH: &str = "ft:search(collection('d/c')//lemma | collection('d/c')//example, 'nebe')";
+
+    #[test]
+    fn searches_used_through_their_first_passing_hits() {
+        for (filters, last, want) in [
+            // The comparison's phrase lookup.
+            (
+                "[some $t in text() satisfies contains($t, 'nebe')]",
+                "position() le 20",
+                20,
+            ),
+            ("", "position() le 3", 3),
+            ("[. = 'nebe'][contains(., 'e')]", "position() lt 4", 3),
+            ("[self::example]", "position() <= 2", 2),
+            ("[example[1]]", "position() le 5", 5),
+            ("[not(@x) and string-length(.) gt 2]", "position() le 5", 5),
+        ] {
+            let q = format!("({SEARCH}{filters})[{last}] ! string()");
+            assert_eq!(tops(&q), [(0, want)], "{q}");
+        }
+    }
+
+    #[test]
+    fn other_uses_read_every_hit() {
+        for q in [
+            format!("{SEARCH}"),
+            format!("count({SEARCH})"),
+            format!("({SEARCH})[position() ge 3]"),
+            format!("({SEARCH})[3]"),
+            // A filter that can select by position.
+            format!("({SEARCH}[1])[position() le 3]"),
+            format!("({SEARCH}[position() gt 2])[position() le 3]"),
+            format!("({SEARCH}[. ne 'x' or position() = 1])[position() le 3]"),
+            format!("({SEARCH}[last()])[position() le 3]"),
+            format!("({SEARCH}[string(.)])[position() le 3]"),
+            format!("({SEARCH}[count(.)])[position() le 3]"),
+            // Scores depend on every hit.
+            format!("({SEARCH})[position() le 3] ! ft:score(.)"),
+            format!("({SEARCH})[position() le 3] ! ft:score#1(.)"),
+            format!("({SEARCH})[position() le 3] ! function-lookup(xs:QName('ft:score'), 1)(.)"),
+        ] {
+            assert_eq!(tops(&q), [], "{q}");
+        }
+    }
 }

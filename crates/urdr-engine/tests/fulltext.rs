@@ -266,3 +266,131 @@ fn explain_shows_the_index() {
         ["Pes štěká."]
     );
 }
+
+/// Database `db`, collection `many`: 40 documents of five entries each,
+/// every example holding `nebe`, shorter (so better ranked) in earlier
+/// documents; only the last document's examples hold `konec`. The
+/// documents take about 320 KB stored.
+fn setup_many(limits: QueryLimits) -> (tempfile::TempDir, Engine) {
+    let dir = tempfile::tempdir().unwrap();
+    let admin = ScramCredential::new(PASSWORD, 4096).unwrap();
+    let engine = Engine::open(dir.path(), Arc::new(AccessControl::in_memory(admin)))
+        .unwrap()
+        .with_limits(limits);
+    let a = engine.session("admin");
+    a.create_database("db").unwrap();
+    a.create_collection("db", "many").unwrap();
+    for d in 0..40 {
+        let entries: String = (0..5)
+            .map(|e| {
+                let filler = "slovo ".repeat(d * 5 + e);
+                let end = if d == 39 { "konec" } else { "" };
+                format!("<entry><lemma>heslo{d}x{e}</lemma><example>nebe {filler}{end}</example></entry>")
+            })
+            .collect();
+        a.store_document(
+            "db",
+            &format!("many/d{d:02}.xml"),
+            StoreMode::Create,
+            format!("<dict>{entries}<note>{}</note></dict>", padding()).into_bytes(),
+        )
+        .unwrap();
+    }
+    let mut def = FullTextDef::elements("lemma");
+    def.units.extend(FullTextDef::elements("example").units);
+    a.create_fulltext_index("db", "many", "text", def).unwrap();
+    (dir, engine)
+}
+
+const MANY: &str = "collection('db/many')//lemma | collection('db/many')//example";
+
+/// The few best passing hits, as the phrase lookup of the comparison asks
+/// for them: `(ft:search(...)[P])[position() le N]`.
+fn best(nodes: &str, filter: &str, n: usize) -> String {
+    format!("(ft:search({nodes}, 'nebe')[{filter}])[position() le {n}] ! string()")
+}
+
+/// Decision `best-hits-first`: a query that needs only a few hits that
+/// pass its filters reads the documents of the best few hits first, and
+/// runs again with every hit only if too few of those pass. Either way
+/// the answer is that of searching the nodes directly.
+#[test]
+fn a_few_passing_hits_read_the_best_hits_first() {
+    // The 200 hits' documents take about 320 KB; the best 64 (all a first
+    // try reads for up to 16 passing hits) lie in the first 13, smaller
+    // documents, under 100 KB.
+    let (_dir, limited) = setup_many(QueryLimits {
+        memory: Some(100_000),
+        ..QueryLimits::default()
+    });
+    let (_dir2, free) = setup_many(QueryLimits::default());
+    let l = limited.session("admin");
+    let f = free.session("admin");
+    let direct = |filter: &str, n: usize| {
+        run(
+            &f,
+            &format!(
+                "let $units := ({MANY})[true()] return {}",
+                best("$units", filter, n)
+            ),
+        )
+        .unwrap()
+    };
+    // Enough of the best hits pass: only their documents are read.
+    for (filter, n) in [
+        ("contains(., 'slovo')", 5),
+        ("some $t in text() satisfies contains($t, 'nebe')", 20),
+        ("self::example", 3),
+    ] {
+        let want = direct(filter, n);
+        assert_eq!(want.len(), n);
+        assert_eq!(run(&l, &best(MANY, filter, n)).unwrap(), want, "{filter}");
+        assert_eq!(run(&f, &best(MANY, filter, n)).unwrap(), want, "{filter}");
+    }
+    // Reading every hit does not fit in the limit.
+    assert_eq!(
+        run(&l, &format!("count(ft:search({MANY}, 'nebe'))"))
+            .err()
+            .unwrap()
+            .code
+            .to_string(),
+        "urdr:LIMT0001"
+    );
+    // Too few of the best hits pass: the query runs again with all of
+    // them, which reads every document (so the limited engine refuses),
+    // and gives the same answer as the direct search.
+    for (filter, n) in [
+        ("contains(., 'konec')", 3),
+        ("contains(., 'konec')", 10),
+        ("self::lemma", 2),
+    ] {
+        let want = direct(filter, n);
+        assert_eq!(run(&f, &best(MANY, filter, n)).unwrap(), want, "{filter}");
+        assert_eq!(
+            run(&l, &best(MANY, filter, n))
+                .err()
+                .unwrap()
+                .code
+                .to_string(),
+            "urdr:LIMT0001",
+            "{filter}"
+        );
+    }
+    assert_eq!(direct("contains(., 'konec')", 10).len(), 5);
+    assert_eq!(direct("self::lemma", 2).len(), 0);
+    // `ft:score` reports scores from every hit, so a query that asks for
+    // one reads them all.
+    assert_eq!(
+        run(
+            &l,
+            &format!(
+                "(ft:search({MANY}, 'nebe')[contains(., 'slovo')])[position() le 5] ! ft:score(.)"
+            )
+        )
+        .err()
+        .unwrap()
+        .code
+        .to_string(),
+        "urdr:LIMT0001"
+    );
+}

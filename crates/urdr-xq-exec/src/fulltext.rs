@@ -155,14 +155,15 @@ fn search(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
 
 /// An `ft:search` the host's index answered with `hits`: the query is
 /// still read, so an invalid one fails as it would without the index, and
-/// the options' `limit` applies.
+/// the options' `limit` applies. Also whether every hit is kept, so that
+/// running past the last one means asking the host for more.
 pub(crate) fn indexed(
     hits: R<Vec<(NodeHandle, f64)>>,
     query_op: &urdr_xq_plan::Op,
     options_op: Option<&urdr_xq_plan::Op>,
     cx: &Cx<'_>,
     span: Span,
-) -> R<Vec<Item>> {
+) -> R<(Vec<Item>, bool)> {
     let q = crate::eval::values(query_op, cx)?;
     query(&q, span)?;
     let mut args = Vec::new();
@@ -172,8 +173,9 @@ pub(crate) fn indexed(
     let options = options(&args, 0, span)?;
     let limit = count_option(options.as_ref(), "limit", span)?;
     let hits = hits?;
+    let all = limit.is_none_or(|l| hits.len() <= l);
     let mut scores = cx.q.scores.borrow_mut();
-    Ok(hits
+    let items = hits
         .into_iter()
         .take(limit.unwrap_or(usize::MAX))
         .map(|(n, score)| {
@@ -181,7 +183,8 @@ pub(crate) fn indexed(
             *best = best.max(score);
             Item::Node(n)
         })
-        .collect())
+        .collect();
+    Ok((items, all))
 }
 
 /// `ft:score($node)`: the best score an `ft:search` of this query gave

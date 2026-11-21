@@ -26,8 +26,9 @@
 //! out in path order too. Each document is read once per query: the same
 //! URI gives the same document node, also when it is the context document.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use urdr_catalog::{CollectionInfo, DocumentKind};
 use urdr_index::{KeyForm, Step};
@@ -184,6 +185,19 @@ pub(crate) struct Search {
     pub(crate) query: Option<String>,
     /// How many hits the query uses, if the plan says.
     pub(crate) limit: Option<usize>,
+    /// How many hits pass the filters the query needs, when it uses the
+    /// hits only through `(SCAN[P])[position() le N]`
+    /// ([`crate::topn::top_searches`]): the engine then reads the best
+    /// few hits first (decision `best-hits-first`).
+    pub(crate) top: Option<usize>,
+}
+
+/// How many of the best hits a first try reads for a query that needs
+/// `n` of them to pass its filters (decision `best-hits-first`): four
+/// times as many, and at least 64. A query whose filters let fewer
+/// through runs again with every hit.
+pub(crate) fn first_hits(n: usize) -> usize {
+    n.saturating_mul(4).max(64)
 }
 
 /// A value index lookup for a scan.
@@ -261,11 +275,14 @@ impl Plan {
     }
 
     /// Works out what `plan` needs, given the context document and the
-    /// values of external variables.
+    /// values of external variables. With `best_first`, a full-text
+    /// search whose query needs only its first few passing hits reads
+    /// the best few first (decision `best-hits-first`).
     pub(crate) fn of(
         plan: &Op,
         context: Option<&Name>,
         values: &HashMap<VarName, AtomicValue>,
+        best_first: bool,
     ) -> Self {
         let mut out = Plan {
             default: context.map(|(db, path)| {
@@ -306,6 +323,11 @@ impl Plan {
         for scan in index_scans(plan) {
             out.add_scan(&scan, values, tops.get(&scan.id).cloned());
         }
+        let top_searches = if best_first {
+            crate::topn::top_searches(plan)
+        } else {
+            HashMap::new()
+        };
         for s in fulltext_scans(plan) {
             let Some((db, over)) = source_over(s.source, out.default.as_ref(), values) else {
                 continue;
@@ -317,6 +339,7 @@ impl Plan {
                 paths: s.paths.to_vec(),
                 query: string_value(s.query, values),
                 limit: s.limit,
+                top: top_searches.get(&s.id).copied(),
             });
         }
         let partial = stays_inside_hits(plan);
@@ -406,6 +429,9 @@ pub(crate) struct SearchHits {
     /// How many hits the query uses, when the hits were not cut to it
     /// already.
     pub(crate) limit: Option<usize>,
+    /// Whether these are only the best hits, read first: running past
+    /// the last means the query needs all of them.
+    pub(crate) cut: bool,
 }
 
 /// `FODC0002` with a message.
@@ -1077,6 +1103,7 @@ async fn search(
                     hits: Ok(Vec::new()),
                     filter,
                     limit: None,
+                    cut: false,
                 }));
             }
         },
@@ -1094,6 +1121,7 @@ async fn search(
             hits: Ok(Vec::new()),
             filter,
             limit: None,
+            cut: false,
         }));
     };
     let handle = catalog.fulltext_handle(&info).map_err(catalog_error)?;
@@ -1109,6 +1137,7 @@ async fn search(
                 hits: Err(why),
                 filter,
                 limit: None,
+                cut: false,
             }));
         }
         Err(e) => return Err(storage_error(format!("full-text index: {e}"))),
@@ -1132,11 +1161,22 @@ async fn search(
         }
         (limit, _) => limit,
     };
+    // A query that needs only a few hits to pass its filters gets the
+    // best few first (decision `best-hits-first`), so only their
+    // documents are read; if it runs past them, it runs again with all.
+    let cut = match s.top.map(first_hits) {
+        Some(first) if hits.len() > first => {
+            hits.truncate(first);
+            true
+        }
+        _ => false,
+    };
     Ok(Some(SearchHits {
         id: s.id,
         hits: Ok(hits),
         filter,
         limit,
+        cut,
     }))
 }
 
@@ -1233,6 +1273,16 @@ impl Available {
         out
     }
 
+    /// The full-text scans that got only their best hits, read first.
+    pub(crate) fn cut_searches(&self) -> HashSet<usize> {
+        self.databases
+            .values()
+            .flat_map(|got| &got.searches)
+            .filter(|s| s.cut)
+            .map(|s| s.id)
+            .collect()
+    }
+
     /// The index results for the scans of the plan, if any.
     pub(crate) fn scan_results(&self) -> HashMap<usize, Vec<NodeHandle>> {
         let mut out: HashMap<usize, Vec<NodeHandle>> = HashMap::new();
@@ -1315,6 +1365,19 @@ pub(crate) struct Prefetched {
     pub(crate) context: Option<ContextScans>,
     pub(crate) sources: HashMap<usize, Vec<NodeHandle>>,
     pub(crate) fulltext: HashMap<usize, Result<Vec<(NodeHandle, f64)>, String>>,
+    /// The full-text scans that got only their best hits.
+    pub(crate) cut: HashSet<usize>,
+    /// Whether the query ran past the last hit of one of those: its
+    /// result may be short, and it must run again with every hit.
+    pub(crate) ran_out: AtomicBool,
+}
+
+impl Prefetched {
+    /// Whether the query ran past the best hits of a full-text scan that
+    /// got only those.
+    pub(crate) fn ran_out(&self) -> bool {
+        self.ran_out.load(Ordering::Relaxed)
+    }
 }
 
 impl IndexResults for Prefetched {
@@ -1346,6 +1409,12 @@ impl IndexResults for Prefetched {
                 urdr_xq_plan::Span::default(),
             )),
         })
+    }
+
+    fn fulltext_ran_out(&self, id: usize) {
+        if self.cut.contains(&id) {
+            self.ran_out.store(true, Ordering::Relaxed);
+        }
     }
 }
 
