@@ -1,0 +1,135 @@
+// The CodeMirror editor of the workbench. One view; each tab keeps its own
+// EditorState, swapped in when the tab is opened.
+import { useEffect, useRef } from "react";
+import { EditorState, type Extension } from "@codemirror/state";
+import {
+  EditorView,
+  drawSelection,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+} from "@codemirror/view";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
+import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
+import type { SourceSpan } from "@urdr/client";
+import { highlighter, xqueryLanguage } from "./highlight";
+
+const theme = EditorView.theme({
+  "&": { height: "100%", fontSize: "13px", backgroundColor: "var(--surface)", color: "var(--text)" },
+  ".cm-scroller": { fontFamily: "var(--font-code)", lineHeight: "21px" },
+  ".cm-content": { padding: "6px 0", caretColor: "var(--text)" },
+  ".cm-gutters": { backgroundColor: "var(--surface)", border: "0", color: "var(--faint)" },
+  ".cm-lineNumbers .cm-gutterElement": { minWidth: "36px", padding: "0 12px 0 8px" },
+  ".cm-activeLine": { backgroundColor: "var(--line)" },
+  ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--accent-2)" },
+  "&.cm-focused": { outline: "none" },
+  "&.cm-focused .cm-cursor": { borderLeftColor: "var(--text)" },
+  ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection": {
+    backgroundColor: "var(--accent-ring) !important",
+  },
+  ".cm-matchingBracket": { backgroundColor: "var(--hover)", outline: "1px solid var(--strong)" },
+  ".cm-lintRange-error": {
+    backgroundImage: "none",
+    textDecoration: "underline wavy var(--danger)",
+    textUnderlineOffset: "3px",
+  },
+  ".cm-tooltip": {
+    border: "1px solid var(--border)",
+    borderRadius: "8px",
+    backgroundColor: "var(--surface)",
+    color: "var(--text)",
+  },
+  ".cm-gutter-lint": { width: "10px" },
+});
+
+export interface EditorHandlers {
+  onRun(): void;
+  onExplain(): void;
+  onChange(text: string): void;
+  onCursor(line: number, column: number): void;
+}
+
+/** The editor's extensions; handlers come through a ref so states stay valid. */
+export function editorExtensions(handlers: { current: EditorHandlers }): Extension[] {
+  return [
+    lineNumbers(),
+    highlightActiveLineGutter(),
+    highlightActiveLine(),
+    history(),
+    drawSelection(),
+    indentOnInput(),
+    bracketMatching(),
+    lintGutter(),
+    xqueryLanguage,
+    syntaxHighlighting(highlighter),
+    theme,
+    EditorView.contentAttributes.of({ "aria-label": "Query" }),
+    keymap.of([
+      { key: "Mod-Enter", run: () => (handlers.current.onRun(), true) },
+      { key: "Shift-Mod-Enter", run: () => (handlers.current.onExplain(), true) },
+      ...defaultKeymap,
+      ...historyKeymap,
+      indentWithTab,
+    ]),
+    EditorView.updateListener.of((u) => {
+      if (u.docChanged) {
+        handlers.current.onChange(u.state.doc.toString());
+        // An edit makes the last error's mark stale.
+        u.view.dispatch(setDiagnostics(u.state, []));
+      }
+      if (u.docChanged || u.selectionSet) {
+        const head = u.state.selection.main.head;
+        const line = u.state.doc.lineAt(head);
+        handlers.current.onCursor(line.number, head - line.from + 1);
+      }
+    }),
+  ];
+}
+
+export function newState(text: string, extensions: Extension[]): EditorState {
+  return EditorState.create({ doc: text, extensions });
+}
+
+/** Character offsets of a server span (lines and columns count from 1). */
+export function spanRange(state: EditorState, span: SourceSpan): { from: number; to: number } {
+  const doc = state.doc;
+  const at = (line: number, column: number) => {
+    const l = doc.line(Math.min(Math.max(line, 1), doc.lines));
+    return Math.min(l.from + Math.max(column, 1) - 1, l.to);
+  };
+  const from = at(span.startLine, span.startColumn);
+  let to = at(span.endLine || span.startLine, span.endColumn || span.startColumn);
+  if (to <= from) to = Math.min(from + 1, doc.length);
+  return { from, to };
+}
+
+/** Marks the error in the editor and moves the cursor to it. */
+export function showError(view: EditorView, span: SourceSpan, message: string) {
+  const { from, to } = spanRange(view.state, span);
+  const d: Diagnostic = { from, to, severity: "error", message };
+  view.dispatch(setDiagnostics(view.state, [d]));
+  view.dispatch({ selection: { anchor: from }, scrollIntoView: true });
+  view.focus();
+}
+
+export function QueryEditor({ state, onView }: { state: EditorState; onView: (v: EditorView | null) => void }) {
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | null>(null);
+  useEffect(() => {
+    const v = new EditorView({ state, parent: host.current! });
+    view.current = v;
+    onView(v);
+    return () => {
+      onView(null);
+      v.destroy();
+    };
+    // The view is made once; tab switches swap its state below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (view.current && view.current.state !== state) view.current.setState(state);
+  }, [state]);
+  return <div className="code" ref={host} />;
+}

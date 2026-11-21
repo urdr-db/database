@@ -47,7 +47,7 @@ Text keeps a contrast of at least 4.5:1 on its background in both themes.
 
 ## Type
 
-Inter for the interface, JetBrains Mono for code, Instrument Serif for the wordmark only. All three are under the SIL Open Font License and are bundled, not loaded from a CDN.
+Inter for the interface and JetBrains Mono for code. Both are under the SIL Open Font License and are bundled, not loaded from a CDN. The wordmark is the logo lockup, drawn as outlines (see Logo).
 
 | Size | px | Use |
 | --- | --- | --- |
@@ -61,6 +61,14 @@ Inter for the interface, JetBrains Mono for code, Instrument Serif for the wordm
 
 Only headings use `xl` and above. The login wordmark is part of the illustration, not the scale.
 
+## Logo
+
+The mark is the World tree: Algiz above, its mirror below as roots, and a copper diamond between them. The files and their rules are in the project's logo set; Studio uses:
+
+- the favicon (`favicon.svg`, which follows the browser's dark mode, with `favicon-32.png` and `apple-touch-icon.png` as fallbacks);
+- the dark lockup (mark and "Urðr" as outlines) on the login illustration;
+- the mark drawn flat in the interface, phthalo strokes and a copper diamond, in its heavier small variant at 32 px and below (`Mark` in `clients/studio/src/components/Mark.tsx`). The logo's green gradient appears only on the illustration, never in the interface.
+
 ## Controls and spacing
 
 - Two control heights: **30 px** in toolbars and panels (buttons, icon buttons as 30×30 squares, segmented switches, pickers), **36 px** in forms. Controls on one line share one height. Chips and inline tags are 22 px. Every control counts its border inside its height.
@@ -70,6 +78,6 @@ Only headings use `xl` and above. The login wordmark is part of the illustration
 
 ## Layout
 
-- **Window:** a title bar with the centred search and command field (32 px, ⌘K); the icon rail (Query, Browse, Users, Backups, Indexes; Settings at the bottom; the ð mark switches server); the status line, whose dot sits under the rail and whose text starts where the explorer's text starts.
+- **Window:** a title bar with the centred search and command field (32 px, ⌘K); the icon rail (Query, Browse, Users, Backups, Indexes; Settings at the bottom; the mark switches server); the status line, whose dot sits under the rail and whose text starts where the explorer's text starts.
 - **Workbench:** explorer panel; editor panel with the tab strip on the window colour (the open tab takes the panel colour with rounded top corners and outward-curving bottom corners; the first tab sits flush left; inactive tabs are divided by 14 px hairlines), quiet pickers for context, output and timeout, then the code; results panel with Results, Plan and Messages above a hairline.
 - **Login:** split; the illustration on the left, the form on the right in the current theme.
