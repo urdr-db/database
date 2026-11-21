@@ -3,9 +3,11 @@
 //!
 //! A TLS connection that did not choose the `ratatoskr/1` ALPN id speaks
 //! HTTP/1.1. [`serve`] reads one request head: `GET /ratatoskr` with a
-//! WebSocket upgrade for subprotocol `ratatoskr.v1` is answered with `101`
-//! and becomes a Ratatoskr session; anything else gets a short error
-//! response and the connection closes.
+//! WebSocket upgrade for subprotocol `ratatoskr.v1`, from a page of an
+//! allowed origin ([`crate::web`]), is answered with `101` and becomes a
+//! Ratatoskr session. A request for Studio's files is answered and the
+//! connection waits for the next request. Other paths go to the HTTP API;
+//! anything else gets a short error response and the connection closes.
 //!
 //! After the upgrade each binary message carries exactly one frame,
 //! length prefix included. [`WsRead`] checks that and hands the bytes to
@@ -31,6 +33,7 @@ use urdr_security::scram::ChannelBinding;
 
 use crate::backend::Backend;
 use crate::connection::{self, Shared};
+use crate::web::{STUDIO_PATH, Studio, Web};
 
 /// The path of the WebSocket endpoint.
 pub const PATH: &str = "/ratatoskr";
@@ -47,27 +50,35 @@ const MAX_HEADERS: usize = 64;
 /// Bytes of a frame before its payload: length prefix and header.
 const FRAME_OVERHEAD: usize = 4 + 6;
 
-/// Serves one HTTP/1.1 connection from `peer`: the WebSocket upgrade, then
-/// the Ratatoskr session over it, or the HTTP API.
+/// Serves one HTTP/1.1 connection from `peer`: Studio's files, if the
+/// server has them, then the WebSocket upgrade and the Ratatoskr session
+/// over it, or the HTTP API.
 pub(crate) async fn serve<S, B>(mut stream: S, peer: IpAddr, shared: Arc<Shared<B>>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     B: Backend,
 {
-    let upgrade = upgrade(&mut stream, shared.http.is_some());
-    let rest = match tokio::time::timeout(shared.limits.handshake_timeout, upgrade).await {
-        Ok(Ok(Outcome::WebSocket(rest))) => rest,
-        Ok(Ok(Outcome::Http(read))) => {
-            // Anything but the WebSocket path is the HTTP API (decision
-            // 75), which reads the request again from the start.
-            if let Some(http) = &shared.http {
-                http.serve(Rewind::new(read, stream), Some(peer)).await;
+    let http = shared.http.is_some();
+    let mut read = Vec::new();
+    let rest = loop {
+        let request = upgrade(&mut stream, read, &shared.web, http);
+        match tokio::time::timeout(shared.limits.handshake_timeout, request).await {
+            Ok(Ok(Outcome::WebSocket(rest))) => break rest,
+            // A Studio file; the connection stays open for the next
+            // request, which may be the upgrade.
+            Ok(Ok(Outcome::Served(rest))) => read = rest,
+            Ok(Ok(Outcome::Http(read))) => {
+                // Anything but the WebSocket path is the HTTP API (decision
+                // 75), which reads the request again from the start.
+                if let Some(http) = &shared.http {
+                    http.serve(Rewind::new(read, stream), Some(peer)).await;
+                }
+                return;
             }
-            return;
-        }
-        _ => {
-            let _ = stream.shutdown().await;
-            return;
+            _ => {
+                let _ = stream.shutdown().await;
+                return;
+            }
         }
     };
     // The frame limit is checked by the frame reader, which answers with
@@ -102,10 +113,13 @@ where
     }
 }
 
-/// How a connection's first request is answered.
+/// How a connection's request is answered.
 enum Outcome {
     /// Upgraded to WebSocket; the bytes read past the request head.
     WebSocket(Vec<u8>),
+    /// Answered with a Studio file, keeping the connection open; the bytes
+    /// read past the request head.
+    Served(Vec<u8>),
     /// For the HTTP API; everything read so far.
     Http(Vec<u8>),
     /// Answered with an error, or closed.
@@ -118,6 +132,9 @@ enum Head {
     Upgrade(String),
     /// Another path, for the HTTP API.
     Http,
+    /// A request for Studio: the whole answer, and whether the connection
+    /// stays open after it.
+    Studio(Vec<u8>, bool),
     /// Anything else: the status line and extra headers of the answer.
     Refuse(&'static str, &'static str),
 }
@@ -127,34 +144,41 @@ const UPGRADE_REQUIRED: Head = Head::Refuse(
     "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n",
 );
 
-/// Reads the request head and answers it, unless it is for the HTTP API
-/// (`http`, if the server has one).
+/// Reads a request head, after the bytes already `read`, and answers it,
+/// unless it is for the HTTP API (`http`, if the server has one).
 async fn upgrade<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
+    read: Vec<u8>,
+    web: &Web,
     http: bool,
 ) -> io::Result<Outcome> {
-    let mut buf = Vec::with_capacity(1024);
+    let mut buf = read;
+    buf.reserve(1024);
     let (head, used) = loop {
+        if !buf.is_empty() {
+            let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
+            let mut request = httparse::Request::new(&mut headers);
+            match request.parse(&buf) {
+                Ok(httparse::Status::Complete(used)) => {
+                    break (check(&request, web, http), used);
+                }
+                Ok(httparse::Status::Partial) if buf.len() < MAX_HEAD => {}
+                // The HTTP API has its own limits and answers.
+                Ok(httparse::Status::Partial) | Err(_) if http && !is_own_path(&buf, web) => {
+                    break (Head::Http, 0);
+                }
+                Ok(httparse::Status::Partial) | Err(httparse::Error::TooManyHeaders) => {
+                    break (Head::Refuse("431 Request Header Fields Too Large", ""), 0);
+                }
+                Err(_) => break (Head::Refuse("400 Bad Request", ""), 0),
+            }
+        }
         let mut chunk = [0u8; 1024];
         let n = stream.read(&mut chunk).await?;
         if n == 0 {
             return Ok(Outcome::Closed);
         }
         buf.extend_from_slice(&chunk[..n]);
-        let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
-        let mut request = httparse::Request::new(&mut headers);
-        match request.parse(&buf) {
-            Ok(httparse::Status::Complete(used)) => break (check(&request, http), used),
-            Ok(httparse::Status::Partial) if buf.len() < MAX_HEAD => {}
-            // The HTTP API has its own limits and answers.
-            Ok(httparse::Status::Partial) | Err(_) if http && !is_websocket_path(&buf) => {
-                break (Head::Http, 0);
-            }
-            Ok(httparse::Status::Partial) | Err(httparse::Error::TooManyHeaders) => {
-                break (Head::Refuse("431 Request Header Fields Too Large", ""), 0);
-            }
-            Err(_) => break (Head::Refuse("400 Bad Request", ""), 0),
-        }
     };
     match head {
         Head::Upgrade(key) => {
@@ -171,6 +195,15 @@ async fn upgrade<S: AsyncRead + AsyncWrite + Unpin>(
             Ok(Outcome::WebSocket(buf.split_off(used)))
         }
         Head::Http => Ok(Outcome::Http(buf)),
+        Head::Studio(answer, open) => {
+            stream.write_all(&answer).await?;
+            stream.flush().await?;
+            Ok(if open {
+                Outcome::Served(buf.split_off(used))
+            } else {
+                Outcome::Closed
+            })
+        }
         Head::Refuse(status, headers) => {
             let response = format!(
                 "HTTP/1.1 {status}\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
@@ -182,19 +215,30 @@ async fn upgrade<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-/// Whether the request line in `buf` asks for the WebSocket path, as far
-/// as it has arrived.
-fn is_websocket_path(buf: &[u8]) -> bool {
+/// Whether the request line in `buf`, as far as it has arrived, asks for
+/// the WebSocket path or, if the server serves Studio, a Studio path.
+fn is_own_path(buf: &[u8], web: &Web) -> bool {
     let line = buf.split(|&b| b == b'\n').next().unwrap_or_default();
     let target = line.split(|&b| b == b' ').nth(1).unwrap_or_default();
     let path = target.split(|&b| b == b'?').next().unwrap_or_default();
-    path == PATH.as_bytes()
+    path == PATH.as_bytes() || web.studio.is_some() && is_studio_path(path)
+}
+
+/// Whether `path` is `/studio` or under `/studio/`.
+fn is_studio_path(path: &[u8]) -> bool {
+    path.starts_with(STUDIO_PATH.as_bytes())
+        || path == &STUDIO_PATH.as_bytes()[..STUDIO_PATH.len() - 1]
 }
 
 /// Decides how to answer a complete request head.
-fn check(request: &httparse::Request<'_, '_>, http: bool) -> Head {
+fn check(request: &httparse::Request<'_, '_>, web: &Web, http: bool) -> Head {
     let path = request.path.unwrap_or_default();
     let path = path.split_once('?').map_or(path, |(p, _)| p);
+    if let Some(studio) = web.studio.as_deref()
+        && is_studio_path(path.as_bytes())
+    {
+        return studio_answer(request, studio, path);
+    }
     if path != PATH {
         return if http {
             Head::Http
@@ -222,10 +266,70 @@ fn check(request: &httparse::Request<'_, '_>, http: bool) -> Head {
         && has("Connection", "upgrade")
         && has("Sec-WebSocket-Version", "13")
         && tokens("Sec-WebSocket-Protocol").contains(&SUBPROTOCOL);
-    match tokens("Sec-WebSocket-Key").as_slice() {
-        [key] if upgrade && !key.is_empty() => Head::Upgrade((*key).to_owned()),
-        _ => UPGRADE_REQUIRED,
+    let key = match tokens("Sec-WebSocket-Key").as_slice() {
+        [key] if upgrade && !key.is_empty() => (*key).to_owned(),
+        _ => return UPGRADE_REQUIRED,
+    };
+    // A browser always sends `Origin`; other clients need not.
+    let values = |name: &str| {
+        request
+            .headers
+            .iter()
+            .filter(|h| h.name.eq_ignore_ascii_case(name))
+            .map(|h| std::str::from_utf8(h.value).ok())
+            .collect::<Vec<_>>()
+    };
+    let host = match values("Host").as_slice() {
+        [Some(h)] => Some(h.trim()),
+        _ => None,
+    };
+    match values("Origin").as_slice() {
+        [] => Head::Upgrade(key),
+        [Some(origin)] if web.origin_allowed(origin.trim(), host) => Head::Upgrade(key),
+        _ => FORBIDDEN,
     }
+}
+
+const FORBIDDEN: Head = Head::Refuse("403 Forbidden", "");
+
+/// The answer to a request for one of Studio's files.
+fn studio_answer(request: &httparse::Request<'_, '_>, studio: &Studio, path: &str) -> Head {
+    let head = match request.method {
+        Some("GET") => false,
+        Some("HEAD") => true,
+        _ => return Head::Refuse("405 Method Not Allowed", "Allow: GET, HEAD\r\n"),
+    };
+    let header = |name: &str| {
+        request
+            .headers
+            .iter()
+            .filter(|h| h.name.eq_ignore_ascii_case(name))
+            .filter_map(|h| std::str::from_utf8(h.value).ok())
+            .flat_map(|v| v.split(','))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+    };
+    // These requests have no body; one that says otherwise would leave
+    // bytes on the connection that are not the next request.
+    if !header("Transfer-Encoding").is_empty() || header("Content-Length").iter().any(|v| *v != "0")
+    {
+        return Head::Refuse("400 Bad Request", "");
+    }
+    let close = request.version != Some(1)
+        || header("Connection")
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case("close"));
+    let Some(rest) = path.strip_prefix(STUDIO_PATH) else {
+        let connection = if close { "Connection: close\r\n" } else { "" };
+        return Head::Studio(
+            format!(
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: {STUDIO_PATH}\r\nContent-Length: 0\r\n{connection}\r\n"
+            )
+            .into_bytes(),
+            !close,
+        );
+    };
+    Head::Studio(studio.answer(rest, head, close), !close)
 }
 
 /// A stream that first gives back bytes already read from it.

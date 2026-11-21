@@ -74,6 +74,8 @@ pub(crate) struct Query<'a> {
     pub(crate) now: urdr_xdm::DateTime,
     /// The default collation (`declare default collation`).
     pub(crate) collation: Collation,
+    /// Collations the host defines, as `(uri, known)`.
+    collations: Collations,
     /// The best score `ft:search` gave each node it found, for
     /// `ft:score`.
     pub(crate) scores: Rc<RefCell<HashMap<urdr_xdm::NodeHandle, f64>>>,
@@ -107,6 +109,7 @@ pub(crate) struct Program {
     decimal_formats: Arc<[urdr_xq_plan::DecimalFormatDecl]>,
     base_uri: Option<Arc<str>>,
     collation: Collation,
+    collations: Collations,
     context_item: Rc<RefCell<Option<Item>>>,
     evaluating: Rc<RefCell<Vec<VarName>>>,
     host_item: Option<Item>,
@@ -125,6 +128,7 @@ impl Program {
             decimal_formats: Arc::clone(&parts.decimal_formats),
             base_uri: parts.base_uri.clone(),
             collation: parts.collation.clone().unwrap_or_else(Collation::codepoint),
+            collations: Arc::clone(&parts.collations),
             context_item: Rc::default(),
             evaluating: Rc::default(),
             host_item,
@@ -145,6 +149,7 @@ impl<'a> Query<'a> {
             depth: Rc::clone(&self.depth),
             now: self.now,
             collation: program.collation,
+            collations: program.collations,
             scores: Rc::clone(&self.scores),
             context_item: program.context_item,
             evaluating: program.evaluating,
@@ -156,10 +161,36 @@ impl<'a> Query<'a> {
     }
 }
 
+/// Collations a host defines under its own URIs, as `(uri, known)`.
+type Collations = Arc<[(Arc<str>, Arc<str>)]>;
+
+/// The collation `uri` names: one the host defines in `collations` (under
+/// its own URI), or one Urdr knows.
+pub(crate) fn find_collation(
+    collations: &[(Arc<str>, Arc<str>)],
+    uri: &str,
+) -> Result<Collation, urdr_collation::CollationError> {
+    match collations.iter().find(|(u, _)| &**u == uri) {
+        Some((u, known)) => Collation::from_uri(known).map(|c| c.with_uri(u)),
+        None => Collation::from_uri(uri),
+    }
+}
+
+impl Query<'_> {
+    /// The collation `uri` names (see [`find_collation`]).
+    pub(crate) fn find_collation(
+        &self,
+        uri: &str,
+    ) -> Result<Collation, urdr_collation::CollationError> {
+        find_collation(&self.collations, uri)
+    }
+}
+
 /// The parts of a planned program the evaluator needs.
 struct Parts<'o> {
     functions: Arc<[urdr_xq_plan::UserFunction]>,
     collation: Option<Collation>,
+    collations: Collations,
     decimal_formats: Arc<[urdr_xq_plan::DecimalFormatDecl]>,
     base_uri: Option<Arc<str>>,
     context_item: Option<&'o ContextItemDecl>,
@@ -174,6 +205,7 @@ impl<'o> Parts<'o> {
                 default_collation,
                 decimal_formats,
                 base_uri,
+                collations,
                 context_item,
                 body,
             } => Parts {
@@ -181,7 +213,8 @@ impl<'o> Parts<'o> {
                 // The planner checked the URI.
                 collation: default_collation
                     .as_deref()
-                    .and_then(|u| Collation::from_uri(u).ok()),
+                    .and_then(|u| find_collation(collations, u).ok()),
+                collations: Arc::clone(collations),
                 decimal_formats: Arc::clone(decimal_formats),
                 base_uri: base_uri.clone(),
                 context_item: context_item.as_ref(),
@@ -190,6 +223,7 @@ impl<'o> Parts<'o> {
             _ => Parts {
                 functions: Arc::from(Vec::new()),
                 collation: None,
+                collations: Arc::from(Vec::new()),
                 decimal_formats: Arc::from(Vec::new()),
                 base_uri: None,
                 context_item: None,
@@ -322,6 +356,10 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
         self.0.base_uri.clone()
     }
 
+    fn collation(&self, uri: &str) -> Result<Collation, urdr_collation::CollationError> {
+        self.0.find_collation(uri)
+    }
+
     fn default_language(&self) -> &str {
         self.0.ctx.default_language.as_deref().unwrap_or("en")
     }
@@ -416,6 +454,7 @@ pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
         depth: Rc::default(),
         now: query_now(ctx),
         collation: Collation::codepoint(),
+        collations: Arc::from(Vec::new()),
         scores: Rc::default(),
         context_item: Rc::default(),
         evaluating: Rc::default(),

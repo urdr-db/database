@@ -71,6 +71,15 @@ pub trait Context {
         None
     }
 
+    /// The collation an absolute `uri` names. By default the collations
+    /// Urdr knows; a host may define more under its own URIs.
+    ///
+    /// # Errors
+    /// For a URI that names no collation.
+    fn collation(&self, uri: &str) -> Result<Collation, urdr_collation::CollationError> {
+        Collation::from_uri(uri)
+    }
+
     /// The default language (`fn:default-language`).
     fn default_language(&self) -> &str {
         "en"
@@ -401,20 +410,20 @@ pub(crate) fn required_integer(seq: &Sequence) -> XdmResult<i64> {
 /// The collation a function uses: its collation argument if given, else
 /// the default collation. `FOCH0002` for a URI that names no collation
 /// Urdr knows (codepoint, HTML ASCII case-insensitive, UCA and Urdr's
-/// fold collation).
+/// fold collation) or the host defines ([`Context::collation`]).
 pub(crate) fn collation(arg: Option<&Sequence>, cx: &dyn Context) -> XdmResult<Collation> {
     let Some(arg) = arg else {
         return Ok(cx.default_collation());
     };
     let uri = required_string(arg)?;
-    match Collation::from_uri(&uri) {
+    match cx.collation(&uri) {
         Ok(c) => Ok(c),
         // A relative URI names a collation relative to the static base URI.
         Err(e) => cx
             .static_base_uri()
             .and_then(|base| resolve_uri(&uri, &base).ok())
             .filter(|resolved| *resolved != *uri)
-            .and_then(|resolved| Collation::from_uri(&resolved).ok())
+            .and_then(|resolved| cx.collation(&resolved).ok())
             .ok_or_else(|| XdmError::new(e.code(), e.to_string())),
     }
 }

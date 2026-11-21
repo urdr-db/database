@@ -121,6 +121,9 @@ struct DocContext {
     /// `finalDefault`: the derivations simple types forbid unless they say
     /// otherwise.
     final_default: Vec<&'static str>,
+    /// `defaultAttributes`: the attribute group complex types take unless
+    /// they say otherwise, as written on the `xs:schema` element.
+    default_attributes: Option<(NodeHandle, String)>,
 }
 
 #[derive(Default)]
@@ -137,6 +140,25 @@ struct Reader {
     lists: HashMap<AtomicType, TypeId>,
     /// The schema documents read, by tree.
     docs: HashMap<TreeId, DocInfo>,
+    /// Named model groups (`xs:group`) and attribute groups
+    /// (`xs:attributeGroup`) not built yet, by name.
+    groups: HashMap<Name, (NodeHandle, DocContext)>,
+    attribute_groups: HashMap<Name, (NodeHandle, DocContext)>,
+    /// Those built: a model group's particle (occurring once), an
+    /// attribute group's attribute uses.
+    built_groups: HashMap<Name, Particle>,
+    built_attribute_groups: HashMap<Name, Vec<AttributeUse>>,
+    /// The attribute uses each attribute group declares itself.
+    own_attribute_uses: HashMap<Name, Vec<AttributeUse>>,
+    /// Model groups being built, to catch circular references.
+    building_groups: HashSet<Name>,
+    /// Local element declarations in named model groups, whose type is
+    /// built after the global components, so that a group may contain an
+    /// element whose type refers to the group again.
+    local_elements: Vec<(NodeHandle, DocContext, ElementId)>,
+    /// The `defaultAttributes` of each schema document, which must name an
+    /// attribute group.
+    default_attributes: Vec<(NodeHandle, String)>,
 }
 
 fn is_xs(node: &NodeHandle, local: &str) -> bool {
@@ -549,7 +571,11 @@ impl Reader {
             elements_qualified: form("elementFormDefault")?,
             attributes_qualified: form("attributeFormDefault")?,
             final_default: derivations(attr(&root, "finalDefault").as_deref()),
+            default_attributes: attr(&root, "defaultAttributes").map(|v| (root.clone(), v)),
         };
+        if let Some(d) = &ctx.default_attributes {
+            self.default_attributes.push(d.clone());
+        }
         for child in content(&root) {
             if child.name().and_then(|n| n.namespace().map(str::to_owned))
                 != Some(XS_NAMESPACE.to_owned())
@@ -561,7 +587,8 @@ impl Reader {
             }
             let kind = local_name(&child);
             match kind.as_str() {
-                "element" | "complexType" | "simpleType" | "attribute" => {
+                "element" | "complexType" | "simpleType" | "attribute" | "group"
+                | "attributeGroup" => {
                     let Some(n) = attr(&child, "name") else {
                         return Err(invalid(
                             "s4s-att-must-appear",
@@ -583,6 +610,9 @@ impl Reader {
                                 .insert(name.clone(), id)
                                 .is_some()
                         }
+                        "attribute" if &*name.1 == "xmlns" => {
+                            return Err(invalid("no-xmlns", "an attribute cannot be named xmlns"));
+                        }
                         "attribute" if &*name.0 == XSI_NAMESPACE => {
                             return Err(invalid(
                                 "no-xsi",
@@ -591,6 +621,14 @@ impl Reader {
                         }
                         "attribute" => self
                             .attributes
+                            .insert(name.clone(), (child.clone(), ctx.clone()))
+                            .is_some(),
+                        "group" => self
+                            .groups
+                            .insert(name.clone(), (child.clone(), ctx.clone()))
+                            .is_some(),
+                        "attributeGroup" => self
+                            .attribute_groups
                             .insert(name.clone(), (child.clone(), ctx.clone()))
                             .is_some(),
                         _ => {
@@ -675,8 +713,7 @@ impl Reader {
                         self.collect(&d, resolver, None)?;
                     }
                 }
-                "redefine" | "override" | "group" | "attributeGroup" | "notation"
-                | "defaultOpenContent" => {
+                "redefine" | "override" | "notation" | "defaultOpenContent" => {
                     return Err(unsupported(format!("xs:{kind} is not supported yet")));
                 }
                 other => {
@@ -704,6 +741,20 @@ impl Reader {
         for name in names {
             self.global_attribute(&name)?;
         }
+        let mut names: Vec<Name> = self.attribute_groups.keys().cloned().collect();
+        names.sort_by(|a, b| self.attribute_groups[a].0.cmp(&self.attribute_groups[b].0));
+        for name in names {
+            self.named_attribute_group(&name)?;
+        }
+        let mut names: Vec<Name> = self.groups.keys().cloned().collect();
+        names.sort_by(|a, b| self.groups[a].0.cmp(&self.groups[b].0));
+        for name in names {
+            self.named_group(&name)?;
+        }
+        for (root, value) in std::mem::take(&mut self.default_attributes) {
+            let name = self.qname(&root, &value)?;
+            self.named_attribute_group(&name)?;
+        }
         let elements = std::mem::take(&mut self.elements);
         for (node, ctx, id) in elements {
             check_supported_attributes(&node)?;
@@ -711,6 +762,19 @@ impl Reader {
             let decl = &mut self.schema.elements[id.0];
             decl.type_def = type_def;
             decl.nillable = boolean(&node, "nillable")?;
+        }
+        // Building a type can declare more local elements.
+        let mut next = 0;
+        while let Some((node, ctx, id)) = self.local_elements.get(next).cloned() {
+            next += 1;
+            self.schema.elements[id.0].type_def = self.element_type(&node, &ctx)?;
+        }
+        // The constraints on model groups hold for named groups too, even
+        // those no type uses.
+        let mut groups: Vec<&Name> = self.built_groups.keys().collect();
+        groups.sort();
+        for name in groups {
+            super::content::check_model(&self.schema, &self.built_groups[name])?;
         }
         for t in &self.schema.types {
             if let TypeKind::Complex(ComplexType {
@@ -940,6 +1004,8 @@ impl Reader {
                         if let Some(u) = self.attribute_use(&c, ctx)? {
                             attributes.push(u);
                         }
+                    } else if is_xs(&c, "attributeGroup") {
+                        attributes.extend(self.attribute_group_ref(&c)?);
                     } else {
                         return Err(unsupported(format!(
                             "xs:{} in xs:extension is not supported yet",
@@ -959,19 +1025,24 @@ impl Reader {
                         {
                             particle = Some(self.group(c, ctx)?);
                         }
+                        "group" if particle.is_none() && attributes.is_empty() => {
+                            particle = Some(self.group_ref(c)?);
+                        }
                         "attribute" => {
                             if let Some(u) = self.attribute_use(c, ctx)? {
                                 attributes.push(u);
                             }
                         }
-                        "sequence" | "choice" | "all" => {
+                        "attributeGroup" => {
+                            attributes.extend(self.attribute_group_ref(c)?);
+                        }
+                        "sequence" | "choice" | "all" | "group" => {
                             return Err(invalid(
                                 "s4s-elt-must-match",
                                 format!("xs:{k} is out of place in xs:complexType"),
                             ));
                         }
-                        "complexContent" | "group" | "attributeGroup" | "anyAttribute"
-                        | "assert" | "openContent" => {
+                        "complexContent" | "anyAttribute" | "assert" | "openContent" => {
                             return Err(unsupported(format!("xs:{k} is not supported yet")));
                         }
                         _ => {
@@ -996,15 +1067,13 @@ impl Reader {
                 }
             }
         };
-        let mut seen = HashSet::new();
-        for u in &attributes {
-            if !seen.insert(self.schema.attributes[u.declaration.0].name.clone()) {
-                return Err(invalid(
-                    "ct-props-correct.4",
-                    "a complex type declares the same attribute twice",
-                ));
-            }
+        let applies = attr(node, "defaultAttributesApply").is_none()
+            || boolean(node, "defaultAttributesApply")?;
+        if applies && let Some((root, value)) = &ctx.default_attributes {
+            let name = self.qname(root, value)?;
+            attributes.extend(self.named_attribute_group(&name)?);
         }
+        let attributes = self.merge_uses(attributes, "ct-props-correct.4")?;
         self.schema.types[id.0].kind = TypeKind::Complex(ComplexType {
             is_abstract,
             content: content_type,
@@ -1203,7 +1272,30 @@ impl Reader {
             let p = match k.as_str() {
                 "element" => self.local_element(&c, ctx)?,
                 "sequence" | "choice" if !is_xs(node, "all") => self.group(&c, ctx)?,
-                "any" | "group" => {
+                "group" => {
+                    let p = self.group_ref(&c)?;
+                    match (&p.term, is_xs(node, "all")) {
+                        // An all group in an all group adds its particles.
+                        (Term::All(ps), true) if p.min == 1 && p.max == Some(1) => {
+                            particles.extend(ps.iter().cloned());
+                            continue;
+                        }
+                        (_, true) => {
+                            return Err(invalid(
+                                "cos-all-limited.2",
+                                "a group in xs:all must be an all group occurring once",
+                            ));
+                        }
+                        (Term::All(_), false) => {
+                            return Err(invalid(
+                                "cos-all-limited.1.2",
+                                "an all group must be a whole content model",
+                            ));
+                        }
+                        _ => p,
+                    }
+                }
+                "any" => {
                     return Err(unsupported(format!("xs:{k} is not supported yet")));
                 }
                 _ => {
@@ -1221,6 +1313,173 @@ impl Reader {
             _ => Term::All(particles),
         };
         Ok(Particle { min, max, term })
+    }
+
+    /// A reference to a named model group (`xs:group ref`), as a particle
+    /// with the reference's occurrence range.
+    fn group_ref(&mut self, node: &NodeHandle) -> R<Particle> {
+        let (min, max) = occurs(node)?;
+        let Some(r) = attr(node, "ref") else {
+            return Err(invalid(
+                "s4s-att-must-appear",
+                "a local xs:group needs @ref",
+            ));
+        };
+        let name = self.qname(node, &r)?;
+        let group = self.named_group(&name)?;
+        if matches!(group.term, Term::All(_)) && (min > 1 || max != Some(1)) {
+            return Err(invalid(
+                "cos-all-limited.1.2",
+                "a reference to an all group must occur at most once",
+            ));
+        }
+        Ok(Particle {
+            min,
+            max,
+            term: group.term,
+        })
+    }
+
+    /// A named model group, built once: its sequence, choice or all group.
+    fn named_group(&mut self, name: &Name) -> R<Particle> {
+        if let Some(p) = self.built_groups.get(name) {
+            return Ok(p.clone());
+        }
+        let Some((node, ctx)) = self.groups.get(name).cloned() else {
+            return Err(invalid(
+                "src-resolve",
+                format!("no model group named {} is defined", display(name)),
+            ));
+        };
+        if !self.building_groups.insert(name.clone()) {
+            return Err(invalid(
+                "mg-props-correct.2",
+                format!("the model group {} contains itself", display(name)),
+            ));
+        }
+        let Some(compositor) = content(&node).next() else {
+            return Err(invalid(
+                "s4s-elt-must-match",
+                "xs:group needs xs:sequence, xs:choice or xs:all",
+            ));
+        };
+        let p = self.group(&compositor, &ctx)?;
+        self.building_groups.remove(name);
+        self.built_groups.insert(name.clone(), p.clone());
+        Ok(p)
+    }
+
+    /// The attribute uses a reference to an attribute group
+    /// (`xs:attributeGroup ref`) brings in.
+    fn attribute_group_ref(&mut self, node: &NodeHandle) -> R<Vec<AttributeUse>> {
+        let Some(r) = attr(node, "ref") else {
+            return Err(invalid(
+                "s4s-att-must-appear",
+                "a local xs:attributeGroup needs @ref",
+            ));
+        };
+        let name = self.qname(node, &r)?;
+        self.named_attribute_group(&name)
+    }
+
+    /// A named attribute group's attribute uses, built once: its own and
+    /// those of the groups it refers to, at any depth. A group may refer to
+    /// itself, directly or not; XSD 1.1 takes the union (§3.6.2.2).
+    fn named_attribute_group(&mut self, name: &Name) -> R<Vec<AttributeUse>> {
+        if let Some(uses) = self.built_attribute_groups.get(name) {
+            return Ok(uses.clone());
+        }
+        // The groups reachable from this one, in document order of
+        // reference.
+        let mut order: Vec<Name> = Vec::new();
+        let mut stack = vec![name.clone()];
+        while let Some(n) = stack.pop() {
+            if order.contains(&n) {
+                continue;
+            }
+            let Some((node, _)) = self.attribute_groups.get(&n).cloned() else {
+                return Err(invalid(
+                    "src-resolve",
+                    format!("no attribute group named {} is defined", display(&n)),
+                ));
+            };
+            order.push(n);
+            let mut refs = Vec::new();
+            for c in content(&node).filter(|c| is_xs(c, "attributeGroup")) {
+                let Some(r) = attr(&c, "ref") else {
+                    return Err(invalid(
+                        "s4s-att-must-appear",
+                        "a local xs:attributeGroup needs @ref",
+                    ));
+                };
+                refs.push(self.qname(&c, &r)?);
+            }
+            stack.extend(refs.into_iter().rev());
+        }
+        let mut uses = Vec::new();
+        for n in &order {
+            uses.extend(self.own_attribute_uses(n)?);
+        }
+        let uses = self.merge_uses(uses, "ag-props-correct.2")?;
+        self.built_attribute_groups
+            .insert(name.clone(), uses.clone());
+        Ok(uses)
+    }
+
+    /// The attribute uses an attribute group declares itself, built once.
+    fn own_attribute_uses(&mut self, name: &Name) -> R<Vec<AttributeUse>> {
+        if let Some(uses) = self.own_attribute_uses.get(name) {
+            return Ok(uses.clone());
+        }
+        let (node, ctx) = self.attribute_groups[name].clone();
+        let mut uses = Vec::new();
+        for c in content(&node) {
+            let k = local_name(&c);
+            match k.as_str() {
+                "attribute" => uses.extend(self.attribute_use(&c, &ctx)?),
+                "attributeGroup" => {}
+                "anyAttribute" => {
+                    return Err(unsupported("xs:anyAttribute is not supported yet"));
+                }
+                _ => {
+                    return Err(invalid(
+                        "s4s-elt-invalid-content",
+                        format!("xs:{k} is not allowed in xs:attributeGroup"),
+                    ));
+                }
+            }
+        }
+        self.own_attribute_uses.insert(name.clone(), uses.clone());
+        Ok(uses)
+    }
+
+    /// The union of attribute uses: one use of a declaration that several
+    /// groups bring in, required if any of them is; two declarations with
+    /// one name break `constraint`.
+    fn merge_uses(
+        &self,
+        uses: Vec<AttributeUse>,
+        constraint: &'static str,
+    ) -> R<Vec<AttributeUse>> {
+        let mut merged: Vec<AttributeUse> = Vec::with_capacity(uses.len());
+        for u in uses {
+            if let Some(m) = merged.iter_mut().find(|m| m.declaration == u.declaration) {
+                m.required |= u.required;
+                continue;
+            }
+            let name = &self.schema.attributes[u.declaration.0].name;
+            if merged
+                .iter()
+                .any(|m| self.schema.attributes[m.declaration.0].name == *name)
+            {
+                return Err(invalid(
+                    constraint,
+                    format!("two attributes named {} in one type", display(name)),
+                ));
+            }
+            merged.push(u);
+        }
+        Ok(merged)
     }
 
     fn local_element(&mut self, node: &NodeHandle, ctx: &DocContext) -> R<Particle> {
@@ -1273,14 +1532,22 @@ impl Reader {
         } else {
             Arc::from("")
         };
-        let type_def = self.element_type(node, ctx)?;
         let nillable = boolean(node, "nillable")?;
+        let in_group = !self.building_groups.is_empty();
+        let type_def = if in_group {
+            TypeRef::AnyType
+        } else {
+            self.element_type(node, ctx)?
+        };
         let id = ElementId(self.schema.elements.len());
         self.schema.elements.push(ElementDecl {
             name: (ns, Arc::from(collapse(&local).as_str())),
             type_def,
             nillable,
         });
+        if in_group {
+            self.local_elements.push((node.clone(), ctx.clone(), id));
+        }
         Ok(Particle {
             min,
             max,
@@ -1380,6 +1647,15 @@ impl Reader {
             } else {
                 Arc::from("")
             };
+            if collapse(&local) == "xmlns" {
+                return Err(invalid("no-xmlns", "an attribute cannot be named xmlns"));
+            }
+            if &*ns == XSI_NAMESPACE {
+                return Err(invalid(
+                    "no-xsi",
+                    "an attribute cannot be declared in the xsi namespace",
+                ));
+            }
             let type_def = self.attribute_type(node, ctx)?;
             self.schema.attributes.push(AttributeDecl {
                 name: (ns, Arc::from(collapse(&local).as_str())),

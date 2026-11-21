@@ -635,3 +635,105 @@ fn include_and_import_rules() {
         .root_handle();
     assert!(xsd::validate(&schema, &bad).is_err());
 }
+
+#[test]
+fn named_groups_and_attribute_groups_are_read() {
+    let xs = |body: &str| {
+        format!(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">{body}</xs:schema>"#)
+    };
+    // A group may hold an element whose type refers to the group again,
+    // and attribute groups may refer to each other in a circle.
+    let schema = load(&[&xs(r#"
+        <xs:group name="list"><xs:sequence>
+          <xs:element name="ul"><xs:complexType>
+            <xs:group ref="list" minOccurs="0" maxOccurs="unbounded"/>
+          </xs:complexType></xs:element>
+        </xs:sequence></xs:group>
+        <xs:attributeGroup name="a">
+          <xs:attribute name="x"/><xs:attributeGroup ref="b"/>
+        </xs:attributeGroup>
+        <xs:attributeGroup name="b">
+          <xs:attribute name="y" use="required"/><xs:attributeGroup ref="a"/>
+        </xs:attributeGroup>
+        <xs:complexType name="t">
+          <xs:group ref="list"/>
+          <xs:attributeGroup ref="a"/><xs:attributeGroup ref="b"/>
+        </xs:complexType>"#)])
+    .unwrap();
+    let t = complex(&schema, schema.type_named("", "t").unwrap());
+    let names: Vec<(String, bool)> = t
+        .attributes
+        .iter()
+        .map(|u| {
+            (
+                schema.attribute_decl(u.declaration).name.1.to_string(),
+                u.required,
+            )
+        })
+        .collect();
+    assert_eq!(names, [("x".to_owned(), false), ("y".to_owned(), true)]);
+    assert_eq!(children(&schema, &t.content)[0].0, "ul");
+
+    // Every complex type of the document takes the default attribute
+    // group, unless it says otherwise.
+    let schema = load(&[&xs(r#"
+        <xs:attributeGroup name="d"><xs:attribute name="lang"/></xs:attributeGroup>
+        <xs:complexType name="with"/>
+        <xs:complexType name="without" defaultAttributesApply="false"/>"#)
+    .replace("<xs:schema ", r#"<xs:schema defaultAttributes="d" "#)])
+    .unwrap();
+    let count = |n| {
+        complex(&schema, schema.type_named("", n).unwrap())
+            .attributes
+            .len()
+    };
+    assert_eq!((count("with"), count("without")), (1, 0));
+
+    let cases = [
+        (
+            r#"<xs:complexType name="t"><xs:group ref="g"/></xs:complexType>"#,
+            "src-resolve",
+        ),
+        (
+            r#"<xs:group name="g"><xs:sequence><xs:group ref="g"/></xs:sequence></xs:group>"#,
+            "mg-props-correct.2",
+        ),
+        (
+            r#"<xs:group name="g"><xs:all><xs:element name="a"/></xs:all></xs:group>
+               <xs:complexType name="t"><xs:sequence><xs:group ref="g"/></xs:sequence></xs:complexType>"#,
+            "cos-all-limited.1.2",
+        ),
+        (
+            r#"<xs:group name="g"><xs:sequence><xs:element name="a"/></xs:sequence></xs:group>
+               <xs:complexType name="t"><xs:all><xs:group ref="g"/></xs:all></xs:complexType>"#,
+            "cos-all-limited.2",
+        ),
+        (
+            r#"<xs:group name="g"><xs:sequence minOccurs="0"><xs:element name="a"/></xs:sequence></xs:group>"#,
+            "s4s-att-not-allowed",
+        ),
+        (
+            r#"<xs:group name="g"><xs:choice><xs:element name="a"/><xs:element name="a"/></xs:choice></xs:group>"#,
+            "cos-nonambig",
+        ),
+        (
+            r#"<xs:attributeGroup name="g"><xs:attribute name="a"/></xs:attributeGroup>
+               <xs:complexType name="t"><xs:attribute name="a"/><xs:attributeGroup ref="g"/></xs:complexType>"#,
+            "ct-props-correct.4",
+        ),
+        (
+            r#"<xs:attributeGroup name="g"><xs:attribute name="xmlns"/></xs:attributeGroup>"#,
+            "no-xmlns",
+        ),
+    ];
+    for (body, constraint) in cases {
+        assert_eq!(
+            error(&[&xs(body)]),
+            SchemaErrorKind::Invalid(constraint),
+            "{body}"
+        );
+    }
+    let missing = xs(r#"<xs:complexType name="t"/>"#)
+        .replace("<xs:schema ", r#"<xs:schema defaultAttributes="none" "#);
+    assert_eq!(error(&[&missing]), SchemaErrorKind::Invalid("src-resolve"));
+}

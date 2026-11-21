@@ -34,6 +34,7 @@ fn start(dir: &std::path::Path) -> (u16, std::path::PathBuf) {
         login_secret: vec![7; 32],
         limits: Limits::default(),
         http: None,
+        web: Default::default(),
     };
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

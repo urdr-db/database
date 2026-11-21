@@ -5,6 +5,7 @@ import { Mark } from "./components/Mark";
 import { nextTheme, useTheme } from "./lib/theme";
 import type { Session } from "./lib/session";
 import { loadPermissions, UNKNOWN, type Permissions } from "./lib/perms";
+import { Admin } from "./screens/Admin";
 import { Browse } from "./screens/Browse";
 import { Connect } from "./screens/Connect";
 import { Workbench, type OpenRequest } from "./screens/Workbench";
@@ -18,12 +19,15 @@ export function App() {
   const [connected, setConnected] = useState(true);
   const [status, setStatus] = useState("Ready");
   const [cursor, setCursor] = useState("Ln 1, Col 1");
-  const [page, setPage] = useState<"query" | "browse">("query");
+  const [page, setPage] = useState<"query" | "browse" | "admin">("query");
   // The browser loads on its first visit and then keeps its place.
   const [browsed, setBrowsed] = useState(false);
   useEffect(() => {
     if (page === "browse") setBrowsed(true);
   }, [page]);
+  const reloadPermissions = () => {
+    if (session) void loadPermissions(session.client).then(setPerms);
+  };
   const [perms, setPerms] = useState<Permissions>(UNKNOWN);
   const [open, setOpen] = useState<OpenRequest>();
 
@@ -94,6 +98,9 @@ export function App() {
           <button type="button" className="item" aria-label="Browse" title="Browse" aria-current={page === "browse" ? "page" : undefined} onClick={() => setPage("browse")}>
             <Icon name="browse" size={18} />
           </button>
+          <button type="button" className="item" aria-label="Admin" title="Admin" aria-current={page === "admin" ? "page" : undefined} onClick={() => setPage("admin")}>
+            <Icon name="settings" size={18} />
+          </button>
           <span className="bottom">{themeButton}</span>
         </nav>
         {/* Both pages stay mounted, so the editor keeps its state. */}
@@ -109,6 +116,11 @@ export function App() {
         {browsed && (
           <div className="page" hidden={page !== "browse"}>
             <Browse client={session.client} perms={perms} onQuery={openQuery} />
+          </div>
+        )}
+        {page === "admin" && (
+          <div className="page">
+            <Admin client={session.client} perms={perms} onChanged={reloadPermissions} />
           </div>
         )}
       </div>

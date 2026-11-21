@@ -3,7 +3,8 @@
 //! Text goes through four steps:
 //!
 //! 1. **Words.** The text is cut at Unicode word boundaries (UAX #29, the
-//!    `unicode-segmentation` crate); pieces with a letter or digit in them
+//!    `unicode-segmentation` crate, with a faster path for plain Latin
+//!    text giving the same words); pieces with a letter or digit in them
 //!    are words, the rest (spaces, punctuation) is dropped. `Rakousko-Uhersko`
 //!    is two words, `1850` and `don't` are one each.
 //! 2. **Folding.** Each word is folded by [`urdr_collation::fold`]
@@ -26,12 +27,12 @@
 //! A [`Lemmatizer`] can add base forms next to each word (FT-07).
 
 mod stop;
+mod words;
 
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
-use unicode_segmentation::UnicodeSegmentation;
 use urdr_collation::fold_into;
 
 /// Version of the analysis rules beyond folding: word boundaries, the
@@ -218,10 +219,11 @@ fn is_vowel(c: char) -> bool {
     matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y' | 'j' | 'v')
 }
 
-/// Applies `rules` once, left to right: at each position the first rule
-/// that matches replaces its text, else the character is copied.
-fn apply_once(rules: &[Rule], word: &str) -> String {
-    let mut out = String::with_capacity(word.len());
+/// Writes `word` with `rules` applied once into `out`, left to right: at
+/// each position the first rule that matches replaces its text, else the
+/// character is copied.
+fn apply_once(rules: &[Rule], word: &str, out: &mut String) {
+    out.clear();
     let mut rest = word;
     'outer: while let Some(c) = rest.chars().next() {
         for r in rules {
@@ -236,21 +238,28 @@ fn apply_once(rules: &[Rule], word: &str) -> String {
         out.push(c);
         rest = &rest[c.len_utf8()..];
     }
-    out
 }
 
-/// Applies `rules` until the word stops changing (at most a few passes),
-/// so applying them to a result gives it back unchanged in practice.
-fn apply_rules(rules: &[Rule], word: String) -> String {
-    let mut word = word;
+/// Applies `rules` to `word` until it stops changing (at most a few
+/// passes), so applying them to a result gives it back unchanged in
+/// practice. `spare` is a buffer for the passes.
+fn apply_rules(rules: &[Rule], word: &mut String, spare: &mut String) {
     for _ in 0..MAX_RULE_PASSES {
-        let next = apply_once(rules, &word);
-        if next == word {
+        apply_once(rules, word, spare);
+        if spare == word {
             break;
         }
-        word = next;
+        std::mem::swap(word, spare);
     }
-    word
+}
+
+/// Buffers that [`Analyzer::words`] reuses from one word to the next, so
+/// reading text allocates nothing per word.
+#[derive(Debug, Default)]
+pub(crate) struct Scratch {
+    term: String,
+    spare: String,
+    classes: Vec<(usize, words::Class)>,
 }
 
 /// Gives base forms (lemmas) of a word, such as `nebe` for `nebesa`. The
@@ -283,7 +292,7 @@ pub struct Token {
 pub struct Analyzer {
     language: Language,
     rules: Vec<Rule>,
-    stop_words: HashSet<String>,
+    stop_words: HashSet<String, foldhash::fast::RandomState>,
     lemmatizer: Option<Arc<dyn Lemmatizer>>,
 }
 
@@ -314,7 +323,7 @@ impl Analyzer {
         let mut a = Analyzer {
             language,
             rules,
-            stop_words: HashSet::new(),
+            stop_words: HashSet::default(),
             lemmatizer: None,
         };
         // Stop words are compared in search form, so they go through the
@@ -346,12 +355,18 @@ impl Analyzer {
     /// applied. Search input goes through this (or [`analyze`](Self::analyze))
     /// so it matches indexed words.
     pub fn normalize(&self, word: &str) -> String {
-        let mut folded = String::with_capacity(word.len());
-        fold_into(word, &mut folded);
-        if self.rules.is_empty() {
-            folded
-        } else {
-            apply_rules(&self.rules, folded)
+        let mut out = String::with_capacity(word.len());
+        self.normalize_into(word, &mut out, &mut String::new());
+        out
+    }
+
+    /// [`normalize`](Self::normalize) into `out`, which is cleared first;
+    /// `spare` is a buffer for the spelling rules.
+    fn normalize_into(&self, word: &str, out: &mut String, spare: &mut String) {
+        out.clear();
+        fold_into(word, out);
+        if !self.rules.is_empty() {
+            apply_rules(&self.rules, out, spare);
         }
     }
 
@@ -373,37 +388,66 @@ impl Analyzer {
     /// (perhaps in several languages) numbers its words in one sequence.
     /// Byte ranges are relative to `text`.
     pub fn analyze_into(&self, text: &str, position: &mut u32, out: &mut Vec<Token>) {
-        for (start, word) in text.split_word_bound_indices() {
-            if !word.chars().any(char::is_alphanumeric) {
-                continue;
+        self.words(
+            text,
+            position,
+            &mut Scratch::default(),
+            |term, start, end, p| {
+                out.push(self.token(term, start, end, p));
+            },
+        );
+    }
+
+    /// Calls `f` with each word of `text`: its search form, its byte range
+    /// in `text` and its position, numbering words from `*position` and
+    /// advancing it. Unlike [`analyze_into`](Self::analyze_into) it makes
+    /// no [`Token`]s, so an index build reading many words allocates
+    /// nothing per word.
+    pub(crate) fn words(
+        &self,
+        text: &str,
+        position: &mut u32,
+        scratch: &mut Scratch,
+        mut f: impl FnMut(&str, usize, usize, u32),
+    ) {
+        let Scratch {
+            term,
+            spare,
+            classes,
+        } = scratch;
+        words::each_word(text, classes, |start, word| {
+            self.normalize_into(word, term, spare);
+            if !term.is_empty() {
+                f(term, start, start + word.len(), *position);
+                *position = position.saturating_add(1);
             }
-            let term = self.normalize(word);
-            if term.is_empty() {
-                continue;
+        });
+    }
+
+    /// The token of a word whose search form is `term`, with its byte
+    /// range and position: whether it is a stop word, and its base forms.
+    pub(crate) fn token(&self, term: &str, start: usize, end: usize, position: u32) -> Token {
+        let lemmas = match &self.lemmatizer {
+            Some(l) => {
+                let mut ls: Vec<String> = l
+                    .lemmas(self.language, term)
+                    .iter()
+                    .map(|w| self.normalize(w))
+                    .filter(|w| !w.is_empty() && w != term)
+                    .collect();
+                ls.sort();
+                ls.dedup();
+                ls
             }
-            let lemmas = match &self.lemmatizer {
-                Some(l) => {
-                    let mut ls: Vec<String> = l
-                        .lemmas(self.language, &term)
-                        .iter()
-                        .map(|w| self.normalize(w))
-                        .filter(|w| !w.is_empty() && *w != term)
-                        .collect();
-                    ls.sort();
-                    ls.dedup();
-                    ls
-                }
-                None => Vec::new(),
-            };
-            out.push(Token {
-                stop: self.is_stop(&term),
-                term,
-                position: *position,
-                start,
-                end: start + word.len(),
-                lemmas,
-            });
-            *position = position.saturating_add(1);
+            None => Vec::new(),
+        };
+        Token {
+            term: term.to_owned(),
+            position,
+            start,
+            end,
+            stop: self.is_stop(term),
+            lemmas,
         }
     }
 }

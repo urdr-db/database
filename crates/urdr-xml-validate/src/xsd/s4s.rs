@@ -223,6 +223,40 @@ fn model(node: &NodeHandle, scope: Scope) -> Option<(Vec<&'static str>, Vec<Slot
                 ]
             };
         }
+        "group" => {
+            if scope == Scope::Global {
+                attributes = vec!["id", "name"];
+                slots = vec![ANNOTATION, Slot(&["all", "choice", "sequence"], 1, Some(1))];
+            } else {
+                attributes = vec!["id", "ref", "minOccurs", "maxOccurs"];
+                slots = vec![ANNOTATION];
+            }
+        }
+        "attributeGroup" => {
+            if scope == Scope::Global {
+                attributes = vec!["id", "name"];
+                slots = vec![
+                    ANNOTATION,
+                    Slot(&["attribute", "attributeGroup"], 0, None),
+                    Slot(&["anyAttribute"], 0, Some(1)),
+                ];
+            } else {
+                attributes = vec!["id", "ref"];
+                slots = vec![ANNOTATION];
+            }
+        }
+        // The group of a named model group occurs once.
+        "sequence" | "choice" | "all" if parent_is(node, "group") => {
+            attributes = vec!["id"];
+            slots = if local(node) == "all" {
+                vec![ANNOTATION, Slot(&["element", "any", "group"], 0, None)]
+            } else {
+                vec![
+                    ANNOTATION,
+                    Slot(&["element", "group", "choice", "sequence", "any"], 0, None),
+                ]
+            };
+        }
         "sequence" | "choice" => {
             attributes = vec!["id", "minOccurs", "maxOccurs"];
             slots = vec![

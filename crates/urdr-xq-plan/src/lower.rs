@@ -60,6 +60,7 @@ pub fn lower_with_base(
             base_uri,
             default_collation: None,
             libraries: &[],
+            collations: &[],
         },
     )
 }
@@ -81,6 +82,11 @@ pub struct LowerOptions<'a> {
     /// (`urdr_xq_analyze::analyze_program`). Their functions and variables
     /// are lowered with the main module's.
     pub libraries: &'a [Module],
+    /// Collations the host defines under its own URIs, as `(uri, known)`:
+    /// `uri` names the collation that `known`, a URI Urdr knows
+    /// (`urdr_collation::Collation::from_uri`), names. The plan carries
+    /// them to the evaluator.
+    pub collations: &'a [(String, String)],
 }
 
 /// Lowers a main module with the host's static context.
@@ -111,10 +117,15 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
         .collect();
     let mut l = Lower {
         base_uri: base_uri.as_deref().map(Arc::from),
+        collations: options
+            .collations
+            .iter()
+            .map(|(u, k)| (Arc::from(u.as_str()), Arc::from(k.as_str())))
+            .collect(),
         ..Lower::default()
     };
     if let Some(uri) = options.default_collation.filter(|u| *u != CODEPOINT) {
-        if urdr_collation::Collation::from_uri(uri).is_err() {
+        if !l.knows_collation(uri) {
             return Err(PlanError::w3c(
                 "XQST0038",
                 format!("the default collation {uri} is not a collation Urdr knows"),
@@ -207,6 +218,7 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
         && decimal_formats.is_empty()
         && l.default_collation.is_none()
         && l.base_uri.is_none()
+        && l.collations.is_empty()
         && context_item.is_none()
     {
         return Ok(body);
@@ -218,12 +230,16 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
             default_collation: l.default_collation.clone(),
             decimal_formats: decimal_formats.into(),
             base_uri: l.base_uri.clone(),
+            collations: Arc::clone(&l.collations),
             context_item,
             body: Box::new(body),
         },
         span,
     ))
 }
+
+/// A namespace binding, as `(prefix, uri)`.
+type Binding = (Arc<str>, Arc<str>);
 
 /// Lowering state: the global variables declared so far, the local
 /// variables in scope, and prolog settings.
@@ -259,6 +275,11 @@ struct Lower<'m> {
     copy: CopyNamespaces,
     /// The static base URI.
     base_uri: Option<Arc<str>>,
+    /// Namespace declaration attributes of the enclosing direct element
+    /// constructors, innermost last.
+    direct_namespaces: Vec<Binding>,
+    /// Collations the host defines ([`LowerOptions::collations`]).
+    collations: Arc<[(Arc<str>, Arc<str>)]>,
 }
 
 /// The prolog settings that differ between modules.
@@ -345,6 +366,12 @@ const CODEPOINT: &str = "http://www.w3.org/2005/xpath-functions/collation/codepo
 const ERR: &str = "http://www.w3.org/2005/xqt-errors";
 
 impl<'m> Lower<'m> {
+    /// Whether `uri` names a collation Urdr knows or the host defines.
+    fn knows_collation(&self, uri: &str) -> bool {
+        self.collations.iter().any(|(u, _)| &**u == uri)
+            || urdr_collation::Collation::from_uri(uri).is_ok()
+    }
+
     /// The collation of an `order by` or `group by` spec: the one named,
     /// or the default collation; `None` for the codepoint collation.
     /// `XQST0076` for a URI that names no collation Urdr knows.
@@ -352,9 +379,7 @@ impl<'m> Lower<'m> {
         match uri {
             None => Ok(self.default_collation.clone()),
             Some(CODEPOINT) => Ok(None),
-            Some(other) if urdr_collation::Collation::from_uri(other).is_ok() => {
-                Ok(Some(Arc::from(other)))
-            }
+            Some(other) if self.knows_collation(other) => Ok(Some(Arc::from(other))),
             Some(other) => Err(PlanError::w3c(
                 "XQST0076",
                 format!("{other} is not a collation Urdr knows"),
@@ -423,7 +448,7 @@ impl<'m> Lower<'m> {
             // Lowered after the other declarations, by `context_item_decl`.
             PrologDecl::ContextItem { .. } | PrologDecl::ModuleImport { .. } => Ok(()),
             PrologDecl::DefaultCollation { uri, span } => {
-                if urdr_collation::Collation::from_uri(uri).is_err() {
+                if !self.knows_collation(uri) {
                     return Err(PlanError::w3c(
                         "XQST0038",
                         format!("the default collation {uri} is not a collation Urdr knows"),
@@ -1146,6 +1171,7 @@ impl<'m> Lower<'m> {
             ExprKind::CompElement(name, body) => OpKind::ElementConstructor {
                 name: self.node_name(name, true)?,
                 namespaces: Vec::new(),
+                inherited: self.direct_namespaces.clone().into(),
                 content: body.iter().map(|b| self.expr(b)).collect::<R<_>>()?,
                 copy: self.copy,
             },
@@ -1276,6 +1302,8 @@ impl<'m> Lower<'m> {
         content: &[ast::DirContent],
     ) -> R<OpKind> {
         let mark = self.namespaces.len();
+        let direct_mark = self.direct_namespaces.len();
+        let inherited: Arc<[Binding]> = self.direct_namespaces.clone().into();
         let mut namespaces = Vec::new();
         for a in attributes {
             let n = &a.name;
@@ -1293,10 +1321,12 @@ impl<'m> Lower<'m> {
             let uri = value.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
             let binding = (Arc::from(prefix), Arc::from(uri.as_str()));
             namespaces.push(binding.clone());
+            self.direct_namespaces.push(binding.clone());
             self.namespaces.push(binding);
         }
-        let result = self.dir_element_inner(name, attributes, content, namespaces);
+        let result = self.dir_element_inner(name, attributes, content, namespaces, inherited);
         self.namespaces.truncate(mark);
+        self.direct_namespaces.truncate(direct_mark);
         result
     }
 
@@ -1306,6 +1336,7 @@ impl<'m> Lower<'m> {
         attributes: &[ast::DirAttribute],
         content: &[ast::DirContent],
         namespaces: Vec<(Arc<str>, Arc<str>)>,
+        inherited: Arc<[Binding]>,
     ) -> R<OpKind> {
         let mut ops = Vec::new();
         for a in attributes {
@@ -1384,6 +1415,7 @@ impl<'m> Lower<'m> {
         Ok(OpKind::ElementConstructor {
             name: NodeName::Static(qname(name)),
             namespaces,
+            inherited,
             content: ops,
             copy: self.copy,
         })
