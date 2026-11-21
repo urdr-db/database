@@ -8,6 +8,12 @@
 //! order. Run files are named `~sort-run-N`, created in order and removed
 //! newest first, so what a crash leaves behind is always runs 0 to some N,
 //! and the next sort removes them before it starts.
+//!
+//! Sorting a buffer uses several threads (decision `parallel-builds`):
+//! each sorts a slice of it, and the sorted slices are then merged.
+//! Records with equal keys keep the order they were added in, so the
+//! runs, and what the sorter hands back, are the same whatever the
+//! number of threads.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -25,6 +31,12 @@ const BLOCK: usize = 1 << 20;
 /// Each record is the key length and the value length (2 bytes each,
 /// little-endian), the key and the value.
 const HEADER: usize = 4;
+
+/// Most threads a sort uses, the caller's included.
+const MAX_SORT_THREADS: usize = 8;
+
+/// Fewest records worth sorting on a thread of their own.
+const MIN_PER_THREAD: usize = 16 * 1024;
 
 fn io_error(e: io::Error) -> IndexError {
     IndexError::Txn(TxnError::Storage(e.into()))
@@ -58,6 +70,8 @@ pub(crate) struct Sorter<F: Fs> {
     starts: Vec<usize>,
     /// Run files written so far, with their lengths in bytes.
     runs: Vec<(PathBuf, u64)>,
+    /// Threads a sort may use, the caller's included.
+    threads: usize,
 }
 
 impl<F: Fs> Sorter<F> {
@@ -78,6 +92,9 @@ impl<F: Fs> Sorter<F> {
             buf: Vec::new(),
             starts: Vec::new(),
             runs: Vec::new(),
+            threads: std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(MAX_SORT_THREADS),
         })
     }
 
@@ -97,10 +114,46 @@ impl<F: Fs> Sorter<F> {
         Ok(())
     }
 
+    /// The same sorter using up to `threads` threads to sort, its
+    /// caller's included. What it hands back is the same whatever the
+    /// number.
+    #[cfg(test)]
+    fn threads(mut self, threads: usize) -> Self {
+        self.threads = threads.max(1);
+        self
+    }
+
+    /// Sorts the records in memory by key, then by the order they were
+    /// added in.
     fn sort(&mut self) {
         let buf = &self.buf;
-        self.starts
-            .sort_unstable_by(|&a, &b| record(buf, a).0.cmp(record(buf, b).0));
+        // Records start in increasing order, so comparing starts after
+        // keys keeps equal keys in the order they came.
+        let order = |a: &usize, b: &usize| record(buf, *a).0.cmp(record(buf, *b).0).then(a.cmp(b));
+        let threads = self.threads.min(self.starts.len() / MIN_PER_THREAD).max(1);
+        if threads == 1 {
+            self.starts.sort_unstable_by(order);
+            return;
+        }
+        let per = self.starts.len().div_ceil(threads);
+        std::thread::scope(|scope| {
+            let mut parts = self.starts.chunks_mut(per);
+            // The caller's thread sorts the first slice.
+            let first = parts.next();
+            for part in parts {
+                // If no thread starts, the slice stays as it is, and the
+                // stable sort below sorts it.
+                let _ = std::thread::Builder::new()
+                    .name("urdr-index-sort".into())
+                    .spawn_scoped(scope, move || part.sort_unstable_by(order));
+            }
+            if let Some(first) = first {
+                first.sort_unstable_by(order);
+            }
+        });
+        // The slices are sorted runs, which a stable sort finds and
+        // merges; this also sorts any slice no thread took.
+        self.starts.sort_by(order);
     }
 
     /// Sorts what is in memory and writes it to the next run file.
@@ -316,9 +369,19 @@ mod tests {
     }
 
     async fn sort_all(fs: &SimFs, input: &[Record], budget: usize) -> (Vec<Record>, Merged<SimFs>) {
+        sort_on(fs, input, budget, 1).await
+    }
+
+    async fn sort_on(
+        fs: &SimFs,
+        input: &[Record],
+        budget: usize,
+        threads: usize,
+    ) -> (Vec<Record>, Merged<SimFs>) {
         let mut s = Sorter::new(fs.clone(), Path::new(DIR), budget)
             .await
-            .unwrap();
+            .unwrap()
+            .threads(threads);
         for (k, v) in input {
             s.push(k, v).await.unwrap();
         }
@@ -353,6 +416,40 @@ mod tests {
         // Nothing at all.
         let (got, m) = h.block_on(sort_all(&fs, &[], 64)).unwrap();
         assert!(got.is_empty() && m.runs.is_empty());
+    }
+
+    /// Enough records for several threads to sort, with many equal keys:
+    /// every number of threads gives the same records in the same order,
+    /// in memory equal keys in the order they were added.
+    #[test]
+    fn records_come_back_the_same_on_any_number_of_threads() {
+        let sim = Sim::new(8);
+        let fs = sim.fs();
+        let h = sim.handle();
+        let input: Vec<Record> = (0..4 * MIN_PER_THREAD + 123)
+            .map(|i| {
+                let key: Vec<u8> = (0..1 + h.random_below(4))
+                    .map(|_| b'a' + h.random_below(4) as u8)
+                    .collect();
+                (key, (i as u32).to_le_bytes().to_vec())
+            })
+            .collect();
+        let mut stable = input.clone();
+        stable.sort_by(|a, b| a.0.cmp(&b.0));
+        for budget in [usize::MAX, 600_000] {
+            let mut first: Option<Vec<Record>> = None;
+            for threads in [1, 2, 3, 4, 8] {
+                let (got, m) = h.block_on(sort_on(&fs, &input, budget, threads)).unwrap();
+                h.block_on(m.close()).unwrap().unwrap();
+                if budget == usize::MAX {
+                    assert_eq!(got, stable, "{threads} threads");
+                }
+                match &first {
+                    Some(f) => assert_eq!(&got, f, "budget {budget}, {threads} threads"),
+                    None => first = Some(got),
+                }
+            }
+        }
     }
 
     #[test]

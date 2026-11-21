@@ -37,6 +37,7 @@ use crate::path::{
     IndexError, LIST_BYTES, PathId, PathIndex, Posting, Result, Step, corrupt, fits, put_label,
     put_varint, varint,
 };
+use crate::pipeline::{self, BuildDoc, Pipeline, PipelineFailed};
 use crate::sort::Sorter;
 
 /// Most bytes of a value kept in a key or an entry.
@@ -363,13 +364,22 @@ async fn entries_of<F: Fs + Clone>(
     paths: &PathIndex<F>,
     doc: &StoredDocument,
 ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    entries_with(doc, paths.postings_of(doc).await?)
+}
+
+/// [`entries_of`] `doc`, given the path of each of its elements and
+/// attributes, in document order: needs no storage.
+fn entries_with(
+    doc: &StoredDocument,
+    postings: Vec<(PathId, OrdPath)>,
+) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     // (head, label, the node's bytes after its label)
     let mut nodes: Vec<(Vec<u8>, OrdPath, Vec<u8>)> = Vec::new();
     let id = doc.doc_id();
     // One pass over the records, in document order. The text of the
     // document goes into `text` as it comes, so an element's string value
     // is the text added between its start and its end.
-    let mut postings = paths.postings_of(doc).await?.into_iter();
+    let mut postings = postings.into_iter();
     let mut text = String::new();
     let mut open: Vec<OpenElement> = Vec::new();
     for r in doc.records() {
@@ -592,6 +602,8 @@ impl<F: Fs + Clone> ValueIndex<F> {
             entries: self.entries,
             rebuild,
             sorter: Some(sorter),
+            threads: pipeline::default_threads(),
+            pipeline: None,
         })
     }
 
@@ -831,6 +843,10 @@ fn finished() -> IndexError {
     corrupt("value index rebuild already finished")
 }
 
+fn helper_failed(e: PipelineFailed) -> IndexError {
+    corrupt(e.to_string())
+}
+
 /// The document of an entry key.
 fn doc_of(k: &[u8]) -> Result<u64> {
     match k.get(4) {
@@ -852,7 +868,23 @@ pub struct ValueRebuild<F: Fs + Clone> {
     rebuild: Rebuild<F>,
     /// `None` once finished.
     sorter: Option<Sorter<F>>,
+    /// Threads finding documents' entries, the caller's included.
+    threads: usize,
+    /// Finds documents' entries on helper threads, once the first is
+    /// added.
+    pipeline: Option<EntryPipeline>,
 }
+
+/// Documents whose entries a [`ValueRebuild`] finds at once, at most:
+/// each document's entries are sorted when the one this many after it is
+/// added, or at the end.
+const IN_FLIGHT: usize = 16;
+
+/// A document's entries, as [`entries_of`] gives them.
+type Entries = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// Finds documents' entries on helper threads.
+type EntryPipeline = Pipeline<(), BuildDoc, Result<Entries>>;
 
 impl<F: Fs + Clone> fmt::Debug for ValueRebuild<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -869,11 +901,55 @@ impl<F: Fs + Clone> ValueRebuild<F> {
 
     /// Adds the entries of `doc`, read from [`snapshot`](Self::snapshot).
     ///
+    /// The entries are found on helper threads while the next documents
+    /// are added (decision `parallel-builds`), and sorted a fixed number
+    /// of documents later whatever the number of threads, so the rebuild
+    /// reads and writes the same storage in the same order.
+    ///
     /// # Errors
-    /// Storage errors, including those of the run files.
-    pub async fn add(&mut self, paths: &PathIndex<F>, doc: &StoredDocument) -> Result<()> {
+    /// Storage errors, including those of the run files. Errors in
+    /// finding the entries of an earlier document may come from a later
+    /// call.
+    pub async fn add(&mut self, paths: &PathIndex<F>, doc: impl Into<BuildDoc>) -> Result<()> {
+        if self.sorter.is_none() {
+            return Err(finished());
+        }
+        let threads = self.threads;
+        let pipeline = self.pipeline.get_or_insert_with(|| {
+            // Taken after the snapshot, so it knows every path the
+            // documents use.
+            let table = paths.table();
+            Pipeline::new(
+                threads,
+                IN_FLIGHT,
+                "urdr-index-values",
+                move |_: &mut (), doc: BuildDoc| {
+                    let doc = doc.decode()?;
+                    entries_with(&doc, table.postings_of(&doc)?)
+                },
+            )
+        });
+        let done = pipeline.push(doc.into()).map_err(helper_failed)?;
+        if let Some(entries) = done {
+            self.sort(entries?).await?;
+        }
+        Ok(())
+    }
+
+    /// The same rebuild finding entries on up to `threads` threads, its
+    /// caller's included: with one, all on the calling thread. By default
+    /// as many as the machine runs at once, up to 8. The index is the same
+    /// whatever the number.
+    #[must_use]
+    pub fn threads(mut self, threads: usize) -> Self {
+        self.threads = threads.max(1);
+        self
+    }
+
+    /// Hands a document's entries to the sorter.
+    async fn sort(&mut self, entries: Entries) -> Result<()> {
         let sorter = self.sorter.as_mut().ok_or_else(finished)?;
-        for (k, v) in entries_of(paths, doc).await? {
+        for (k, v) in entries {
             sorter.push(&k, &v).await?;
         }
         Ok(())
@@ -902,6 +978,12 @@ impl<F: Fs + Clone> ValueRebuild<F> {
     }
 
     async fn swap(&mut self, keep: Option<&dyn Fn(u64) -> bool>) -> Result<()> {
+        if let Some(mut pipeline) = self.pipeline.take() {
+            while pipeline.pending() > 0 {
+                let entries = pipeline.take_next().map_err(helper_failed)?;
+                self.sort(entries?).await?;
+            }
+        }
         let sorter = self.sorter.take().ok_or_else(finished)?;
         let rebuild = &mut self.rebuild;
         let mut added = sorter.finish().await?;
@@ -996,6 +1078,7 @@ mod tests {
     use urdr_xdm::{NodeKey, NodeKind, TreeSource};
 
     use super::*;
+    use crate::path::{NameTest, NodeTest, StepAxis};
 
     #[test]
     fn whole_values_only_when_nothing_was_cut() {
@@ -1228,9 +1311,154 @@ mod tests {
                         }
                     }
                     assert_eq!(flat, want, "document {i}");
+                    // The table finds the same paths, on any thread.
+                    let table = paths.table();
+                    let shared = std::sync::Arc::new(doc);
+                    let doc2 = std::sync::Arc::clone(&shared);
+                    let (postings, entries) = std::thread::spawn(move || {
+                        let postings = table.postings_of(&doc2).unwrap();
+                        let entries = entries_with(&doc2, postings.clone()).unwrap();
+                        (postings, entries)
+                    })
+                    .join()
+                    .unwrap();
+                    assert_eq!(postings, paths.postings_of(&shared).await.unwrap());
+                    assert_eq!(entries, got, "document {i}");
                 }
             })
             .unwrap();
+    }
+
+    /// A table taken before a path was first used does not know it, and
+    /// says so instead of giving a wrong path.
+    #[test]
+    fn a_path_missing_from_the_table_is_an_error() {
+        let sim = urdr_sim::Sim::new(4);
+        let fs = sim.fs();
+        sim.handle()
+            .block_on(async {
+                let db = Database::create(
+                    &fs,
+                    std::path::Path::new("/db"),
+                    *b"value-path-table",
+                    rebuild_config(256),
+                )
+                .await
+                .unwrap();
+                let store = urdr_nodestore::NodeStore::open(&db).await.unwrap();
+                let paths = PathIndex::open(&db).await.unwrap();
+                let txn = db.begin().await.unwrap();
+                let (_, first) = store.store_xml_doc(&txn, 1, b"<r><a/></r>").await.unwrap();
+                paths.add(&txn, &first).await.unwrap();
+                let before = paths.table();
+                let (_, second) = store
+                    .store_xml_doc(&txn, 2, b"<r><a/><b/></r>")
+                    .await
+                    .unwrap();
+                paths.add(&txn, &second).await.unwrap();
+                txn.commit().await.unwrap();
+                assert!(before.postings_of(&first).is_ok());
+                assert!(matches!(
+                    before.postings_of(&second),
+                    Err(IndexError::Corrupt(_))
+                ));
+                let after = paths.table();
+                assert_eq!(after.len(), before.len() + 1);
+                assert_eq!(
+                    after.postings_of(&second).unwrap(),
+                    paths.postings_of(&second).await.unwrap()
+                );
+            })
+            .unwrap();
+    }
+
+    fn rebuild_config(capacity: usize) -> urdr_txn::DbConfig {
+        urdr_txn::DbConfig {
+            buffer: urdr_bufmgr::BufferConfig {
+                capacity,
+                max_pages: 1 << 16,
+            },
+            wal: urdr_wal::WalConfig {
+                segment_size: 4 * 1024 * 1024,
+            },
+        }
+    }
+
+    /// The trace of every disk operation of storing `docs` documents and
+    /// rebuilding the value index over them on `threads` threads, with a
+    /// small page cache and sort memory, so pages and sort runs reach the
+    /// disk during the rebuild; and what lookups of a few values find.
+    fn rebuild_trace(docs: u64, threads: usize) -> (u64, Vec<Vec<ValueHit>>) {
+        let sim = urdr_sim::Sim::new(9);
+        let fs = sim.fs();
+        let handle = sim.handle();
+        let found = handle
+            .block_on(async {
+                let db = Database::create(
+                    &fs,
+                    std::path::Path::new("/db"),
+                    *b"value-rebuild-th",
+                    rebuild_config(24),
+                )
+                .await
+                .unwrap();
+                let store = urdr_nodestore::NodeStore::open(&db).await.unwrap();
+                let paths = PathIndex::open(&db).await.unwrap();
+                let values = ValueIndex::open(&db).await.unwrap();
+                let txn = db.begin().await.unwrap();
+                for id in 1..=docs {
+                    let mut xml = String::from("<r>");
+                    for i in 0..40 {
+                        let v = (id * 7 + i * 13) % 50;
+                        xml.push_str(&format!("<e n='{i}'><w>slovo{v}</w><x>Věc {v}</x></e>"));
+                    }
+                    xml.push_str("</r>");
+                    let (_, doc) = store.store_xml_doc(&txn, id, xml.as_bytes()).await.unwrap();
+                    paths.add(&txn, &doc).await.unwrap();
+                }
+                txn.commit().await.unwrap();
+                let mut rebuild = values.rebuild(4096).await.unwrap().threads(threads);
+                let s = rebuild.snapshot().clone();
+                for id in 1..=docs {
+                    let doc = store.read(&s, id).await.unwrap().unwrap();
+                    rebuild.add(&paths, doc).await.unwrap();
+                }
+                rebuild.finish().await.unwrap();
+                drop(rebuild);
+                let s = db.snapshot();
+                let mut found = Vec::new();
+                for (name, kind, v) in [
+                    ("w", NodeTest::Element, "slovo3"),
+                    ("x", NodeTest::Element, "vec 7"),
+                    ("n", NodeTest::Attribute, "12"),
+                ] {
+                    let ids = paths.match_paths(&[Step {
+                        axis: StepAxis::Descendant,
+                        kind,
+                        name: NameTest::local(name),
+                    }]);
+                    found.push(values.eq(&s, &ids, v, KeyForm::Folded, None).await.unwrap());
+                }
+                found
+            })
+            .unwrap();
+        (handle.trace_hash(), found)
+    }
+
+    /// However many threads a rebuild uses, it reads and writes the same
+    /// storage in the same order, so it builds the same index and a
+    /// simulated run replays exactly.
+    #[test]
+    fn a_rebuild_does_the_same_disk_operations_on_any_number_of_threads() {
+        let (trace, found) = rebuild_trace(60, 1);
+        assert!(found.iter().all(|hits| !hits.is_empty()));
+        for threads in [2, 4, 8] {
+            assert_eq!(
+                rebuild_trace(60, threads),
+                (trace, found.clone()),
+                "{threads} threads"
+            );
+        }
     }
 
     #[test]

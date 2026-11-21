@@ -492,6 +492,43 @@ async fn queries() {
     .await;
     assert_eq!(r.json(), serde_json::json!([1, "x", true]));
 
+    // Elements as plain JSON (decision `xml-to-json`), with `arrays` and
+    // the W3C form on request.
+    let r = query(
+        &s,
+        "application/json",
+        serde_json::json!({"query": "//entry[1]", "context": context}),
+    )
+    .await;
+    assert_eq!(
+        r.json(),
+        serde_json::json!([{"entry": {"@num": "1", "lemma": "a & b"}}])
+    );
+    let with = |path: &'static str| {
+        call(
+            &s,
+            "POST",
+            path,
+            &a,
+            &[("content-type", "application/json")],
+            serde_json::json!({"query": "//entry[1]", "context": context})
+                .to_string()
+                .into_bytes(),
+        )
+    };
+    let r = with("/v1/query?arrays=lemma,x").await;
+    assert_eq!(
+        r.json(),
+        serde_json::json!([{"entry": {"@num": "1", "lemma": ["a & b"]}}])
+    );
+    let r = with("/v1/query?json=w3c").await;
+    assert_eq!(
+        r.json(),
+        serde_json::json!(["<entry num=\"1\"><lemma>a &amp; b</lemma></entry>"])
+    );
+    let r = with("/v1/query?json=xml").await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text());
+
     // XML: one well-formed document, whatever the items.
     let r = query(
         &s,
