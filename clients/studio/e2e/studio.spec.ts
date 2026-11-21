@@ -1,6 +1,9 @@
 // Studio against a live server: log in, run a query, cancel a long one, show
 // an error at its span, switch themes and keep no password (work package ST-03).
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { connect } from "@urdr/client";
 import { PASSWORD } from "./server";
 
 const address = () => `localhost:${process.env.URDR_PORT}`;
@@ -173,6 +176,7 @@ test("opens on Home, which leads to the next step", async ({ page }) => {
   await login(page);
   await expect(page.getByRole("heading", { name: /^Good (morning|afternoon|evening), admin$/ })).toBeVisible();
   await expect(page.getByRole("region", { name: "Databases" })).toBeVisible();
+  await expect(page.locator(".home .hello .sub")).toContainText("signed in with the admin role");
 
   // A recent query opens in a new tab of the workbench.
   await page.getByRole("region", { name: "Recent queries" }).getByRole("button", { name: "1 + 2" }).click();
@@ -189,4 +193,52 @@ test("opens on Home, which leads to the next step", async ({ page }) => {
   await page.getByRole("button", { name: "Home" }).click();
   await page.getByRole("button", { name: "New query" }).click();
   await expect(page.getByRole("textbox", { name: "Query" })).toHaveText("");
+
+  // A run is noted in the history: how many items, how long, and when.
+  await page.getByRole("textbox", { name: "Query" }).pressSequentially("(1, 2, 3)");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page.locator(".result")).toHaveCount(3);
+  await expect(page.getByRole("complementary", { name: "History" }).getByRole("button", { name: /\(1, 2, 3\)/ })).toContainText(/3 items · \d+ ms · \d/);
+  await page.getByRole("button", { name: "Home" }).click();
+  await expect(page.getByRole("region", { name: "Recent queries" }).getByRole("button", { name: /\(1, 2, 3\)/ })).toContainText("just now");
+});
+
+test("Home says what is in each database", async ({ page }) => {
+  const setup = await connect({
+    port: Number(process.env.URDR_PORT),
+    ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+    username: "admin",
+    password: PASSWORD,
+  });
+  await setup.createDatabase("attic");
+  await setup.createCollection("attic", "shelves");
+  await setup.createCollection("attic", "jars");
+  await setup.createDatabase("cellar");
+  await setup.createCollection("cellar", "cups");
+  await setup.createDatabase("shed");
+  await setup.close();
+
+  await login(page);
+  const databases = page.getByRole("region", { name: "Databases" });
+  await expect(databases.locator(".home-row", { hasText: "attic" })).toContainText("2 collections");
+  await expect(databases.locator(".home-row", { hasText: "cellar" })).toContainText("1 collection");
+  await expect(databases.locator(".home-row", { hasText: "shed" })).toContainText("empty");
+});
+
+test("a press on the login screen's marbled half ripples the ink", async ({ page, browser }) => {
+  await page.goto("./");
+  const push = page.locator(".hero feDisplacementMap").last();
+  await expect(push).toHaveAttribute("scale", "0");
+  await page.locator(".hero").click({ position: { x: 300, y: 400 } });
+  await expect.poll(async () => Number(await push.getAttribute("scale"))).toBeGreaterThan(5);
+  // It settles back.
+  await expect.poll(async () => Number(await push.getAttribute("scale")), { timeout: 5000 }).toBeLessThan(0.01);
+
+  // Not with reduced motion.
+  const still = await browser.newPage({ reducedMotion: "reduce" });
+  await still.goto(new URL("./", page.url()).href);
+  await still.locator(".hero").click({ position: { x: 300, y: 400 } });
+  await still.waitForTimeout(300);
+  await expect(still.locator(".hero feDisplacementMap").last()).toHaveAttribute("scale", "0");
+  await still.close();
 });

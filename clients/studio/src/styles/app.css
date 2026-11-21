@@ -290,7 +290,6 @@ button:disabled {
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.08);
   backdrop-filter: blur(18px) saturate(160%);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
   border: 1px solid rgba(255, 255, 255, 0.14);
   font-family: var(--font-code);
   font-size: var(--sm);
@@ -556,10 +555,6 @@ button:disabled {
 }
 
 .listbox.search-results {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  right: 0;
   max-height: min(440px, calc(100vh - 80px));
 }
 
@@ -811,6 +806,25 @@ button:disabled {
   flex: none;
 }
 
+/* A query in the history: its first line, and how its last run went. */
+.row.history {
+  height: auto;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 6px 8px;
+  color: var(--text);
+}
+
+.row.history .name {
+  font-size: var(--sm);
+}
+
+.row.history .meta {
+  margin-left: 0;
+  font-size: 11px;
+}
+
 .empty {
   padding: 8px;
   color: var(--faint);
@@ -1031,11 +1045,10 @@ button:disabled {
 }
 
 
+/* Drawn on the page's body (a portal) at its button, like every floating box. */
 .popover {
-  position: absolute;
-  z-index: 20;
-  top: 30px;
-  left: 0;
+  position: fixed;
+  z-index: 60;
   padding: 12px;
   display: flex;
   flex-direction: column;
@@ -1044,7 +1057,6 @@ button:disabled {
   border-radius: 10px;
   background: var(--glass);
   backdrop-filter: blur(24px) saturate(150%);
-  -webkit-backdrop-filter: blur(24px) saturate(150%);
   box-shadow: var(--float);
   cursor: default;
   text-align: left;
@@ -1475,7 +1487,6 @@ button:disabled {
   border-radius: 12px;
   background: var(--glass);
   backdrop-filter: blur(24px) saturate(150%);
-  -webkit-backdrop-filter: blur(24px) saturate(150%);
   box-shadow: var(--float);
 }
 
@@ -1674,10 +1685,10 @@ button:disabled {
 .home {
   flex: 1;
   overflow: auto;
-  padding: 32px 36px;
+  padding: 32px 40px 40px;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 28px;
 }
 
 .home-head {
@@ -1685,7 +1696,7 @@ button:disabled {
   flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 16px;
+  gap: 24px;
 }
 
 .home .hello {
@@ -1705,28 +1716,35 @@ button:disabled {
   color: var(--muted);
 }
 
+.home .sub b {
+  font-weight: 600;
+}
+
 .home-head .actions {
   display: flex;
   gap: 8px;
 }
 
+/* The wide column of databases and queries, and a narrow one beside it;
+   one above the other on a narrow window. */
 .home-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+@media (max-width: 860px) {
+  .home-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .home-col {
-  flex: 999 1 420px;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-}
-
-.home-col.narrow {
-  flex: 1 1 300px;
+  gap: 20px;
 }
 
 /* Rounded, so no border (docs/studio/design.md). */
@@ -1763,7 +1781,7 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 40px;
+  min-height: 36px;
   padding: 4px 10px;
   margin: 0 -10px;
   border: 0;
@@ -1787,11 +1805,26 @@ button:disabled {
   gap: 6px;
 }
 
+.home-row .info {
+  color: var(--faint);
+  font-size: var(--sm);
+}
+
 .home-row.query {
-  min-height: 34px;
+  min-height: 36px;
+  gap: 12px;
+}
+
+.home-row.query .when {
+  flex: none;
+  margin-left: auto;
+  color: var(--faint);
+  font-size: var(--sm);
 }
 
 .home-row.query .mono {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1829,7 +1862,6 @@ button:disabled {
   border-radius: 10px;
   background: var(--glass);
   backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
   box-shadow: var(--float);
   outline: 0;
 }

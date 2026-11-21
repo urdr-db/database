@@ -135,6 +135,48 @@ test("query tabs have a menu, and drop-downs work by keyboard", async ({ page })
   await expect(page.getByRole("form", { name: "Context document" })).toHaveCount(0);
 });
 
+// A backdrop blur shows nothing inside a parent that clips or blurs, so
+// every box that floats is drawn on the page's body, on frosted glass.
+test("every floating box is drawn on the page's body, on glass", async ({ page }) => {
+  await login(page);
+  const onGlass = async (box: ReturnType<Page["getByRole"]>) => {
+    await expect(box).toBeVisible();
+    expect(await box.evaluate((el) => el.parentElement === document.body || el.parentElement?.parentElement === document.body)).toBe(true);
+    expect(await box.evaluate((el) => getComputedStyle(el).backdropFilter)).toContain("blur");
+  };
+
+  // The search's results, under the field.
+  await page.keyboard.press("ControlOrMeta+k");
+  const results = page.getByRole("listbox", { name: "Search results" });
+  await onGlass(results);
+  const field = (await page.getByRole("combobox", { name: "Search Studio" }).boundingBox())!;
+  const list = (await results.boundingBox())!;
+  expect(list.y).toBeGreaterThan(field.y + field.height);
+  expect(list.x).toBeLessThanOrEqual(field.x);
+  expect(field.x - list.x).toBeLessThan(40);
+  await page.keyboard.press("Escape");
+
+  // A right-click menu, a drop-down and the context popover.
+  await rail(page, "Query").click();
+  await page.getByRole("region", { name: "Results" }).click({ button: "right" });
+  await onGlass(menu(page));
+  await page.keyboard.press("Escape");
+  await page.getByRole("combobox", { name: "Output" }).click();
+  await onGlass(page.getByRole("listbox", { name: "Output" }));
+  await page.keyboard.press("Escape");
+  const contextButton = page.getByRole("button", { name: /^Context/ });
+  await contextButton.click();
+  const popover = page.getByRole("form", { name: "Context document" });
+  await onGlass(popover);
+  expect((await popover.boundingBox())!.y).toBeGreaterThan((await contextButton.boundingBox())!.y);
+  await page.keyboard.press("Escape");
+
+  // A dialog.
+  await rail(page, "Browse").click();
+  await page.getByRole("button", { name: "New database" }).click();
+  await onGlass(page.getByRole("dialog"));
+});
+
 test("panels resize by dragging, and keep their size", async ({ page }) => {
   await login(page);
   await rail(page, "Query").click();

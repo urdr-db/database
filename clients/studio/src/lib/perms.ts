@@ -7,6 +7,8 @@ import type { Client, Grant } from "@urdr/client";
 export interface Permissions {
   /** False while Studio cannot tell; then every action shows. */
   known: boolean;
+  /** The user's roles, as the server names them. */
+  roles: string[];
   canCreateDatabase(): boolean;
   /** Users, roles and grants, and restoring and deleting backups. */
   canManageUsers(): boolean;
@@ -33,6 +35,7 @@ export function permissionsFrom(roles: string[], grants: Grant[]): Permissions {
     admin || grants.some((g) => covers(g, level, database, path));
   return {
     known: true,
+    roles,
     canCreateDatabase: () => admin || grants.some((g) => g.privilege === "create-database"),
     canManageUsers: () => admin || grants.some((g) => g.privilege === "manage-users"),
     isAdmin: () => admin,
@@ -43,6 +46,7 @@ export function permissionsFrom(roles: string[], grants: Grant[]): Permissions {
 
 export const UNKNOWN: Permissions = {
   known: false,
+  roles: [],
   canCreateDatabase: () => true,
   canManageUsers: () => true,
   isAdmin: () => true,
