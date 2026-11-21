@@ -294,3 +294,125 @@ fn long_repetitions_validate_in_linear_time() {
     xsd::validate(&schema, &doc(&format!("<list>{body}</list>"))).unwrap();
     assert!(start.elapsed().as_secs() < 10, "took {:?}", start.elapsed());
 }
+
+const SIMPLE: &str = r#"
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="code">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="[A-Z]{2}\d"/>
+      <xs:maxLength value="3"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="size">
+    <xs:restriction base="xs:decimal">
+      <xs:minExclusive value="0"/>
+      <xs:maxInclusive value="99.5"/>
+      <xs:fractionDigits value="1"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="colour">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="red"/>
+      <xs:enumeration value="green"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="sizes">
+    <xs:restriction>
+      <xs:simpleType><xs:list itemType="size"/></xs:simpleType>
+      <xs:maxLength value="2"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="sizeOrColour">
+    <xs:union memberTypes="size colour"/>
+  </xs:simpleType>
+  <xs:element name="item">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="code" type="code"/>
+        <xs:element name="sizes" type="sizes"/>
+        <xs:element name="pick" type="sizeOrColour"/>
+      </xs:sequence>
+      <xs:attribute name="colour" type="colour"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+
+fn simple_errors(body: &str) -> Vec<ValidationErrorKind> {
+    match xsd::validate(&schema(SIMPLE), &doc(body)) {
+        Ok(_) => Vec::new(),
+        Err(es) => es.into_iter().map(|e| e.kind).collect(),
+    }
+}
+
+#[test]
+fn user_defined_simple_types_check_their_facets() {
+    let typed = xsd::validate(
+        &schema(SIMPLE),
+        &doc(
+            r#"<item colour="red"><code> AB1 </code><sizes>1.5 2</sizes><pick>green</pick></item>"#,
+        ),
+    )
+    .unwrap();
+    let item = element(&typed, "item");
+    let code = element(&item, "code");
+    let annotation = code.type_annotation().unwrap();
+    assert_eq!(annotation.name().unwrap().local_name(), "code");
+    let values = code.typed_value().unwrap();
+    // Values carry the nearest built-in type for now.
+    assert_eq!(values[0].type_annotation(), AtomicType::Token);
+    assert_eq!(urdr_xsd_types::to_string(&values[0]), "AB1");
+    let sizes = element(&item, "sizes").typed_value().unwrap();
+    assert_eq!(sizes.len(), 2);
+    assert_eq!(sizes[0].type_annotation(), AtomicType::Decimal);
+    let pick = element(&item, "pick").typed_value().unwrap();
+    assert_eq!(
+        pick[0].type_annotation(),
+        AtomicType::String,
+        "the union's second member"
+    );
+
+    let cases = [
+        (
+            "<code>AB12</code><sizes>1</sizes><pick>1</pick>",
+            "cvc-pattern-valid",
+        ),
+        (
+            "<code>ab1</code><sizes>1</sizes><pick>1</pick>",
+            "cvc-pattern-valid",
+        ),
+        (
+            "<code>AB1</code><sizes>0</sizes><pick>1</pick>",
+            "cvc-minExclusive-valid",
+        ),
+        (
+            "<code>AB1</code><sizes>100</sizes><pick>1</pick>",
+            "cvc-maxInclusive-valid",
+        ),
+        (
+            "<code>AB1</code><sizes>1.25</sizes><pick>1</pick>",
+            "cvc-fractionDigits-valid",
+        ),
+        (
+            "<code>AB1</code><sizes>1 2 3</sizes><pick>1</pick>",
+            "cvc-maxLength-valid",
+        ),
+        (
+            "<code>AB1</code><sizes>1</sizes><pick>blue</pick>",
+            "cvc-datatype-valid.1.2.3",
+        ),
+    ];
+    for (body, constraint) in cases {
+        let found = simple_errors(&format!("<item>{body}</item>"));
+        assert!(
+            found.contains(&ValidationErrorKind::Invalid(constraint)),
+            "{body}: {found:?}"
+        );
+    }
+    let found = simple_errors(
+        r#"<item colour="blue"><code>AB1</code><sizes>1</sizes><pick>1</pick></item>"#,
+    );
+    assert_eq!(
+        found,
+        vec![ValidationErrorKind::Invalid("cvc-enumeration-valid")]
+    );
+}

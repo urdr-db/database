@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use urdr_xdm::{AtomicType, QName, SchemaType, TypeAnnotation};
+use urdr_xsd_types::restriction::Facets;
 
 /// An expanded name: namespace URI (empty for none) and local name.
 pub type Name = (Arc<str>, Arc<str>);
@@ -58,14 +59,32 @@ pub enum TypeKind {
     Complex(ComplexType),
 }
 
-/// A simple type definition.
+/// A simple type definition in the schema's table: user-defined, or a
+/// built-in list type.
 #[derive(Debug)]
-pub enum SimpleType {
+pub struct SimpleType {
+    /// Atomic, list or union.
+    pub variety: Variety,
+    /// The facets in effect: the type's own and those of its base types.
+    pub facets: Box<Facets>,
+    /// The facets marked `fixed`, which types derived from this one may not
+    /// change, by facet name.
+    pub fixed: Vec<&'static str>,
+    /// The derivations `final` forbids: any of `restriction`, `list`,
+    /// `union` and `extension`.
+    pub final_derivations: Vec<&'static str>,
+}
+
+/// The variety of a simple type.
+#[derive(Debug, Clone)]
+pub enum Variety {
+    /// Values of one atomic type; the built-in type is the nearest
+    /// built-in ancestor, which gives values their representation.
+    Atomic(AtomicType),
     /// A list of values of the item type, separated by whitespace.
-    List {
-        /// The item type: atomic or union.
-        item: TypeRef,
-    },
+    List(TypeRef),
+    /// A value of the first member type that accepts it.
+    Union(Vec<TypeRef>),
 }
 
 /// A complex type definition.

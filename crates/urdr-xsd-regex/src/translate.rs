@@ -145,6 +145,10 @@ pub(crate) struct Parser<'a> {
     groups: usize,
     /// Groups whose closing parenthesis has been seen.
     closed: Vec<bool>,
+    /// The plain XML Schema dialect: no anchors (`^` and `$` are ordinary
+    /// characters), no non-capturing groups, reluctant quantifiers or
+    /// back-references.
+    xsd: bool,
     _src: &'a str,
 }
 
@@ -156,12 +160,13 @@ pub(crate) struct Parsed {
 }
 
 impl<'a> Parser<'a> {
-    pub(crate) fn parse(src: &'a str) -> Result<Parsed, RegexError> {
+    pub(crate) fn parse(src: &'a str, xsd: bool) -> Result<Parsed, RegexError> {
         let mut p = Parser {
             chars: src.chars().collect(),
             pos: 0,
             groups: 0,
             closed: Vec::new(),
+            xsd,
             _src: src,
         };
         let node = p.alternation(0)?;
@@ -271,7 +276,7 @@ impl<'a> Parser<'a> {
             _ => return Ok(atom),
         };
         self.pos += 1;
-        let lazy = self.eat('?');
+        let lazy = !self.xsd && self.eat('?');
         if matches!(self.peek(), Some('?' | '*' | '+' | '{')) {
             return Err(bad("a quantifier cannot follow a quantifier"));
         }
@@ -290,9 +295,11 @@ impl<'a> Parser<'a> {
         match c {
             '(' => {
                 let capture = if self.peek() == Some('?') {
-                    if self.peek_at(1) == Some(':') {
+                    if self.peek_at(1) == Some(':') && !self.xsd {
                         self.pos += 2;
                         false
+                    } else if self.xsd {
+                        return Err(bad("'(?' is not allowed in an XML Schema pattern"));
                     } else {
                         return Err(bad("'(?' must start a non-capturing group '(?:'"));
                     }
@@ -319,6 +326,7 @@ impl<'a> Parser<'a> {
                 })
             }
             '.' => Ok(Node::Dot),
+            '^' | '$' if self.xsd => Ok(Node::Char(c)),
             '^' => Ok(Node::Start),
             '$' => Ok(Node::End),
             '[' => Ok(Node::Class(self.class_expr(depth)?)),
@@ -331,7 +339,7 @@ impl<'a> Parser<'a> {
 
     fn escape_atom(&mut self) -> Result<Node, RegexError> {
         match self.peek() {
-            Some(d @ '1'..='9') => {
+            Some(d @ '1'..='9') if !self.xsd => {
                 self.pos += 1;
                 let mut n = d as usize - '0' as usize;
                 // As many digits as still name an existing group.
@@ -393,6 +401,9 @@ impl<'a> Parser<'a> {
                 let escape = if let Some(b) = name.strip_prefix("Is") {
                     match block(b) {
                         Some(ranges) => Escape::Block(ranges),
+                        // XML Schema 1.1 allows block names it does not
+                        // know, matching every character.
+                        None if self.xsd && !b.is_empty() => Escape::Block(vec![(0, 0x10_FFFF)]),
                         None => return Err(bad(format!("unknown Unicode block '{name}'"))),
                     }
                 } else if CATEGORIES.contains(&name.as_str()) {
@@ -441,7 +452,15 @@ impl<'a> Parser<'a> {
                 '[' => return Err(bad("'[' must be escaped in a character class")),
                 '-' => {
                     // XML Schema 1.0 lets '-' stand for itself where it
-                    // cannot start a range or a subtraction, as in `[a-c-x]`.
+                    // cannot start a range or a subtraction, as in `[a-c-x]`;
+                    // In XML Schema 1.1 an unescaped '-' cannot start a
+                    // range, as in `[--z]`.
+                    if self.xsd
+                        && self.peek_at(1) == Some('-')
+                        && !matches!(self.peek_at(2), None | Some(']' | '['))
+                    {
+                        return Err(bad("a range cannot start with an unescaped '-'"));
+                    }
                     self.pos += 1;
                     items.push(Item::Range('-', '-'));
                 }
@@ -453,6 +472,9 @@ impl<'a> Parser<'a> {
                         && !matches!(self.peek_at(1), Some(']' | '['))
                     {
                         self.pos += 1;
+                        if self.xsd && self.peek() == Some('-') {
+                            return Err(bad("a range cannot end with an unescaped '-'"));
+                        }
                         let last = self.class_char()?;
                         let (Item::Range(a, _), Item::Range(b, _)) = (&first, &last) else {
                             return Err(bad("a range must be between two characters"));
@@ -753,9 +775,22 @@ impl Emitter {
                 self.out.push_str(&format!("[{neg}\\p{{{name}}}]"));
             }
             Escape::Block(rs) => {
+                // Strings hold no surrogates, so the surrogate blocks match
+                // nothing.
+                let rs: Vec<(u32, u32)> = rs
+                    .iter()
+                    .flat_map(|&(a, b)| [(a, b.min(0xD7FF)), (a.max(0xE000), b)])
+                    .filter(|(a, b)| a <= b)
+                    .collect();
                 self.out.push('[');
-                self.out.push_str(neg);
-                ranges(&mut self.out, rs);
+                if rs.is_empty() {
+                    // An empty class: none, or (negated) every character.
+                    self.out.push_str(if neg.is_empty() { "^" } else { "" });
+                    self.out.push_str(r"\x{0}-\x{10FFFF}");
+                } else {
+                    self.out.push_str(neg);
+                    ranges(&mut self.out, &rs);
+                }
                 self.out.push(']');
             }
         }
