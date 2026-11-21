@@ -635,6 +635,10 @@ async fn dispatch<B: Backend>(
         Message::ListRoles(_) => spawn_list(rid, started, ctx, |b, u, budget| {
             b.list_roles(u).map(|l| admin::role_lists(&l, budget))
         }),
+        Message::ShowPrivileges(_) => spawn_list(rid, started, ctx, |b, u, budget| {
+            b.privileges(u)
+                .map(|(roles, grants)| admin::privilege_lists(u, roles, &grants, budget))
+        }),
         Message::BackupDatabase(m) => spawn_backup(rid, m.name, started, ctx),
         Message::ListBackups(m) => spawn_list(rid, started, ctx, move |b, u, budget| {
             let database = (!m.database.is_empty()).then_some(m.database.as_str());
@@ -717,6 +721,7 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::ListCollection
             | FrameType::ListUsers
             | FrameType::ListRoles
+            | FrameType::ShowPrivileges
     )
 }
 

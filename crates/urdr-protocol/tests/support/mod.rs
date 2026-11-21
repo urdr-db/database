@@ -63,6 +63,8 @@ pub fn message_from_json(type_name: &str, json: &Value) -> Message {
         v1::FrameType::UserList => Message::UserList(de(json)),
         v1::FrameType::ListRoles => Message::ListRoles(de(json)),
         v1::FrameType::RoleList => Message::RoleList(de(json)),
+        v1::FrameType::ShowPrivileges => Message::ShowPrivileges(de(json)),
+        v1::FrameType::Privileges => Message::Privileges(de(json)),
         v1::FrameType::BackupDatabase => Message::BackupDatabase(de(json)),
         v1::FrameType::DatabaseBackedUp => Message::DatabaseBackedUp(de(json)),
         v1::FrameType::ListBackups => Message::ListBackups(de(json)),

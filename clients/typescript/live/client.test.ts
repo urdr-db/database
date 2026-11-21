@@ -176,6 +176,16 @@ test("manages users, roles and grants", async () => {
     await ada.createCollection("ada", "drafts");
     await ada.setPassword("ada", "ada's new password");
     await assert.rejects(ada.listUsers(), (e: unknown) => e instanceof UrdrError && e.code === "urdr:PERM0001");
+    // Anyone may read their own privileges, roles' grants included.
+    const mine = await ada.showPrivileges();
+    assert.equal(mine.user, "ada");
+    assert.deepEqual(mine.roles, ["readers"]);
+    // Creating a database gave ada manage on it as a grant of her own.
+    assert.deepEqual(mine.grants, [
+      { privilege: "create-database" },
+      { privilege: "manage", database: "ada" },
+      { privilege: "read", database: "notes" },
+    ]);
   } finally {
     ada.close();
   }

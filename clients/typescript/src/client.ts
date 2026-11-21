@@ -193,6 +193,15 @@ export interface RoleInfo {
   grants: Grant[];
 }
 
+/** The logged-in user's own privileges (decision `own-privileges`). */
+export interface Privileges {
+  user: string;
+  /** The user's roles, `admin` included; that role allows everything and lists no grants. */
+  roles: string[];
+  /** Every grant that applies to the user: their own and their roles'. */
+  grants: Grant[];
+}
+
 const PRIVILEGES: Record<Grant["privilege"], v1.Privilege> = {
   read: v1.Privilege.READ,
   write: v1.Privilege.WRITE,
@@ -682,7 +691,8 @@ export class Client {
       | typeof v1.FrameType.LIST_ROLES
       | typeof v1.FrameType.LIST_BACKUPS
       | typeof v1.FrameType.LIST_DATABASES
-      | typeof v1.FrameType.LIST_COLLECTION,
+      | typeof v1.FrameType.LIST_COLLECTION
+      | typeof v1.FrameType.SHOW_PRIVILEGES,
     item: v1.FrameType,
     take: (f: Frame) => T[],
     message: { database?: string; path?: string } = {},
@@ -796,6 +806,21 @@ export class Client {
     return this.list(v1.FrameType.LIST_ROLES, v1.FrameType.ROLE_LIST, (f) =>
       (f.message as v1.RoleList).roles.map((r) => ({ name: r.name, grants: r.grants.map(grantFromWire) })),
     );
+  }
+
+  /**
+   * This user's roles and every grant that applies to them, so an app can
+   * offer only what the user may do. Any user may ask; the server still
+   * checks every request.
+   */
+  async showPrivileges(): Promise<Privileges> {
+    const pieces = await this.list(v1.FrameType.SHOW_PRIVILEGES, v1.FrameType.PRIVILEGES, (f) => [f.message as v1.Privileges]);
+    const first = pieces[0];
+    return {
+      user: first?.user ?? this.user,
+      roles: [...(first?.roles ?? [])],
+      grants: pieces.flatMap((p) => p.grants.map(grantFromWire)),
+    };
   }
 
   /**

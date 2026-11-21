@@ -179,6 +179,32 @@ pub(crate) fn role_lists(roles: &[(String, Vec<Grant>)], budget: usize) -> Vec<M
     })
 }
 
+/// `Privileges` frames for `user`: the name and roles in the first, the
+/// grants split so each frame is at most about `budget` bytes.
+pub(crate) fn privilege_lists(
+    user: &str,
+    roles: Vec<String>,
+    grants: &[Grant],
+    budget: usize,
+) -> Vec<Message> {
+    let head: usize = user.len() + roles.iter().map(|r| r.len() + 6).sum::<usize>();
+    let mut frames = split(
+        grants.iter().map(to_wire),
+        budget.saturating_sub(head).max(1),
+        |grants| {
+            Message::Privileges(v1::Privileges {
+                grants,
+                ..Default::default()
+            })
+        },
+    );
+    if let Some(Message::Privileges(first)) = frames.first_mut() {
+        first.user = user.to_owned();
+        first.roles = roles;
+    }
+    frames
+}
+
 /// `BackupList` frames for `backups`, each at most about `budget` bytes.
 pub(crate) fn backup_lists(backups: &[BackupInfo], budget: usize) -> Vec<Message> {
     split(backups.iter().map(backup_to_wire), budget, |backups| {
@@ -374,6 +400,36 @@ mod tests {
             let e = from_wire(&g).unwrap_err();
             assert_eq!(e.code.to_string(), "urdr:RES0003", "{g:?}");
         }
+    }
+
+    #[test]
+    fn privileges_split_with_name_and_roles_first() {
+        let grants: Vec<Grant> = (0..60)
+            .map(|i| from_wire(&wire(v1::Privilege::Read, &format!("db{i:02}"), "")).unwrap())
+            .collect();
+        let frames = privilege_lists("ada", vec!["readers".into()], &grants, 200);
+        assert!(frames.len() > 1);
+        let mut all = Vec::new();
+        for (i, f) in frames.into_iter().enumerate() {
+            let Message::Privileges(p) = f else {
+                panic!("not Privileges")
+            };
+            if i == 0 {
+                assert_eq!(
+                    (p.user.as_str(), p.roles.as_slice()),
+                    ("ada", ["readers".to_string()].as_slice())
+                );
+            } else {
+                assert!(p.user.is_empty() && p.roles.is_empty());
+            }
+            all.extend(p.grants);
+        }
+        assert_eq!(all, grants.iter().map(to_wire).collect::<Vec<_>>());
+        // No grants still answers with the name and roles.
+        let frames = privilege_lists("admin", vec!["admin".into()], &[], 200);
+        assert!(
+            matches!(&frames[..], [Message::Privileges(p)] if p.user == "admin" && p.grants.is_empty())
+        );
     }
 
     #[test]

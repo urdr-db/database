@@ -24,6 +24,7 @@ export {
   type ItemKind,
   type Listing,
   type OutputMethod,
+  type Privileges,
   type QueryOptions,
   type QueryResult,
   type ResourceEntry,

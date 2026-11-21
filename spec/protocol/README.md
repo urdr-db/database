@@ -101,9 +101,11 @@ Frame types:
 | 82 | `DeleteBackup` | client → server | client-chosen, non-zero |
 | 83 | `DeferValueIndex` | client → server | client-chosen, non-zero |
 | 84 | `BuildValueIndexes` | client → server | client-chosen, non-zero |
+| 85 | `ShowPrivileges` | client → server | client-chosen, non-zero |
+| 86 | `Privileges` | server → client | that of the `ShowPrivileges` |
 | 127 | `Error` | server → client | that of the failed request, or 0 |
 
-Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 83–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
+Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 87–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
 
 A receiver MUST treat these as protocol errors: a length below 6, an unknown type, a set flag, a payload that does not decode as the message for its type, and a payload larger than the limit it announced.
 
@@ -209,17 +211,19 @@ Users log in (§3). A **role** is a named set of grants, and a user may do whate
 
 `MANAGE` includes `WRITE`, which includes `READ`. A user who creates a database gets `MANAGE` on it as a grant of their own. Dropping a database or collection removes every grant on it. The built-in user `admin` and role `admin` allow everything and cannot be dropped or changed through these messages.
 
-Every message below needs the `MANAGE_USERS` privilege, except `SetCredential` for the caller's own name. Each one runs as a request like those in §4a and ends with exactly one `ResourceDone` or `Error`. A change is saved before `ResourceDone` and applies at once to every connection, including the next request of a user who is already logged in.
+Every message below needs the `MANAGE_USERS` privilege, except `SetCredential` for the caller's own name and `ShowPrivileges`, which any user may send. Each one runs as a request like those in §4a and ends with exactly one `ResourceDone` or `Error`. A change is saved before `ResourceDone` and applies at once to every connection, including the next request of a user who is already logged in.
 
 | Request | Answer on success |
 | --- | --- |
 | `CreateUser`, `DropUser`, `SetCredential`, `CreateRole`, `DropRole`, `AddRole`, `RemoveRole`, `Grant`, `Revoke` | `ResourceDone` |
 | `ListUsers` | one or more `UserList`, then `ResourceDone` |
 | `ListRoles` | one or more `RoleList`, then `ResourceDone` |
+| `ShowPrivileges` | one or more `Privileges`, then `ResourceDone` |
 
 - **Passwords never travel.** `CreateUser` and `SetCredential` carry a `ScramCredential`: the salt, iteration count, `StoredKey` and `ServerKey` that the client derives from the new password, exactly as RFC 5802 defines them, from the password prepared as at login (in 1.0, its UTF-8 bytes, without SASLprep). The server stores these and never sees the password (decision 50). The server refuses, with `urdr:RES0003`, fewer than 4096 iterations, a salt of fewer than 16 or more than 1024 bytes, or keys that are not 32 bytes. Clients SHOULD use a fresh random salt of at least 16 bytes and SHOULD refuse passwords shorter than 8 characters. The server cannot check password length itself.
 - **Grants** go to a role or, with `holder` set to `user`, to a user directly. Granting what the holder already has, or revoking what it does not have, is not an error.
 - **Names** of users and roles are 1–64 bytes of letters, digits, `_`, `-`, `.` and `@`. Any other name is refused with `urdr:RES0003`, as is an attempt to change the built-in `admin` user or role.
+- **Own privileges.** `ShowPrivileges` answers with the caller's name, roles and every grant that applies to them, their own and their roles', each once, so that a client can offer only what the user may do (decision `own-privileges`). The built-in `admin` role allows everything and lists no grants; a client treats a user with it as allowed everything. The answer reports; the server still checks every request.
 - **Lists** come in name order. Only the user list includes the built-in `admin`, which comes first. A long list may be split over several frames, and the client concatenates them.
 
 ## 4c. Backups
