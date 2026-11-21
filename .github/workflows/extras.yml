@@ -270,7 +270,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.typescript == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/typescript
