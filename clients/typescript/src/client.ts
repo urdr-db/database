@@ -556,8 +556,9 @@ export class Client {
 
   /**
    * Builds every value index of the database that {@link deferValueIndex}
-   * turned off, in one step. Writes to the database wait meanwhile. Needs
-   * `write` on `collection`, the collection the import filled.
+   * turned off, in one step. Writes to the whole database wait meanwhile,
+   * so this needs `manage` on the database, as compaction does;
+   * `collection` names the collection the import filled.
    */
   buildValueIndexes(database: string, collection: string): Promise<void> {
     return this.resource(v1.FrameType.BUILD_VALUE_INDEXES, { database, collection });

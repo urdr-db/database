@@ -101,7 +101,9 @@ impl Session {
     /// builds the value index once at its end ([`Bulk::Auto`], decision
     /// `bulk-import`); each document is visible as soon as it is stored,
     /// and queries in the collections give the same answers meanwhile,
-    /// more slowly. A big import also compacts the database at its end
+    /// more slowly. Building the index needs `manage` on the database:
+    /// without it, a big import keeps the index entry by entry instead.
+    /// A big import also compacts the database at its end
     /// ([`Compaction::Auto`]). [`import_with`](Self::import_with) chooses
     /// otherwise.
     ///
@@ -136,7 +138,16 @@ impl Session {
         let collection = collection.trim_matches('/');
         let meta = std::fs::symlink_metadata(source).map_err(|e| io_error(source, &e))?;
         let mut report = ImportReport {
-            bulk: bulk.applies(source),
+            // Building the index at the end needs `manage` on the
+            // database; without it an automatic choice keeps the index
+            // entry by entry rather than leave it off until the database
+            // is idle.
+            bulk: bulk.applies(source)
+                && (bulk == Bulk::Always
+                    || self
+                        .engine
+                        .resources
+                        .may_build_value_indexes(&self.user, database)),
             ..ImportReport::default()
         };
         if !self.ensure_collection(database, collection, &mut report)? {
