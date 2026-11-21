@@ -6,6 +6,27 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 ## 0.1.2
 
+- `urdr-xslt`: run stylesheets on the shared query engine: `transform`
+  turns a stylesheet into an XQuery module (templates and modes become
+  functions) and evaluates it. Covers template rules with priorities and
+  import precedence, modes and `on-no-match`, `apply-templates`,
+  `call-template`, `next-match` and `apply-imports` (also from named
+  templates), parameters including tunnel parameters, `for-each` and
+  sorting, `for-each-group`, `xsl:key` and `key()`, attribute sets,
+  `xsl:number`, `xsl:iterate`, `xsl:analyze-string`, `xsl:try`, maps,
+  `xsl:result-document`, `document()`, `copy-of()` and the XSLT type error
+  codes; `parse_source` applies `xsl:strip-space` and
+  `xsl:preserve-space` while reading source documents (X-02).
+- `urdr-qt3-runner`: the XSLT 3.0 runner runs transformations and grades
+  their results, with a 30-second limit per test (X-02).
+- `urdr-xq-plan`, `urdr-xq-exec`: names known only at run time resolve with the static context of the module whose code runs: untyped values compared with `xs:QName`s, `xs:QName#1`, computed `fn:format-number` format names. Each library module keeps its own decimal formats and base URI, `resolve-uri#1` works through a function item, and `function-lookup#2` and `static-base-uri#0` function items keep the context they were made in (P1-05).
+- `urdr-xml-validate`: complex types derived from other types, through
+  `xs:complexContent` and `xs:simpleContent` extensions and restrictions;
+  a restriction must allow only what its base allows
+  (`derivation-ok-restriction`, checked on the content models' automata)
+  and an extension must be allowed (`cos-ct-extends`). The `block` of
+  element declarations is read for that check, and particles with
+  `maxOccurs="0"` are left out, as XSD 1.1 says (SA-01, SA-03).
 - `urdr-studio`: finish the dashboard design for 0.1.2. Home names the
   roles you signed in with, how many collections each database has and when
   each recent query ran, in the design's two columns; the query history
