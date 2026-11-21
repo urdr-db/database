@@ -13,12 +13,24 @@ name: Release
 # keeps everything as workflow artifacts. A pushed `image-v*` tag is an
 # image-only release: it tests on Linux, builds the Linux binary and pushes
 # only the Docker image, with no macOS or Windows runners and no GitHub
-# release. See docs/releasing.md.
+# release. Started by hand with `release` set to `image` or `full`, it does
+# the same from `main` and creates the tag itself once everything has passed.
+# See docs/releasing.md.
 
 on:
   push:
     tags: ["v*", "image-v*"]
   workflow_dispatch:
+    inputs:
+      release:
+        description: "dry-run builds and tests only; image pushes the Docker image; full also makes a draft GitHub release"
+        type: choice
+        options: [dry-run, image, full]
+        default: dry-run
+      version:
+        description: "Version to release, such as 0.1.0. Must match Cargo.toml and package.json. Not needed for dry-run."
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -68,41 +80,75 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
-      image-only: ${{ steps.platforms.outputs.image-only }}
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
+      image-only: ${{ steps.version.outputs.image-only }}
       test-os: ${{ steps.platforms.outputs.test-os }}
       targets: ${{ steps.platforms.outputs.targets }}
     steps:
       - uses: actions/checkout@v4
-      - name: Check the tag against the crate and npm versions
+      - name: Check the version against the crate and npm versions
         id: version
+        env:
+          KIND: ${{ inputs.release }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           crate=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "urdr-server") | .version')
           npm=$(jq -r .version clients/typescript/package.json)
+          tag= publish=false image_only=false
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            version=${GITHUB_REF_NAME#image-}
+            # A pushed tag.
+            tag=$GITHUB_REF_NAME
+            publish=true
+            [[ "$tag" == image-v* ]] && image_only=true
+          elif [ "$KIND" = image ] || [ "$KIND" = full ]; then
+            # Started by hand: the workflow makes the tag itself.
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::releases are made from main, not $GITHUB_REF"
+              exit 1
+            fi
+            if [ -z "$INPUT_VERSION" ]; then
+              echo "::error::give the version to release"
+              exit 1
+            fi
+            tag=v$INPUT_VERSION
+            [ "$KIND" = image ] && tag=image-v$INPUT_VERSION && image_only=true
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+              echo "::error::tag $tag already exists"
+              exit 1
+            fi
+            publish=true
+          fi
+          if [ -n "$tag" ]; then
+            version=${tag#image-}
             version=${version#v}
             for have in "$crate" "$npm"; do
               if [ "$have" != "$version" ]; then
-                echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $crate and package.json says $npm"
+                echo "::error::release $version, but Cargo.toml says $crate and package.json says $npm"
                 exit 1
               fi
             done
           else
             version="$crate-dev.${GITHUB_SHA::7}"
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "publish=$publish"
+            echo "image-only=$image_only"
+          } >> "$GITHUB_OUTPUT"
       - name: Choose platforms
         id: platforms
+        env:
+          IMAGE_ONLY: ${{ steps.version.outputs.image-only }}
         run: |
           # The Docker image needs only the Linux binary.
           linux='{"target":"x86_64-unknown-linux-musl","os":"ubuntu-latest"}'
-          if [[ "$GITHUB_REF_TYPE" = tag && "$GITHUB_REF_NAME" == image-v* ]]; then
-            image_only=true
+          if [ "$IMAGE_ONLY" = true ]; then
             test_os='["ubuntu-latest"]'
             targets="[$linux]"
           else
-            image_only=false
             test_os='["ubuntu-latest","macos-latest","windows-latest"]'
             # x86_64-apple-darwin is built on an Apple silicon runner and
             # cannot run there (cross). The Windows build links the C runtime
@@ -114,7 +160,6 @@ jobs:
                rustflags: "-C target-feature=+crt-static"}]')
           fi
           {
-            echo "image-only=$image_only"
             echo "test-os=$test_os"
             echo "targets=$targets"
           } >> "$GITHUB_OUTPUT"
@@ -261,11 +306,11 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Draft release
+    name: Release
     # npm and studio are skipped for an image-only release; a skipped job
     # would otherwise skip this one too.
     if: >-
-      github.ref_type == 'tag' && !cancelled() && !failure()
+      needs.version.outputs.publish == 'true' && !cancelled() && !failure()
     needs: [version, test, binaries, docker, npm, studio]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -274,8 +319,19 @@ jobs:
       packages: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
       IMAGE_ONLY: ${{ needs.version.outputs.image-only }}
     steps:
+      # A release started by hand tags the tested commit only now, after
+      # every check has passed, so a failed run leaves no tag behind. (A tag
+      # pushed with GITHUB_TOKEN does not start this workflow again.)
+      - name: Create the tag
+        if: github.ref_type != 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
       - uses: actions/download-artifact@v4
         if: env.IMAGE_ONLY != 'true'
         with:
@@ -308,6 +364,6 @@ jobs:
         run: |
           prerelease=()
           [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
             --draft "${prerelease[@]}" --verify-tag --title "Urdr $VERSION" \
             --notes "Docker image: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr:$VERSION\`. The npm package is attached; publish it with \`npm publish\` (docs/releasing.md). \`urdr-studio-$VERSION.zip\` is Urðr Studio for \`urdr serve --studio DIR\`; the image already has it."
