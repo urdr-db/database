@@ -184,6 +184,7 @@ export function App() {
               client={session.client}
               user={session.user}
               address={session.address}
+              roles={perms.roles}
               canCreateDatabase={perms.canCreateDatabase()}
               onQuery={(text) => openQuery(text, null)}
               onNewQuery={() => openQuery("", null)}

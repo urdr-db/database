@@ -4,6 +4,7 @@
 // keeps its last results and its last plan until it is closed, and is named
 // from its query until the user renames it (double-click the tab).
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { UrdrError, type OutputMethod, type QueryOptions, type ResultItem, type SourceSpan } from "@urdr/client";
@@ -15,9 +16,9 @@ import { Select } from "../components/Select";
 import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
 import { highlighted, type CodeKind } from "../editor/highlight";
-import { useDismiss } from "../lib/dismiss";
+import { below, useDismiss } from "../lib/dismiss";
 import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
-import { clearHistory, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type StoredTab } from "../lib/storage";
+import { clearHistory, finishRun, historyRuns, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredTab } from "../lib/storage";
 import { tabName } from "../lib/tabname";
 
 /** Items shown before the user asks for all of them. */
@@ -96,6 +97,13 @@ function historyLabel(q: string): string {
   return lines.find((l) => l && !/^xquery\s+version\b/.test(l) && !l.startsWith("(:")) ?? lines.find((l) => l) ?? q;
 }
 
+/** "8 items · 42 ms · 16:02": how the last run of a query in the history went. */
+function runMeta(r: PastRun): string {
+  const time = new Date(r.at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  if (r.items === undefined || r.ms === undefined) return time;
+  return `${r.items} ${r.items === 1 ? "item" : "items"} · ${formatMs(r.ms)} · ${time}`;
+}
+
 function spanText(s: SourceSpan): string {
   return `line ${s.startLine}, column ${s.startColumn}`;
 }
@@ -133,6 +141,8 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
   const [activeId, setActiveId] = useState(tabs[0]!.id);
   const [history, setHistory] = useState(loadHistory);
   useEffect(() => onHistory(setHistory), []);
+  // Each history change comes with a fresh list, so the runs are read again.
+  const runs = useMemo(historyRuns, [history]);
   const [contextOpen, setContextOpen] = useState(false);
   const [renaming, setRenaming] = useState<number>();
   const [planAsText, setPlanAsText] = useState(false);
@@ -272,6 +282,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
         // Items arrive in bursts; the list is redrawn once per frame.
         const buffer: Item[] = [];
         let frame = 0;
+        let count = 0;
         const flush = () => {
           frame = 0;
           const add = buffer.splice(0);
@@ -279,12 +290,14 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
         };
         for await (const item of client.stream(text, options)) {
           buffer.push({ text: item.text(), kind: itemKind(item, tab.output) });
+          count++;
           if (!frame) frame = requestAnimationFrame(flush);
         }
         if (frame) cancelAnimationFrame(frame);
         flush();
         const elapsedMs = performance.now() - started;
         patch(id, (t) => ({ run: { ...t.run, status: "done", elapsedMs } }));
+        finishRun(text, count, elapsedMs);
         onStatus(`Done in ${formatMs(elapsedMs)}`);
       }
     } catch (e) {
@@ -367,7 +380,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
             <button
               key={i}
               type="button"
-              className="row"
+              className="row history"
               title={q}
               onClick={() => addTab(q)}
               onContextMenu={(e) =>
@@ -379,10 +392,8 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
                 ])
               }
             >
-              <Icon name="history" size={15} />
-              <span className="name mono" style={{ fontSize: "var(--sm)" }}>
-                {historyLabel(q)}
-              </span>
+              <span className="name mono">{historyLabel(q)}</span>
+              {runs[q] && <span className="meta">{runMeta(runs[q])}</span>}
             </button>
           ))}
         </div>
@@ -606,6 +617,9 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
   );
 }
 
+/** The context popover's width. */
+const POPOVER_WIDTH = 300;
+
 function ContextForm({
   trigger,
   value,
@@ -620,11 +634,14 @@ function ContextForm({
   const form = useRef<HTMLFormElement>(null);
   // A press outside or Escape closes it unchanged.
   useDismiss([form, trigger], () => onDone(undefined));
-  return (
+  // Under its button, on the page's body so that its glass blurs.
+  const [at] = useState(() => (trigger.current ? below(trigger.current, 6, POPOVER_WIDTH) : undefined));
+  return createPortal(
     <form
       ref={form}
       className="popover"
       aria-label="Context document"
+      style={at && { left: at.left, top: at.top, width: at.width }}
       onSubmit={(e) => {
         e.preventDefault();
         onDone(database.trim() && path.trim() ? { database: database.trim(), path: path.trim().replace(/^\//, "") } : null);
@@ -647,6 +664,7 @@ function ContextForm({
           Apply
         </button>
       </div>
-    </form>
+    </form>,
+    document.body,
   );
 }
