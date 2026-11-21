@@ -4,8 +4,9 @@ use std::collections::HashSet;
 
 use urdr_xdm::{AtomicValue, Item, NodeKind, Payload, Sequence, XdmError, XdmResult};
 
+use crate::direct;
 use crate::output::Out;
-use crate::params::{Method, Params};
+use crate::params::{JsonNodes, Method, Params};
 
 /// Escapes a JSON string body (no character maps, no normalization).
 /// Serialization 3.1 escapes the solidus too. Characters the encoding
@@ -102,6 +103,47 @@ impl Json<'_> {
         }
     }
 
+    /// Writes a value of the direct mapping.
+    fn value(&mut self, value: &direct::Value, out: &mut Out<'_>) {
+        match value {
+            direct::Value::String(s) => string(s, out),
+            direct::Value::Array(members) => {
+                out.push("[");
+                self.level += 1;
+                for (i, member) in members.iter().enumerate() {
+                    if i > 0 {
+                        out.push(",");
+                    }
+                    self.newline(out);
+                    self.value(member, out);
+                }
+                self.level -= 1;
+                if !members.is_empty() {
+                    self.newline(out);
+                }
+                out.push("]");
+            }
+            direct::Value::Object(members) => {
+                out.push("{");
+                self.level += 1;
+                for (i, (key, member)) in members.iter().enumerate() {
+                    if i > 0 {
+                        out.push(",");
+                    }
+                    self.newline(out);
+                    string(key, out);
+                    out.push(if self.params.indent { ": " } else { ":" });
+                    self.value(member, out);
+                }
+                self.level -= 1;
+                if !members.is_empty() {
+                    self.newline(out);
+                }
+                out.push("}");
+            }
+        }
+    }
+
     fn item(&mut self, item: &Item, out: &mut Out<'_>) -> XdmResult<()> {
         match item {
             Item::Atomic(a) => atomic(a, out),
@@ -114,6 +156,11 @@ impl Json<'_> {
                     "SENR0001",
                     "an attribute or namespace node cannot be written as JSON",
                 )),
+                _ if self.params.json_nodes == JsonNodes::Direct => {
+                    let value = direct::node(n, &self.params.json_arrays);
+                    self.value(&value, out);
+                    Ok(())
+                }
                 _ => {
                     let mut params = self.params.clone();
                     params.method = match self.params.json_node_output_method {

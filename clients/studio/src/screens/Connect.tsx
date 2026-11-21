@@ -1,18 +1,22 @@
 import { useState, type FormEvent } from "react";
 import { Icon } from "../components/Icon";
 import { Marble } from "../components/Marble";
-import lockup from "../assets/urdr-lockup-dark.svg";
 import {
   defaultAddress,
   forgetServer,
+  freeColour,
   loadServers,
   rememberServer,
   serverPage,
+  SERVER_COLOURS,
   type SavedServer,
 } from "../lib/servers";
 import { describeError, openSession, type Session } from "../lib/session";
 
 type Notice = { kind: "error" | "ok"; text: string; cert?: string } | undefined;
+
+/** Saved servers listed before "Show more". */
+const SHOWN_SERVERS = 3;
 
 export function Connect({ onConnected }: { onConnected: (s: Session) => void }) {
   const [servers, setServers] = useState<SavedServer[]>(loadServers);
@@ -20,8 +24,9 @@ export function Connect({ onConnected }: { onConnected: (s: Session) => void }) 
   const [address, setAddress] = useState(first?.address ?? defaultAddress());
   const [user, setUser] = useState(first?.user ?? "admin");
   const [name, setName] = useState(first?.name ?? "");
-  const [password, setPassword] = useState(first?.password ?? "");
-  const [remember, setRemember] = useState(!!first?.password);
+  const [password, setPassword] = useState("");
+  const [color, setColor] = useState(first?.color ?? freeColour(servers));
+  const [allServers, setAllServers] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>();
 
@@ -29,8 +34,17 @@ export function Connect({ onConnected }: { onConnected: (s: Session) => void }) 
     setAddress(s.address);
     setUser(s.user);
     setName(s.name);
-    setPassword(s.password ?? "");
-    setRemember(!!s.password);
+    setColor(s.color);
+    setPassword("");
+    setNotice(undefined);
+  };
+
+  const fresh = () => {
+    setAddress("");
+    setUser("admin");
+    setName("");
+    setColor(freeColour(servers));
+    setPassword("");
     setNotice(undefined);
   };
 
@@ -39,13 +53,13 @@ export function Connect({ onConnected }: { onConnected: (s: Session) => void }) 
     setNotice(undefined);
     const label = name.trim() || address.trim();
     try {
-      const s = await openSession(label, address, user, password);
+      const s = await openSession(label, address, user, password, color);
       if (test) {
         const version = s.client.welcome?.serverVersion;
         s.client.close();
         setNotice({ kind: "ok", text: `Connected to urdr${version ? " " + version : ""} as ${user}.` });
       } else {
-        setServers(rememberServer({ name: label, address: address.trim(), user, password: remember ? password : undefined }));
+        setServers(rememberServer({ name: label, address: address.trim(), user, color }));
         onConnected(s);
       }
     } catch (e) {
@@ -70,22 +84,20 @@ export function Connect({ onConnected }: { onConnected: (s: Session) => void }) 
         <Marble />
         <div className="brand">Urðr Studio</div>
         <div className="words">
-          <img src={lockup} alt="Urðr" width={250} height={96} />
-          <span className="tagline">Ask your documents anything.</span>
-          <span className="ribbon">XQuery 3.1 · XPath 3.1 · Full text</span>
+          <span className="wordmark">Urðr</span>
+          <span className="tagline">Pour in XML. Draw up answers.</span>
+          <span className="ribbon">XQuery 3.1 · XPath 3.1</span>
         </div>
       </section>
       <main>
         <form onSubmit={submit} aria-label="Connect to a server">
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <h1>Connect to a server</h1>
-            <span className="sub">Over TLS, with the Ratatoskr protocol.</span>
+            <span className="sub">Lower the bucket. The well of Urðr remembers everything you stored.</span>
           </div>
           <label className="field">
-            <span>
-              Address <span className="hint">host or host:port</span>
-            </span>
-            <input className="input mono" value={address} onChange={(e) => setAddress(e.target.value)} required spellCheck={false} autoCapitalize="off" />
+            <span>Address</span>
+            <input className="input mono" value={address} placeholder="host or host:port" onChange={(e) => setAddress(e.target.value)} required spellCheck={false} autoCapitalize="off" />
           </label>
           <div className="pair">
             <label className="field">
@@ -93,18 +105,36 @@ export function Connect({ onConnected }: { onConnected: (s: Session) => void }) 
               <input className="input" value={user} onChange={(e) => setUser(e.target.value)} required autoComplete="username" autoCapitalize="off" />
             </label>
             <label className="field">
-              <span>Name</span>
-              <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Optional" />
+              <span>
+                Server label <span className="hint">· optional</span>
+              </span>
+              <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Local dev" />
             </label>
           </div>
           <label className="field">
             <span>Password</span>
             <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
           </label>
-          <label className="check">
-            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-            Remember password in this browser
-          </label>
+          <div className="field">
+            <span id="server-colour">Colour</span>
+            <div className="swatches" role="radiogroup" aria-labelledby="server-colour">
+              {SERVER_COLOURS.map((c) => (
+                <button
+                  key={c.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={color === c.value}
+                  aria-label={c.name}
+                  title={c.name}
+                  className="swatch"
+                  style={{ background: c.value }}
+                  onClick={() => setColor(c.value)}
+                >
+                  {color === c.value && <Icon name="check" size={16} />}
+                </button>
+              ))}
+            </div>
+          </div>
           {notice && (
             <div className={`notice ${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>
               {notice.text}
@@ -131,12 +161,19 @@ export function Connect({ onConnected }: { onConnected: (s: Session) => void }) 
           {servers.length > 0 && (
             <>
               <div className="rule" />
-              <div className="label">Saved servers</div>
+              <div className="servers-head">
+                <span className="label">Your servers</span>
+                <button type="button" className="btn ghost" onClick={fresh}>
+                  Add server
+                </button>
+              </div>
               <div className="saved">
-                {servers.map((s, i) => (
+                {(allServers ? servers : servers.slice(0, SHOWN_SERVERS)).map((s, i) => (
                   <div key={`${s.user}@${s.address}`} style={{ display: "flex", alignItems: "center" }}>
                     <button type="button" className="saved-row" onClick={() => pick(s)}>
-                      <Icon name="server" />
+                      <span className="badge" style={{ background: s.color }}>
+                        <Icon name="server" size={15} />
+                      </span>
                       <span className="who">
                         <span>{s.name}</span>
                         <span>
@@ -157,6 +194,12 @@ export function Connect({ onConnected }: { onConnected: (s: Session) => void }) 
                   </div>
                 ))}
               </div>
+              {!allServers && servers.length > SHOWN_SERVERS && (
+                <button type="button" className="btn ghost more" onClick={() => setAllServers(true)}>
+                  Show {servers.length - SHOWN_SERVERS} more
+                  <Icon name="chevd" size={12} />
+                </button>
+              )}
             </>
           )}
         </form>

@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use urdr_bufmgr::btree::BTree;
 use urdr_fulltext::{BUILD_MEMORY, FullTextDef, FullTextHandle, FullTextIndex};
+use urdr_index::pipeline::BuildDoc;
 use urdr_index::{
     IndexError, KeyEvaluator, PathIndex, REBUILD_MEMORY, RangeIndex, RangeIndexDef,
     RangeIndexHandle, SimpleKeyEvaluator, ValueIndex,
@@ -921,6 +922,9 @@ impl<F: Fs + Clone> Catalog<F> {
         }
         let mut rebuild = self.values.rebuild(REBUILD_MEMORY).await?;
         let s = rebuild.snapshot().clone();
+        // Read after the snapshot, so it has every name its documents use;
+        // helper threads decode the documents with it.
+        let names = self.nodes.name_table().await?;
         let mut keep = HashSet::new();
         for c in self.collections(&s).await? {
             if !c.settings.path_index {
@@ -933,8 +937,9 @@ impl<F: Fs + Clone> Catalog<F> {
                 }
                 if !build {
                     keep.insert(d.id);
-                } else if let Some(doc) = self.nodes.read(&s, d.id).await? {
-                    rebuild.add(&self.paths, &doc).await?;
+                } else if let Some(doc) = self.nodes.read_encoded(&s, d.id).await? {
+                    let doc = BuildDoc::Encoded(doc, names.clone());
+                    rebuild.add(&self.paths, doc).await?;
                 }
             }
         }

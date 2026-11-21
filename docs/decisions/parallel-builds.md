@@ -30,6 +30,19 @@ thread merges each document's terms into the kept postings while it
 reads the next documents. XML parsing during an import already runs on
 the caller's thread, beside the database thread.
 
+The value index rebuild (`ValueIndex::rebuild`, decision `bulk-import`)
+follows through `urdr_index::pipeline::Pipeline`, the same scheme made
+reusable: the database thread reads each document as stored
+(`NodeStore::read_encoded`), and helpers decode it, find its nodes'
+paths in a copy of the path summary (`PathTable`) and compute its
+entries, which the database thread hands to the sort. The sort sorts
+each buffer of entries on several threads too; equal keys keep the
+order they came in, so the result does not depend on the threads
+either. Name tables and path tables are read after the build's
+snapshot: names and paths are never removed and are in place before
+any document using them commits, so the tables know every one the
+snapshot's documents use.
+
 Chosen over staying on one core (simpler, but the full-text and value
 index steps of a load would stay serial) and over helpers that each
 take a batch of documents in turn (tried first: it gained nothing,

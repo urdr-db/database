@@ -28,8 +28,10 @@ Names match on namespace URI and local name, never on the prefix
 stored together: each entry's key holds the first node's label, and its
 value the labels of the nodes after it, in document order, each written
 as the length of the prefix it shares with the label before it and the
-rest. A list holds at most 768 bytes of labels; a longer one continues
-in the next entry, keyed by its own first label. Removing a document
+rest. A list holds at most 768 bytes of labels, and never more than fits
+in a B+tree entry beside its key (a deep node's label makes the key
+long); a longer one continues in the next entry, keyed by its own first
+label. Removing a document
 cuts its lists the same way again, so their keys are found without a
 search. Sibling labels share most of their bytes, so a node costs about
 three bytes instead of a key of its own: in the 10 MB dictionary the
@@ -90,7 +92,12 @@ bytes. Bit 0 of the flags says the folded value was cut, bit 1 says the
 exact value differs from the folded one and follows, and bit 2 says that
 stored exact value was cut too. A node whose value is already its own fold
 (`vsemir`, `12`) takes only the flag byte. An entry whose list passes 768
-bytes is closed, and the next node starts a new one.
+bytes is closed, and the next node starts a new one; so does a node that
+would not fit in the entry with it. A key holds up to 200 bytes of the
+value and a node up to 200 more of its exact value, so a list just under
+768 bytes, its next node and its key could together pass the B+tree's
+limit of 987 bytes for key and value; a document with a few long values
+that started the same and had capitals failed to store that way.
 
 Sharing entries matters in a dictionary, where the same short values come
 back thousands of times in one document: a comma in its own element, or a
@@ -178,6 +185,15 @@ transaction can start until it ends. The caller reads each document from
 document's entries and sorts them: entries collect in memory until they
 hold `memory` bytes (`REBUILD_MEMORY`, 64 MiB, for the catalog), then are
 sorted and written to a run file `~sort-run-N` in the database directory.
+The rebuild uses several threads (decision `parallel-builds`): the
+catalog hands each document as stored (`BuildDoc::Encoded`, from
+`NodeStore::read_encoded`, with the name table), helper threads decode
+it, find its nodes' paths with `PathIndex::table()` and compute its
+entries, and the entries go to the sort in document order, 16 documents
+after the document was added, also on one thread
+(`ValueRebuild::threads`). Each buffer of entries is sorted on several
+threads, its slices merged after, with equal keys in the order they came.
+The disk sees the same operations whatever the number of threads.
 `finish` merges the runs in key order and writes the entries page by page
 into a new tree that replaces the old one in one logged step
 (`VTree::rebuild`, `docs/storage/mvcc.md`); `finish_keeping(keep)` also
@@ -225,7 +241,14 @@ entries and that the build waits for a running transaction, then checks
 that the built index finds the documents a transaction would have
 indexed, with the other collections' entries kept. The sort's unit tests check
 key order from memory and from runs, the removal of runs an unfinished
-sort left, and the refusal of records over 64 KiB.
+sort left, the refusal of records over 64 KiB, and that any number of
+threads gives the same records in the same order. The value index's unit
+tests check that a rebuild on 1, 2, 4 and 8 threads makes the same disk
+operations (the simulator's trace) and finds the same nodes, and that a
+path table finds the paths the index finds, on another thread, and
+reports a path it does not know. The pipeline's unit tests check that
+results come back in order a window later and that a job that panics
+fails without stopping the others.
 
 ## Declared range indexes (P1-14c)
 
