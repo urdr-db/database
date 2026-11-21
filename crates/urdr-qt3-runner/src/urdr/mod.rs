@@ -61,6 +61,8 @@ pub const FEATURES: &[&str] = &[
     "non_unicode_codepoint_collation",
     // The environment's default collection.
     "non_empty_sequence_collection",
+    // The namespace axis of XPath (XQuery has none).
+    "namespace-axis",
 ];
 
 /// The static typing feature, which tests may run with or without.
