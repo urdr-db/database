@@ -1,10 +1,11 @@
 //! Reading schema documents into components (SA-01).
 //!
 //! It reads global and local element and attribute declarations, simple
-//! types, complex types with sequence, choice and all groups or simple
-//! content extending a simple type, named model and attribute groups,
-//! wildcards, and the built-in types including the list types (the full
-//! list is in `docs/xml/validation.md`). Every other construct is
+//! types, complex types with sequence, choice and all groups, complex
+//! types derived from other types by extension or restriction (simple or
+//! complex content), named model and attribute groups, wildcards, and the
+//! built-in types including the list types (the full list is in
+//! `docs/xml/validation.md`). Every other construct is
 //! reported as [`SchemaErrorKind::Unsupported`], never silently ignored.
 
 use std::collections::{HashMap, HashSet};
@@ -16,10 +17,11 @@ use urdr_xdm::{
 };
 
 use super::components::{
-    AttributeDecl, AttributeId, AttributeUse, ComplexType, Content, ElementDecl, ElementId, Name,
-    Namespaces, Particle, Process, Schema, SimpleType, Term, TypeId, TypeInfo, TypeKind, TypeRef,
-    ValueConstraint, Variety, Wildcard, WildcardId, builtin,
+    AttributeDecl, AttributeId, AttributeUse, ComplexType, Content, Derivation, ElementDecl,
+    ElementId, Name, Namespaces, Particle, Process, Schema, SimpleType, Term, TypeId, TypeInfo,
+    TypeKind, TypeRef, ValueConstraint, Variety, Wildcard, WildcardId, builtin,
 };
+use super::content::Restricts;
 use super::error::{SchemaError, SchemaErrorKind};
 use super::simple::Scope;
 use urdr_xsd_types::restriction::{Facets, WhiteSpace};
@@ -124,6 +126,9 @@ struct DocContext {
     /// `finalDefault`: the derivations simple types forbid unless they say
     /// otherwise.
     final_default: Vec<&'static str>,
+    /// `blockDefault`: the substitutions element declarations block
+    /// unless they say otherwise.
+    block_default: Vec<&'static str>,
     /// `defaultAttributes`: the attribute group complex types take unless
     /// they say otherwise, as written on the `xs:schema` element.
     default_attributes: Option<(NodeHandle, String)>,
@@ -135,6 +140,13 @@ struct DocContext {
 struct AttributeSet {
     uses: Vec<AttributeUse>,
     wildcard: Option<Wildcard>,
+}
+
+/// An attribute use, or the name of an attribute a type's restriction
+/// prohibits (`use="prohibited"`).
+enum AttributeItem {
+    Use(AttributeUse),
+    Prohibited(Name),
 }
 
 impl AttributeSet {
@@ -155,8 +167,8 @@ struct Reader {
     types: HashMap<Name, (NodeHandle, DocContext)>,
     elements: Vec<(NodeHandle, DocContext, ElementId)>,
     attributes: HashMap<Name, (NodeHandle, DocContext)>,
-    /// Named types whose definition is being built, to catch circular
-    /// derivations.
+    /// Named simple types whose definition is being built, to catch
+    /// circular derivations.
     building: HashSet<Name>,
     /// Built-in list types, made on first use.
     lists: HashMap<AtomicType, TypeId>,
@@ -183,6 +195,21 @@ struct Reader {
     default_attributes: Vec<(NodeHandle, String)>,
     /// Namespaces imported from a location the resolver did not give.
     unread: HashSet<Arc<str>>,
+    /// Complex types whose content is not built yet.
+    incomplete: HashSet<TypeId>,
+    /// Named complex types declared but not built yet, with their
+    /// definitions.
+    unbuilt: HashMap<TypeId, (NodeHandle, DocContext)>,
+    /// Named complex types being declared, to catch circular derivations.
+    declaring: HashSet<Name>,
+    /// Complex types whose base had no content yet when they were read,
+    /// built after the global components.
+    deferred_types: Vec<(NodeHandle, DocContext, TypeId)>,
+    /// Element declarations whose default or fixed value is checked once
+    /// every type is complete.
+    pending_values: Vec<(NodeHandle, ElementId)>,
+    /// The wildcard of `xs:anyType`'s content, made when a type extends it.
+    any_type_wildcard: Option<WildcardId>,
 }
 
 fn is_xs(node: &NodeHandle, local: &str) -> bool {
@@ -372,6 +399,29 @@ fn derivations(value: Option<&str>) -> Vec<&'static str> {
         .collect()
 }
 
+/// The substitutions a `block` or `blockDefault` value names.
+fn blocked(value: Option<&str>) -> Vec<&'static str> {
+    const ALL: [&str; 3] = ["extension", "restriction", "substitution"];
+    let Some(v) = value else {
+        return Vec::new();
+    };
+    if v.trim() == "#all" {
+        return ALL.to_vec();
+    }
+    ALL.into_iter()
+        .filter(|d| v.split_ascii_whitespace().any(|t| t == *d))
+        .collect()
+}
+
+/// An element declaration's disallowed substitutions: its `block`, else
+/// its document's `blockDefault`.
+fn block_set(node: &NodeHandle, ctx: &DocContext) -> Vec<&'static str> {
+    match attr(node, "block") {
+        Some(v) => blocked(Some(&v)),
+        None => ctx.block_default.clone(),
+    }
+}
+
 fn display(name: &Name) -> String {
     if name.0.is_empty() {
         name.1.to_string()
@@ -417,13 +467,43 @@ pub(super) fn same_values(a: &[AtomicValue], b: &[AtomicValue]) -> bool {
 }
 
 /// Whether a particle can match no children.
-fn emptiable(p: &Particle) -> bool {
+pub(super) fn emptiable(p: &Particle) -> bool {
     p.min == 0
         || match &p.term {
             Term::Sequence(ps) | Term::All(ps) => ps.iter().all(emptiable),
             Term::Choice(ps) => ps.iter().any(emptiable),
             Term::Element(_) | Term::Any(_) => false,
         }
+}
+
+fn content_kind(c: &Content) -> &'static str {
+    match c {
+        Content::Empty => "empty",
+        Content::Simple(_) => "simple",
+        Content::Elements { mixed: true, .. } => "mixed",
+        Content::Elements { .. } => "element-only",
+        Content::Any => "any",
+    }
+}
+
+/// A complex type's `xs:simpleContent` or `xs:complexContent` and the
+/// `xs:extension` or `xs:restriction` in it, if it has one.
+fn derivation_of(node: &NodeHandle) -> R<Option<(NodeHandle, NodeHandle)>> {
+    let Some(c) = content(node).find(|c| is_xs(c, "simpleContent") || is_xs(c, "complexContent"))
+    else {
+        return Ok(None);
+    };
+    let parts: Vec<NodeHandle> = content(&c).collect();
+    match parts.as_slice() {
+        [d] if is_xs(d, "extension") || is_xs(d, "restriction") => Ok(Some((c.clone(), d.clone()))),
+        _ => Err(invalid(
+            "s4s-elt-must-match",
+            format!(
+                "xs:{} needs one xs:extension or xs:restriction",
+                local_name(&c)
+            ),
+        )),
+    }
 }
 
 fn check_supported_attributes(node: &NodeHandle) -> R<()> {
@@ -633,6 +713,7 @@ impl Reader {
             elements_qualified: form("elementFormDefault")?,
             attributes_qualified: form("attributeFormDefault")?,
             final_default: derivations(attr(&root, "finalDefault").as_deref()),
+            block_default: blocked(attr(&root, "blockDefault").as_deref()),
             default_attributes: attr(&root, "defaultAttributes").map(|v| (root.clone(), v)),
         };
         if let Some(d) = &ctx.default_attributes {
@@ -666,6 +747,7 @@ impl Reader {
                                 type_def: TypeRef::AnyType,
                                 nillable: false,
                                 value: None,
+                                block: Vec::new(),
                             });
                             self.elements.push((child.clone(), ctx.clone(), id));
                             self.schema
@@ -798,6 +880,11 @@ impl Reader {
         // gets is always the same.
         let mut names: Vec<Name> = self.types.keys().cloned().collect();
         names.sort_by(|a, b| self.types[a].0.cmp(&self.types[b].0));
+        for name in &names {
+            if is_xs(&self.types[name].0, "complexType") {
+                self.declare_complex(name)?;
+            }
+        }
         for name in names {
             self.named_type(&name)?;
         }
@@ -824,19 +911,41 @@ impl Reader {
         for (node, ctx, id) in elements {
             check_supported_attributes(&node)?;
             let type_def = self.element_type(&node, &ctx)?;
-            let value = self.element_value(&node, type_def)?;
             let decl = &mut self.schema.elements[id.0];
             decl.type_def = type_def;
             decl.nillable = boolean(&node, "nillable")?;
-            decl.value = value;
+            decl.block = block_set(&node, &ctx);
+            self.element_value_when_complete(&node, id)?;
         }
-        // Building a type can declare more local elements.
+        // The types whose base was not complete, and the local elements of
+        // named groups. Building either can add more of both.
         let mut next = 0;
-        while let Some((node, ctx, id)) = self.local_elements.get(next).cloned() {
+        loop {
+            if let Some(i) = self
+                .deferred_types
+                .iter()
+                .position(|(_, _, id)| !self.base_incomplete(*id))
+            {
+                let (node, ctx, id) = self.deferred_types.remove(i);
+                self.complex_body(&node, &ctx, id)?;
+                continue;
+            }
+            if !self.deferred_types.is_empty() {
+                return Err(unsupported(
+                    "complex types whose bases depend on each other are not supported yet",
+                ));
+            }
+            let Some((node, ctx, id)) = self.local_elements.get(next).cloned() else {
+                break;
+            };
             next += 1;
             let type_def = self.element_type(&node, &ctx)?;
-            self.schema.elements[id.0].value = self.element_value(&node, type_def)?;
             self.schema.elements[id.0].type_def = type_def;
+            self.element_value_when_complete(&node, id)?;
+        }
+        for (node, id) in std::mem::take(&mut self.pending_values) {
+            let type_def = self.schema.elements[id.0].type_def;
+            self.schema.elements[id.0].value = self.element_value(&node, type_def)?;
         }
         // The constraints on model groups hold for named groups too, even
         // those no type uses.
@@ -853,6 +962,9 @@ impl Reader {
             {
                 super::content::check_model(&self.schema, particle)?;
             }
+        }
+        for id in 0..self.schema.types.len() {
+            self.check_restriction(TypeId(id))?;
         }
         Ok(self.schema)
     }
@@ -960,26 +1072,25 @@ impl Reader {
     }
 
     fn named_type(&mut self, name: &Name) -> R<TypeRef> {
-        if let Some(t) = self.schema.global_types.get(name) {
-            return Ok(*t);
+        if let Some(t) = self.schema.global_types.get(name).copied() {
+            if let TypeRef::Defined(id) = t {
+                self.ensure_built(id)?;
+            }
+            return Ok(t);
+        }
+        let (node, ctx) = self.types[name].clone();
+        if is_xs(&node, "complexType") {
+            let id = self.declare_complex(name)?;
+            self.ensure_built(id)?;
+            return Ok(TypeRef::Defined(id));
         }
         if !self.building.insert(name.clone()) {
-            let constraint = if is_xs(&self.types[name].0, "simpleType") {
-                "st-props-correct.2"
-            } else {
-                "ct-props-correct.3"
-            };
             return Err(invalid(
-                constraint,
+                "st-props-correct.2",
                 format!("{} is derived from itself", display(name)),
             ));
         }
-        let (node, ctx) = self.types[name].clone();
-        let t = if is_xs(&node, "complexType") {
-            self.complex_type(&node, &ctx, Some(name))?
-        } else {
-            self.simple_type(&node, &ctx, Some(name))?
-        };
+        let t = self.simple_type(&node, &ctx, Some(name))?;
         self.building.remove(name);
         Ok(t)
     }
@@ -1004,7 +1115,7 @@ impl Reader {
                 "an element declaration has both @type and an inline type",
             )),
             (Some(t), []) => self.resolve_type(node, &t),
-            (None, [t]) if is_xs(t, "complexType") => self.complex_type(t, ctx, None),
+            (None, [t]) if is_xs(t, "complexType") => self.complex_type(t, ctx),
             (None, [t]) => self.simple_type(t, ctx, None),
             (None, [_, _, ..]) => Err(invalid(
                 "s4s-elt-invalid",
@@ -1014,53 +1125,127 @@ impl Reader {
         }
     }
 
-    fn complex_type(
+    /// An anonymous complex type definition (`xs:complexType`).
+    fn complex_type(&mut self, node: &NodeHandle, ctx: &DocContext) -> R<TypeRef> {
+        let id = self.complex_head(node, ctx, None)?;
+        self.finish_complex(node, ctx, id)?;
+        Ok(TypeRef::Defined(id))
+    }
+
+    /// Declares a named complex type: its base type (declared first if it
+    /// is a named complex type too) and an entry in the table, whose
+    /// content [`Reader::ensure_built`] builds. Declaring every named
+    /// complex type first lets any type's content refer to any other.
+    fn declare_complex(&mut self, name: &Name) -> R<TypeId> {
+        if let Some(TypeRef::Defined(id)) = self.schema.global_types.get(name) {
+            return Ok(*id);
+        }
+        if !self.declaring.insert(name.clone()) {
+            return Err(invalid(
+                "ct-props-correct.3",
+                format!("{} is derived from itself", display(name)),
+            ));
+        }
+        let (node, ctx) = self.types[name].clone();
+        if let Some((_, d)) = derivation_of(&node)?
+            && let Some(b) = attr(&d, "base")
+        {
+            let base = self.qname(&d, &b)?;
+            if self
+                .types
+                .get(&base)
+                .is_some_and(|(n, _)| is_xs(n, "complexType"))
+            {
+                self.declare_complex(&base)?;
+            }
+        }
+        let id = self.complex_head(&node, &ctx, Some(name))?;
+        self.declaring.remove(name);
+        self.unbuilt.insert(id, (node, ctx));
+        Ok(id)
+    }
+
+    /// Builds the content of a declared named complex type, if not built
+    /// yet.
+    fn ensure_built(&mut self, id: TypeId) -> R<()> {
+        if let Some((node, ctx)) = self.unbuilt.remove(&id) {
+            self.finish_complex(&node, &ctx, id)?;
+        }
+        Ok(())
+    }
+
+    /// Builds a complex type's content once its base has one: now, or,
+    /// when the base is still being built (a base that contains an element
+    /// of this type), after the global components.
+    fn finish_complex(&mut self, node: &NodeHandle, ctx: &DocContext, id: TypeId) -> R<()> {
+        if let TypeKind::Complex(ComplexType {
+            base: TypeRef::Defined(b),
+            ..
+        }) = self.schema.types[id.0].kind
+        {
+            self.ensure_built(b)?;
+        }
+        if self.base_incomplete(id) {
+            self.deferred_types.push((node.clone(), ctx.clone(), id));
+            Ok(())
+        } else {
+            self.complex_body(node, ctx, id)
+        }
+    }
+
+    /// A complex type's base, derivation and `final`, as an entry in the
+    /// table without content yet.
+    fn complex_head(
         &mut self,
         node: &NodeHandle,
         ctx: &DocContext,
         name: Option<&Name>,
-    ) -> R<TypeRef> {
-        let children: Vec<NodeHandle> = content(node).collect();
-        let mixed = boolean(node, "mixed")?;
+    ) -> R<TypeId> {
         let is_abstract = boolean(node, "abstract")?;
-        let simple_content = children.iter().find(|c| is_xs(c, "simpleContent"));
-        // The base type and how the content is given.
-        let (base, derivation) = match simple_content {
-            Some(sc) => {
-                let parts: Vec<NodeHandle> = content(sc).collect();
-                let [derivation] = parts.as_slice() else {
+        let final_derivations: Vec<&'static str> = match attr(node, "final") {
+            Some(v) => derivations(Some(&v)),
+            None => ctx.final_default.clone(),
+        }
+        .into_iter()
+        .filter(|d| matches!(*d, "extension" | "restriction"))
+        .collect();
+        let (base, derivation) = match derivation_of(node)? {
+            Some((_, d)) => {
+                let Some(b) = attr(&d, "base") else {
                     return Err(invalid(
-                        "s4s-elt-must-match",
-                        "xs:simpleContent needs one xs:extension or xs:restriction",
+                        "s4s-att-must-appear",
+                        format!("xs:{} needs @base", local_name(&d)),
                     ));
                 };
-                if !is_xs(derivation, "extension") {
-                    return Err(unsupported(
-                        "xs:restriction in xs:simpleContent is not supported yet",
-                    ));
-                }
-                let Some(b) = attr(derivation, "base") else {
-                    return Err(invalid("s4s-att-must-appear", "xs:extension needs @base"));
+                let method = if is_xs(&d, "extension") {
+                    Derivation::Extension
+                } else {
+                    Derivation::Restriction
                 };
-                let base = self.resolve_type(derivation, &b)?;
-                if let TypeRef::Defined(id) = base
-                    && let TypeKind::Simple(st) = &self.schema.types[id.0].kind
-                    && st.final_derivations.contains(&"extension")
-                {
-                    return Err(invalid(
-                        "cos-ct-extends.1.1",
-                        "the base type's @final forbids derivation by extension",
-                    ));
-                }
-                if !self.is_simple(base) {
-                    return Err(unsupported(
-                        "simple content extending a complex type is not supported yet",
-                    ));
-                }
-                (base, Some(derivation.clone()))
+                (self.resolve_type(&d, &b)?, method)
             }
-            None => (TypeRef::AnyType, None),
+            None => (TypeRef::AnyType, Derivation::Restriction),
         };
+        let method = match derivation {
+            Derivation::Extension => "extension",
+            Derivation::Restriction => "restriction",
+        };
+        let forbidden = match base {
+            TypeRef::Defined(id) => match &self.schema.types[id.0].kind {
+                TypeKind::Simple(st) => st.final_derivations.contains(&method),
+                TypeKind::Complex(ct) => ct.final_derivations.contains(&method),
+            },
+            _ => false,
+        };
+        if forbidden {
+            return Err(invalid(
+                match derivation {
+                    Derivation::Extension => "cos-ct-extends.1.1",
+                    Derivation::Restriction => "derivation-ok-restriction.1",
+                },
+                format!("the base type's @final forbids derivation by {method}"),
+            ));
+        }
         let info = TypeInfo {
             name: name.map(to_qname),
             base: self.schema.annotation(base),
@@ -1069,6 +1254,9 @@ impl Reader {
         let id = self.schema.add_type(
             info,
             TypeKind::Complex(ComplexType {
+                base,
+                derivation,
+                final_derivations,
                 is_abstract,
                 content: Content::Empty,
                 attributes: Vec::new(),
@@ -1080,85 +1268,109 @@ impl Reader {
                 .global_types
                 .insert(n.clone(), TypeRef::Defined(id));
         }
-        let mut attributes = Vec::new();
-        // The type's own attribute wildcard, and those of the attribute
-        // groups it refers to.
+        self.incomplete.insert(id);
+        Ok(id)
+    }
+
+    /// Whether the base of the complex type `id` has no content yet.
+    fn base_incomplete(&self, id: TypeId) -> bool {
+        match &self.schema.types[id.0].kind {
+            TypeKind::Complex(ComplexType {
+                base: TypeRef::Defined(b),
+                ..
+            }) => self.incomplete.contains(b),
+            _ => false,
+        }
+    }
+
+    /// The content and attributes of the complex type `id`, from its
+    /// definition `node` and its base type (§3.4.2).
+    fn complex_body(&mut self, node: &NodeHandle, ctx: &DocContext, id: TypeId) -> R<()> {
+        let TypeKind::Complex(ct) = &self.schema.types[id.0].kind else {
+            return Ok(());
+        };
+        let (base, derivation) = (ct.base, ct.derivation);
+        // The base's content and attributes; `None` for a simple base.
+        let base_type: Option<(Content, Vec<AttributeUse>, Option<Wildcard>)> = match base {
+            TypeRef::AnyType => Some((Content::Any, Vec::new(), None)),
+            TypeRef::Defined(b) => match &self.schema.types[b.0].kind {
+                TypeKind::Complex(b) => Some((
+                    b.content.clone(),
+                    b.attributes.clone(),
+                    b.attribute_wildcard.clone(),
+                )),
+                TypeKind::Simple(_) => None,
+            },
+            _ => None,
+        };
+        let derived = derivation_of(node)?;
+        let simple = derived
+            .as_ref()
+            .is_some_and(|(c, _)| is_xs(c, "simpleContent"));
+        let body = derived.as_ref().map_or(node.clone(), |(_, d)| d.clone());
+        let mixed = match &derived {
+            Some((c, _)) if attr(c, "mixed").is_some() => boolean(c, "mixed")?,
+            _ => boolean(node, "mixed")?,
+        };
+        if derived.is_some() && !simple && base_type.is_none() {
+            return Err(invalid(
+                "src-ct.1",
+                "the base of xs:complexContent must be a complex type",
+            ));
+        }
+        let mut particle: Option<(NodeHandle, Particle)> = None;
+        let mut uses = Vec::new();
+        let mut prohibited = Vec::new();
         let mut own_wildcard = None;
         let mut groups = AttributeSet::default();
-        let content_type = match derivation {
-            Some(ext) => {
-                for c in content(&ext) {
-                    if is_xs(&c, "attribute") {
-                        if let Some(u) = self.attribute_use(&c, ctx)? {
-                            attributes.push(u);
-                        }
-                    } else if is_xs(&c, "attributeGroup") {
-                        groups.add(self.attribute_group_ref(&c)?);
-                    } else if is_xs(&c, "anyAttribute") {
-                        own_wildcard = Some(self.wildcard(&c, ctx, false)?);
-                    } else {
-                        return Err(unsupported(format!(
-                            "xs:{} in xs:extension is not supported yet",
-                            local_name(&c)
-                        )));
-                    }
+        let mut inline_simple = None;
+        let mut facets = Vec::new();
+        for c in content(&body) {
+            let k = local_name(&c);
+            let xs = is_xs(&c, &k);
+            match k.as_str() {
+                "sequence" | "choice" | "all" if xs && !simple && particle.is_none() => {
+                    let p = self.group(&c, ctx)?;
+                    particle = Some((c, p));
                 }
-                Content::Simple(base)
-            }
-            None => {
-                let mut particle = None;
-                for c in &children {
-                    let k = local_name(c);
-                    match k.as_str() {
-                        "sequence" | "choice" | "all"
-                            if particle.is_none() && attributes.is_empty() =>
-                        {
-                            particle = Some(self.group(c, ctx)?);
-                        }
-                        "group" if particle.is_none() && attributes.is_empty() => {
-                            particle = Some(self.group_ref(c)?);
-                        }
-                        "attribute" => {
-                            if let Some(u) = self.attribute_use(c, ctx)? {
-                                attributes.push(u);
-                            }
-                        }
-                        "attributeGroup" => {
-                            groups.add(self.attribute_group_ref(c)?);
-                        }
-                        "anyAttribute" => {
-                            own_wildcard = Some(self.wildcard(c, ctx, false)?);
-                        }
-                        "sequence" | "choice" | "all" | "group" => {
-                            return Err(invalid(
-                                "s4s-elt-must-match",
-                                format!("xs:{k} is out of place in xs:complexType"),
-                            ));
-                        }
-                        "complexContent" | "assert" | "openContent" => {
-                            return Err(unsupported(format!("xs:{k} is not supported yet")));
-                        }
-                        _ => {
-                            return Err(invalid(
-                                "s4s-elt-invalid",
-                                format!("xs:{k} is not allowed in xs:complexType"),
-                            ));
-                        }
-                    }
+                "group" if xs && !simple && particle.is_none() => {
+                    let p = self.group_ref(&c)?;
+                    particle = Some((c, p));
                 }
-                match particle {
-                    Some(p) => Content::Elements { particle: p, mixed },
-                    None if mixed => Content::Elements {
-                        particle: Particle {
-                            min: 1,
-                            max: Some(1),
-                            term: Term::Sequence(Vec::new()),
-                        },
-                        mixed: true,
-                    },
-                    None => Content::Empty,
+                "attribute" if xs => match self.attribute_use(&c, ctx)? {
+                    AttributeItem::Use(u) => uses.push(u),
+                    AttributeItem::Prohibited(n) => prohibited.push(n),
+                },
+                "attributeGroup" if xs => groups.add(self.attribute_group_ref(&c)?),
+                "anyAttribute" if xs => own_wildcard = Some(self.wildcard(&c, ctx, false)?),
+                "assert" | "openContent" if xs => {
+                    return Err(unsupported(format!("xs:{k} is not supported yet")));
+                }
+                "simpleType"
+                    if xs
+                        && simple
+                        && derivation == Derivation::Restriction
+                        && inline_simple.is_none()
+                        && facets.is_empty() =>
+                {
+                    inline_simple = Some(c);
+                }
+                _ if simple && derivation == Derivation::Restriction && uses.is_empty() => {
+                    facets.push(c);
+                }
+                _ => {
+                    return Err(invalid(
+                        "s4s-elt-invalid-content",
+                        format!("xs:{k} is not allowed in xs:{}", local_name(&body)),
+                    ));
                 }
             }
+        }
+        let base_content = base_type.as_ref().map(|b| &b.0);
+        let content_type = if simple {
+            self.simple_content_type(base, derivation, base_content, inline_simple, &facets, ctx)?
+        } else {
+            self.complex_content_type(derivation, base_content, particle, mixed)?
         };
         let applies = attr(node, "defaultAttributesApply").is_none()
             || boolean(node, "defaultAttributesApply")?;
@@ -1167,18 +1379,247 @@ impl Reader {
             groups.add(self.named_attribute_group(&name)?);
         }
         let mut set = AttributeSet {
-            uses: attributes,
+            uses,
             wildcard: own_wildcard,
         };
         set.add(groups);
-        let attributes = self.merge_uses(set.uses, "ct-props-correct.4")?;
-        self.schema.types[id.0].kind = TypeKind::Complex(ComplexType {
-            is_abstract,
-            content: content_type,
-            attributes,
-            attribute_wildcard: set.wildcard,
+        let (uses, wildcard) = match (derivation, base_type) {
+            // The base's attributes, then the type's own; the wildcards'
+            // union (§3.4.2.5).
+            (Derivation::Extension, Some((_, base_uses, base_wildcard))) => {
+                let mut all = base_uses;
+                all.extend(set.uses);
+                let wildcard = match (set.wildcard, base_wildcard) {
+                    (Some(w), Some(b)) => Some(w.union(&b)),
+                    (w, b) => w.or(b),
+                };
+                (all, wildcard)
+            }
+            // The type's own attributes, and those of the base it neither
+            // declares again nor prohibits.
+            (Derivation::Restriction, Some((_, base_uses, _))) => {
+                let mut all = set.uses;
+                for u in base_uses {
+                    let n = &self.schema.attributes[u.declaration.0].name;
+                    let declared = all
+                        .iter()
+                        .any(|o| self.schema.attributes[o.declaration.0].name == *n);
+                    if !declared && !prohibited.contains(n) {
+                        all.push(u);
+                    }
+                }
+                (all, set.wildcard)
+            }
+            (_, None) => (set.uses, set.wildcard),
+        };
+        let attributes = self.merge_uses(uses, "ct-props-correct.4")?;
+        if let TypeKind::Complex(ct) = &mut self.schema.types[id.0].kind {
+            ct.content = content_type;
+            ct.attributes = attributes;
+            ct.attribute_wildcard = wildcard;
+        }
+        self.incomplete.remove(&id);
+        Ok(())
+    }
+
+    /// The content type of a complex type with simple content
+    /// (§3.4.2.2).
+    fn simple_content_type(
+        &mut self,
+        base: TypeRef,
+        derivation: Derivation,
+        base_content: Option<&Content>,
+        inline: Option<NodeHandle>,
+        facets: &[NodeHandle],
+        ctx: &DocContext,
+    ) -> R<Content> {
+        if derivation == Derivation::Extension {
+            return match base_content {
+                None => Ok(Content::Simple(base)),
+                Some(Content::Simple(t)) => Ok(Content::Simple(*t)),
+                Some(_) => Err(invalid(
+                    "src-ct.2.1",
+                    "xs:simpleContent can only extend a simple type or a type with simple content",
+                )),
+            };
+        }
+        let start = match (base_content, inline) {
+            (Some(Content::Simple(t)), None) => *t,
+            (Some(Content::Simple(t)), Some(n)) => {
+                let s = self.simple_type(&n, ctx, None)?;
+                if !self.schema.derives(s, *t, false) {
+                    return Err(invalid(
+                        "derivation-ok-restriction.5.2.1",
+                        "the simple type of xs:simpleContent must be derived from the base's",
+                    ));
+                }
+                s
+            }
+            (
+                Some(Content::Elements {
+                    particle,
+                    mixed: true,
+                }),
+                Some(n),
+            ) if emptiable(particle) => self.simple_type(&n, ctx, None)?,
+            (Some(Content::Any), Some(n)) => self.simple_type(&n, ctx, None)?,
+            (Some(Content::Elements { mixed: true, .. } | Content::Any), None) => {
+                return Err(invalid(
+                    "src-ct.2.2",
+                    "restricting mixed content to simple content needs an inline xs:simpleType",
+                ));
+            }
+            _ => {
+                return Err(invalid(
+                    "src-ct.2.1",
+                    "xs:simpleContent can only restrict a type with simple content or mixed content that may be empty",
+                ));
+            }
+        };
+        // The content's simple type restricts `start` (§3.4.2.2), which no
+        // user-defined type may do for these two.
+        if matches!(
+            start,
+            TypeRef::AnySimpleType | TypeRef::Builtin(AtomicType::AnyAtomicType)
+        ) {
+            return Err(invalid(
+                "st-props-correct.1",
+                "simple content cannot restrict xs:anySimpleType or xs:anyAtomicType",
+            ));
+        }
+        if facets.is_empty() {
+            return Ok(Content::Simple(start));
+        }
+        let st = super::facets::restrict(&self.schema, start, facets, Vec::new())?;
+        let base = self.schema.annotation(start);
+        Ok(Content::Simple(self.add_simple_type(None, base, st)))
+    }
+
+    /// The content type of a complex type with complex content
+    /// (§3.4.2.3).
+    fn complex_content_type(
+        &mut self,
+        derivation: Derivation,
+        base_content: Option<&Content>,
+        particle: Option<(NodeHandle, Particle)>,
+        mixed: bool,
+    ) -> R<Content> {
+        // No particle, an empty sequence or all group, an empty choice
+        // that may occur zero times, or one that occurs zero times.
+        let explicit_empty = match &particle {
+            None => true,
+            Some((n, p)) => {
+                p.max == Some(0)
+                    || (!is_xs(n, "group")
+                        && match &p.term {
+                            Term::Sequence(ps) | Term::All(ps) => ps.is_empty(),
+                            Term::Choice(ps) => ps.is_empty() && p.min == 0,
+                            _ => false,
+                        })
+            }
+        };
+        let effective = if explicit_empty {
+            mixed.then(|| Particle {
+                min: 1,
+                max: Some(1),
+                term: Term::Sequence(Vec::new()),
+            })
+        } else {
+            particle.map(|(_, p)| p)
+        };
+        let explicit = match effective {
+            None => Content::Empty,
+            Some(particle) => Content::Elements { particle, mixed },
+        };
+        if derivation == Derivation::Restriction {
+            return Ok(explicit);
+        }
+        let Some(base_content) = base_content else {
+            return Ok(explicit);
+        };
+        let (base_particle, base_mixed) = match (base_content, &explicit) {
+            (Content::Simple(_), _) => {
+                return Err(invalid(
+                    "cos-ct-extends.1.4",
+                    "a type with simple content cannot be extended with xs:complexContent",
+                ));
+            }
+            (b, Content::Empty) => return Ok(b.clone()),
+            (Content::Empty, _) => return Ok(explicit),
+            (Content::Any, _) => (self.any_type_particle(), true),
+            (Content::Elements { particle, mixed }, _) => (particle.clone(), *mixed),
+        };
+        let Content::Elements { particle, mixed } = explicit else {
+            return Ok(explicit);
+        };
+        if mixed != base_mixed {
+            return Err(invalid(
+                "cos-ct-extends.1.4.3.2.2.1",
+                "a type and its extension must both have mixed content or both not",
+            ));
+        }
+        let particle = match (base_particle.term, particle.term) {
+            // An all group extended by an all group: one all group.
+            (Term::All(mut bs), Term::All(ps)) => {
+                if base_particle.min != particle.min {
+                    return Err(invalid(
+                        "cos-ct-extends.1.4.3",
+                        "an all group extending an all group must have the same minOccurs",
+                    ));
+                }
+                bs.extend(ps);
+                Particle {
+                    min: particle.min,
+                    max: Some(1),
+                    term: Term::All(bs),
+                }
+            }
+            (Term::All(_), _) | (_, Term::All(_)) => {
+                return Err(invalid(
+                    "cos-all-limited.1.2",
+                    "an all group can only be extended by an all group",
+                ));
+            }
+            (bt, pt) => Particle {
+                min: 1,
+                max: Some(1),
+                term: Term::Sequence(vec![
+                    Particle {
+                        term: bt,
+                        ..base_particle
+                    },
+                    Particle {
+                        term: pt,
+                        ..particle
+                    },
+                ]),
+            },
+        };
+        Ok(Content::Elements { particle, mixed })
+    }
+
+    /// The particle of `xs:anyType`'s content: any elements, validated
+    /// laxly.
+    fn any_type_particle(&mut self) -> Particle {
+        let w = *self.any_type_wildcard.get_or_insert_with(|| {
+            self.schema.wildcards.push(Wildcard {
+                namespaces: Namespaces::Any,
+                not_names: Vec::new(),
+                not_defined: false,
+                not_sibling: false,
+                process: Process::Lax,
+            });
+            WildcardId(self.schema.wildcards.len() - 1)
         });
-        Ok(TypeRef::Defined(id))
+        Particle {
+            min: 1,
+            max: Some(1),
+            term: Term::Sequence(vec![Particle {
+                min: 0,
+                max: None,
+                term: Term::Any(w),
+            }]),
+        }
     }
 
     /// A simple type definition (`xs:simpleType`), named or anonymous.
@@ -1286,6 +1727,17 @@ impl Reader {
                 ));
             }
         };
+        Ok(self.add_simple_type(name, base, st))
+    }
+
+    /// Adds a simple type to the schema's table; an atomic one gets the
+    /// number its values link to.
+    fn add_simple_type(
+        &mut self,
+        name: Option<&Name>,
+        base: TypeAnnotation,
+        st: SimpleType,
+    ) -> TypeRef {
         let info = TypeInfo {
             name: name.map(to_qname),
             base,
@@ -1303,7 +1755,7 @@ impl Reader {
                 .global_types
                 .insert(n.clone(), TypeRef::Defined(id));
         }
-        Ok(TypeRef::Defined(id))
+        TypeRef::Defined(id)
     }
 
     /// Checks that `t` may be the base, item or member type of a
@@ -1411,7 +1863,11 @@ impl Reader {
                     ));
                 }
             };
-            particles.push(p);
+            // A particle that cannot occur is no particle at all
+            // (§3.9.2).
+            if p.max != Some(0) {
+                particles.push(p);
+            }
         }
         let term = match local_name(node).as_str() {
             "sequence" => Term::Sequence(particles),
@@ -1542,7 +1998,12 @@ impl Reader {
         for c in content(&node) {
             let k = local_name(&c);
             match k.as_str() {
-                "attribute" => set.uses.extend(self.attribute_use(&c, &ctx)?),
+                "attribute" => {
+                    // A prohibited use in an attribute group has no effect.
+                    if let AttributeItem::Use(u) = self.attribute_use(&c, &ctx)? {
+                        set.uses.push(u);
+                    }
+                }
                 "attributeGroup" => {}
                 "anyAttribute" => set.wildcard = Some(self.wildcard(&c, &ctx, false)?),
                 _ => {
@@ -1749,20 +2210,18 @@ impl Reader {
         } else {
             self.element_type(node, ctx)?
         };
-        let value = if in_group {
-            None
-        } else {
-            self.element_value(node, type_def)?
-        };
         let id = ElementId(self.schema.elements.len());
         self.schema.elements.push(ElementDecl {
             name: (ns, Arc::from(collapse(&local).as_str())),
             type_def,
             nillable,
-            value,
+            value: None,
+            block: block_set(node, ctx),
         });
         if in_group {
             self.local_elements.push((node.clone(), ctx.clone(), id));
+        } else {
+            self.element_value_when_complete(node, id)?;
         }
         Ok(Particle {
             min,
@@ -1817,8 +2276,9 @@ impl Reader {
         Ok(t)
     }
 
-    /// A local attribute declaration or reference; `None` when prohibited.
-    fn attribute_use(&mut self, node: &NodeHandle, ctx: &DocContext) -> R<Option<AttributeUse>> {
+    /// A local attribute declaration or reference, or the name of a
+    /// prohibited one.
+    fn attribute_use(&mut self, node: &NodeHandle, ctx: &DocContext) -> R<AttributeItem> {
         check_supported_attributes(node)?;
         // A default needs an optional attribute; a prohibited one can have
         // neither a default nor (in XSD 1.1) a fixed value.
@@ -1835,7 +2295,9 @@ impl Reader {
         let required = match use_.as_deref() {
             None | Some("optional") => false,
             Some("required") => true,
-            Some("prohibited") => return Ok(None),
+            Some("prohibited") => {
+                return Ok(AttributeItem::Prohibited(self.attribute_name(node, ctx)?));
+            }
             Some(v) => {
                 return Err(invalid(
                     "s4s-att-invalid",
@@ -1907,11 +2369,202 @@ impl Reader {
             ));
         }
         let value = own.or_else(|| decl.value.clone());
-        Ok(Some(AttributeUse {
+        Ok(AttributeItem::Use(AttributeUse {
             required,
             declaration,
             value,
         }))
+    }
+
+    /// The name of a prohibited attribute use: the name it refers to or
+    /// declares.
+    fn attribute_name(&self, node: &NodeHandle, ctx: &DocContext) -> R<Name> {
+        if let Some(r) = attr(node, "ref") {
+            return self.qname(node, &r);
+        }
+        let Some(local) = attr(node, "name") else {
+            return Err(invalid(
+                "src-attribute.3.1",
+                "a local attribute needs @name or @ref",
+            ));
+        };
+        let qualified = match attr(node, "form").map(|v| collapse(&v)).as_deref() {
+            None => ctx.attributes_qualified,
+            Some(f) => f == "qualified",
+        };
+        let ns = if qualified {
+            Arc::clone(&ctx.target)
+        } else {
+            Arc::from("")
+        };
+        Ok((ns, Arc::from(collapse(&local).as_str())))
+    }
+
+    /// Checks that a complex type derived by restriction allows only what
+    /// its base allows (`derivation-ok-restriction`, §3.4.6.3). A
+    /// restriction of `xs:anyType` always does.
+    fn check_restriction(&self, id: TypeId) -> R<()> {
+        let s = &self.schema;
+        let TypeKind::Complex(r) = &s.types[id.0].kind else {
+            return Ok(());
+        };
+        if r.derivation != Derivation::Restriction {
+            return Ok(());
+        }
+        let TypeRef::Defined(b) = r.base else {
+            return Ok(());
+        };
+        let TypeKind::Complex(b) = &s.types[b.0].kind else {
+            return Ok(());
+        };
+        let name_of = |u: &AttributeUse| &s.attributes[u.declaration.0].name;
+        for u in &r.attributes {
+            let n = name_of(u);
+            match b.attributes.iter().find(|bu| name_of(bu) == n) {
+                Some(bu) => {
+                    if bu.required && !u.required {
+                        return Err(invalid(
+                            "derivation-ok-restriction.2.1.1",
+                            format!("{} is required in the base type", display(n)),
+                        ));
+                    }
+                    let (rt, bt) = (
+                        s.attributes[u.declaration.0].type_def,
+                        s.attributes[bu.declaration.0].type_def,
+                    );
+                    if !s.derives(rt, bt, false) {
+                        return Err(invalid(
+                            "derivation-ok-restriction.2.1.2",
+                            format!(
+                                "the type of {} is not derived from its type in the base type",
+                                display(n)
+                            ),
+                        ));
+                    }
+                    if let Some(bv) = &bu.value
+                        && bv.fixed
+                        && !u
+                            .value
+                            .as_ref()
+                            .is_some_and(|v| v.fixed && same_values(&v.values, &bv.values))
+                    {
+                        return Err(invalid(
+                            "derivation-ok-restriction.2.1.3",
+                            format!("{} must keep the base type's fixed value", display(n)),
+                        ));
+                    }
+                }
+                None => {
+                    if !b
+                        .attribute_wildcard
+                        .as_ref()
+                        .is_some_and(|w| s.wildcard_allows(w, n, false))
+                    {
+                        return Err(invalid(
+                            "derivation-ok-restriction.2.2",
+                            format!("the base type does not allow {}", display(n)),
+                        ));
+                    }
+                }
+            }
+        }
+        for bu in b.attributes.iter().filter(|u| u.required) {
+            if !r
+                .attributes
+                .iter()
+                .any(|u| u.required && name_of(u) == name_of(bu))
+            {
+                return Err(invalid(
+                    "derivation-ok-restriction.3",
+                    format!(
+                        "{} is required in the base type, so it must be in the restriction",
+                        display(name_of(bu))
+                    ),
+                ));
+            }
+        }
+        if let Some(w) = &r.attribute_wildcard {
+            let Some(bw) = &b.attribute_wildcard else {
+                return Err(invalid(
+                    "derivation-ok-restriction.4.1",
+                    "the restriction has an attribute wildcard and its base type has none",
+                ));
+            };
+            if !w.subset_of(bw) {
+                return Err(invalid(
+                    "derivation-ok-restriction.4.2",
+                    "the attribute wildcard allows names the base type's does not",
+                ));
+            }
+            if !w.as_strict_as(bw) {
+                return Err(invalid(
+                    "derivation-ok-restriction.4.3",
+                    "the attribute wildcard's processContents is weaker than the base type's",
+                ));
+            }
+        }
+        let content = |m: &str| invalid("derivation-ok-restriction.5", m.to_owned());
+        match (&r.content, &b.content) {
+            (_, Content::Any) => Ok(()),
+            (Content::Simple(rt), Content::Simple(bt)) => {
+                if s.derives(*rt, *bt, false) {
+                    Ok(())
+                } else {
+                    Err(invalid(
+                        "derivation-ok-restriction.5.2.1",
+                        "the simple content is not derived from the base type's",
+                    ))
+                }
+            }
+            (Content::Simple(_), Content::Elements { particle, mixed }) => {
+                if *mixed && emptiable(particle) {
+                    Ok(())
+                } else {
+                    Err(content(
+                        "simple content can only restrict mixed content that may be empty",
+                    ))
+                }
+            }
+            (Content::Empty, Content::Empty) => Ok(()),
+            (Content::Empty, Content::Elements { particle, .. }) => {
+                if emptiable(particle) {
+                    Ok(())
+                } else {
+                    Err(content(
+                        "empty content cannot restrict content that may not be empty",
+                    ))
+                }
+            }
+            (
+                Content::Elements {
+                    particle: rp,
+                    mixed: rm,
+                },
+                Content::Elements {
+                    particle: bp,
+                    mixed: bm,
+                },
+            ) => {
+                if *rm && !*bm {
+                    return Err(invalid(
+                        "derivation-ok-restriction.5.4.1.2",
+                        "mixed content cannot restrict element-only content",
+                    ));
+                }
+                match super::content::restricts(s, rp, bp) {
+                    Restricts::Yes => Ok(()),
+                    Restricts::No(m) => Err(invalid("derivation-ok-restriction.5.4.2", m)),
+                    Restricts::Unchecked => Err(unsupported(
+                        "checking that this content model restricts its base type's is not supported yet",
+                    )),
+                }
+            }
+            (r, b) => Err(content(&format!(
+                "{} content cannot restrict {} content",
+                content_kind(r),
+                content_kind(b)
+            ))),
+        }
     }
 
     /// The `@default` or `@fixed` of an attribute declaration or use,
@@ -1935,6 +2588,20 @@ impl Reader {
                 ),
             )),
         }
+    }
+
+    /// Sets an element declaration's default or fixed value: now, or once
+    /// its type is complete.
+    fn element_value_when_complete(&mut self, node: &NodeHandle, id: ElementId) -> R<()> {
+        let type_def = self.schema.elements[id.0].type_def;
+        if let TypeRef::Defined(t) = type_def
+            && self.incomplete.contains(&t)
+        {
+            self.pending_values.push((node.clone(), id));
+            return Ok(());
+        }
+        self.schema.elements[id.0].value = self.element_value(node, type_def)?;
+        Ok(())
     }
 
     /// The `@default` or `@fixed` of an element declaration: valid for a

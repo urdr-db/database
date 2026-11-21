@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use super::components::{ElementId, Name, Namespaces, Particle, Schema, Term, TypeRef, WildcardId};
 use super::error::{SchemaError, SchemaErrorKind};
+use super::read::same_values;
 
 /// What a child matched: an element particle's declaration or a wildcard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -445,5 +446,334 @@ pub(super) fn check_model(schema: &Schema, p: &Particle) -> Result<(), SchemaErr
             format!("{} can match two particles of one content model", show(&n)),
         )),
         None => Ok(()),
+    }
+}
+
+/// Whether a content model restricts another.
+pub(super) enum Restricts {
+    Yes,
+    /// It does not, and why.
+    No(String),
+    /// Not checked: too large, or a kind of model not checked yet.
+    Unchecked,
+}
+
+/// Content Type Restricts (§3.4.6.4): every sequence of children the
+/// restriction `r` allows, the base `b` allows too, and each child an
+/// element particle of `r` matches is matched in `b` by an element
+/// particle whose declaration it restricts or by a wildcard. Explores the
+/// pairs of states matching both can be in.
+pub(super) fn restricts(schema: &Schema, r: &Particle, b: &Particle) -> Restricts {
+    let (Some(rm), Some(bm)) = (Machine::new(schema, r), Machine::new(schema, b)) else {
+        return Restricts::Unchecked;
+    };
+    rm.restricts(schema, &bm)
+}
+
+fn show(n: &Name) -> String {
+    if n.0.is_empty() {
+        n.1.to_string()
+    } else {
+        format!("Q{{{}}}{}", n.0, n.1)
+    }
+}
+
+/// Whether what a child matched in the restriction restricts what it
+/// matched in the base.
+fn particle_restricts(schema: &Schema, r: Matched, b: Matched) -> Result<(), String> {
+    match (r, b) {
+        (Matched::Element(r), Matched::Element(b)) if r == b => Ok(()),
+        (Matched::Element(r), Matched::Element(b)) => {
+            let (rd, bd) = (schema.element_decl(r), schema.element_decl(b));
+            let name = show(&rd.name);
+            if rd.nillable && !bd.nillable {
+                return Err(format!("{name} is nillable, but not in the base type"));
+            }
+            if let Some(bv) = &bd.value
+                && bv.fixed
+                && !rd
+                    .value
+                    .as_ref()
+                    .is_some_and(|v| v.fixed && same_values(&v.values, &bv.values))
+            {
+                return Err(format!("{name} must keep the base type's fixed value"));
+            }
+            if !bd.block.iter().all(|b| rd.block.contains(b)) {
+                return Err(format!(
+                    "{name} must block at least the substitutions it blocks in the base type"
+                ));
+            }
+            if !schema.derives(rd.type_def, bd.type_def, false) {
+                return Err(format!(
+                    "the type of {name} is not derived by restriction from its type in the base type"
+                ));
+            }
+            Ok(())
+        }
+        (Matched::Element(_), Matched::Any(_)) => Ok(()),
+        (Matched::Any(_), Matched::Element(b)) => Err(format!(
+            "a wildcard cannot restrict the element {}",
+            show(&schema.element_decl(b).name)
+        )),
+        (Matched::Any(r), Matched::Any(b)) => {
+            if schema.wildcard(r).as_strict_as(schema.wildcard(b)) {
+                Ok(())
+            } else {
+                Err("a wildcard's processContents is weaker than the base type's".to_owned())
+            }
+        }
+    }
+}
+
+/// A content model to match children against, one at a time: an
+/// automaton, or an all group, whose state is how often each of its
+/// particles has matched.
+enum Machine<'a> {
+    Nfa(Nfa, Vec<bool>),
+    All {
+        group: &'a Particle,
+        particles: &'a [Particle],
+        siblings: HashSet<Name>,
+    },
+}
+
+impl<'a> Machine<'a> {
+    fn new(schema: &Schema, p: &'a Particle) -> Option<Machine<'a>> {
+        match &p.term {
+            Term::All(ps) => {
+                if ps
+                    .iter()
+                    .any(|q| !matches!(q.term, Term::Element(_) | Term::Any(_)))
+                {
+                    return None;
+                }
+                let mut names = HashSet::new();
+                siblings(schema, p, &mut names);
+                Some(Machine::All {
+                    group: p,
+                    particles: ps,
+                    siblings: names,
+                })
+            }
+            _ => {
+                let nfa = Nfa::build(schema, p)?;
+                if nfa.empty.len() > MAX_CHECKED_STATES {
+                    return None;
+                }
+                let live = nfa.live();
+                Some(Machine::Nfa(nfa, live))
+            }
+        }
+    }
+
+    fn siblings(&self) -> &HashSet<Name> {
+        match self {
+            Machine::Nfa(n, _) => &n.siblings,
+            Machine::All { siblings, .. } => siblings,
+        }
+    }
+
+    /// The wildcards of the model.
+    fn wildcards(&self) -> Vec<WildcardId> {
+        match self {
+            Machine::Nfa(n, _) => n
+                .moves
+                .iter()
+                .flatten()
+                .filter_map(|(m, _, _)| match m {
+                    Matched::Any(w) => Some(*w),
+                    Matched::Element(_) => None,
+                })
+                .collect(),
+            Machine::All { particles, .. } => particles
+                .iter()
+                .filter_map(|q| match q.term {
+                    Term::Any(w) => Some(w),
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
+    fn start(&self) -> Vec<usize> {
+        match self {
+            Machine::Nfa(n, _) => n.set(vec![n.start]),
+            Machine::All { particles, .. } => vec![0; particles.len()],
+        }
+    }
+
+    fn accepts(&self, state: &[usize]) -> bool {
+        match self {
+            Machine::Nfa(n, _) => state.contains(&n.accept),
+            Machine::All {
+                group, particles, ..
+            } => {
+                (group.min == 0 && state.iter().all(|c| *c == 0))
+                    || (group.max != Some(0)
+                        && particles
+                            .iter()
+                            .zip(state)
+                            .all(|(p, c)| *c >= p.min as usize))
+            }
+        }
+    }
+
+    /// Whether matching can still end from `state`.
+    fn live(&self, state: &[usize]) -> bool {
+        match self {
+            Machine::Nfa(_, live) => state.iter().any(|s| live[*s]),
+            Machine::All { .. } => true,
+        }
+    }
+
+    /// What a child named `name` matches from `state`, and the state after.
+    fn step(&self, schema: &Schema, state: &[usize], name: &Name) -> Option<(Matched, Vec<usize>)> {
+        match self {
+            Machine::Nfa(n, _) => {
+                let moves = n.step(schema, state.iter().copied(), name);
+                let first = moves.first()?.0;
+                Some((first, n.set(moves.iter().map(|m| m.2).collect())))
+            }
+            Machine::All {
+                group,
+                particles,
+                siblings,
+            } => {
+                if group.max == Some(0) {
+                    return None;
+                }
+                let room = |k: usize, p: &Particle| p.max.is_none_or(|m| state[k] < m as usize);
+                let k = particles
+                    .iter()
+                    .enumerate()
+                    .position(|(k, p)| {
+                        matches!(p.term, Term::Element(id) if schema.element_decl(id).name == *name)
+                            && room(k, p)
+                    })
+                    .or_else(|| {
+                        particles.iter().enumerate().position(|(k, p)| {
+                            matches!(p.term, Term::Any(w) if wildcard_allows(schema, w, siblings, name))
+                                && room(k, p)
+                        })
+                    })?;
+                let p = &particles[k];
+                let mut next = state.to_vec();
+                // Beyond its minimum, an unbounded particle's count no
+                // longer matters.
+                let cap = p.max.unwrap_or(p.min).max(1) as usize;
+                next[k] = (next[k] + 1).min(cap);
+                let matched = match p.term {
+                    Term::Element(id) => Matched::Element(id),
+                    Term::Any(w) => Matched::Any(w),
+                    _ => return None,
+                };
+                Some((matched, next))
+            }
+        }
+    }
+
+    /// Whether this model restricts `base`: see [`restricts`].
+    fn restricts(&self, schema: &Schema, base: &Machine) -> Restricts {
+        // Names that stand for every name: those either model names, the
+        // names their wildcards leave out, and one fresh name per
+        // namespace they name and for every other.
+        let mut names: BTreeSet<Name> = self.siblings().union(base.siblings()).cloned().collect();
+        let mut namespaces: BTreeSet<Arc<str>> = names.iter().map(|n| n.0.clone()).collect();
+        namespaces.insert(Arc::from("\u{1}"));
+        namespaces.insert(Arc::from(""));
+        let mut defined = false;
+        for w in self.wildcards().into_iter().chain(base.wildcards()) {
+            let w = schema.wildcard(w);
+            if let Namespaces::Only(l) | Namespaces::Not(l) = &w.namespaces {
+                namespaces.extend(l.iter().cloned());
+            }
+            names.extend(w.not_names.iter().cloned());
+            defined |= w.not_defined;
+        }
+        if defined {
+            names.extend(schema.global_elements.keys().cloned());
+        }
+        let fresh: Arc<str> = Arc::from("\u{1}");
+        for ns in namespaces {
+            names.insert((ns, fresh.clone()));
+        }
+        let start = (self.start(), base.start());
+        if !self.live(&start.0) {
+            return Restricts::Yes;
+        }
+        let mut seen: HashSet<(Vec<usize>, Vec<usize>)> = HashSet::from([start.clone()]);
+        let mut queue = vec![start];
+        while let Some((r, b)) = queue.pop() {
+            if self.accepts(&r) && !base.accepts(&b) {
+                return Restricts::No(
+                    "the content model allows children to end where the base type's does not"
+                        .into(),
+                );
+            }
+            for name in &names {
+                let Some((matched, next_r)) = self.step(schema, &r, name) else {
+                    continue;
+                };
+                if !self.live(&next_r) {
+                    continue;
+                }
+                let Some((matched_b, next_b)) = base.step(schema, &b, name) else {
+                    let what = if name.1 == fresh {
+                        "an element".to_owned()
+                    } else {
+                        show(name)
+                    };
+                    return Restricts::No(format!(
+                        "the content model allows {what} where the base type's does not"
+                    ));
+                };
+                if let Err(m) = particle_restricts(schema, matched, matched_b) {
+                    return Restricts::No(m);
+                }
+                if seen.len() >= MAX_SUBSETS {
+                    return Restricts::Unchecked;
+                }
+                let next = (next_r, next_b);
+                if seen.insert(next.clone()) {
+                    queue.push(next);
+                }
+            }
+        }
+        Restricts::Yes
+    }
+}
+
+impl Nfa {
+    /// The states from which the automaton can still reach its end.
+    fn live(&self) -> Vec<bool> {
+        let mut back: Vec<Vec<usize>> = vec![Vec::new(); self.empty.len()];
+        for (s, targets) in self.empty.iter().enumerate() {
+            for &t in targets {
+                back[t].push(s);
+            }
+        }
+        for (s, moves) in self.moves.iter().enumerate() {
+            for m in moves {
+                back[m.2].push(s);
+            }
+        }
+        let mut live = vec![false; self.empty.len()];
+        let mut stack = vec![self.accept];
+        while let Some(s) = stack.pop() {
+            if !std::mem::replace(&mut live[s], true) {
+                stack.extend(back[s].iter().copied());
+            }
+        }
+        live
+    }
+
+    /// The states reachable from `states` without reading, in order.
+    fn set(&self, states: Vec<usize>) -> Vec<usize> {
+        self.closure(states)
+            .iter()
+            .enumerate()
+            .filter(|(_, on)| **on)
+            .map(|(s, _)| s)
+            .collect()
     }
 }

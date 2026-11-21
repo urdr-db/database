@@ -97,6 +97,14 @@ pub enum Variety {
 /// A complex type definition.
 #[derive(Debug)]
 pub struct ComplexType {
+    /// The type it is derived from: `xs:anyType` for a type that names
+    /// none.
+    pub base: TypeRef,
+    /// How it is derived from its base.
+    pub derivation: Derivation,
+    /// The derivations `final` forbids: `extension`, `restriction` or
+    /// both.
+    pub final_derivations: Vec<&'static str>,
     /// Whether the type is abstract: no element may have it as its type
     /// (only types derived from it, through `xsi:type`).
     pub is_abstract: bool,
@@ -108,8 +116,17 @@ pub struct ComplexType {
     pub attribute_wildcard: Option<Wildcard>,
 }
 
+/// How a complex type is derived from its base type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Derivation {
+    /// By adding to its content and attributes.
+    Extension,
+    /// By allowing less than it.
+    Restriction,
+}
+
 /// A complex type's content type.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Content {
     /// No children.
     Empty,
@@ -236,6 +253,9 @@ pub struct ElementDecl {
     pub nillable: bool,
     /// Its default or fixed value.
     pub value: Option<ValueConstraint>,
+    /// The substitutions it blocks (`block`): any of `extension`,
+    /// `restriction` and `substitution`.
+    pub block: Vec<&'static str>,
 }
 
 /// An attribute declaration, global or local.
@@ -320,6 +340,44 @@ impl Schema {
         }
     }
 
+    /// Whether `t` is `base` or derived from it (Type Derivation OK,
+    /// §3.4.6.5 and §3.16.6.3): through restrictions only unless
+    /// `extension`. A simple type derived from a member of a union counts
+    /// as derived from the union.
+    pub(crate) fn derives(&self, t: TypeRef, base: TypeRef, extension: bool) -> bool {
+        if t == base {
+            return true;
+        }
+        if let TypeRef::Defined(id) = t
+            && let TypeKind::Complex(ct) = &self.types[id.0].kind
+        {
+            if !extension && ct.derivation == Derivation::Extension {
+                return false;
+            }
+            return ct.base != t && self.derives(ct.base, base, extension);
+        }
+        if t == TypeRef::AnyType {
+            return false;
+        }
+        // A simple type.
+        if base == TypeRef::AnyType {
+            return true;
+        }
+        if self.annotation(t).derives_from(&self.annotation(base)) {
+            return true;
+        }
+        match base {
+            TypeRef::Defined(id) => match &self.types[id.0].kind {
+                TypeKind::Simple(SimpleType {
+                    variety: Variety::Union(members),
+                    ..
+                }) => members.iter().any(|m| self.derives(t, *m, extension)),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     pub(crate) fn add_type(&mut self, info: TypeInfo, kind: TypeKind) -> TypeId {
         self.types.push(TypeDef {
             annotation: TypeAnnotation::Schema(Arc::new(info)),
@@ -392,6 +450,75 @@ impl Wildcard {
             not_defined: self.not_defined || other.not_defined,
             not_sibling: self.not_sibling || other.not_sibling,
             process: self.process,
+        }
+    }
+
+    /// The union of two attribute wildcards (§3.10.6.3), keeping this
+    /// one's `processContents`.
+    pub(crate) fn union(&self, other: &Wildcard) -> Wildcard {
+        use Namespaces::{Any, Not, Only};
+        let namespaces = match (&self.namespaces, &other.namespaces) {
+            (Any, _) | (_, Any) => Any,
+            (Only(a), Only(b)) => Only(union(a, b)),
+            (Not(a), Not(b)) => {
+                let both: Vec<Arc<str>> = a.iter().filter(|n| b.contains(n)).cloned().collect();
+                if both.is_empty() { Any } else { Not(both) }
+            }
+            (Only(a), Not(b)) | (Not(b), Only(a)) => {
+                let left: Vec<Arc<str>> = b.iter().filter(|n| !a.contains(n)).cloned().collect();
+                if left.is_empty() { Any } else { Not(left) }
+            }
+        };
+        // A name both disallow, or one disallows and the other's
+        // namespaces do not include.
+        let mut not_names: Vec<Name> = Vec::new();
+        for (n, o) in self
+            .not_names
+            .iter()
+            .map(|n| (n, other))
+            .chain(other.not_names.iter().map(|n| (n, self)))
+        {
+            let excluded = o.not_names.contains(n) || !o.namespaces.allows(&n.0);
+            if excluded && !not_names.contains(n) {
+                not_names.push(n.clone());
+            }
+        }
+        Wildcard {
+            namespaces,
+            not_names,
+            not_defined: self.not_defined && other.not_defined,
+            not_sibling: self.not_sibling && other.not_sibling,
+            process: self.process,
+        }
+    }
+
+    /// Whether every name this wildcard allows, the other allows too
+    /// (§3.10.6.2), apart from `processContents`.
+    pub(crate) fn subset_of(&self, other: &Wildcard) -> bool {
+        use Namespaces::{Any, Not, Only};
+        let namespaces = match (&self.namespaces, &other.namespaces) {
+            (_, Any) => true,
+            (Only(a), Only(b)) => a.iter().all(|n| b.contains(n)),
+            (Only(a), Not(b)) => a.iter().all(|n| !b.contains(n)),
+            (Not(a), Not(b)) => b.iter().all(|n| a.contains(n)),
+            (Any | Not(_), Only(_)) | (Any, Not(_)) => false,
+        };
+        namespaces
+            && other
+                .not_names
+                .iter()
+                .all(|n| self.not_names.contains(n) || !self.namespaces.allows(&n.0))
+            && (!other.not_defined || self.not_defined)
+            && (!other.not_sibling || self.not_sibling)
+    }
+
+    /// Whether this wildcard checks what it matches at least as strictly
+    /// as the other.
+    pub(crate) fn as_strict_as(&self, other: &Wildcard) -> bool {
+        match other.process {
+            Process::Strict => self.process == Process::Strict,
+            Process::Lax => self.process != Process::Skip,
+            Process::Skip => true,
         }
     }
 
