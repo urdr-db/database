@@ -131,7 +131,27 @@ impl AvailableDocuments for Available {
             .collect())
     }
 
+    fn resource_bytes(&self, uri: &str) -> Result<Vec<u8>, DynamicError> {
+        let file = match self.resources.get(uri) {
+            Some(r) => r.file.clone(),
+            None => self
+                .suite_file(uri)
+                .ok_or_else(|| error("FOUT1170", format!("there is no resource '{uri}'")))?,
+        };
+        std::fs::read(&file).map_err(|e| error("FOUT1170", format!("cannot read '{uri}': {e}")))
+    }
+
     fn unparsed_text(&self, uri: &str, encoding: Option<&str>) -> Result<String, DynamicError> {
+        // An encoding the reader does not know is an error even when the
+        // resource declares its own.
+        if let Some(e) = encoding
+            && decode(b"", Some(e)).is_none()
+        {
+            return Err(error(
+                "FOUT1190",
+                format!("the encoding '{e}' is not supported"),
+            ));
+        }
         let (file, declared) = match self.resources.get(uri) {
             Some(r) => (r.file.clone(), r.encoding.as_deref()),
             None => (

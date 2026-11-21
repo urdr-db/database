@@ -40,6 +40,14 @@ impl AvailableDocuments for Texts {
             )),
         }
     }
+    fn resource_bytes(&self, uri: &str) -> Result<Vec<u8>, DynamicError> {
+        match uri {
+            // `[1]` in UTF-16LE, without a byte order mark.
+            "http://x.org/r/u16.json" => Ok(vec![b'[', 0, b'1', 0, b']', 0]),
+            "http://x.org/r/bad.json" => Ok(vec![b'[', 0xff, b']']),
+            _ => self.unparsed_text(uri, None).map(String::into_bytes),
+        }
+    }
 }
 
 fn run(q: &str, base: Option<&str>) -> Result<String, DynamicError> {
@@ -118,10 +126,28 @@ fn base_uri() {
         "http://x.org/t/"
     );
     assert_eq!(eval("base-uri(comment { 'c' })"), "");
-    assert_eq!(error("resolve-uri('c', 'rel')"), "err:FORG0009");
+    assert_eq!(error("resolve-uri('c', 'rel')"), "err:FORG0002");
     match run("resolve-uri('c')", None) {
         Err(e) => assert_eq!(e.prefixed_code(), "err:FONS0005"),
         Ok(v) => panic!("returned {v}"),
     }
     assert_eq!(eval("encode-for-uri('a b/é')"), "a%20b%2F%C3%A9");
+}
+
+#[test]
+fn json_doc_bytes() {
+    assert_eq!(eval("json-doc('a.json')?a?2"), "2");
+    assert_eq!(eval("json-doc('u16.json')?1"), "1");
+    assert_eq!(error("json-doc('bad.json')"), "err:FOUT1200");
+}
+
+#[test]
+fn argument_errors() {
+    assert_eq!(error("unparsed-text('a.txt', ())"), "err:XPTY0004");
+    assert_eq!(error("resolve-uri('%gg', 'http://y.org/')"), "err:FORG0002");
+    assert_eq!(eval("resolve-uri('a:b/c', 'http://y.org/')"), "a:b/c");
+    assert_eq!(error("error(1)"), "err:XPTY0004");
+    assert_eq!(error("error(xs:untypedAtomic('x'))"), "err:XPTY0117");
+    assert_eq!(error("string-length(count#1)"), "err:FOTY0013");
+    assert_eq!(error("string(count#1)"), "err:FOTY0014");
 }

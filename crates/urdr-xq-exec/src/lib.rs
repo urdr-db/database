@@ -551,6 +551,16 @@ pub trait AvailableDocuments: fmt::Debug + Send + Sync {
             urdr_xq_plan::Span::default(),
         ))
     }
+
+    /// The bytes of the resource `uri`, undecoded, for `fn:json-doc`,
+    /// which decodes them itself. The default reads the resource with
+    /// [`AvailableDocuments::unparsed_text`] and gives its UTF-8 bytes.
+    ///
+    /// # Errors
+    /// `FOUT1170` if the resource cannot be read.
+    fn resource_bytes(&self, uri: &str) -> Result<Vec<u8>, DynamicError> {
+        self.unparsed_text(uri, None).map(String::into_bytes)
+    }
 }
 
 /// A lazy stream of result items. Errors end the stream.
