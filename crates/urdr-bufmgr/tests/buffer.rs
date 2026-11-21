@@ -83,6 +83,36 @@ fn pages_survive_eviction() {
     });
 }
 
+/// Pages freed anywhere in the clock, between evictions by the clock
+/// hand, leave every other page cached or readable, and the pool full.
+#[test]
+fn frees_out_of_clock_order_mix_with_evictions() {
+    block_on(async {
+        let bm = mem(6);
+        let mut live: Vec<(PageId, u64)> = Vec::new();
+        for v in 0..120u64 {
+            let mut p = bm.allocate().await.unwrap();
+            let id = p.id();
+            fill(p.bytes_mut(), id, v);
+            drop(p);
+            live.push((id, v));
+            if v % 3 == 2 {
+                // The page two before the newest: never the one behind
+                // the hand.
+                let (id, _) = live.remove(live.len() - 3);
+                bm.free(id).await.unwrap();
+            }
+            assert!(bm.resident() <= 6);
+        }
+        // Full but for the page the last round freed.
+        assert_eq!(bm.resident(), 5);
+        for &(id, v) in &live {
+            assert!(bm.read(id, |b| holds(b, id, v)).await.unwrap());
+        }
+        assert!(bm.stats().evictions >= 60, "{:?}", bm.stats());
+    });
+}
+
 #[test]
 fn hot_pages_stay_resident() {
     block_on(async {
