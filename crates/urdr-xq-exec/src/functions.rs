@@ -412,6 +412,7 @@ pub(crate) fn builtin(
         Namespace::Fn => higher_order(f.local, &args, cx, span),
         Namespace::Map | Namespace::Array => collection_higher_order(f, &args, cx, span),
         Namespace::Math => None,
+        Namespace::Ft => return crate::fulltext::call(f.local, &args, cx, span),
     };
     if let Some(r) = hof {
         return r;
