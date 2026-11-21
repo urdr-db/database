@@ -2634,6 +2634,8 @@ dependencies = [
 name = "urdr-xml-serialize"
 version = "0.0.0"
 dependencies = [
+ "encoding_rs",
+ "icu_normalizer",
  "urdr-xdm",
  "urdr-xml-parse",
  "urdr-xsd-types",
@@ -2681,6 +2683,7 @@ dependencies = [
  "urdr-collation",
  "urdr-xdm",
  "urdr-xml-parse",
+ "urdr-xml-serialize",
  "urdr-xq-syntax",
  "urdr-xsd-regex",
  "urdr-xsd-types",

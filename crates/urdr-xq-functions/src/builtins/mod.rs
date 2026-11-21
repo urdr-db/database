@@ -28,6 +28,7 @@ mod nodes;
 mod numeric;
 mod picture;
 mod sequences;
+mod serialize;
 mod strings;
 mod uri;
 
@@ -154,7 +155,8 @@ fn fn_namespace(local: &str, args: &[Sequence], cx: &dyn Context) -> Option<XdmR
                 .or_else(|| ietf_date::call(local, args))
                 .or_else(|| json::call(local, args))
                 .or_else(|| json_xml::call(local, args))
-                .or_else(|| uri::call(local, args));
+                .or_else(|| uri::call(local, args))
+                .or_else(|| serialize::call(local, args));
         }
     })
 }

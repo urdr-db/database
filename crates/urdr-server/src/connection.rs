@@ -967,13 +967,16 @@ fn query_request(exec: v1::Execute) -> Result<QueryRequest, EngineError> {
         }
     };
     let output = exec.output.unwrap_or_default();
+    // An unspecified method keeps the query's own `output:method`
+    // declaration, or XML (decision `output-precedence`).
     let output_method = match output.method() {
-        v1::OutputMethod::Unspecified | v1::OutputMethod::Xml => OutputMethod::Xml,
-        v1::OutputMethod::Json => OutputMethod::Json,
-        v1::OutputMethod::Adaptive => OutputMethod::Adaptive,
-        v1::OutputMethod::Text => OutputMethod::Text,
-        v1::OutputMethod::Html => OutputMethod::Html,
-        v1::OutputMethod::Xhtml => OutputMethod::Xhtml,
+        v1::OutputMethod::Unspecified => None,
+        v1::OutputMethod::Xml => Some(OutputMethod::Xml),
+        v1::OutputMethod::Json => Some(OutputMethod::Json),
+        v1::OutputMethod::Adaptive => Some(OutputMethod::Adaptive),
+        v1::OutputMethod::Text => Some(OutputMethod::Text),
+        v1::OutputMethod::Html => Some(OutputMethod::Html),
+        v1::OutputMethod::Xhtml => Some(OutputMethod::Xhtml),
     };
     let variables = exec
         .variables

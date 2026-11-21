@@ -61,7 +61,10 @@ export interface QueryOptions {
   language?: "xquery" | "xpath";
   /** Language version such as `"3.1"`; the server default if omitted. */
   languageVersion?: string;
-  /** Output method; `xml` by default. */
+  /**
+   * Output method. When omitted, the query's own `declare option
+   * output:method` applies, or `xml` if it declares none.
+   */
   output?: OutputMethod;
   /** Further serialization parameters, such as `{ indent: "yes" }`. */
   parameters?: Record<string, string>;
@@ -888,7 +891,7 @@ function executeInit(query: string, o: QueryOptions): MessageInitShape<typeof v1
       value: { items: (Array.isArray(value) ? value : [value]).map(valueItem) },
     })),
     output: {
-      method: OUTPUT[o.output ?? "xml"],
+      method: o.output === undefined ? v1.OutputMethod.UNSPECIFIED : OUTPUT[o.output],
       parameters: Object.entries(o.parameters ?? {}).map(([name, value]) => ({ name, value })),
     },
     timeoutMs: o.timeoutMs ?? 0,

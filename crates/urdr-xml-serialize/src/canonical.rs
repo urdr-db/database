@@ -2,7 +2,7 @@
 
 use urdr_xdm::{NodeHandle, NodeKind};
 
-use crate::xml::{Scope, escape_attribute, escape_text, needed_namespaces};
+use crate::markup::{Scope, needed_namespaces};
 
 /// Writes `node` as Canonical XML 1.1 with comments: no XML or document
 /// type declaration, empty elements as start and end tag pairs, namespace
@@ -104,6 +104,34 @@ fn write(node: &NodeHandle, scope: &Scope, out: &mut String) {
         }
         NodeKind::Attribute | NodeKind::Namespace => {
             escape_attribute(&node.string_value(), out);
+        }
+    }
+}
+
+/// Escapes text content.
+fn escape_text(s: &str, out: &mut String) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\r' => out.push_str("&#xD;"),
+            c => out.push(c),
+        }
+    }
+}
+
+/// Escapes an attribute value written between double quotes.
+fn escape_attribute(s: &str, out: &mut String) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '"' => out.push_str("&quot;"),
+            '\t' => out.push_str("&#x9;"),
+            '\n' => out.push_str("&#xA;"),
+            '\r' => out.push_str("&#xD;"),
+            c => out.push(c),
         }
     }
 }

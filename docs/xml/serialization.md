@@ -1,35 +1,107 @@
 # Serialization (`urdr-xml-serialize`)
 
 Serialization turns query results (nodes, numbers, strings, maps, arrays)
-into text a client can read, following W3C Serialization 3.1.
+into text a client can read, following W3C Serialization 3.1 (work package
+P1-04). Think of it as printing: the result lives in memory as a tree of
+values, and serialization puts it on paper. The *output method* picks the
+paper format, and the *serialization parameters* are the print settings.
 
 ## Methods
 
-- **`xml`**: nodes as XML markup. Atomic values are written as text, with
-  a space between neighbours. An element written on its own carries the
-  namespace declarations it needs, so the output is a valid XML fragment.
-  A lone attribute is an error (`SENR0001`), because XML has no way to
-  write one outside an element.
+- **`xml`** (the default): nodes as XML markup. Atomic values are written
+  as text, with a space between neighbours. An element written on its own
+  carries the namespace declarations it needs, so the output is a valid
+  XML fragment. A lone attribute is an error (`SENR0001`), because XML has
+  no way to write one outside an element.
+- **`xhtml`**: XML that browsers also read as HTML. Empty void elements
+  are written `<br />`, other empty elements `<p></p>`, and a `<head>`
+  gets a `<meta http-equiv="Content-Type">` element.
+- **`html`**: HTML. Void elements have no end tag (`<br>`), `script` and
+  `style` content is not escaped, boolean attributes are minimized
+  (`<option selected>`), processing instructions end with `>`, and
+  non-ASCII characters in URI attributes such as `href` are `%`-escaped.
+  HTML elements are recognized in any letter case.
+- **`text`**: only the text, with no markup and no escaping.
 - **`json`**: maps become objects, arrays become arrays, numbers and
   booleans stay themselves, other atomic values become strings, the empty
   sequence becomes `null`, and an element or document becomes a string of
-  its XML. More than one item is an error (`SERE0023`), as are NaN and
-  infinity (`SERE0020`) and function items (`SERE0021`).
-- `xhtml`, `html`, `text` and `adaptive` are not implemented yet
-  (`SEPM0016`). Indentation and character maps are not implemented yet.
+  its markup (written with `json-node-output-method`, `xml` by default).
+  More than one item is an error (`SERE0023`), as are NaN and infinity
+  (`SERE0020`), function items (`SERE0021`) and duplicate keys
+  (`SERE0022`, unless `allow-duplicate-names`).
+- **`adaptive`**: every item in a readable form, for debugging: strings in
+  quotes (`"a"`), `true()`, `1.5e0` for doubles, `xs:date("2026-11-21")`
+  for other types, `map{"k":1}`, `[1,2]`, `name="value"` for attributes and
+  `fn:count#1` for functions. Items are separated by a line feed.
+
+The HTML and XHTML methods write HTML5 (`<!DOCTYPE html>`) unless
+`html-version` (or, for `html`, `version`) says `4.0`. With HTML5,
+elements in the XHTML, SVG and MathML namespaces are written without a
+prefix.
+
+## Parameters
+
+All parameters of Serialization 3.1 are supported: `allow-duplicate-names`,
+`byte-order-mark`, `cdata-section-elements`, `doctype-public`,
+`doctype-system`, `encoding`, `escape-uri-attributes`, `html-version`,
+`include-content-type`, `indent`, `item-separator`,
+`json-node-output-method`, `media-type`, `method`, `normalization-form`,
+`omit-xml-declaration`, `standalone`, `suppress-indentation`,
+`undeclare-prefixes`, `use-character-maps` and `version`.
+
+A few behaviours the specification leaves to the implementation:
+
+- **Indentation** is two spaces per level. Whitespace is never added
+  inside an element that holds text, inside `xml:space="preserve"`, or
+  inside an element named in `suppress-indentation`. With `html` and
+  `xhtml` it is also not added around phrasing elements such as `b` or
+  `span`, or inside `pre`, `script`, `style`, `textarea` and `title`,
+  because a browser would show it.
+- **Encodings**: UTF-8, UTF-16 and every encoding the WHATWG Encoding
+  Standard can write (US-ASCII, ISO-8859-1, windows-1250, ...). A character
+  the encoding lacks becomes a character reference (`&#xE9;`) in text and
+  attributes, a `\uXXXX` escape in JSON, and an error (`SERE0008`) where
+  neither is possible, such as in a comment or with the `text` method.
+  Other encodings are `SESU0007`.
+- **`normalization-form`**: `NFC`, `NFD`, `NFKC` and `NFKD`;
+  `fully-normalized` is written as NFC.
+- **Character maps** replace characters in text, attribute values and JSON
+  strings with their string, written without escaping, and are not
+  normalized.
+
+## Where the parameters come from
+
+- **`fn:serialize($items, $options)`** takes a map (`map { "method":
+  "json", "indent": true() }`) or an `output:serialization-parameters`
+  element. It defaults to no XML declaration.
+- **A query's prolog**: `declare option output:method "json";` and the
+  other parameters, in the namespace
+  `http://www.w3.org/2010/xslt-xquery-serialization`.
+- **The request**: the wire protocol's output method and parameters, and
+  the HTTP API's `Accept` header.
+
+For server results the query's declarations apply by default, and
+whatever the request sets explicitly wins over them (decision
+`output-precedence`). A request that leaves the output method unspecified
+gets the query's method, or `xml`. `output:parameter-document` and a
+request's `use-character-maps` are not available on the server, because
+reading a file needs file access that queries do not have (invariant 15).
 
 The protocol serializes each result item on its own (`spec/protocol`,
 section 4), so a query returning two attributes sends two JSON values,
-which the client shows as an array.
+which the client shows as an array. Items have no XML declaration unless
+the query or request asks for one.
 
 ## Where Urdr differs from the specification
 
-With the `json` method, an attribute is written as its value:
-`@num="1"` becomes `"1"`. Serialization 3.1 makes this an error, since the
-JSON method writes nodes with the XML method and that cannot write a lone
-attribute. Returning attribute values is the everyday case for a
-dictionary lookup, so the maintainer chose to allow it (Phase 1 slice 1).
-This is the only departure.
+For server results with the `json` method, an attribute is written as its
+value: `@num="1"` becomes `"1"`. Serialization 3.1 makes this an error,
+since the JSON method writes nodes with the XML method and that cannot
+write a lone attribute. Returning attribute values is the everyday case
+for a dictionary lookup, so the maintainer chose to allow it (Phase 1
+slice 1). `fn:serialize` follows the specification and raises `SENR0001`
+(maintainer's choice, 21 Nov 2026). In the library this is the
+`json_attribute_values` parameter, off by default.
 
 ## Canonical XML
 
@@ -51,3 +123,10 @@ The only differences from the original file are whitespace the parser
 never reports: inside tags (`<a  b="1" >`) and between the nodes outside
 the document element, where a line feed is written. The output parses to
 the same events and is canonical-equal to the original.
+
+## Conformance
+
+On the QT3 suite (21 Nov 2026), the six `method-*` test sets pass 331 of
+336 applicable tests; the other five need `fn:unparsed-text`.
+`fn-serialize` passes 102 of 161: 51 of the rest need schema import, and
+the others `fn:parse-xml` or a `fn:doc` source.
