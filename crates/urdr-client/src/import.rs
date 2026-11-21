@@ -111,6 +111,12 @@ pub struct ImportReport {
     /// Whether it deferred the value index of the collections it filled
     /// and built it at the end (bulk import mode).
     pub bulk: bool,
+    /// Whether, in bulk import mode, the build at the end was left to the
+    /// server because the user may not build it: that needs `manage` on
+    /// the database. The server builds it once the database has been idle
+    /// for five minutes, or when it next opens; queries give the same
+    /// answers meanwhile, more slowly.
+    pub build_left_to_server: bool,
     /// What the compaction at the end did, if one ran.
     pub compacted: Option<v1::DatabaseCompacted>,
 }
@@ -160,7 +166,10 @@ impl Client {
     /// builds the value index once at its end ([`Bulk::Auto`], decision
     /// `bulk-import`); each document is visible as soon as it is stored,
     /// and queries in the collections give the same answers meanwhile,
-    /// more slowly. A big import also compacts the database at its end
+    /// more slowly. Building the index needs `manage` on the database:
+    /// without it the server builds it once the database has been idle
+    /// ([`ImportReport::build_left_to_server`]). A big import also
+    /// compacts the database at its end
     /// ([`Compaction::Auto`]). [`import_with`](Self::import_with) chooses
     /// otherwise.
     ///
@@ -220,7 +229,15 @@ impl Client {
             report.skipped.push(source.to_owned());
         }
         if report.bulk {
-            self.build_value_indexes(database, collection).await?;
+            match self.build_value_indexes(database, collection).await {
+                Ok(()) => {}
+                // Building needs `manage` on the database; an import that
+                // chose bulk mode itself leaves the build to the server.
+                Err(e) if bulk == Bulk::Auto && e.code() == Some("urdr:PERM0001") => {
+                    report.build_left_to_server = true;
+                }
+                Err(e) => return Err(e),
+            }
         }
         let compact = match compaction {
             Compaction::Auto => report.bytes >= COMPACT_AFTER_IMPORT_BYTES,

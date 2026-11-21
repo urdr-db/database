@@ -405,7 +405,7 @@ async fn bulk_imports_build_the_value_index_at_their_end() {
     db.build_value_indexes("dict", "c").await.unwrap();
     assert_eq!(lemmas(&mut db, "c", "vesmír").await, ["vesmír"]);
 
-    // Both need `write` on the collection, which must exist.
+    // Both need at least `write` on the collection, which must exist.
     let e = db.defer_value_index("dict", "none").await.unwrap_err();
     assert_eq!(e.code(), Some("urdr:RES0001"), "{e:?}");
     db.create_user("ada", "ada's long password").await.unwrap();
@@ -424,6 +424,30 @@ async fn bulk_imports_build_the_value_index_at_their_end() {
     ] {
         assert_eq!(e.code(), Some("urdr:PERM0001"), "{e:?}");
     }
+
+    // Building pauses every write to the database, so `write` on the
+    // collection may defer its index but not build it: that needs
+    // `manage` on the database.
+    db.grant(
+        &Holder::User("ada".into()),
+        &Grant::collection(Privilege::Write, "dict", "c"),
+    )
+    .await
+    .unwrap();
+    ada.defer_value_index("dict", "c").await.unwrap();
+    let e = ada.build_value_indexes("dict", "c").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"), "{e:?}");
+    // Asked for, bulk mode then fails at the build.
+    let e = ada.import_with(root, "dict", "c", bulk).await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"), "{e:?}");
+    db.grant(
+        &Holder::User("ada".into()),
+        &Grant::database(Privilege::Manage, "dict"),
+    )
+    .await
+    .unwrap();
+    ada.build_value_indexes("dict", "c").await.unwrap();
+    assert_eq!(lemmas(&mut ada, "c", "vesmír").await, ["vesmír"]);
 }
 
 #[tokio::test]

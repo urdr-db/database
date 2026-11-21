@@ -164,7 +164,12 @@ creates or fills, stores the documents and builds the indexes before it
 compacts. A database thread that has had no job for five minutes
 (`worker::BUILD_IDLE`) builds what an import cut short left deferred.
 Clients reach both steps through the `DeferValueIndex` and
-`BuildValueIndexes` requests of the protocol.
+`BuildValueIndexes` requests of the protocol. The build rewrites the
+whole value index, keeping the other collections' entries, while every
+transaction waits, so its cost follows the database's size rather than
+the deferred collection's: `BuildValueIndexes` and
+`Session::build_value_indexes` need `manage` on the database, as
+compaction does, and `DeferValueIndex` only `write` on the collection.
 
 **Rebuilding** (decision `bulk-import`). `ValueIndex::rebuild(memory)`
 starts building the whole index again and returns a `ValueRebuild`; no

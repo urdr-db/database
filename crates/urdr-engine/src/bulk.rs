@@ -14,7 +14,7 @@ use std::path::Path;
 use urdr_security::access::Action;
 
 use crate::resources::{Resources, catalog_error};
-use crate::{EngineError, Session};
+use crate::{EngineError, ErrorCode, Session};
 
 /// An import in [`Bulk::Auto`] mode defers the value index once the XML
 /// files it is given hold at least this much. Below it, keeping the index
@@ -110,13 +110,18 @@ impl Resources {
     ) -> Result<(), EngineError> {
         crate::names::path("collection", collection)?;
         crate::names::database(database)?;
-        self.check(
-            user,
-            &Action::Write {
-                database,
-                collection,
-            },
-        )?;
+        // The build rewrites the whole database's value index while every
+        // write to the database waits, however small `collection` is, so
+        // it needs `manage` on the database, as compaction does.
+        if !self.may_build_value_indexes(user, database) {
+            return Err(EngineError::new(
+                ErrorCode::PERM0001,
+                format!(
+                    "user {user} may not build the value indexes of database {database}: \
+                     that needs manage on it"
+                ),
+            ));
+        }
         self.worker(database)?.call(move |ctx| {
             Box::pin(async move {
                 ctx.catalog
@@ -125,6 +130,12 @@ impl Resources {
                     .map_err(catalog_error)
             })
         })
+    }
+
+    /// Whether `user` may build the deferred value indexes of database
+    /// `name`: that needs `manage` on it.
+    pub(crate) fn may_build_value_indexes(&self, user: &str, name: &str) -> bool {
+        self.access().allowed(user, &Action::DropDatabase(name))
     }
 }
 
@@ -150,11 +161,15 @@ impl Session {
     /// Builds every value index of `database` that
     /// [`defer_value_index`](Self::defer_value_index) turned off, from the
     /// documents, in one step, and turns it on again. Writes to the
-    /// database wait meanwhile. Needs `write` on `collection`, the
-    /// collection the import filled.
+    /// whole database wait meanwhile, so this needs `manage` on the
+    /// database, as [`compact_database`](Self::compact_database) does;
+    /// `collection` names the collection the import filled, and `write`
+    /// on it alone is not enough. Without `manage`, the database builds
+    /// the indexes itself once it has been idle for five minutes, or when
+    /// it next opens.
     ///
     /// # Errors
-    /// `urdr:PERM0001` without `write`, `urdr:RES0001` if the database
+    /// `urdr:PERM0001` without `manage` on the database, `urdr:RES0001` if the database
     /// does not exist, `urdr:STOR0001` if the storage failed; the indexes
     /// then stay deferred.
     pub fn build_value_indexes(&self, database: &str, collection: &str) -> Result<(), EngineError> {

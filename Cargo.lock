@@ -2910,6 +2910,10 @@ dependencies = [
 [[package]]
 name = "urdr-xml-validate"
 version = "0.0.0"
+dependencies = [
+ "urdr-xdm",
+ "urdr-xml-parse",
+]
 
 [[package]]
 name = "urdr-xq-analyze"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Downloads the W3C QT3 test suite at the pinned commit into testdata/qt3/,
-# and the XML conformance suite into testdata/xmlconf/ (fetch-xmlconf.sh).
+# the XML conformance suite into testdata/xmlconf/ (fetch-xmlconf.sh) and
+# the XSD test suite into testdata/xsdtests/ (fetch-xsdtests.sh).
 #
 # The commit lives in crates/urdr-qt3-runner/qt3-commit.txt. Set
 # URDR_QT3_DIR to download somewhere else. The suite is never committed.
@@ -8,8 +9,10 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# The XML conformance suite (P0-12) comes along with QT3.
+# The XML conformance suite (P0-12) and the XSD test suite (SA-00) come
+# along with QT3.
 bash "$root/scripts/fetch-xmlconf.sh"
+bash "$root/scripts/fetch-xsdtests.sh"
 commit="$(tr -d '[:space:]' < "$root/crates/urdr-qt3-runner/qt3-commit.txt")"
 dest="${URDR_QT3_DIR:-$root/testdata/qt3}"
 marker="$dest/.urdr-commit"
