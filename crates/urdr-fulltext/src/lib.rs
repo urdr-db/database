@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod analysis;
+mod build;
 mod def;
 mod index;
 mod shared;
@@ -19,9 +20,10 @@ pub use analysis::{
     ANALYZER_VERSION, AnalysisConfig, AnalysisError, Analyzer, Language, Lemmatizer, Rule, Token,
     medieval_latin_rules,
 };
+pub use build::FullTextBuild;
 pub use def::{DEFAULT_CHOICE, DEFAULT_INLINE, DEFAULT_PREFER, FullTextDef, MAX_DEF_BYTES, TEI_NS};
 pub use index::{
-    BUILD_MEMORY, FtHit, FtQuery, FullTextBuild, FullTextHandle, FullTextIndex, HighlightTerms,
-    MAX_PREFIX_TERMS, MAX_TERM, Snippet, snippet,
+    BUILD_MEMORY, FtHit, FtQuery, FullTextHandle, FullTextIndex, HighlightTerms, MAX_PREFIX_TERMS,
+    MAX_TERM, Snippet, snippet,
 };
 pub use unit::{UnitText, read_unit};

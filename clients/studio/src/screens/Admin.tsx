@@ -1,5 +1,6 @@
 // The admin screens (work package ST-06): the user's own account; users,
-// roles and grants (spec/protocol §4b); backups (§4c). Each section shows
+// roles and grants (spec/protocol §4b); backups (§4c); indexes (§4a, in
+// Indexes.tsx). Each section shows
 // only the actions the user may take; the server still checks each one.
 import { useCallback, useEffect, useState } from "react";
 import type { BackupInfo, Client, Grant, GrantHolder, Privileges, RoleInfo, UserInfo } from "@urdr/client";
@@ -7,14 +8,16 @@ import { ConfirmDialog, FormDialog, NameDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
 import type { Permissions } from "../lib/perms";
 import { formatSize } from "./Browse";
+import { Indexes } from "./Indexes";
 
-type Section = "account" | "users" | "roles" | "backups";
+type Section = "account" | "users" | "roles" | "backups" | "indexes";
 
-const SECTIONS: { id: Section; label: string; icon: "user" | "users" | "shield" | "backup" }[] = [
+const SECTIONS: { id: Section; label: string; icon: "user" | "users" | "shield" | "backup" | "index" }[] = [
   { id: "account", label: "My account", icon: "user" },
   { id: "users", label: "Users", icon: "users" },
   { id: "roles", label: "Roles", icon: "shield" },
   { id: "backups", label: "Backups", icon: "backup" },
+  { id: "indexes", label: "Indexes", icon: "index" },
 ];
 
 const SCOPED = ["read", "write", "manage"] as const;
@@ -109,7 +112,7 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
     onChanged();
   };
 
-  const visible = SECTIONS.filter((s) => manager || s.id === "account" || s.id === "backups");
+  const visible = SECTIONS.filter((s) => manager || (s.id !== "users" && s.id !== "roles"));
   const user = section === "users" ? users?.find((u) => u.name === selected) : undefined;
   const role = section === "roles" ? roles?.find((r) => r.name === selected) : undefined;
 
@@ -128,186 +131,189 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
           ))}
         </nav>
       </aside>
-      <main className="browse">
-        <section className="panel listing" aria-label={SECTIONS.find((s) => s.id === section)?.label}>
-          <div className="listing-head">
-            <h1 className="section-title">{SECTIONS.find((s) => s.id === section)?.label}</h1>
-            <span className="actions">
-              {section === "account" && me && (
-                <button type="button" className="btn" onClick={() => setModal({ kind: "password", user: me.user, own: true })}>
-                  <Icon name="key" size={14} />
-                  Change password
-                </button>
-              )}
-              {section === "users" && (
-                <button type="button" className="btn primary" onClick={() => setModal({ kind: "new-user" })}>
-                  <Icon name="plus" size={14} />
-                  New user
-                </button>
-              )}
-              {section === "roles" && (
-                <button type="button" className="btn primary" onClick={() => setModal({ kind: "new-role" })}>
-                  <Icon name="plus" size={14} />
-                  New role
-                </button>
-              )}
-              {section === "backups" && databases.some((d) => perms.canManage(d)) && (
-                <button type="button" className="btn primary" onClick={() => setModal({ kind: "backup" })}>
-                  <Icon name="backup" size={14} />
-                  Back up a database
-                </button>
-              )}
-            </span>
-          </div>
-          {notice && (
-            <div className={`notice ${notice.kind} inline`} role={notice.kind === "error" ? "alert" : "status"}>
-              {notice.text}
+      {section === "indexes" && <Indexes client={client} perms={perms} />}
+      {section !== "indexes" && (
+        <main className="browse">
+          <section className="panel listing" aria-label={SECTIONS.find((s) => s.id === section)?.label}>
+            <div className="listing-head">
+              <h1 className="section-title">{SECTIONS.find((s) => s.id === section)?.label}</h1>
+              <span className="actions">
+                {section === "account" && me && (
+                  <button type="button" className="btn" onClick={() => setModal({ kind: "password", user: me.user, own: true })}>
+                    <Icon name="key" size={14} />
+                    Change password
+                  </button>
+                )}
+                {section === "users" && (
+                  <button type="button" className="btn primary" onClick={() => setModal({ kind: "new-user" })}>
+                    <Icon name="plus" size={14} />
+                    New user
+                  </button>
+                )}
+                {section === "roles" && (
+                  <button type="button" className="btn primary" onClick={() => setModal({ kind: "new-role" })}>
+                    <Icon name="plus" size={14} />
+                    New role
+                  </button>
+                )}
+                {section === "backups" && databases.some((d) => perms.canManage(d)) && (
+                  <button type="button" className="btn primary" onClick={() => setModal({ kind: "backup" })}>
+                    <Icon name="backup" size={14} />
+                    Back up a database
+                  </button>
+                )}
+              </span>
             </div>
-          )}
-          {error && (
-            <div className="notice error inline" role="alert">
-              {error}
-            </div>
-          )}
-          {section === "account" && me && <Account me={me} />}
-          {section === "users" && users && (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>User</th>
-                    <th>Roles</th>
-                    <th>Own grants</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {users.map((u) => (
-                    <tr key={u.name} className="clickable" aria-selected={selected === u.name} onClick={() => setSelected(u.name)}>
-                      <td>
-                        <button type="button" className="cell-name">
-                          <Icon name="user" size={15} />
-                          <span>{u.name}</span>
-                        </button>
-                      </td>
-                      <td>{u.roles.join(", ") || "—"}</td>
-                      <td>{u.grants.length || "—"}</td>
+            {notice && (
+              <div className={`notice ${notice.kind} inline`} role={notice.kind === "error" ? "alert" : "status"}>
+                {notice.text}
+              </div>
+            )}
+            {error && (
+              <div className="notice error inline" role="alert">
+                {error}
+              </div>
+            )}
+            {section === "account" && me && <Account me={me} />}
+            {section === "users" && users && (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>User</th>
+                      <th>Roles</th>
+                      <th>Own grants</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {section === "roles" && roles && (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Role</th>
-                    <th>Members</th>
-                    <th>Grants</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {roles.map((r) => (
-                    <tr key={r.name} className="clickable" aria-selected={selected === r.name} onClick={() => setSelected(r.name)}>
-                      <td>
-                        <button type="button" className="cell-name">
-                          <Icon name="shield" size={15} />
-                          <span>{r.name}</span>
-                        </button>
-                      </td>
-                      <td>{users?.filter((u) => u.roles.includes(r.name)).length || "—"}</td>
-                      <td>{r.grants.length || "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {roles.length === 0 && <div className="placeholder">No roles yet. The built-in admin role is not listed.</div>}
-            </div>
-          )}
-          {section === "backups" && backups && (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Database</th>
-                    <th>Taken</th>
-                    <th className="num">Records</th>
-                    <th className="num">Size</th>
-                    {manager && <th aria-label="Actions" />}
-                  </tr>
-                </thead>
-                <tbody>
-                  {backups.map((b) => (
-                    <tr key={`${b.database}/${b.id}`} title={`Backup ${b.id}`}>
-                      <td>
-                        <span className="cell-name">
-                          <Icon name="db" size={15} />
-                          <span>{b.database}</span>
-                        </span>
-                      </td>
-                      <td>{formatDate(b.created)}</td>
-                      <td className="num">{b.records.toLocaleString()}</td>
-                      <td className="num">{formatSize(b.bytes)}</td>
-                      {manager && (
+                  </thead>
+                  <tbody>
+                    {users.map((u) => (
+                      <tr key={u.name} className="clickable" aria-selected={selected === u.name} onClick={() => setSelected(u.name)}>
                         <td>
-                          <span className="row-actions">
-                          <button type="button" className="btn compact" onClick={() => setModal({ kind: "restore", backup: b })}>
-                            Restore
+                          <button type="button" className="cell-name">
+                            <Icon name="user" size={15} />
+                            <span>{u.name}</span>
                           </button>
-                          <button
-                            type="button"
-                            className="btn ghost icon tiny"
-                            aria-label={`Delete backup ${b.id} of ${b.database}`}
-                            title="Delete backup"
-                            onClick={() => setModal({ kind: "delete-backup", backup: b })}
-                          >
-                            <Icon name="trash" size={14} />
+                        </td>
+                        <td>{u.roles.join(", ") || "—"}</td>
+                        <td>{u.grants.length || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {section === "roles" && roles && (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Role</th>
+                      <th>Members</th>
+                      <th>Grants</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {roles.map((r) => (
+                      <tr key={r.name} className="clickable" aria-selected={selected === r.name} onClick={() => setSelected(r.name)}>
+                        <td>
+                          <button type="button" className="cell-name">
+                            <Icon name="shield" size={15} />
+                            <span>{r.name}</span>
                           </button>
+                        </td>
+                        <td>{users?.filter((u) => u.roles.includes(r.name)).length || "—"}</td>
+                        <td>{r.grants.length || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {roles.length === 0 && <div className="placeholder">No roles yet. The built-in admin role is not listed.</div>}
+              </div>
+            )}
+            {section === "backups" && backups && (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Database</th>
+                      <th>Taken</th>
+                      <th className="num">Records</th>
+                      <th className="num">Size</th>
+                      {manager && <th aria-label="Actions" />}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {backups.map((b) => (
+                      <tr key={`${b.database}/${b.id}`} title={`Backup ${b.id}`}>
+                        <td>
+                          <span className="cell-name">
+                            <Icon name="db" size={15} />
+                            <span>{b.database}</span>
                           </span>
                         </td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {backups.length === 0 && (
-                <div className="placeholder">{manager ? "No backups yet." : "No backups of the databases you manage."}</div>
-              )}
-            </div>
+                        <td>{formatDate(b.created)}</td>
+                        <td className="num">{b.records.toLocaleString()}</td>
+                        <td className="num">{formatSize(b.bytes)}</td>
+                        {manager && (
+                          <td>
+                            <span className="row-actions">
+                            <button type="button" className="btn compact" onClick={() => setModal({ kind: "restore", backup: b })}>
+                              Restore
+                            </button>
+                            <button
+                              type="button"
+                              className="btn ghost icon tiny"
+                              aria-label={`Delete backup ${b.id} of ${b.database}`}
+                              title="Delete backup"
+                              onClick={() => setModal({ kind: "delete-backup", backup: b })}
+                            >
+                              <Icon name="trash" size={14} />
+                            </button>
+                            </span>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {backups.length === 0 && (
+                  <div className="placeholder">{manager ? "No backups yet." : "No backups of the databases you manage."}</div>
+                )}
+              </div>
+            )}
+          </section>
+          {user && (
+            <Holder
+              key={`user:${user.name}`}
+              kind="user"
+              name={user.name}
+              builtIn={user.name === "admin"}
+              roles={user.roles}
+              allRoles={roles?.map((r) => r.name) ?? []}
+              grants={user.grants}
+              onAddRole={(r) => change(() => client.addRole(user.name, r))}
+              onRemoveRole={(r) => change(() => client.removeRole(user.name, r))}
+              onRevoke={(g) => change(() => client.revoke({ user: user.name }, g))}
+              onGrant={() => setModal({ kind: "grant", holder: { user: user.name } })}
+              onPassword={() => setModal({ kind: "password", user: user.name, own: false })}
+              onDrop={() => setModal({ kind: "drop-user", name: user.name })}
+            />
           )}
-        </section>
-        {user && (
-          <Holder
-            key={`user:${user.name}`}
-            kind="user"
-            name={user.name}
-            builtIn={user.name === "admin"}
-            roles={user.roles}
-            allRoles={roles?.map((r) => r.name) ?? []}
-            grants={user.grants}
-            onAddRole={(r) => change(() => client.addRole(user.name, r))}
-            onRemoveRole={(r) => change(() => client.removeRole(user.name, r))}
-            onRevoke={(g) => change(() => client.revoke({ user: user.name }, g))}
-            onGrant={() => setModal({ kind: "grant", holder: { user: user.name } })}
-            onPassword={() => setModal({ kind: "password", user: user.name, own: false })}
-            onDrop={() => setModal({ kind: "drop-user", name: user.name })}
-          />
-        )}
-        {role && (
-          <Holder
-            key={`role:${role.name}`}
-            kind="role"
-            name={role.name}
-            builtIn={false}
-            roles={users?.filter((u) => u.roles.includes(role.name)).map((u) => u.name) ?? []}
-            grants={role.grants}
-            onRevoke={(g) => change(() => client.revoke({ role: role.name }, g))}
-            onGrant={() => setModal({ kind: "grant", holder: { role: role.name } })}
-            onDrop={() => setModal({ kind: "drop-role", name: role.name })}
-          />
-        )}
-      </main>
+          {role && (
+            <Holder
+              key={`role:${role.name}`}
+              kind="role"
+              name={role.name}
+              builtIn={false}
+              roles={users?.filter((u) => u.roles.includes(role.name)).map((u) => u.name) ?? []}
+              grants={role.grants}
+              onRevoke={(g) => change(() => client.revoke({ role: role.name }, g))}
+              onGrant={() => setModal({ kind: "grant", holder: { role: role.name } })}
+              onDrop={() => setModal({ kind: "drop-role", name: role.name })}
+            />
+          )}
+        </main>
+      )}
       {modal?.kind === "new-user" && (
         <PasswordDialog
           title="New user"
