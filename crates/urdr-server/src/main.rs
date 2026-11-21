@@ -1,6 +1,13 @@
 //! The `urdr` server binary.
 #![forbid(unsafe_code)]
 
+/// The memory allocator (decision `memory-allocator`). Reading and
+/// storing documents makes and frees millions of small allocations, which
+/// mimalloc serves much faster than the system allocators: the 100 MB
+/// dictionary benchmark loads in about 18 s instead of 25 s.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;

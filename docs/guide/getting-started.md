@@ -11,7 +11,8 @@ That needs two things:
 
 - **Rust**, the language Urdr is written in. Install it with
   [rustup](https://rustup.rs); any stable version from 1.88 on works.
-- **A C compiler**, for one cryptography library. Linux usually has one
+- **A C compiler**, for one cryptography library and the memory
+  allocator the `urdr` program uses. Linux usually has one
   (`gcc` or `clang`); on macOS run `xcode-select --install`; on Windows
   rustup offers to install the Visual Studio Build Tools.
 

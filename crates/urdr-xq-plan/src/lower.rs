@@ -154,6 +154,10 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
         l.copy = CopyNamespaces::default();
         l.empty_greatest = false;
         l.module = m;
+        if let Some(decl) = &module.module_decl {
+            l.namespaces
+                .push((Arc::from(decl.prefix.as_str()), Arc::from(decl.uri.trim())));
+        }
         for decl in &module.prolog {
             if !matches!(decl, PrologDecl::Variable { .. }) {
                 l.declaration(decl)?;
@@ -184,9 +188,11 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
             ));
         }
     };
-    let decimal_formats: Vec<DecimalFormatDecl> = module
-        .prolog
+    // The libraries' decimal formats come after the main module's, which
+    // win when two share a name.
+    let decimal_formats: Vec<DecimalFormatDecl> = modules
         .iter()
+        .flat_map(|m| &m.prolog)
         .filter_map(|d| match d {
             PrologDecl::DecimalFormat {
                 name, properties, ..
@@ -403,9 +409,18 @@ impl<'m> Lower<'m> {
             // A library's own default collation is not kept apart from
             // the main module's yet.
             PrologDecl::DefaultCollation { .. } if self.module != 0 => Ok(()),
-            // Lowered after the other declarations, by
-            // `context_item_decl`; module imports are lowered with the
-            // libraries.
+            // The prefix of an import is a namespace binding; the module
+            // itself is lowered with the libraries.
+            PrologDecl::ModuleImport {
+                prefix: Some(prefix),
+                uri,
+                ..
+            } => {
+                self.namespaces
+                    .push((Arc::from(prefix.as_str()), Arc::from(uri.trim())));
+                Ok(())
+            }
+            // Lowered after the other declarations, by `context_item_decl`.
             PrologDecl::ContextItem { .. } | PrologDecl::ModuleImport { .. } => Ok(()),
             PrologDecl::DefaultCollation { uri, span } => {
                 if urdr_collation::Collation::from_uri(uri).is_err() {
