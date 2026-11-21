@@ -34,7 +34,7 @@ use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_txn::{Database, Rebuild, Snapshot, Txn, VTree, prefix_end};
 
 use crate::path::{
-    IndexError, LIST_BYTES, PathId, PathIndex, Posting, Result, Step, corrupt, put_label,
+    IndexError, LIST_BYTES, PathId, PathIndex, Posting, Result, Step, corrupt, fits, put_label,
     put_varint, varint,
 };
 use crate::sort::Sorter;
@@ -358,7 +358,7 @@ fn decide(test: Test<'_>, folded_key: &[u8], flags: u8, exact: &[u8]) -> Option<
 
 /// The entries of `doc`, sorted by key: one per path and folded value
 /// (or per path, for wrapper markers), split when a list grows past
-/// [`LIST_BYTES`].
+/// [`LIST_BYTES`] or the next node would not fit in the entry ([`fits`]).
 async fn entries_of<F: Fs + Clone>(
     paths: &PathIndex<F>,
     doc: &StoredDocument,
@@ -425,12 +425,17 @@ async fn entries_of<F: Fs + Clone>(
     let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     let mut head_len = 0;
     let mut prev: &[u8] = &[];
+    let mut more = Vec::new();
     for (head, label, entry) in &nodes {
         let l = label.as_bytes();
+        more.clear();
+        put_label(prev, l, &mut more);
+        more.extend_from_slice(entry);
         match out.last_mut() {
-            Some((k, list)) if k[..head_len] == head[..] && list.len() < LIST_BYTES => {
-                put_label(prev, l, list);
-                list.extend_from_slice(entry);
+            Some((k, list))
+                if k[..head_len] == head[..] && list.len() < LIST_BYTES && fits(k, list, &more) =>
+            {
+                list.extend_from_slice(&more);
             }
             _ => {
                 let mut k = head.clone();
@@ -1201,6 +1206,7 @@ mod tests {
                     let got = entries_of(&paths, &doc).await.unwrap();
                     let mut flat = Vec::new();
                     for (key, list) in &got {
+                        assert!(list.len() <= VTree::max_value(key.len()), "document {i}");
                         let marker = key[4] == WRAPPER_MARKER;
                         let (head, first) = if marker {
                             let (_, rest) = take_doc(&key[5..]).unwrap();
@@ -1232,10 +1238,20 @@ mod tests {
         let mixed = "<r a='Á' b=''>  <w>\n <x>Vše</x> <!-- c --> <y z='1'/>\n</w>\
             <m>a<i>b</i>c<![CDATA[ d ]]></m><e/><t> </t><n><o>x</o>y</n>\
             <deep><d1><d2><d3>Hluboko</d3></d2> </d1></deep></r>";
+        // Long values with capitals, kept in full beside the folded key,
+        // that start the same: they share lists, which must still fit.
+        let long = "Floribus et lignis ".repeat(15);
+        let mut repeated = format!("<r>{}", "<d>".repeat(100));
+        for i in 0..40 {
+            repeated.push_str(&format!("<e a='{long}'>{long}{i}</e>"));
+        }
+        repeated.push_str(&"</d>".repeat(100));
+        repeated.push_str("</r>");
         check_entries(&[
             fixture("haller1_0001-0017.xml"),
             fixture("Sermo_de_die_iudicii.xml"),
             mixed.as_bytes().to_vec(),
+            repeated.into_bytes(),
         ]);
     }
 
