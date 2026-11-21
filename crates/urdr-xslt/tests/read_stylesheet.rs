@@ -213,3 +213,71 @@ fn forwards_compatible_mode_ignores_unknown_elements() {
         "XTSE0010"
     );
 }
+
+#[test]
+fn checks_across_declarations() {
+    let cases = [
+        // Two global variables with the same name and precedence.
+        (
+            r#"<xsl:variable name="v" select="1"/><xsl:variable name="v" select="2"/>"#,
+            "XTSE0630",
+        ),
+        // Two named templates with the same name.
+        (
+            r#"<xsl:template name="t"/><xsl:template name="t"/>"#,
+            "XTSE0660",
+        ),
+        // A call to a template that does not exist.
+        (
+            r#"<xsl:template name="main"><xsl:call-template name="nope"/></xsl:template>"#,
+            "XTSE0650",
+        ),
+        // A parameter the called template does not declare.
+        (
+            r#"<xsl:template name="main"><xsl:call-template name="t"><xsl:with-param name="p" select="1"/></xsl:call-template></xsl:template><xsl:template name="t"/>"#,
+            "XTSE0680",
+        ),
+        // An attribute set that is not declared.
+        (
+            r#"<xsl:template name="main"><xsl:element name="e" use-attribute-sets="none"/></xsl:template>"#,
+            "XTSE0710",
+        ),
+        // Attribute sets that use each other.
+        (
+            r#"<xsl:attribute-set name="a" use-attribute-sets="b"/><xsl:attribute-set name="b" use-attribute-sets="a"/>"#,
+            "XTSE0720",
+        ),
+        // A function name without a namespace.
+        (r#"<xsl:function name="f"/>"#, "XTSE0740"),
+        // Conflicting mode declarations.
+        (
+            r#"<xsl:mode on-no-match="fail"/><xsl:mode on-no-match="deep-copy"/>"#,
+            "XTSE0545",
+        ),
+        // xsl:break that is not last in its xsl:iterate.
+        (
+            r#"<xsl:template name="main"><xsl:iterate select="1 to 3"><xsl:break/><x/></xsl:iterate></xsl:template>"#,
+            "XTSE3120",
+        ),
+        // xsl:next-iteration outside xsl:iterate.
+        (
+            r#"<xsl:template name="main"><xsl:next-iteration/></xsl:template>"#,
+            "XTSE0010",
+        ),
+        // A template name in the XSLT namespace.
+        (r#"<xsl:template name="xsl:main"/>"#, "XTSE0080"),
+    ];
+    for (body, expected) in cases {
+        let text = format!(r#"<xsl:stylesheet {XSL} version="3.0">{body}</xsl:stylesheet>"#);
+        assert_eq!(code(&text), expected, "{body}");
+    }
+    // A higher precedence declaration overrides; xsl:initial-template is
+    // allowed; XSLT 1.0 ignores extra parameters.
+    read(&format!(
+        r#"<xsl:stylesheet {XSL} version="1.0">
+             <xsl:template name="xsl:initial-template"><xsl:call-template name="t"><xsl:with-param name="p" select="1"/></xsl:call-template></xsl:template>
+             <xsl:template name="t"/>
+           </xsl:stylesheet>"#
+    ))
+    .unwrap();
+}

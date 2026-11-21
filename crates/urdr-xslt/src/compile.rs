@@ -293,6 +293,11 @@ pub struct Stylesheet {
     pub settings: Arc<Settings>,
     /// Whether the principal module is a package (`xsl:package`).
     pub is_package: bool,
+    /// Whether modes must be declared with `xsl:mode` (`declared-modes`
+    /// of a package, `yes` by default).
+    pub declared_modes: bool,
+    /// Where the principal module's root element is.
+    pub root_pos: Pos,
 }
 
 impl Stylesheet {
@@ -317,6 +322,7 @@ pub fn read_stylesheet(text: &[u8], uri: &str, options: &CompileOptions<'_>) -> 
     };
     c.out.statics.values.clone_from(&options.static_params);
     c.principal(text, uri)?;
+    crate::analyze::check(&c.out)?;
     Ok(c.out)
 }
 
@@ -409,6 +415,79 @@ fn attribute_kind(element: &str, attr: &str) -> Kind {
         | ("evaluate", "base-uri" | "schema-aware") => Kind::Avt,
         _ => Kind::Text,
     }
+}
+
+/// The lexical form of an attribute read as plain text.
+#[derive(Clone, Copy)]
+enum TextSyntax {
+    Any,
+    /// An EQName.
+    Name,
+    /// A whitespace-separated list of EQNames.
+    Names,
+    /// A mode name or `#default`, `#unnamed` (and `#current`), or with
+    /// `list`, a list of them or `#all` (template rules).
+    Mode {
+        list: bool,
+    },
+    /// A single character.
+    Char,
+}
+
+fn text_syntax(element: &str, attr: &str) -> TextSyntax {
+    match (element, attr) {
+        (
+            "template" | "function" | "variable" | "param" | "with-param" | "key" | "attribute-set"
+            | "decimal-format" | "mode" | "accumulator" | "character-map" | "output"
+            | "call-template",
+            "name",
+        ) => TextSyntax::Name,
+        (_, "use-attribute-sets" | "use-character-maps") => TextSyntax::Names,
+        ("template", "mode") => TextSyntax::Mode { list: true },
+        ("apply-templates", "mode") => TextSyntax::Mode { list: false },
+        (
+            "decimal-format",
+            "decimal-separator" | "grouping-separator" | "percent" | "per-mille" | "zero-digit"
+            | "digit" | "pattern-separator" | "exponent-separator",
+        ) => TextSyntax::Char,
+        _ => TextSyntax::Any,
+    }
+}
+
+/// What is wrong with the value of an attribute that is fixed, either as
+/// plain text or as an attribute value template without expressions, for
+/// the attributes not covered by [`is_boolean`] and [`enumeration`].
+fn fixed_value_problem(element: &str, attr: &str, v: &str) -> Option<String> {
+    let ok = match (element, attr) {
+        ("message" | "assert", "terminate")
+        | ("sort" | "merge-key", "stable")
+        | (
+            "result-document",
+            "allow-duplicate-names"
+            | "byte-order-mark"
+            | "escape-uri-attributes"
+            | "include-content-type"
+            | "indent"
+            | "omit-xml-declaration"
+            | "undeclare-prefixes",
+        ) => parse_yes_no(v).is_some(),
+        ("sort" | "merge-key", "order") => matches!(v, "ascending" | "descending"),
+        ("sort" | "merge-key", "case-order") => matches!(v, "upper-first" | "lower-first"),
+        ("number", "start-at") => {
+            !v.is_empty()
+                && v.split_whitespace().all(|n| {
+                    let n = n.strip_prefix('-').unwrap_or(n);
+                    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+                })
+        }
+        ("output" | "result-document", "html-version") => {
+            let d = v.strip_prefix(['+', '-']).unwrap_or(v);
+            !d.is_empty() && d.parse::<f64>().is_ok() && !d.contains(['e', 'E', '+', '-'])
+        }
+        ("merge-source", "name") => crate::xpath::is_ncname(v),
+        _ => true,
+    };
+    (!ok).then(|| format!("{attr} cannot be '{v}'"))
 }
 
 /// Attributes whose value must be `yes` or `no` (or a synonym).
@@ -537,6 +616,9 @@ impl Compiler<'_, '_> {
         let settings = self.root_settings(&mut root)?;
         self.out.settings = Arc::clone(&settings);
         self.out.is_package = root.is_xsl("package");
+        self.out.declared_modes = self.out.is_package
+            && root.value("declared-modes").and_then(parse_yes_no) != Some(false);
+        self.out.root_pos = root.pos;
         self.loading.push(uri.to_owned());
         self.module(root, &settings, true)?;
         self.loading.pop();
@@ -1298,7 +1380,19 @@ impl Compiler<'_, '_> {
                 pos,
             ));
         }
-        let value = match self.attribute_value(kind, name, a, settings) {
+        if kind == Kind::Avt
+            && !a.value.contains(['{', '}'])
+            && let Some(problem) = fixed_value_problem(element, name, a.value.trim())
+        {
+            // A fixed attribute value template can be checked now.
+            return Err(self.at(err("XTSE0020", problem), pos));
+        }
+        if kind == Kind::Text
+            && let Some(problem) = fixed_value_problem(element, name, a.value.trim())
+        {
+            return Err(self.at(err("XTSE0020", problem), pos));
+        }
+        let value = match self.attribute_value(kind, element, name, a, settings) {
             Err(e) if settings.forwards_compatible() && matches!(kind, Kind::Expr | Kind::Avt) => {
                 Value::Deferred(e)
             }
@@ -1310,6 +1404,7 @@ impl Compiler<'_, '_> {
     fn attribute_value(
         &mut self,
         kind: Kind,
+        element: &str,
         name: &str,
         a: &tree::Attr,
         settings: &Settings,
@@ -1347,9 +1442,91 @@ impl Compiler<'_, '_> {
                         pos,
                     ));
                 }
+                self.check_text(element, name, a, settings)?;
                 Value::Text(a.value.trim().to_owned())
             }
         })
+    }
+
+    /// Checks the lexical form of an attribute read as plain text: names,
+    /// lists of names, modes and single characters (XTSE0020, XTSE0280).
+    fn check_text(
+        &self,
+        element: &str,
+        name: &str,
+        a: &tree::Attr,
+        settings: &Settings,
+    ) -> Result<()> {
+        let value = a.value.trim();
+        let qname = |v: &str| {
+            resolve_qname(v, &settings.names, None)
+                .map(|_| ())
+                .map_err(|e| self.at(e, a.pos))
+        };
+        match text_syntax(element, name) {
+            TextSyntax::Any => Ok(()),
+            TextSyntax::Name => qname(value),
+            TextSyntax::Names => value.split_whitespace().try_for_each(|n| {
+                resolve_qname(n, &settings.names, None)
+                    .map(|_| ())
+                    .map_err(|e| {
+                        // A bad attribute-set name is XTSE0710.
+                        let e = if name == "use-attribute-sets" && e.code() == "XTSE0020" {
+                            err("XTSE0710", e.message())
+                        } else {
+                            e
+                        };
+                        self.at(e, a.pos)
+                    })
+            }),
+            TextSyntax::Mode { list } => {
+                // Every error in the mode list of a template rule is
+                // XTSE0550; a bad single mode elsewhere is XTSE0020.
+                let code = if list { "XTSE0550" } else { "XTSE0020" };
+                let bad = |m: String| Err(self.at(err(code, m), a.pos));
+                let tokens: Vec<&str> = value.split_whitespace().collect();
+                if tokens.is_empty() || (!list && tokens.len() > 1) {
+                    return bad(format!("'{value}' is not a valid mode"));
+                }
+                let special: &[&str] = if list {
+                    &["#default", "#unnamed", "#all"]
+                } else {
+                    &["#default", "#unnamed", "#current"]
+                };
+                if list && tokens.contains(&"#all") && tokens.len() > 1 {
+                    return bad("#all cannot be combined with other modes".to_owned());
+                }
+                for (i, t) in tokens.iter().enumerate() {
+                    if tokens[..i].contains(t) {
+                        return bad(format!("mode {t} is listed twice"));
+                    }
+                    if !special.contains(t) {
+                        if let Err(e) = resolve_qname(t, &settings.names, None) {
+                            if e.code() == "XTSE0280" {
+                                return Err(self.at(e, a.pos));
+                            }
+                            return bad(format!("'{t}' is not a valid mode"));
+                        }
+                    }
+                }
+                Ok(())
+            }
+            TextSyntax::Char => {
+                // Not trimmed: a space is a valid separator.
+                let value = a.value.as_str();
+                if value.chars().count() == 1 {
+                    Ok(())
+                } else {
+                    Err(self.at(
+                        err(
+                            "XTSE0020",
+                            format!("{name} must be a single character, not '{value}'"),
+                        ),
+                        a.pos,
+                    ))
+                }
+            }
+        }
     }
 
     fn avt(&mut self, value: &str, pos: Pos, settings: &Settings) -> Result<Vec<AvtPart>> {

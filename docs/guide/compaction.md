@@ -29,8 +29,8 @@ does. Urdr does not compact on its own when idle, so pauses only happen
 when someone chose them.
 
 ```sh
-URDR_PASSWORD=... urdr compact --ca server.crt dict
-# compacted dict: 1204331 records, 137.4 MB -> 61.2 MB in 4.3 s
+URDR_PASSWORD=... urdr compact --ca server.crt library
+# compacted library: 1204331 records, 137.4 MB -> 61.2 MB in 4.3 s
 ```
 
 ## What to expect
