@@ -1,3 +1,0 @@
-- `urdr-qt3-runner`: run the QT3 suite on the Urdr query engine instead of the stub processor, with result comparisons done independently of the engine; baseline XQ31 7.4%, XP31 6.0% (P1-03).
-- `urdr-qt3-runner`: read `assert-xml` expected results as text, not re-escaped markup.
-- `scripts`: send the QT3 pass rate per area of the suite (language, functions, operators, serialization, applications) to the chart notebook (P1-03).

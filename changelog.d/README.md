@@ -11,4 +11,4 @@ Pull requests do not edit `CHANGELOG.md`. Each pull request adds one file here i
 
 CI runs `cargo xtask changelog-check origin/main` on every pull request. It fails if no fragment is added, if a fragment is not bullet text, or if `CHANGELOG.md` is edited.
 
-At release, the maintainer runs `cargo xtask changelog-release <version>`, which moves all fragments into a new section of `CHANGELOG.md` and deletes them.
+At release, the maintainer runs `cargo xtask changelog-release <version>`, which moves all fragments into a new section of `CHANGELOG.md` and deletes them. A pull request that deletes fragments this way needs no fragment of its own.

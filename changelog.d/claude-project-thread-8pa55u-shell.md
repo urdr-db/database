@@ -1,2 +1,0 @@
-- `urdr-client`: new Rust client for Ratatoskr: TLS 1.3, SCRAM-SHA-256-PLUS login, queries, databases, collections, documents in pieces, and users, roles and grants (P1-25, decision 53).
-- `urdr-shell`: `urdr shell` with history, completion, multi-line queries ended by `;`, backslash commands, indented XML and JSON, and one-shot mode for scripts (`-c`, `-f`, standard input) (P1-25, decisions 54 and 55).

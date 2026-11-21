@@ -56,6 +56,7 @@ mod compact;
 mod error;
 mod fulltext;
 mod import;
+mod index_list;
 mod keys;
 mod names;
 mod query;
@@ -77,6 +78,7 @@ pub const DEFAULT_CACHE_BYTES: u64 = 1 << 30;
 pub use bulk::{BULK_IMPORT_BYTES, Bulk};
 pub use fulltext::FullTextSpec;
 pub use import::{COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportOptions, ImportReport};
+pub use index_list::CollectionIndexes;
 pub use query::{
     CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest,
     SerializedItem, Value, parse_timezone,

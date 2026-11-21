@@ -1,4 +1,0 @@
-- `urdr-server`: handle the user-management messages (create and drop users and roles, set credentials, grant, revoke, list users and roles), so clients can manage access over the network (P1-21).
-- `@urdr/client`: `createUser`, `setPassword`, `createRole`, `addRole`, `grant`, `revoke`, `listUsers`, `listRoles` and the rest; new passwords are turned into SCRAM credentials in the client (P1-24, decision 50).
-- `urdr-security`: `ScramCredential::from_parts` builds a credential a client derived, refusing weak parameters (P1-21).
-- `spec/protocol`: say that new passwords are prepared as at login (UTF-8 bytes, no SASLprep yet) and that salts may be at most 1024 bytes.

@@ -23,6 +23,14 @@ Urdr has four kinds. Two are automatic and need no setup; two you declare.
 To see whether a query uses an index, ask for its plan: `\explain QUERY`
 in the shell (the HTTP API has no plan route yet).
 
+To see which indexes your collections have, run `\indexes DB` in the
+shell, or `\indexes DB COLLECTION` for one collection. It shows whether
+each keeps a value index, whether an import deferred it, and its
+full-text indexes with their definitions; Studio's index screen and the
+clients' `list_indexes` / `listIndexes` show the same (decision
+[`list-indexes`](../decisions/list-indexes.md)). Range indexes are not
+listed yet.
+
 ## Path index (always on)
 
 Urdr lists every distinct route from a document's root to an element or

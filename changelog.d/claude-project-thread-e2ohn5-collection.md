@@ -1,1 +1,0 @@
-- `urdr-compare`: Urdr now runs the path lookup across the whole dictionary with `fn:collection`, and fetches entries with `fn:doc` instead of a context document (P1-33, P1-34).

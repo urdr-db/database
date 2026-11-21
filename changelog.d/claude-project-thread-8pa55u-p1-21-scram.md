@@ -1,1 +1,0 @@
-- `urdr-security`: SCRAM-SHA-256 and SCRAM-SHA-256-PLUS login with `tls-exporter` channel binding, and the built-in `admin` user created from `URDR_ADMIN_PASSWORD` or a generated password (P1-21, slice 1).

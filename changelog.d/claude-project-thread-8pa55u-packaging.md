@@ -1,2 +1,0 @@
-- `urdr-server`: release builds of `urdr` for Linux (static, musl), macOS and Windows, and a Docker image on GHCR tested with the slice 1 scenario; a `v*` tag makes a draft GitHub release with them (P1-26, decision 73).
-- `@urdr/client`: ready for npm, with repository metadata, public access and a build before packing; the release attaches the package for publishing by hand (P1-26).

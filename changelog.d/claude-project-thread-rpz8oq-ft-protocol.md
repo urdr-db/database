@@ -1,2 +1,0 @@
-- `urdr-server`: protocol messages `CreateFullTextIndex` and `DropFullTextIndex` let clients declare and drop full-text indexes; the Rust and TypeScript clients send them (`create_fulltext_index`, `createFullTextIndex`), and a TypeScript scenario suite checks hits and snippets against a live server (FT-03).
-  `ft:snippet` makes runs of whitespace one space, and a full-text unit path may no longer hold an attribute step.
