@@ -35,9 +35,38 @@ impl Postings {
         }
     }
 
+    /// Postings with room for `units` units and `positions` positions, so
+    /// that filling them moves nothing.
+    pub(crate) fn with_capacity(units: usize, positions: usize) -> Self {
+        Self {
+            units: Vec::with_capacity(units),
+            lens: Vec::with_capacity(units),
+            ends: Vec::with_capacity(units),
+            positions: Vec::with_capacity(positions),
+            sorted: true,
+        }
+    }
+
     /// How many units.
     pub(crate) fn len(&self) -> usize {
         self.units.len()
+    }
+
+    /// Unit number `i` (in order).
+    pub(crate) fn unit(&self, i: usize) -> Option<UnitKey> {
+        self.units.get(i).copied()
+    }
+
+    /// The postings of the units that `keep` holds too.
+    pub(crate) fn within(&self, keep: &Postings) -> Postings {
+        let mut keep = Within::new(keep);
+        let mut out = Postings::new();
+        for (i, (unit, ps)) in self.iter().enumerate() {
+            if keep.has(unit) {
+                out.push(unit, self.words(i), ps);
+            }
+        }
+        out
     }
 
     /// Unit number `i` (in order) and its positions.
@@ -143,6 +172,52 @@ impl Postings {
         }
         let hi = (lo + step).min(rest.len());
         from + lo + rest[lo..hi].partition_point(|u| *u < unit)
+    }
+}
+
+/// Asks of units in increasing order whether some postings hold them,
+/// seeking forward through those postings from the last unit asked.
+pub(crate) struct Within<'a> {
+    keep: &'a Postings,
+    at: usize,
+    last: Option<UnitKey>,
+}
+
+impl<'a> Within<'a> {
+    pub(crate) fn new(keep: &'a Postings) -> Self {
+        Self {
+            keep,
+            at: 0,
+            last: None,
+        }
+    }
+
+    /// Seeks to the first unit at or after `unit`, from the start again
+    /// when `unit` comes before the last one asked.
+    fn seek(&mut self, unit: UnitKey) -> Option<UnitKey> {
+        if self.last.is_some_and(|l| unit < l) {
+            self.at = 0;
+        } else if let Some(here) = self.keep.unit(self.at)
+            && here >= unit
+        {
+            // Every unit before this one comes before the last one asked,
+            // so before `unit` too: most asks end here.
+            self.last = Some(unit);
+            return Some(here);
+        }
+        self.last = Some(unit);
+        self.at = self.keep.seek(self.at, unit);
+        self.keep.unit(self.at)
+    }
+
+    /// Whether the postings hold `unit`.
+    pub(crate) fn has(&mut self, unit: UnitKey) -> bool {
+        self.seek(unit) == Some(unit)
+    }
+
+    /// Whether the postings hold a unit in `from..=to`.
+    pub(crate) fn any_in(&mut self, from: UnitKey, to: UnitKey) -> bool {
+        self.seek(from).is_some_and(|u| u <= to)
     }
 }
 
@@ -311,6 +386,42 @@ mod tests {
                 got.insert(u, n);
             });
             proptest::prop_assert_eq!(got, want);
+        }
+    }
+
+    proptest::proptest! {
+        /// Postings within others hold exactly the units both hold, and
+        /// the asking order does not matter.
+        #[test]
+        fn postings_within_others_keep_the_units_both_hold(
+            a in adds(),
+            b in adds(),
+            asked in proptest::collection::vec((unit(), unit()), 0..20),
+        ) {
+            let make = |adds: &[(UnitKey, Vec<u32>)]| {
+                let mut p = Postings::new();
+                for (u, ps) in adds {
+                    p.push(*u, words_of(*u), ps);
+                }
+                p.finish()
+            };
+            let (a, b) = (make(&a), make(&b));
+            let (ma, mb) = (model(&a), model(&b));
+            let want: Model = ma.into_iter().filter(|(u, _)| mb.contains_key(u)).collect();
+            let got = a.within(&b);
+            proptest::prop_assert_eq!(model(&got), want);
+            for (i, u) in got.units.iter().enumerate() {
+                proptest::prop_assert_eq!(got.words(i), words_of(*u));
+            }
+            let mut within = Within::new(&b);
+            for (x, y) in asked {
+                let (from, to) = (x.min(y), x.max(y));
+                proptest::prop_assert_eq!(within.has(x), mb.contains_key(&x));
+                proptest::prop_assert_eq!(
+                    within.any_in(from, to),
+                    mb.range(from..=to).next().is_some()
+                );
+            }
         }
     }
 

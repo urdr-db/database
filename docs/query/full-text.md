@@ -131,9 +131,15 @@ finds `celum` written in Latin text. Words longer than 100 bytes
 Each word's postings are read into two flat lists, its units in order
 and all their positions, not into a list per unit: a common word such as
 Czech `a` is in close to a million units of the 1 GB dictionary. A phrase
-walks the units of its rarest word and seeks each other word's list
-forward to the same unit (a step that doubles, then a binary search), so
-a rare word next to a common one costs little more than the rare word.
+decodes its smallest word's records (fewest bytes) in full, and each
+other word's only for the units the word before it has: records holding
+none of them are skipped, and in the others the positions of units not
+wanted are stepped over without being decoded. It then walks the units
+of the last of those lists and seeks each other word's list forward to
+the same unit (a step that doubles, then a binary search). So a rare
+word next to a common one costs little more than the rare word, and two
+common words, such as `a i`, decode the second only where the first
+is.
 
 **Ranking.** Hits come best first by BM25, the usual ranking of search
 engines: a word counts more when it occurs more often in the unit (with
@@ -143,11 +149,16 @@ word search score 0 (decision `fulltext-stop-words`), and a phrase scores
 like a single rarer word. Ties keep document order. Each posting carries
 its unit's number of words (decision `fulltext-unit-lengths`), so the
 hits are ranked from the postings alone, and only the labels of the hits
-returned are read: `search` takes at most `limit`, and `search_best(n)`
-the best `n` with every hit that ties with the last of them, for a
-caller that breaks ties in its own order. The engine asks for the hits
-the query can use (its `limit`, or one more than the best few of
-decision `best-hits-first`), and for all of them otherwise.
+returned are read: `search` takes at most `limit`, `search_best(n)` the
+best `n` with every hit that ties with the last of them, and
+`search_best_by(n, rank)` the best `n` for a caller that puts documents
+in its own order, ties broken in that order: only hits of the documents
+`rank` places count, and only the labels of those `n` are read, however
+many hits tie with the last of them. The engine asks for the hits the query can
+use (its `limit`, or one more than the best few of decision
+`best-hits-first`), ranking documents by path as the evaluator gets
+them, and for all of them otherwise. A unit's label is found by reading
+its document's `ft.units` records a few at a time, up to the unit.
 
 **Snippets.** `snippet` cuts about `width` bytes of a unit's text around
 its first matching word, starting at a word, and marks every matching word
