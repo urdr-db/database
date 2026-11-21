@@ -29,11 +29,13 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  # Decides which jobs the change needs (scripts/ci-select.py, decision
-  # `ci-labels`): documentation-only changes skip every build and test job;
-  # the QT3 report, TypeScript client and cargo deny jobs run only when files
-  # they cover change, or when a `ci: qt3`, `ci: typescript`, `ci: deny` or
-  # `ci: everything` label asks for them. Pushes to main run everything.
+  # Decides which jobs the change needs (scripts/ci-select.py, decisions
+  # `ci-labels` and `ci-split`): the Rust jobs (lint, cross-check, test,
+  # MSRV) run only when something besides documentation, the TypeScript
+  # client, Studio and the Docker files changes; the QT3 report, TypeScript
+  # client and cargo deny jobs run only when files they cover change, or
+  # when a `ci: qt3`, `ci: typescript`, `ci: deny` or `ci: everything`
+  # label asks for them. Pushes to main run everything.
   # A skipped job counts as passed for branch protection, so required checks
   # still clear.
   changes:
@@ -41,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      code: ${{ steps.select.outputs.code }}
+      rust: ${{ steps.select.outputs.rust }}
       qt3: ${{ steps.select.outputs.qt3 }}
       typescript: ${{ steps.select.outputs.typescript }}
       deny: ${{ steps.select.outputs.deny }}
@@ -59,7 +61,7 @@ jobs:
   lint:
     name: Format, clippy, layers
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -95,7 +97,7 @@ jobs:
   cross-check:
     name: Clippy (${{ matrix.target }}, cross)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -119,7 +121,7 @@ jobs:
   test:
     name: Test (ubuntu-latest)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -201,7 +203,7 @@ jobs:
   msrv:
     name: Minimum supported Rust (1.88)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

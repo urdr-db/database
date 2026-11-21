@@ -5,6 +5,7 @@
 import { useEffect, useState } from "react";
 import type { Client } from "@urdr/client";
 import { Icon } from "../components/Icon";
+import { PAGES } from "../guides/content";
 import { onRequests, requests } from "../lib/requests";
 import { clearHistory, loadHistory, onHistory } from "../lib/storage";
 
@@ -17,12 +18,17 @@ export interface HomeProps {
   onBrowse(database?: string): void;
   onNewQuery(): void;
   onLogs(): void;
+  /** Opens the guides, at a page if one is given. */
+  onGuide(file?: string): void;
 }
 
 /** Recent queries shown on Home; the workbench lists all of them. */
 const RECENT = 5;
 /** Requests shown under Activity; Logs lists all of them. */
 const ACTIVITY = 4;
+
+/** Guide pages Home suggests, where they exist. */
+const SUGGESTED = ["getting-started.md", "first-database.md", "studio.md", "full-text.md"];
 
 function greeting(hour: number): string {
   if (hour < 5) return "Good evening";
@@ -34,7 +40,7 @@ function greeting(hour: number): string {
 /** A query that returns every document of a database. */
 export const databaseQuery = (database: string) => `collection("${database}")\n`;
 
-export function Home({ client, user, address, canCreateDatabase, onQuery, onBrowse, onNewQuery, onLogs }: HomeProps) {
+export function Home({ client, user, address, canCreateDatabase, onQuery, onBrowse, onNewQuery, onGuide, onLogs }: HomeProps) {
   const [log, setLog] = useState(requests);
   useEffect(() => onRequests(setLog), []);
   // Reading Home's own lists is not activity worth showing.
@@ -73,6 +79,9 @@ export function Home({ client, user, address, canCreateDatabase, onQuery, onBrow
           </button>
           <button type="button" className="btn" onClick={() => onBrowse()}>
             Browse data
+          </button>
+          <button type="button" className="btn" onClick={() => onGuide()}>
+            Read the guides
           </button>
         </span>
       </div>
@@ -151,6 +160,22 @@ export function Home({ client, user, address, canCreateDatabase, onQuery, onBrow
               {example}
             </button>
             <span className="sub">One document is <span className="mono">doc("database/path/file.xml")</span>. In Browse, a document's Query button opens it as the context.</span>
+          </section>
+          <section className="card" aria-label="Guides">
+            <div className="card-head">
+              <span className="label">Guides</span>
+            </div>
+            {SUGGESTED.flatMap((f) => {
+              const p = PAGES.get(f);
+              return p
+                ? [
+                    <button key={f} type="button" className="home-row guide" onClick={() => onGuide(f)}>
+                      <span className="name">{p.title}</span>
+                      <Icon name="chev" size={14} />
+                    </button>,
+                  ]
+                : [];
+            })}
           </section>
         </div>
       </div>

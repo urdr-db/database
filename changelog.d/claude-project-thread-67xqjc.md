@@ -1,0 +1,1 @@
+- CI: pull requests that change only the TypeScript client, Urðr Studio or the Docker files skip the Rust build, lint and test jobs (decision `ci-split`).

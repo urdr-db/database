@@ -8,8 +8,9 @@ import { loadPermissions, UNKNOWN, type Permissions } from "./lib/perms";
 import { Admin } from "./screens/Admin";
 import { Browse } from "./screens/Browse";
 import { Connect } from "./screens/Connect";
-import { Logs } from "./screens/Logs";
+import { Guides } from "./screens/Guides";
 import { Home } from "./screens/Home";
+import { Logs } from "./screens/Logs";
 import { Workbench, type OpenRequest } from "./screens/Workbench";
 
 const THEME_ICON = { system: "monitor", light: "sun", dark: "moon" } as const;
@@ -21,12 +22,16 @@ export function App() {
   const [connected, setConnected] = useState(true);
   const [status, setStatus] = useState("Ready");
   const [cursor, setCursor] = useState("Ln 1, Col 1");
-  const [page, setPage] = useState<"home" | "query" | "browse" | "admin" | "logs">("home");
+  const [page, setPage] = useState<"home" | "query" | "browse" | "admin" | "logs" | "guides">("home");
+  const [guide, setGuide] = useState<{ file: string; n: number }>();
+  // Guides keep their place once opened.
+  const [read, setRead] = useState(false);
   const [goto, setGoto] = useState<{ database: string; n: number }>();
   // The browser loads on its first visit and then keeps its place.
   const [browsed, setBrowsed] = useState(false);
   useEffect(() => {
     if (page === "browse") setBrowsed(true);
+    if (page === "guides") setRead(true);
   }, [page]);
   const reloadPermissions = () => {
     if (session) void loadPermissions(session.client).then(setPerms);
@@ -112,6 +117,9 @@ export function App() {
           <button type="button" className="item" aria-label="Logs" title="Logs" aria-current={page === "logs" ? "page" : undefined} onClick={() => setPage("logs")}>
             <Icon name="logs" size={18} />
           </button>
+          <button type="button" className="item" aria-label="Guides" title="Guides" aria-current={page === "guides" ? "page" : undefined} onClick={() => setPage("guides")}>
+            <Icon name="book" size={18} />
+          </button>
           <span className="bottom">{themeButton}</span>
         </nav>
         {page === "home" && (
@@ -124,6 +132,10 @@ export function App() {
               onQuery={(text) => openQuery(text, null)}
               onNewQuery={() => openQuery("", null)}
               onLogs={() => setPage("logs")}
+              onGuide={(file) => {
+                if (file) setGuide((g) => ({ file, n: (g?.n ?? 0) + 1 }));
+                setPage("guides");
+              }}
               onBrowse={(database) => {
                 if (database) setGoto((g) => ({ database, n: (g?.n ?? 0) + 1 }));
                 setPage("browse");
@@ -158,6 +170,11 @@ export function App() {
         {page === "logs" && (
           <div className="page">
             <Logs onQuery={openQuery} />
+          </div>
+        )}
+        {read && (
+          <div className="page" hidden={page !== "guides"}>
+            <Guides goto={guide} onQuery={openQuery} />
           </div>
         )}
         {page === "admin" && (
