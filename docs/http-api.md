@@ -108,7 +108,7 @@ The whole result is computed before the answer starts, under the server's memory
 
 ## Request log
 
-Every request for a route is written to the server's request log, beside the Ratatoskr requests (spec/protocol §4d, decision `server-log`): when it arrived, the user (or the name a failed HTTP Basic login gave), the client's address, the method and route, the database and path it named, a query's first 4 KB and its context document, the status, the error, how long it took and the items a query returned. It never holds a request or answer body, a password, a token or a variable's value. Requests for no route (`404`) or with a method the route does not take (`405`) are not logged. Users with `manage-users` read the log in Studio or with `\log` in the shell.
+Every request for a route is written to the server's request log, beside the Ratatoskr requests (spec/protocol §4d, decision `server-log`): when it arrived, the user (or the name a failed HTTP Basic login gave), the client's address, the method and route, the database and path it named, a query's first 4 KB and its context document, the status, the error, how long it took and the items a query returned. It never holds a request or answer body, a password, a token or a variable's value. Requests for no route (`404`) or with a method the route does not take (`405`) are not logged. Administrators read the log in Studio or with `\log` in the shell.
 
 ## Errors
 

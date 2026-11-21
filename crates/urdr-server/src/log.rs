@@ -10,9 +10,17 @@
 //! journal holds the requests still running; it writes each one to the
 //! log when the request's last frame is queued, so the log needs no help
 //! from the code that runs requests.
+//!
+//! When the server is configured with a log file, each entry is also
+//! appended to it, one JSON object per line in the protocol's JSON
+//! mapping, by a thread of its own so that no request waits on the disk.
 
 use std::collections::{HashMap, VecDeque};
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufWriter, Write as _};
 use std::net::IpAddr;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -32,6 +40,8 @@ pub const QUERY_BYTES: usize = 4096;
 pub struct ServerLog {
     keep: usize,
     inner: Mutex<Inner>,
+    /// Entries on their way to the log file, if there is one.
+    file: Option<Sender<ServerLogEntry>>,
 }
 
 #[derive(Debug, Default)]
@@ -52,7 +62,27 @@ impl ServerLog {
         Self {
             keep: keep.max(1),
             inner: Mutex::default(),
+            file: None,
         }
+    }
+
+    /// A log that keeps the newest `keep` entries and also appends every
+    /// entry to the file `path`, created if missing. The file is only
+    /// appended to, so it can be rotated by copying and truncating it.
+    ///
+    /// # Errors
+    /// The file cannot be opened for appending.
+    pub fn with_file(keep: usize, path: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        let (tx, rx) = mpsc::channel();
+        let shown = path.display().to_string();
+        std::thread::Builder::new()
+            .name("urdr-server-log".into())
+            .spawn(move || write_lines(file, &rx, &shown))?;
+        Ok(Self {
+            file: Some(tx),
+            ..Self::new(keep)
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -66,6 +96,11 @@ impl ServerLog {
         let mut inner = self.lock();
         inner.last_id += 1;
         entry.id = inner.last_id;
+        if let Some(file) = &self.file {
+            // Sent under the lock, so the file keeps the log's order. If
+            // the writer thread is gone, the entry stays in memory only.
+            let _ = file.send(entry.clone());
+        }
         inner.entries.push_back(entry);
         while inner.entries.len() > self.keep {
             inner.entries.pop_front();
@@ -85,6 +120,34 @@ impl ServerLog {
         };
         (newer.skip(skip).cloned().collect(), inner.last_id)
     }
+}
+
+/// Appends the entries that arrive on `rx` to `file`, one JSON object per
+/// line, until the log is dropped. A failure to write is reported once on
+/// standard error, and again only after a write has succeeded.
+fn write_lines(file: File, rx: &Receiver<ServerLogEntry>, path: &str) {
+    let mut out = BufWriter::new(file);
+    let mut failing = false;
+    while let Ok(first) = rx.recv() {
+        let mut result = line(&mut out, &first);
+        // Write whatever else is waiting, then flush once.
+        while let Ok(entry) = rx.try_recv() {
+            result = result.and_then(|()| line(&mut out, &entry));
+        }
+        match result.and_then(|()| out.flush()) {
+            Ok(()) => failing = false,
+            Err(e) if !failing => {
+                eprintln!("server log: cannot write {path}: {e}");
+                failing = true;
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+fn line(out: &mut impl io::Write, entry: &ServerLogEntry) -> io::Result<()> {
+    serde_json::to_writer(&mut *out, entry)?;
+    out.write_all(b"\n")
 }
 
 /// Milliseconds since the Unix epoch, now.
@@ -600,6 +663,29 @@ mod tests {
         assert_eq!(error.local_name, "PERM0001");
         assert_eq!(all[1].outcome, ServerLogOutcome::Disconnected as i32);
         assert_eq!(all[1].http_status, 0);
+    }
+
+    #[test]
+    fn entries_are_also_appended_to_the_file() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let path = dir.path().join("requests.jsonl");
+        std::fs::write(&path, "an older line\n").expect("written");
+        let log = ServerLog::with_file(KEEP, &path).expect("the file opens");
+        log.push(entry("ada"));
+        log.push(entry("bea"));
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let lines = loop {
+            let text = std::fs::read_to_string(&path).expect("readable");
+            if text.lines().count() == 3 || Instant::now() > deadline {
+                break text;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let lines: Vec<&str> = lines.lines().collect();
+        assert_eq!(lines[0], "an older line");
+        let second: ServerLogEntry = serde_json::from_str(lines[2]).expect("an entry");
+        assert_eq!((second.id, second.user.as_str()), (2, "bea"));
+        assert!(lines[1].contains(r#""user":"ada""#), "{}", lines[1]);
     }
 
     #[test]

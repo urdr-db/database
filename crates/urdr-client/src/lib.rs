@@ -644,7 +644,7 @@ impl Client {
     /// them (0: every entry the server keeps), the newest, in id order;
     /// and the id of the newest entry the server has, which is lower than
     /// `after` once the server has restarted (decision `server-log`).
-    /// Needs `manage-users`.
+    /// Only administrators may read it.
     pub async fn read_server_log(
         &mut self,
         after: u64,

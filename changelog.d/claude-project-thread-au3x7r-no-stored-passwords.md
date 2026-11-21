@@ -1,1 +1,0 @@
-- `clients/studio`: Studio no longer saves passwords in the browser's local storage, where they were plain text, and deletes any that 0.1.0 saved. The browser's password manager can remember them instead (ST-03).

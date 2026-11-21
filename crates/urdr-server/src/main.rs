@@ -18,6 +18,7 @@ use urdr_http_api::Api;
 use urdr_security::users::ADMIN_PASSWORD_ENV;
 use urdr_server::config::{self, Overrides, parse_size};
 use urdr_server::datadir::{self, InitOptions};
+use urdr_server::log::ServerLog;
 use urdr_server::web::{Studio, Web};
 use urdr_server::{Limits, Server, Shared, tls};
 
@@ -113,6 +114,12 @@ enum Command {
         /// By default only pages the server itself serves may.
         #[arg(long = "allow-origin", value_name = "ORIGIN")]
         allow_origins: Vec<String>,
+        /// Also append every login and request the server logs to this
+        /// file, one JSON object per line. The server keeps its newest
+        /// 10,000 in memory either way; administrators read them with
+        /// ReadServerLog, as Studio's Logs page does.
+        #[arg(long, value_name = "FILE")]
+        log_file: Option<PathBuf>,
     },
     /// Connect to a server and run queries and commands.
     ///
@@ -212,6 +219,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             timezone,
             studio,
             allow_origins,
+            log_file,
         } => {
             let loaded = datadir::load(&data_dir)?;
             let settings = config::load(
@@ -230,6 +238,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     programs: allow_programs,
                     studio,
                     origins: allow_origins,
+                    log_file,
                 },
             )?;
             let studio = settings
@@ -265,10 +274,18 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             })
             .with_implicit_timezone(settings.timezone)?;
             let limits = Limits::default();
+            // One request log for Ratatoskr sessions and the HTTP API.
+            let log = std::sync::Arc::new(match &settings.log_file {
+                Some(file) => ServerLog::with_file(urdr_server::log::KEEP, file).map_err(|e| {
+                    urdr_server::ServerError::Io(format!(
+                        "cannot open the log file {}: {e}",
+                        file.display()
+                    ))
+                })?,
+                None => ServerLog::default(),
+            });
             // The HTTP API takes request bodies up to the size of a stored
             // document (decision 75).
-            // One request log for Ratatoskr sessions and the HTTP API.
-            let log = std::sync::Arc::new(urdr_server::log::ServerLog::default());
             let http = Api::new(
                 engine.clone(),
                 loaded.users.clone(),
@@ -307,6 +324,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("configuration: {}", file.display());
                 }
                 eprintln!("sandbox: {sandbox_summary}");
+                if let Some(file) = &settings.log_file {
+                    eprintln!("server log: also written to {}", file.display());
+                }
                 if let Some(dir) = &settings.studio {
                     eprintln!("studio: {} served under /studio/", dir.display());
                 }

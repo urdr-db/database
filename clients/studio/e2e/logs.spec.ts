@@ -1,7 +1,7 @@
 // Studio's own request log (Studio 0.1.1): every request with how it
 // ended, the failed ones on their own, a query opened again from the log,
-// and the latest on Home. Then the server's own log, which a user who may
-// manage users reads beside it.
+// and the latest on Home. Then the server's own log, which administrators
+// read beside it.
 import { expect, test, type Page } from "@playwright/test";
 import { PASSWORD } from "./server";
 
@@ -63,7 +63,7 @@ test("logs every request Studio sends, and how it ended", async ({ page }) => {
   await expect(page.getByText("Requests Studio sends appear here.")).toBeVisible();
 });
 
-test("shows the server's own log to a user who may manage users", async ({ page }) => {
+test("shows the server's own log to administrators", async ({ page }) => {
   await login(page);
   await run(page, "count((1 to 5)[. > 2])");
   await expect(page.locator(".result pre")).toHaveText("3");

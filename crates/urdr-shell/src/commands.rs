@@ -88,7 +88,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "log",
         "[N | all]",
-        "show the server's newest N requests (20 by default); needs manage-users",
+        "show the server's newest N requests (20 by default); admins only",
     ),
     ("whoami", "", "show your user, roles and grants"),
     ("users", "", "list users with their roles and own grants"),

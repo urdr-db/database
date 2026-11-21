@@ -432,3 +432,37 @@ fn log_shows_the_servers_requests() {
     let o = shell(&data, live.port, &["-c", r"\log 0"], None);
     assert!(String::from_utf8_lossy(&o.stderr).contains(r"usage: \log [N | all]"));
 }
+
+#[test]
+fn only_administrators_read_the_log() {
+    let (_dir, data) = init();
+    let live = serve(&data);
+    let o = shell(
+        &data,
+        live.port,
+        &[
+            "-c",
+            r"\create-user ada",
+            "-c",
+            r"\grant manage-users to user ada",
+        ],
+        None,
+    );
+    stdout(&o);
+    // Even with manage-users, a user without the admin role is refused.
+    let o = Command::new(BIN)
+        .arg("shell")
+        .args(["--host", &format!("localhost:{}", live.port)])
+        .arg("--ca")
+        .arg(data.join("tls").join("server.crt"))
+        .args(["-u", "ada", "-c", r"\log"])
+        .env("URDR_PASSWORD", "ada's long password")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("urdr:PERM0001") && err.contains("needs the admin role"),
+        "{err}"
+    );
+}

@@ -2086,8 +2086,9 @@ export const PrivilegesSchema: GenMessage<Privileges> = /*@__PURE__*/
 /**
  * Asks for the log's entries newer than `after`: at most `limit` of them,
  * the newest, in id order. `after` 0 and `limit` 0 ask for every entry the
- * server keeps. Needs MANAGE_USERS. Answered with one or more ServerLog
- * frames, then ResourceDone; or Error: urdr:PERM0001 without MANAGE_USERS.
+ * server keeps. Only administrators may read it: the built-in "admin" user
+ * and users with the "admin" role. Answered with one or more ServerLog
+ * frames, then ResourceDone; or Error: urdr:PERM0001 for anyone else.
  *
  * @generated from message urdr.ratatoskr.v1.ReadServerLog
  */

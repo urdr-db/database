@@ -147,6 +147,17 @@ lists those calls for the host. How names map to stored documents is in
 [`../guide/collections.md`](../guide/collections.md) (decision
 `collection-uris`).
 
+To know which documents a collection holds, the engine lists them in the
+catalog. Each database keeps those lists from query to query, so a lookup
+in a collection of thousands of documents does not list them all each
+time. A list is kept with the commit timestamp of the snapshot it was read
+in and is dropped once a commit makes a newer snapshot: snapshots with the
+same timestamp see the same documents, so every query still sees exactly
+what its snapshot holds. A user who may read fewer sub-collections gets a
+list of their own. Whether a collection's value index may be used is read
+with each query, because building a deferred index changes it without a
+commit.
+
 The evaluator itself knows nothing of storage: `fn:doc`,
 `fn:doc-available`, `fn:collection` and `fn:uri-collection` ask the
 `AvailableDocuments` the host put in the dynamic context, which answers

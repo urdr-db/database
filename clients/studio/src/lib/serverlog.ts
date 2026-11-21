@@ -1,6 +1,6 @@
 // The server's own request log (decision `server-log`), read with
-// `readServerLog` and shown on the Logs page beside Studio's own. Only a
-// user with `manage-users` may read it. Reading it is not logged, by the
+// `readServerLog` and shown on the Logs page beside Studio's own. Only
+// administrators may read it. Reading it is not logged, by the
 // server or by Studio, so the page can poll.
 import { useEffect, useRef, useState } from "react";
 import type { Client, ServerLogEntry } from "@urdr/client";

@@ -279,6 +279,90 @@ fn indexed_lookups_read_only_the_documents_with_hits() {
     );
 }
 
+/// The engine keeps each collection's list of documents between queries:
+/// a document stored, replaced or deleted since the last query is seen by
+/// the next, and a user who may read fewer sub-collections gets a list of
+/// their own.
+#[test]
+fn queries_see_documents_changed_since_the_last_query() {
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    let lookup = "collection('dict/dict')//entry[@search = 'auto'] ! base-uri(.)";
+    let uris = "uri-collection('dict/dict')";
+    assert_eq!(
+        run(&a, lookup).unwrap(),
+        ["/dict/dict/a.xml", "/dict/dict/extra/x.xml"]
+    );
+    assert_eq!(run(&a, uris).unwrap().len(), 4);
+    a.store_document(
+        "dict",
+        "dict/d.xml",
+        StoreMode::Create,
+        b"<dict><entry search='auto'/></dict>".to_vec(),
+    )
+    .unwrap();
+    assert_eq!(
+        run(&a, lookup).unwrap(),
+        [
+            "/dict/dict/a.xml",
+            "/dict/dict/d.xml",
+            "/dict/dict/extra/x.xml"
+        ]
+    );
+    assert_eq!(run(&a, uris).unwrap().len(), 5);
+    a.delete_document("dict", "dict/a.xml").unwrap();
+    assert_eq!(
+        run(&a, lookup).unwrap(),
+        ["/dict/dict/d.xml", "/dict/dict/extra/x.xml"]
+    );
+    assert_eq!(
+        run(&a, uris).unwrap(),
+        [
+            "/dict/dict/b.xml",
+            "/dict/dict/c.xml",
+            "/dict/dict/d.xml",
+            "/dict/dict/extra/x.xml"
+        ]
+    );
+    a.store_document(
+        "dict",
+        "dict/d.xml",
+        StoreMode::Replace,
+        b"<dict><entry search='bratr'/></dict>".to_vec(),
+    )
+    .unwrap();
+    assert_eq!(run(&a, lookup).unwrap(), ["/dict/dict/extra/x.xml"]);
+    a.drop_collection("dict", "dict/extra").unwrap();
+    assert!(run(&a, lookup).unwrap().is_empty());
+    assert_eq!(run(&a, uris).unwrap().len(), 3);
+
+    // The same collection, listed for a user who may read less.
+    assert_eq!(one(&a, "count(collection('dict'))"), "4");
+    a.create_user("u", PASSWORD).unwrap();
+    a.create_role("r").unwrap();
+    a.add_role("u", "r").unwrap();
+    a.grant(
+        "r",
+        Grant::Collection {
+            database: "dict".into(),
+            collection: "other".into(),
+            privilege: Privilege::Read,
+        },
+    )
+    .unwrap();
+    let u = engine.session("u");
+    assert_eq!(one(&u, "count(collection('dict'))"), "1");
+    assert_eq!(
+        run(
+            &u,
+            "collection('dict')//entry[@search = 'auto'] ! base-uri(.)"
+        )
+        .unwrap(),
+        ["/dict/other/o.xml"]
+    );
+    assert_eq!(one(&a, "count(collection('dict'))"), "4");
+}
+
 #[test]
 fn explain_shows_scans_over_collections() {
     let (_dir, engine) = setup(QueryLimits::default());

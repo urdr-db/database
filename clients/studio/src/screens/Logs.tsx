@@ -1,6 +1,6 @@
 // Logs: the requests Studio sent to the server since the page opened, with
-// how long each took and how it ended (lib/requests.ts); and, for a user
-// who may manage users, the server's own log of every session's requests
+// how long each took and how it ended (lib/requests.ts); and, for an
+// administrator, the server's own log of every session's requests
 // (lib/serverlog.ts).
 import { useEffect, useState } from "react";
 import type { Client, DocumentRef } from "@urdr/client";
@@ -11,7 +11,7 @@ import { SERVER_KEEP, useServerLog, type ServerRow } from "../lib/serverlog";
 
 export interface LogsProps {
   client: Client;
-  /** Whether the user may read the server's log (`manage-users`). */
+  /** Whether the user may read the server's log: administrators only. */
   canReadServer: boolean;
   onQuery(text: string, context: DocumentRef | null): void;
 }

@@ -1,2 +1,0 @@
-- `urdr-collation`: `alternate=blanked` ignores spaces and punctuation at every level, and numeric UCA collations report that they cannot match parts of strings, so `fn:contains` and its relatives raise `FOCH0004` with them (P1-05).
-- `urdr-qt3-runner`: offers the `infoset-dtd`, `simple-uca-fallback`, `advanced-uca-fallback`, `non_unicode_codepoint_collation` and `non_empty_sequence_collection` features; an environment collection with `uri=""` is the default collection (P1-05).
