@@ -3,6 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use crate::annotation::{SchemaTypeId, TypeAnnotation};
 use crate::datetime::{DateTime, Duration};
 use crate::error::{XdmError, XdmResult};
 use crate::numeric::{Decimal, Integer};
@@ -224,9 +225,15 @@ impl Payload {
 /// `PartialEq` is representation equality: same type annotation and same payload,
 /// with NaN equal to NaN and `-0` distinct from `+0` for floating-point values.
 /// It is not any of the XPath comparison operators.
+///
+/// A value validated against a schema-defined atomic type also links to that
+/// type ([`AtomicValue::schema_type`], decision `user-type-values`);
+/// [`AtomicValue::type_annotation`] still gives its nearest built-in type,
+/// which decides how it compares, sorts and casts.
 #[derive(Debug, Clone)]
 pub struct AtomicValue {
     ty: AtomicType,
+    schema_type: Option<SchemaTypeId>,
     payload: Payload,
 }
 
@@ -239,13 +246,18 @@ impl AtomicValue {
                 format!("a {:?} value cannot be annotated as {ty}", payload.kind()),
             ));
         }
-        Ok(Self { ty, payload })
+        Ok(Self {
+            ty,
+            schema_type: None,
+            payload,
+        })
     }
 
     /// An `xs:string`.
     pub fn string(value: impl Into<Arc<str>>) -> Self {
         Self {
             ty: AtomicType::String,
+            schema_type: None,
             payload: Payload::String(value.into()),
         }
     }
@@ -254,6 +266,7 @@ impl AtomicValue {
     pub fn untyped(value: impl Into<Arc<str>>) -> Self {
         Self {
             ty: AtomicType::UntypedAtomic,
+            schema_type: None,
             payload: Payload::String(value.into()),
         }
     }
@@ -262,6 +275,7 @@ impl AtomicValue {
     pub fn any_uri(value: impl Into<Arc<str>>) -> Self {
         Self {
             ty: AtomicType::AnyUri,
+            schema_type: None,
             payload: Payload::String(value.into()),
         }
     }
@@ -270,6 +284,7 @@ impl AtomicValue {
     pub fn boolean(value: bool) -> Self {
         Self {
             ty: AtomicType::Boolean,
+            schema_type: None,
             payload: Payload::Boolean(value),
         }
     }
@@ -278,6 +293,7 @@ impl AtomicValue {
     pub fn integer(value: impl Into<Integer>) -> Self {
         Self {
             ty: AtomicType::Integer,
+            schema_type: None,
             payload: Payload::Integer(value.into()),
         }
     }
@@ -286,6 +302,7 @@ impl AtomicValue {
     pub fn decimal(value: Decimal) -> Self {
         Self {
             ty: AtomicType::Decimal,
+            schema_type: None,
             payload: Payload::Decimal(value),
         }
     }
@@ -294,6 +311,7 @@ impl AtomicValue {
     pub fn float(value: f32) -> Self {
         Self {
             ty: AtomicType::Float,
+            schema_type: None,
             payload: Payload::Float(value),
         }
     }
@@ -302,6 +320,7 @@ impl AtomicValue {
     pub fn double(value: f64) -> Self {
         Self {
             ty: AtomicType::Double,
+            schema_type: None,
             payload: Payload::Double(value),
         }
     }
@@ -310,13 +329,42 @@ impl AtomicValue {
     pub fn qname(value: QName) -> Self {
         Self {
             ty: AtomicType::QName,
+            schema_type: None,
             payload: Payload::QName(value),
         }
     }
 
-    /// The type annotation.
+    /// The type annotation: the nearest built-in type of the value's type.
     pub fn type_annotation(&self) -> AtomicType {
         self.ty
+    }
+
+    /// The schema-defined type the value was validated against, if any.
+    pub fn schema_type(&self) -> Option<SchemaTypeId> {
+        self.schema_type
+    }
+
+    /// The value's type: its schema-defined type, or its built-in type.
+    pub fn annotation(&self) -> TypeAnnotation {
+        match self.schema_type {
+            Some(t) => t.annotation(),
+            None => TypeAnnotation::Atomic(self.ty),
+        }
+    }
+
+    /// The same value as a value of the schema-defined type `t`, which must
+    /// be derived from the value's built-in type (the caller checks).
+    #[must_use]
+    pub fn with_schema_type(mut self, t: SchemaTypeId) -> Self {
+        self.schema_type = Some(t);
+        self
+    }
+
+    /// The same value without its schema-defined type.
+    #[must_use]
+    pub fn without_schema_type(mut self) -> Self {
+        self.schema_type = None;
+        self
     }
 
     /// The payload.
@@ -343,7 +391,7 @@ impl AtomicValue {
 
 impl PartialEq for AtomicValue {
     fn eq(&self, other: &Self) -> bool {
-        if self.ty != other.ty {
+        if self.ty != other.ty || self.schema_type != other.schema_type {
             return false;
         }
         match (&self.payload, &other.payload) {
