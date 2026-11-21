@@ -298,3 +298,27 @@ test("backs up, restores under a new name and deletes backups", async () => {
     (e: unknown) => e instanceof UrdrError && e.code === "urdr:RES0001",
   );
 });
+
+test("reads the server log", async () => {
+  const before = await db.readServerLog();
+  await db.createDatabase("logbook");
+  await assert.rejects(db.dropDatabase("no-such-database"));
+  const { entries, lastId } = await db.readServerLog(before.lastId);
+  assert.deepEqual(
+    entries.map((e) => [e.request, e.database, e.outcome, e.code]),
+    [
+      ["CreateDatabase", "logbook", "ok", undefined],
+      ["DropDatabase", "no-such-database", "error", "urdr:RES0001"],
+    ],
+  );
+  assert.equal(lastId, entries[1]!.id);
+  assert.equal(entries[0]!.user, "admin");
+  assert.ok(Math.abs(entries[0]!.started.getTime() - Date.now()) < 60_000);
+  // Reading the log is not logged, and the first entry is this client's login.
+  assert.deepEqual((await db.readServerLog(lastId)).entries, []);
+  const first = (await db.readServerLog(0, 1_000_000)).entries[0]!;
+  assert.equal(first.request, "Login");
+  assert.equal(first.outcome, "ok");
+  const newest = await db.readServerLog(0, 1);
+  assert.deepEqual(newest.entries.map((e) => e.id), [lastId]);
+});

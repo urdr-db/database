@@ -1,6 +1,7 @@
 // Studio's own request log (Studio 0.1.1): every request with how it
 // ended, the failed ones on their own, a query opened again from the log,
-// and the latest on Home.
+// and the latest on Home. Then the server's own log, which administrators
+// read beside it.
 import { expect, test, type Page } from "@playwright/test";
 import { PASSWORD } from "./server";
 
@@ -60,4 +61,33 @@ test("logs every request Studio sends, and how it ended", async ({ page }) => {
   await activity.getByRole("button", { name: "Open logs" }).click();
   await page.getByRole("button", { name: "Clear" }).click();
   await expect(page.getByText("Requests Studio sends appear here.")).toBeVisible();
+});
+
+test("shows the server's own log to administrators", async ({ page }) => {
+  await login(page);
+  await run(page, "count((1 to 5)[. > 2])");
+  await expect(page.locator(".result pre")).toHaveText("3");
+
+  await rail(page, "Logs").click();
+  await page.getByRole("radio", { name: "Server" }).click();
+  await expect(page.getByText(/kept by the server/)).toBeVisible();
+  const rows = page.getByRole("table").getByRole("row");
+  const query = rows.filter({ hasText: "count((1 to 5)[. > 2])" });
+  await expect(query).toContainText("admin");
+  await expect(query).toContainText("Run query");
+  await expect(query).toContainText("1 item");
+  await expect(rows.filter({ hasText: "Log in" }).first()).toContainText(/from (127\.0\.0\.1|::1)/);
+
+  // New requests show up while the page is open.
+  await rail(page, "Query").click();
+  await run(page, "2 *");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await rail(page, "Logs").click();
+  await page.getByRole("radio", { name: "Server" }).click();
+  await expect(rows.filter({ hasText: "2 *" })).toContainText("XPST0003", { timeout: 10_000 });
+
+  // A logged query opens again from the server's log too.
+  await query.click({ button: "right" });
+  await page.getByRole("menu").getByRole("menuitem", { name: "Open in a new query" }).click();
+  await expect(page.getByRole("textbox", { name: "Query" })).toHaveText("count((1 to 5)[. > 2])");
 });

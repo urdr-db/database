@@ -8,8 +8,9 @@
 //! instead of making the server buffer without limit (back-pressure).
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
@@ -20,11 +21,12 @@ use urdr_protocol::{
     DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message, PROTOCOL_VERSION,
     ProtocolError,
 };
-use urdr_security::access::AccessControl;
+use urdr_security::access::{ADMIN_ROLE, AccessControl};
 use urdr_security::scram::{self, ChannelBinding, SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramServer};
 
 use crate::admin;
 use crate::backend::Backend;
+use crate::log::{Journal, Login, ServerLog};
 
 /// Server limits that apply to every connection.
 #[derive(Clone, Debug)]
@@ -69,6 +71,8 @@ pub struct Shared<B> {
     /// What browsers may do: the origins that may open a WebSocket, and
     /// Studio's files if the server serves them.
     pub web: crate::web::Web,
+    /// The request log that `ReadServerLog` reads (spec/protocol §4d).
+    pub log: Arc<ServerLog>,
 }
 
 impl<B> std::fmt::Debug for Shared<B> {
@@ -203,23 +207,42 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
     }
 }
 
-/// Sends frames to the writer task.
+/// Sends frames to the writer task, and writes each request to the
+/// server log as its last frame goes out.
 #[derive(Clone)]
 struct Outbox {
     tx: mpsc::Sender<Frame>,
+    /// The session's journal, from login on.
+    journal: Arc<OnceLock<Journal>>,
 }
 
 impl Outbox {
     /// Queues a frame; false if the connection is gone.
     async fn send(&self, request_id: u32, message: Message) -> bool {
+        self.note(request_id, &message);
         self.tx.send(Frame::new(request_id, message)).await.is_ok()
     }
 
     /// Like [`Outbox::send`], from a blocking thread.
     fn blocking_send(&self, request_id: u32, message: Message) -> bool {
+        self.note(request_id, &message);
         self.tx
             .blocking_send(Frame::new(request_id, message))
             .is_ok()
+    }
+
+    /// Like [`Outbox::send`], for a frame that ends no logged request: the
+    /// answer to a request id already in use.
+    async fn send_unlogged(&self, request_id: u32, message: Message) -> bool {
+        self.tx.send(Frame::new(request_id, message)).await.is_ok()
+    }
+
+    fn note(&self, request_id: u32, message: &Message) {
+        if request_id != 0
+            && let Some(journal) = self.journal.get()
+        {
+            journal.sent(request_id, message);
+        }
     }
 }
 
@@ -277,16 +300,21 @@ fn lock(requests: &Requests) -> std::sync::MutexGuard<'_, HashMap<u32, InFlight>
 /// Serves one connection until it closes.
 ///
 /// `binding` is the TLS channel binding of the connection, or
-/// [`ChannelBinding::None`] when there is none (plaintext or WebSocket).
-pub async fn serve_connection<S, B>(stream: S, binding: ChannelBinding, shared: Arc<Shared<B>>)
-where
+/// [`ChannelBinding::None`] when there is none (plaintext or WebSocket);
+/// `peer` is the client's address, for the server log.
+pub async fn serve_connection<S, B>(
+    stream: S,
+    binding: ChannelBinding,
+    peer: Option<IpAddr>,
+    shared: Arc<Shared<B>>,
+) where
     S: AsyncRead + AsyncWrite + Send + 'static,
     B: Backend,
 {
     // Pinned, so the halves can be joined again to linger.
     let (read_half, write_half) = tokio::io::split(Box::pin(stream));
     if let Some((read_half, write_half)) =
-        serve_halves(read_half, write_half, binding, shared).await
+        serve_halves(read_half, write_half, binding, peer, shared).await
         && read_half.is_pair_of(&write_half)
     {
         linger(&mut read_half.unsplit(write_half)).await;
@@ -335,6 +363,7 @@ pub(crate) async fn serve_halves<R, W, B>(
     read_half: R,
     write_half: W,
     binding: ChannelBinding,
+    peer: Option<IpAddr>,
     shared: Arc<Shared<B>>,
 ) -> Option<(R, W)>
 where
@@ -345,14 +374,26 @@ where
     let peer_max = Arc::new(AtomicU32::new(HANDSHAKE_MAX_FRAME_SIZE));
     let (tx, rx) = mpsc::channel(shared.limits.write_queue.max(1));
     let writer = tokio::spawn(write_frames(write_half, rx, Arc::clone(&peer_max)));
-    let out = Outbox { tx };
+    let out = Outbox {
+        tx,
+        journal: Arc::default(),
+    };
     let mut reader = FrameReader {
         inner: read_half,
         buf: Vec::new(),
     };
     let requests: Requests = Arc::default();
 
-    let result = run(&mut reader, &out, &binding, &shared, &peer_max, &requests).await;
+    let result = run(
+        &mut reader,
+        &out,
+        &binding,
+        peer,
+        &shared,
+        &peer_max,
+        &requests,
+    )
+    .await;
     if let Err(fatal) = result {
         out.send(0, Message::Error(*fatal.error)).await;
         out.send(
@@ -367,6 +408,9 @@ where
     for r in lock(&requests).values() {
         r.cancel.cancel();
     }
+    if let Some(journal) = out.journal.get() {
+        journal.close();
+    }
     drop(out);
     let write_half = writer.await.ok()?;
     Some((reader.inner, write_half))
@@ -376,24 +420,31 @@ async fn run<R: AsyncRead + Unpin, B: Backend>(
     reader: &mut FrameReader<R>,
     out: &Outbox,
     binding: &ChannelBinding,
+    peer: Option<IpAddr>,
     shared: &Arc<Shared<B>>,
     peer_max: &Arc<AtomicU32>,
     requests: &Requests,
 ) -> Result<(), Fatal> {
-    let handshake = handshake(reader, out, binding, shared, peer_max);
-    let user = match tokio::time::timeout(shared.limits.handshake_timeout, handshake).await {
-        Ok(Ok(Some(user))) => user,
-        Ok(Ok(None)) => return Ok(()),
-        Ok(Err(fatal)) => return Err(fatal),
-        Err(_) => {
-            return Err(Fatal {
-                error: Box::new(urdr_error("TIME0001", "handshake took too long", true)),
-                reason: v1::GoodbyeReason::IdleTimeout,
-            });
-        }
-    };
+    let handshake = handshake(reader, out, binding, peer, shared, peer_max);
+    let (user, session) =
+        match tokio::time::timeout(shared.limits.handshake_timeout, handshake).await {
+            Ok(Ok(Some(login))) => login,
+            Ok(Ok(None)) => return Ok(()),
+            Ok(Err(fatal)) => return Err(fatal),
+            Err(_) => {
+                return Err(Fatal {
+                    error: Box::new(urdr_error("TIME0001", "handshake took too long", true)),
+                    reason: v1::GoodbyeReason::IdleTimeout,
+                });
+            }
+        };
+    let _ = out
+        .journal
+        .set(Journal::new(&shared.log, &session, &user, peer));
     let ctx = RequestContext {
         user: Arc::from(user.as_str()),
+        users: Arc::clone(&shared.users),
+        log: Arc::clone(&shared.log),
         backend: Arc::clone(&shared.backend),
         out: out.clone(),
         peer_max: Arc::clone(peer_max),
@@ -408,15 +459,17 @@ async fn run<R: AsyncRead + Unpin, B: Backend>(
     Ok(())
 }
 
-/// Runs the handshake and login; returns the user name, or `None` if the
-/// client said goodbye or closed the connection.
+/// Runs the handshake and login; returns the user name and session id, or
+/// `None` if the client said goodbye or closed the connection. Each login
+/// attempt, from `AuthStart` on, goes to the server log.
 async fn handshake<R: AsyncRead + Unpin, B: Backend>(
     reader: &mut FrameReader<R>,
     out: &Outbox,
     binding: &ChannelBinding,
+    peer: Option<IpAddr>,
     shared: &Shared<B>,
     peer_max: &AtomicU32,
-) -> Result<Option<String>, Fatal> {
+) -> Result<Option<(String, String)>, Fatal> {
     // Hello.
     let Some(frame) = reader.next(HANDSHAKE_MAX_FRAME_SIZE).await? else {
         return Ok(None);
@@ -474,58 +527,73 @@ async fn handshake<R: AsyncRead + Unpin, B: Backend>(
         Message::Goodbye(_) => return Ok(None),
         _ => return Err(protocol_fatal("PROT0003", "expected AuthStart")),
     };
-    if !mechanisms.contains(&start.mechanism) {
-        return Err(auth_fatal("AUTH0002"));
-    }
-    let (state, server_first) = ScramServer::start(
-        &start.mechanism,
-        &start.initial_response,
-        binding,
-        mechanisms.iter().any(|m| m == SCRAM_SHA_256_PLUS),
-        &shared.login_secret,
-        |u| shared.users.credential(u),
-    )
-    .map_err(|e| match e {
-        scram::ScramError::Random => protocol_fatal("PROT0002", "server random source failed"),
-        _ => auth_fatal("AUTH0001"),
-    })?;
-    out.send(
-        0,
-        Message::AuthChallenge(v1::AuthChallenge { data: server_first }),
-    )
-    .await;
+    let mut login = Login::start(&shared.log, peer, &start.mechanism);
+    let result = async {
+        if !mechanisms.contains(&start.mechanism) {
+            return Err(auth_fatal("AUTH0002"));
+        }
+        let (state, server_first) = ScramServer::start(
+            &start.mechanism,
+            &start.initial_response,
+            binding,
+            mechanisms.iter().any(|m| m == SCRAM_SHA_256_PLUS),
+            &shared.login_secret,
+            |u| shared.users.credential(u),
+        )
+        .map_err(|e| match e {
+            scram::ScramError::Random => protocol_fatal("PROT0002", "server random source failed"),
+            _ => auth_fatal("AUTH0001"),
+        })?;
+        login.user(state.user());
+        out.send(
+            0,
+            Message::AuthChallenge(v1::AuthChallenge { data: server_first }),
+        )
+        .await;
 
-    // AuthResponse.
-    let Some(frame) = reader.next(max).await? else {
-        return Ok(None);
-    };
-    let response = match frame.message {
-        Message::AuthResponse(r) if frame.request_id == 0 => r,
-        Message::Goodbye(_) => return Ok(None),
-        _ => return Err(protocol_fatal("PROT0003", "expected AuthResponse")),
-    };
-    let user = state.user().to_owned();
-    let final_data = state
-        .finish(&response.data)
-        .map_err(|_| auth_fatal("AUTH0001"))?;
-    let mut id = [0u8; 8];
-    getrandom::fill(&mut id).map_err(|_| protocol_fatal("PROT0002", "random source failed"))?;
-    let session_id: String = id.iter().map(|b| format!("{b:02x}")).collect();
-    out.send(
-        0,
-        Message::Ready(v1::Ready {
-            final_data,
-            user: user.clone(),
-            session_id,
-        }),
-    )
+        // AuthResponse.
+        let Some(frame) = reader.next(max).await? else {
+            return Ok(None);
+        };
+        let response = match frame.message {
+            Message::AuthResponse(r) if frame.request_id == 0 => r,
+            Message::Goodbye(_) => return Ok(None),
+            _ => return Err(protocol_fatal("PROT0003", "expected AuthResponse")),
+        };
+        let user = state.user().to_owned();
+        let final_data = state
+            .finish(&response.data)
+            .map_err(|_| auth_fatal("AUTH0001"))?;
+        let mut id = [0u8; 8];
+        getrandom::fill(&mut id).map_err(|_| protocol_fatal("PROT0002", "random source failed"))?;
+        let session_id: String = id.iter().map(|b| format!("{b:02x}")).collect();
+        out.send(
+            0,
+            Message::Ready(v1::Ready {
+                final_data,
+                user: user.clone(),
+                session_id: session_id.clone(),
+            }),
+        )
+        .await;
+        Ok(Some((user, session_id)))
+    }
     .await;
-    Ok(Some(user))
+    match &result {
+        Ok(Some((_, session))) => login.succeeded(session),
+        Err(fatal) => login.failed(&fatal.error),
+        // The client left halfway: there is nothing to report.
+        Ok(None) => {}
+    }
+    result
 }
 
 /// What a request task needs.
 struct RequestContext<B> {
     user: Arc<str>,
+    /// Users, roles and grants, to let only administrators read the log.
+    users: Arc<AccessControl>,
+    log: Arc<ServerLog>,
     backend: Arc<B>,
     out: Outbox,
     peer_max: Arc<AtomicU32>,
@@ -589,8 +657,11 @@ async fn dispatch<B: Backend>(
             format!("request id {rid} is 0 or already in use"),
             false,
         );
-        ctx.out.send(rid, Message::Error(error)).await;
+        ctx.out.send_unlogged(rid, Message::Error(error)).await;
         return Ok(true);
+    }
+    if let Some(journal) = ctx.out.journal.get() {
+        journal.begin(rid, &frame.message);
     }
     let started = Instant::now();
     match frame.message {
@@ -680,6 +751,27 @@ async fn dispatch<B: Backend>(
             b.list_databases(u)
                 .map(|l| admin::database_lists(l, budget))
         }),
+        Message::ReadServerLog(m) => {
+            // Only administrators: the log shows every user's queries. A
+            // user holds all of the `admin` role's privileges only if they
+            // are one.
+            if ctx.users.holds_all_of_role(&ctx.user, ADMIN_ROLE) {
+                let log = Arc::clone(&ctx.log);
+                spawn_list(rid, started, ctx, move |_, _, budget| {
+                    let (entries, last_id) = log.read(m.after, m.limit);
+                    Ok(admin::server_log_frames(entries, last_id, budget))
+                });
+            } else {
+                let error = EngineError::new(
+                    ErrorCode::PERM0001,
+                    format!(
+                        "user {} may not read the server log: that needs the admin role",
+                        ctx.user
+                    ),
+                );
+                finish(rid, ctx, Err(error)).await;
+            }
+        }
         Message::ListCollection(m) => spawn_list(rid, started, ctx, move |b, u, budget| {
             b.list_collection(u, &m.database, &m.path)
                 .map(|(c, r)| admin::collection_lists(c, &r, budget))
@@ -730,6 +822,7 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::ListUsers
             | FrameType::ListRoles
             | FrameType::ShowPrivileges
+            | FrameType::ReadServerLog
     )
 }
 
@@ -992,6 +1085,8 @@ impl<B> RequestContext<B> {
     fn detach(&self) -> RequestContext<B> {
         RequestContext {
             user: Arc::clone(&self.user),
+            users: Arc::clone(&self.users),
+            log: Arc::clone(&self.log),
             backend: Arc::clone(&self.backend),
             out: self.out.clone(),
             peer_max: Arc::clone(&self.peer_max),

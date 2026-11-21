@@ -1152,6 +1152,8 @@ fn step(focus: &SType, axis: Axis, test: &NodeTest) -> SType {
                 Axis::Child | Axis::Descendant => Vec::new(),
                 Axis::Attribute if k == K::Element => vec![K::Attribute],
                 Axis::Attribute => Vec::new(),
+                Axis::Namespace if k == K::Element => vec![K::Namespace],
+                Axis::Namespace => Vec::new(),
                 Axis::SelfAxis => vec![k],
                 Axis::DescendantOrSelf if has_content => {
                     let mut v = CONTENT.to_vec();

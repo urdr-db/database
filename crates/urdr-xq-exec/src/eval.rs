@@ -1134,8 +1134,10 @@ fn matches(node: &NodeHandle, test: &NodeTest) -> bool {
             if node.kind() != *kind {
                 return false;
             }
+            // The namespace node of the default namespace has no name: only
+            // the wildcard `*` matches it.
             let Some(name) = node.name() else {
-                return false;
+                return *kind == NodeKind::Namespace && namespace.is_none() && local.is_none();
             };
             local.as_deref().is_none_or(|l| l == name.local_name())
                 && namespace

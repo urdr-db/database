@@ -1,12 +1,18 @@
 // Logs: the requests Studio sent to the server since the page opened, with
-// how long each took and how it ended (lib/requests.ts).
+// how long each took and how it ended (lib/requests.ts); and, for an
+// administrator, the server's own log of every session's requests
+// (lib/serverlog.ts).
 import { useEffect, useState } from "react";
-import type { DocumentRef } from "@urdr/client";
+import type { Client, DocumentRef } from "@urdr/client";
 import { Icon } from "../components/Icon";
 import { useContextMenu } from "../components/Menu";
 import { clearRequests, KEEP, onRequests, requests, type RequestEntry } from "../lib/requests";
+import { SERVER_KEEP, useServerLog, type ServerRow } from "../lib/serverlog";
 
 export interface LogsProps {
+  client: Client;
+  /** Whether the user may read the server's log: administrators only. */
+  canReadServer: boolean;
   onQuery(text: string, context: DocumentRef | null): void;
 }
 
@@ -15,25 +21,32 @@ export const formatTime = (d: Date) => d.toLocaleTimeString(undefined, { hour: "
 const took = (ms?: number) => (ms === undefined ? "" : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`);
 
 /** One entry as a line of text, for copying and downloading. */
-export function entryText(e: RequestEntry): string {
+export function entryText(e: RequestEntry | ServerRow): string {
   const result =
     e.outcome === "ok" ? (e.items !== undefined ? `${e.items} ${e.items === 1 ? "item" : "items"}` : "ok") : e.outcome === "error" ? [e.code, e.error].filter(Boolean).join(" ") : e.outcome;
-  return [e.at.toISOString(), e.action, e.detail, took(e.ms), result].filter(Boolean).join("\t");
+  const who = "user" in e ? [e.user, e.address] : [];
+  return [e.at.toISOString(), ...who, e.action, e.detail, took(e.ms), result].filter(Boolean).join("\t");
 }
 
-export function Logs({ onQuery }: LogsProps) {
-  const [list, setList] = useState(requests);
+export function Logs({ client, canReadServer, onQuery }: LogsProps) {
+  const [own, setOwn] = useState(requests);
+  const [source, setSource] = useState<"studio" | "server">("studio");
   const [errorsOnly, setErrorsOnly] = useState(false);
   const contextMenu = useContextMenu();
-  useEffect(() => onRequests(setList), []);
+  useEffect(() => onRequests(setOwn), []);
+  const onServer = source === "server" && canReadServer;
+  const server = useServerLog(client, onServer);
 
+  const list: (RequestEntry | ServerRow)[] = onServer ? server.rows : own;
   const shown = errorsOnly ? list.filter((e) => e.outcome === "error") : list;
   const errors = list.filter((e) => e.outcome === "error").length;
+  const keep = onServer ? SERVER_KEEP : KEEP;
 
   const download = () => {
     const text = [...list].reverse().map(entryText).join("\n") + "\n";
     const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
-    Object.assign(document.createElement("a"), { href: url, download: "urdr-studio-requests.log" }).click();
+    const name = onServer ? "urdr-server-requests.log" : "urdr-studio-requests.log";
+    Object.assign(document.createElement("a"), { href: url, download: name }).click();
     URL.revokeObjectURL(url);
   };
 
@@ -44,11 +57,22 @@ export function Logs({ onQuery }: LogsProps) {
           <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
             <h1 className="section-title">Logs</h1>
             <span className="meta">
-              Requests Studio sent since this page opened · {list.length} {list.length === 1 ? "request" : "requests"}
+              {onServer ? "Every session's logins and requests, kept by the server" : "Requests Studio sent since this page opened"} · {list.length}{" "}
+              {list.length === 1 ? "request" : "requests"}
               {errors > 0 && `, ${errors} failed`}
             </span>
           </div>
           <span className="actions">
+            {canReadServer && (
+              <span className="segmented" role="radiogroup" aria-label="Log">
+                <button type="button" role="radio" aria-checked={!onServer} onClick={() => setSource("studio")}>
+                  Studio
+                </button>
+                <button type="button" role="radio" aria-checked={onServer} onClick={() => setSource("server")}>
+                  Server
+                </button>
+              </span>
+            )}
             <span className="segmented" role="radiogroup" aria-label="Show">
               <button type="button" role="radio" aria-checked={!errorsOnly} onClick={() => setErrorsOnly(false)}>
                 All
@@ -61,7 +85,7 @@ export function Logs({ onQuery }: LogsProps) {
               <Icon name="download" size={14} />
               Download
             </button>
-            <button type="button" className="btn" disabled={list.length === 0} onClick={clearRequests}>
+            <button type="button" className="btn" disabled={list.length === 0} onClick={onServer ? server.clear : clearRequests}>
               Clear
             </button>
           </span>
@@ -71,6 +95,7 @@ export function Logs({ onQuery }: LogsProps) {
             <thead>
               <tr>
                 <th>Time</th>
+                {onServer && <th>User</th>}
                 <th>Request</th>
                 <th>On</th>
                 <th className="num">Took</th>
@@ -92,6 +117,11 @@ export function Logs({ onQuery }: LogsProps) {
                   }
                 >
                   <td className="time">{formatTime(e.at)}</td>
+                  {"user" in e && (
+                    <td className="user" title={e.address ? `From ${e.address}` : undefined}>
+                      {e.user}
+                    </td>
+                  )}
                   <td>{e.action}</td>
                   <td className="detail mono">{e.detail}</td>
                   <td className="num">{took(e.ms)}</td>
@@ -102,8 +132,15 @@ export function Logs({ onQuery }: LogsProps) {
               ))}
             </tbody>
           </table>
-          {shown.length === 0 && <div className="placeholder">{errorsOnly ? "No request failed." : "Requests Studio sends appear here."}</div>}
-          {list.length === KEEP && <div className="placeholder">Only the last {KEEP} requests are kept.</div>}
+          {onServer && server.error && (
+            <div className="placeholder" role="alert">
+              {server.error}
+            </div>
+          )}
+          {shown.length === 0 && !(onServer && server.error) && (
+            <div className="placeholder">{errorsOnly ? "No request failed." : onServer ? "The server's requests appear here." : "Requests Studio sends appear here."}</div>
+          )}
+          {list.length === keep && <div className="placeholder">Only the last {keep} requests are kept.</div>}
         </div>
       </section>
       {contextMenu.menu}
@@ -115,6 +152,7 @@ export function Logs({ onQuery }: LogsProps) {
 export function Outcome({ e }: { e: RequestEntry }) {
   if (e.outcome === "running") return <span>Running…</span>;
   if (e.outcome === "cancelled") return <span>Cancelled</span>;
+  if (e.outcome === "disconnected") return <span>Connection closed</span>;
   if (e.outcome === "ok")
     return (
       <span>
