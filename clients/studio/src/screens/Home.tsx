@@ -2,17 +2,19 @@
 // the user, says which server they are on, and offers the next step: the
 // databases they can read, their recent queries, and a hint on querying a
 // whole collection.
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import type { Client } from "@urdr/client";
 import { Icon } from "../components/Icon";
 import { PAGES } from "../guides/content";
 import { onRequests, requests } from "../lib/requests";
-import { clearHistory, loadHistory, onHistory } from "../lib/storage";
+import { ago, clearHistory, historyRuns, loadHistory, onHistory } from "../lib/storage";
 
 export interface HomeProps {
   client: Client;
   user: string;
   address: string;
+  /** The roles the user signed in with. */
+  roles: string[];
   canCreateDatabase: boolean;
   onQuery(text: string): void;
   onBrowse(database?: string): void;
@@ -37,10 +39,14 @@ function greeting(hour: number): string {
   return "Good evening";
 }
 
+/** "4 collections" or "empty": what is at a database's top, where only
+ * collections are (a document is always in a collection). */
+const contents = (collections: number) => (collections ? `${collections} ${collections === 1 ? "collection" : "collections"}` : "empty");
+
 /** A query that returns every document of a database. */
 export const databaseQuery = (database: string) => `collection("${database}")\n`;
 
-export function Home({ client, user, address, canCreateDatabase, onQuery, onBrowse, onNewQuery, onGuide, onLogs }: HomeProps) {
+export function Home({ client, user, address, roles, canCreateDatabase, onQuery, onBrowse, onNewQuery, onGuide, onLogs }: HomeProps) {
   const [log, setLog] = useState(requests);
   useEffect(() => onRequests(setLog), []);
   // Reading Home's own lists is not activity worth showing.
@@ -49,12 +55,28 @@ export function Home({ client, user, address, canCreateDatabase, onQuery, onBrow
   const [error, setError] = useState<string>();
   const [history, setHistory] = useState(loadHistory);
   useEffect(() => onHistory(setHistory), []);
+  const runs = useMemo(historyRuns, [history]);
+  // What is at the top of each database, said in a few words.
+  const [info, setInfo] = useState<Map<string, string>>(new Map());
 
   useEffect(() => {
+    let stop = false;
     client.listDatabases().then(
-      (d) => setDatabases(d),
-      (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+      (d) => {
+        if (stop) return;
+        setDatabases(d);
+        for (const database of d.slice(0, 50)) {
+          client.listCollection(database, "").then(
+            (l) => !stop && setInfo((m) => new Map(m).set(database, contents(l.collections.length))),
+            () => {},
+          );
+        }
+      },
+      (e: unknown) => !stop && setError(e instanceof Error ? e.message : String(e)),
     );
+    return () => {
+      stop = true;
+    };
   }, [client]);
 
   const version = client.welcome?.serverVersion;
@@ -70,6 +92,18 @@ export function Home({ client, user, address, canCreateDatabase, onQuery, onBrow
           <span className="sub">
             Urdr{version ? ` ${version}` : ""} at <span className="mono">{address}</span>
             {databases && ` · ${databases.length} ${databases.length === 1 ? "database" : "databases"} you can read`}
+            {roles.length > 0 && (
+              <>
+                {" · signed in with the "}
+                {roles.map((role, i) => (
+                  <Fragment key={role}>
+                    {i > 0 && (i === roles.length - 1 ? " and " : ", ")}
+                    <b>{role}</b>
+                  </Fragment>
+                ))}
+                {roles.length === 1 ? " role" : " roles"}
+              </>
+            )}
           </span>
         </div>
         <span className="actions">
@@ -102,6 +136,7 @@ export function Home({ client, user, address, canCreateDatabase, onQuery, onBrow
               <div key={d} className="home-row">
                 <Icon name="db" size={16} />
                 <span className="name">{d}</span>
+                {info.get(d) && <span className="info">{info.get(d)}</span>}
                 <span className="actions">
                   <button type="button" className="btn small" aria-label={`Browse ${d}`} onClick={() => onBrowse(d)}>
                     Browse
@@ -126,11 +161,22 @@ export function Home({ client, user, address, canCreateDatabase, onQuery, onBrow
             {history.slice(0, RECENT).map((q, i) => (
               <button key={i} type="button" className="home-row query" title={q} onClick={() => onQuery(q)}>
                 <span className="mono">{q.replace(/\s+/g, " ").trim()}</span>
+                {runs[q] && <span className="when">{ago(runs[q].at)}</span>}
               </button>
             ))}
           </section>
         </div>
         <div className="home-col narrow">
+          <section className="card" aria-label="Try this">
+            <span className="label">Try this</span>
+            <span>Query a whole collection, sub-collections included:</span>
+            <button type="button" className="code-chip mono" title="Open in a new query" onClick={() => onQuery(`${example}\n`)}>
+              {example}
+            </button>
+            <span className="sub">
+              Or right-click a document in Browse to query it, use it as the context, or bind it to <span className="mono">$doc</span>.
+            </span>
+          </section>
           <section className="card" aria-label="Activity">
             <div className="card-head">
               <span className="label">Activity</span>
@@ -152,14 +198,6 @@ export function Home({ client, user, address, canCreateDatabase, onQuery, onBrow
                 <span className="when">{e.at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</span>
               </div>
             ))}
-          </section>
-          <section className="card" aria-label="Try this">
-            <span className="label">Try this</span>
-            <span>Query a whole collection, sub-collections included:</span>
-            <button type="button" className="code-chip mono" title="Open in a new query" onClick={() => onQuery(`${example}\n`)}>
-              {example}
-            </button>
-            <span className="sub">One document is <span className="mono">doc("database/path/file.xml")</span>. In Browse, a document's Query button opens it as the context.</span>
           </section>
           <section className="card" aria-label="Guides">
             <div className="card-head">

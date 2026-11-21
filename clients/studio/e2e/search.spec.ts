@@ -74,9 +74,9 @@ test("Ctrl+K finds commands, guide pages, collections and documents", async ({ p
 
 test("a right-click anywhere opens Studio's menu", async ({ page }) => {
   await login(page);
-  // Empty space: the page's actions, then the browser's menu.
-  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Logs", exact: true }).click();
-  await page.getByRole("region", { name: "Logs" }).click({ button: "right", position: { x: 400, y: 500 } });
+  // Empty space: the page's actions, then the browser's menu. (Home's
+  // margin is empty whatever earlier tests left in the server's log.)
+  await page.locator("main.home").click({ button: "right", position: { x: 12, y: 12 } });
   await expect(menu(page).getByRole("menuitem")).toHaveText([/^Search Studio/, "New query", /^Open browser menu/]);
   await menu(page).getByRole("menuitem", { name: /^Search Studio/ }).click();
   await expect(search(page)).toBeFocused();

@@ -29,13 +29,25 @@ test("reads the guide, in the README's order and groups", async ({ page }) => {
   await expect(article(page)).toHaveCSS("padding-left", "48px");
   await expect(page.getByRole("navigation", { name: "On this page" })).toBeVisible();
 
-  // Groups fold.
+  // Groups start folded and open only when the user opens them.
   const querying = pages(page).getByRole("button", { name: "Querying" });
+  await expect(querying).toHaveAttribute("aria-expanded", "false");
+  await expect(pages(page).getByRole("button", { name: "Full-text search" })).toHaveCount(0);
+  await querying.click();
   await expect(querying).toHaveAttribute("aria-expanded", "true");
   await expect(pages(page).getByRole("button", { name: "Full-text search" })).toBeVisible();
   await querying.click();
   await expect(pages(page).getByRole("button", { name: "Full-text search" })).toHaveCount(0);
+  // A link into a folded group shows the page and leaves the group folded.
+  await pages(page).getByRole("button", { name: "Your first database" }).click();
+  await article(page).getByRole("link", { name: "Searching collections" }).first().click();
+  await expect(article(page).getByRole("heading", { level: 1 })).toHaveText("Searching collections");
+  await expect(querying).toHaveAttribute("aria-expanded", "false");
+  // An opened group stays open after leaving the guides and coming back.
   await querying.click();
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Logs", exact: true }).click();
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Guides", exact: true }).click();
+  await expect(pages(page).getByRole("button", { name: "Querying" })).toHaveAttribute("aria-expanded", "true");
 
   // The outline lists the page's sections.
   await pages(page).getByRole("button", { name: "Searching collections" }).click();

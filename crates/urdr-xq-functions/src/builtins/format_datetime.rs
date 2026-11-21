@@ -34,10 +34,10 @@ fn integer(args: &[Sequence]) -> XdmResult<Sequence> {
         Some(lang) => opt_string(lang)?,
         None => None,
     };
-    let words = match lang.as_deref().and_then(Lang::of) {
-        Some(Lang::De) => WordLang::German,
-        _ => WordLang::English,
-    };
+    let words = lang
+        .as_deref()
+        .and_then(WordLang::of)
+        .unwrap_or(WordLang::English);
     let Some(value) = value else {
         return Ok(string(""));
     };
