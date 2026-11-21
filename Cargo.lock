@@ -2598,7 +2598,14 @@ dependencies = [
  "urdr-client",
  "urdr-collation",
  "urdr-engine",
+ "urdr-qt3-runner",
  "urdr-server",
+ "urdr-xdm",
+ "urdr-xml-parse",
+ "urdr-xml-serialize",
+ "urdr-xq-syntax",
+ "urdr-xsd-regex",
+ "urdr-xsd-types",
 ]
 
 [[package]]

@@ -1,8 +1,9 @@
 name: Comparison
 
 # Speed and size against BaseX and eXist-db on the dictionary workload
-# (docs/testing/comparison.md, decision database-comparison). Weekly at
-# 100 MB, or on demand with any size.
+# (docs/testing/comparison.md, decision database-comparison), and QT3
+# pass rates of BaseX and eXist-db as reference lines next to Urdr's
+# (decision qt3-references). Weekly at 100 MB, or on demand with any size.
 
 on:
   schedule:
@@ -105,3 +106,59 @@ jobs:
         run: |
           echo "::error::The databases returned different result counts; see the job summary."
           exit 1
+
+  qt3-references:
+    name: QT3 on BaseX and eXist-db
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Cache QT3 suite
+        uses: actions/cache@v4
+        with:
+          path: testdata/qt3
+          key: qt3-${{ hashFiles('crates/urdr-qt3-runner/qt3-commit.txt') }}
+      - name: Fetch QT3 suite
+        run: bash scripts/fetch-testdata.sh
+      - name: Build
+        run: cargo build --release -p urdr-compare --bin urdr-compare-qt3
+      # The same tests as Urdr's lines: the visible set when the holdout
+      # seed is available, else the whole suite. Each run has 50 minutes.
+      - name: Run QT3 on BaseX and eXist-db
+        env:
+          URDR_QT3_HOLDOUT_SEED: ${{ secrets.QT3_HOLDOUT_SEED }}
+        run: |
+          set -euo pipefail
+          select=all
+          if [ -n "$URDR_QT3_HOLDOUT_SEED" ]; then select=visible; fi
+          scripts/qt3-references.sh "$RUNNER_TEMP/qt3-ref" target/qt3-reference \
+            --select "$select" --budget 3000
+          {
+            echo "| Engine | Spec | Passed | Applicable | Pass rate | Not set up by the harness |"
+            echo "|---|---|---|---|---|---|"
+            for d in target/qt3-reference/*/; do
+              jq -r --slurpfile g "$d/gaps.json" '.totals as $t | ($t.pass + $t.fail + $t.error) as $a
+                | "| \(.run.processor) | \(.run.spec) | \($t.pass) | \($a) | \(if $a > 0 then (1000 * $t.pass / $a | round / 10) else 0 end)% | \($g[0].total) |"' "$d/index.json"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qt3-reference
+          retention-days: 7
+          path: target/qt3-reference
+      - name: Send to chart notebook
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CHARTBOOK_URL: https://workspaces.rocek.dev/api/data/6afe07a3daab77a0829f9d83
+          CHARTBOOK_TOKEN: ${{ secrets.CHARTBOOK_TOKEN }}
+        run: bash scripts/chartbook.sh qt3-reference target/qt3-reference
