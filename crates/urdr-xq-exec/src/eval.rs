@@ -866,11 +866,23 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             target,
             optional,
             castable,
+            list: false,
             namespaces,
         } => {
             let prefixes = Prefixes(namespaces.as_deref().unwrap_or_default());
             cast(input, *target, *optional, *castable, &prefixes, &cx, span)
         }
+        OpKind::Cast {
+            input,
+            target,
+            optional,
+            castable,
+            list: true,
+            ..
+        } => match cast_list(input, *target, *optional, *castable, &cx, span) {
+            Ok(items) => from_vec(items),
+            Err(e) => fail(e),
+        },
         OpKind::CastNumeric {
             input,
             optional,
@@ -1662,6 +1674,74 @@ fn cast<'a>(
         Ok(v) => one(Item::Atomic(v)),
         Err(e) => fail(DynamicError::from_xdm(&e, span)),
     }
+}
+
+/// A cast to a built-in list type (XPath 3.1, section 19.3.6 of
+/// Functions and Operators): a string or untyped value is split at
+/// whitespace and each token cast to the item type `item`. The list must
+/// not be empty.
+fn cast_list(
+    input: &Op,
+    item: AtomicType,
+    optional: bool,
+    castable: bool,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Vec<Item>> {
+    let atoms = match atomize_first(eval(input, cx.clone()), 2, input.span) {
+        Ok(a) => a,
+        Err(_) if castable => return Ok(vec![Item::Atomic(AtomicValue::boolean(false))]),
+        Err(e) => return Err(e),
+    };
+    let result = (|| {
+        let value = match atoms.as_slice() {
+            [] if optional => return Ok(Vec::new()),
+            [v] => v,
+            _ => {
+                return Err(type_error(
+                    "the operand of 'cast as' is not a single atomic value",
+                    input.span,
+                ));
+            }
+        };
+        split_list(value, item, span)
+    })();
+    if castable {
+        return Ok(vec![Item::Atomic(AtomicValue::boolean(result.is_ok()))]);
+    }
+    result
+}
+
+/// Splits a string or untyped value at whitespace and casts each token
+/// to `item`, the item type of a built-in list type, which needs at least
+/// one item.
+pub(crate) fn split_list(value: &AtomicValue, item: AtomicType, span: Span) -> R<Vec<Item>> {
+    let from = value.type_annotation();
+    if !(from.is_subtype_of(AtomicType::String) || from == AtomicType::UntypedAtomic) {
+        return Err(type_error(
+            format!("a value of type xs:{from} cannot be cast to a list type"),
+            span,
+        ));
+    }
+    let tokens = value
+        .as_str()
+        .unwrap_or_default()
+        .split(['\x20', '\t', '\n', '\r'])
+        .filter(|t| !t.is_empty())
+        .map(|t| {
+            urdr_xsd_types::cast(&AtomicValue::string(t), item, &urdr_xsd_types::NoPrefixes)
+                .map(Item::Atomic)
+                .map_err(|e| DynamicError::from_xdm(&e, span))
+        })
+        .collect::<R<Vec<_>>>()?;
+    if tokens.is_empty() {
+        return Err(DynamicError::w3c(
+            "FORG0001",
+            "a list type needs at least one item",
+            span,
+        ));
+    }
+    Ok(tokens)
 }
 
 /// `cast as xs:numeric`: casting to a union type tries its members in

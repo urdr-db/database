@@ -18,6 +18,7 @@
 mod available;
 pub mod compare;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -75,6 +76,72 @@ pub struct UrdrProcessor {
     validated: HashMap<(PathBuf, Vec<PathBuf>), Result<NodeHandle, String>>,
     /// Namespaces of the environment of the last test, for checks.
     namespaces: Vec<(String, String)>,
+}
+
+/// The schema documents of an environment, and those they include or
+/// import, read from the suite's files. Each file is read once, so an
+/// include cycle gives the same tree; files outside the suite are not read.
+struct SchemaFiles<'a> {
+    root: &'a Path,
+    read: RefCell<HashMap<PathBuf, NodeHandle>>,
+}
+
+impl SchemaFiles<'_> {
+    fn read(&self, file: &Path) -> Result<NodeHandle, String> {
+        let file = file.canonicalize().map_err(|e| e.to_string())?;
+        if let Some(root) = self.read.borrow().get(&file) {
+            return Ok(root.clone());
+        }
+        let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
+        let uri = available::file_uri(&file);
+        let tree = parse_tree(
+            &bytes,
+            ParseOptions {
+                base_uri: Some(&uri),
+                ..ParseOptions::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        self.read.borrow_mut().insert(file, tree.root_handle());
+        Ok(tree.root_handle())
+    }
+}
+
+impl xsd::SchemaResolver for SchemaFiles<'_> {
+    fn resolve(
+        &self,
+        base: Option<&str>,
+        location: Option<&str>,
+        _namespace: Option<&str>,
+    ) -> Result<Option<NodeHandle>, String> {
+        let (Some(base), Some(location)) = (base, location) else {
+            return Ok(None);
+        };
+        if location.contains(':') {
+            return Ok(None);
+        }
+        let Some(dir) = base
+            .strip_prefix("file://")
+            .and_then(available::percent_decode)
+            .and_then(|b| Path::new(&b).parent().map(Path::to_path_buf))
+        else {
+            return Ok(None);
+        };
+        let Some(location) = available::percent_decode(location) else {
+            return Ok(None);
+        };
+        let Ok(file) = dir.join(location).canonicalize() else {
+            return Ok(None);
+        };
+        let inside = self
+            .root
+            .canonicalize()
+            .is_ok_and(|root| file.starts_with(root));
+        if !inside {
+            return Ok(None);
+        }
+        self.read(&file).map(Some)
+    }
 }
 
 /// A query result, with the serialization parameters its query declares
@@ -232,6 +299,7 @@ impl UrdrProcessor {
     fn schema(
         &mut self,
         schemas: &[catalog::Schema],
+        root: &Path,
     ) -> Result<(Vec<PathBuf>, Arc<xsd::Schema>), Failure> {
         let mut files = Vec::new();
         for s in schemas {
@@ -244,22 +312,19 @@ impl UrdrProcessor {
             .schemas
             .entry(files.clone())
             .or_insert_with(|| {
+                let found = SchemaFiles {
+                    root,
+                    read: RefCell::default(),
+                };
                 let mut roots = Vec::new();
                 for file in &files {
-                    let bytes = std::fs::read(file)
-                        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-                    let uri = available::file_uri(file);
-                    let tree = parse_tree(
-                        &bytes,
-                        ParseOptions {
-                            base_uri: Some(&uri),
-                            ..ParseOptions::default()
-                        },
-                    )
-                    .map_err(|e| format!("cannot parse {}: {e}", file.display()))?;
-                    roots.push(tree.root_handle());
+                    roots.push(
+                        found
+                            .read(file)
+                            .map_err(|e| format!("{}: {e}", file.display()))?,
+                    );
                 }
-                xsd::load(&roots)
+                xsd::load_with(&roots, &found)
                     .map(Arc::new)
                     .map_err(|e| format!("schema {}: {e}", files[0].display()))
             })
@@ -467,7 +532,7 @@ impl UrdrProcessor {
         let schema = if env.schemas.is_empty() {
             None
         } else {
-            Some(self.schema(&env.schemas)?)
+            Some(self.schema(&env.schemas, &available.root)?)
         };
         match env.static_base_uri.as_deref() {
             Some("#UNDEFINED") => sc.base_uri = None,
@@ -647,8 +712,10 @@ impl Processor for UrdrProcessor {
             "feature" => FEATURES.contains(&value),
             // XML 1.1 is not supported; names follow XML 1.0 fifth edition.
             "xml-version" => !(value.contains("1.1") || value.contains("1.0:4-")),
-            // Not schema-aware, so no XSD 1.1 types either.
-            "xsd-version" => value == "1.0",
+            // Lexical forms and casts follow XSD 1.1, as the validator
+            // does: +INF, year 0000, lenient xs:anyURI (maintainer's
+            // choice).
+            "xsd-version" => value == "1.1",
             // The character data is that of one Unicode version; tests
             // written against older data expect characters that version
             // left unassigned (maintainer's choice: report it, do not

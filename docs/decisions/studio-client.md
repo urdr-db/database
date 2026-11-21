@@ -16,3 +16,9 @@ into a canvas when compiled to WebAssembly: no normal text selection and
 weak accessibility), over the same web app on the HTTP API (no streaming,
 cancel or explain, and a token on every request) and over iced (few ready
 widgets, no good code editor).
+
+The interface is written in React, chosen on 21 Nov 2026 over Svelte
+(fewer ready parts, and its newest version is less widely known), Preact
+(React parts need a compatibility layer) and no framework (every list, tab
+and form written by hand). React's larger download matters little for an
+app served from the user's own server.

@@ -29,12 +29,27 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   `xs:IDREFS` and `xs:ENTITIES`;
 - several schema documents with the same or different target namespaces,
   with names resolved across them;
+- `xs:include` and `xs:import`, through a `SchemaResolver` the caller
+  supplies (`xsd::load_with`): the crate opens no files and no URLs. An
+  included document without a target namespace takes the including
+  document's ("chameleon" include), and so do the unqualified names it
+  refers to. Each document is read once, so include and import cycles end.
+  A location the resolver does not find is not an error by itself;
+  references to what it would have declared are (`src-resolve`). A
+  location that names something other than well-formed XML is
+  (`src-include.1`, `src-import.2`), as are an included document with
+  another target namespace (`src-include.2.1`), an import of the
+  document's own namespace (`src-import.1.1`) and an imported document
+  with another namespace than the import names (`src-import.3.1`). An
+  import of the XML namespace that the resolver cannot find declares
+  `xml:lang`, `xml:space`, `xml:base` and `xml:id` as the W3C's schema
+  document for that namespace does;
 - conditional inclusion (`vc:minVersion`, `vc:maxVersion`,
   `vc:typeAvailable`, `vc:typeUnavailable`, `vc:facetAvailable`,
   `vc:facetUnavailable`), as an XSD 1.1 processor.
 
 Abstract complex types are read too. Everything else (`xs:assertion`,
-restrictions of `xs:NOTATION`, `xs:include` and `xs:import`, model groups and attribute groups,
+restrictions of `xs:NOTATION`, `xs:redefine` and `xs:override`, model groups and attribute groups,
 wildcards, `xs:complexContent`, default and fixed values, substitution
 groups, abstract elements, `targetNamespace` on local declarations,
 assertions, identity constraints and the rest) gives `SchemaErrorKind::Unsupported`, never a schema that
@@ -54,7 +69,7 @@ one type) and Unique Particle Attribution (no child can match two
 particles), the latter by exploring the model's automaton; models of more
 than 5,000 states are not checked for it yet. A QName in a namespace
 other than the document's target, XSD or XSI namespace needs an
-`xs:import`, which is not read yet, so it is invalid (`src-resolve.4.2`).
+`xs:import` of that namespace in the same document (`src-resolve.4.2`).
 Global components are built in document order, so a schema with several
 problems always reports the same one.
 
@@ -109,11 +124,15 @@ What it checks so far:
   global declaration are validated against it, the rest is `xs:anyType`
   and `xs:untypedAtomic`.
 
-Atomic values in a typed value carry the nearest built-in type of the
-type that accepted them (`xs:token` for a restriction of `xs:token`); the
-node's type annotation links to the user-defined type itself. Values
-linking to their user-defined type too (decision `user-type-values`) come
-in the next part of SA-02.
+Atomic values in a typed value keep the nearest built-in type of the
+type that accepted them as `type_annotation()` (`xs:token` for a
+restriction of `xs:token`), which decides how they compare, sort and
+cast, and link to the user-defined atomic type itself through
+`schema_type()` and `annotation()` (decision `user-type-values`): for a
+list, the item type; for a union, the member type that accepted the
+value. The link is a small number into a process-wide list of
+schema-defined atomic types (`urdr_xdm::SchemaTypeId`), filled when a
+schema is loaded, so values stay as small as values of built-in types.
 
 Typed values follow the data model: element-only content has none
 (`typed_value` gives `None`, and atomizing it is `FOTY0012`), mixed and

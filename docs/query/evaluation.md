@@ -398,7 +398,14 @@ result. Functions read the dynamic context only through a small
 Some calls are rewritten while planning:
 
 - `xs:integer($v)` and the other constructor functions become
-  `$v cast as xs:integer?`.
+  `$v cast as xs:integer?`. The list types `xs:NMTOKENS`, `xs:IDREFS`
+  and `xs:ENTITIES` work the same way: a string or untyped value is split
+  at whitespace and each token cast to the item type, giving a sequence
+  of at least one value (`FORG0001` when there is none, `XPTY0004` for
+  any other type of operand).
+- An untyped value passed where an `xs:QName` or `xs:NOTATION` is
+  expected fails with `XPTY0117`: it has no namespaces to resolve a
+  prefix with.
 - `position()` and `last()` read the focus and become the `Position` and
   `Last` operators. The context size is only known after the whole input
   is read, so a predicate or path step that uses `last()` collects its

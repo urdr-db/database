@@ -126,6 +126,14 @@ fn qname_accessor(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>>
         Ok(None) => return Some(Ok(Sequence::empty())),
         Ok(Some(a)) => match a.payload() {
             urdr_xdm::Payload::QName(q) => q.clone(),
+            // An untyped value cannot become a QName: it has no namespaces
+            // to resolve its prefix against.
+            _ if a.type_annotation() == urdr_xdm::AtomicType::UntypedAtomic => {
+                return Some(Err(XdmError::new(
+                    "XPTY0117",
+                    "an untyped value cannot be converted to an xs:QName",
+                )));
+            }
             _ => return Some(Err(type_error("expected an xs:QName"))),
         },
         Err(e) => return Some(Err(e)),
