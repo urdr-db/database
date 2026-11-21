@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use urdr_xdm::{NodeKey, NodeKind, QName as XQName, TreeId, TreeSource};
-use urdr_xml_parse::{Attribute, Event, NamespaceDecl, QName, StartElement};
+use urdr_xml_parse::{Attribute, AttributeType, Event, NamespaceDecl, QName, StartElement};
 
 use crate::error::{Result, corrupt};
 use crate::names::Name;
@@ -239,11 +239,21 @@ impl StoredDocument {
                         ..
                     }) = self.records.get(i)
                     {
+                        let name = self.parse_qname(*name);
+                        // Stored records keep no DTD attribute types, so
+                        // only `xml:id` is known to be an ID.
+                        let declared =
+                            if name.prefix.as_deref() == Some("xml") && name.local == "id" {
+                                AttributeType::Id
+                            } else {
+                                AttributeType::default()
+                            };
                         attributes.push(Attribute {
-                            name: self.parse_qname(*name),
+                            name,
                             value: value.clone(),
                             raw: raw.clone(),
                             specified: *specified,
+                            declared,
                         });
                         i += 1;
                     }

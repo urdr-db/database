@@ -14,8 +14,8 @@ use crate::dtd::{Dtd, DtdReader, Lookup, char_reference, collapse};
 use crate::encoding::{self, Detected};
 use crate::error::{ErrorKind, Result, XmlError, limit, ns, wf};
 use crate::{
-    Attribute, Budget, Event, NamespaceDecl, ParseOptions, QName, StartElement, check_pi,
-    parse_declaration,
+    Attribute, AttributeType, Budget, Event, NamespaceDecl, ParseOptions, QName, StartElement,
+    check_pi, parse_declaration,
 };
 
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
@@ -503,7 +503,7 @@ impl<'a> Parser<'a> {
         }
         self.state = State::Root;
         let (name, raw_attrs) = self.split_tag(raw)?;
-        let mut attributes: Vec<(String, String, Option<String>, bool)> = Vec::new();
+        let mut attributes: Vec<(String, String, Option<String>, bool, AttributeType)> = Vec::new();
         for (attr, value) in raw_attrs {
             if attributes.iter().any(|a| a.0 == attr) {
                 return Err(wf(format!("the attribute '{attr}' appears twice")));
@@ -520,7 +520,12 @@ impl<'a> Parser<'a> {
                 &mut normalized,
             )?;
             let written = literal.contains('&').then(|| literal.into_owned());
-            attributes.push((attr.to_owned(), normalized, written, true));
+            let ty = if attr == "xml:id" {
+                AttributeType::Id
+            } else {
+                AttributeType::Cdata
+            };
+            attributes.push((attr.to_owned(), normalized, written, true, ty));
         }
         if let Some(defs) = self.dtd.attlists.get(name) {
             for def in defs {
@@ -529,10 +534,19 @@ impl<'a> Parser<'a> {
                         if def.tokenized {
                             a.1 = collapse(&a.1);
                         }
+                        if a.4 == AttributeType::Cdata {
+                            a.4 = def.ty;
+                        }
                     }
                     None => {
                         if let Some(default) = &def.default {
-                            attributes.push((def.name.clone(), default.clone(), None, false));
+                            attributes.push((
+                                def.name.clone(),
+                                default.clone(),
+                                None,
+                                false,
+                                def.ty,
+                            ));
                         }
                     }
                 }
@@ -545,13 +559,13 @@ impl<'a> Parser<'a> {
         let mut namespaces = Vec::new();
         let (element, attributes) = if self.options.namespaces {
             let mut plain = Vec::new();
-            for (attr, value, written, specified) in attributes {
+            for (attr, value, written, specified, ty) in attributes {
                 let prefix = if attr == "xmlns" {
                     None
                 } else if let Some(p) = attr.strip_prefix("xmlns:") {
                     Some(p.to_owned())
                 } else {
-                    plain.push((attr, value, written, specified));
+                    plain.push((attr, value, written, specified, ty));
                     continue;
                 };
                 self.declare(prefix.as_deref(), &value)?;
@@ -561,7 +575,7 @@ impl<'a> Parser<'a> {
             }
             let element = self.resolve(name, true)?;
             let mut resolved: Vec<Attribute> = Vec::with_capacity(plain.len());
-            for (attr, value, written, specified) in plain {
+            for (attr, value, written, specified, declared) in plain {
                 let name = self.resolve(&attr, false)?;
                 if resolved
                     .iter()
@@ -576,6 +590,7 @@ impl<'a> Parser<'a> {
                     value,
                     raw: written,
                     specified,
+                    declared,
                 });
             }
             (element, resolved)
@@ -587,11 +602,12 @@ impl<'a> Parser<'a> {
             };
             let attributes = attributes
                 .into_iter()
-                .map(|(attr, value, written, specified)| Attribute {
+                .map(|(attr, value, written, specified, declared)| Attribute {
                     name: plain(&attr),
                     value,
                     raw: written,
                     specified,
+                    declared,
                 })
                 .collect();
             (plain(name), attributes)

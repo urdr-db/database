@@ -1,0 +1,3 @@
+- `urdr-xml-parse`: attribute events and in-memory trees keep the identifier type the DTD declares (`Attribute::declared`, `AttributeType`); `xml:id` is always an ID.
+- `urdr-xdm`: `TreeSource::is_id` and `is_idrefs`, false unless a source keeps attribute types.
+- `urdr-xq-functions`: add `fn:id`, `fn:element-with-id` and `fn:idref` (P1-05).
