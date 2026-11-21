@@ -17,6 +17,8 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
+use urdr_http_api::{Page, Pages};
+
 use crate::ServerError;
 
 /// The path Studio is served under.
@@ -144,15 +146,30 @@ impl Studio {
         Ok(Self { files })
     }
 
-    /// The whole answer to a request for `path` (the part after
-    /// [`STUDIO_PATH`]), with a body unless `head` (a `HEAD` request), and
-    /// asking to close the connection if `close`.
-    pub(crate) fn answer(&self, path: &str, head: bool, close: bool) -> Vec<u8> {
-        let name = if path.is_empty() { "index.html" } else { path };
-        let connection = if close { "Connection: close\r\n" } else { "" };
+    /// The answer to a `method` request for `path`, or `None` if `path`
+    /// is not `/studio` or under [`STUDIO_PATH`]. `/studio` moves to
+    /// `/studio/`; only `GET` and `HEAD` are allowed.
+    pub(crate) fn page(&self, method: &str, path: &str) -> Option<Page> {
+        if !is_studio_path(path.as_bytes()) {
+            return None;
+        }
+        let page = |status, headers| Page {
+            status,
+            headers,
+            body: Vec::new(),
+            length: 0,
+        };
+        let head = match method {
+            "GET" => false,
+            "HEAD" => true,
+            _ => return Some(page(405, vec![("Allow", "GET, HEAD".to_owned())])),
+        };
+        let Some(rest) = path.strip_prefix(STUDIO_PATH) else {
+            return Some(page(301, vec![("Location", STUDIO_PATH.to_owned())]));
+        };
+        let name = if rest.is_empty() { "index.html" } else { rest };
         let Some(file) = self.files.get(name) else {
-            return format!("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n{connection}\r\n")
-                .into_bytes();
+            return Some(page(404, Vec::new()));
         };
         // Vite puts a hash of the content in the names under `assets/`,
         // so those never change; anything else is checked every time.
@@ -161,26 +178,34 @@ impl Studio {
         } else {
             "no-cache"
         };
-        let mut answer = format!(
-            "HTTP/1.1 200 OK\r\n\
-             Content-Type: {}\r\n\
-             Content-Length: {}\r\n\
-             Cache-Control: {cache}\r\n\
-             Content-Security-Policy: {STUDIO_CSP}\r\n\
-             X-Content-Type-Options: nosniff\r\n\
-             X-Frame-Options: DENY\r\n\
-             Referrer-Policy: no-referrer\r\n\
-             Cross-Origin-Opener-Policy: same-origin\r\n\
-             {connection}\r\n",
-            file.content_type,
-            file.body.len()
-        )
-        .into_bytes();
-        if !head {
-            answer.extend_from_slice(&file.body);
-        }
-        answer
+        Some(Page {
+            status: 200,
+            headers: vec![
+                ("Content-Type", file.content_type.to_owned()),
+                ("Cache-Control", cache.to_owned()),
+                ("Content-Security-Policy", STUDIO_CSP.to_owned()),
+                ("X-Content-Type-Options", "nosniff".to_owned()),
+                ("X-Frame-Options", "DENY".to_owned()),
+                ("Referrer-Policy", "no-referrer".to_owned()),
+                ("Cross-Origin-Opener-Policy", "same-origin".to_owned()),
+            ],
+            body: if head { Vec::new() } else { file.body.clone() },
+            length: file.body.len(),
+        })
     }
+}
+
+/// Studio's pages, answered on connections the HTTP API serves too.
+impl Pages for Studio {
+    fn page(&self, method: &str, path: &str) -> Option<Page> {
+        Studio::page(self, method, path)
+    }
+}
+
+/// Whether `path` is `/studio` or under [`STUDIO_PATH`].
+pub(crate) fn is_studio_path(path: &[u8]) -> bool {
+    path.starts_with(STUDIO_PATH.as_bytes())
+        || path == &STUDIO_PATH.as_bytes()[..STUDIO_PATH.len() - 1]
 }
 
 fn read_dir(
@@ -294,27 +319,51 @@ mod tests {
         std::fs::create_dir(dir.path().join("assets")).unwrap();
         std::fs::write(dir.path().join("assets/app-1.js"), "x()").unwrap();
         let studio = Studio::load(dir.path()).unwrap();
-        let text = |a: Vec<u8>| String::from_utf8(a).unwrap();
+        let header = |page: &Page, name: &str| {
+            page.headers
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.clone())
+        };
 
-        let index = text(studio.answer("", false, false));
-        assert!(index.starts_with("HTTP/1.1 200 OK\r\n"), "{index}");
-        assert!(index.contains("Content-Type: text/html; charset=utf-8\r\n"));
-        assert!(index.contains("Cache-Control: no-cache\r\n"));
-        assert!(index.contains("frame-ancestors 'none'"));
-        assert!(index.ends_with("\r\n\r\n<!doctype html>"));
-        assert!(!index.contains("Connection: close"));
-
-        let script = text(studio.answer("assets/app-1.js", true, true));
-        assert!(script.contains("Content-Type: text/javascript; charset=utf-8\r\n"));
-        assert!(script.contains("Content-Length: 3\r\n"));
-        assert!(script.contains("immutable"));
-        assert!(
-            script.ends_with("Connection: close\r\n\r\n"),
-            "HEAD has no body"
+        let index = studio.page("GET", "/studio/").unwrap();
+        assert_eq!((index.status, index.reason()), (200, "OK"));
+        assert_eq!(
+            header(&index, "Content-Type").unwrap(),
+            "text/html; charset=utf-8"
         );
+        assert_eq!(header(&index, "Cache-Control").unwrap(), "no-cache");
+        assert!(
+            header(&index, "Content-Security-Policy")
+                .unwrap()
+                .contains("frame-ancestors 'none'")
+        );
+        assert_eq!(index.body, b"<!doctype html>");
+        assert_eq!(index.length, 15);
 
+        let script = studio.page("HEAD", "/studio/assets/app-1.js").unwrap();
+        assert_eq!(
+            header(&script, "Content-Type").unwrap(),
+            "text/javascript; charset=utf-8"
+        );
+        assert!(
+            header(&script, "Cache-Control")
+                .unwrap()
+                .contains("immutable")
+        );
+        assert!(script.body.is_empty(), "HEAD has no body");
+        assert_eq!(script.length, 3);
+
+        let moved = studio.page("GET", "/studio").unwrap();
+        assert_eq!(moved.status, 301);
+        assert_eq!(header(&moved, "Location").unwrap(), "/studio/");
+        assert_eq!(studio.page("POST", "/studio/").unwrap().status, 405);
         for missing in ["nothing.js", "../index.html", "assets", "assets/"] {
-            assert!(text(studio.answer(missing, false, false)).starts_with("HTTP/1.1 404 "));
+            let page = studio.page("GET", &format!("/studio/{missing}")).unwrap();
+            assert_eq!(page.status, 404, "{missing}");
+        }
+        for other in ["/", "/studiox", "/v1/databases", "/ratatoskr"] {
+            assert!(studio.page("GET", other).is_none(), "{other}");
         }
     }
 }

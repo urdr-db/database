@@ -219,7 +219,7 @@ export function App() {
         )}
         {page === "logs" && (
           <div className="page">
-            <Logs onQuery={openQuery} />
+            <Logs client={session.client} canReadServer={perms.isAdmin()} onQuery={openQuery} />
           </div>
         )}
         {read && (

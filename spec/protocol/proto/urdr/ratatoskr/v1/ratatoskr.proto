@@ -92,7 +92,11 @@ enum FrameType {
   // Index listing (request id chosen by the client).
   FRAME_TYPE_LIST_INDEXES = 87;  // client -> server
   FRAME_TYPE_INDEX_LIST = 88;    // server -> client
-  // 89-95 reserved for other admin commands.
+
+  // The server's request log (request id chosen by the client).
+  FRAME_TYPE_READ_SERVER_LOG = 89;  // client -> server
+  FRAME_TYPE_SERVER_LOG = 90;       // server -> client
+  // 91-95 reserved for other admin commands.
   // 96-111 reserved for change streams (Subscribe, Event).
 
   FRAME_TYPE_ERROR = 127;         // server -> client
@@ -865,6 +869,87 @@ message Privileges {
   // Every grant that applies to the user, each once: their own and their
   // roles'.
   repeated PermissionGrant grants = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Server log
+// ---------------------------------------------------------------------------
+//
+// The server keeps, in memory, an entry for every login attempt and every
+// request of a Ratatoskr session (decision `server-log`). A ReadServerLog
+// that succeeds is not logged, so a client that polls does not fill the
+// log; a refused one is.
+
+// Asks for the log's entries newer than `after`: at most `limit` of them,
+// the newest, in id order. `after` 0 and `limit` 0 ask for every entry the
+// server keeps. Only administrators may read it: the built-in "admin" user
+// and users with the "admin" role. Answered with one or more ServerLog
+// frames, then ResourceDone; or Error: urdr:PERM0001 for anyone else.
+message ReadServerLog {
+  uint64 after = 1;
+  uint32 limit = 2;
+}
+
+// How a logged request ended.
+enum ServerLogOutcome {
+  SERVER_LOG_OUTCOME_UNSPECIFIED = 0;
+  // It succeeded; for a login, the user logged in.
+  SERVER_LOG_OUTCOME_OK = 1;
+  // It ended with the entry's error.
+  SERVER_LOG_OUTCOME_ERROR = 2;
+  // The client cancelled it (urdr:CANC0001).
+  SERVER_LOG_OUTCOME_CANCELLED = 3;
+  // The connection closed before it ended.
+  SERVER_LOG_OUTCOME_DISCONNECTED = 4;
+}
+
+// One login attempt or request. Only names, paths and the query text are
+// kept: never a document's bytes, a credential or an external variable's
+// value.
+message ServerLogEntry {
+  // Increases by one with each entry, from 1 when the server starts.
+  uint64 id = 1;
+  // When the request arrived, in milliseconds since the Unix epoch, UTC.
+  int64 started_unix_millis = 2;
+  // The session's id from Ready; empty for a login that failed.
+  string session = 3;
+  // The logged-in user; for a login, the name the client gave.
+  string user = 4;
+  // The client's IP address, as the server saw it; empty if unknown.
+  string address = 5;
+  // The request's frame type; FRAME_TYPE_AUTH_START for a login.
+  FrameType request = 6;
+  // The database the request named, or the database of Execute's context
+  // document.
+  string database = 7;
+  // The collection or document path the request named, or that of
+  // Execute's context document.
+  string path = 8;
+  // What else the request named, for people to read: a user or role, the
+  // role AddRole adds and to whom, the privilege Grant gives, a full-text
+  // index, a backup id, RestoreDatabase's new name, a login's mechanism.
+  // Clients show it as it is; its wording may change.
+  string detail = 9;
+  // Execute's query text, at most its first 4096 bytes.
+  string query = 10;
+  // Execute's `explain`.
+  bool explain = 11;
+  ServerLogOutcome outcome = 12;
+  // Time from the request's arrival to its last frame, in microseconds.
+  uint64 elapsed_micros = 13;
+  // Items an Execute returned.
+  uint64 items = 14;
+  // The error that ended it, without its span, when `outcome` is ERROR.
+  Error error = 15;
+}
+
+// Entries in id order. A long answer may be split over several frames; the
+// client concatenates `entries`. Every frame carries `last_id`, the newest
+// entry's id: lower than `after` means the server has restarted since, and
+// the client asks again with `after` 0.
+message ServerLog {
+  repeated ServerLogEntry entries = 1;
+  uint64 last_id = 2;
 }
 
 // ---------------------------------------------------------------------------

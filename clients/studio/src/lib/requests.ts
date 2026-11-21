@@ -3,7 +3,8 @@
 // The Logs page lists it; Home shows the latest.
 import { UrdrError, type Client, type DocumentRef, type QueryOptions } from "@urdr/client";
 
-export type Outcome = "running" | "ok" | "error" | "cancelled";
+/** How a request ended; "disconnected" only in the server's log. */
+export type Outcome = "running" | "ok" | "error" | "cancelled" | "disconnected";
 
 export interface RequestEntry {
   id: number;

@@ -105,9 +105,11 @@ Frame types:
 | 86 | `Privileges` | server → client | that of the `ShowPrivileges` |
 | 87 | `ListIndexes` | client → server | client-chosen, non-zero |
 | 88 | `IndexList` | server → client | that of the `ListIndexes` |
+| 89 | `ReadServerLog` | client → server | client-chosen, non-zero |
+| 90 | `ServerLog` | server → client | that of the `ReadServerLog` |
 | 127 | `Error` | server → client | that of the failed request, or 0 |
 
-Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 89–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
+Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 91–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
 
 A receiver MUST treat these as protocol errors: a length below 6, an unknown type, a set flag, a payload that does not decode as the message for its type, and a payload larger than the limit it announced.
 
@@ -246,6 +248,20 @@ A **backup** is a packed copy of one database's newest committed data, taken at 
 - **Listing.** A user with `MANAGE_USERS` sees every backup; any other user sees the backups of the databases they may currently manage. With `ListBackups.database` set, only that database's backups are listed. The list is ordered by database name, then id; a long list may be split over several frames, and the client concatenates them.
 - **Restoring** creates the database `RestoreDatabase.name` from the backup, as it was when the copy was taken. The name must not exist (`urdr:RES0002`): a restore never replaces a database, so to put a backup in place of a database, drop the database first. Grants are not part of a backup: the caller gets `MANAGE` on the restored database, as on any database they create, and nobody else gets anything. Only `MANAGE_USERS` may restore or delete backups, because a backup can hold data whose grants were since removed.
 - **Errors.** An unknown database or backup id fails with `urdr:RES0001`, a malformed name with `urdr:RES0003`.
+
+## 4d. Server log
+
+The server keeps an entry for every login attempt and every request of a Ratatoskr session, over TCP or WebSocket, in memory (decision `server-log`). It keeps the newest entries, at least 1,000 of them (Urdr keeps 10,000), and forgets them when it stops. An entry is written when its request ends, or for a login when the login succeeds or fails, and gets the next `id`, counted from 1 when the server starts.
+
+| Request | Needs | Answer on success |
+| --- | --- | --- |
+| `ReadServerLog` | the `admin` role | one or more `ServerLog`, then `ResourceDone` |
+
+- **Reading.** `ReadServerLog` asks for the entries whose `id` is greater than `after`: at most `limit` of them, the newest, in `id` order. `after` 0 and `limit` 0 ask for every entry the server keeps. Every `ServerLog` frame carries `last_id`, the `id` of the newest entry the server has. A client polls by asking again with `after` set to the last `id` it has; when `last_id` comes back lower than that, the server has restarted, and the client asks again with `after` 0. A long answer may be split over several frames, and the client concatenates `entries` in order.
+- **What an entry holds.** When the request arrived; the session id from `Ready` (empty for a failed login); the user (for a login, the name the client gave); the client's IP address; the request's frame type (`AUTH_START` for a login); the database and path it named, or those of an `Execute`'s context document; in `detail`, what else it named, in words for people (a user, a role, a privilege granted, a full-text index, a backup id, a login's mechanism), whose wording may change between server versions; the first 4096 bytes of an `Execute`'s query and its `explain` flag; how it ended (`OK`, `ERROR` with the error, `CANCELLED`, or `DISCONNECTED` when the connection closed first); how long it took; and the items an `Execute` returned. An entry never holds a document's bytes, a credential or an external variable's value.
+- **Not logged.** A `ReadServerLog` that succeeds is not logged, so a client that polls does not fill the log; a refused one is. A login is logged once it succeeds or fails; a client that leaves before that, or never sends `AuthStart`, is not. Requests to the HTTP API are not logged.
+- **Who may read it.** Only administrators: the built-in `admin` user and users with the `admin` role. The log shows every user's queries, so `MANAGE_USERS` alone is not enough. Anyone else gets `urdr:PERM0001`.
+- **A file.** A server MAY also write the entries to a file its administrator names. Urdr appends one JSON object per line, in the proto3 JSON mapping of `ServerLogEntry`. The file is not part of the protocol.
 
 ## 5. Errors
 

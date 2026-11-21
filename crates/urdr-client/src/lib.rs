@@ -640,6 +640,31 @@ impl Client {
         Ok(out)
     }
 
+    /// The server log's entries newer than `after`: at most `limit` of
+    /// them (0: every entry the server keeps), the newest, in id order;
+    /// and the id of the newest entry the server has, which is lower than
+    /// `after` once the server has restarted (decision `server-log`).
+    /// Only administrators may read it.
+    pub async fn read_server_log(
+        &mut self,
+        after: u64,
+        limit: u32,
+    ) -> Result<(Vec<v1::ServerLogEntry>, u64), ClientError> {
+        let mut entries = Vec::new();
+        let mut last_id = 0;
+        let msg = Message::ReadServerLog(v1::ReadServerLog { after, limit });
+        self.request(msg, |m| match m {
+            Message::ServerLog(l) => {
+                entries.extend(l.entries);
+                last_id = l.last_id;
+                Ok(())
+            }
+            m => Err(unexpected("ServerLog", &m)),
+        })
+        .await?;
+        Ok((entries, last_id))
+    }
+
     /// Stores a document, in pieces if it is larger than a frame.
     pub async fn store_document(
         &mut self,

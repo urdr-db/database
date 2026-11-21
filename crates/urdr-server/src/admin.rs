@@ -212,6 +212,18 @@ pub(crate) fn backup_lists(backups: &[BackupInfo], budget: usize) -> Vec<Message
     })
 }
 
+/// The server log's entries as `ServerLog` frames (spec/protocol §4d),
+/// each carrying `last_id`.
+pub(crate) fn server_log_frames(
+    entries: Vec<v1::ServerLogEntry>,
+    last_id: u64,
+    budget: usize,
+) -> Vec<Message> {
+    split(entries.into_iter(), budget, |entries| {
+        Message::ServerLog(v1::ServerLog { entries, last_id })
+    })
+}
+
 /// A backup as `BackupInfo` on the wire (spec/protocol §4c).
 pub(crate) fn backup_to_wire(b: &BackupInfo) -> v1::BackupInfo {
     v1::BackupInfo {

@@ -833,6 +833,19 @@ query such as `let $x := 1 to 3000000000 return count($x)` stops with
 `head` and `subsequence` read their first argument as a stream and need no
 memory for it.
 
+The namespace axis (XPath only; XQuery has none) gives an element's
+namespace nodes: one for each in-scope namespace, plus `xml`, ordered by
+prefix. Trees do not store namespace nodes, so
+`NodeHandle::namespace_nodes` makes them on demand in a small tree of
+their own that points back to the element. Identity and order still
+follow the data model. Two namespace nodes made for the same element and
+prefix are the same node (`is`, duplicates removal and `fn:generate-id`
+agree), the element is their parent, and they sort after the element and
+before its attributes and children. The default namespace's node has no
+name: `namespace::*` matches it, `namespace::Q{}*` does not. The
+`ancestor`, `following` and `preceding` axes from a namespace node go
+through its element.
+
 Navigation calls `TreeSource` methods, which never wait for storage: a
 stored document is opened (asynchronously) before the query runs, and the
 query then walks it in memory (maintainer's decision, Phase 1).

@@ -33,7 +33,8 @@ use urdr_security::scram::ChannelBinding;
 
 use crate::backend::Backend;
 use crate::connection::{self, Shared};
-use crate::web::{STUDIO_PATH, Studio, Web};
+use crate::web::{Studio, Web, is_studio_path};
+use urdr_http_api::Pages;
 
 /// The path of the WebSocket endpoint.
 pub const PATH: &str = "/ratatoskr";
@@ -71,7 +72,9 @@ where
                 // Anything but the WebSocket path is the HTTP API (decision
                 // 75), which reads the request again from the start.
                 if let Some(http) = &shared.http {
-                    http.serve(Rewind::new(read, stream), Some(peer)).await;
+                    let studio = shared.web.studio.clone().map(|s| s as Arc<dyn Pages>);
+                    http.serve(Rewind::new(read, stream), Some(peer), studio)
+                        .await;
                 }
                 return;
             }
@@ -102,7 +105,7 @@ where
     // A browser cannot reach TLS keying material, so there is no channel
     // binding and the server offers plain `SCRAM-SHA-256`.
     let Some((reader, writer)) =
-        connection::serve_halves(reader, writer, ChannelBinding::None, shared).await
+        connection::serve_halves(reader, writer, ChannelBinding::None, Some(peer), shared).await
     else {
         return;
     };
@@ -224,12 +227,6 @@ fn is_own_path(buf: &[u8], web: &Web) -> bool {
     path == PATH.as_bytes() || web.studio.is_some() && is_studio_path(path)
 }
 
-/// Whether `path` is `/studio` or under `/studio/`.
-fn is_studio_path(path: &[u8]) -> bool {
-    path.starts_with(STUDIO_PATH.as_bytes())
-        || path == &STUDIO_PATH.as_bytes()[..STUDIO_PATH.len() - 1]
-}
-
 /// Decides how to answer a complete request head.
 fn check(request: &httparse::Request<'_, '_>, web: &Web, http: bool) -> Head {
     let path = request.path.unwrap_or_default();
@@ -294,11 +291,7 @@ const FORBIDDEN: Head = Head::Refuse("403 Forbidden", "");
 
 /// The answer to a request for one of Studio's files.
 fn studio_answer(request: &httparse::Request<'_, '_>, studio: &Studio, path: &str) -> Head {
-    let head = match request.method {
-        Some("GET") => false,
-        Some("HEAD") => true,
-        _ => return Head::Refuse("405 Method Not Allowed", "Allow: GET, HEAD\r\n"),
-    };
+    let method = request.method.unwrap_or_default();
     let header = |name: &str| {
         request
             .headers
@@ -311,25 +304,34 @@ fn studio_answer(request: &httparse::Request<'_, '_>, studio: &Studio, path: &st
     };
     // These requests have no body; one that says otherwise would leave
     // bytes on the connection that are not the next request.
-    if !header("Transfer-Encoding").is_empty() || header("Content-Length").iter().any(|v| *v != "0")
+    if matches!(method, "GET" | "HEAD")
+        && (!header("Transfer-Encoding").is_empty()
+            || header("Content-Length").iter().any(|v| *v != "0"))
     {
         return Head::Refuse("400 Bad Request", "");
+    }
+    let Some(page) = studio.page(method, path) else {
+        return Head::Refuse("404 Not Found", "");
+    };
+    if page.status == 405 {
+        return Head::Refuse("405 Method Not Allowed", "Allow: GET, HEAD\r\n");
     }
     let close = request.version != Some(1)
         || header("Connection")
             .iter()
             .any(|t| t.eq_ignore_ascii_case("close"));
-    let Some(rest) = path.strip_prefix(STUDIO_PATH) else {
-        let connection = if close { "Connection: close\r\n" } else { "" };
-        return Head::Studio(
-            format!(
-                "HTTP/1.1 301 Moved Permanently\r\nLocation: {STUDIO_PATH}\r\nContent-Length: 0\r\n{connection}\r\n"
-            )
-            .into_bytes(),
-            !close,
-        );
-    };
-    Head::Studio(studio.answer(rest, head, close), !close)
+    let mut answer = format!("HTTP/1.1 {} {}\r\n", page.status, page.reason());
+    for (name, value) in &page.headers {
+        answer.push_str(&format!("{name}: {value}\r\n"));
+    }
+    answer.push_str(&format!("Content-Length: {}\r\n", page.length));
+    if close {
+        answer.push_str("Connection: close\r\n");
+    }
+    answer.push_str("\r\n");
+    let mut answer = answer.into_bytes();
+    answer.extend_from_slice(&page.body);
+    Head::Studio(answer, !close)
 }
 
 /// A stream that first gives back bytes already read from it.

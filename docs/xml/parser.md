@@ -148,6 +148,8 @@ neighbouring pieces of text are merged into one text node, and whitespace
 outside the root element and the document type declaration are dropped.
 Keeping the author's markup exactly (invariant 21) is the node store's
 job. Namespace nodes are not stored as nodes; an element's in-scope
-namespaces are worked out from the declarations on it and its ancestors.
+namespaces are worked out from the declarations on it and its ancestors,
+and the namespace axis makes nodes from them when a query asks
+(`NodeHandle::namespace_nodes`).
 `xml:base` is resolved with a simplified rule (absolute URI, absolute path
 or relative path) until the URI functions arrive in P1-05.
