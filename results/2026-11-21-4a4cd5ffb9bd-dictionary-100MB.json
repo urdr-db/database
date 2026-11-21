@@ -1,0 +1,96 @@
+{
+  "cache_mb": 1024,
+  "checkpoint_mb": 256,
+  "checkpoints": 18,
+  "commit": "4a4cd5ffb9bde4fa9666acbd934b7c760bc4d5fa",
+  "compact_seconds": 34.629906426,
+  "corpus_bytes": 100000941,
+  "database_bytes": 308350976,
+  "database_bytes_loaded": 600453120,
+  "files": 584,
+  "load_seconds": 159.544369204,
+  "log_written_bytes": 4970725480,
+  "parts": [
+    {
+      "bytes": 57200008,
+      "name": "documents"
+    },
+    {
+      "bytes": 12645413,
+      "name": "path index"
+    },
+    {
+      "bytes": 119307600,
+      "name": "value index"
+    },
+    {
+      "bytes": 61377794,
+      "name": "range index"
+    },
+    {
+      "bytes": 27347676,
+      "name": "full-text index"
+    },
+    {
+      "bytes": 41471,
+      "name": "catalog"
+    },
+    {
+      "bytes": 13649702,
+      "name": "page slack and old versions"
+    },
+    {
+      "bytes": 16781312,
+      "name": "log file"
+    }
+  ],
+  "queries": [
+    {
+      "hits_per_query": 0.54,
+      "index_p50_ms": 0.071948,
+      "index_p99_ms": 0.085969,
+      "name": "exact lemma, accent- and case-insensitive",
+      "p50_ms": 0.153671,
+      "p95_ms": 0.26901600000000003,
+      "p99_ms": 0.28030299999999997,
+      "samples": 1000,
+      "target_ms": 5.0
+    },
+    {
+      "hits_per_query": 46.053,
+      "index_p50_ms": 0.043035,
+      "index_p99_ms": 0.062554,
+      "name": "lemma prefix, first 50 in Czech order",
+      "p50_ms": 7.753616,
+      "p95_ms": 8.384439,
+      "p99_ms": 9.374095,
+      "samples": 1000,
+      "target_ms": 20.0
+    },
+    {
+      "hits_per_query": 1.0,
+      "index_p50_ms": 0.064768,
+      "index_p99_ms": 0.081192,
+      "name": "undeclared path: //subEntry/@search = value",
+      "p50_ms": 0.200812,
+      "p95_ms": 0.26527,
+      "p99_ms": 0.280042,
+      "samples": 1000,
+      "target_ms": 50.0
+    },
+    {
+      "hits_per_query": 2.025,
+      "index_p50_ms": 0.482698,
+      "index_p99_ms": 17.815783000000003,
+      "name": "phrase in lemmas and examples, top 20 with snippets",
+      "p50_ms": 0.63637,
+      "p95_ms": 8.440527,
+      "p99_ms": 20.894315,
+      "samples": 1000,
+      "target_ms": 50.0
+    }
+  ],
+  "resident_mb": 370.37890625,
+  "runner": "Linux",
+  "size": "100MB"
+}
