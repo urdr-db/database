@@ -32,7 +32,9 @@ use urdr_xq_analyze::{
     ExpandedName, ModuleResolver, OutputDeclarations, StaticContext, analyze_program,
     output_declarations,
 };
-use urdr_xq_exec::{DynamicContext, DynamicError, Interrupt, VarName, evaluate_to_sequence};
+use urdr_xq_exec::{
+    DynamicContext, DynamicError, Interrupt, ModuleSource, VarName, evaluate_to_sequence,
+};
 use urdr_xq_plan::{LowerOptions, Op, lower_with};
 use urdr_xq_syntax::{Language, Version};
 
@@ -124,15 +126,29 @@ impl QueryValue for UrdrValue {
 }
 
 /// Library modules of a test case, by namespace.
+#[derive(Debug, Clone)]
 struct Modules(Vec<(String, PathBuf)>);
 
-impl ModuleResolver for Modules {
-    fn resolve(&self, namespace: &str, _locations: &[String]) -> Vec<String> {
+impl Modules {
+    fn sources(&self, namespace: &str) -> Vec<String> {
         self.0
             .iter()
             .filter(|(uri, _)| uri == namespace)
             .filter_map(|(_, file)| std::fs::read_to_string(file).ok())
             .collect()
+    }
+}
+
+impl ModuleResolver for Modules {
+    fn resolve(&self, namespace: &str, _locations: &[String]) -> Vec<String> {
+        self.sources(namespace)
+    }
+}
+
+/// The same modules for `fn:load-xquery-module`.
+impl ModuleSource for Modules {
+    fn resolve(&self, namespace: &str, _locations: &[String]) -> Vec<String> {
+        self.sources(namespace)
     }
 }
 
@@ -406,6 +422,7 @@ impl UrdrProcessor {
                 .collect(),
         );
         let (plan, outputs) = Self::compile(&request.query, &sc, &modules)?;
+        dc.modules = Some(Arc::new(modules));
         let dir = request.test_set.file.parent().unwrap_or(Path::new("."));
         let params = self.output_params(&outputs, dir);
         Ok((evaluate_to_sequence(&plan, &dc)?, params))
@@ -538,7 +555,13 @@ impl UrdrProcessor {
             }
         }
         for p in &env.params {
-            let name = qname(&p.name, &self.namespaces);
+            let mut namespaces = self.namespaces.clone();
+            namespaces.extend(
+                p.namespaces
+                    .iter()
+                    .map(|n| (n.prefix.clone(), n.uri.clone())),
+            );
+            let name = qname(&p.name, &namespaces);
             if !p.declared {
                 sc.variables.push(name.clone());
             }

@@ -18,11 +18,11 @@ urdr-xdm = { path = "../urdr-xdm" }
 urdr-xml-parse = { path = "../urdr-xml-parse" }
 urdr-xsd-types = { path = "../urdr-xsd-types" }
 urdr-xq-functions = { path = "../urdr-xq-functions" }
+urdr-xq-analyze = { path = "../urdr-xq-analyze" }
 urdr-xq-plan = { path = "../urdr-xq-plan" }
 urdr-xq-syntax = { path = "../urdr-xq-syntax" }
 
 [dev-dependencies]
 urdr-xml-serialize = { path = "../urdr-xml-serialize" }
 urdr-xml-validate = { path = "../urdr-xml-validate" }
-urdr-xq-analyze = { path = "../urdr-xq-analyze" }
 proptest = "1"

@@ -262,7 +262,7 @@ fn try_catch() {
 fn missing_features_are_never_caught() {
     // A feature that is not implemented must not look like a caught error.
     assert_eq!(
-        error("try { load-xquery-module('urn:x') } catch * { 'caught' }"),
+        error("try { transform(map {}) } catch * { 'caught' }"),
         "urdr:NIMP0001"
     );
 }

@@ -33,10 +33,13 @@ use crate::eval::{
 pub(crate) enum Callable {
     /// A built-in function.
     Builtin(&'static BuiltinFunction),
-    /// A declared function, by index into the query's functions.
-    User(usize),
-    /// An inline function and the local variables it closes over.
-    Closure(Arc<InlineFunction>, Env),
+    /// A declared function: the program of the run it belongs to (0 for
+    /// the query, then the modules `fn:load-xquery-module` loads) and its
+    /// index into that program's functions.
+    User(usize, usize),
+    /// An inline function, the local variables it closes over, and the
+    /// program it was made in.
+    Closure(Arc<InlineFunction>, Env, usize),
     /// A partial application: the function and its fixed arguments,
     /// `None` where a placeholder takes the next call argument.
     Partial(Item, Vec<Option<Vec<Item>>>),
@@ -82,7 +85,7 @@ pub(crate) fn reference(r: FunctionRef, cx: &Cx<'_>) -> Item {
             let f = &cx.q.functions[i];
             let ns = (!f.name.namespace.is_empty()).then_some(&*f.name.namespace);
             (
-                Callable::User(i),
+                Callable::User(cx.q.program, i),
                 QName::new(ns, None, &f.name.local),
                 f.params.len(),
             )
@@ -96,7 +99,11 @@ pub(crate) fn closure(f: &Arc<InlineFunction>, cx: &Cx<'_>) -> Item {
     Item::Function(FunctionItem::new(
         None,
         f.params.len(),
-        Arc::new(Callable::Closure(Arc::clone(f), cx.env.clone())),
+        Arc::new(Callable::Closure(
+            Arc::clone(f),
+            cx.env.clone(),
+            cx.q.program,
+        )),
     ))
 }
 
@@ -216,7 +223,9 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
             }
             match func.body().downcast_ref::<Callable>() {
                 Some(Callable::Builtin(b)) => builtin(b, args, cx, span),
-                Some(Callable::User(i)) => call_user(*i, args, cx, span),
+                Some(Callable::User(p, i)) => {
+                    call_user(*i, args, &crate::eval::in_program(*p, cx, span)?, span)
+                }
                 Some(Callable::Focused(f, focus)) => focused(f, focus.as_ref(), args, cx, span),
                 Some(Callable::Constructor(t)) => construct_atomic(*t, args, span),
                 Some(Callable::RandomNext(state)) => Ok(crate::random::next_generator(*state)),
@@ -235,13 +244,13 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
                         .collect();
                     apply(base, full, cx, span)
                 }
-                Some(Callable::Closure(inline, env)) => invoke_body(
+                Some(Callable::Closure(inline, env, p)) => invoke_body(
                     &inline.params,
                     inline.ret.as_ref(),
                     &inline.body,
                     env.clone(),
                     args,
-                    cx,
+                    &crate::eval::in_program(*p, cx, span)?,
                     span,
                 ),
                 None => Err(type_error("this function item cannot be called", span)),
@@ -398,6 +407,9 @@ pub(crate) fn builtin(
     cx.q.ctx.interrupt.check(span)?;
     if f.namespace == Namespace::Fn && f.local == "error" {
         return Err(raise(args, span));
+    }
+    if f.namespace == Namespace::Fn && f.local == "load-xquery-module" {
+        return crate::load::load_xquery_module(&args, cx, span);
     }
     if f.namespace == Namespace::Fn && f.local == "random-number-generator" {
         return crate::random::generator(&args, cx, span);
