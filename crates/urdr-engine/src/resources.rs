@@ -20,6 +20,7 @@ use urdr_security::access::{AccessControl, AccessError, Action, Grant, Privilege
 use urdr_storage_api::PAGE_SIZE;
 use urdr_txn::{Txn, TxnError};
 use urdr_xdm::AtomicValue;
+use urdr_xml_parse::{Event, ParseOptions, XmlError, parse_to_events};
 use urdr_xq_plan::{
     Op, OpKind, RangeBound, RangeIndexSpec, VarName, fulltext_candidates, operand_fits,
     use_fulltext_indexes, use_range_indexes,
@@ -199,15 +200,27 @@ pub(crate) fn catalog_error(e: CatalogError) -> EngineError {
         CatalogError::InvalidName(name) => {
             EngineError::new(ErrorCode::RES0003, format!("invalid name {name:?}"))
         }
-        CatalogError::Store(NodeStoreError::Xml(e)) => EngineError::new(
-            ErrorCode::DOC0001,
-            format!("{} (at byte {})", e.message(), e.offset()),
-        ),
+        CatalogError::Store(NodeStoreError::Xml(e)) => xml_error(&e),
         CatalogError::Index(e @ (IndexError::Definition(_) | IndexError::Evaluation(_))) => {
             EngineError::new(ErrorCode::INDX0001, e.to_string())
         }
         e => storage_error(e.to_string()),
     }
+}
+
+/// A document that is not well-formed XML.
+fn xml_error(e: &XmlError) -> EngineError {
+    EngineError::new(
+        ErrorCode::DOC0001,
+        format!("{} (at byte {})", e.message(), e.offset()),
+    )
+}
+
+/// What [`Resources::store`] stores: an XML document's parser events, or
+/// the error parsing it gave, or a binary resource's bytes.
+enum Content {
+    Xml(Result<Vec<Event>, XmlError>),
+    Binary(Vec<u8>),
 }
 
 /// Maps a security error to its code.
@@ -572,6 +585,15 @@ impl Resources {
             },
         )?;
         let path = path.to_owned();
+        // XML is parsed here, on the caller's thread, so the database
+        // thread only stores it: a client with several documents in flight
+        // has the next one parsed while the last one is stored. A parse
+        // error is reported where storing would have found it, after the
+        // checks below.
+        let content = match kind {
+            DocumentKind::Xml => Content::Xml(parse_to_events(&data, ParseOptions::default())),
+            DocumentKind::Binary => Content::Binary(data),
+        };
         self.call(database, move |ctx| {
             Box::pin(in_txn(ctx, async move |txn| {
                 let snapshot = txn.snapshot();
@@ -590,13 +612,16 @@ impl Resources {
                     StoreMode::Replace if !present => return Err(not_found("document", &path)),
                     _ => {}
                 }
-                match kind {
-                    DocumentKind::Xml => {
-                        ctx.catalog.store_xml(txn, &collection, &name, &data).await
-                    }
-                    DocumentKind::Binary => {
+                match &content {
+                    Content::Xml(Ok(events)) => {
                         ctx.catalog
-                            .store_binary(txn, &collection, &name, &data)
+                            .store_events(txn, &collection, &name, events)
+                            .await
+                    }
+                    Content::Xml(Err(e)) => return Err(xml_error(e)),
+                    Content::Binary(data) => {
+                        ctx.catalog
+                            .store_binary(txn, &collection, &name, data)
                             .await
                     }
                 }

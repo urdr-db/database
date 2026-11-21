@@ -111,12 +111,26 @@ pub struct ImportReport {
     /// Whether it deferred the value index of the collections it filled
     /// and built it at the end (bulk import mode).
     pub bulk: bool,
+    /// Whether, in bulk import mode, the build at the end was left to the
+    /// server because the user may not build it: that needs `manage` on
+    /// the database. The server builds it once the database has been idle
+    /// for five minutes, or when it next opens; queries give the same
+    /// answers meanwhile, more slowly.
+    pub build_left_to_server: bool,
     /// What the compaction at the end did, if one ran.
     pub compacted: Option<v1::DatabaseCompacted>,
 }
 
 /// An error that ends the import: the connection is unusable, rather than
 /// one file or folder being refused.
+/// Stores an import keeps unanswered: while the server stores one
+/// document, the next is on its way and being parsed.
+const IN_FLIGHT: usize = 2;
+
+/// Stores sent and not answered yet: request ID, file and its size.
+#[derive(Default)]
+struct InFlight(Vec<(u32, PathBuf, u64)>);
+
 fn ends_import(e: &ClientError) -> bool {
     match e {
         ClientError::Server(s) => s.fatal,
@@ -145,11 +159,17 @@ impl Client {
     /// accept, no permission) is listed in [`ImportReport::failed`] and the
     /// import goes on.
     ///
+    /// Two documents are in flight at a time: the next one is sent, and
+    /// parsed by the server, while the last one is stored.
+    ///
     /// A big import stores its documents without value index entries and
     /// builds the value index once at its end ([`Bulk::Auto`], decision
     /// `bulk-import`); each document is visible as soon as it is stored,
     /// and queries in the collections give the same answers meanwhile,
-    /// more slowly. A big import also compacts the database at its end
+    /// more slowly. Building the index needs `manage` on the database:
+    /// without it the server builds it once the database has been idle
+    /// ([`ImportReport::build_left_to_server`]). A big import also
+    /// compacts the database at its end
     /// ([`Compaction::Auto`]). [`import_with`](Self::import_with) chooses
     /// otherwise.
     ///
@@ -201,13 +221,23 @@ impl Client {
             self.import_folder(source, database, collection, &mut report)
                 .await?;
         } else if meta.is_file() {
-            self.import_file(source, database, collection, &mut report)
+            let mut flight = InFlight::default();
+            self.import_file(source, database, collection, &mut report, &mut flight)
                 .await?;
+            self.settle_all(&mut flight, &mut report).await?;
         } else {
             report.skipped.push(source.to_owned());
         }
         if report.bulk {
-            self.build_value_indexes(database, collection).await?;
+            match self.build_value_indexes(database, collection).await {
+                Ok(()) => {}
+                // Building needs `manage` on the database; an import that
+                // chose bulk mode itself leaves the build to the server.
+                Err(e) if bulk == Bulk::Auto && e.code() == Some("urdr:PERM0001") => {
+                    report.build_left_to_server = true;
+                }
+                Err(e) => return Err(e),
+            }
         }
         let compact = match compaction {
             Compaction::Auto => report.bytes >= COMPACT_AFTER_IMPORT_BYTES,
@@ -259,12 +289,15 @@ impl Client {
         }
     }
 
+    /// Sends `file` to be stored, and waits for answers until fewer than
+    /// [`IN_FLIGHT`] stores are unanswered.
     async fn import_file(
         &mut self,
         file: &Path,
         database: &str,
         collection: &str,
         report: &mut ImportReport,
+        flight: &mut InFlight,
     ) -> Result<(), ClientError> {
         let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
             report.failed.push((
@@ -284,15 +317,51 @@ impl Client {
         };
         let path = format!("{collection}/{name}");
         match self
-            .store_document(database, &path, v1::StoreMode::Upsert, &data)
+            .send_store(database, &path, v1::StoreMode::Upsert, &data)
             .await
         {
-            Ok(()) => {
-                report.stored += 1;
-                report.bytes += data.len() as u64;
-            }
+            Ok(id) => flight.0.push((id, file.to_owned(), data.len() as u64)),
             Err(e) if ends_import(&e) => return Err(e),
             Err(e) => report.failed.push((file.to_owned(), e)),
+        }
+        while flight.0.len() >= IN_FLIGHT {
+            self.settle_one(flight, report).await?;
+        }
+        Ok(())
+    }
+
+    /// Waits for the answer to one of the stores in flight and records it.
+    async fn settle_one(
+        &mut self,
+        flight: &mut InFlight,
+        report: &mut ImportReport,
+    ) -> Result<(), ClientError> {
+        let ids: Vec<u32> = flight.0.iter().map(|(id, ..)| *id).collect();
+        let (id, outcome) = self.finish_any(&ids).await?;
+        let Some(at) = flight.0.iter().position(|(i, ..)| *i == id) else {
+            return Ok(());
+        };
+        let (_, file, bytes) = flight.0.remove(at);
+        match outcome {
+            Ok(()) => {
+                report.stored += 1;
+                report.bytes += bytes;
+            }
+            Err(e) if ends_import(&e) => return Err(e),
+            Err(e) => report.failed.push((file, e)),
+        }
+        Ok(())
+    }
+
+    /// Waits for the answers to every store in flight. Other requests
+    /// would skip their answers, so this comes before each of them.
+    async fn settle_all(
+        &mut self,
+        flight: &mut InFlight,
+        report: &mut ImportReport,
+    ) -> Result<(), ClientError> {
+        while !flight.0.is_empty() {
+            self.settle_one(flight, report).await?;
         }
         Ok(())
     }
@@ -320,12 +389,13 @@ impl Client {
                 };
             entries.sort_by_key(std::fs::DirEntry::file_name);
             let mut folders = Vec::new();
+            let mut flight = InFlight::default();
             for entry in entries {
                 let path = entry.path();
                 match entry.file_type() {
                     Ok(t) if t.is_dir() => folders.push(path),
                     Ok(t) if t.is_file() && is_xml(&path) => {
-                        self.import_file(&path, database, &collection, report)
+                        self.import_file(&path, database, &collection, report, &mut flight)
                             .await?;
                     }
                     Ok(_) => report.skipped.push(path),
@@ -334,6 +404,7 @@ impl Client {
                         .push((path, ClientError::Config(e.to_string()))),
                 }
             }
+            self.settle_all(&mut flight, report).await?;
             // Pushed in reverse, so they are visited in name order.
             for sub in folders.into_iter().rev() {
                 let Some(name) = sub.file_name().and_then(|n| n.to_str()) else {
