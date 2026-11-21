@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard};
+use std::task::{Poll, Waker};
 
 use urdr_io::{DirectIo, File, Fs, IoBuf, OpenOptions};
 use urdr_storage_api::{
@@ -20,11 +21,48 @@ const MIN_GROWTH: u64 = 1024 * 1024;
 /// And by at most this much beyond what is needed.
 const MAX_GROWTH: u64 = 64 * 1024 * 1024;
 
+/// Pages one [`StorageBackend::write_pages`] writes at most (256 KiB). A
+/// direct write of this size costs little more than one of a single page.
+pub const MAX_PAGES_PER_WRITE: usize = 32;
+
 #[derive(Debug)]
 struct Inner {
     groups: Vec<Group>,
     /// Current length of the data file in bytes.
     file_len: u64,
+    /// A task is changing the file's length ([`PageStore::length_change`]).
+    resizing: bool,
+    /// Tasks waiting to change it after that one.
+    resize_waiters: Vec<Waker>,
+}
+
+impl Inner {
+    fn new(groups: Vec<Group>, file_len: u64) -> Self {
+        Self {
+            groups,
+            file_len,
+            resizing: false,
+            resize_waiters: Vec::new(),
+        }
+    }
+}
+
+/// The right to change the file's length, held from
+/// [`PageStore::length_change`] until it drops, also when the change
+/// fails or is abandoned; then the next waiting task may change it.
+struct Resizing<'a>(&'a Mutex<Inner>);
+
+impl Drop for Resizing<'_> {
+    fn drop(&mut self) {
+        let waiters = {
+            let mut inner = lock(self.0);
+            inner.resizing = false;
+            std::mem::take(&mut inner.resize_waiters)
+        };
+        for w in waiters {
+            w.wake();
+        }
+    }
 }
 
 impl Inner {
@@ -209,10 +247,7 @@ impl<F: Fs> PageStore<F> {
             path: path.to_path_buf(),
             file,
             header,
-            inner: Mutex::new(Inner {
-                groups: vec![Group::new(0)],
-                file_len: MIN_GROWTH,
-            }),
+            inner: Mutex::new(Inner::new(vec![Group::new(0)], MIN_GROWTH)),
             wal,
         };
         store.sync().await?;
@@ -243,7 +278,7 @@ impl<F: Fs> PageStore<F> {
             path: path.to_path_buf(),
             file,
             header,
-            inner: Mutex::new(Inner { groups, file_len }),
+            inner: Mutex::new(Inner::new(groups, file_len)),
             wal: None,
         })
     }
@@ -326,7 +361,7 @@ impl<F: Fs> PageStore<F> {
             }
             g += 1;
         }
-        let mut inner = Inner { groups, file_len };
+        let mut inner = Inner::new(groups, file_len);
         for r in &recovered.records {
             let state = match r.kind {
                 RecordKind::PAGE_ALLOC => PageState::Allocated,
@@ -409,36 +444,67 @@ impl<F: Fs> PageStore<F> {
     /// trim leaves the file at either length, and both open. Compaction
     /// calls it on the finished copy.
     pub async fn trim(&self) -> Result<()> {
-        let (len, current) = {
-            let inner = lock(&self.inner);
-            (inner.page_count() * PAGE_SIZE as u64, inner.file_len)
-        };
-        if len >= current {
+        let change = self
+            .length_change(|inner| {
+                let len = inner.page_count() * PAGE_SIZE as u64;
+                (len < inner.file_len).then_some(len)
+            })
+            .await;
+        let Some((len, _resizing)) = change else {
             return Ok(());
-        }
+        };
         self.file.set_len(len).await?;
         self.file.sync_data().await?;
-        let mut inner = lock(&self.inner);
-        if inner.file_len == current {
-            inner.file_len = len;
-        }
+        lock(&self.inner).file_len = len;
         Ok(())
+    }
+
+    /// Waits until no other task is changing the file's length, then asks
+    /// `target` for the new length (`None`: leave it as it is). The change
+    /// is the caller's until the returned guard drops. Only one change is
+    /// in flight at a time: two could land in either order, and a shorter
+    /// one landing last would cut off pages written past it.
+    async fn length_change(
+        &self,
+        target: impl Fn(&Inner) -> Option<u64>,
+    ) -> Option<(u64, Resizing<'_>)> {
+        std::future::poll_fn(|cx| {
+            let mut inner = lock(&self.inner);
+            let Some(len) = target(&inner) else {
+                return Poll::Ready(None);
+            };
+            if inner.resizing {
+                inner.resize_waiters.push(cx.waker().clone());
+                return Poll::Pending;
+            }
+            inner.resizing = true;
+            Poll::Ready(Some((len, Resizing(&self.inner))))
+        })
+        .await
     }
 
     /// Grows the file so that page `id` lies inside it.
     async fn ensure_len(&self, id: PageId) -> Result<()> {
         let needed = offset(id)? + PAGE_SIZE as u64;
-        let current = lock(&self.inner).file_len;
-        if needed <= current {
+        if needed <= lock(&self.inner).file_len {
             return Ok(());
         }
-        let step = (current / 8).clamp(MIN_GROWTH, MAX_GROWTH);
-        let new_len = needed
-            .max(current + step)
-            .next_multiple_of(PAGE_SIZE as u64);
+        let change = self
+            .length_change(|inner| {
+                let current = inner.file_len;
+                (needed > current).then(|| {
+                    let step = (current / 8).clamp(MIN_GROWTH, MAX_GROWTH);
+                    needed
+                        .max(current + step)
+                        .next_multiple_of(PAGE_SIZE as u64)
+                })
+            })
+            .await;
+        let Some((new_len, _resizing)) = change else {
+            return Ok(());
+        };
         self.file.set_len(new_len).await?;
-        let mut inner = lock(&self.inner);
-        inner.file_len = inner.file_len.max(new_len);
+        lock(&self.inner).file_len = new_len;
         Ok(())
     }
 
@@ -480,6 +546,47 @@ impl<F: Fs> StorageBackend for PageStore<F> {
         let mut inner = lock(&self.inner);
         if inner.state(id)? != PageState::Free {
             inner.set_state(id, PageState::Written);
+        }
+        Ok(())
+    }
+
+    fn max_pages_per_write(&self) -> usize {
+        MAX_PAGES_PER_WRITE
+    }
+
+    async fn write_pages(&self, first: PageId, bufs: &mut [PageBuf]) -> Result<()> {
+        let Some(last) = u64::try_from(bufs.len())
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|n| first.0.checked_add(n))
+        else {
+            return Ok(());
+        };
+        for (id, buf) in (first.0..).zip(bufs.iter_mut()) {
+            let id = PageId(id);
+            self.check_access(id)?;
+            buf.seal(id, self.checksum());
+        }
+        self.ensure_len(PageId(last)).await?;
+        let mut io = IoBuf::with_len(bufs.len() * PAGE_SIZE);
+        for (to, buf) in io
+            .as_mut_slice()
+            .as_chunks_mut::<PAGE_SIZE>()
+            .0
+            .iter_mut()
+            .zip(bufs.iter())
+        {
+            to.copy_from_slice(buf.as_bytes());
+        }
+        let (_, r) = self.file.write_at(io, offset(first)?).await;
+        r?;
+        // As for one page: only pages still allocated become written.
+        let mut inner = lock(&self.inner);
+        for id in first.0..=last {
+            let id = PageId(id);
+            if inner.state(id)? != PageState::Free {
+                inner.set_state(id, PageState::Written);
+            }
         }
         Ok(())
     }

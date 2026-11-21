@@ -49,6 +49,27 @@ pub trait StorageBackend {
     /// sealed bytes that were written.
     fn write_page(&self, id: PageId, buf: &mut PageBuf) -> impl Future<Output = Result<()>>;
 
+    /// Pages [`write_pages`](Self::write_pages) writes at once at most;
+    /// callers pass no more. 1 by default.
+    fn max_pages_per_write(&self) -> usize {
+        1
+    }
+
+    /// Seals and writes `bufs` as the pages from `first` on, one after
+    /// the other, as [`write_page`](Self::write_page) does each. A backend
+    /// that can (see [`max_pages_per_write`](Self::max_pages_per_write))
+    /// checks them all before it starts and writes them at once, which
+    /// costs one write's latency rather than one per page. A crash before
+    /// the next [`sync`](Self::sync) may lose, keep or tear any of them.
+    fn write_pages(&self, first: PageId, bufs: &mut [PageBuf]) -> impl Future<Output = Result<()>> {
+        async move {
+            for (id, buf) in (first.0..).zip(bufs.iter_mut()) {
+                self.write_page(PageId(id), buf).await?;
+            }
+            Ok(())
+        }
+    }
+
     /// Allocates a page and returns its ID. The ID is never
     /// [`PageId::FILE_HEADER`].
     fn allocate_page(&self) -> impl Future<Output = Result<PageId>>;
