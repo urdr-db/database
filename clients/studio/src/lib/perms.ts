@@ -8,6 +8,8 @@ export interface Permissions {
   /** False while Studio cannot tell; then every action shows. */
   known: boolean;
   canCreateDatabase(): boolean;
+  /** Users, roles and grants, and restoring and deleting backups. */
+  canManageUsers(): boolean;
   canManage(database: string): boolean;
   canWrite(database: string, path: string): boolean;
 }
@@ -28,6 +30,7 @@ export function permissionsFrom(roles: string[], grants: Grant[]): Permissions {
   return {
     known: true,
     canCreateDatabase: () => admin || grants.some((g) => g.privilege === "create-database"),
+    canManageUsers: () => admin || grants.some((g) => g.privilege === "manage-users"),
     canManage: (d) => has(3, d, ""),
     canWrite: (d, p) => has(2, d, p),
   };
@@ -36,6 +39,7 @@ export function permissionsFrom(roles: string[], grants: Grant[]): Permissions {
 export const UNKNOWN: Permissions = {
   known: false,
   canCreateDatabase: () => true,
+  canManageUsers: () => true,
   canManage: () => true,
   canWrite: () => true,
 };

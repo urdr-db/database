@@ -23,6 +23,7 @@ type Modal =
   | { kind: "new-collection" }
   | { kind: "drop"; place: Place }
   | { kind: "delete"; ref: DocumentRef }
+  | { kind: "compact"; database: string }
   | undefined;
 
 const key = (p: Place) => `${p.database}\u0000${p.path}`;
@@ -156,6 +157,16 @@ export function Browse({ client, perms, onQuery }: BrowseProps) {
     );
   };
 
+  const backUp = async (database: string) => {
+    setNotice({ kind: "ok", text: `Backing up ${database}…` });
+    try {
+      const b = await client.backupDatabase(database);
+      setNotice({ kind: "ok", text: `Backed up ${database}: ${b.records.toLocaleString()} records, ${formatSize(b.bytes)}. Backups are under Admin.` });
+    } catch (e) {
+      setNotice({ kind: "error", text: message(e) });
+    }
+  };
+
   const tree = (p: Place, depth: number) => {
     const k = key(p);
     const isOpen = open.has(k);
@@ -279,6 +290,18 @@ export function Browse({ client, perms, onQuery }: BrowseProps) {
                       </button>
                     </>
                   )}
+                  {!at.path && perms.canManage(at.database) && (
+                    <>
+                      <button type="button" className="btn" onClick={() => void backUp(at.database)}>
+                        <Icon name="backup" size={14} />
+                        Back up
+                      </button>
+                      <button type="button" className="btn" onClick={() => setModal({ kind: "compact", database: at.database })}>
+                        <Icon name="compress" size={14} />
+                        Compact
+                      </button>
+                    </>
+                  )}
                   {perms.canManage(at.database) && (
                     <button
                       type="button"
@@ -387,6 +410,24 @@ export function Browse({ client, perms, onQuery }: BrowseProps) {
             await refresh();
           }}
         />
+      )}
+      {modal?.kind === "compact" && (
+        <ConfirmDialog
+          title="Compact database"
+          action="Compact"
+          danger={false}
+          onClose={() => setModal(undefined)}
+          onConfirm={async () => {
+            const d = modal.database;
+            const r = await client.compactDatabase(d);
+            setNotice({
+              kind: "ok",
+              text: `Compacted ${d}: ${formatSize(Number(r.bytesBefore))} → ${formatSize(Number(r.bytesAfter))}.`,
+            });
+          }}
+        >
+          Compact <b>{modal.database}</b>? It is copied, packed, into fresh files, which needs free disk space while it runs. Writes to it wait until it finishes.
+        </ConfirmDialog>
       )}
       {modal?.kind === "drop" && (
         <ConfirmDialog
