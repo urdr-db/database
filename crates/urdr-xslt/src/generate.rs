@@ -1,0 +1,3458 @@
+//! Turns a read stylesheet into an XQuery main module's syntax tree, which
+//! the shared analyzer, planner and evaluator run (decision
+//! `xslt-shared-engine`, work package X-02).
+//!
+//! - Each template becomes a function in a private namespace that takes
+//!   the node it runs on, the position and size of the focus, a map of
+//!   parameters and a map of tunnel parameters. Its body runs with that
+//!   node as the context item; `position()` and `last()` at the
+//!   template's own focus read the passed position and size.
+//! - Each mode becomes a dispatcher function that tries the template
+//!   rules' patterns best first and falls back to the mode's built-in
+//!   rule.
+//! - `xsl:function`, global variables and parameters become prolog
+//!   declarations; sequence constructors become sequences, FLWOR `let`
+//!   clauses for local variables, and constructors.
+
+use std::collections::HashMap;
+
+use urdr_xq_syntax::Span;
+use urdr_xq_syntax::ast::{
+    Argument, BinaryOp, Clause, CompName, Expr, ExprKind, ForBinding, KindTest, LetBinding,
+    Literal, Module, Name, NameTest, NodeTest, OrderSpec, Param, PathRoot, PrologDecl,
+    SequenceType, Step, StepKind,
+};
+
+use crate::compile::{Instr, LiteralElement, Stylesheet, Value, XslElement};
+use crate::error::{Result, XsltError};
+use crate::names::{FN_NS, XSLT_NS};
+use crate::xpath::{AvtPart, for_each_operand, resolve_qname, walk_exprs};
+
+/// The namespace of the functions and variables the generated module
+/// adds.
+pub const GEN_NS: &str = "urn:urdr:xslt";
+/// The namespace of maps (`map:merge`, `map:get`...).
+const MAP_NS: &str = "http://www.w3.org/2005/xpath-functions/map";
+
+/// An expanded name.
+pub type QName = (String, String);
+
+/// Where a transformation starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Entry {
+    /// Apply templates in a mode (`None`: the default mode) to the value
+    /// of the external variable `Q{urn:urdr:xslt}select`.
+    Mode(Option<QName>),
+    /// Call a named template with the global context item as its context.
+    Template(QName),
+}
+
+/// What [`generate`] made: the module and what the host must supply.
+#[derive(Debug, Clone)]
+pub struct Generated {
+    /// The main module.
+    pub module: Module,
+    /// The stylesheet's global parameters: name, and whether it is
+    /// required.
+    pub params: Vec<(QName, bool)>,
+}
+
+fn sp() -> Span {
+    Span::default()
+}
+
+fn ex(kind: ExprKind) -> Expr {
+    Expr::new(kind, sp())
+}
+
+fn name(uri: &str, local: &str) -> Name {
+    Name {
+        prefix: None,
+        uri: Some(uri.to_owned()),
+        local: local.to_owned(),
+        span: sp(),
+    }
+}
+
+fn gname(local: &str) -> Name {
+    name(GEN_NS, local)
+}
+
+fn var(n: Name) -> Expr {
+    ex(ExprKind::VarRef(n))
+}
+
+fn gvar(local: &str) -> Expr {
+    var(gname(local))
+}
+
+fn string(s: &str) -> Expr {
+    ex(ExprKind::Literal(Literal::String(s.to_owned())))
+}
+
+fn integer(i: usize) -> Expr {
+    ex(ExprKind::Literal(Literal::Integer(i.to_string())))
+}
+
+fn empty() -> Expr {
+    ex(ExprKind::Sequence(Vec::new()))
+}
+
+fn call(uri: &str, local: &str, args: Vec<Expr>) -> Expr {
+    ex(ExprKind::FunctionCall {
+        name: name(uri, local),
+        args: args.into_iter().map(Argument::Expr).collect(),
+    })
+}
+
+fn fn_(local: &str, args: Vec<Expr>) -> Expr {
+    call(FN_NS, local, args)
+}
+
+fn seq(items: Vec<Expr>) -> Expr {
+    let mut flat = Vec::new();
+    for i in items {
+        match i.kind {
+            ExprKind::Sequence(inner) => flat.extend(inner),
+            _ => flat.push(i),
+        }
+    }
+    if flat.len() == 1 {
+        flat.pop().unwrap_or_else(empty)
+    } else {
+        ex(ExprKind::Sequence(flat))
+    }
+}
+
+fn binary(op: BinaryOp, lhs: Expr, rhs: Expr) -> Expr {
+    ex(ExprKind::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+    })
+}
+
+fn if_(cond: Expr, then: Expr, otherwise: Expr) -> Expr {
+    ex(ExprKind::If {
+        cond: Box::new(cond),
+        then: Box::new(then),
+        otherwise: Box::new(otherwise),
+    })
+}
+
+fn let_(v: Name, value: Expr, ret: Expr) -> Expr {
+    ex(ExprKind::Flwor {
+        clauses: vec![Clause::Let(vec![LetBinding {
+            var: v,
+            ty: None,
+            expr: value,
+        }])],
+        ret: Box::new(ret),
+    })
+}
+
+/// `try { e } catch * { fallback }`.
+fn try_(e: Expr, fallback: Expr) -> Expr {
+    ex(ExprKind::TryCatch {
+        body: Some(Box::new(e)),
+        catches: vec![urdr_xq_syntax::ast::CatchClause {
+            tests: vec![NameTest::Any],
+            body: fallback,
+        }],
+    })
+}
+
+/// `e1 ! e2`.
+fn map_op(lhs: Expr, rhs: Expr) -> Expr {
+    binary(BinaryOp::SimpleMap, lhs, rhs)
+}
+
+fn path(first: Expr, axis: urdr_xq_syntax::ast::Axis, test: NodeTest) -> Expr {
+    ex(ExprKind::Path {
+        root: PathRoot::Relative,
+        steps: vec![
+            Step {
+                descendants: false,
+                kind: StepKind::Expr(Box::new(first)),
+                span: sp(),
+            },
+            Step {
+                descendants: false,
+                kind: StepKind::Axis {
+                    axis,
+                    test,
+                    predicates: Vec::new(),
+                },
+                span: sp(),
+            },
+        ],
+    })
+}
+
+fn kind(k: KindTest) -> NodeTest {
+    NodeTest::Kind(k)
+}
+
+/// `$e instance of T`.
+fn instance_of(e: Expr, k: KindTest) -> Expr {
+    ex(ExprKind::InstanceOf(
+        Box::new(e),
+        Box::new(SequenceType::Item(
+            urdr_xq_syntax::ast::ItemType::Kind(k),
+            urdr_xq_syntax::ast::Occurrence::One,
+        )),
+    ))
+}
+
+/// A key of the parameter maps: `Q{uri}local`.
+fn param_key(n: &QName) -> String {
+    format!("Q{{{}}}{}", n.0, n.1)
+}
+
+fn map_of(entries: Vec<(String, Expr)>) -> Expr {
+    ex(ExprKind::Map(
+        entries.into_iter().map(|(k, v)| (string(&k), v)).collect(),
+    ))
+}
+
+/// Converts `value` to `ty` with the function conversion rules, by
+/// passing it to an inline function whose parameter has that type. A
+/// value that does not convert raises `code` (an XSLT type error such as
+/// `XTTE0570`) rather than XQuery's `XPTY0004`; errors raised while
+/// computing the value itself pass through unchanged.
+fn coerce(value: Expr, ty: Option<&SequenceType>, code: &str) -> Expr {
+    let Some(ty) = ty else { return value };
+    let v = gname("v");
+    let f = ex(ExprKind::InlineFunction {
+        annotations: Vec::new(),
+        params: vec![Param {
+            name: v.clone(),
+            ty: Some(ty.clone()),
+        }],
+        ret: None,
+        body: Some(Box::new(var(v))),
+    });
+    let c = gname("coerced");
+    let converted = ex(ExprKind::DynamicCall {
+        base: Box::new(f),
+        args: vec![Argument::Expr(var(c.clone()))],
+    });
+    let guarded = ex(ExprKind::TryCatch {
+        body: Some(Box::new(converted)),
+        catches: vec![urdr_xq_syntax::ast::CatchClause {
+            tests: vec![NameTest::Name(name(crate::names::ERR_NS, "XPTY0004"))],
+            body: error_call(code, "the value does not match the required type"),
+        }],
+    });
+    let_(c, value, guarded)
+}
+
+/// Parses generated XPath `text`. Each variable `$Q{urn:urdr:xslt}_name`
+/// is replaced by the expression `holes` gives for `_name`.
+fn parse_template(text: &str, holes: Vec<(&str, Expr)>) -> Result<Expr> {
+    let options = urdr_xq_syntax::ParseOptions {
+        language: urdr_xq_syntax::Language::XQuery,
+        version: urdr_xq_syntax::Version::V3_1,
+        xml11: false,
+    };
+    let mut e = urdr_xq_syntax::parse_expr_in(text, 0..text.len(), options).map_err(|e| {
+        err(
+            "XTSE9999",
+            format!(
+                "internal: generated code does not parse: {} in {text}",
+                e.message()
+            ),
+        )
+    })?;
+    let holes: HashMap<&str, Expr> = holes.into_iter().collect();
+    let _ = walk_exprs(&mut e, &mut |x| {
+        x.span = sp();
+        if let ExprKind::VarRef(n) = &x.kind
+            && n.uri.as_deref() == Some(GEN_NS)
+            && let Some(h) = holes.get(n.local.as_str())
+        {
+            *x = h.clone();
+        }
+        Ok(())
+    });
+    Ok(e)
+}
+
+/// Whether `instrs` may produce attributes of the element they are the
+/// content of, other than by literal attributes.
+fn makes_attributes(instrs: &[&Instr]) -> bool {
+    instrs.iter().any(|i| matches!(i, Instr::Xsl(x) if !matches!(x.name, "text" | "value-of" | "comment" | "processing-instruction" | "variable" | "fallback" | "message")))
+}
+
+/// Element content `c` with XSLT's rules for attributes (section 11.1.3):
+/// an attribute replaces an earlier one of the same name, and an
+/// attribute after other content is `XTDE0410`.
+fn attributes_first(c: Expr) -> Result<Expr> {
+    let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
+    let (cv, iv, av, x, y, p) = (g("ac"), g("ai"), g("aa"), g("ax"), g("ay"), g("ap"));
+    let text = format!(
+        "let {cv} := $Q{{{GEN_NS}}}_content \
+         let {iv} := ((for {x} at {p} in {cv} return if ({x} instance of attribute() or {x} instance of namespace-node()) then () else {p})[1], count({cv}) + 1)[1] \
+         let {av} := subsequence({cv}, 1, {iv} - 1) \
+         return ( \
+           if (some {x} in subsequence({cv}, {iv}) satisfies {x} instance of attribute()) \
+           then error(QName('{err_ns}', 'err:XTDE0410'), 'an attribute is added to an element after its other content') else (), \
+           for {x} at {p} in {av} return \
+             if ({x} instance of attribute() and (some {y} in subsequence({av}, {p} + 1) satisfies {y} instance of attribute() and node-name({y}) eq node-name({x}))) then () else {x}, \
+           subsequence({cv}, {iv}))",
+        err_ns = crate::names::ERR_NS
+    );
+    parse_template(&text, vec![("_content", c)])
+}
+
+/// Whether pattern `p` starts with a function call or a variable
+/// reference rather than a step, so its value does not depend on the
+/// context node within a tree.
+fn rooted_pattern(p: &Expr) -> bool {
+    match &p.kind {
+        ExprKind::FunctionCall { .. } | ExprKind::VarRef(_) => true,
+        ExprKind::Filter { base, .. } => rooted_pattern(base),
+        ExprKind::Path {
+            root: PathRoot::Relative,
+            steps,
+        } => match steps.first().map(|s| &s.kind) {
+            Some(StepKind::Expr(first)) => rooted_pattern(first),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The pattern in attribute `attr` of `e`.
+fn pattern_attr<'e>(e: &'e XslElement, attr: &str) -> Option<&'e Expr> {
+    match e.attr(attr).map(|a| &a.value) {
+        Some(Value::Pattern(p)) => Some(p),
+        _ => None,
+    }
+}
+
+/// `$Q{urn:urdr:xslt}name` when `holes` has `name`, else `()`.
+fn hole_or_empty(holes: &[(&str, Expr)], name: &str) -> String {
+    if holes.iter().any(|(n, _)| *n == name) {
+        format!("$Q{{{GEN_NS}}}{name}")
+    } else {
+        "()".to_owned()
+    }
+}
+
+/// Replaces calls to the XSLT functions the engine does not have by
+/// their definitions.
+fn xslt_functions(e: &mut Expr, base_uri: &str) {
+    let _ = walk_exprs(e, &mut |x| {
+        let ExprKind::FunctionCall { name, args } = &x.kind else {
+            return Ok(());
+        };
+        if !(name.uri.as_deref() == Some(FN_NS) || name.uri.is_none() && name.prefix.is_none()) {
+            return Ok(());
+        }
+        let arg = |i: usize| match args.get(i) {
+            Some(Argument::Expr(a)) => Some(a.clone()),
+            _ => None,
+        };
+        let replacement = match (name.local.as_str(), args.len()) {
+            ("document", 1 | 2) => {
+                let Some(uris) = arg(0) else { return Ok(()) };
+                // The second argument's base URI, else each node's own,
+                // else the stylesheet's. A fragment identifier is dropped.
+                let base = match arg(1) {
+                    Some(b) => b,
+                    None => empty(),
+                };
+                let text = format!(
+                    "let $Q{{{GEN_NS}}}b := $Q{{{GEN_NS}}}_base ! base-uri(.) \
+                     for $Q{{{GEN_NS}}}u in $Q{{{GEN_NS}}}_uris \
+                     for $Q{{{GEN_NS}}}s in data($Q{{{GEN_NS}}}u) \
+                     let $Q{{{GEN_NS}}}r := ($Q{{{GEN_NS}}}b, if ($Q{{{GEN_NS}}}u instance of node()) then base-uri($Q{{{GEN_NS}}}u) else (), '{}')[1] \
+                     let $Q{{{GEN_NS}}}h := string($Q{{{GEN_NS}}}s) \
+                     return doc(resolve-uri(if (contains($Q{{{GEN_NS}}}h, '#')) then substring-before($Q{{{GEN_NS}}}h, '#') else $Q{{{GEN_NS}}}h, $Q{{{GEN_NS}}}r))",
+                    base_uri.replace('\'', "''")
+                );
+                match parse_template(&text, vec![("_uris", uris), ("_base", base)]) {
+                    // `/self::node()` puts the documents in document order
+                    // without duplicates.
+                    Ok(t) => ex(ExprKind::Path {
+                        root: PathRoot::Relative,
+                        steps: vec![
+                            expr_step(t),
+                            axis_step(
+                                urdr_xq_syntax::ast::Axis::SelfAxis,
+                                kind(KindTest::AnyKind),
+                                Vec::new(),
+                            ),
+                        ],
+                    }),
+                    Err(_) => return Ok(()),
+                }
+            }
+            ("unparsed-entity-uri" | "unparsed-entity-public-id", 1 | 2) => string(""),
+            // A parentless deep copy of each node (`fn:snapshot` copies the
+            // ancestors too; here it is the same as `fn:copy-of`).
+            ("copy-of" | "snapshot", 0 | 1) => {
+                let items = arg(0).unwrap_or_else(|| ex(ExprKind::ContextItem));
+                let text = "$Q{urn:urdr:xslt}_items ! (typeswitch (.) \
+                    case document-node() return document { node() } \
+                    case element() return element { node-name(.) } { $Q{urn:urdr:xslt}_ns, @*, node() } \
+                    case attribute() return attribute { node-name(.) } { string(.) } \
+                    case text() return text { . } \
+                    case comment() return comment { . } \
+                    case processing-instruction() return processing-instruction { name(.) } { string(.) } \
+                    default return .)";
+                match parse_template(
+                    text,
+                    vec![
+                        ("_items", items),
+                        ("_ns", copy_namespaces(ex(ExprKind::ContextItem))),
+                    ],
+                ) {
+                    Ok(t) => t,
+                    Err(_) => return Ok(()),
+                }
+            }
+            _ => return Ok(()),
+        };
+        *x = replacement;
+        Ok(())
+    });
+}
+
+/// Whether any template or function of the stylesheet has an
+/// `xsl:result-document`.
+fn uses_result_documents(s: &Stylesheet) -> bool {
+    fn any(instrs: &[Instr]) -> bool {
+        instrs.iter().any(|i| match i {
+            Instr::Xsl(x) => x.name == "result-document" || any(&x.children),
+            Instr::Literal(l) => any(&l.children),
+            _ => false,
+        })
+    }
+    s.declarations.iter().any(|d| any(&d.element.children))
+}
+
+/// Makes the `xsl:result-document` markers inside element constructors
+/// rise past them: `element n { c }` becomes
+/// `let $c := c return (element n { $c[not(marker)] }, $c[marker])`, so
+/// the markers reach the top of the result.
+fn lift_result_documents(e: &mut Expr) {
+    for_each_operand(e, &mut lift_result_documents);
+    let ExprKind::CompElement(n, Some(content)) = &e.kind else {
+        return;
+    };
+    let marker = format!("(. instance of map(*) and map:contains(., '{RESULT_DOCUMENT_KEY}'))");
+    let kept = parse_template(&format!("$Q{{{GEN_NS}}}lift[not{marker}]"), Vec::new());
+    let Ok(kept) = kept else { return };
+    let el = ex(ExprKind::CompElement(n.clone(), Some(Box::new(kept))));
+    let text = format!(
+        "let $Q{{{GEN_NS}}}lift := $Q{{{GEN_NS}}}_content \
+         return ($Q{{{GEN_NS}}}_element, $Q{{{GEN_NS}}}lift[{marker}])"
+    );
+    let content = (**content).clone();
+    if let Ok(t) = parse_template(&text, vec![("_content", content), ("_element", el)]) {
+        *e = t;
+    }
+}
+
+/// Replaces `regex-group(n)` in `e` by group `n` of the match `seg` (an
+/// `fn:match` element), or by `""` where there is no match.
+fn bind_regex_group(e: &mut Expr, seg: Option<&Name>) {
+    let _ = walk_exprs(e, &mut |x| {
+        let ExprKind::FunctionCall { name, args } = &x.kind else {
+            return Ok(());
+        };
+        if !is_fn(name, "regex-group") || args.len() != 1 {
+            return Ok(());
+        }
+        let Some(Argument::Expr(n)) = args.first() else {
+            return Ok(());
+        };
+        let replacement = match seg {
+            None => string(""),
+            Some(seg) => {
+                let s = format!("$Q{{{GEN_NS}}}{}", seg.local);
+                let text = format!(
+                    "let $Q{{{GEN_NS}}}gn := $Q{{{GEN_NS}}}_n return if ($Q{{{GEN_NS}}}gn eq 0) then string({s}) \
+                     else string(({s}//fn:group[@nr = $Q{{{GEN_NS}}}gn])[1])"
+                );
+                match parse_template(&text, vec![("_n", n.clone())]) {
+                    Ok(t) => t,
+                    Err(_) => return Ok(()),
+                }
+            }
+        };
+        *x = replacement;
+        Ok(())
+    });
+}
+
+/// Replaces `current-group()` and `current-grouping-key()` by the errors
+/// they raise where no group is being processed.
+fn unbound_group_functions(e: &mut Expr) {
+    let _ = walk_exprs(e, &mut |x| {
+        if let ExprKind::FunctionCall { name, args } = &x.kind
+            && args.is_empty()
+        {
+            if is_fn(name, "current-group") {
+                *x = error_call("XTDE1061", "current-group() is used outside any group");
+            } else if is_fn(name, "current-grouping-key") {
+                *x = error_call(
+                    "XTDE1071",
+                    "current-grouping-key() is used where there is no grouping key",
+                );
+            }
+        }
+        Ok(())
+    });
+}
+
+/// Replaces `current-group()` and `current-grouping-key()` in `e` by the
+/// variables `group` and `key`.
+fn bind_group(e: &mut Expr, group: &Name, key: &Name) {
+    let _ = walk_exprs(e, &mut |x| {
+        if let ExprKind::FunctionCall { name, args } = &x.kind
+            && args.is_empty()
+        {
+            if is_fn(name, "current-group") {
+                *x = var(group.clone());
+            } else if is_fn(name, "current-grouping-key") {
+                *x = var(key.clone());
+            }
+        }
+        Ok(())
+    });
+}
+
+/// `function($a, $b, ...) { body }`.
+fn inline_fn(params: Vec<Name>, body: Expr) -> Expr {
+    ex(ExprKind::InlineFunction {
+        annotations: Vec::new(),
+        params: params
+            .into_iter()
+            .map(|name| Param { name, ty: None })
+            .collect(),
+        ret: None,
+        body: Some(Box::new(body)),
+    })
+}
+
+fn err(code: &str, message: impl Into<String>) -> XsltError {
+    XsltError::new(code, message)
+}
+
+fn qname_of(e: &XslElement, attr: &str) -> Option<QName> {
+    let t = e.text(attr)?;
+    resolve_qname(t, &e.settings.names, None)
+        .ok()
+        .map(|n| (n.uri, n.local))
+}
+
+fn yes(e: &XslElement, attr: &str) -> bool {
+    matches!(e.text(attr), Some("yes" | "true" | "1"))
+}
+
+fn children<'a>(e: &'a XslElement, local: &'a str) -> impl Iterator<Item = &'a XslElement> {
+    e.children.iter().filter_map(move |c| match c {
+        Instr::Xsl(x) if x.name == local => Some(x),
+        _ => None,
+    })
+}
+
+/// The content of `e` that is its sequence constructor: everything but
+/// the leading `xsl:param`, `xsl:sort`, `xsl:with-param` and
+/// `xsl:context-item` children.
+fn body(e: &XslElement) -> Vec<&Instr> {
+    e.children
+        .iter()
+        .filter(|c| {
+            !matches!(c, Instr::Xsl(x) if matches!(x.name, "param" | "sort" | "with-param" | "context-item" | "fallback" | "on-completion"))
+        })
+        .collect()
+}
+
+fn expr_attr(e: &XslElement, attr: &str) -> Result<Option<Expr>> {
+    match e.attr(attr).map(|a| &a.value) {
+        Some(Value::Expr(x)) => Ok(Some(x.clone())),
+        Some(Value::Deferred(error)) => Err(error.clone()),
+        _ => Ok(None),
+    }
+}
+
+fn type_attr(e: &XslElement) -> Option<SequenceType> {
+    match e.attr("as").map(|a| &a.value) {
+        Some(Value::Type(t)) => Some(t.clone()),
+        _ => None,
+    }
+}
+
+/// A template rule of a mode.
+struct Rule {
+    pattern: Expr,
+    template: usize,
+    priority: f64,
+    precedence: u32,
+    order: usize,
+}
+
+/// A mode and its rules, best first.
+#[derive(Default)]
+struct Mode {
+    rules: Vec<Rule>,
+    on_no_match: String,
+}
+
+struct Gen<'s> {
+    s: &'s Stylesheet,
+    /// `xsl:key` declarations by key name, in declaration order; the
+    /// index is the key's function `k{i}`.
+    keys: Vec<(QName, Vec<&'s XslElement>)>,
+    /// `xsl:attribute-set` declarations by name, lowest precedence first;
+    /// the index is the set's function `as{i}`.
+    attribute_sets: Vec<(QName, Vec<&'s XslElement>)>,
+    /// The map keys that mark `xsl:next-iteration` and `xsl:break` of the
+    /// `xsl:iterate` instructions being generated, innermost last.
+    iterations: Vec<String>,
+    /// Named templates by name: index into `templates`.
+    named: HashMap<QName, usize>,
+    /// All templates.
+    templates: Vec<&'s XslElement>,
+    /// Modes by name (`None`: the unnamed mode).
+    modes: Vec<(Option<QName>, Mode)>,
+    /// Whether a template body is being generated (`$tunnel` and the
+    /// current mode exist).
+    in_template: bool,
+    /// The mode `#current` names while generating a template body.
+    current_mode: Option<usize>,
+    /// The index of the rule being generated in its mode, for
+    /// `xsl:next-match` and `xsl:apply-imports`.
+    current_rule: Option<usize>,
+    /// Whether the current template rule is absent here although a
+    /// template is being generated (inside `xsl:for-each`).
+    rule_absent: bool,
+    /// The namespaces of the element being generated, for the QName
+    /// arguments of `system-property` and its relatives.
+    names: crate::xpath::NameContext,
+    /// The static base URI of the element being generated.
+    base_uri: String,
+    /// Rule chains `m{mode}-r{k}` that `xsl:next-match` or
+    /// `xsl:apply-imports` call.
+    chains: Vec<(usize, usize)>,
+    /// Rules of templates with `mode="#all"`, added to every mode.
+    all_modes: Vec<Rule>,
+    /// Counter for fresh variable names.
+    fresh: usize,
+}
+
+/// Generates the module for a stylesheet.
+///
+/// # Errors
+/// What the stylesheet uses that is not supported yet
+/// (`urdr:NIMP0001`), and static errors found while generating.
+pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
+    let mut g = Gen {
+        s,
+        named: HashMap::new(),
+        templates: Vec::new(),
+        modes: Vec::new(),
+        all_modes: Vec::new(),
+        in_template: false,
+        current_mode: None,
+        current_rule: None,
+        rule_absent: false,
+        keys: Vec::new(),
+        attribute_sets: Vec::new(),
+        iterations: Vec::new(),
+        names: crate::xpath::NameContext::default(),
+        base_uri: s.settings.base_uri.clone(),
+        chains: Vec::new(),
+        fresh: 0,
+    };
+    g.collect()?;
+    let mut prolog = Vec::new();
+    let mut params = Vec::new();
+    prolog.push(PrologDecl::ContextItem {
+        ty: None,
+        external: true,
+        value: None,
+        span: sp(),
+    });
+    // Global variables and parameters, ordered so that each comes after
+    // the ones it refers to.
+    for d in g.globals_in_order()? {
+        let n = qname_of(d, "name").unwrap_or_default();
+        let is_param = d.name == "param";
+        let value = g.variable_value(d)?;
+        let ty = type_attr(d);
+        if is_param {
+            let required = yes(d, "required");
+            params.push((n.clone(), required));
+            // External, with the default as the value when the host
+            // supplies none.
+            let default = if required { None } else { Some(value) };
+            prolog.push(PrologDecl::Variable {
+                annotations: Vec::new(),
+                name: name(&n.0, &n.1),
+                ty: None,
+                external: true,
+                value: default.map(|v| coerce(v, ty.as_ref(), "XTTE0590")),
+                span: sp(),
+            });
+        } else {
+            prolog.push(PrologDecl::Variable {
+                annotations: Vec::new(),
+                name: name(&n.0, &n.1),
+                ty: None,
+                external: false,
+                value: Some(coerce(value, ty.as_ref(), "XTTE0570")),
+                span: sp(),
+            });
+        }
+    }
+    // A function declared again with higher import precedence (later
+    // here) replaces the earlier one.
+    let mut functions: Vec<(Option<QName>, usize, &XslElement)> = Vec::new();
+    for d in &s.declarations {
+        if d.element.name == "function" {
+            let key = (
+                qname_of(&d.element, "name"),
+                children(&d.element, "param").count(),
+            );
+            functions.retain(|(n, a, _)| (n, a) != (&key.0, &key.1));
+            functions.push((key.0, key.1, &d.element));
+        }
+    }
+    for (_, _, f) in functions {
+        prolog.push(g.function(f)?);
+    }
+    for i in 0..g.keys.len() {
+        prolog.push(g.key_function(i)?);
+    }
+    for i in 0..g.attribute_sets.len() {
+        prolog.push(g.attribute_set_function(i)?);
+    }
+    for i in 0..g.templates.len() {
+        if qname_of(g.templates[i], "name").is_some() {
+            prolog.push(g.template_function(i, None)?);
+        }
+    }
+    for m in 0..g.modes.len() {
+        // One function per rule: the alternatives of a union pattern are
+        // separate rules, and each has its own next rule.
+        for k in 0..g.modes[m].1.rules.len() {
+            let t = g.modes[m].1.rules[k].template;
+            prolog.push(g.template_function(t, Some((m, k)))?);
+        }
+    }
+    for i in 0..g.modes.len() {
+        prolog.extend(g.mode_functions(i));
+    }
+    prolog.push(PrologDecl::Variable {
+        annotations: Vec::new(),
+        name: gname("select"),
+        ty: None,
+        external: true,
+        value: Some(empty()),
+        span: sp(),
+    });
+    let body = match entry {
+        Entry::Mode(m) => {
+            let m = m.clone().or_else(|| {
+                s.settings
+                    .default_mode
+                    .as_ref()
+                    .map(|n| (n.uri.clone(), n.local.clone()))
+            });
+            let i = g
+                .modes
+                .iter()
+                .position(|(n, _)| *n == m)
+                .ok_or_else(|| err("XTDE0045", "the initial mode is not declared"))?;
+            call(
+                GEN_NS,
+                &format!("m{i}"),
+                vec![gvar("select"), map_of(Vec::new()), map_of(Vec::new())],
+            )
+        }
+        Entry::Template(n) => {
+            let i = *g.named.get(n).ok_or_else(|| {
+                err(
+                    "XTDE0040",
+                    format!("there is no template named Q{{{}}}{}", n.0, n.1),
+                )
+            })?;
+            call(
+                GEN_NS,
+                &format!("t{i}"),
+                vec![
+                    try_(ex(ExprKind::ContextItem), empty()),
+                    integer(1),
+                    integer(1),
+                    map_of(Vec::new()),
+                    map_of(Vec::new()),
+                ],
+            )
+        }
+    };
+    // `current-group()` and `current-grouping-key()` still here are
+    // outside any group: `xsl:for-each-group` bound its own.
+    let mut body = body;
+    unbound_group_functions(&mut body);
+    bind_regex_group(&mut body, None);
+    let lift = uses_result_documents(s);
+    if lift {
+        lift_result_documents(&mut body);
+    }
+    for d in &mut prolog {
+        match d {
+            PrologDecl::Variable { value: Some(v), .. }
+            | PrologDecl::Function { body: Some(v), .. } => {
+                unbound_group_functions(v);
+                bind_regex_group(v, None);
+                if lift {
+                    lift_result_documents(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(Generated {
+        module: Module {
+            version: None,
+            module_decl: None,
+            prolog,
+            body: Some(body),
+            span: sp(),
+        },
+        params,
+    })
+}
+
+/// Default priority of one alternative of a pattern (section 6.5).
+fn default_priority(p: &Expr) -> f64 {
+    match &p.kind {
+        ExprKind::Path { root, steps } => {
+            if *root != PathRoot::Relative || steps.len() != 1 {
+                return if steps.is_empty() { -0.5 } else { 0.5 };
+            }
+            match &steps[0].kind {
+                StepKind::Axis {
+                    axis,
+                    test,
+                    predicates,
+                } if predicates.is_empty()
+                    && matches!(
+                        axis,
+                        urdr_xq_syntax::ast::Axis::Child | urdr_xq_syntax::ast::Axis::Attribute
+                    ) =>
+                {
+                    match test {
+                        NodeTest::Name(NameTest::Name(_)) => 0.0,
+                        NodeTest::Name(
+                            NameTest::Prefix(_) | NameTest::Local(_) | NameTest::Uri(_),
+                        ) => -0.25,
+                        NodeTest::Name(NameTest::Any) => -0.5,
+                        NodeTest::Kind(KindTest::Element { name, ty }) => match (name, ty) {
+                            (Some(NameTest::Name(_)), _) | (_, Some(_)) => 0.0,
+                            _ => -0.5,
+                        },
+                        NodeTest::Kind(KindTest::Attribute { name, ty }) => match (name, ty) {
+                            (Some(NameTest::Name(_)), _) | (_, Some(_)) => 0.0,
+                            _ => -0.5,
+                        },
+                        NodeTest::Kind(KindTest::Pi(Some(_))) => 0.0,
+                        NodeTest::Kind(KindTest::Document(Some(_))) => 0.0,
+                        NodeTest::Kind(_) => -0.5,
+                    }
+                }
+                _ => 0.5,
+            }
+        }
+        ExprKind::ContextItem => -1.0,
+        ExprKind::Filter { base, .. } if matches!(base.kind, ExprKind::ContextItem) => 1.0,
+        _ => 0.5,
+    }
+}
+
+/// The alternatives of a pattern: the operands of top-level unions.
+fn alternatives(p: &Expr) -> Vec<Expr> {
+    match &p.kind {
+        ExprKind::Binary {
+            op: BinaryOp::Union,
+            lhs,
+            rhs,
+        } => {
+            let mut v = alternatives(lhs);
+            v.extend(alternatives(rhs));
+            v
+        }
+        _ => vec![p.clone()],
+    }
+}
+
+impl<'s> Gen<'s> {
+    fn fresh(&mut self, base: &str) -> Name {
+        self.fresh += 1;
+        gname(&format!("{base}{}", self.fresh))
+    }
+
+    fn mode_index(&mut self, m: Option<QName>) -> usize {
+        if let Some(i) = self.modes.iter().position(|(n, _)| *n == m) {
+            return i;
+        }
+        self.modes.push((m, Mode::default()));
+        self.modes.len() - 1
+    }
+
+    /// Finds templates, named templates and modes.
+    fn collect(&mut self) -> Result<()> {
+        self.collect_declarations()?;
+        // `key()` and the other XSLT functions in match patterns.
+        for m in 0..self.modes.len() {
+            for r in 0..self.modes[m].1.rules.len() {
+                let t = self.templates[self.modes[m].1.rules[r].template];
+                self.names = t.settings.names.clone();
+                self.base_uri.clone_from(&t.settings.base_uri);
+                let mut p = self.modes[m].1.rules[r].pattern.clone();
+                let _ = crate::static_eval::substitute_xslt_functions(&mut p, &self.names, false);
+                xslt_functions(&mut p, &self.base_uri);
+                self.bind_keys(&mut p);
+                self.modes[m].1.rules[r].pattern = p;
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_declarations(&mut self) -> Result<()> {
+        // The default mode always exists.
+        let default = self
+            .s
+            .settings
+            .default_mode
+            .as_ref()
+            .map(|n| (n.uri.clone(), n.local.clone()));
+        self.mode_index(None);
+        self.mode_index(default);
+        for d in &self.s.declarations {
+            let e = &d.element;
+            match e.name {
+                "attribute-set" => {
+                    let n = qname_of(e, "name").unwrap_or_default();
+                    match self.attribute_sets.iter_mut().find(|(k, _)| *k == n) {
+                        Some((_, decls)) => decls.push(e),
+                        None => self.attribute_sets.push((n, vec![e])),
+                    }
+                }
+                "key" => {
+                    let n = qname_of(e, "name").unwrap_or_default();
+                    match self.keys.iter_mut().find(|(k, _)| *k == n) {
+                        Some((_, decls)) => decls.push(e),
+                        None => self.keys.push((n, vec![e])),
+                    }
+                }
+                "mode" => {
+                    let i = self.mode_index(qname_of(e, "name"));
+                    if let Some(v) = e.text("on-no-match") {
+                        self.modes[i].1.on_no_match = v.to_owned();
+                    }
+                }
+                "template" => {
+                    let index = self.templates.len();
+                    self.templates.push(e);
+                    if let Some(n) = qname_of(e, "name") {
+                        // Declarations come lowest precedence first.
+                        self.named.insert(n, index);
+                    }
+                    let Some(Value::Pattern(pattern)) = e.attr("match").map(|a| &a.value) else {
+                        continue;
+                    };
+                    let explicit = match e.text("priority") {
+                        Some(p) => Some(p.parse::<f64>().map_err(|_| {
+                            err("XTSE0530", format!("priority '{p}' is not a number"))
+                        })?),
+                        None => None,
+                    };
+                    let default_mode = e
+                        .settings
+                        .default_mode
+                        .as_ref()
+                        .map(|n| (n.uri.clone(), n.local.clone()));
+                    let modes: Vec<Option<Option<QName>>> = match e.text("mode") {
+                        None => vec![Some(default_mode)],
+                        Some(list) => list
+                            .split_whitespace()
+                            .map(|t| match t {
+                                "#all" => None,
+                                "#default" => Some(default_mode.clone()),
+                                "#unnamed" => Some(None),
+                                _ => Some(
+                                    resolve_qname(t, &e.settings.names, None)
+                                        .ok()
+                                        .map(|n| (n.uri, n.local)),
+                                ),
+                            })
+                            .collect(),
+                    };
+                    let alts = if explicit.is_some() {
+                        vec![pattern.clone()]
+                    } else {
+                        alternatives(pattern)
+                    };
+                    for m in modes {
+                        let targets: Vec<usize> = match m {
+                            Some(m) => vec![self.mode_index(m)],
+                            // `#all`: every mode, filled in below.
+                            None => vec![usize::MAX],
+                        };
+                        for t in targets {
+                            for a in &alts {
+                                let rule = Rule {
+                                    pattern: a.clone(),
+                                    template: index,
+                                    priority: explicit.unwrap_or_else(|| default_priority(a)),
+                                    precedence: d.precedence,
+                                    order: index,
+                                };
+                                if t == usize::MAX {
+                                    self.all_modes.push(rule);
+                                } else {
+                                    self.modes[t].1.rules.push(rule);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let all = std::mem::take(&mut self.all_modes);
+        for (_, m) in &mut self.modes {
+            m.rules.extend(all.iter().map(|r| Rule {
+                pattern: r.pattern.clone(),
+                ..*r
+            }));
+            // Best first: higher precedence, then higher priority, then
+            // later in the stylesheet.
+            m.rules.sort_by(|a, b| {
+                b.precedence
+                    .cmp(&a.precedence)
+                    .then(b.priority.total_cmp(&a.priority))
+                    .then(b.order.cmp(&a.order))
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Calls `f` on the name of every variable reference in `e`.
+fn var_refs(e: &Expr, f: &mut dyn FnMut(&Name)) {
+    let mut e = e.clone();
+    let _ = walk_exprs(&mut e, &mut |x| {
+        if let ExprKind::VarRef(n) = &x.kind {
+            f(n);
+        }
+        Ok(())
+    });
+}
+
+/// Every expression held in the attributes of `e` and its descendants.
+fn all_exprs<'a>(e: &'a XslElement, out: &mut Vec<&'a Expr>) {
+    for a in &e.attrs {
+        match &a.value {
+            Value::Expr(x) | Value::Pattern(x) => out.push(x),
+            Value::Avt(parts) => out.extend(parts.iter().filter_map(|p| match p {
+                AvtPart::Expr(x) => Some(x),
+                AvtPart::Text(_) => None,
+            })),
+            _ => {}
+        }
+    }
+    instr_exprs(&e.children, out);
+}
+
+fn instr_exprs<'a>(instrs: &'a [Instr], out: &mut Vec<&'a Expr>) {
+    for i in instrs {
+        match i {
+            Instr::Xsl(x) => all_exprs(x, out),
+            Instr::Literal(l) => {
+                for (_, parts, _) in &l.attrs {
+                    out.extend(parts.iter().filter_map(|p| match p {
+                        AvtPart::Expr(x) => Some(x),
+                        AvtPart::Text(_) => None,
+                    }));
+                }
+                instr_exprs(&l.children, out);
+            }
+            Instr::Unknown(u) => instr_exprs(&u.fallbacks, out),
+            Instr::TextTemplate(parts, _) => out.extend(parts.iter().filter_map(|p| match p {
+                AvtPart::Expr(x) => Some(x),
+                AvtPart::Text(_) => None,
+            })),
+            Instr::Text(..) => {}
+        }
+    }
+}
+
+fn is_fn(n: &Name, local: &str) -> bool {
+    n.local == local && n.uri.as_deref().is_none_or(|u| u == FN_NS)
+}
+
+/// Replaces `fn:position()` and `fn:last()` evaluated against the outer
+/// focus of `e` (not inside predicates, later path steps, the right of
+/// `!` or inline functions) by the variables `pos` and `last`.
+fn bind_focus(e: &mut Expr, pos: &Name, last: &Name) {
+    match &mut e.kind {
+        ExprKind::FunctionCall { name, args } if args.is_empty() => {
+            if is_fn(name, "position") {
+                *e = var(pos.clone());
+            } else if is_fn(name, "last") {
+                *e = var(last.clone());
+            }
+        }
+        ExprKind::Path { root, steps } => {
+            if *root == PathRoot::Relative
+                && let Some(Step {
+                    kind: StepKind::Expr(first),
+                    ..
+                }) = steps.first_mut()
+            {
+                bind_focus(first, pos, last);
+            }
+        }
+        ExprKind::Filter { base, .. } => bind_focus(base, pos, last),
+        ExprKind::Binary {
+            op: BinaryOp::SimpleMap,
+            lhs,
+            ..
+        } => bind_focus(lhs, pos, last),
+        ExprKind::InlineFunction { .. } => {}
+        _ => {
+            // Every other expression evaluates its operands against the
+            // same focus: visit the direct operands only.
+            for_each_operand(e, &mut |x| bind_focus(x, pos, last));
+        }
+    }
+}
+
+/// Replaces every `fn:current()` in `e` by a reference to `v`; whether
+/// there was one.
+fn bind_current(e: &mut Expr, v: &Name) -> bool {
+    let mut found = false;
+    let _ = walk_exprs(e, &mut |x| {
+        if let ExprKind::FunctionCall { name, args } = &x.kind
+            && args.is_empty()
+            && is_fn(name, "current")
+        {
+            *x = var(v.clone());
+            found = true;
+        }
+        Ok(())
+    });
+    found
+}
+
+fn nimp(what: impl Into<String>) -> XsltError {
+    err(
+        "NIMP0001",
+        format!("{} is not implemented yet", what.into()),
+    )
+}
+
+/// `string-join(for $x in data(e) return string($x), sep)`: an attribute
+/// value template part or `xsl:value-of` value.
+fn joined(e: Expr, sep: &str) -> Expr {
+    fn_(
+        "string-join",
+        vec![
+            map_op(
+                fn_("data", vec![e]),
+                fn_("string", vec![ex(ExprKind::ContextItem)]),
+            ),
+            string(sep),
+        ],
+    )
+}
+
+impl<'s> Gen<'s> {
+    /// Global variables and parameters, each after those its value
+    /// refers to.
+    fn globals_in_order(&self) -> Result<Vec<&'s XslElement>> {
+        // The highest-precedence declaration of each name wins.
+        let mut by_name: HashMap<QName, &'s XslElement> = HashMap::new();
+        let mut order: Vec<QName> = Vec::new();
+        for d in &self.s.declarations {
+            let e = &d.element;
+            if matches!(e.name, "variable" | "param") {
+                let n = qname_of(e, "name").unwrap_or_default();
+                if by_name.insert(n.clone(), e).is_none() {
+                    order.push(n);
+                }
+            }
+        }
+        let mut done: Vec<QName> = Vec::new();
+        let mut out = Vec::new();
+        let mut visiting: Vec<QName> = Vec::new();
+        fn visit<'s>(
+            n: &QName,
+            by_name: &HashMap<QName, &'s XslElement>,
+            done: &mut Vec<QName>,
+            visiting: &mut Vec<QName>,
+            out: &mut Vec<&'s XslElement>,
+        ) -> Result<()> {
+            if done.contains(n) {
+                return Ok(());
+            }
+            if visiting.contains(n) {
+                return Err(err(
+                    "XTDE0640",
+                    format!("global variable ${} depends on itself", n.1),
+                ));
+            }
+            let Some(e) = by_name.get(n) else {
+                return Ok(());
+            };
+            visiting.push(n.clone());
+            let mut exprs = Vec::new();
+            all_exprs(e, &mut exprs);
+            let mut refs = Vec::new();
+            for x in exprs {
+                var_refs(x, &mut |r| {
+                    refs.push((r.uri.clone().unwrap_or_default(), r.local.clone()));
+                });
+            }
+            for r in refs {
+                visit(&r, by_name, done, visiting, out)?;
+            }
+            visiting.pop();
+            done.push(n.clone());
+            out.push(e);
+            Ok(())
+        }
+        for n in &order {
+            visit(n, &by_name, &mut done, &mut visiting, &mut out)?;
+        }
+        Ok(out)
+    }
+
+    /// The value of a variable or parameter element: its `select`, or its
+    /// content (a document node unless `as` is given), or `""`.
+    fn variable_value(&mut self, e: &XslElement) -> Result<Expr> {
+        if let Some(x) = expr_attr(e, "select")? {
+            return Ok(self.prepare(x));
+        }
+        let content = body(e);
+        if content.is_empty() {
+            return Ok(if e.attr("as").is_some() {
+                empty()
+            } else {
+                string("")
+            });
+        }
+        let value = self.constructor(&content)?;
+        Ok(if e.attr("as").is_some() {
+            value
+        } else {
+            ex(ExprKind::CompDocument(Some(Box::new(value))))
+        })
+    }
+
+    /// An XPath expression from the stylesheet, made ready to run where
+    /// it is: `current()` bound to the context item.
+    fn prepare(&mut self, mut e: Expr) -> Expr {
+        let _ = crate::static_eval::substitute_xslt_functions(&mut e, &self.names, false);
+        xslt_functions(&mut e, &self.base_uri);
+        self.bind_keys(&mut e);
+        let v = self.fresh("current");
+        if bind_current(&mut e, &v) {
+            let_(v, try_(ex(ExprKind::ContextItem), empty()), e)
+        } else {
+            e
+        }
+    }
+
+    fn function(&mut self, e: &XslElement) -> Result<PrologDecl> {
+        let n = qname_of(e, "name").unwrap_or_default();
+        let params = children(e, "param")
+            .map(|p| {
+                let pn = qname_of(p, "name").unwrap_or_default();
+                Param {
+                    name: name(&pn.0, &pn.1),
+                    ty: type_attr(p),
+                }
+            })
+            .collect();
+        let b = self.constructor(&body(e))?;
+        Ok(PrologDecl::Function {
+            annotations: Vec::new(),
+            name: name(&n.0, &n.1),
+            params,
+            ret: type_attr(e),
+            external: false,
+            body: Some(b),
+            span: sp(),
+        })
+    }
+
+    /// `t{i}($node, $pos, $last, $params, $tunnel)`.
+    /// The function of template `i` as called in mode `mode` (`None`: by
+    /// name).
+    fn template_function(&mut self, i: usize, rule: Option<(usize, usize)>) -> Result<PrologDecl> {
+        let e = self.templates[i];
+        self.in_template = true;
+        self.current_mode = rule.map(|(m, _)| m);
+        self.current_rule = rule.map(|(_, k)| k);
+        // With `xsl:context-item use="absent"` the caller's current
+        // template rule does not reach the body either.
+        self.rule_absent = children(e, "context-item").any(|c| c.text("use") == Some("absent"));
+        let pos = gname("pos");
+        let last = gname("last");
+        let b = self.constructor(&body(e));
+        self.rule_absent = false;
+        let mut b = b?;
+        bind_focus_seq(&mut b, &pos, &last);
+        // Parameters: from the maps, else their defaults.
+        let mut bindings = Vec::new();
+        for p in children(e, "param") {
+            let pn = qname_of(p, "name").unwrap_or_default();
+            let map = if yes(p, "tunnel") {
+                gvar("tunnel")
+            } else {
+                gvar("params")
+            };
+            let key = string(&param_key(&pn));
+            let default = if yes(p, "required") {
+                fn_(
+                    "error",
+                    vec![
+                        fn_(
+                            "QName",
+                            vec![string(crate::names::ERR_NS), string("err:XTDE0700")],
+                        ),
+                        string(&format!("the required parameter ${} is not given", pn.1)),
+                    ],
+                )
+            } else {
+                let mut d = self.variable_value(p)?;
+                bind_focus_seq(&mut d, &pos, &last);
+                d
+            };
+            let value = if_(
+                call(MAP_NS, "contains", vec![map.clone(), key.clone()]),
+                call(MAP_NS, "get", vec![map, key]),
+                default,
+            );
+            bindings.push(LetBinding {
+                var: name(&pn.0, &pn.1),
+                ty: None,
+                expr: coerce(value, type_attr(p).as_ref(), "XTTE0590"),
+            });
+        }
+        // The body runs with the node as context item when there is one.
+        let focused = if_(
+            fn_("exists", vec![gvar("node")]),
+            map_op(gvar("node"), b.clone()),
+            b,
+        );
+        let mut result = if bindings.is_empty() {
+            focused
+        } else {
+            ex(ExprKind::Flwor {
+                clauses: vec![Clause::Let(bindings)],
+                ret: Box::new(focused),
+            })
+        };
+        if let Some(ty) = type_attr(e) {
+            result = coerce(result, Some(&ty), "XTTE0505");
+        }
+        self.in_template = false;
+        self.current_mode = None;
+        self.current_rule = None;
+        Ok(PrologDecl::Function {
+            annotations: Vec::new(),
+            name: gname(&template_fn(i, rule)),
+            params: vec![
+                Param {
+                    name: gname("node"),
+                    ty: None,
+                },
+                Param {
+                    name: pos,
+                    ty: None,
+                },
+                Param {
+                    name: last,
+                    ty: None,
+                },
+                Param {
+                    name: gname("params"),
+                    ty: None,
+                },
+                Param {
+                    name: gname("tunnel"),
+                    ty: None,
+                },
+            ],
+            ret: None,
+            external: false,
+            body: Some(result),
+            span: sp(),
+        })
+    }
+}
+
+/// [`bind_focus`] over a generated sequence constructor: the expressions
+/// directly in it (not inside the bodies of `for` clauses that change the
+/// focus, which bind their own).
+fn bind_focus_seq(e: &mut Expr, pos: &Name, last: &Name) {
+    bind_focus(e, pos, last);
+}
+
+impl<'s> Gen<'s> {
+    /// `m{i}($select, $params, $tunnel)` applies the mode's rules to each
+    /// item; `m{i}-one($node, $pos, $last, $params, $tunnel)` to one.
+    fn mode_functions(&mut self, i: usize) -> Vec<PrologDecl> {
+        let n = gname("node");
+        let p = gname("pos");
+        let l = gname("last");
+        let s = gname("s");
+        let dispatch = self.rule_chain(i, 0);
+        let all = ex(ExprKind::Flwor {
+            clauses: vec![
+                Clause::Let(vec![LetBinding {
+                    var: l.clone(),
+                    ty: None,
+                    expr: fn_("count", vec![var(s.clone())]),
+                }]),
+                Clause::For(vec![ForBinding {
+                    var: n.clone(),
+                    ty: None,
+                    allowing_empty: false,
+                    position: Some(p.clone()),
+                    expr: var(s.clone()),
+                }]),
+            ],
+            ret: Box::new(dispatch),
+        });
+        let param = |n: Name| Param { name: n, ty: None };
+        let mut out = vec![PrologDecl::Function {
+            annotations: Vec::new(),
+            name: gname(&format!("m{i}")),
+            params: vec![param(s), param(gname("params")), param(gname("tunnel"))],
+            ret: None,
+            external: false,
+            body: Some(all),
+            span: sp(),
+        }];
+        let chains: Vec<usize> = self
+            .chains
+            .iter()
+            .filter(|(m, _)| *m == i)
+            .map(|&(_, k)| k)
+            .collect();
+        for k in chains {
+            let body = self.rule_chain(i, k);
+            out.push(PrologDecl::Function {
+                annotations: Vec::new(),
+                name: gname(&chain_fn(i, k)),
+                params: vec![
+                    param(n.clone()),
+                    param(p.clone()),
+                    param(l.clone()),
+                    param(gname("params")),
+                    param(gname("tunnel")),
+                ],
+                ret: None,
+                external: false,
+                body: Some(body),
+                span: sp(),
+            });
+        }
+        out
+    }
+
+    /// Tries the rules of mode `i` from the `k`th on `$node`, then the
+    /// built-in rule.
+    fn rule_chain(&mut self, i: usize, k: usize) -> Expr {
+        let args = || {
+            vec![
+                gvar("node"),
+                gvar("pos"),
+                gvar("last"),
+                gvar("params"),
+                gvar("tunnel"),
+            ]
+        };
+        let from = k.min(self.modes[i].1.rules.len());
+        let rules: Vec<(Expr, usize, usize)> = self.modes[i].1.rules[from..]
+            .iter()
+            .enumerate()
+            .map(|(j, r)| (r.pattern.clone(), r.template, from + j))
+            .collect();
+        let mut dispatch = self.builtin_rule(i);
+        for (pattern, t, j) in rules.into_iter().rev() {
+            let test = self.matches(&pattern, gvar("node"));
+            dispatch = if_(
+                test,
+                call(GEN_NS, &template_fn(t, Some((i, j))), args()),
+                dispatch,
+            );
+        }
+        dispatch
+    }
+
+    /// The built-in template rule of mode `i` for `$node` (section 6.8).
+    fn builtin_rule(&self, i: usize) -> Expr {
+        let node = || gvar("node");
+        let children = || {
+            path(
+                node(),
+                urdr_xq_syntax::ast::Axis::Child,
+                kind(KindTest::AnyKind),
+            )
+        };
+        let recurse = |sel: Expr| {
+            call(
+                GEN_NS,
+                &format!("m{i}"),
+                vec![sel, gvar("params"), gvar("tunnel")],
+            )
+        };
+        let is = |k: KindTest| instance_of(node(), k);
+        // Text and attribute nodes, and atomic values, become text.
+        let text_like = || {
+            binary(
+                BinaryOp::Or,
+                binary(
+                    BinaryOp::Or,
+                    is(KindTest::Text),
+                    is(KindTest::Attribute {
+                        name: None,
+                        ty: None,
+                    }),
+                ),
+                fn_("not", vec![is(KindTest::AnyKind)]),
+            )
+        };
+        let element_or_doc = || {
+            binary(
+                BinaryOp::Or,
+                is(KindTest::Element {
+                    name: None,
+                    ty: None,
+                }),
+                is(KindTest::Document(None)),
+            )
+        };
+        match self.modes[i].1.on_no_match.as_str() {
+            "deep-copy" => node(),
+            "deep-skip" => empty(),
+            "shallow-skip" => if_(
+                element_or_doc(),
+                recurse(seq(vec![
+                    path(
+                        node(),
+                        urdr_xq_syntax::ast::Axis::Attribute,
+                        kind(KindTest::AnyKind),
+                    ),
+                    children(),
+                ])),
+                empty(),
+            ),
+            "fail" => fn_(
+                "error",
+                vec![
+                    fn_(
+                        "QName",
+                        vec![string(crate::names::ERR_NS), string("err:XTDE0555")],
+                    ),
+                    string("no template rule matches and the mode's on-no-match is fail"),
+                ],
+            ),
+            "shallow-copy" => {
+                let content = recurse(seq(vec![
+                    path(
+                        node(),
+                        urdr_xq_syntax::ast::Axis::Attribute,
+                        kind(KindTest::AnyKind),
+                    ),
+                    children(),
+                ]));
+                if_(
+                    is(KindTest::Document(None)),
+                    ex(ExprKind::CompDocument(Some(Box::new(recurse(children()))))),
+                    if_(
+                        is(KindTest::Element {
+                            name: None,
+                            ty: None,
+                        }),
+                        ex(ExprKind::CompElement(
+                            CompName::Expr(Box::new(fn_("node-name", vec![node()]))),
+                            Some(Box::new(seq(vec![copy_namespaces(node()), content]))),
+                        )),
+                        node(),
+                    ),
+                )
+            }
+            // text-only-copy, the default.
+            _ => if_(
+                element_or_doc(),
+                recurse(children()),
+                if_(
+                    text_like(),
+                    ex(ExprKind::CompText(Some(Box::new(fn_(
+                        "string",
+                        vec![node()],
+                    ))))),
+                    empty(),
+                ),
+            ),
+        }
+    }
+}
+
+/// Namespace nodes copying the in-scope namespaces of the element `e`.
+fn copy_namespaces(e: Expr) -> Expr {
+    let p = gname("prefix");
+    ex(ExprKind::Flwor {
+        clauses: vec![
+            Clause::For(vec![ForBinding {
+                var: p.clone(),
+                ty: None,
+                allowing_empty: false,
+                position: None,
+                expr: fn_("in-scope-prefixes", vec![e.clone()]),
+            }]),
+            Clause::Where(binary(BinaryOp::ValNe, var(p.clone()), string("xml"))),
+        ],
+        ret: Box::new(ex(ExprKind::CompNamespace(
+            CompName::Expr(Box::new(var(p.clone()))),
+            Some(Box::new(fn_("namespace-uri-for-prefix", vec![var(p), e]))),
+        ))),
+    })
+}
+
+fn axis_step(axis: urdr_xq_syntax::ast::Axis, test: NodeTest, predicates: Vec<Expr>) -> Step {
+    Step {
+        descendants: false,
+        kind: StepKind::Axis {
+            axis,
+            test,
+            predicates,
+        },
+        span: sp(),
+    }
+}
+
+fn expr_step(e: Expr) -> Step {
+    Step {
+        descendants: false,
+        kind: StepKind::Expr(Box::new(e)),
+        span: sp(),
+    }
+}
+
+fn false_() -> Expr {
+    fn_("false", Vec::new())
+}
+
+fn and(a: Expr, b: Expr) -> Expr {
+    binary(BinaryOp::And, a, b)
+}
+
+impl Gen<'_> {
+    /// A boolean expression: whether the item `x` matches pattern `p`
+    /// (section 5.5.3).
+    fn matches(&mut self, p: &Expr, x: Expr) -> Expr {
+        let mut p = p.clone();
+        let current = self.fresh("current");
+        let bound = bind_current(&mut p, &current);
+        let test = self.match_expr(&p, x.clone());
+        if bound { let_(current, x, test) } else { test }
+    }
+
+    fn match_expr(&mut self, p: &Expr, x: Expr) -> Expr {
+        use urdr_xq_syntax::ast::Axis;
+        match &p.kind {
+            ExprKind::ContextItem => fn_("exists", vec![x]),
+            ExprKind::Filter { .. } if filter_on_context(p) => {
+                fn_("exists", vec![replace_context(p.clone(), x)])
+            }
+            ExprKind::Path { root, steps } if steps.is_empty() && *root == PathRoot::Root => {
+                instance_of(x, KindTest::Document(None))
+            }
+            ExprKind::Path { root, steps }
+                if steps.iter().all(|s| {
+                    matches!(
+                        &s.kind,
+                        StepKind::Axis {
+                            axis: Axis::Child | Axis::Attribute,
+                            ..
+                        }
+                    )
+                }) =>
+            {
+                and(
+                    instance_of(x.clone(), KindTest::AnyKind),
+                    self.match_steps(*root, steps, x),
+                )
+            }
+            _ => {
+                // root(x)//(p) contains x. A pattern that starts at a
+                // function call or variable (`key(...)//p`, `id(...)`,
+                // `$v/p`) selects the same nodes from any context in the
+                // tree, so it is evaluated once, from the root.
+                let candidates = ex(ExprKind::Path {
+                    root: PathRoot::Relative,
+                    steps: vec![
+                        expr_step(fn_("root", vec![x.clone()])),
+                        Step {
+                            descendants: !rooted_pattern(p),
+                            kind: StepKind::Expr(Box::new(p.clone())),
+                            span: sp(),
+                        },
+                    ],
+                });
+                and(
+                    instance_of(x.clone(), KindTest::AnyKind),
+                    try_(
+                        fn_("exists", vec![binary(BinaryOp::Intersect, candidates, x)]),
+                        false_(),
+                    ),
+                )
+            }
+        }
+    }
+
+    /// Whether node `x` matches the path pattern `root steps`, whose steps
+    /// are all on the child or attribute axis.
+    fn match_steps(&mut self, root: PathRoot, steps: &[Step], x: Expr) -> Expr {
+        use urdr_xq_syntax::ast::Axis;
+        let Some((last, prefix)) = steps.split_last() else {
+            return instance_of(x, KindTest::Document(None));
+        };
+        let StepKind::Axis {
+            axis,
+            test,
+            predicates,
+        } = &last.kind
+        else {
+            return false_();
+        };
+        let own = if predicates.is_empty() {
+            match (axis, test) {
+                (Axis::Attribute, NodeTest::Name(nt)) => instance_of(
+                    x.clone(),
+                    KindTest::Attribute {
+                        name: Some(nt.clone()),
+                        ty: None,
+                    },
+                ),
+                (Axis::Attribute, NodeTest::Kind(KindTest::AnyKind)) => instance_of(
+                    x.clone(),
+                    KindTest::Attribute {
+                        name: None,
+                        ty: None,
+                    },
+                ),
+                (Axis::Attribute, NodeTest::Kind(k @ KindTest::Attribute { .. })) => {
+                    instance_of(x.clone(), k.clone())
+                }
+                (Axis::Attribute, _) => false_(),
+                (Axis::Child, NodeTest::Kind(KindTest::AnyKind)) => fn_(
+                    "not",
+                    vec![binary(
+                        BinaryOp::Or,
+                        instance_of(
+                            x.clone(),
+                            KindTest::Attribute {
+                                name: None,
+                                ty: None,
+                            },
+                        ),
+                        instance_of(x.clone(), KindTest::Document(None)),
+                    )],
+                ),
+                (
+                    Axis::Child,
+                    NodeTest::Kind(KindTest::Document(_) | KindTest::Attribute { .. }),
+                ) => false_(),
+                (_, NodeTest::Name(nt)) => instance_of(
+                    x.clone(),
+                    KindTest::Element {
+                        name: Some(nt.clone()),
+                        ty: None,
+                    },
+                ),
+                (_, NodeTest::Kind(k)) => instance_of(x.clone(), k.clone()),
+            }
+        } else {
+            // x is among its parent's children (or attributes) that pass
+            // the step with its predicates.
+            let candidates = ex(ExprKind::Path {
+                root: PathRoot::Relative,
+                steps: vec![
+                    expr_step(x.clone()),
+                    axis_step(Axis::Parent, kind(KindTest::AnyKind), Vec::new()),
+                    axis_step(*axis, test.clone(), predicates.clone()),
+                ],
+            });
+            fn_(
+                "exists",
+                vec![binary(BinaryOp::Intersect, x.clone(), candidates)],
+            )
+        };
+        let parent = || {
+            ex(ExprKind::Path {
+                root: PathRoot::Relative,
+                steps: vec![
+                    expr_step(x.clone()),
+                    axis_step(Axis::Parent, kind(KindTest::AnyKind), Vec::new()),
+                ],
+            })
+        };
+        let context = if prefix.is_empty() {
+            match root {
+                PathRoot::Relative => None,
+                PathRoot::Root => Some(instance_of(parent(), KindTest::Document(None))),
+                PathRoot::RootDescendants => Some(instance_of(
+                    fn_("root", vec![x.clone()]),
+                    KindTest::Document(None),
+                )),
+            }
+        } else if last.descendants {
+            let a = self.fresh("a");
+            let inner = self.match_steps(root, prefix, var(a.clone()));
+            Some(ex(ExprKind::Quantified {
+                every: false,
+                bindings: vec![(
+                    a,
+                    None,
+                    ex(ExprKind::Path {
+                        root: PathRoot::Relative,
+                        steps: vec![
+                            expr_step(x.clone()),
+                            axis_step(Axis::Ancestor, kind(KindTest::AnyKind), Vec::new()),
+                        ],
+                    }),
+                )],
+                satisfies: Box::new(inner),
+            }))
+        } else {
+            let a = self.fresh("p");
+            let inner = self.match_steps(root, prefix, var(a.clone()));
+            Some(ex(ExprKind::Quantified {
+                every: false,
+                bindings: vec![(a, None, parent())],
+                satisfies: Box::new(inner),
+            }))
+        };
+        match context {
+            Some(c) => and(own, c),
+            None => own,
+        }
+    }
+}
+
+/// Whether `p` is `.[...]`, possibly with several predicates.
+fn filter_on_context(p: &Expr) -> bool {
+    match &p.kind {
+        ExprKind::Filter { base, .. } => {
+            matches!(base.kind, ExprKind::ContextItem) || filter_on_context(base)
+        }
+        _ => false,
+    }
+}
+
+/// `p` with its innermost base `.` replaced by `x`.
+fn replace_context(p: Expr, x: Expr) -> Expr {
+    match p.kind {
+        ExprKind::Filter { base, predicate } => ex(ExprKind::Filter {
+            base: Box::new(replace_context(*base, x)),
+            predicate,
+        }),
+        ExprKind::ContextItem => x,
+        other => ex(other),
+    }
+}
+
+/// The fixed value of an attribute value template, if it has no
+/// expressions.
+fn avt_text(e: &XslElement, attr: &str) -> Option<String> {
+    match e.attr(attr).map(|a| &a.value) {
+        Some(Value::Avt(parts)) => {
+            let mut s = String::new();
+            for p in parts {
+                match p {
+                    AvtPart::Text(t) => s.push_str(t),
+                    AvtPart::Expr(_) => return None,
+                }
+            }
+            Some(s)
+        }
+        Some(Value::Text(t)) => Some(t.clone()),
+        _ => None,
+    }
+}
+
+fn error_call(code: &str, message: &str) -> Expr {
+    fn_(
+        "error",
+        vec![
+            fn_(
+                "QName",
+                vec![string(crate::names::ERR_NS), string(&format!("err:{code}"))],
+            ),
+            string(message),
+        ],
+    )
+}
+
+impl Gen<'_> {
+    /// An attribute holding an expression, prepared to run.
+    fn x(&mut self, e: &XslElement, attr: &str) -> Result<Option<Expr>> {
+        self.names = e.settings.names.clone();
+        self.base_uri.clone_from(&e.settings.base_uri);
+        Ok(expr_attr(e, attr)?.map(|x| self.prepare(x)))
+    }
+
+    /// The value of an attribute value template as a string.
+    fn avt(&mut self, parts: &[AvtPart]) -> Expr {
+        let mut items = Vec::new();
+        for p in parts {
+            match p {
+                AvtPart::Text(t) => items.push(string(t)),
+                AvtPart::Expr(x) => {
+                    let x = self.prepare(x.clone());
+                    items.push(joined(x, " "));
+                }
+            }
+        }
+        match items.len() {
+            0 => string(""),
+            1 => items.pop().unwrap_or_else(|| string("")),
+            _ => fn_("string-join", vec![seq(items), string("")]),
+        }
+    }
+
+    fn avt_attr(&mut self, e: &XslElement, attr: &str) -> Result<Option<Expr>> {
+        match e.attr(attr).map(|a| &a.value) {
+            Some(Value::Avt(parts)) => Ok(Some(self.avt(parts))),
+            Some(Value::Text(t)) => Ok(Some(string(t))),
+            Some(Value::Deferred(error)) => Err(error.clone()),
+            _ => Ok(None),
+        }
+    }
+
+    /// A sequence constructor.
+    fn constructor(&mut self, instrs: &[&Instr]) -> Result<Expr> {
+        let mut out = Vec::new();
+        for (k, i) in instrs.iter().enumerate() {
+            if let Instr::Xsl(x) = i
+                && x.name == "variable"
+            {
+                let n = qname_of(x, "name").unwrap_or_default();
+                let value = self.variable_value(x)?;
+                let value = coerce(value, type_attr(x).as_ref(), "XTTE0570");
+                let rest = self.constructor(&instrs[k + 1..])?;
+                out.push(let_(name(&n.0, &n.1), value, rest));
+                return Ok(seq(out));
+            }
+            out.push(self.instruction(i)?);
+        }
+        Ok(seq(out))
+    }
+
+    fn instruction(&mut self, i: &Instr) -> Result<Expr> {
+        match i {
+            Instr::Text(t, _) => Ok(ex(ExprKind::CompText(Some(Box::new(string(t)))))),
+            Instr::TextTemplate(parts, _) => {
+                let v = self.avt(parts);
+                Ok(ex(ExprKind::CompText(Some(Box::new(v)))))
+            }
+            Instr::Literal(l) => self.literal(l),
+            Instr::Unknown(u) => {
+                if u.fallbacks.is_empty() {
+                    Ok(error_call(
+                        "XTDE1450",
+                        &format!(
+                            "{} is not an instruction this processor knows",
+                            u.name.local
+                        ),
+                    ))
+                } else {
+                    let f: Vec<&Instr> = u.fallbacks.iter().collect();
+                    self.constructor(&f)
+                }
+            }
+            Instr::Xsl(x) => self.xsl(x),
+        }
+    }
+
+    fn literal(&mut self, l: &LiteralElement) -> Result<Expr> {
+        self.names = l.settings.names.clone();
+        self.base_uri.clone_from(&l.settings.base_uri);
+        let mut content = Vec::new();
+        let excluded = &l.settings.excluded_namespaces;
+        for (p, u) in l.settings.names.namespaces.iter() {
+            if p.is_empty()
+                || p == "xml"
+                || u == XSLT_NS
+                || excluded.contains(u)
+                || l.settings.extension_namespaces.contains(u)
+            {
+                continue;
+            }
+            content.push(ex(ExprKind::CompNamespace(
+                CompName::Name(name("", p)),
+                Some(Box::new(string(u))),
+            )));
+        }
+        let mut sets = false;
+        for (attr, value) in &l.xsl_attrs {
+            if attr == "use-attribute-sets" && !value.trim().is_empty() {
+                let e = XslElement {
+                    name: "use-attribute-sets",
+                    attrs: Vec::new(),
+                    children: Vec::new(),
+                    pos: l.pos,
+                    settings: std::sync::Arc::clone(&l.settings),
+                };
+                content.push(self.use_attribute_sets(&e, Some(value))?);
+                sets = true;
+            }
+        }
+        for (n, parts, _) in &l.attrs {
+            let v = self.avt(parts);
+            content.push(ex(ExprKind::CompAttribute(
+                CompName::Name(Name {
+                    prefix: n.prefix.clone(),
+                    uri: Some(n.uri.clone()),
+                    local: n.local.clone(),
+                    span: sp(),
+                }),
+                Some(Box::new(v)),
+            )));
+        }
+        let children: Vec<&Instr> = l.children.iter().collect();
+        content.push(self.constructor(&children)?);
+        let mut content = seq(content);
+        if sets || makes_attributes(&children) {
+            content = attributes_first(content)?;
+        }
+        Ok(ex(ExprKind::CompElement(
+            CompName::Name(Name {
+                prefix: l.name.prefix.clone(),
+                uri: Some(l.name.uri.clone()),
+                local: l.name.local.clone(),
+                span: sp(),
+            }),
+            Some(Box::new(content)),
+        )))
+    }
+
+    /// A QName computed from the lexical name `lexical`, resolved against
+    /// the namespaces in scope of `e` (`namespace` given: in it).
+    fn computed_name(
+        &mut self,
+        e: &XslElement,
+        lexical: Expr,
+        namespace: Option<Expr>,
+        use_default: bool,
+    ) -> Expr {
+        let l = self.fresh("name");
+        let uri = match namespace {
+            Some(ns) => ns,
+            None => {
+                let entries = e
+                    .settings
+                    .names
+                    .namespaces
+                    .iter()
+                    .filter(|(p, _)| use_default || !p.is_empty())
+                    .map(|(p, u)| (string(p), string(u)))
+                    .collect();
+                let prefix = if_(
+                    fn_("contains", vec![var(l.clone()), string(":")]),
+                    fn_("substring-before", vec![var(l.clone()), string(":")]),
+                    string(""),
+                );
+                ex(ExprKind::DynamicCall {
+                    base: Box::new(ex(ExprKind::Map(entries))),
+                    args: vec![Argument::Expr(prefix)],
+                })
+            }
+        };
+        let_(
+            l.clone(),
+            fn_("normalize-space", vec![lexical]),
+            fn_("QName", vec![uri, var(l)]),
+        )
+    }
+
+    fn params_map(&mut self, e: &XslElement, tunnel: bool) -> Result<Expr> {
+        let mut entries = Vec::new();
+        for w in children(e, "with-param") {
+            if yes(w, "tunnel") != tunnel {
+                continue;
+            }
+            let n = qname_of(w, "name").unwrap_or_default();
+            let v = self.variable_value(w)?;
+            entries.push((param_key(&n), coerce(v, type_attr(w).as_ref(), "XTTE0590")));
+        }
+        let own = map_of(entries);
+        Ok(if tunnel {
+            let inherited = if self.in_template {
+                gvar("tunnel")
+            } else {
+                map_of(Vec::new())
+            };
+            call(
+                MAP_NS,
+                "merge",
+                vec![
+                    seq(vec![inherited, own]),
+                    map_of(vec![("duplicates".into(), string("use-last"))]),
+                ],
+            )
+        } else {
+            own
+        })
+    }
+
+    /// `select` sorted by the `xsl:sort` children of `e`.
+    fn sorted(&mut self, e: &XslElement, select: Expr) -> Result<Expr> {
+        if children(e, "sort").next().is_none() {
+            return Ok(select);
+        }
+        let item = self.fresh("item");
+        let specs = self.sort_specs(e, &var(item.clone()))?;
+        Ok(ex(ExprKind::Flwor {
+            clauses: vec![
+                Clause::For(vec![ForBinding {
+                    var: item.clone(),
+                    ty: None,
+                    allowing_empty: false,
+                    position: None,
+                    expr: select,
+                }]),
+                Clause::OrderBy {
+                    stable: true,
+                    specs,
+                },
+            ],
+            ret: Box::new(var(item)),
+        }))
+    }
+
+    /// The `order by` specs of the `xsl:sort` children of `e`, with each
+    /// sort key evaluated with `item` as the context item.
+    fn sort_specs(&mut self, e: &XslElement, item: &Expr) -> Result<Vec<OrderSpec>> {
+        let mut specs = Vec::new();
+        for s in children(e, "sort") {
+            let key = self.x(s, "select")?.unwrap_or(ex(ExprKind::ContextItem));
+            let data_type = avt_text(s, "data-type");
+            let order = match s.attr("order") {
+                Some(_) => Some(avt_text(s, "order").ok_or_else(|| nimp("a computed sort order"))?),
+                None => None,
+            };
+            let mut key = map_op(item.clone(), key);
+            key = match data_type.as_deref() {
+                Some("number") => fn_("number", vec![fn_("data", vec![key])]),
+                Some("text") => fn_("string", vec![key]),
+                _ => key,
+            };
+            let collation = match s.attr("collation") {
+                Some(_) => match avt_text(s, "collation") {
+                    Some(c) => Some(c),
+                    None => return Err(nimp("a computed collation")),
+                },
+                None => None,
+            };
+            specs.push(OrderSpec {
+                expr: key,
+                descending: Some(order.as_deref() == Some("descending")),
+                empty_greatest: Some(false),
+                collation,
+            });
+        }
+        Ok(specs)
+    }
+
+    /// `xsl:for-each-group` (section 19): the groups are found by
+    /// position, then sorted, then the body runs once per group with the
+    /// group's first item as the context item.
+    fn for_each_group(&mut self, x: &XslElement) -> Result<Expr> {
+        let sel = self.x(x, "select")?.unwrap_or_else(empty);
+        let composite = yes(x, "composite");
+        let collation = match x.attr("collation") {
+            Some(_) => Some(avt_text(x, "collation").ok_or_else(|| nimp("a computed collation"))?),
+            None => None,
+        };
+        let [s, n, kl, ks, starts, order, j, grp, key, pos, last] = [
+            "s", "n", "kl", "ks", "st", "order", "j", "grp", "key", "pos", "last",
+        ]
+        .map(|b| self.fresh(b));
+        let q = |v: &Name| format!("$Q{{{GEN_NS}}}{}", v.local);
+        let (sv, nv, klv, ksv, stv, jv) = (q(&s), q(&n), q(&kl), q(&ks), q(&starts), q(&j));
+        let coll = collation
+            .as_deref()
+            .map(|c| format!(", '{}'", c.replace('\'', "''")))
+            .unwrap_or_default();
+        let mut holes = vec![("_sel", sel)];
+        // The keys of each item, as an array per position.
+        let mut keyed = |g: &mut Self, attr: &str, adjacent: bool| -> Result<()> {
+            let Some(mut k) = g.x(x, attr)? else {
+                return Ok(());
+            };
+            let p = gname("p");
+            bind_focus(&mut k, &p, &n);
+            let one = if adjacent && !composite {
+                format!(
+                    "if (count($Q{{{GEN_NS}}}k) eq 1) then $Q{{{GEN_NS}}}k else error(QName('{}', 'err:XTTE1100'), 'a grouping key of xsl:for-each-group group-adjacent must be a single value')",
+                    crate::names::ERR_NS
+                )
+            } else {
+                format!("$Q{{{GEN_NS}}}k")
+            };
+            let text = format!(
+                "for $Q{{{GEN_NS}}}it at $Q{{{GEN_NS}}}p in {sv} return let $Q{{{GEN_NS}}}k := data($Q{{{GEN_NS}}}it ! ($Q{{{GEN_NS}}}_key)) return [{one}]"
+            );
+            holes.push(("_kl", parse_template(&text, vec![("_key", k)])?));
+            Ok(())
+        };
+        // How the groups are found: (the number of groups, group j, its
+        // key).
+        let (count, group, group_key) = if x.attr("group-by").is_some() {
+            keyed(self, "group-by", false)?;
+            let distinct = if composite {
+                format!(
+                    "fold-left({klv}, [], function($a, $k) {{ if (some $x in $a?* satisfies deep-equal($x, $k{coll})) then $a else array:append($a, $k) }})?*"
+                )
+            } else {
+                format!("for $v in distinct-values({klv}?*{coll}) return [$v]")
+            };
+            holes.push(("_ks", parse_template(&distinct, Vec::new())?));
+            let member = if composite {
+                format!("deep-equal({klv}[$p], {ksv}[{jv}]{coll})")
+            } else {
+                format!("some $x in {klv}[$p]?* satisfies deep-equal($x, {ksv}[{jv}]?*{coll})")
+            };
+            (
+                format!("count({ksv})"),
+                format!("for $p in 1 to {nv} return if ({member}) then {sv}[$p] else ()"),
+                format!("{ksv}[{jv}]?*"),
+            )
+        } else {
+            let start_at = if x.attr("group-adjacent").is_some() {
+                keyed(self, "group-adjacent", true)?;
+                format!("not(deep-equal({klv}[$p], {klv}[$p - 1]{coll}))")
+            } else if let Some(pattern) = pattern_attr(x, "group-starting-with") {
+                let pattern = self.prepare(pattern.clone());
+                let m = self.matches(&pattern, var(gname("_item")));
+                holes.push(("_match", m));
+                format!("(let $Q{{{GEN_NS}}}_item := {sv}[$p] return $Q{{{GEN_NS}}}_match)")
+            } else if let Some(pattern) = pattern_attr(x, "group-ending-with") {
+                let pattern = self.prepare(pattern.clone());
+                let m = self.matches(&pattern, var(gname("_item")));
+                holes.push(("_match", m));
+                format!("(let $Q{{{GEN_NS}}}_item := {sv}[$p - 1] return $Q{{{GEN_NS}}}_match)")
+            } else {
+                return Err(err(
+                    "XTSE1080",
+                    "xsl:for-each-group needs a grouping attribute",
+                ));
+            };
+            holes.push((
+                "_st",
+                parse_template(
+                    &format!(
+                        "for $p in 1 to {nv} return if ($p eq 1 or {start_at}) then $p else ()"
+                    ),
+                    Vec::new(),
+                )?,
+            ));
+            let key = if x.attr("group-adjacent").is_some() {
+                format!("{klv}[{stv}[{jv}]]?*")
+            } else {
+                "()".to_owned()
+            };
+            (
+                format!("count({stv})"),
+                format!(
+                    "subsequence({sv}, {stv}[{jv}], ({stv}[{jv} + 1], {nv} + 1)[1] - {stv}[{jv}])"
+                ),
+                key,
+            )
+        };
+        // Sort the groups, then run the body on each.
+        let first = parse_template(&format!("{}[1]", q(&grp)), Vec::new())?;
+        let mut specs = self.sort_specs(x, &first)?;
+        for spec in &mut specs {
+            bind_group(&mut spec.expr, &grp, &key);
+        }
+        let absent = std::mem::replace(&mut self.rule_absent, true);
+        let b = self.constructor(&body(x));
+        self.rule_absent = absent;
+        let mut b = b?;
+        bind_group(&mut b, &grp, &key);
+        bind_focus(&mut b, &pos, &last);
+        let (grpv, keyv, posv, orderv, lastv) = (q(&grp), q(&key), q(&pos), q(&order), q(&last));
+        let ordered = ex(ExprKind::Flwor {
+            clauses: vec![
+                Clause::For(vec![ForBinding {
+                    var: j.clone(),
+                    ty: None,
+                    allowing_empty: false,
+                    position: None,
+                    expr: parse_template(&format!("1 to {count}"), Vec::new())?,
+                }]),
+                Clause::Let(vec![
+                    LetBinding {
+                        var: grp.clone(),
+                        ty: None,
+                        expr: parse_template(&group, Vec::new())?,
+                    },
+                    LetBinding {
+                        var: key.clone(),
+                        ty: None,
+                        expr: parse_template(&group_key, Vec::new())?,
+                    },
+                ]),
+                Clause::OrderBy {
+                    stable: true,
+                    specs,
+                },
+            ],
+            ret: Box::new(var(j.clone())),
+        });
+        holes.push(("_order", ordered));
+        holes.push(("_body", b));
+        let text = format!(
+            "let {sv} := $Q{{{GEN_NS}}}_sel, {nv} := count({sv}) \
+             let {klv} := {kl_hole} \
+             let {ksv} := {ks_hole} \
+             let {stv} := {st_hole} \
+             let {orderv} := $Q{{{GEN_NS}}}_order \
+             let {lastv} := count({orderv}) \
+             for {jv} at {posv} in {orderv} \
+             let {grpv} := {group}, {keyv} := {group_key} \
+             return {grpv}[1] ! ($Q{{{GEN_NS}}}_body)",
+            kl_hole = hole_or_empty(&holes, "_kl"),
+            ks_hole = hole_or_empty(&holes, "_ks"),
+            st_hole = hole_or_empty(&holes, "_st"),
+        );
+        parse_template(&text, holes)
+    }
+
+    /// `for $n at $pos in $s return $n ! body`, with `position()` and
+    /// `last()` in the body bound to the loop.
+    fn for_each(&mut self, select: Expr, body_instrs: &[&Instr]) -> Result<Expr> {
+        let s = self.fresh("s");
+        let n = self.fresh("n");
+        let pos = self.fresh("pos");
+        let last = self.fresh("last");
+        let absent = std::mem::replace(&mut self.rule_absent, true);
+        let b = self.constructor(body_instrs);
+        self.rule_absent = absent;
+        let mut b = b?;
+        bind_focus(&mut b, &pos, &last);
+        Ok(ex(ExprKind::Flwor {
+            clauses: vec![
+                Clause::Let(vec![
+                    LetBinding {
+                        var: s.clone(),
+                        ty: None,
+                        expr: select,
+                    },
+                    LetBinding {
+                        var: last,
+                        ty: None,
+                        expr: fn_("count", vec![var(s.clone())]),
+                    },
+                ]),
+                Clause::For(vec![ForBinding {
+                    var: n.clone(),
+                    ty: None,
+                    allowing_empty: false,
+                    position: Some(pos),
+                    expr: var(s),
+                }]),
+            ],
+            ret: Box::new(map_op(var(n), b)),
+        }))
+    }
+}
+
+/// The key of the marker maps `xsl:result-document` leaves in the result.
+pub const RESULT_DOCUMENT_KEY: &str = "#result-document";
+
+/// Hidden entries of the tunnel map that carry the caller's current
+/// mode and current template rule into named templates.
+const MODE_KEY: &str = "#mode";
+const NEXT_KEY: &str = "#next";
+const IMPORTS_KEY: &str = "#imports";
+
+impl Gen<'_> {
+    /// Whether a named template (no mode of its own) is being generated
+    /// outside any `xsl:for-each`.
+    fn in_named_template(&self) -> bool {
+        self.in_template && self.current_mode.is_none() && !self.rule_absent
+    }
+
+    /// The function of attribute set `i`: `as{i}($ctx)` returns its
+    /// attributes, evaluated with `$ctx` as the context item, the sets it
+    /// uses first. Declarations of the same name add up in precedence
+    /// order, so a later attribute of the same name wins.
+    fn attribute_set_function(&mut self, i: usize) -> Result<PrologDecl> {
+        let decls = self.attribute_sets[i].1.clone();
+        let saved = (self.in_template, self.current_mode, self.current_rule);
+        self.in_template = false;
+        self.current_mode = None;
+        self.current_rule = None;
+        let mut parts = Vec::new();
+        for d in decls {
+            self.names = d.settings.names.clone();
+            self.base_uri.clone_from(&d.settings.base_uri);
+            parts.push(self.use_attribute_sets(d, d.text("use-attribute-sets"))?);
+            parts.push(self.constructor(&body(d))?);
+        }
+        (self.in_template, self.current_mode, self.current_rule) = saved;
+        let ctx = gname("ctx");
+        let all = seq(parts);
+        let body = if_(
+            fn_("exists", vec![var(ctx.clone())]),
+            map_op(var(ctx.clone()), all.clone()),
+            all,
+        );
+        Ok(PrologDecl::Function {
+            annotations: Vec::new(),
+            name: gname(&format!("as{i}")),
+            params: vec![Param {
+                name: ctx,
+                ty: None,
+            }],
+            ret: None,
+            external: false,
+            body: Some(body),
+            span: sp(),
+        })
+    }
+
+    /// The attributes of the attribute sets `value` names, in order.
+    fn use_attribute_sets(&mut self, e: &XslElement, value: Option<&str>) -> Result<Expr> {
+        let mut calls = Vec::new();
+        for n in value.unwrap_or("").split_whitespace() {
+            let q = resolve_qname(n, &e.settings.names, None)?;
+            let Some(i) = self
+                .attribute_sets
+                .iter()
+                .position(|(k, _)| k.0 == q.uri && k.1 == q.local)
+            else {
+                return Err(err("XTSE0710", format!("no attribute set is named {n}")));
+            };
+            calls.push(call(
+                GEN_NS,
+                &format!("as{i}"),
+                vec![try_(ex(ExprKind::ContextItem), empty())],
+            ));
+        }
+        Ok(seq(calls))
+    }
+
+    /// Replaces calls to `key()` whose key name is a string literal by
+    /// calls to the key's function. A name no `xsl:key` declares raises
+    /// `XTDE1260`.
+    fn bind_keys(&self, e: &mut Expr) {
+        let names = self.names.clone();
+        let _ = walk_exprs(e, &mut |x| {
+            let ExprKind::FunctionCall { name, args } = &x.kind else {
+                return Ok(());
+            };
+            if !is_fn(name, "key") || !(2..=3).contains(&args.len()) {
+                return Ok(());
+            }
+            let arg = |i: usize| match args.get(i) {
+                Some(Argument::Expr(a)) => Some(a.clone()),
+                _ => None,
+            };
+            let (Some(key_name), Some(values), top) = (arg(0), arg(1), arg(2)) else {
+                return Ok(());
+            };
+            // Without a third argument, the document of the context node.
+            let top = top.unwrap_or_else(|| {
+                if_(
+                    instance_of(ex(ExprKind::ContextItem), KindTest::AnyKind),
+                    fn_("root", vec![ex(ExprKind::ContextItem)]),
+                    error_call("XTDE1270", "key() needs a context node or a third argument"),
+                )
+            });
+            if let ExprKind::Literal(Literal::String(k)) = &key_name.kind {
+                let i = resolve_qname(k, &names, None).ok().and_then(|q| {
+                    self.keys
+                        .iter()
+                        .position(|(n, _)| n.0 == q.uri && n.1 == q.local)
+                });
+                *x = match i {
+                    Some(i) => call(GEN_NS, &format!("k{i}"), vec![values, top]),
+                    None => error_call("XTDE1260", &format!("no xsl:key is named {k}")),
+                };
+                return Ok(());
+            }
+            // A computed name: compare it with the lexical forms each key
+            // name can take here.
+            let (k, v, t) = (gname("key-name"), gname("key-values"), gname("key-top"));
+            let mut dispatch = error_call("XTDE1260", "no xsl:key has the name key() is given");
+            for (i, (n, _)) in self.keys.iter().enumerate().rev() {
+                let mut forms = vec![string(&format!("Q{{{}}}{}", n.0, n.1))];
+                if n.0.is_empty() {
+                    forms.push(string(&n.1));
+                }
+                for (p, u) in names.namespaces.iter() {
+                    if !p.is_empty() && *u == n.0 {
+                        forms.push(string(&format!("{p}:{}", n.1)));
+                    }
+                }
+                dispatch = if_(
+                    binary(
+                        BinaryOp::GenEq,
+                        fn_("normalize-space", vec![var(k.clone())]),
+                        seq(forms),
+                    ),
+                    call(
+                        GEN_NS,
+                        &format!("k{i}"),
+                        vec![var(v.clone()), var(t.clone())],
+                    ),
+                    dispatch,
+                );
+            }
+            *x = let_(k, key_name, let_(v, values, let_(t, top, dispatch)));
+            Ok(())
+        });
+    }
+
+    /// The function of key `i`: `k{i}($values, $top)` returns the nodes
+    /// under `$top` (or `$top` itself) that one of the key's declarations
+    /// matches and whose key value equals one of `$values`.
+    fn key_function(&mut self, i: usize) -> Result<PrologDecl> {
+        let decls = self.keys[i].1.clone();
+        let (values, top, node) = (gname("values"), gname("top"), gname("n"));
+        let mut tests = Vec::new();
+        for d in decls {
+            self.names = d.settings.names.clone();
+            self.base_uri.clone_from(&d.settings.base_uri);
+            let Some(Value::Pattern(pattern)) = d.attr("match").map(|a| &a.value) else {
+                continue;
+            };
+            let pattern = self.prepare(pattern.clone());
+            let matches = self.matches(&pattern, var(node.clone()));
+            let use_ = match self.x(d, "use")? {
+                Some(u) => u,
+                None => self.constructor(&body(d))?,
+            };
+            let collation = match d.attr("collation") {
+                Some(_) => {
+                    avt_text(d, "collation").map(|c| format!(", '{}'", c.replace('\'', "''")))
+                }
+                None => None,
+            }
+            .unwrap_or_default();
+            let compare = if yes(d, "composite") {
+                format!("deep-equal($Q{{{GEN_NS}}}u, data($Q{{{GEN_NS}}}values){collation})")
+            } else {
+                format!(
+                    "some $Q{{{GEN_NS}}}a in $Q{{{GEN_NS}}}u, $Q{{{GEN_NS}}}b in data($Q{{{GEN_NS}}}values) satisfies deep-equal($Q{{{GEN_NS}}}a, $Q{{{GEN_NS}}}b{collation})"
+                )
+            };
+            tests.push(parse_template(
+                &format!(
+                    "$Q{{{GEN_NS}}}_match and (let $Q{{{GEN_NS}}}u := data($Q{{{GEN_NS}}}n ! ($Q{{{GEN_NS}}}_use)) return {compare})"
+                ),
+                vec![("_match", matches), ("_use", use_)],
+            )?);
+        }
+        let any = tests
+            .into_iter()
+            .reduce(|a, b| binary(BinaryOp::Or, a, b))
+            .unwrap_or_else(false_);
+        let body = parse_template(
+            &format!(
+                "($Q{{{GEN_NS}}}top/descendant-or-self::node() | $Q{{{GEN_NS}}}top/descendant-or-self::element()/attribute::node())[let $Q{{{GEN_NS}}}n := . return $Q{{{GEN_NS}}}_test]"
+            ),
+            vec![("_test", any)],
+        )?;
+        let param = |n: Name| Param { name: n, ty: None };
+        Ok(PrologDecl::Function {
+            annotations: Vec::new(),
+            name: gname(&format!("k{i}")),
+            params: vec![param(values), param(top)],
+            ret: None,
+            external: false,
+            body: Some(body),
+            span: sp(),
+        })
+    }
+
+    /// The function name of the chain of rules after rule `k` of mode
+    /// `m` that `xsl:next-match` (`next`) or `xsl:apply-imports` goes on
+    /// to, registering the chain.
+    fn chain_after(&mut self, m: usize, k: usize, next: bool) -> String {
+        let rules = &self.modes[m].1.rules;
+        let from = if next {
+            k + 1
+        } else {
+            let p = rules[k].precedence;
+            (k + 1..rules.len())
+                .find(|&j| rules[j].precedence < p)
+                .unwrap_or(rules.len())
+        };
+        if !self.chains.contains(&(m, from)) {
+            self.chains.push((m, from));
+        }
+        chain_fn(m, from)
+    }
+
+    /// `tunnel` with the hidden entries a named template needs: the
+    /// current mode and the continuations of `xsl:next-match` and
+    /// `xsl:apply-imports`. A named template passes on what it got.
+    fn with_caller_state(&mut self, tunnel: Expr) -> Expr {
+        if self.in_named_template() {
+            return tunnel;
+        }
+        let mut entries: Vec<(String, Expr)> = Vec::new();
+        if let Some(m) = self.current_mode {
+            let (sv, pv, tv) = (gname("s"), gname("p"), gname("t"));
+            entries.push((
+                MODE_KEY.into(),
+                inline_fn(
+                    vec![sv.clone(), pv.clone(), tv.clone()],
+                    call(GEN_NS, &format!("m{m}"), vec![var(sv), var(pv), var(tv)]),
+                ),
+            ));
+        } else {
+            entries.push((MODE_KEY.into(), empty()));
+        }
+        for (key, next) in [(NEXT_KEY, true), (IMPORTS_KEY, false)] {
+            let value = match (self.current_mode, self.current_rule, self.rule_absent) {
+                (Some(m), Some(k), false) => {
+                    let chain = self.chain_after(m, k, next);
+                    let (pv, tv) = (gname("p"), gname("t"));
+                    inline_fn(
+                        vec![pv.clone(), tv.clone()],
+                        call(
+                            GEN_NS,
+                            &chain,
+                            vec![gvar("node"), gvar("pos"), gvar("last"), var(pv), var(tv)],
+                        ),
+                    )
+                }
+                _ => empty(),
+            };
+            entries.push((key.into(), value));
+        }
+        call(
+            MAP_NS,
+            "merge",
+            vec![
+                seq(vec![tunnel, map_of(entries)]),
+                map_of(vec![("duplicates".into(), string("use-last"))]),
+            ],
+        )
+    }
+
+    fn xsl(&mut self, x: &XslElement) -> Result<Expr> {
+        self.names = x.settings.names.clone();
+        self.base_uri.clone_from(&x.settings.base_uri);
+        let content = |g: &mut Self| g.constructor(&body(x));
+        Ok(match x.name {
+            "text" => {
+                let t: String = x
+                    .children
+                    .iter()
+                    .filter_map(|c| match c {
+                        Instr::Text(t, _) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                ex(ExprKind::CompText(Some(Box::new(string(&t)))))
+            }
+            "value-of" => {
+                let sep = self.avt_attr(x, "separator")?;
+                let value = match self.x(x, "select")? {
+                    Some(sel) => {
+                        let sel = if x.settings.backwards_compatible() {
+                            fn_("subsequence", vec![sel, integer(1), integer(1)])
+                        } else {
+                            sel
+                        };
+                        string_join_sep(sel, sep.unwrap_or_else(|| string(" ")))
+                    }
+                    None => {
+                        let c = content(self)?;
+                        string_join_sep(c, sep.unwrap_or_else(|| string("")))
+                    }
+                };
+                ex(ExprKind::CompText(Some(Box::new(value))))
+            }
+            "sequence" | "copy-of" => match self.x(x, "select")? {
+                Some(sel) => sel,
+                None => content(self)?,
+            },
+            "fallback" | "message" if x.name == "fallback" => empty(),
+            "message" => {
+                let terminate = avt_text(x, "terminate")
+                    .is_some_and(|t| matches!(t.trim(), "yes" | "true" | "1"));
+                if terminate {
+                    let value = match self.x(x, "select")? {
+                        Some(sel) => sel,
+                        None => content(self)?,
+                    };
+                    fn_(
+                        "error",
+                        vec![
+                            fn_(
+                                "QName",
+                                vec![string(crate::names::ERR_NS), string("err:XTMM9000")],
+                            ),
+                            fn_(
+                                "string-join",
+                                vec![
+                                    map_op(value, fn_("string", vec![ex(ExprKind::ContextItem)])),
+                                    string(""),
+                                ],
+                            ),
+                        ],
+                    )
+                } else {
+                    empty()
+                }
+            }
+            "if" => {
+                let test = self.x(x, "test")?.unwrap_or_else(false_);
+                let then = content(self)?;
+                if_(test, then, empty())
+            }
+            "choose" => {
+                let mut result = empty();
+                let branches: Vec<&XslElement> = x
+                    .children
+                    .iter()
+                    .filter_map(|c| match c {
+                        Instr::Xsl(b) => Some(b),
+                        _ => None,
+                    })
+                    .collect();
+                for b in branches.into_iter().rev() {
+                    let c = self.constructor(&body(b))?;
+                    result = match b.name {
+                        "when" => {
+                            let test = self.x(b, "test")?.unwrap_or_else(false_);
+                            if_(test, c, result)
+                        }
+                        _ => c,
+                    };
+                }
+                result
+            }
+            "for-each-group" => self.for_each_group(x)?,
+            "for-each" => {
+                let sel = self.x(x, "select")?.unwrap_or_else(empty);
+                let sel = self.sorted(x, sel)?;
+                self.for_each(sel, &body(x))?
+            }
+            "perform-sort" => {
+                let sel = match self.x(x, "select")? {
+                    Some(s) => s,
+                    None => content(self)?,
+                };
+                self.sorted(x, sel)?
+            }
+            "apply-templates" => {
+                // Without select, the children of the context node; a
+                // context item that is not a node is XTTE0510.
+                let sel = self.x(x, "select")?.unwrap_or_else(|| {
+                    if_(
+                        instance_of(ex(ExprKind::ContextItem), KindTest::AnyKind),
+                        ex(ExprKind::Path {
+                            root: PathRoot::Relative,
+                            steps: vec![axis_step(
+                                urdr_xq_syntax::ast::Axis::Child,
+                                kind(KindTest::AnyKind),
+                                Vec::new(),
+                            )],
+                        }),
+                        error_call(
+                            "XTTE0510",
+                            "xsl:apply-templates without select needs a context node",
+                        ),
+                    )
+                });
+                let sel = self.sorted(x, sel)?;
+                if x.text("mode") == Some("#current") && self.in_named_template() {
+                    // A named template runs in its caller's mode, which
+                    // the caller passes along as a function.
+                    let d = x
+                        .settings
+                        .default_mode
+                        .as_ref()
+                        .map(|n| (n.uri.clone(), n.local.clone()));
+                    let d = self.mode_index(d);
+                    let params = self.params_map(x, false)?;
+                    let tunnel = self.params_map(x, true)?;
+                    let f = gname("mode-fn");
+                    let args = vec![sel, params, tunnel];
+                    let dynamic = ex(ExprKind::DynamicCall {
+                        base: Box::new(var(f.clone())),
+                        args: args.iter().cloned().map(Argument::Expr).collect(),
+                    });
+                    return Ok(let_(
+                        f.clone(),
+                        call(MAP_NS, "get", vec![gvar("tunnel"), string(MODE_KEY)]),
+                        if_(
+                            fn_("exists", vec![var(f)]),
+                            dynamic,
+                            call(GEN_NS, &format!("m{d}"), args),
+                        ),
+                    ));
+                }
+                let mode = match x.text("mode") {
+                    Some("#current") => match self.current_mode {
+                        Some(m) => m,
+                        None => {
+                            let d = x
+                                .settings
+                                .default_mode
+                                .as_ref()
+                                .map(|n| (n.uri.clone(), n.local.clone()));
+                            self.mode_index(d)
+                        }
+                    },
+                    Some("#unnamed") => self.mode_index(None),
+                    Some("#default") | None => {
+                        let d = x
+                            .settings
+                            .default_mode
+                            .as_ref()
+                            .map(|n| (n.uri.clone(), n.local.clone()));
+                        self.mode_index(d)
+                    }
+                    Some(_) => {
+                        let m = qname_of(x, "mode");
+                        self.mode_index(m)
+                    }
+                };
+                let params = self.params_map(x, false)?;
+                let tunnel = self.params_map(x, true)?;
+                call(GEN_NS, &format!("m{mode}"), vec![sel, params, tunnel])
+            }
+            "call-template" => {
+                let n = qname_of(x, "name").unwrap_or_default();
+                let Some(&t) = self.named.get(&n) else {
+                    return Err(err("XTSE0650", format!("no template is named {}", n.1)));
+                };
+                let params = self.params_map(x, false)?;
+                let tunnel = self.params_map(x, true)?;
+                let tunnel = self.with_caller_state(tunnel);
+                call(
+                    GEN_NS,
+                    &template_fn(t, None),
+                    vec![
+                        try_(ex(ExprKind::ContextItem), empty()),
+                        try_(fn_("position", Vec::new()), integer(1)),
+                        try_(fn_("last", Vec::new()), integer(1)),
+                        params,
+                        tunnel,
+                    ],
+                )
+            }
+            "element" => {
+                let n = self.avt_attr(x, "name")?.unwrap_or_else(|| string(""));
+                let ns = self.avt_attr(x, "namespace")?;
+                let q = self.computed_name(x, n, ns, true);
+                let sets = self.use_attribute_sets(x, x.text("use-attribute-sets"))?;
+                let c = attributes_first(seq(vec![sets, content(self)?]))?;
+                ex(ExprKind::CompElement(
+                    CompName::Expr(Box::new(q)),
+                    Some(Box::new(c)),
+                ))
+            }
+            "attribute" => {
+                let n = self.avt_attr(x, "name")?.unwrap_or_else(|| string(""));
+                let ns = self.avt_attr(x, "namespace")?;
+                let q = self.computed_name(x, n, ns, false);
+                let sep = self.avt_attr(x, "separator")?;
+                let value = match self.x(x, "select")? {
+                    Some(sel) => string_join_sep(sel, sep.unwrap_or_else(|| string(" "))),
+                    None => {
+                        let c = content(self)?;
+                        string_join_sep(c, sep.unwrap_or_else(|| string("")))
+                    }
+                };
+                ex(ExprKind::CompAttribute(
+                    CompName::Expr(Box::new(q)),
+                    Some(Box::new(value)),
+                ))
+            }
+            "number" => self.number(x)?,
+            "result-document" => {
+                // A marker item that rises to the top of the result, where
+                // `transform` takes it out (see `lift_result_documents`).
+                let href = self.avt_attr(x, "href")?.unwrap_or_else(|| string(""));
+                let c = content(self)?;
+                map_of(vec![
+                    (RESULT_DOCUMENT_KEY.into(), fn_("string", vec![href])),
+                    (
+                        "value".into(),
+                        ex(ExprKind::CompDocument(Some(Box::new(c)))),
+                    ),
+                ])
+            }
+            "iterate" => self.iterate(x)?,
+            "analyze-string" => self.analyze_string(x)?,
+            "next-iteration" | "break" => {
+                let Some(key) = self.iterations.last().cloned() else {
+                    return Err(err(
+                        "XTSE0010",
+                        format!("xsl:{} is outside xsl:iterate", x.name),
+                    ));
+                };
+                if x.name == "break" {
+                    let out = match self.x(x, "select")? {
+                        Some(s) => s,
+                        None => content(self)?,
+                    };
+                    seq(vec![out, map_of(vec![(key, string("break"))])])
+                } else {
+                    let params = self.params_map(x, false)?;
+                    map_of(vec![(key, string("next")), ("params".into(), params)])
+                }
+            }
+            "comment" => {
+                let v = self.string_value(x)?;
+                ex(ExprKind::CompComment(Some(Box::new(v))))
+            }
+            "processing-instruction" => {
+                let n = self.avt_attr(x, "name")?.unwrap_or_else(|| string(""));
+                let v = self.string_value(x)?;
+                ex(ExprKind::CompPi(
+                    CompName::Expr(Box::new(fn_("normalize-space", vec![n]))),
+                    Some(Box::new(v)),
+                ))
+            }
+            "namespace" => {
+                let n = self.avt_attr(x, "name")?.unwrap_or_else(|| string(""));
+                let v = self.string_value(x)?;
+                ex(ExprKind::CompNamespace(
+                    CompName::Expr(Box::new(fn_("normalize-space", vec![n]))),
+                    Some(Box::new(v)),
+                ))
+            }
+            "document" => {
+                let c = content(self)?;
+                ex(ExprKind::CompDocument(Some(Box::new(c))))
+            }
+            "copy" => {
+                let sel = self.x(x, "select")?;
+                let sets = self.use_attribute_sets(x, x.text("use-attribute-sets"))?;
+                let c = attributes_first(seq(vec![sets, content(self)?]))?;
+                let dot = || ex(ExprKind::ContextItem);
+                let copy = if_(
+                    instance_of(
+                        dot(),
+                        KindTest::Element {
+                            name: None,
+                            ty: None,
+                        },
+                    ),
+                    ex(ExprKind::CompElement(
+                        CompName::Expr(Box::new(fn_("node-name", vec![dot()]))),
+                        Some(Box::new(seq(vec![copy_namespaces(dot()), c.clone()]))),
+                    )),
+                    if_(
+                        instance_of(dot(), KindTest::Document(None)),
+                        ex(ExprKind::CompDocument(Some(Box::new(c)))),
+                        dot(),
+                    ),
+                );
+                match sel {
+                    Some(s) => map_op(s, copy),
+                    None => copy,
+                }
+            }
+            "try" => {
+                let b: Vec<&Instr> = body(x)
+                    .into_iter()
+                    .filter(|c| !matches!(c, Instr::Xsl(c) if c.name == "catch"))
+                    .collect();
+                let main = match self.x(x, "select")? {
+                    Some(s) => s,
+                    None => self.constructor(&b)?,
+                };
+                let mut catches = Vec::new();
+                for c in children(x, "catch") {
+                    let tests = match c.text("errors") {
+                        None => vec![NameTest::Any],
+                        Some(list) => list
+                            .split_whitespace()
+                            .map(|t| {
+                                if t == "*" {
+                                    NameTest::Any
+                                } else if let Some(local) = t.strip_prefix("*:") {
+                                    NameTest::Local(local.to_owned())
+                                } else {
+                                    match resolve_qname(t, &c.settings.names, None) {
+                                        Ok(n) => NameTest::Name(name(&n.uri, &n.local)),
+                                        Err(_) => NameTest::Any,
+                                    }
+                                }
+                            })
+                            .collect(),
+                    };
+                    let value = match self.x(c, "select")? {
+                        Some(s) => s,
+                        None => self.constructor(&body(c))?,
+                    };
+                    catches.push(urdr_xq_syntax::ast::CatchClause { tests, body: value });
+                }
+                ex(ExprKind::TryCatch {
+                    body: Some(Box::new(main)),
+                    catches,
+                })
+            }
+            "map" => call(MAP_NS, "merge", vec![content(self)?]),
+            "map-entry" => {
+                let key = self.x(x, "key")?.unwrap_or_else(empty);
+                let value = match self.x(x, "select")? {
+                    Some(s) => s,
+                    None => content(self)?,
+                };
+                ex(ExprKind::Map(vec![(key, value)]))
+            }
+            "next-match" | "apply-imports" => {
+                let key = if x.name == "next-match" {
+                    NEXT_KEY
+                } else {
+                    IMPORTS_KEY
+                };
+                if self.in_named_template() {
+                    // The current template rule is the caller's; it
+                    // passes the continuation along as a function.
+                    let params = self.params_map(x, false)?;
+                    let tunnel = self.params_map(x, true)?;
+                    let f = gname("next-fn");
+                    return Ok(let_(
+                        f.clone(),
+                        call(MAP_NS, "get", vec![gvar("tunnel"), string(key)]),
+                        if_(
+                            fn_("exists", vec![var(f.clone())]),
+                            ex(ExprKind::DynamicCall {
+                                base: Box::new(var(f)),
+                                args: vec![Argument::Expr(params), Argument::Expr(tunnel)],
+                            }),
+                            error_call(
+                                "XTDE0560",
+                                &format!(
+                                    "xsl:{} is used where there is no current template rule",
+                                    x.name
+                                ),
+                            ),
+                        ),
+                    ));
+                }
+                let (Some(m), Some(k), false) =
+                    (self.current_mode, self.current_rule, self.rule_absent)
+                else {
+                    return Ok(error_call(
+                        "XTDE0560",
+                        &format!(
+                            "xsl:{} is used where there is no current template rule",
+                            x.name
+                        ),
+                    ));
+                };
+                let chain = self.chain_after(m, k, x.name == "next-match");
+                let params = self.params_map(x, false)?;
+                let tunnel = self.params_map(x, true)?;
+                call(
+                    GEN_NS,
+                    &chain,
+                    vec![
+                        try_(ex(ExprKind::ContextItem), empty()),
+                        try_(fn_("position", Vec::new()), integer(1)),
+                        try_(fn_("last", Vec::new()), integer(1)),
+                        params,
+                        tunnel,
+                    ],
+                )
+            }
+            other => return Err(nimp(format!("xsl:{other}"))),
+        })
+    }
+
+    /// `xsl:iterate` (section 7.4), as a `fold-left` over the positions of
+    /// the selected items. The state is a map of the parameters, the
+    /// output so far and whether `xsl:break` ended the iteration. The body
+    /// ends, in its tail position, with a marker map that
+    /// `xsl:next-iteration` or `xsl:break` leave.
+    fn iterate(&mut self, x: &XslElement) -> Result<Expr> {
+        let sel = self.x(x, "select")?.unwrap_or_else(empty);
+        self.fresh += 1;
+        let key = format!("#iterate{}", self.fresh);
+        let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
+        let id = self.fresh;
+        let (sv, lastv, acc, i, r, m) = (
+            g(&format!("is{id}")),
+            g(&format!("ilast{id}")),
+            g(&format!("iacc{id}")),
+            g(&format!("ii{id}")),
+            g(&format!("ir{id}")),
+            g(&format!("im{id}")),
+        );
+        // Parameters: their initial values, and how the body sees them.
+        let mut init = Vec::new();
+        let mut bind = Vec::new();
+        for p in children(x, "param") {
+            let n = qname_of(p, "name").unwrap_or_default();
+            let v = self.variable_value(p)?;
+            init.push((param_key(&n), coerce(v, type_attr(p).as_ref(), "XTTE0590")));
+            bind.push(LetBinding {
+                var: name(&n.0, &n.1),
+                ty: None,
+                expr: coerce(
+                    parse_template(
+                        &format!("{acc}?params?(\"{}\")", param_key(&n).replace('"', "\"\"")),
+                        Vec::new(),
+                    )?,
+                    type_attr(p).as_ref(),
+                    "XTTE0590",
+                ),
+            });
+        }
+        let items: Vec<&Instr> = body(x)
+            .into_iter()
+            .filter(|c| !matches!(c, Instr::Xsl(c) if c.name == "on-completion"))
+            .collect();
+        self.iterations.push(key.clone());
+        let absent = std::mem::replace(&mut self.rule_absent, true);
+        let b = self.constructor(&items);
+        self.rule_absent = absent;
+        self.iterations.pop();
+        let mut b = b?;
+        let (pos, last) = (gname(&format!("ii{id}")), gname(&format!("ilast{id}")));
+        bind_focus(&mut b, &pos, &last);
+        let step = if bind.is_empty() {
+            b
+        } else {
+            ex(ExprKind::Flwor {
+                clauses: vec![Clause::Let(bind.clone())],
+                ret: Box::new(b),
+            })
+        };
+        let completion = match children(x, "on-completion").next() {
+            Some(c) => {
+                let v = match self.x(c, "select")? {
+                    Some(s) => s,
+                    None => self.constructor(&body(c))?,
+                };
+                if bind.is_empty() {
+                    v
+                } else {
+                    ex(ExprKind::Flwor {
+                        clauses: vec![Clause::Let(bind)],
+                        ret: Box::new(v),
+                    })
+                }
+            }
+            None => empty(),
+        };
+        let k = key.replace('"', "\"\"");
+        let text = format!(
+            "let {sv} := $Q{{{GEN_NS}}}_sel, {lastv} := count({sv}) \
+             let {acc} := fold-left(1 to {lastv}, map {{ 'params': $Q{{{GEN_NS}}}_init, 'out': (), 'done': false() }}, \
+               function({acc}, {i}) {{ \
+                 if ({acc}?done) then {acc} else \
+                 let {r} := {sv}[{i}] ! ($Q{{{GEN_NS}}}_body) \
+                 let {m} := {r}[last()] \
+                 return if ({m} instance of map(*) and map:contains({m}, \"{k}\")) then \
+                   if ({m}(\"{k}\") eq 'break') \
+                   then map {{ 'params': {acc}?params, 'out': ({acc}?out, {r}[position() lt last()]), 'done': true() }} \
+                   else map {{ 'params': map:merge(({acc}?params, {m}?params), map {{ 'duplicates': 'use-last' }}), 'out': ({acc}?out, {r}[position() lt last()]), 'done': false() }} \
+                 else map {{ 'params': {acc}?params, 'out': ({acc}?out, {r}), 'done': false() }} \
+               }}) \
+             return ({acc}?out, if ({acc}?done) then () else $Q{{{GEN_NS}}}_completion)"
+        );
+        parse_template(
+            &text,
+            vec![
+                ("_sel", sel),
+                ("_init", map_of(init)),
+                ("_body", step),
+                ("_completion", completion),
+            ],
+        )
+    }
+
+    /// `xsl:analyze-string` (section 17.1): the matching and non-matching
+    /// parts of the input, each the context item of its branch.
+    fn analyze_string(&mut self, x: &XslElement) -> Result<Expr> {
+        let input = self.x(x, "select")?.unwrap_or_else(|| string(""));
+        let regex = self.avt_attr(x, "regex")?.unwrap_or_else(|| string(""));
+        let flags = self.avt_attr(x, "flags")?.unwrap_or_else(|| string(""));
+        self.fresh += 1;
+        let id = self.fresh;
+        let (seg, pos, last) = (
+            gname(&format!("aseg{id}")),
+            gname(&format!("apos{id}")),
+            gname(&format!("alast{id}")),
+        );
+        let absent = std::mem::replace(&mut self.rule_absent, true);
+        let branch = |g: &mut Self, local: &str| -> Result<Expr> {
+            match children(x, local).next() {
+                Some(c) => {
+                    let mut b = g.constructor(&body(c))?;
+                    bind_focus(&mut b, &pos, &last);
+                    Ok(b)
+                }
+                None => Ok(empty()),
+            }
+        };
+        let matching = branch(self, "matching-substring");
+        let non_matching = branch(self, "non-matching-substring");
+        self.rule_absent = absent;
+        let mut matching = matching?;
+        let mut non_matching = non_matching?;
+        bind_regex_group(&mut matching, Some(&seg));
+        bind_regex_group(&mut non_matching, None);
+        let q = |n: &Name| format!("$Q{{{GEN_NS}}}{}", n.local);
+        let (segv, posv, lastv) = (q(&seg), q(&pos), q(&last));
+        let text = format!(
+            "let {lastv} := 0 \
+             let $Q{{{GEN_NS}}}asegs := try {{ analyze-string($Q{{{GEN_NS}}}_input, $Q{{{GEN_NS}}}_regex, $Q{{{GEN_NS}}}_flags)/* }} \
+               catch err:FORX0003 {{ error(QName('{err}', 'err:XTDE1150'), 'the regex of xsl:analyze-string matches the empty string') }} \
+               catch err:FORX0002 {{ error(QName('{err}', 'err:XTDE1140'), 'the regex of xsl:analyze-string is not valid') }} \
+               catch err:FORX0001 {{ error(QName('{err}', 'err:XTDE1145'), 'the flags of xsl:analyze-string are not valid') }} \
+             let {lastv} := count($Q{{{GEN_NS}}}asegs) \
+             for {segv} at {posv} in $Q{{{GEN_NS}}}asegs \
+             return string({segv}) ! (if ({segv} instance of element(fn:match)) then $Q{{{GEN_NS}}}_matching else $Q{{{GEN_NS}}}_non)",
+            err = crate::names::ERR_NS
+        );
+        parse_template(
+            &text,
+            vec![
+                ("_input", input),
+                ("_regex", regex),
+                ("_flags", flags),
+                ("_matching", matching),
+                ("_non", non_matching),
+            ],
+        )
+    }
+
+    /// `xsl:number` (section 12): the place numbers of a node, or the
+    /// numbers `value` gives, formatted by `format`.
+    fn number(&mut self, x: &XslElement) -> Result<Expr> {
+        let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
+        let mut holes: Vec<(&str, Expr)> = Vec::new();
+        let raw = if let Some(value) = self.x(x, "value")? {
+            holes.push(("_value", value));
+            format!(
+                "for {v} in data({value}) return let {d} := number({v}) return \
+                 if ({d} ne {d} or {d} lt 0 or {d} = xs:double('INF')) \
+                 then error(QName('{err}', 'err:XTDE0980'), 'xsl:number value ' || string({v}) || ' is not a non-negative integer') \
+                 else xs:integer(round({d}))",
+                v = g("nv"),
+                d = g("nd"),
+                value = g("_value"),
+                err = crate::names::ERR_NS
+            )
+        } else {
+            let node = self
+                .x(x, "select")?
+                .unwrap_or_else(|| ex(ExprKind::ContextItem));
+            holes.push(("_node", try_(node, empty())));
+            let (n, c) = (g("nn"), g("nc"));
+            // The count pattern, by default nodes of the same kind and
+            // name as the node numbered.
+            let count = match pattern_attr(x, "count") {
+                Some(p) => {
+                    let p = self.prepare(p.clone());
+                    self.matches(&p, gvar("nc"))
+                }
+                None => {
+                    let kinds = [
+                        "element()",
+                        "attribute()",
+                        "text()",
+                        "comment()",
+                        "processing-instruction()",
+                        "document-node()",
+                        "namespace-node()",
+                    ]
+                    .iter()
+                    .map(|k| format!("({c} instance of {k} and {n} instance of {k})"))
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                    parse_template(
+                        &format!("({kinds}) and deep-equal(node-name({c}), node-name({n}))"),
+                        Vec::new(),
+                    )?
+                }
+            };
+            holes.push(("_count", count));
+            let from = match pattern_attr(x, "from") {
+                Some(p) => {
+                    let p = self.prepare(p.clone());
+                    self.matches(&p, gvar("nc"))
+                }
+                None => false_(),
+            };
+            holes.push(("_from", from));
+            let (f, a) = (g("nf"), g("na"));
+            let counted = format!("[let {c} := . return {cnt}]", cnt = g("_count"));
+            let from_test = format!("[let {c} := . return {fr}]", fr = g("_from"));
+            let within = format!("[empty({f}) or . is {f} or . >> {f}]");
+            let level = x.text("level").unwrap_or("single");
+            let numbers = match level {
+                "any" => format!(
+                    "let {f} := ({n}/(preceding::node() | ancestor-or-self::node()){from_test})[last()] \
+                     let {a} := count({n}/(preceding::node() | ancestor-or-self::node()){counted}{within}) \
+                     return if ({a} eq 0) then () else {a}"
+                ),
+                "multiple" => format!(
+                    "let {f} := ({n}/ancestor-or-self::node(){from_test})[last()] \
+                     for {a} in {n}/ancestor-or-self::node(){counted}{within} \
+                     return 1 + count({a}/preceding-sibling::node(){counted})"
+                ),
+                _ => format!(
+                    "let {f} := ({n}/ancestor-or-self::node(){from_test})[last()] \
+                     let {a} := ({n}/ancestor-or-self::node(){counted}{within})[last()] \
+                     return if (exists({a})) then 1 + count({a}/preceding-sibling::node(){counted}) else ()"
+                ),
+            };
+            format!(
+                "let {n} := {node} return \
+                 if (not({n} instance of node())) \
+                 then error(QName('{err}', 'err:XTTE0990'), 'xsl:number needs a node to number') \
+                 else ({numbers})",
+                node = g("_node"),
+                err = crate::names::ERR_NS
+            )
+        };
+        let raw = match self.avt_attr(x, "start-at")? {
+            Some(sa) if x.attr("value").is_none() => {
+                holes.push(("_start", sa));
+                format!(
+                    "let {sa} := tokenize(normalize-space({start}), ' ') ! xs:integer(.) \
+                     for {n} at {p} in ({raw}) return {n} + ({sa}[{p}], {sa}[last()], 1)[1] - 1",
+                    sa = g("nsa"),
+                    start = g("_start"),
+                    n = g("nr"),
+                    p = g("np")
+                )
+            }
+            _ => raw,
+        };
+        let format = self.avt_attr(x, "format")?.unwrap_or_else(|| string("1"));
+        holes.push(("_format", format));
+        let lang = self.avt_attr(x, "lang")?.unwrap_or_else(empty);
+        holes.push(("_lang", lang));
+        let ordinal = self.avt_attr(x, "ordinal")?.unwrap_or_else(|| string(""));
+        holes.push(("_ordinal", ordinal));
+        let gsep = self
+            .avt_attr(x, "grouping-separator")?
+            .unwrap_or_else(empty);
+        holes.push(("_gsep", gsep));
+        let gsize = self.avt_attr(x, "grouping-size")?.unwrap_or_else(empty);
+        holes.push(("_gsize", gsize));
+        let (parts, toks, seps, prefix, suffix, nums, num, pos, tok, pic, ord, w, i, sep, size) = (
+            g("fp"),
+            g("ft"),
+            g("fs"),
+            g("fpre"),
+            g("fsuf"),
+            g("fnums"),
+            g("fn"),
+            g("fpos"),
+            g("ftok"),
+            g("fpic"),
+            g("ford"),
+            g("fw"),
+            g("fi"),
+            g("fsep"),
+            g("fsize"),
+        );
+        let text = format!(
+            "let {parts} := analyze-string(string({format}), '[\\p{{Nd}}\\p{{Nl}}\\p{{No}}\\p{{L}}]+')/* \
+             let {toks} := ($parts_m ! string(.), '1')[position() le max((1, count($parts_m)))] \
+             let {prefix} := if ({parts}[1] instance of element(fn:non-match) and exists($parts_m)) then string({parts}[1]) else if (empty($parts_m)) then string({format}) else '' \
+             let {suffix} := if (exists($parts_m) and {parts}[last()] instance of element(fn:non-match) and count({parts}) gt 1) then string({parts}[last()]) else '' \
+             let {seps} := for {i} in $parts_m[position() gt 1] return string({i}/preceding-sibling::*[1]) \
+             let {ord} := string({ordinal}) \
+             let {ord} := if ({ord} = ('', 'no', 'false', '0')) then '' else if ({ord} = ('yes', 'true', '1')) then ';o' else ';o(' || {ord} || ')' \
+             let {sep} := string({gsep}), {size} := normalize-space(string({gsize})) \
+             let {size} := if ({size} eq '') then 0 else xs:integer({size}) \
+             let {nums} := ({raw}) \
+             return text {{ {prefix} || string-join(for {num} at {pos} in {nums} return \
+               let {tok} := ({toks}[{pos}], {toks}[last()])[1] \
+               let {w} := max((string-length({tok}), {size} + 1)) \
+               let {pic} := if ({size} gt 0 and {sep} ne '' and matches({tok}, '^\\p{{Nd}}+$')) \
+                 then string-join(for {i} in reverse(1 to {w}) return \
+                   (if ({i} le string-length({tok})) then substring({tok}, string-length({tok}) - {i} + 1, 1) else '#') \
+                   || (if ({i} gt 1 and ({i} - 1) mod {size} eq 0) then {sep} else ''), '') \
+                 else {tok} \
+               return (if ({pos} eq 1) then '' else ({seps}[{pos} - 1], {seps}[last()], '.')[1]) \
+                 || (try {{ format-integer({num}, {pic} || {ord}, {lang}) }} catch * {{ format-integer({num}, '1') }}), '') || {suffix} }}",
+            format = g("_format"),
+            ordinal = g("_ordinal"),
+            gsep = g("_gsep"),
+            gsize = g("_gsize"),
+            lang = g("_lang"),
+        )
+        .replace("$parts_m", &format!("{parts}[. instance of element(fn:match)]"));
+        let mut all = holes;
+        all.push(("_unused", empty()));
+        parse_template(&text, all)
+    }
+
+    /// The string value of an instruction's `select` or content, items
+    /// joined with spaces (`select`) or nothing (content).
+    fn string_value(&mut self, x: &XslElement) -> Result<Expr> {
+        Ok(match self.x(x, "select")? {
+            Some(sel) => string_join_sep(sel, string(" ")),
+            None => {
+                let c = self.constructor(&body(x))?;
+                string_join_sep(c, string(""))
+            }
+        })
+    }
+}
+
+/// `string-join(for $x in e return string($x), sep)`, atomizing nodes.
+fn string_join_sep(e: Expr, sep: Expr) -> Expr {
+    fn_(
+        "string-join",
+        vec![
+            map_op(
+                fn_("data", vec![e]),
+                fn_("string", vec![ex(ExprKind::ContextItem)]),
+            ),
+            sep,
+        ],
+    )
+}
+
+/// The name of the function of template `i` in mode `mode`.
+/// The function running the rules of mode `m` from index `k` on.
+fn chain_fn(m: usize, k: usize) -> String {
+    format!("m{m}-r{k}")
+}
+
+/// The function of template `i`: `t{i}` when called by name, `t{i}-{m}-{k}`
+/// when it runs as rule `k` of mode `m`.
+fn template_fn(i: usize, rule: Option<(usize, usize)>) -> String {
+    match rule {
+        Some((m, k)) => format!("t{i}-{m}-{k}"),
+        None => format!("t{i}"),
+    }
+}

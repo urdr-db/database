@@ -305,6 +305,11 @@ struct Resolver<'a> {
     /// Called on every expression before its operands are visited; it may
     /// replace the expression.
     hook: Option<&'a mut dyn FnMut(&mut Expr) -> R>,
+    /// Call the hook on the direct operands of the first expression only,
+    /// without going deeper.
+    shallow: bool,
+    /// How deep the walk is.
+    depth: usize,
 }
 
 /// Result of visiting an expression: an error with the span it is about.
@@ -477,7 +482,22 @@ impl Resolver<'_> {
 
     #[allow(clippy::too_many_lines)] // One arm per kind of expression.
     fn expr(&mut self, e: &mut Expr) -> R {
-        if let Some(hook) = self.hook.as_mut() {
+        if self.shallow && self.depth == 1 {
+            return match self.hook.as_mut() {
+                Some(hook) => hook(e),
+                None => Ok(()),
+            };
+        }
+        self.depth += 1;
+        let r = self.expr_inner(e);
+        self.depth -= 1;
+        r
+    }
+
+    fn expr_inner(&mut self, e: &mut Expr) -> R {
+        if !self.shallow
+            && let Some(hook) = self.hook.as_mut()
+        {
             hook(e)?;
         }
         let span = e.span;
@@ -776,6 +796,8 @@ pub fn resolve_names(e: &mut Expr, ctx: &NameContext) -> R {
     Resolver {
         ctx: Some(ctx),
         hook: None,
+        shallow: false,
+        depth: 0,
     }
     .expr(e)
 }
@@ -790,8 +812,26 @@ pub fn walk_exprs(e: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> R) -> R {
     Resolver {
         ctx: None,
         hook: Some(f),
+        shallow: false,
+        depth: 0,
     }
     .expr(e)
+}
+
+/// Calls `f` on each direct operand of `e` (sub-expressions one level
+/// down), without going deeper.
+pub fn for_each_operand(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    let mut hook = |x: &mut Expr| {
+        f(x);
+        Ok(())
+    };
+    let _ = Resolver {
+        ctx: None,
+        hook: Some(&mut hook),
+        shallow: true,
+        depth: 0,
+    }
+    .expr(e);
 }
 
 /// [`resolve_names`] for a sequence type.
@@ -802,6 +842,8 @@ pub fn resolve_type_names(t: &mut SequenceType, ctx: &NameContext, span: Span) -
     Resolver {
         ctx: Some(ctx),
         hook: None,
+        shallow: false,
+        depth: 0,
     }
     .sequence_type(t, span)
 }

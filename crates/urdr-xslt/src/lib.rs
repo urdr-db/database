@@ -12,15 +12,23 @@
 //! expression, pattern, sequence type and attribute value template. Errors
 //! carry W3C codes (`XTSE0010`, `XPST0003`...) and the place in the
 //! stylesheet (invariant 13).
+//!
+//! Work package X-02 runs stylesheets: [`generate`] turns a stylesheet
+//! into an XQuery module (templates and modes become functions), and
+//! [`transform`] analyzes, plans and evaluates it. [`parse_source`]
+//! builds source documents with the stylesheet's `xsl:strip-space` rules.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub mod analyze;
 pub mod compile;
 pub mod error;
+pub mod generate;
 pub mod names;
 pub mod pattern;
+pub mod space;
 pub mod static_eval;
+pub mod transform;
 pub mod tree;
 pub mod xpath;
 
@@ -29,3 +37,6 @@ pub use compile::{
     read_stylesheet,
 };
 pub use error::{Location, XsltError};
+pub use generate::Entry;
+pub use space::{SpaceRules, parse_source};
+pub use transform::{TransformOptions, TransformResult, transform};
