@@ -1,0 +1,2 @@
+- `urdr-xq-exec`: `DynamicContext::xpath1_compatibility` runs a query in XPath 1.0 compatibility mode: built-in function arguments, arithmetic and general comparisons follow the XPath 1.0 conversions (P1-05).
+- `urdr-qt3-runner`: tests that need the `xpath-1.0-compatibility` feature run in that mode (P1-05).
