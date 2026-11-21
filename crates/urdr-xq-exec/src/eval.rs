@@ -1811,6 +1811,24 @@ fn cast<'a>(
             ));
         }
     };
+    // Version 1.0 casts a string to xs:QName or xs:NOTATION only when it
+    // is written as a literal.
+    if cx.q.ctx.version < urdr_xq_syntax::Version::V3_0
+        && matches!(target, AtomicType::QName | AtomicType::Notation)
+        && matches!(
+            value.type_annotation().primitive(),
+            AtomicType::String | AtomicType::UntypedAtomic
+        )
+        && !matches!(&input.kind, OpKind::Literal(_))
+    {
+        if castable {
+            return boolean(Ok(false));
+        }
+        return fail(type_error(
+            "in version 1.0, only a string literal can be cast to xs:QName or xs:NOTATION",
+            input.span,
+        ));
+    }
     if castable {
         return boolean(Ok(urdr_xsd_types::castable(value, target, prefixes)));
     }
