@@ -19,6 +19,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use urdr_engine::Engine;
+use urdr_http_api::Api;
 use urdr_protocol::{Frame, HANDSHAKE_MAX_FRAME_SIZE, Message, v1};
 use urdr_security::access::AccessControl;
 use urdr_security::scram::{ChannelBinding, ScramClient, ScramCredential};
@@ -42,6 +43,11 @@ async fn start() -> TestServer {
 }
 
 async fn start_with(web: Web) -> TestServer {
+    start_full(web, false).await
+}
+
+/// A server with `web`, and the HTTP API if `api`.
+async fn start_full(web: Web, api: bool) -> TestServer {
     let dir = tempfile::tempdir().unwrap();
     let (cert_pem, key_pem) = tls::generate_self_signed(&["localhost".into()]).unwrap();
     let cert_path = dir.path().join("c.pem");
@@ -52,15 +58,17 @@ async fn start_with(web: Web) -> TestServer {
     let users = Arc::new(AccessControl::in_memory(
         ScramCredential::new(PASSWORD, 4096).unwrap(),
     ));
+    let engine = Engine::open(dir.path().join("db"), users.clone()).unwrap();
+    let http = api.then(|| Api::new(engine.clone(), users.clone(), vec![2; 32], 1 << 20).service());
     let shared = Shared {
-        backend: Arc::new(Engine::open(dir.path().join("db"), users.clone()).unwrap()),
+        backend: Arc::new(engine),
         users,
         login_secret: vec![1; 32],
         limits: Limits {
             max_frame_size: MAX_FRAME,
             ..Limits::default()
         },
-        http: None,
+        http,
         web,
         log: Default::default(),
     };
@@ -369,7 +377,11 @@ async fn response(stream: &mut TlsStream<TcpStream>, head: bool) -> (String, Vec
     let text = String::from_utf8(bytes).unwrap();
     let length: usize = text
         .lines()
-        .find_map(|l| l.strip_prefix("Content-Length: "))
+        .find_map(|l| {
+            l.split_once(':')
+                .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map(|(_, n)| n.trim())
+        })
         .map_or(0, |n| n.parse().unwrap());
     let mut body = vec![0; if head { 0 } else { length }];
     stream.read_exact(&mut body).await.unwrap();
@@ -499,6 +511,71 @@ async fn studio_files_are_served() {
         head.starts_with("HTTP/1.1 101 Switching Protocols"),
         "{head}"
     );
+}
+
+// A browser sends any request on a connection it keeps open: after the
+// HTTP API has answered one, Studio's files are still served on it.
+#[tokio::test]
+async fn studio_is_served_after_an_api_request() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), "<!doctype html>").unwrap();
+    let server = start_full(
+        Web {
+            origins: Vec::new(),
+            studio: Some(Arc::new(Studio::load(dir.path()).unwrap())),
+        },
+        true,
+    )
+    .await;
+    let mut stream = tls(&server, &[tls::ALPN_HTTP]).await;
+    for path in [
+        "/studio/",
+        "/.well-known/appspecific/com.chrome.devtools.json",
+    ] {
+        let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let (head, _) = response(&mut stream, false).await;
+        assert!(head.starts_with("HTTP/1.1 "), "{head}");
+    }
+    let requests = [
+        ("GET /studio/ HTTP/1.1", "HTTP/1.1 200 OK"),
+        ("HEAD /studio/ HTTP/1.1", "HTTP/1.1 200 OK"),
+        ("GET /studio HTTP/1.1", "HTTP/1.1 301 Moved Permanently"),
+        ("GET /studio/nothing.js HTTP/1.1", "HTTP/1.1 404 Not Found"),
+        ("POST /studio/ HTTP/1.1", "HTTP/1.1 405 Method Not Allowed"),
+    ];
+    for (line, status) in requests {
+        let request = format!("{line}\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let head_request = line.starts_with("HEAD");
+        let (head, body) = response(&mut stream, head_request).await;
+        assert!(head.starts_with(status), "{line}: {head}");
+        if status.ends_with("200 OK") {
+            let lower = head.to_ascii_lowercase();
+            assert!(
+                lower.contains("content-type: text/html; charset=utf-8\r\n"),
+                "{head}"
+            );
+            assert!(lower.contains("content-security-policy: default-src 'self';"));
+            assert!(lower.contains("content-length: 15\r\n"), "{head}");
+            assert_eq!(
+                body,
+                if head_request {
+                    &b""[..]
+                } else {
+                    b"<!doctype html>"
+                }
+            );
+        }
+    }
+    // Other paths are still the API's.
+    stream
+        .write_all(b"GET /studiox HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let (head, body) = response(&mut stream, false).await;
+    assert!(head.starts_with("HTTP/1.1 404 Not Found"), "{head}");
+    assert!(String::from_utf8(body).unwrap().contains("urdr:HTTP0003"));
 }
 
 #[tokio::test]
