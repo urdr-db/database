@@ -138,6 +138,15 @@ fn a_damaged_compressed_chunk_is_corruption() {
 
         let e = store.read(&db.snapshot(), 1).await.unwrap_err();
         assert!(matches!(e, NodeStoreError::Corrupt(_)), "{e}");
+        // Read as stored, the damage shows when it is decoded.
+        let names = store.name_table().await.unwrap();
+        let encoded = store
+            .read_encoded(&db.snapshot(), 1)
+            .await
+            .unwrap()
+            .unwrap();
+        let e = encoded.decode(&names).unwrap_err();
+        assert!(matches!(e, NodeStoreError::Corrupt(_)), "{e}");
     })
     .unwrap();
 }

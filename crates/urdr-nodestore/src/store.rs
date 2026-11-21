@@ -34,7 +34,7 @@ use urdr_xml_parse::{Event, ParseOptions, parse_to_events};
 use crate::build::{build, names_in};
 use crate::doc::StoredDocument;
 use crate::error::{Result, corrupt};
-use crate::names::Names;
+use crate::names::{Name, Names};
 use crate::ordpath::{self, AFTER_ALL, OrdPath};
 use crate::record::{Body, Decoded, Reader, Record, encode};
 
@@ -72,6 +72,114 @@ struct DirEntry {
     len: usize,
     /// Bytes before compression, for a compressed chunk.
     raw: Option<usize>,
+}
+
+/// One chunk's bytes as stored: compressed when `raw` is its size before
+/// compression.
+#[derive(Debug, Clone)]
+struct StoredChunk {
+    chunk: u32,
+    bytes: Vec<u8>,
+    raw: Option<usize>,
+}
+
+impl StoredChunk {
+    /// The chunk's records' bytes, decompressed.
+    fn decompress(self, doc: u64) -> Result<Vec<u8>> {
+        let Some(raw) = self.raw else {
+            return Ok(self.bytes);
+        };
+        let bytes = lz4_flex::block::decompress(&self.bytes, raw).map_err(|err| {
+            corrupt(format!(
+                "chunk {} of document {doc} does not decompress: {err}",
+                self.chunk
+            ))
+        })?;
+        if bytes.len() != raw {
+            return Err(corrupt(format!(
+                "chunk {} of document {doc} decompresses to the wrong size",
+                self.chunk
+            )));
+        }
+        Ok(bytes)
+    }
+
+    /// Decompresses the chunk and adds its records to `records`.
+    fn decode_into(self, doc: u64, records: &mut Vec<Record>) -> Result<()> {
+        let bytes = self.decompress(doc)?;
+        let mut reader = Reader::new(&bytes);
+        while let Some(r) = reader.next_record()? {
+            records.push(r);
+        }
+        Ok(())
+    }
+}
+
+/// A document's chunks as stored, read by [`NodeStore::read_encoded`] and
+/// not yet decompressed or decoded.
+#[derive(Debug, Clone)]
+pub struct EncodedDocument {
+    doc: u64,
+    chunks: Vec<StoredChunk>,
+}
+
+impl EncodedDocument {
+    /// The document ID in the node store.
+    pub fn doc_id(&self) -> u64 {
+        self.doc
+    }
+
+    /// Bytes of the chunks as stored.
+    pub fn stored_bytes(&self) -> usize {
+        self.chunks.iter().map(|c| c.bytes.len()).sum()
+    }
+
+    /// Decompresses and decodes the document, taking the names its
+    /// elements and attributes use from `names`; the same document
+    /// [`NodeStore::read`] gives.
+    ///
+    /// # Errors
+    /// A damaged chunk, or a name not in `names` (a table read before the
+    /// snapshot the document was read from).
+    pub fn decode(self, names: &NameTable) -> Result<StoredDocument> {
+        let doc = self.doc;
+        let mut records = Vec::new();
+        for c in self.chunks {
+            c.decode_into(doc, &mut records)?;
+        }
+        let mut used = HashMap::new();
+        for r in &records {
+            if let Body::Element { name, .. } | Body::Attribute { name, .. } = &r.body {
+                if !used.contains_key(name) {
+                    let n = names
+                        .names
+                        .get(name)
+                        .ok_or_else(|| corrupt(format!("name {name} is not in the name table")))?;
+                    used.insert(*name, Arc::clone(n));
+                }
+            }
+        }
+        StoredDocument::new(doc, records, used)
+    }
+}
+
+/// The names of a database by ID, from [`NodeStore::name_table`], for
+/// [`EncodedDocument::decode`]. Cloning it is cheap.
+#[derive(Debug, Clone, Default)]
+pub struct NameTable {
+    names: Arc<HashMap<u32, Arc<Name>>>,
+}
+
+impl NameTable {
+    /// How many names the table holds.
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    /// Whether the table holds no name.
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
 }
 
 /// A chunk as a partial read loads it: the records it wanted (and the
@@ -283,17 +391,6 @@ impl<F: Fs + Clone> NodeStore<F> {
             .collect()
     }
 
-    /// Reads and decodes one chunk.
-    async fn chunk(&self, snapshot: &Snapshot, doc: u64, e: &DirEntry) -> Result<Vec<Record>> {
-        let bytes = self.chunk_bytes(snapshot, doc, e).await?;
-        let mut reader = Reader::new(&bytes);
-        let mut records = Vec::new();
-        while let Some(r) = reader.next_record()? {
-            records.push(r);
-        }
-        Ok(records)
-    }
-
     /// Reads one chunk and decodes only the labeled records `keep` wants
     /// (and every marker); see [`Reader::next_filtered`]. At the first of
     /// each run of records left out, `done` gets its label and the
@@ -348,6 +445,16 @@ impl<F: Fs + Clone> NodeStore<F> {
 
     /// Reads one chunk's parts and decompresses them.
     async fn chunk_bytes(&self, snapshot: &Snapshot, doc: u64, e: &DirEntry) -> Result<Vec<u8>> {
+        self.fetch_chunk(snapshot, doc, e).await?.decompress(doc)
+    }
+
+    /// Reads one chunk's parts, as stored.
+    async fn fetch_chunk(
+        &self,
+        snapshot: &Snapshot,
+        doc: u64,
+        e: &DirEntry,
+    ) -> Result<StoredChunk> {
         let mut start = doc_key(doc).to_vec();
         start.extend_from_slice(&e.chunk.to_be_bytes());
         let end = prefix_end(&start);
@@ -373,22 +480,11 @@ impl<F: Fs + Clone> NodeStore<F> {
                 e.chunk
             )));
         }
-        let bytes = match e.raw {
-            None => bytes,
-            Some(raw) => lz4_flex::block::decompress(&bytes, raw).map_err(|err| {
-                corrupt(format!(
-                    "chunk {} of document {doc} does not decompress: {err}",
-                    e.chunk
-                ))
-            })?,
-        };
-        if e.raw.is_some_and(|raw| raw != bytes.len()) {
-            return Err(corrupt(format!(
-                "chunk {} of document {doc} decompresses to the wrong size",
-                e.chunk
-            )));
-        }
-        Ok(bytes)
+        Ok(StoredChunk {
+            chunk: e.chunk,
+            bytes,
+            raw: e.raw,
+        })
     }
 
     async fn document(&self, doc: u64, records: Vec<Record>) -> Result<StoredDocument> {
@@ -411,9 +507,43 @@ impl<F: Fs + Clone> NodeStore<F> {
         }
         let mut records: Vec<Record> = Vec::new();
         for e in &dir {
-            records.extend(self.chunk(snapshot, doc, e).await?);
+            let chunk = self.fetch_chunk(snapshot, doc, e).await?;
+            chunk.decode_into(doc, &mut records)?;
         }
         self.document(doc, records).await.map(Some)
+    }
+
+    /// Reads document `doc` as `snapshot` sees it, but leaves its chunks
+    /// as stored: [`EncodedDocument::decode`] decompresses and decodes
+    /// them, which needs no storage and so may run on another thread,
+    /// giving what [`read`](Self::read) gives.
+    pub async fn read_encoded(
+        &self,
+        snapshot: &Snapshot,
+        doc: u64,
+    ) -> Result<Option<EncodedDocument>> {
+        let dir = self.directory(snapshot, doc).await?;
+        if dir.is_empty() {
+            return Ok(None);
+        }
+        let mut chunks = Vec::with_capacity(dir.len());
+        for e in &dir {
+            chunks.push(self.fetch_chunk(snapshot, doc, e).await?);
+        }
+        Ok(Some(EncodedDocument { doc, chunks }))
+    }
+
+    /// Every name in the dictionary, for [`EncodedDocument::decode`].
+    /// Names are never removed and each is in the dictionary before any
+    /// document using it commits, so a table read after a snapshot is
+    /// taken has every name the documents that snapshot sees use.
+    ///
+    /// # Errors
+    /// Storage errors, or a damaged dictionary.
+    pub async fn name_table(&self) -> Result<NameTable> {
+        Ok(NameTable {
+            names: Arc::new(self.names.all().await?),
+        })
     }
 
     /// Reads only the parts of document `doc` that the nodes labeled
