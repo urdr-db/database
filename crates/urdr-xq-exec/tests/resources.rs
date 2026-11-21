@@ -1,10 +1,11 @@
 //! Text resources and the static base URI (P1-03, P1-05):
-//! `unparsed-text`, `json-doc`, `static-base-uri` and `resolve-uri`.
+//! `unparsed-text`, `json-doc`, `static-base-uri`, `resolve-uri`, and
+//! collections of any items, named by relative URIs.
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use std::sync::Arc;
 
-use urdr_xdm::{Item, NodeHandle};
+use urdr_xdm::{AtomicValue, Item, NodeHandle};
 use urdr_xq_analyze::{NoModules, StaticContext, analyze_query};
 use urdr_xq_exec::{AvailableDocuments, DynamicContext, DynamicError, evaluate_to_sequence};
 use urdr_xq_plan::{Span, lower_with_base};
@@ -24,6 +25,19 @@ impl AvailableDocuments for Texts {
     }
     fn collection(&self, _: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
         Ok(Vec::new())
+    }
+    fn collection_items(&self, uri: Option<&str>) -> Result<Vec<Item>, DynamicError> {
+        match uri {
+            Some("http://x.org/r/numbers") => Ok(vec![
+                Item::Atomic(AtomicValue::integer(1)),
+                Item::Atomic(AtomicValue::string("two")),
+            ]),
+            _ => Err(DynamicError::w3c(
+                "FODC0002",
+                format!("no collection {uri:?}"),
+                Span::default(),
+            )),
+        }
     }
     fn uri_collection(&self, _: Option<&str>) -> Result<Vec<String>, DynamicError> {
         Ok(Vec::new())
@@ -150,4 +164,18 @@ fn argument_errors() {
     assert_eq!(error("error(xs:untypedAtomic('x'))"), "err:XPTY0117");
     assert_eq!(error("string-length(count#1)"), "err:FOTY0013");
     assert_eq!(error("string(count#1)"), "err:FOTY0014");
+}
+
+#[test]
+fn collections_hold_any_items_and_resolve_relative_uris() {
+    // A relative collection URI resolves against the static base URI.
+    assert_eq!(eval("collection('numbers')"), "1|two");
+    assert_eq!(eval("collection('http://x.org/r/numbers')"), "1|two");
+    assert_eq!(
+        eval("collection('numbers')[1] instance of xs:integer"),
+        "true"
+    );
+    assert_eq!(error("collection('other')"), "err:FODC0002");
+    // A URI that cannot be resolved is not a valid collection name.
+    assert_eq!(error("collection('%%')"), "err:FODC0004");
 }
