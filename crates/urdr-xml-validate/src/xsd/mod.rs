@@ -19,5 +19,5 @@ pub use components::{
     Particle, Schema, SimpleType, Term, TypeDef, TypeId, TypeKind, TypeRef, Variety,
 };
 pub use error::{SchemaError, SchemaErrorKind, ValidationError, ValidationErrorKind};
-pub use read::load;
+pub use read::{NoDocuments, SchemaResolver, load, load_with};
 pub use validate::validate;

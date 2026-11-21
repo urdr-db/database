@@ -29,6 +29,7 @@ Schema 1.1 where the two versions differ (decision D15).
 | `FODT0002` | A duration is too large to hold. |
 | `FOCA0002` | `NaN` or `INF` cast to `xs:decimal` or `xs:integer`. |
 | `FONS0004` | A QName prefix is not bound. |
+| `XPTY0117` | An untyped value where a function expects an `xs:QName` or `xs:NOTATION`; the evaluator raises it. |
 | `XPTY0004` | The cast or comparison is not allowed between these types, such as `xs:date` to `xs:integer`, or ordering `xs:duration` values. |
 
 ## Choices worth knowing
