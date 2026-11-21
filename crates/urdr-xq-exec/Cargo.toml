@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 urdr-collation = { path = "../urdr-collation" }
+urdr-fulltext = { path = "../urdr-fulltext" }
 urdr-xdm = { path = "../urdr-xdm" }
 urdr-xml-parse = { path = "../urdr-xml-parse" }
 urdr-xsd-types = { path = "../urdr-xsd-types" }

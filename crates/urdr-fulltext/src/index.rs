@@ -917,118 +917,41 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             let (term, _) = split_term(read_doc(k)?.1)?;
             terms.insert(term);
             if terms.len() > MAX_PREFIX_TERMS {
-                return Err(IndexError::Definition(format!(
-                    "`{prefix}*` matches more than {MAX_PREFIX_TERMS} words"
-                )));
+                return Err(too_many(prefix));
             }
         }
         Self::decode_postings(&records, out)?;
         Self::decode_shared(&packed, out)
     }
 
-    /// Evaluates `query`, adding its leaves to `leaves`.
-    fn eval<'a>(
-        &'a self,
-        snapshot: &'a Snapshot,
-        index: &'a FullTextHandle,
-        query: &'a FtQuery,
-        leaves: &'a mut Vec<Leaf>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Matches>> + 'a>> {
-        Box::pin(async move {
-            match query {
-                FtQuery::Words(text) => {
-                    let mut units: BTreeMap<UnitKey, u32> = BTreeMap::new();
-                    let mut stop = true;
-                    let mut cache: HashMap<String, BTreeMap<UnitKey, Vec<u32>>> = HashMap::new();
-                    for seq in index.forms(text) {
-                        stop &= seq.len() == 1 && seq[0].1;
-                        for (t, _) in &seq {
-                            if !cache.contains_key(t) {
-                                let p = self.postings(snapshot, index, t).await?;
-                                cache.insert(t.clone(), p);
-                            }
-                        }
-                        let lists: Vec<&BTreeMap<UnitKey, Vec<u32>>> =
-                            seq.iter().map(|(t, _)| &cache[t]).collect();
-                        for (unit, first) in lists[0] {
-                            let tf = if lists.len() == 1 {
-                                first.len() as u32
-                            } else {
-                                phrase_count(first, unit, &lists[1..])
-                            };
-                            if tf > 0 {
-                                *units.entry(*unit).or_default() += tf;
-                            }
-                        }
-                    }
-                    Ok(leaf(leaves, units, stop))
-                }
-                FtQuery::Prefix(text) => {
-                    let mut found = BTreeMap::new();
-                    let mut terms = HashSet::new();
-                    for p in index.prefix_forms(text) {
-                        let mut one = BTreeMap::new();
-                        self.prefix_postings(snapshot, index, &p, &mut terms, &mut one)
-                            .await?;
-                        // Two forms can share words (`ca` and `cae`): count
-                        // each position once.
-                        for (u, ps) in one {
-                            let all: &mut Vec<u32> = found.entry(u).or_default();
-                            all.extend(ps);
-                        }
-                    }
-                    let units = found
-                        .into_iter()
-                        .map(|(u, mut ps)| {
-                            ps.sort_unstable();
-                            ps.dedup();
-                            (u, ps.len() as u32)
-                        })
-                        .collect();
-                    Ok(leaf(leaves, units, false))
-                }
-                FtQuery::Or(parts) => {
-                    let mut out = Matches::new();
-                    for p in parts {
-                        if matches!(p, FtQuery::Not(_)) {
-                            return Err(not_alone());
-                        }
-                        for (u, ls) in self.eval(snapshot, index, p, leaves).await? {
-                            out.entry(u).or_default().extend(ls);
-                        }
-                    }
-                    Ok(out)
-                }
-                FtQuery::And(parts) => {
-                    let mut out: Option<Matches> = None;
-                    let mut excluded: BTreeSet<UnitKey> = BTreeSet::new();
-                    for p in parts {
-                        if let FtQuery::Not(inner) = p {
-                            let m = self.eval(snapshot, index, inner, leaves).await?;
-                            excluded.extend(m.into_keys());
-                            continue;
-                        }
-                        let m = self.eval(snapshot, index, p, leaves).await?;
-                        out = Some(match out {
-                            None => m,
-                            Some(mut acc) => {
-                                acc.retain(|u, _| m.contains_key(u));
-                                for (u, ls) in m {
-                                    if let Some(a) = acc.get_mut(&u) {
-                                        a.extend(ls);
-                                    }
-                                }
-                                acc
-                            }
-                        });
-                    }
-                    let mut out = out.ok_or_else(not_alone)?;
-                    out.retain(|u, _| !excluded.contains(u));
-                    Ok(out)
-                }
-                FtQuery::Not(_) => Err(not_alone()),
+    /// Looks up the postings `query` needs: those of every term of its
+    /// words and phrases, and every word starting with one of its
+    /// prefixes.
+    async fn lookups(
+        &self,
+        snapshot: &Snapshot,
+        index: &FullTextHandle,
+        query: &FtQuery,
+    ) -> Result<Lookups> {
+        let mut needed = Needed::default();
+        needed.collect(index, query);
+        let mut out = Lookups::default();
+        for t in needed.terms {
+            let p = self.postings(snapshot, index, &t).await?;
+            out.terms.insert(t, p);
+        }
+        for (text, forms) in needed.prefixes {
+            let mut found = BTreeMap::new();
+            let mut terms = HashSet::new();
+            for p in forms {
+                let mut one = BTreeMap::new();
+                self.prefix_postings(snapshot, index, &p, &mut terms, &mut one)
+                    .await?;
+                merge_positions(&mut found, one);
             }
-        })
+            out.prefixes.insert(text, found);
+        }
+        Ok(out)
     }
 
     /// The units of `index` matching `query` as `snapshot` sees them, best
@@ -1040,52 +963,289 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         query: &FtQuery,
         limit: usize,
     ) -> Result<Vec<FtHit>> {
+        let lookups = self.lookups(snapshot, index, query).await?;
         let mut leaves = Vec::new();
-        let found = self.eval(snapshot, index, query, &mut leaves).await?;
+        let found = combine(index, query, &lookups, &mut leaves)?;
         if found.is_empty() {
             return Ok(Vec::new());
         }
         let (n, words) = self.totals(snapshot, index).await?;
-        let n = n.max(1) as f64;
-        let avgdl = (words as f64 / n).max(1.0);
-        let idf: Vec<f64> = leaves
-            .iter()
-            .map(|l| {
-                let df = l.df as f64;
-                (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
-            })
-            .collect();
         // Units come grouped by document: read each document's units once.
-        let mut units: (u64, Vec<(OrdPath, u32)>) = (0, Vec::new());
-        let mut hits = Vec::with_capacity(found.len());
-        for (i, ((doc, unit), ls)) in found.into_iter().enumerate() {
-            if i == 0 || units.0 != doc {
-                units = (doc, self.units_of(snapshot, index, doc).await?);
+        let mut units: HashMap<u64, Vec<(OrdPath, u32)>> = HashMap::new();
+        for &(doc, _) in found.keys() {
+            if let std::collections::hash_map::Entry::Vacant(e) = units.entry(doc) {
+                e.insert(self.units_of(snapshot, index, doc).await?);
             }
-            let (label, len) = units
-                .1
-                .get(unit as usize)
-                .ok_or_else(|| corrupt(format!("document {doc} has no unit {unit}")))?;
-            let (label, len) = (label.clone(), f64::from(*len));
-            let mut score = 0.0;
-            for (leaf, tf) in ls {
-                if leaves[leaf].stop {
-                    continue;
-                }
-                let tf = f64::from(tf);
-                score += idf[leaf] * tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * len / avgdl));
-            }
-            hits.push(FtHit { doc, label, score });
         }
-        hits.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then(a.doc.cmp(&b.doc))
-                .then_with(|| a.label.cmp(&b.label))
-        });
-        hits.truncate(limit);
+        let unit = |&(doc, unit): &UnitKey| {
+            units
+                .get(&doc)
+                .and_then(|us| us.get(unit as usize))
+                .ok_or_else(|| corrupt(format!("document {doc} has no unit {unit}")))
+        };
+        let ranked = rank(found, &leaves, n, words, |k| Ok(unit(k)?.1))?;
+        let mut hits = Vec::with_capacity(ranked.len().min(limit));
+        for (k, score) in ranked.into_iter().take(limit) {
+            hits.push(FtHit {
+                doc: k.0,
+                label: unit(&k)?.0.clone(),
+                score,
+            });
+        }
         Ok(hits)
     }
+}
+
+impl FullTextHandle {
+    /// Analyzers for searching nodes directly, without an index
+    /// ([`search_units`](Self::search_units)): units are read and
+    /// analyzed as `def` says, and its unit paths are not used.
+    pub fn unindexed(def: FullTextDef) -> Self {
+        let config = def.analysis();
+        Self { id: 0, def, config }
+    }
+
+    /// Searches `units` directly, as [`FullTextIndex::search`] searches an
+    /// index holding exactly these units: the positions in `units` of the
+    /// matching ones with their BM25 scores, best first, ties in the
+    /// order of `units`.
+    ///
+    /// # Errors
+    /// [`IndexError::Definition`] when a `NOT` has no part to subtract
+    /// from, or a prefix matches more than [`MAX_PREFIX_TERMS`] words.
+    pub fn search_units(&self, units: &[UnitText], query: &FtQuery) -> Result<Vec<(usize, f64)>> {
+        let mut all: BTreeMap<String, BTreeMap<UnitKey, Vec<u32>>> = BTreeMap::new();
+        let mut words = 0u64;
+        for (i, u) in units.iter().enumerate() {
+            let key = (0, u32::try_from(i).unwrap_or(u32::MAX));
+            words += u.tokens.len() as u64;
+            for t in &u.tokens {
+                all.entry(cut_term(&t.term).to_owned())
+                    .or_default()
+                    .entry(key)
+                    .or_default()
+                    .push(t.position);
+            }
+        }
+        let mut needed = Needed::default();
+        needed.collect(self, query);
+        let mut lookups = Lookups::default();
+        for t in needed.terms {
+            let p = all.get(&t).cloned().unwrap_or_default();
+            lookups.terms.insert(t, p);
+        }
+        for (text, forms) in needed.prefixes {
+            let mut found = BTreeMap::new();
+            let mut terms = HashSet::new();
+            for p in forms {
+                let mut one: BTreeMap<UnitKey, Vec<u32>> = BTreeMap::new();
+                for (t, ps) in all
+                    .range(p.clone()..)
+                    .take_while(|(t, _)| t.starts_with(&p))
+                {
+                    terms.insert(t.as_bytes().to_vec());
+                    if terms.len() > MAX_PREFIX_TERMS {
+                        return Err(too_many(&p));
+                    }
+                    for (u, positions) in ps {
+                        one.entry(*u).or_default().extend(positions);
+                    }
+                }
+                for ps in one.values_mut() {
+                    ps.sort_unstable();
+                }
+                merge_positions(&mut found, one);
+            }
+            lookups.prefixes.insert(text, found);
+        }
+        let mut leaves = Vec::new();
+        let found = combine(self, query, &lookups, &mut leaves)?;
+        let ranked = rank(found, &leaves, units.len() as u64, words, |&(_, i)| {
+            Ok(units.get(i as usize).map_or(0, |u| u.tokens.len() as u32))
+        })?;
+        Ok(ranked
+            .into_iter()
+            .map(|((_, i), s)| (i as usize, s))
+            .collect())
+    }
+}
+
+/// What a query looks up: the terms of its words and phrases, and the
+/// search forms of each prefix, by the prefix's text.
+#[derive(Default)]
+struct Needed {
+    terms: BTreeSet<String>,
+    prefixes: BTreeMap<String, Vec<String>>,
+}
+
+impl Needed {
+    fn collect(&mut self, index: &FullTextHandle, query: &FtQuery) {
+        match query {
+            FtQuery::Words(text) => {
+                for seq in index.forms(text) {
+                    self.terms.extend(seq.into_iter().map(|(t, _)| t));
+                }
+            }
+            FtQuery::Prefix(text) => {
+                self.prefixes
+                    .entry(text.clone())
+                    .or_insert_with(|| index.prefix_forms(text));
+            }
+            FtQuery::And(parts) | FtQuery::Or(parts) => {
+                for p in parts {
+                    self.collect(index, p);
+                }
+            }
+            FtQuery::Not(inner) => self.collect(index, inner),
+        }
+    }
+}
+
+/// The postings of one query: each term's, and for each prefix (by its
+/// text) every unit with a word starting with it, with those words'
+/// positions.
+#[derive(Default)]
+struct Lookups {
+    terms: HashMap<String, BTreeMap<UnitKey, Vec<u32>>>,
+    prefixes: HashMap<String, BTreeMap<UnitKey, Vec<u32>>>,
+}
+
+/// Adds the positions of `one` to `found`, each position once: two
+/// search forms of a prefix can share words (`ca` and `cae`).
+fn merge_positions(found: &mut BTreeMap<UnitKey, Vec<u32>>, one: BTreeMap<UnitKey, Vec<u32>>) {
+    for (u, ps) in one {
+        let all = found.entry(u).or_default();
+        all.extend(ps);
+        all.sort_unstable();
+        all.dedup();
+    }
+}
+
+fn too_many(prefix: &str) -> IndexError {
+    IndexError::Definition(format!(
+        "`{prefix}*` matches more than {MAX_PREFIX_TERMS} words"
+    ))
+}
+
+/// Evaluates `query` on looked-up postings, adding its leaves to
+/// `leaves`.
+fn combine(
+    index: &FullTextHandle,
+    query: &FtQuery,
+    lookups: &Lookups,
+    leaves: &mut Vec<Leaf>,
+) -> Result<Matches> {
+    let none = BTreeMap::new();
+    match query {
+        FtQuery::Words(text) => {
+            let mut units: BTreeMap<UnitKey, u32> = BTreeMap::new();
+            let mut stop = true;
+            for seq in index.forms(text) {
+                stop &= seq.len() == 1 && seq[0].1;
+                let lists: Vec<&BTreeMap<UnitKey, Vec<u32>>> = seq
+                    .iter()
+                    .map(|(t, _)| lookups.terms.get(t).unwrap_or(&none))
+                    .collect();
+                for (unit, first) in lists[0] {
+                    let tf = if lists.len() == 1 {
+                        first.len() as u32
+                    } else {
+                        phrase_count(first, unit, &lists[1..])
+                    };
+                    if tf > 0 {
+                        *units.entry(*unit).or_default() += tf;
+                    }
+                }
+            }
+            Ok(leaf(leaves, units, stop))
+        }
+        FtQuery::Prefix(text) => {
+            let units = lookups
+                .prefixes
+                .get(text)
+                .unwrap_or(&none)
+                .iter()
+                .map(|(u, ps)| (*u, ps.len() as u32))
+                .collect();
+            Ok(leaf(leaves, units, false))
+        }
+        FtQuery::Or(parts) => {
+            let mut out = Matches::new();
+            for p in parts {
+                if matches!(p, FtQuery::Not(_)) {
+                    return Err(not_alone());
+                }
+                for (u, ls) in combine(index, p, lookups, leaves)? {
+                    out.entry(u).or_default().extend(ls);
+                }
+            }
+            Ok(out)
+        }
+        FtQuery::And(parts) => {
+            let mut out: Option<Matches> = None;
+            let mut excluded: BTreeSet<UnitKey> = BTreeSet::new();
+            for p in parts {
+                if let FtQuery::Not(inner) = p {
+                    let m = combine(index, inner, lookups, leaves)?;
+                    excluded.extend(m.into_keys());
+                    continue;
+                }
+                let m = combine(index, p, lookups, leaves)?;
+                out = Some(match out {
+                    None => m,
+                    Some(mut acc) => {
+                        acc.retain(|u, _| m.contains_key(u));
+                        for (u, ls) in m {
+                            if let Some(a) = acc.get_mut(&u) {
+                                a.extend(ls);
+                            }
+                        }
+                        acc
+                    }
+                });
+            }
+            let mut out = out.ok_or_else(not_alone)?;
+            out.retain(|u, _| !excluded.contains(u));
+            Ok(out)
+        }
+        FtQuery::Not(_) => Err(not_alone()),
+    }
+}
+
+/// Scores the units `found` by BM25 among `n` units of `words` words in
+/// all, `len` giving each unit's number of words: best first, ties in
+/// unit order.
+fn rank(
+    found: Matches,
+    leaves: &[Leaf],
+    n: u64,
+    words: u64,
+    mut len: impl FnMut(&UnitKey) -> Result<u32>,
+) -> Result<Vec<(UnitKey, f64)>> {
+    let n = n.max(1) as f64;
+    let avgdl = (words as f64 / n).max(1.0);
+    let idf: Vec<f64> = leaves
+        .iter()
+        .map(|l| {
+            let df = l.df as f64;
+            (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
+        })
+        .collect();
+    let mut out = Vec::with_capacity(found.len());
+    for (unit, ls) in found {
+        let dl = f64::from(len(&unit)?);
+        let mut score = 0.0;
+        for (leaf, tf) in ls {
+            if leaves[leaf].stop {
+                continue;
+            }
+            let tf = f64::from(tf);
+            score += idf[leaf] * tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * dl / avgdl));
+        }
+        out.push((unit, score));
+    }
+    out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    Ok(out)
 }
 
 fn not_alone() -> IndexError {

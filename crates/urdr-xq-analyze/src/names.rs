@@ -16,6 +16,8 @@ pub mod ns {
     pub const FN: &str = "http://www.w3.org/2005/xpath-functions";
     /// `math`
     pub const MATH: &str = "http://www.w3.org/2005/xpath-functions/math";
+    /// `ft`: Urdr's full-text search functions (decision `fulltext-functions`).
+    pub const FT: &str = "urn:urdr:ft";
     /// `map`
     pub const MAP: &str = "http://www.w3.org/2005/xpath-functions/map";
     /// `array`

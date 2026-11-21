@@ -24,6 +24,9 @@ pub enum Namespace {
     Map,
     /// `http://www.w3.org/2005/xpath-functions/array`
     Array,
+    /// `urn:urdr:ft`, Urdr's full-text search functions (decision
+    /// `fulltext-functions`), prefix `ft`.
+    Ft,
 }
 
 impl Namespace {
@@ -35,6 +38,7 @@ impl Namespace {
             Namespace::Math => "http://www.w3.org/2005/xpath-functions/math",
             Namespace::Map => "http://www.w3.org/2005/xpath-functions/map",
             Namespace::Array => "http://www.w3.org/2005/xpath-functions/array",
+            Namespace::Ft => FT_NAMESPACE,
         }
     }
 
@@ -46,11 +50,15 @@ impl Namespace {
             Namespace::Math,
             Namespace::Map,
             Namespace::Array,
+            Namespace::Ft,
         ]
         .into_iter()
         .find(|ns| ns.uri() == uri)
     }
 }
+
+/// The namespace of Urdr's full-text search functions.
+pub const FT_NAMESPACE: &str = "urn:urdr:ft";
 
 /// One built-in function: a name and the arities it accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,6 +321,9 @@ pub static FUNCTIONS: &[BuiltinFunction] = &[
     sig(Namespace::Array, "sort", 0b1110, None),
     sig(Namespace::Array, "subarray", 0b1100, None),
     sig(Namespace::Array, "tail", 0b10, None),
+    sig(Namespace::Ft, "score", 0b10, None),
+    sig(Namespace::Ft, "search", 0b1100, None),
+    sig(Namespace::Ft, "snippet", 0b1100, None),
 ];
 
 #[cfg(test)]
@@ -348,6 +359,8 @@ mod tests {
         assert!(lookup(Namespace::Array.uri(), "fold-left", Version::V3_1).is_some());
         assert!(lookup(fn_ns, "no-such-function", Version::V3_1).is_none());
         assert!(lookup("http://example.com", "concat", Version::V3_1).is_none());
-        assert_eq!(FUNCTIONS.len(), 197);
+        assert!(lookup(FT_NAMESPACE, "search", Version::V3_1).is_some_and(|f| f.accepts(3)));
+        // 197 of Functions and Operators, 3 of Urdr's `ft`.
+        assert_eq!(FUNCTIONS.len(), 200);
     }
 }

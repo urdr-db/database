@@ -72,6 +72,9 @@ pub(crate) struct Query<'a> {
     pub(crate) now: urdr_xdm::DateTime,
     /// The default collation (`declare default collation`).
     pub(crate) collation: Collation,
+    /// The best score `ft:search` gave each node it found, for
+    /// `ft:score`.
+    pub(crate) scores: RefCell<HashMap<urdr_xdm::NodeHandle, f64>>,
 }
 
 /// The current date and time for a query: the host's value, or the system
@@ -300,6 +303,7 @@ pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
         depth: std::cell::Cell::new(0),
         now: query_now(ctx),
         collation: collation.unwrap_or_else(Collation::codepoint),
+        scores: RefCell::new(HashMap::new()),
     });
     let cx = Cx {
         q,

@@ -2660,6 +2660,7 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "urdr-collation",
+ "urdr-fulltext",
  "urdr-xdm",
  "urdr-xml-parse",
  "urdr-xml-serialize",
@@ -2681,6 +2682,7 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "urdr-collation",
+ "urdr-fulltext",
  "urdr-xdm",
  "urdr-xml-parse",
  "urdr-xml-serialize",

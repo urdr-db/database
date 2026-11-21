@@ -11,7 +11,7 @@ use std::rc::Rc;
 use proptest::prelude::*;
 use urdr_bufmgr::BufferConfig;
 use urdr_catalog::{Catalog, CatalogError, CollectionSettings};
-use urdr_fulltext::{FtQuery, FullTextDef, snippet};
+use urdr_fulltext::{FtQuery, FullTextDef, FullTextHandle, UnitText, snippet};
 use urdr_index::IndexError;
 use urdr_nodestore::OrdPath;
 use urdr_sim::{Sim, SimFs};
@@ -170,12 +170,14 @@ fn op() -> impl Strategy<Value = Op> {
 
 type Model = BTreeMap<u8, Vec<Unit>>;
 
-/// Every unit of the model as `(doc, label)`, with its terms.
+/// Every unit of the model as `(doc, label)`, with its terms and its text
+/// as `index` reads it.
 async fn units(
     cat: &Catalog<SimFs>,
     s: &Snapshot,
     model: &Model,
-) -> Vec<((u64, OrdPath), Vec<String>)> {
+    index: &FullTextHandle,
+) -> Vec<((u64, OrdPath), Vec<String>, UnitText)> {
     let mut out = Vec::new();
     for (d, us) in model {
         let doc = cat
@@ -188,7 +190,11 @@ async fn units(
         let mut i = 0;
         while let Some(k) = c {
             if doc.kind(k) == NodeKind::Element {
-                out.push(((doc.doc_id(), doc.label(k).unwrap().clone()), terms(&us[i])));
+                out.push((
+                    (doc.doc_id(), doc.label(k).unwrap().clone()),
+                    terms(&us[i]),
+                    index.read(&doc, k),
+                ));
                 i += 1;
             }
             c = doc.next_sibling(k);
@@ -203,7 +209,10 @@ async fn check(cat: &Catalog<SimFs>, s: &Snapshot, model: &Model) -> Result<(), 
         return Ok(());
     };
     let h = cat.fulltext_handle(&info).unwrap();
-    let all = units(cat, s, model).await;
+    let mut all = units(cat, s, model, &h).await;
+    // In the index's order, so ties come out alike.
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    let texts: Vec<UnitText> = all.iter().map(|u| u.2.clone()).collect();
     let (n, words) = cat.fulltext().totals(s, &h).await.unwrap();
     if n != all.len() as u64 || words != all.iter().map(|u| u.1.len() as u64).sum::<u64>() {
         return Err(format!("totals {n} units, {words} words for {all:?}"));
@@ -211,8 +220,8 @@ async fn check(cat: &Catalog<SimFs>, s: &Snapshot, model: &Model) -> Result<(), 
     for q in queries() {
         let want: BTreeSet<(u64, OrdPath)> = all
             .iter()
-            .filter(|(_, t)| matches(t, &q))
-            .map(|(u, _)| u.clone())
+            .filter(|(_, t, _)| matches(t, &q))
+            .map(|(u, _, _)| u.clone())
             .collect();
         let hits = cat.fulltext().search(s, &h, &q, usize::MAX).await.unwrap();
         let got: BTreeSet<(u64, OrdPath)> = hits.iter().map(|h| (h.doc, h.label.clone())).collect();
@@ -224,6 +233,20 @@ async fn check(cat: &Catalog<SimFs>, s: &Snapshot, model: &Model) -> Result<(), 
         }
         if hits.windows(2).any(|w| w[0].score < w[1].score) {
             return Err(format!("{q:?}: hits are not best first"));
+        }
+        // Searching the units directly gives the same hits and scores.
+        let direct: Vec<((u64, OrdPath), f64)> = h
+            .search_units(&texts, &q)
+            .unwrap()
+            .into_iter()
+            .map(|(i, score)| (all[i].0.clone(), score))
+            .collect();
+        let indexed: Vec<((u64, OrdPath), f64)> = hits
+            .iter()
+            .map(|h| ((h.doc, h.label.clone()), h.score))
+            .collect();
+        if direct != indexed {
+            return Err(format!("{q:?}: direct {direct:?} != indexed {indexed:?}"));
         }
         let top = cat.fulltext().search(s, &h, &q, 2).await.unwrap();
         if top[..] != hits[..hits.len().min(2)] {

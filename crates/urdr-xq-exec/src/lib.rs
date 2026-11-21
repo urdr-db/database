@@ -25,6 +25,7 @@ mod construct;
 mod documents;
 mod eval;
 mod flwor;
+mod fulltext;
 mod functions;
 mod resources;
 
@@ -86,6 +87,19 @@ impl DynamicError {
     pub fn w3c(code: &'static str, message: impl Into<String>, span: Span) -> Self {
         Self {
             namespace: ERR_NAMESPACE,
+            code,
+            message: message.into(),
+            span,
+            raised: None,
+        }
+    }
+
+    /// An error with one of Urdr's own codes (in [`URDR_NAMESPACE`]), such
+    /// as `FTQY0001`.
+    #[must_use]
+    pub fn urdr(code: &'static str, message: impl Into<String>, span: Span) -> Self {
+        Self {
+            namespace: URDR_NAMESPACE,
             code,
             message: message.into(),
             span,
