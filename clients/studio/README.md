@@ -4,7 +4,7 @@ A web app for administering Urdr and trying XQuery and XPath (track ST, `docs/wo
 
 This first version has the connect screen and the query workbench: query tabs kept in the browser, CodeMirror with XQuery highlighting, Run (Ctrl+Enter) and Explain (Shift+Ctrl+Enter), the context document, output method and timeout, streamed results with Load all, Cancel (Esc), errors marked at their span, history, and light, dark or system themes.
 
-The browser (ST-04) shows databases and collections as a tree, lists a collection's documents with their size and dates, previews a document with highlighting, downloads it, and opens a query over a collection or with a document as the context. It creates databases and collections, uploads `.xml` documents (replacing any of the same name), and deletes documents, collections and databases after asking. Studio asks the server what the logged-in user may do (`ShowPrivileges`) and shows only the actions they may take; the server still checks every request. The admin screens follow (ST-06).
+The browser (ST-04) shows databases and collections as a tree, lists a collection's documents with their size and dates, previews a document with highlighting, downloads it, and opens a query over a collection or with a document as the context. It creates databases and collections, uploads `.xml` documents (replacing any of the same name), and deletes documents, collections and databases after asking. Studio asks the server what the logged-in user may do (`ShowPrivileges`) and shows only the actions they may take; the server still checks every request. The admin screens (ST-06) show the user's own roles and grants and let them change their password. A user with `manage-users` also manages users, roles and grants, and restores and deletes backups. Anyone who manages a database can back it up and compact it, from its page in the browser or under Admin › Backups. Index management follows.
 
 The server serves the built app itself at `https://HOST:7878/studio/` when started with `--studio dist` (or the folder of a release's `urdr-studio-VERSION.zip`), and the Docker image does so out of the box; see `docs/studio/running.md`.
 
@@ -34,7 +34,7 @@ npm run e2e
 
 ## Layout
 
-- `src/screens`: the connect screen, the workbench and the browser.
+- `src/screens`: the connect screen, the workbench, the browser and the admin screens.
 - `src/editor`: the CodeMirror setup, and highlighting shared by the editor and the results.
 - `src/lib`: themes, saved servers, the session, permissions, and what is kept in the browser.
 - `src/components`: icons, dialogs, the mark and the login illustration.

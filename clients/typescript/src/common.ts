@@ -12,6 +12,7 @@ export {
   type ScramCredential,
 } from "./scram.js";
 export {
+  type BackupInfo,
   Client,
   CLIENT_NAME,
   CLIENT_VERSION,
