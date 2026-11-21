@@ -51,6 +51,18 @@ the server runs it before every compaction.
   or gap, number of positions, position gaps). A document whose postings
   do not fit continues in the next record.
 
+An index built over documents already stored (one declared on a
+collection that holds documents, or rebuilt after a version change)
+skips the postings tree: `FullTextIndex::build` reads the documents in
+ID order, keeps each term's postings in memory as varints, and writes
+them straight into shared records, terms in key order, when they take
+`BUILD_MEMORY` (64 MiB) or the build ends. The postings of the 100 MB
+dictionary benchmark take about 27 MB, so they are written in one batch.
+A term written in several batches gets records of each, and since each
+batch holds later documents than the one before, the records still hold
+increasing documents, as packing leaves them. Documents stored later get
+records of their own again.
+
 Searches read both trees for a term. Packing replaces a term's records
 in both trees by new shared records, in batches of terms per
 transaction. Removing a document deletes its own records; for a term

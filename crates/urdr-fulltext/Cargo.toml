@@ -22,4 +22,7 @@ urdr-xdm = { path = "../urdr-xdm" }
 
 [dev-dependencies]
 proptest = "1.11.0"
+urdr-bufmgr = { path = "../urdr-bufmgr" }
+urdr-sim = { path = "../urdr-sim" }
+urdr-wal = { path = "../urdr-wal" }
 urdr-xml-parse = { path = "../urdr-xml-parse" }

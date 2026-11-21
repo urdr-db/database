@@ -21,7 +21,7 @@ pub use analysis::{
 };
 pub use def::{DEFAULT_CHOICE, DEFAULT_INLINE, DEFAULT_PREFER, FullTextDef, MAX_DEF_BYTES, TEI_NS};
 pub use index::{
-    FtHit, FtQuery, FullTextHandle, FullTextIndex, HighlightTerms, MAX_PREFIX_TERMS, MAX_TERM,
-    Snippet, snippet,
+    BUILD_MEMORY, FtHit, FtQuery, FullTextBuild, FullTextHandle, FullTextIndex, HighlightTerms,
+    MAX_PREFIX_TERMS, MAX_TERM, Snippet, snippet,
 };
 pub use unit::{UnitText, read_unit};

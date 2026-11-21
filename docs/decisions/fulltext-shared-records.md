@@ -18,3 +18,10 @@ parallel saves conflict more often), and over records per document
 only, which never conflict but leave the data file near 3.8×. The cost:
 after packing, two transactions that change different documents with
 words in common can conflict, and one of them must retry.
+
+Updated on 21 Nov 2026: building an index over documents already
+stored, such as declaring one on a full collection, writes their
+postings straight into shared records, since one transaction writes
+them all and nothing else can conflict with it. On the 100 MB
+dictionary benchmark this takes the build from 32 to 13 seconds
+and leaves nothing for the compaction to pack.
