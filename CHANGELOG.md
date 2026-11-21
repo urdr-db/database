@@ -4,6 +4,67 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.1.2
+
+- `urdr-studio`: finish the dashboard design for 0.1.2. Home names the
+  roles you signed in with, how many collections each database has and when
+  each recent query ran, in the design's two columns; the query history
+  shows each run's item count, time and clock time; the guide list keeps its
+  groups folded until you open one; menus, drop-downs, the search's results,
+  the context popover and dialogs are drawn on the page's body, and their
+  glass is blurred again in Chrome and Firefox (the build had dropped the
+  unprefixed `backdrop-filter`); a press on the login screen's marbled half
+  sends a ripple through the ink (ST-03).
+- `urdr-studio`: style the Guides page again: an unclosed rule in 0.1.1 left
+  its list, search box, page and "On this page" unstyled. The build now
+  stops on a stylesheet that nests a rule or leaves a block open (ST-03).
+- `urdr-server`: keep the newest 10,000 logins and requests of Ratatoskr sessions in memory: who, from where, what, how long and how it ended, never document data, credentials or variable values. `--log-file`, or `file` under `[log]`, also appends them to a file, one JSON object per line. The new `ReadServerLog` request lets administrators read them (spec/protocol §4d, decision `server-log`, ST-07).
+- `urdr-client` and `@urdr/client`: read the server log with `read_server_log` and `readServerLog` (ST-07).
+- Urðr Studio: the Logs page switches between Studio's own log and the server's for an administrator, and picks up new requests while it is open (ST-07).
+- `urdr-server`: serve Urðr Studio on a connection the HTTP API has already
+  answered, so a reload no longer gets `urdr:HTTP0003 no such route` after
+  the browser asked for another path such as `/` or `/.well-known/…`
+  (ST-05).
+- `urdr-studio`: follow the design more closely. The title bar has a search
+  (Ctrl+K or ⌘K) that finds commands, databases, collections, documents and
+  guide pages; a right-click anywhere opens Studio's own menu, with Cut,
+  Copy, Paste and Select all in fields and the editor; every page's sidebar
+  has the same head, and keeps its own width; Explain and Run sit at the
+  right of the editor's toolbar, with pickers of the same height (ST-03).
+- `urdr-fulltext`: every posting carries its unit's number of words
+  (layout version 3; older indexes are rebuilt when the database opens),
+  so searches rank hits from the postings and read labels only for the
+  hits they return. New `FullTextIndex::search_best` gives the best `n`
+  with every hit tied with the last; the engine uses it to read only the
+  hits a query can use. Phrase lookups in the 1 GB dictionary: 52 ms at
+  p99 instead of 105 ms (decision `fulltext-unit-lengths`; performance
+  lane after P1-33).
+- `urdr-fulltext`: searches read each word's postings into flat lists
+  instead of a list per unit, and match a phrase by walking its rarest
+  word and seeking the others to the same unit. Phrase lookups in the
+  1 GB dictionary take 105 ms at p99 instead of 264 ms (performance lane
+  after P1-33).
+- `urdr-engine`: a top-N lookup such as the 50 first lemmas of a prefix in
+  Czech order reads only the first 50 hits it can order and the few it
+  cannot (a value longer than the index keeps, a wrapper element's
+  candidates). One such hit used to make it read and sort every hit's
+  document (performance lane after P1-33).
+- `urdr-xq-exec`: built-in functions cast untyped arguments to the declared atomic parameter type and reject non-string values for string parameters (`XPTY0004`); an untyped array index is cast to `xs:integer` (P1-05).
+- `urdr-xq-exec`: a `try` does not catch errors raised while evaluating a global variable (P1-05).
+- `urdr-xq-exec`: `count`, `subsequence` and general comparisons over a range `a to b` are worked out from its bounds, and `codepoints-to-string` reads its argument as a stream (P1-05).
+- `urdr-xq-plan`: `string-length()` and `normalize-space()` take `fn:string(.)`; a function reference with an arity too large to represent is `FOAR0002` (P1-05).
+- `urdr-xq-functions`: decimal `div` rounds its last digit half to even instead of truncating it (P1-05).
+- `urdr-xq-functions`: `fn:format-integer` spells numbers in French and Italian, and the picture `一` writes Japanese kanji numerals (P1-05).
+- `urdr-xdm`: `NodeHandle::namespace_nodes` gives an element's namespace nodes, made on demand; they keep their identity and document order across calls (P1-05).
+- `urdr-xq-plan`, `urdr-xq-exec`: the XPath namespace axis (`namespace::*`, `namespace::p`) works, and `fn:generate-id` is stable for namespace nodes (P1-05).
+- `urdr-xq-syntax`: the URI of a `Q{...}*` wildcard is whitespace-collapsed, like that of a `Q{...}name` (P1-05).
+- `urdr-qt3-runner`: offers the `namespace-axis` feature (P1-05).
+- `urdr-xml-validate`: default and fixed values on element and attribute
+  declarations, checked when the schema is read and when documents are
+  validated; defaulted attributes are added to the validated tree
+  (SA-01, SA-03).
+
+
 ## 0.1.1
 
 - `urdr-engine`: a lookup in a collection no longer lists every document
