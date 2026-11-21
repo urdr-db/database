@@ -1,6 +1,8 @@
 // The query workbench (work package ST-03): query tabs over one CodeMirror
 // view, quiet pickers for context, output and timeout, streamed results with
-// Load all and Cancel, the plan, and errors marked at their span.
+// Load all and Cancel, the plan, and errors marked at their span. Each tab
+// keeps its last results and its last plan until it is closed, and is named
+// from its query until the user renames it (double-click the tab).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
@@ -8,7 +10,8 @@ import { UrdrError, type OutputMethod, type QueryOptions, type ResultItem, type 
 import { Icon } from "../components/Icon";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
 import { highlighted, type CodeKind } from "../editor/highlight";
-import { loadHistory, loadTabs, pushHistory, saveTabs, type StoredTab } from "../lib/storage";
+import { clearHistory, loadHistory, loadTabs, pushHistory, saveTabs, type StoredTab } from "../lib/storage";
+import { tabName } from "../lib/tabname";
 
 /** Items shown before the user asks for all of them. */
 export const FIRST_ITEMS = 100;
@@ -43,22 +46,32 @@ interface Message {
   span?: SourceSpan;
 }
 
+type Status = "idle" | "running" | "done" | "failed" | "cancelled";
+
+/** The last run of the query: its items. */
 interface Run {
-  status: "idle" | "running" | "done" | "failed" | "cancelled";
-  mode: "run" | "explain";
+  status: Status;
   items: Item[];
-  plan?: string;
   elapsedMs?: number;
   showAll: boolean;
 }
 
+/** The last explanation of the query: its plan. */
+interface Explained {
+  status: Status;
+  plan?: string;
+  elapsedMs?: number;
+}
+
 interface Tab extends Omit<StoredTab, "text"> {
   run: Run;
+  explained: Explained;
   view: "results" | "plan" | "messages";
   messages: Message[];
 }
 
-const IDLE: Run = { status: "idle", mode: "run", items: [], showAll: false };
+const IDLE: Run = { status: "idle", items: [], showAll: false };
+const UNEXPLAINED: Explained = { status: "idle" };
 
 function itemKind(item: ResultItem, output: OutputMethod | "auto"): CodeKind {
   if (output === "json" || output === "text" || output === "adaptive") return "plain";
@@ -106,12 +119,13 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
   const [tabs, setTabs] = useState<Tab[]>(() =>
     loadTabs().map((t) => {
       states.current.set(t.id, newState(t.text, extensions));
-      return { ...t, run: IDLE, view: "results" as const, messages: [] };
+      return { ...t, run: IDLE, explained: UNEXPLAINED, view: "results" as const, messages: [] };
     }),
   );
   const [activeId, setActiveId] = useState(tabs[0]!.id);
   const [history, setHistory] = useState(loadHistory);
   const [contextOpen, setContextOpen] = useState(false);
+  const [renaming, setRenaming] = useState<number>();
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0]!;
   const [editorState, setEditorState] = useState(() => states.current.get(active.id)!);
 
@@ -125,9 +139,10 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
     window.clearTimeout(persist.current);
     persist.current = window.setTimeout(() => {
       saveTabs(
-        list.map(({ id, title, context, output, timeoutMs }) => ({
+        list.map(({ id, title, named, context, output, timeoutMs }) => ({
           id,
           title,
+          named,
           context,
           output,
           timeoutMs,
@@ -161,6 +176,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
         output: active.output,
         timeoutMs: active.timeoutMs,
         run: IDLE,
+        explained: UNEXPLAINED,
         view: "results",
         messages: [],
       },
@@ -184,7 +200,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
     if (tabs.length === 1) {
       // The last tab is emptied, not closed.
       states.current.set(id, newState("", extensions));
-      patch(id, () => ({ run: IDLE, messages: [] }));
+      patch(id, () => ({ run: IDLE, explained: UNEXPLAINED, messages: [] }));
       setEditorState(states.current.get(id)!);
       return;
     }
@@ -212,14 +228,16 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
     if (tab.output !== "auto") options.output = tab.output;
     if (tab.timeoutMs > 0) options.timeoutMs = tab.timeoutMs;
     setHistory(pushHistory(text));
-    patch(id, () => ({ run: { ...IDLE, status: "running", mode }, view: mode === "explain" ? "plan" : "results" }));
+    const title = tab.named ? tab.title : tabName(text) || tab.title;
+    if (mode === "explain") patch(id, () => ({ title, explained: { status: "running" }, view: "plan" }));
+    else patch(id, () => ({ title, run: { ...IDLE, status: "running" }, view: "results" }));
     onStatus(mode === "explain" ? "Explaining…" : "Running…");
     const started = performance.now();
     try {
       if (mode === "explain") {
         const plan = await client.explain(text, options);
         const elapsedMs = performance.now() - started;
-        patch(id, (t) => ({ run: { ...t.run, status: "done", plan, elapsedMs } }));
+        patch(id, () => ({ explained: { status: "done", plan, elapsedMs } }));
         onStatus(`Plan in ${formatMs(elapsedMs)}`);
       } else {
         // Items arrive in bursts; the list is redrawn once per frame.
@@ -244,7 +262,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
       const elapsedMs = performance.now() - started;
       if (abort.signal.aborted) {
         patch(id, (t) => ({
-          run: { ...t.run, status: "cancelled", elapsedMs },
+          ...(mode === "explain" ? { explained: { status: "cancelled", elapsedMs } } : { run: { ...t.run, status: "cancelled", elapsedMs } }),
           messages: [{ kind: "info", text: `Cancelled after ${formatMs(elapsedMs)}.` }, ...t.messages],
         }));
         onStatus("Cancelled");
@@ -255,7 +273,11 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
         err instanceof UrdrError
           ? { kind: "error", code: err.code, text: err.message.replace(`${err.code}: `, ""), span: err.span }
           : { kind: "error", text: err.message };
-      patch(id, (t) => ({ run: { ...t.run, status: "failed", elapsedMs }, view: "messages", messages: [m, ...t.messages] }));
+      patch(id, (t) => ({
+        ...(mode === "explain" ? { explained: { status: "failed", elapsedMs } } : { run: { ...t.run, status: "failed", elapsedMs } }),
+        view: "messages",
+        messages: [m, ...t.messages],
+      }));
       onStatus(m.code ? `Failed: ${m.code}` : "Failed");
       if (m.span && view.current && !m.span.moduleUri) showError(view.current, m.span, m.text);
       if (err.name === "ConnectionClosedError" || (err instanceof UrdrError && err.fatal)) onDisconnected();
@@ -282,9 +304,22 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
   });
 
   const run = active.run;
-  const running = run.status === "running";
+  const explained = active.explained;
+  const running = run.status === "running" || explained.status === "running";
   const shown = run.showAll ? run.items : run.items.slice(0, FIRST_ITEMS);
-  const resultText = () => run.items.map((i) => i.text).join("\n");
+  // Several JSON items are one JSON array, as the HTTP API answers them, so
+  // a copied or downloaded result is valid JSON.
+  const resultText = () => {
+    const texts = run.items.map((i) => i.text);
+    return active.output === "json" && texts.length > 1 ? `[\n${texts.join(",\n")}\n]` : texts.join("\n");
+  };
+
+  const rename = (id: number, value: string) => {
+    setRenaming(undefined);
+    const name = value.trim();
+    if (name) patch(id, () => ({ title: name, named: true }));
+    else patch(id, (t) => ({ title: tabName(states.current.get(id)?.doc.toString() ?? "") || t.title, named: false }));
+  };
   const download = () => {
     const ext = active.output === "json" ? "json" : active.output === "text" ? "txt" : active.output.startsWith("x") || active.output === "auto" ? "xml" : active.output;
     const url = URL.createObjectURL(new Blob([resultText()], { type: "text/plain" }));
@@ -298,6 +333,11 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
       <aside className="panel explorer" aria-label="History">
         <div className="head label">
           <span>History</span>
+          {history.length > 0 && (
+            <button type="button" className="btn ghost clear" onClick={() => setHistory(clearHistory())}>
+              Clear
+            </button>
+          )}
         </div>
         {history.length === 0 && <div className="empty">Queries you run appear here.</div>}
         <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
@@ -328,8 +368,27 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
                 >
                   <span className="flare left" />
                   <Icon name="file" size={14} />
-                  <span className="title">{t.title}</span>
-                  {t.run.status === "running" && <span className="dirty" title="Running" />}
+                  {renaming === t.id ? (
+                    <input
+                      className="title rename"
+                      aria-label="Tab name"
+                      defaultValue={t.title}
+                      autoFocus
+                      onFocus={(e) => e.target.select()}
+                      onClick={(e) => e.stopPropagation()}
+                      onBlur={(e) => rename(t.id, e.target.value)}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === "Enter") rename(t.id, e.currentTarget.value);
+                        if (e.key === "Escape") setRenaming(undefined);
+                      }}
+                    />
+                  ) : (
+                    <span className="title" title="Double-click to rename" onDoubleClick={() => setRenaming(t.id)}>
+                      {t.title}
+                    </span>
+                  )}
+                  {(t.run.status === "running" || t.explained.status === "running") && <span className="dirty" title="Running" />}
                   <span
                     role="button"
                     tabIndex={-1}
@@ -418,6 +477,18 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
                 </button>
               ))}
             </div>
+            {active.view === "messages" && active.messages.length > 0 && (
+              <span className="info">
+                <button type="button" className="btn ghost" onClick={() => patch(active.id, () => ({ messages: [] }))}>
+                  Clear
+                </button>
+              </span>
+            )}
+            {active.view === "plan" && explained.status === "done" && explained.elapsedMs !== undefined && (
+              <span className="info">
+                <span>Planned in {formatMs(explained.elapsedMs)}</span>
+              </span>
+            )}
             {active.view === "results" && run.items.length > 0 && (
               <span className="info">
                 <span>
@@ -442,7 +513,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
             {active.view === "results" &&
               (run.items.length === 0 ? (
                 <div className="placeholder">
-                  {running ? "Running…" : run.status === "done" && run.mode === "run" ? "The query returned an empty sequence." : run.status === "failed" ? "The query failed; see Messages." : "Run a query to see its results."}
+                  {run.status === "running" ? "Running…" : run.status === "done" ? "The query returned an empty sequence." : run.status === "failed" ? "The query failed; see Messages." : "Run a query to see its results."}
                 </div>
               ) : (
                 <ol style={{ listStyle: "none", margin: 0, padding: 0 }}>
@@ -455,10 +526,12 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
                 </ol>
               ))}
             {active.view === "plan" &&
-              (run.mode === "explain" && run.plan !== undefined ? (
-                <pre className="plan">{run.plan}</pre>
+              (explained.status === "running" ? (
+                <div className="placeholder">Explaining…</div>
+              ) : explained.plan !== undefined ? (
+                <pre className="plan">{explained.plan}</pre>
               ) : (
-                <div className="placeholder">{running && run.mode === "explain" ? "Explaining…" : "Explain a query to see the plan it would run with."}</div>
+                <div className="placeholder">{explained.status === "failed" ? "The plan failed; see Messages." : "Explain a query to see the plan it would run with."}</div>
               ))}
             {active.view === "messages" &&
               (active.messages.length === 0 ? (
