@@ -86,10 +86,12 @@ attribute and `//` steps, values, counts, sorting), Urdr goes one step
 further and reads only the found nodes with what they contain, plus the
 elements around them, instead of their whole documents (decision
 `partial-reads`). It is like copying just the dictionary entry you
-looked up instead of photocopying the whole volume. A query that steps
-sideways or up from a found node (`..`, `preceding-sibling::`,
-`root()`, `ancestor::`), or that uses its own functions, gets whole
-documents as before, so its answers never change.
+looked up instead of photocopying the whole volume. Functions the query
+declares itself count too: Urdr checks their bodies the same way. A
+query that steps sideways or up from a found node (`..`,
+`preceding-sibling::`, `root()`, `ancestor::`), in its body or in one of
+its functions, gets whole documents as before, so its answers never
+change.
 
 Sorting the hits and keeping the first few is fast too, as long as it
 is written as one `for` over the lookup, ordered by the found node's own

@@ -255,11 +255,20 @@ pub(crate) fn type_error(message: impl Into<String>) -> XdmError {
     XdmError::new("XPTY0004", message)
 }
 
-/// Atomizes one item.
+/// Atomizes one item. A node gives its typed value: `xs:untypedAtomic`
+/// in an untyped tree, the values of its type in a validated one.
 pub(crate) fn atomize_item(item: &Item, out: &mut Vec<AtomicValue>) -> XdmResult<()> {
     match item {
         Item::Atomic(a) => out.push(a.clone()),
-        Item::Node(n) => out.push(AtomicValue::untyped(n.string_value())),
+        Item::Node(n) => match n.typed_value() {
+            Some(values) => out.extend(values),
+            None => {
+                return Err(XdmError::new(
+                    "FOTY0012",
+                    "an element whose type allows only child elements has no typed value",
+                ));
+            }
+        },
         Item::Array(a) => {
             for member in a.members() {
                 for i in member.iter() {

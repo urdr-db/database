@@ -27,6 +27,7 @@ use urdr_xdm::{Item, NodeHandle, Sequence};
 use urdr_xml_parse::ParseOptions;
 use urdr_xml_parse::tree::{Tree, parse_tree};
 use urdr_xml_serialize::Params;
+use urdr_xml_validate::xsd;
 use urdr_xq_analyze::{
     ExpandedName, ModuleResolver, OutputDeclarations, StaticContext, analyze_program,
     output_declarations,
@@ -37,7 +38,7 @@ use urdr_xq_exec::{
 use urdr_xq_plan::{LowerOptions, Op, lower_with};
 use urdr_xq_syntax::{Language, Version};
 
-use crate::catalog::{Assertion, Environment, Expected};
+use crate::catalog::{self, Assertion, Environment, Expected};
 use crate::run::{Execution, Processor, QueryValue, TestRequest};
 use crate::spec::Spec;
 
@@ -67,6 +68,11 @@ const CALL_DEPTH: usize = 20_000;
 pub struct UrdrProcessor {
     /// Parsed source documents by file.
     documents: HashMap<PathBuf, Result<Arc<Tree>, String>>,
+    /// Schemas built from environments' schema documents, by files.
+    schemas: HashMap<Vec<PathBuf>, Result<Arc<xsd::Schema>, String>>,
+    /// Validated source documents, by file and schema files, so that a
+    /// document keeps its node identity across the tests that share it.
+    validated: HashMap<(PathBuf, Vec<PathBuf>), Result<NodeHandle, String>>,
     /// Namespaces of the environment of the last test, for checks.
     namespaces: Vec<(String, String)>,
 }
@@ -222,6 +228,83 @@ impl UrdrProcessor {
         Ok(tree.root_handle())
     }
 
+    /// The schema built from an environment's schema documents.
+    fn schema(
+        &mut self,
+        schemas: &[catalog::Schema],
+    ) -> Result<(Vec<PathBuf>, Arc<xsd::Schema>), Failure> {
+        let mut files = Vec::new();
+        for s in schemas {
+            match &s.file {
+                Some(f) => files.push(f.clone()),
+                None => return Err(Failure::Unsupported("a schema without a file".into())),
+            }
+        }
+        let schema = self
+            .schemas
+            .entry(files.clone())
+            .or_insert_with(|| {
+                let mut roots = Vec::new();
+                for file in &files {
+                    let bytes = std::fs::read(file)
+                        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+                    let uri = available::file_uri(file);
+                    let tree = parse_tree(
+                        &bytes,
+                        ParseOptions {
+                            base_uri: Some(&uri),
+                            ..ParseOptions::default()
+                        },
+                    )
+                    .map_err(|e| format!("cannot parse {}: {e}", file.display()))?;
+                    roots.push(tree.root_handle());
+                }
+                xsd::load(&roots)
+                    .map(Arc::new)
+                    .map_err(|e| format!("schema {}: {e}", files[0].display()))
+            })
+            .clone()
+            .map_err(Failure::Unsupported)?;
+        Ok((files, schema))
+    }
+
+    /// A source document, validated when the environment asks for it.
+    fn source(
+        &mut self,
+        file: &Path,
+        validation: Option<&str>,
+        schema: Option<&(Vec<PathBuf>, Arc<xsd::Schema>)>,
+    ) -> Result<NodeHandle, Failure> {
+        let doc = self
+            .document(file)
+            .map_err(|e| Failure::Error("err:FODC0002".into(), e))?;
+        match validation {
+            None | Some("skip") => Ok(doc),
+            Some("strict") => {
+                let Some((files, schema)) = schema else {
+                    return Err(Failure::Unsupported(
+                        "validation without a schema in the environment".into(),
+                    ));
+                };
+                self.validated
+                    .entry((file.to_path_buf(), files.clone()))
+                    .or_insert_with(|| {
+                        xsd::validate(schema, &doc).map_err(|errors| {
+                            let messages: Vec<String> =
+                                errors.iter().take(3).map(ToString::to_string).collect();
+                            format!("{}: {}", file.display(), messages.join("; "))
+                        })
+                    })
+                    .clone()
+                    // A document the validator cannot type is not the
+                    // test's fault, and must never pass a test that expects
+                    // an error.
+                    .map_err(Failure::Unsupported)
+            }
+            Some(other) => Err(Failure::Unsupported(format!("{other} validation"))),
+        }
+    }
+
     /// Compiles `query` in `static_context`.
     fn compile(
         query: &str,
@@ -300,9 +383,6 @@ impl UrdrProcessor {
             Language::XQuery
         };
         let env = request.environment;
-        if env.is_some_and(|e| !e.schemas.is_empty()) {
-            return Err(Failure::Unsupported("schema import".into()));
-        }
         let mut sc = StaticContext::new(language, Version::V3_1);
         self.namespaces = env
             .map(|e| {
@@ -384,6 +464,11 @@ impl UrdrProcessor {
         dc: &mut DynamicContext,
         available: &mut available::Available,
     ) -> Result<(), Failure> {
+        let schema = if env.schemas.is_empty() {
+            None
+        } else {
+            Some(self.schema(&env.schemas)?)
+        };
         match env.static_base_uri.as_deref() {
             Some("#UNDEFINED") => sc.base_uri = None,
             Some(u) => sc.base_uri = Some(u.to_owned()),
@@ -437,10 +522,7 @@ impl UrdrProcessor {
                 let Some(file) = &s.file else {
                     return Err(Failure::Unsupported("a source without a file".into()));
                 };
-                nodes.push(
-                    self.document(file)
-                        .map_err(|e| Failure::Error("err:FODC0002".into(), e))?,
-                );
+                nodes.push(self.source(file, s.validation.as_deref(), schema.as_ref())?);
             }
             available.collections.insert(c.uri.clone(), nodes);
         }
@@ -448,9 +530,7 @@ impl UrdrProcessor {
             let Some(file) = &s.file else {
                 return Err(Failure::Unsupported("a source without a file".into()));
             };
-            let doc = self
-                .document(file)
-                .map_err(|e| Failure::Error("err:FODC0002".into(), e))?;
+            let doc = self.source(file, s.validation.as_deref(), schema.as_ref())?;
             if let Some(uri) = &s.uri {
                 if let Some(base) = &sc.base_uri
                     && let Ok(u) = urdr_xq_functions::builtins::resolve_uri(uri, base)

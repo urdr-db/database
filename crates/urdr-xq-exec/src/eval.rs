@@ -1239,11 +1239,24 @@ pub(crate) fn ebv(mut items: Items<'_>, span: Span) -> R<bool> {
     }
 }
 
-/// Atomizes one item. Nodes of untyped trees give `xs:untypedAtomic`.
+/// Atomizes one item. A node gives its typed value: `xs:untypedAtomic`
+/// in an untyped tree, the values of its type in a validated one.
 fn atomize(item: Item, out: &mut Vec<AtomicValue>, span: Span) -> R<()> {
     match item {
         Item::Atomic(a) => out.push(a),
-        Item::Node(n) => out.push(AtomicValue::untyped(n.string_value())),
+        Item::Node(n) => match n.typed_value() {
+            Some(values) => out.extend(values),
+            None => {
+                return Err(DynamicError::w3c(
+                    "FOTY0012",
+                    format!(
+                        "the element {} has no typed value: its type allows only child elements",
+                        n.name().map(|q| q.to_string()).unwrap_or_default()
+                    ),
+                    span,
+                ));
+            }
+        },
         Item::Array(a) => {
             for member in a.members() {
                 for i in member.iter() {

@@ -9,7 +9,7 @@
 //! separated by spaces). `fn:id('a1')` finds the element whose ID is `a1`;
 //! `fn:idref('a1')` finds the attributes that refer to it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use urdr_xdm::{Item, NodeHandle, NodeKind, Sequence, XML_NAMESPACE, XdmResult};
 
@@ -246,47 +246,73 @@ fn elements(root: &NodeHandle) -> Vec<NodeHandle> {
 }
 
 /// `fn:id` and `fn:element-with-id`: the elements whose ID is one of the
-/// tokens; for an ID that several elements carry, the first. Without
-/// schema types an ID is always an attribute, so the two functions agree.
+/// tokens; for an ID that several elements carry, the first. An ID
+/// attribute identifies its element. An element that is itself an ID (a
+/// validated element of type `xs:ID`) identifies itself for `fn:id` and
+/// its parent for `fn:element-with-id`.
 fn ids(arg: &Sequence, node: &Sequence, f: &str) -> XdmResult<Sequence> {
     let wanted = tokens(arg)?;
     let root = document_of(node, &format!("fn:{f}"))?;
     if wanted.is_empty() {
         return Ok(Sequence::empty());
     }
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
+    let trim = |v: String| v.trim_matches([' ', '\t', '\n', '\r']).to_owned();
+    // The first element, in document order, that each wanted ID identifies.
+    let mut first: HashMap<String, NodeHandle> = HashMap::new();
+    let mut offer = |value: String, target: NodeHandle| {
+        if wanted.contains(value.as_str()) {
+            first
+                .entry(value)
+                .and_modify(|t| {
+                    if target < *t {
+                        *t = target.clone();
+                    }
+                })
+                .or_insert(target);
+        }
+    };
     for e in elements(&root) {
-        let found = e.attributes().any(|a| {
-            a.is_id() && {
-                let v = a.string_value();
-                let v = v.trim_matches([' ', '\t', '\n', '\r']);
-                wanted.contains(v) && seen.insert(v.to_owned())
+        for a in e.attributes().filter(NodeHandle::is_id) {
+            offer(trim(a.string_value()), e.clone());
+        }
+        if e.is_id() {
+            let target = if f == "id" {
+                Some(e.clone())
+            } else {
+                e.parent()
+            };
+            if let Some(t) = target.filter(|t| t.kind() == NodeKind::Element) {
+                offer(trim(e.string_value()), t);
             }
-        });
-        if found {
-            out.push(Item::Node(e));
         }
     }
-    Ok(out.into())
+    let mut out: Vec<NodeHandle> = first.into_values().collect();
+    out.sort();
+    out.dedup();
+    Ok(out.into_iter().map(Item::Node).collect::<Vec<_>>().into())
 }
 
-/// `fn:idref`: the `IDREF` and `IDREFS` attributes that refer to one of
-/// the tokens, in document order.
+/// `fn:idref`: the `IDREF` and `IDREFS` attributes and elements that
+/// refer to one of the tokens, in document order.
 fn idrefs(arg: &Sequence, node: &Sequence) -> XdmResult<Sequence> {
     let wanted = tokens(arg)?;
     let root = document_of(node, "fn:idref")?;
     if wanted.is_empty() {
         return Ok(Sequence::empty());
     }
+    let refers = |n: &NodeHandle| {
+        n.is_idrefs()
+            && n.string_value()
+                .split([' ', '\t', '\n', '\r'])
+                .any(|t| wanted.contains(t))
+    };
     let mut out = Vec::new();
     for e in elements(&root) {
+        if refers(&e) {
+            out.push(Item::Node(e.clone()));
+        }
         for a in e.attributes() {
-            if a.is_idrefs()
-                && a.string_value()
-                    .split([' ', '\t', '\n', '\r'])
-                    .any(|t| wanted.contains(t))
-            {
+            if refers(&a) {
                 out.push(Item::Node(a));
             }
         }
