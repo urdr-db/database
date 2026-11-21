@@ -1446,35 +1446,50 @@ impl<'m> Lower<'m> {
                     });
                 }
                 ast::Clause::GroupBy(specs) => {
-                    let mut keys = Vec::new();
+                    // `group by $k := e` is `let $k := e` followed by
+                    // `group by $k`; all the lets come first, so a key
+                    // names the last binding of its variable (`group by
+                    // $y := $y, $y := $y mod 2` groups twice on the second).
+                    let mut specs_named = Vec::with_capacity(specs.len());
                     for g in specs {
-                        let name = var_name(&g.var);
-                        let var = match &g.expr {
-                            Some(value) => {
-                                let value = self.expr(value)?;
-                                let ty = g.ty.as_ref().map(|t| seq_type(t, span)).transpose()?;
-                                let var = self.bind(&g.var);
-                                out.push(Clause::Let {
-                                    var: var.clone(),
-                                    ty,
-                                    value,
-                                });
-                                var
+                        if let Some(value) = &g.expr {
+                            let mut value = self.expr(value)?;
+                            let ty = g.ty.as_ref().map(|t| seq_type(t, span)).transpose()?;
+                            if ty.is_some() {
+                                // The declared type is that of the atomized key.
+                                let data = urdr_xq_functions::lookup(FN, "data", Version::V3_1)
+                                    .ok_or_else(|| PlanError::not_implemented("fn:data", span))?;
+                                let s = value.span;
+                                value = Op::new(
+                                    OpKind::Call {
+                                        function: data,
+                                        args: vec![value],
+                                    },
+                                    s,
+                                );
                             }
-                            None => self
-                                .scope
-                                .iter()
-                                .rev()
-                                .find(|v| v.name == name)
-                                .cloned()
-                                .ok_or_else(|| {
-                                    PlanError::w3c(
-                                        "XQST0094",
-                                        format!("the grouping variable {name} is not bound by this FLWOR"),
-                                        span,
-                                    )
-                                })?,
-                        };
+                            let var = self.bind(&g.var);
+                            out.push(Clause::Let { var, ty, value });
+                        }
+                        specs_named.push((var_name(&g.var), g));
+                    }
+                    let mut keys = Vec::new();
+                    for (name, g) in specs_named {
+                        let var = self
+                            .scope
+                            .iter()
+                            .rev()
+                            .find(|v| v.name == name)
+                            .cloned()
+                            .ok_or_else(|| {
+                                PlanError::w3c(
+                                    "XQST0094",
+                                    format!(
+                                        "the grouping variable {name} is not bound by this FLWOR"
+                                    ),
+                                    span,
+                                )
+                            })?;
                         let c = self.collation(g.collation.as_deref(), span)?;
                         keys.push((var, c));
                     }
@@ -1717,7 +1732,9 @@ fn join(input: Option<Op>, step: Op) -> Op {
             test,
             predicates,
         } = &step.kind
-        && predicates.iter().all(|p| p.kind.is_boolean())
+        && predicates
+            .iter()
+            .all(|p| p.kind.is_boolean() && !mentions_focus_position(p))
     {
         let merged = Op::new(
             OpKind::AxisStep {
@@ -1742,6 +1759,16 @@ fn join(input: Option<Op>, step: Op) -> Op {
         },
         span,
     )
+}
+
+/// Whether `op` calls `fn:position` or `fn:last` anywhere. A predicate
+/// that does depends on which children its step selected, so
+/// `//T[last() = 1]` cannot become `descendant::T[last() = 1]`.
+fn mentions_focus_position(op: &Op) -> bool {
+    matches!(op.kind, OpKind::Position | OpKind::Last)
+        || crate::visit::children(op)
+            .into_iter()
+            .any(mentions_focus_position)
 }
 
 fn path(root: PathRoot, steps: &[ast::Step], e: &Expr, expr: &mut dyn FnMut(&Expr) -> R) -> R {

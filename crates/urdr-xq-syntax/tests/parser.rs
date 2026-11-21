@@ -103,6 +103,17 @@ fn constructors() {
     );
     assert_eq!(xq("<a>{}</a>"), "<a>{}</a>");
     assert_eq!(err("<a></b>"), "XQST0118");
+    // A processing-instruction test's string is space-normalized and must
+    // then be an NCName.
+    assert_eq!(
+        xq("processing-instruction(' b ')"),
+        "child::processing-instruction(\"b\")"
+    );
+    assert_eq!(err("processing-instruction('p:b')"), "XPTY0004");
+    assert_eq!(
+        xq("declare base-uri ' http://x.org/a\n b '; 1"),
+        "declare base-uri \"http://x.org/a b\";\n1"
+    );
     assert_eq!(err("<a x='1'y='2'/>"), "XPST0003");
     assert_eq!(xq("element {'a'} {1}"), "element {\"a\"} {1}");
     assert_eq!(xq("namespace p {'u'}"), "namespace p {\"u\"}");
