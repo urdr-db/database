@@ -21,7 +21,7 @@ use urdr_protocol::{
     DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message, PROTOCOL_VERSION,
     ProtocolError,
 };
-use urdr_security::access::{AccessControl, Action};
+use urdr_security::access::{ADMIN_ROLE, AccessControl};
 use urdr_security::scram::{self, ChannelBinding, SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramServer};
 
 use crate::admin;
@@ -591,7 +591,7 @@ async fn handshake<R: AsyncRead + Unpin, B: Backend>(
 /// What a request task needs.
 struct RequestContext<B> {
     user: Arc<str>,
-    /// Users, roles and grants, to check `ReadServerLog`.
+    /// Users, roles and grants, to let only administrators read the log.
     users: Arc<AccessControl>,
     log: Arc<ServerLog>,
     backend: Arc<B>,
@@ -752,7 +752,10 @@ async fn dispatch<B: Backend>(
                 .map(|l| admin::database_lists(l, budget))
         }),
         Message::ReadServerLog(m) => {
-            if ctx.users.allowed(&ctx.user, &Action::ManageUsers) {
+            // Only administrators: the log shows every user's queries. A
+            // user holds all of the `admin` role's privileges only if they
+            // are one.
+            if ctx.users.holds_all_of_role(&ctx.user, ADMIN_ROLE) {
                 let log = Arc::clone(&ctx.log);
                 spawn_list(rid, started, ctx, move |_, _, budget| {
                     let (entries, last_id) = log.read(m.after, m.limit);
@@ -762,7 +765,7 @@ async fn dispatch<B: Backend>(
                 let error = EngineError::new(
                     ErrorCode::PERM0001,
                     format!(
-                        "user {} may not read the server log: that needs manage-users",
+                        "user {} may not read the server log: that needs the admin role",
                         ctx.user
                     ),
                 );

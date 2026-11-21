@@ -1553,6 +1553,20 @@ async fn the_server_log_records_logins_and_requests() {
         )
         .await;
     assert!(matches!(created, Message::ResourceDone(_)), "{created:?}");
+    // Even managing users is not enough to read the log.
+    let granted = admin
+        .request(
+            2,
+            Message::Grant(v1::Grant {
+                grant: Some(v1::PermissionGrant {
+                    privilege: v1::Privilege::ManageUsers.into(),
+                    ..v1::PermissionGrant::default()
+                }),
+                holder: Some(v1::grant::Holder::User("ada".into())),
+            }),
+        )
+        .await;
+    assert!(matches!(granted, Message::ResourceDone(_)), "{granted:?}");
 
     // A wrong password, then a login and a failing request.
     let mut wrong = Client::connect(&server).await;
@@ -1572,7 +1586,7 @@ async fn the_server_log_records_logins_and_requests() {
         .await;
     assert_eq!(error_code(&denied), "urdr:PERM0001");
 
-    // Only a user with manage-users may read the log.
+    // Only administrators may read the log.
     let denied = c
         .request(2, Message::ReadServerLog(v1::ReadServerLog::default()))
         .await;
@@ -1581,7 +1595,7 @@ async fn the_server_log_records_logins_and_requests() {
     // A query, with its text and item count.
     admin
         .send(
-            2,
+            3,
             Message::Execute(v1::Execute {
                 query: "1 to 3".into(),
                 ..v1::Execute::default()
@@ -1590,7 +1604,7 @@ async fn the_server_log_records_logins_and_requests() {
         .await;
     while !matches!(admin.recv().await.unwrap().message, Message::ResultEnd(_)) {}
 
-    let (entries, last) = read_log(&mut admin, 3, 0, 0).await;
+    let (entries, last) = read_log(&mut admin, 4, 0, 0).await;
     let kinds: Vec<_> = entries
         .iter()
         .map(|e| (e.request(), e.user.as_str(), e.outcome()))
@@ -1602,6 +1616,7 @@ async fn the_server_log_records_logins_and_requests() {
         [
             (T::AuthStart, "admin", O::Ok),
             (T::CreateUser, "admin", O::Ok),
+            (T::Grant, "admin", O::Ok),
             (T::AuthStart, "ada", O::Error),
             (T::AuthStart, "ada", O::Ok),
             (T::DropDatabase, "ada", O::Error),
@@ -1611,20 +1626,21 @@ async fn the_server_log_records_logins_and_requests() {
     );
     assert_eq!(last, entries.last().unwrap().id);
     assert_eq!(entries[1].detail, "user ada");
-    assert_eq!(entries[2].error.as_ref().unwrap().local_name, "AUTH0001");
-    assert!(entries[2].session.is_empty());
-    assert_eq!(entries[3].session, ready.session_id);
-    assert_eq!(entries[3].detail, "SCRAM-SHA-256-PLUS");
-    assert_eq!(entries[3].address, "127.0.0.1");
-    assert_eq!(entries[4].database, "d");
-    assert_eq!(entries[4].error.as_ref().unwrap().local_name, "PERM0001");
-    assert_eq!((entries[6].query.as_str(), entries[6].items), ("1 to 3", 3));
+    assert_eq!(entries[2].detail, "manage-users to user ada");
+    assert_eq!(entries[3].error.as_ref().unwrap().local_name, "AUTH0001");
+    assert!(entries[3].session.is_empty());
+    assert_eq!(entries[4].session, ready.session_id);
+    assert_eq!(entries[4].detail, "SCRAM-SHA-256-PLUS");
+    assert_eq!(entries[4].address, "127.0.0.1");
+    assert_eq!(entries[5].database, "d");
+    assert_eq!(entries[5].error.as_ref().unwrap().local_name, "PERM0001");
+    assert_eq!((entries[7].query.as_str(), entries[7].items), ("1 to 3", 3));
 
     // `after` and `limit` give the newest entries, in id order.
-    let (newest, _) = read_log(&mut admin, 4, 0, 2).await;
-    assert_eq!(newest, entries[5..]);
-    let (since, _) = read_log(&mut admin, 5, entries[4].id, 0).await;
-    assert_eq!(since, entries[5..]);
+    let (newest, _) = read_log(&mut admin, 5, 0, 2).await;
+    assert_eq!(newest, entries[6..]);
+    let (since, _) = read_log(&mut admin, 6, entries[5].id, 0).await;
+    assert_eq!(since, entries[6..]);
 
     // A request still running when its connection closes is logged too.
     c.send(
@@ -1640,7 +1656,7 @@ async fn the_server_log_records_logins_and_requests() {
     drop(c);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let (after, _) = read_log(&mut admin, 6, last, 0).await;
+        let (after, _) = read_log(&mut admin, 7, last, 0).await;
         if let Some(e) = after.iter().find(|e| e.request() == T::Execute) {
             assert_eq!(e.outcome(), O::Disconnected);
             break;

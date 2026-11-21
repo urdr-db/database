@@ -255,12 +255,13 @@ The server keeps an entry for every login attempt and every request of a Ratatos
 
 | Request | Needs | Answer on success |
 | --- | --- | --- |
-| `ReadServerLog` | `MANAGE_USERS` | one or more `ServerLog`, then `ResourceDone` |
+| `ReadServerLog` | the `admin` role | one or more `ServerLog`, then `ResourceDone` |
 
 - **Reading.** `ReadServerLog` asks for the entries whose `id` is greater than `after`: at most `limit` of them, the newest, in `id` order. `after` 0 and `limit` 0 ask for every entry the server keeps. Every `ServerLog` frame carries `last_id`, the `id` of the newest entry the server has. A client polls by asking again with `after` set to the last `id` it has; when `last_id` comes back lower than that, the server has restarted, and the client asks again with `after` 0. A long answer may be split over several frames, and the client concatenates `entries` in order.
 - **What an entry holds.** When the request arrived; the session id from `Ready` (empty for a failed login); the user (for a login, the name the client gave); the client's IP address; the request's frame type (`AUTH_START` for a login); the database and path it named, or those of an `Execute`'s context document; in `detail`, what else it named, in words for people (a user, a role, a privilege granted, a full-text index, a backup id, a login's mechanism), whose wording may change between server versions; the first 4096 bytes of an `Execute`'s query and its `explain` flag; how it ended (`OK`, `ERROR` with the error, `CANCELLED`, or `DISCONNECTED` when the connection closed first); how long it took; and the items an `Execute` returned. An entry never holds a document's bytes, a credential or an external variable's value.
 - **Not logged.** A `ReadServerLog` that succeeds is not logged, so a client that polls does not fill the log; a refused one is. A login is logged once it succeeds or fails; a client that leaves before that, or never sends `AuthStart`, is not. Requests to the HTTP API are not logged.
-- **Errors.** Without `MANAGE_USERS`, `ReadServerLog` fails with `urdr:PERM0001`.
+- **Who may read it.** Only administrators: the built-in `admin` user and users with the `admin` role. The log shows every user's queries, so `MANAGE_USERS` alone is not enough. Anyone else gets `urdr:PERM0001`.
+- **A file.** A server MAY also write the entries to a file its administrator names. Urdr appends one JSON object per line, in the proto3 JSON mapping of `ServerLogEntry`. The file is not part of the protocol.
 
 ## 5. Errors
 

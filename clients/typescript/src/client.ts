@@ -1017,7 +1017,8 @@ export class Client {
    * (0: every entry the server keeps), the newest, in id order. Reading the
    * log is not itself logged, so a client may poll with `after` set to the
    * last id it has; when `lastId` comes back lower than `after`, the server
-   * has restarted and the client asks again from 0. Needs `manage-users`.
+   * has restarted and the client asks again from 0. Only administrators,
+   * users with the `admin` role, may read it.
    */
   readServerLog(after = 0, limit = 0): Promise<ServerLog> {
     return new Promise((resolve, reject) => {

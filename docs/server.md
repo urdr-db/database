@@ -90,6 +90,12 @@ Restoring creates a new database from a backup, under a name that must be free: 
 
 Backups sit on the same disk as the databases, so they protect against mistakes, not against losing the disk: copy `backups/` somewhere else as well. A backup directory is complete once it has its id as its name; directories starting with `~` are unfinished and are removed at start.
 
+## Request log
+
+The server logs every login attempt and every request of a Ratatoskr session, over TCP or WebSocket: when it came, the user and their address, what it asked for, a query's first 4 KB, how long it took and how it ended (decision `server-log`). It never logs a document's contents, a password or the value of a query's variables. It keeps the newest 10,000 entries in memory, which administrators read with `ReadServerLog` (spec/protocol §4d) or on Studio's Logs page, and loses them when it stops.
+
+With `--log-file` or `[log] file`, the server also appends every entry to that file, one JSON object per line, as `ServerLogEntry` appears in the protocol's JSON mapping. A thread of its own writes it, so a slow disk does not slow requests. The file only grows, so rotate it by copying and then truncating it (logrotate's `copytruncate`); the server keeps appending at its end. If a write fails, the server says so once on standard error and goes on. Requests to the HTTP API are not logged yet.
+
 ## Configuration file
 
 `urdr serve` reads `urdr.toml` in the data directory if it exists, or the file named with `--config` (decision 72). Every setting in it has a command-line flag of the same meaning, and a flag given on the command line wins; a list given there, such as `--allow-folder`, replaces the file's list. Relative paths are relative to the file's folder. Unknown keys are refused, so a misspelled setting stops the server instead of being ignored. When a file is used, the server says which one on standard error.
@@ -117,6 +123,9 @@ dir = "/usr/share/urdr/studio"     # --studio; no Studio by default
 
 [websocket]
 origins = ["https://studio.example.org"]   # --allow-origin
+
+[log]
+file = "/var/log/urdr/requests.jsonl"      # --log-file; memory only by default
 ```
 
 `studio` names the folder of a built Urðr Studio, served under `/studio/`; the files are read when the server starts. `origins` lists the origins, `scheme://host[:port]` with nothing after it, whose web pages may connect over WebSocket besides the server's own. Sizes are bytes, or a string with `KiB`, `MiB` or `GiB`. `timezone` is the implicit timezone of queries, an offset such as `+01:00`, `-05:00` or `Z`: dates and times written without a timezone are taken to be in it, and `current-dateTime()` reports it (decision `implicit-timezone`). It is a fixed offset, so a server that should follow daylight saving needs it changed twice a year. A query sent over HTTP can ask for its own with `"timezone"`. The data directory itself is chosen with `--data-dir` only, since the file lives in it.
