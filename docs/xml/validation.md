@@ -40,11 +40,20 @@ silently leaves it out. A schema that breaks a rule the reader checks gives
 specification writes it (for example `src-resolve` or
 `p-props-correct.2.1`).
 
-Not checked yet: that each schema document is valid against the schema
-for schema documents (unknown attributes, bad names, misplaced
-annotations), and most component constraints. Such schemas are accepted
-today. The W3C suite report (`docs/testing/xsdtests.md`) counts them as
-failures.
+Each schema document is checked against the schema for schema documents
+for the elements the reader reads: only the attributes it allows, with
+values of their types (names, IDs unique in the document, occurrence
+counts, `form`, `use`, booleans, derivation sets, `xml:lang`, the
+conditional inclusion attributes), and children in the order it gives;
+`xs:appinfo` and `xs:documentation` may hold anything. Each complex type's
+content model is checked for Element Declarations Consistent (one name,
+one type) and Unique Particle Attribution (no child can match two
+particles), the latter by exploring the model's automaton; models of more
+than 5,000 states are not checked for it yet. A QName in a namespace
+other than the document's target, XSD or XSI namespace needs an
+`xs:import`, which is not read yet, so it is invalid (`src-resolve.4.2`).
+Global components are built in document order, so a schema with several
+problems always reports the same one.
 
 ## XSD: validating documents (SA-03, first part)
 

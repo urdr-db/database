@@ -35,12 +35,12 @@ use urdr_index::{IndexError, PathIndex, Result};
 use urdr_io::Fs;
 use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_txn::{Database, Snapshot, Txn, VTree, prefix_end};
-use urdr_xdm::NodeKey;
+use urdr_xdm::{NodeKey, TreeSource};
 
 use crate::analysis::{ANALYZER_VERSION, AnalysisConfig, Language};
 use crate::def::{FullTextDef, corrupt};
 use crate::shared;
-use crate::unit::{UnitText, read_unit};
+use crate::unit::{Langs, NameLists, UnitText};
 
 /// Most bytes of a term in the index. Longer words are cut, on a character
 /// boundary, both when indexed and when searched for.
@@ -403,6 +403,7 @@ pub struct FullTextHandle {
     id: u64,
     def: FullTextDef,
     config: AnalysisConfig,
+    lists: NameLists,
 }
 
 impl fmt::Debug for FullTextHandle {
@@ -420,7 +421,13 @@ impl FullTextHandle {
     pub fn new(id: u64, def: FullTextDef) -> Result<Self> {
         def.check()?;
         let config = def.analysis();
-        Ok(Self { id, def, config })
+        let lists = NameLists::new(&def);
+        Ok(Self {
+            id,
+            def,
+            config,
+            lists,
+        })
     }
 
     /// The index ID.
@@ -440,7 +447,23 @@ impl FullTextHandle {
 
     /// The text and words of unit `node` of `doc`, as the index reads it.
     pub fn read(&self, doc: &StoredDocument, node: NodeKey) -> UnitText {
-        read_unit(doc, node, &self.def, &self.config)
+        self.read_tree(doc, node)
+    }
+
+    /// [`read`](Self::read) for a node of any tree.
+    pub fn read_tree<T: TreeSource + ?Sized>(&self, tree: &T, node: NodeKey) -> UnitText {
+        self.read_with(tree, node, &mut Langs::new())
+    }
+
+    /// [`read`](Self::read), remembering the languages of `tree` met in
+    /// `langs` for the next unit of the same tree.
+    fn read_with<T: TreeSource + ?Sized>(
+        &self,
+        tree: &T,
+        node: NodeKey,
+        langs: &mut Langs,
+    ) -> UnitText {
+        crate::unit::read(tree, node, &self.def, &self.lists, &self.config, langs)
     }
 
     /// The term sequences `text` stands for: one per analyzer, without
@@ -656,7 +679,7 @@ struct DocEntries {
 
 /// Each term of one document with the units it is in, by number, each
 /// with its word positions, units in document order.
-type DocTerms = BTreeMap<String, Vec<(usize, Vec<u32>)>>;
+type DocTerms = HashMap<String, Vec<(usize, Vec<u32>)>>;
 
 /// What one document gives one index before its postings are encoded:
 /// its terms, and its units and stats records.
@@ -727,13 +750,15 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         let mut total = 0u64;
         let mut unit_prefix = id.to_be_bytes().to_vec();
         unit_prefix.extend_from_slice(&doc.doc_id().to_be_bytes());
+        let mut langs = Langs::new();
+        let mut body = Vec::new();
         for (i, label) in labels.iter().enumerate() {
             let node = doc
                 .find(label)
                 .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
-            let unit = index.read(doc, node);
+            let unit = index.read_with(doc, node, &mut langs);
             total += unit.tokens.len() as u64;
-            let mut body = Vec::new();
+            body.clear();
             put_varint(unit.tokens.len(), &mut body);
             units.add(label.as_bytes(), &body, |first| {
                 let mut k = unit_prefix.clone();
@@ -743,7 +768,9 @@ impl<F: Fs + Clone> FullTextIndex<F> {
                 k
             });
             for t in unit.tokens {
-                let list = terms.entry(cut_term(&t.term).to_owned()).or_default();
+                let mut term = t.term;
+                term.truncate(cut_term(&term).len());
+                let list = terms.entry(term).or_default();
                 match list.last_mut() {
                     Some((u, ps)) if *u == i => ps.push(t.position),
                     _ => list.push((i, vec![t.position])),
@@ -775,6 +802,9 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             stats,
         } = self.text_of(index, paths, doc).await?;
         let mut post = Vec::new();
+        // In term order, so the records are written in key order.
+        let mut terms: Vec<_> = terms.into_iter().collect();
+        terms.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         for (term, list) in terms {
             let mut prefix = term_key(id, &term);
             put_doc(&mut prefix, doc.doc_id());
@@ -1218,7 +1248,13 @@ impl FullTextHandle {
     /// analyzed as `def` says, and its unit paths are not used.
     pub fn unindexed(def: FullTextDef) -> Self {
         let config = def.analysis();
-        Self { id: 0, def, config }
+        let lists = NameLists::new(&def);
+        Self {
+            id: 0,
+            def,
+            config,
+            lists,
+        }
     }
 
     /// Searches `units` directly, as [`FullTextIndex::search`] searches an

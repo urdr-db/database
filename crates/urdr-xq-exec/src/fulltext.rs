@@ -118,7 +118,7 @@ fn count_option(options: Option<&XdmMap>, key: &str, span: Span) -> R<Option<usi
 }
 
 fn read(node: &NodeHandle, handle: &FullTextHandle) -> UnitText {
-    urdr_fulltext::read_unit(&**node.tree(), node.key(), handle.def(), handle.analysis())
+    handle.read_tree(&**node.tree(), node.key())
 }
 
 /// `ft:search($nodes, $query, $options?)`: the nodes matching the query,
