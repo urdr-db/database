@@ -1,1 +1,0 @@
-- `urdr-xq-plan`, `urdr-xq-exec`, `urdr-xml-parse`: direct and computed node constructors, with content rules, node copying, namespace fixup and the `boundary-space` and `copy-namespaces` declarations (P1-03).

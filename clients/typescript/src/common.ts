@@ -16,6 +16,7 @@ export {
   Client,
   CLIENT_NAME,
   CLIENT_VERSION,
+  type CollectionIndexes,
   ResultItem,
   type Credentials,
   type DocumentRef,

@@ -354,7 +354,7 @@ impl Resources {
     }
 
     /// Runs `f` on the thread of database `name`.
-    fn call<T, F>(&self, database: &str, f: F) -> Result<T, EngineError>
+    pub(crate) fn call<T, F>(&self, database: &str, f: F) -> Result<T, EngineError>
     where
         T: Send + 'static,
         F: for<'a> FnOnce(&'a Ctx) -> LocalFuture<'a, Result<T, EngineError>> + Send + 'static,

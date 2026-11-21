@@ -76,6 +76,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "copy a database, packed, into fresh files so it takes less disk space",
     ),
     (
+        "indexes",
+        "DB [COLLECTION]",
+        "list the value and full-text indexes of a collection, or of all",
+    ),
+    (
         "reindex",
         "DB COLLECTION",
         "build the value indexes an import cut short left off",
@@ -230,6 +235,8 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
             let report = rt.block_on(client.compact_database(d))?;
             crate::print_compacted(d, &report, out)?;
         }
+        ("indexes", [d]) => print_indexes(&rt.block_on(client.list_indexes(d, ""))?, out)?,
+        ("indexes", [d, c]) => print_indexes(&rt.block_on(client.list_indexes(d, c))?, out)?,
         ("reindex", [d, c]) => rt.block_on(client.build_value_indexes(d, c))?,
         ("whoami", []) => {
             let p = rt.block_on(client.privileges())?;
@@ -313,6 +320,45 @@ fn print_listing(l: &Listing, path: &str, out: &mut dyn Write) -> Result<(), Cli
     Ok(())
 }
 
+/// One line per collection with its value index state, then one indented
+/// line per full-text index with what differs from the defaults.
+fn print_indexes(list: &[v1::CollectionIndexes], out: &mut dyn Write) -> Result<(), ClientError> {
+    for line in index_lines(list) {
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
+}
+
+fn index_lines(collections: &[v1::CollectionIndexes]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for c in collections {
+        let value = match (c.value_index, c.value_index_deferred) {
+            (false, _) => "off",
+            (true, false) => "on",
+            (true, true) => "deferred until \\reindex",
+        };
+        lines.push(format!("{}: value index {value}", c.collection));
+        for f in &c.full_text {
+            let mut line = format!("  full-text {}: {}", f.name, f.units.join(", "));
+            if !f.inline.is_empty() || f.replace_inline {
+                let how = if f.replace_inline { "only" } else { "also" };
+                line.push_str(&format!("; inline {how} {}", list(&f.inline)));
+            }
+            if !f.skip.is_empty() {
+                line.push_str(&format!("; skip {}", f.skip.join(", ")));
+            }
+            if !f.language.is_empty() {
+                line.push_str(&format!("; language {}", f.language));
+            }
+            if f.no_latin_rules {
+                line.push_str("; no Latin rules");
+            }
+            lines.push(line);
+        }
+    }
+    lines
+}
+
 fn list(items: &[String]) -> String {
     if items.is_empty() {
         "none".into()
@@ -367,6 +413,55 @@ mod tests {
         assert_eq!(output_method("xhtml"), Some(v1::OutputMethod::Xhtml));
         assert_eq!(output_method("yaml"), None);
         assert_eq!(output_method_name(v1::OutputMethod::Json), "json");
+    }
+
+    #[test]
+    fn index_listing() {
+        let list = [
+            v1::CollectionIndexes {
+                collection: "haller".into(),
+                value_index: true,
+                full_text: vec![
+                    v1::FullTextIndexInfo {
+                        name: "entries".into(),
+                        units: vec!["//entry".into(), "//sense/example".into()],
+                        inline: vec!["seg".into()],
+                        skip: vec!["note".into()],
+                        language: "la".into(),
+                        no_latin_rules: true,
+                        ..Default::default()
+                    },
+                    v1::FullTextIndexInfo {
+                        name: "plain".into(),
+                        units: vec!["//p".into()],
+                        replace_inline: true,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            v1::CollectionIndexes {
+                collection: "haller/import".into(),
+                value_index: true,
+                value_index_deferred: true,
+                ..Default::default()
+            },
+            v1::CollectionIndexes {
+                collection: "raw".into(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            index_lines(&list),
+            [
+                "haller: value index on",
+                "  full-text entries: //entry, //sense/example; inline also seg; skip note; \
+                 language la; no Latin rules",
+                "  full-text plain: //p; inline only none",
+                "haller/import: value index deferred until \\reindex",
+                "raw: value index off",
+            ]
+        );
     }
 
     #[test]

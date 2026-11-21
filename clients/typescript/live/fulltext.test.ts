@@ -67,6 +67,33 @@ test("declaring an index checks the definition and the name", async () => {
   );
 });
 
+test("the index is listed as declared", async () => {
+  const listed = await db.listIndexes("dict");
+  assert.deepEqual(listed, [
+    {
+      collection: "haller",
+      valueIndex: true,
+      valueIndexDeferred: false,
+      fullText: [
+        {
+          name: "entries",
+          units: ["//entry", "//example"],
+          inline: [],
+          replaceInline: false,
+          skip: [],
+          language: "cs",
+          noLatinRules: false,
+        },
+      ],
+    },
+  ]);
+  assert.deepEqual(await db.listIndexes("dict", "haller"), listed);
+  await assert.rejects(
+    db.listIndexes("dict", "nope"),
+    (e: unknown) => e instanceof UrdrError && e.code === "urdr:RES0001",
+  );
+});
+
 test("a word finds the entries that hold it, best first", async () => {
   assert.deepEqual(await entries("hvězda"), ["4", "12", "3", "13", "16", "5", "8", "10"]);
   const scores = (await db.queryJson(

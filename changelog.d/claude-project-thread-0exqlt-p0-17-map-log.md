@@ -1,1 +1,0 @@
-- `urdr-storage-page`: the page map survives any crash: with a write-ahead log attached, every allocate and free is logged, map pages are logged as full images before they are written, and `PageStore::open_with_wal` replays the log; new WAL record kinds `PAGE_ALLOC` and `PAGE_FREE`; crash suite on the simulated disk, 10,000 seeds nightly (P0-17, part 2).

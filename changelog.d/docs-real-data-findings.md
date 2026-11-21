@@ -1,1 +1,0 @@
-- Architecture: round-trip fidelity and mixed-namespace invariants (21, 22); dictionary and TEI benchmark gate in `docs/benchmarks.md`.

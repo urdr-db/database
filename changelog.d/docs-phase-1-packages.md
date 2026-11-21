@@ -1,1 +1,0 @@
-- Docs: Phase 1 work packages in `docs/work-packages/phase-1.md`, with the design decisions they rest on.

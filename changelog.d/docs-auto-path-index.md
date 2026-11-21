@@ -1,1 +1,0 @@
-- Docs: automatic path index decision (24) and the MySQL comparison benchmark gate in `docs/benchmarks.md`.

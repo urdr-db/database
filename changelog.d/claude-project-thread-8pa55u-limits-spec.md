@@ -1,1 +1,0 @@
-- `spec/protocol`: error codes `urdr:LIMT0001` (query memory limit) and `urdr:LIMT0002` (result-size limit) (P1-20).

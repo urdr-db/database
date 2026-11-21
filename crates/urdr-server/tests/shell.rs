@@ -157,7 +157,7 @@ fn scripts_queries_errors_and_users() {
              \\context d c/a.xml\n\
              (: a comment; :)\n/r\n;\n\
              \\create-user ada\n\\create-role readers\n\\add-role ada readers\n\
-             \\grant read d to role readers\n\\users\n\\roles\n\\whoami\n\\ls\n\\ls d\n",
+             \\grant read d to role readers\n\\users\n\\roles\n\\whoami\n\\ls\n\\ls d\n\\indexes d\n",
             doc.display()
         ),
     )
@@ -176,7 +176,8 @@ fn scripts_queries_errors_and_users() {
          readers: read on database d\n\
          admin: roles admin; grants none\n\
          d\n\
-         c/\n"
+         c/\n\
+         c: value index on\n"
     );
     let o = shell(&data, live.port, &["-c", "\\ls d /c/"], None);
     let listing = stdout(&o);

@@ -1,3 +1,0 @@
-- `urdr-security`: users, roles and grants with read, write and manage on databases and collections, saved crash-safely in `security/access.json` (P1-21, decisions 46 and 47).
-- `urdr-engine`: every operation is checked against the caller's grants and refused with `urdr:PERM0001`; sessions can manage users, roles and grants, and whoever creates a database gets `manage` on it (P1-21, decision 49).
-- `urdr-server`: loads users and grants from the data directory, and refuses to start if other accounts can read or change the security files (P1-21). Data directories made by earlier builds may need `chmod go-rwx` on `security/`.

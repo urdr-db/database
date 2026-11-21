@@ -1,1 +1,0 @@
-- Changelog fragments: pull requests add `changelog.d/<branch>.md` instead of editing `CHANGELOG.md`; `cargo xtask changelog-check` runs in CI and `cargo xtask changelog-release` assembles a release section.

@@ -57,6 +57,7 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\delete DB PATH` | delete a document |
 | `\import SOURCE DB COLLECTION` | import a file or a folder tree (see below) |
 | `\compact DB` | compact a database (see below) |
+| `\indexes DB [COLLECTION]` | list each collection you may read, or COLLECTION, with its value index (on, off, or deferred until `\reindex`) and its full-text indexes as they were declared: unit paths, then what differs from the defaults (decision `list-indexes`) |
 | `\reindex DB COLLECTION` | build the value indexes an import cut short left off; needs `manage` on the database (see below) |
 | `\users`, `\roles` | list users and roles with their grants |
 | `\whoami` | show your user, roles and every grant that applies to you; any user may run it |

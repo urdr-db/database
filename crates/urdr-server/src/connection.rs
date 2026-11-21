@@ -632,6 +632,10 @@ async fn dispatch<B: Backend>(
         Message::BuildValueIndexes(m) => spawn_resource(rid, started, ctx, move |b, u| {
             b.build_value_indexes(u, &m.database, &m.collection)
         }),
+        Message::ListIndexes(m) => spawn_list(rid, started, ctx, move |b, u, budget| {
+            b.list_indexes(u, &m.database, &m.collection)
+                .map(|l| admin::index_lists(&l, budget))
+        }),
         Message::ListUsers(_) => spawn_list(rid, started, ctx, |b, u, budget| {
             b.list_users(u).map(|l| admin::user_lists(&l, budget))
         }),
@@ -707,6 +711,7 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::DropFullTextIndex
             | FrameType::DeferValueIndex
             | FrameType::BuildValueIndexes
+            | FrameType::ListIndexes
             | FrameType::BackupDatabase
             | FrameType::ListBackups
             | FrameType::RestoreDatabase

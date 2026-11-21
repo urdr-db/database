@@ -1,1 +1,0 @@
-- `urdr-io`: io_uring backend `UringFs` for Linux, with owned buffers held until completion, short-transfer resubmission and the shared I/O test suite (P0-15, part 2).
