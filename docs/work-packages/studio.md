@@ -1,0 +1,45 @@
+# Track: Urðr Studio
+
+Urðr Studio is a web client for administering Urdr and trying XQuery and XPath interactively. It runs in a browser, served from a container, and talks to the server over the Ratatoskr protocol's WebSocket transport (spec/protocol §1) through the TypeScript client `@urdr/client`. A desktop wrapper can reuse the same UI later.
+
+## Design decisions
+
+| ID | Question | Status |
+| --- | --- | --- |
+| ST-D1 | What Studio is built with | Decided (decision `studio-client`): a TypeScript web app on `@urdr/client` over WebSocket, with CodeMirror for the editor |
+| ST-D2 | How clients list databases, collections and documents | Decided (decision `listing-requests`): `ListDatabases` and `ListCollection` requests in the protocol |
+| ST-D3 | What the first version covers | Decided: the query workbench and the database browser; admin screens follow |
+| ST-D4 | How Studio looks | Decided (decision `studio-design`): the design language in `docs/studio/design.md` |
+| ST-D5 | Which theme Studio opens in | Open: follow the system setting is recommended |
+
+## Packages
+
+### ST-01 Listing requests (spec)
+- **Location:** `spec/protocol`, `urdr-protocol`, `clients/typescript` (generated code). **Review** (`spec/protocol`).
+- **Do:** the `ListDatabases` and `ListCollection` requests and the `ResourceList` answer (spec/protocol §4a); test vectors; the server answers both with `urdr:NIMP0001` until ST-02 lands.
+- **Done when:** both codecs pass the new vectors.
+
+### ST-02 Listing requests (implementation)
+- **Crates:** `urdr-server`, `urdr-client`, `urdr-shell`; `clients/typescript`. **Depends on:** ST-01.
+- **Do:** answer the requests from the engine's existing listing (`Session::databases`, `collections`, `list`), split over frames under the client's frame limit; `list_databases` and `list_collection` in the Rust and TypeScript clients; `\ls` in the shell.
+- **Done when:** against a live server, a reader sees only the databases and collections they may read, a long listing arrives split and complete, and both clients list the same tree as the HTTP API.
+
+### ST-03 Studio scaffold and workbench
+- **Location:** `clients/studio`. **Depends on:** ST-01.
+- **Do:** a Vite and TypeScript app with the design tokens of `docs/studio/design.md` in light and dark; the connect screen (saved servers, password kept only if the user asks, in the browser's storage); the workbench: query tabs, CodeMirror with XQuery and XML highlighting, Run, Explain, output method, context document, timeout, streamed results with Load all and Cancel, errors shown at their span; the status line.
+- **Done when:** end-to-end tests in a headless browser against a live server log in, run a query, cancel a long one, show an error at its span and switch themes; the app builds to static files with no server-side code.
+
+### ST-04 Browser
+- **Location:** `clients/studio`. **Depends on:** ST-02, ST-03.
+- **Do:** the database tree on `ListCollection`, opened lazily; the collection listing; the document preview with highlighting; create and drop databases and collections, upload and delete documents, "query this collection".
+- **Done when:** end-to-end tests create, browse, preview, upload and delete through the UI, and a reader sees no actions they may not take.
+
+### ST-05 Serving and container
+- **Crates:** `urdr-server`; `Dockerfile`, `docker-compose.yml`. **Depends on:** ST-03. **Review** (security: WebSocket origins).
+- **Do:** the server checks the `Origin` of WebSocket upgrades against a configured list, which by default holds only the server's own origin; Studio's static files served by the server under `/studio/` when enabled; a compose file that publishes the server on `127.0.0.1` only, with TLS and login always on; a guide page on opening it to a network.
+- **Done when:** a WebSocket upgrade from another origin is refused with `403`; `docker compose up` gives a working Studio on `https://localhost:7878/studio/` reachable only from the host.
+
+### ST-06 Admin screens
+- **Location:** `clients/studio`. **Depends on:** ST-04.
+- **Do:** users, roles and grants; backups (back up, list, restore, delete); compaction; full-text and deferred value indexes.
+- **Done when:** end-to-end tests run each admin action through the UI and see the permission rules of spec/protocol §4b and §4c hold.

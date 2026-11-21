@@ -54,7 +54,9 @@ enum FrameType {
   FRAME_TYPE_DATABASE_COMPACTED = 58; // server -> client
   FRAME_TYPE_CREATE_FULL_TEXT_INDEX = 59;  // client -> server
   FRAME_TYPE_DROP_FULL_TEXT_INDEX = 60;    // client -> server
-  // 61-63 reserved for listing, binary resources and metadata.
+  FRAME_TYPE_LIST_DATABASES = 61;   // client -> server
+  FRAME_TYPE_LIST_COLLECTION = 62;  // client -> server
+  FRAME_TYPE_RESOURCE_LIST = 63;    // server -> client
 
   // Users, roles and grants (request id chosen by the client).
   FRAME_TYPE_CREATE_USER = 64;     // client -> server
@@ -444,6 +446,55 @@ message DatabaseCompacted {
   uint64 bytes_after = 3;
   // Server-side execution time in microseconds.
   uint64 elapsed_micros = 4;
+}
+
+// Asks for the databases this user can see: those they may manage, or read
+// at least one collection of. The server answers with one or more
+// ResourceList frames carrying `databases`, then ResourceDone.
+message ListDatabases {
+}
+
+// Asks for what is directly in one collection: its sub-collections and its
+// documents, not those of the collections inside it. With `path` empty, the
+// database's top-level collections. Needs `read` on the collection; for a
+// database's top level, `manage` on the database or `read` on any of its
+// collections. Only collections the user may read are listed. The server
+// answers with one or more ResourceList frames carrying `collections` and
+// `resources`, then ResourceDone.
+message ListCollection {
+  string database = 1;
+  string path = 2;
+}
+
+enum ResourceKind {
+  RESOURCE_KIND_UNSPECIFIED = 0;
+  // An XML document.
+  RESOURCE_KIND_XML = 1;
+  // A binary resource, stored byte for byte.
+  RESOURCE_KIND_BINARY = 2;
+}
+
+// One document or binary resource in a listing.
+message ResourceEntry {
+  // Its name in the collection.
+  string name = 1;
+  ResourceKind kind = 2;
+  // Size in bytes: as stored for XML, the content for binary.
+  uint64 size = 3;
+  // When it was first stored, in microseconds since the Unix epoch, UTC.
+  int64 created_unix_micros = 4;
+  // When its content or name last changed, likewise.
+  int64 changed_unix_micros = 5;
+}
+
+// Part of the answer to ListDatabases or ListCollection. Names come in name
+// order and collections as paths within the database (for example
+// "dict/haller"). A long listing may be split over several frames; the
+// client concatenates each list in order.
+message ResourceList {
+  repeated string databases = 1;
+  repeated string collections = 2;
+  repeated ResourceEntry resources = 3;
 }
 
 // Declares a full-text index on a collection and builds it for the

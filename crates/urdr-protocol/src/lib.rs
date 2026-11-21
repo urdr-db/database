@@ -94,6 +94,12 @@ pub enum Message {
     CreateFullTextIndex(v1::CreateFullTextIndex),
     /// `FRAME_TYPE_DROP_FULL_TEXT_INDEX`
     DropFullTextIndex(v1::DropFullTextIndex),
+    /// `FRAME_TYPE_LIST_DATABASES`
+    ListDatabases(v1::ListDatabases),
+    /// `FRAME_TYPE_LIST_COLLECTION`
+    ListCollection(v1::ListCollection),
+    /// `FRAME_TYPE_RESOURCE_LIST`
+    ResourceList(v1::ResourceList),
     /// `FRAME_TYPE_CREATE_USER`
     CreateUser(v1::CreateUser),
     /// `FRAME_TYPE_DROP_USER`
@@ -168,6 +174,9 @@ impl Message {
             Message::DatabaseCompacted(_) => FrameType::DatabaseCompacted,
             Message::CreateFullTextIndex(_) => FrameType::CreateFullTextIndex,
             Message::DropFullTextIndex(_) => FrameType::DropFullTextIndex,
+            Message::ListDatabases(_) => FrameType::ListDatabases,
+            Message::ListCollection(_) => FrameType::ListCollection,
+            Message::ResourceList(_) => FrameType::ResourceList,
             Message::CreateUser(_) => FrameType::CreateUser,
             Message::DropUser(_) => FrameType::DropUser,
             Message::SetCredential(_) => FrameType::SetCredential,
@@ -222,6 +231,9 @@ impl Message {
             Message::DatabaseCompacted(m) => m.encode_raw(buf),
             Message::CreateFullTextIndex(m) => m.encode_raw(buf),
             Message::DropFullTextIndex(m) => m.encode_raw(buf),
+            Message::ListDatabases(m) => m.encode_raw(buf),
+            Message::ListCollection(m) => m.encode_raw(buf),
+            Message::ResourceList(m) => m.encode_raw(buf),
             Message::CreateUser(m) => m.encode_raw(buf),
             Message::DropUser(m) => m.encode_raw(buf),
             Message::SetCredential(m) => m.encode_raw(buf),
@@ -274,6 +286,9 @@ impl Message {
             Message::DatabaseCompacted(m) => m.encoded_len(),
             Message::CreateFullTextIndex(m) => m.encoded_len(),
             Message::DropFullTextIndex(m) => m.encoded_len(),
+            Message::ListDatabases(m) => m.encoded_len(),
+            Message::ListCollection(m) => m.encoded_len(),
+            Message::ResourceList(m) => m.encoded_len(),
             Message::CreateUser(m) => m.encoded_len(),
             Message::DropUser(m) => m.encoded_len(),
             Message::SetCredential(m) => m.encoded_len(),
@@ -365,6 +380,15 @@ impl Message {
             }
             FrameType::DropFullTextIndex => {
                 Message::DropFullTextIndex(v1::DropFullTextIndex::decode(payload).map_err(bad)?)
+            }
+            FrameType::ListDatabases => {
+                Message::ListDatabases(v1::ListDatabases::decode(payload).map_err(bad)?)
+            }
+            FrameType::ListCollection => {
+                Message::ListCollection(v1::ListCollection::decode(payload).map_err(bad)?)
+            }
+            FrameType::ResourceList => {
+                Message::ResourceList(v1::ResourceList::decode(payload).map_err(bad)?)
             }
             FrameType::DatabaseCompacted => {
                 Message::DatabaseCompacted(v1::DatabaseCompacted::decode(payload).map_err(bad)?)

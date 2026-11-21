@@ -665,6 +665,13 @@ async fn dispatch<B: Backend>(
                 spawn_store(rid, upload, ctx);
             }
         }
+        Message::ListDatabases(_) | Message::ListCollection(_) => {
+            // Specified in spec/protocol §4a; answered once work package
+            // ST-02 lands.
+            lock(&ctx.requests).remove(&rid);
+            let error = urdr_error("NIMP0001", "listing is not implemented yet", false);
+            ctx.out.send(rid, Message::Error(error)).await;
+        }
         other => match admin::command(other) {
             Some(Ok(command)) => {
                 spawn_resource(rid, started, ctx, move |b, u| b.manage_users(u, command));
@@ -705,6 +712,8 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::RemoveRole
             | FrameType::Grant
             | FrameType::Revoke
+            | FrameType::ListDatabases
+            | FrameType::ListCollection
             | FrameType::ListUsers
             | FrameType::ListRoles
     )
