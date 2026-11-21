@@ -613,3 +613,115 @@ fn changes_on_both_sides_of_a_checkpoint_survive_a_crash() {
     assert_eq!(all.len(), 2);
     assert_eq!(BTree::open(tree.root()), tree);
 }
+
+// ---------------------------------------------------------------------------
+// Bulk loads.
+
+/// Keys in groups that share a long prefix, of varying lengths, so that a
+/// page ending where one group meets the next gets a shorter shared prefix
+/// than the builder estimated.
+fn bulk_entries(seed: u64, count: u64) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let mut model = BTreeMap::new();
+    for n in 0..count {
+        let r = next();
+        let group = (r % 7) as u8;
+        let mut k = vec![group; 1 + (r >> 8) as usize % 40];
+        k.extend_from_slice(&(n * 3).to_be_bytes()[(r >> 16) as usize % 6..]);
+        let v = value_of(n, r, (r >> 24) as usize % 300);
+        model.insert(k, v);
+    }
+    model.into_iter().collect()
+}
+
+#[test]
+fn bulk_load_builds_a_working_tree() {
+    use urdr_bufmgr::btree::BulkLoad;
+    use urdr_storage_api::{PAGE_SIZE, StorageBackend};
+    for (seed, count) in [(1, 0), (2, 1), (3, 30), (4, 3_000), (5, 20_000)] {
+        let sim = Sim::new(seed);
+        let fs = sim.fs();
+        let entries = bulk_entries(seed, count);
+        let (tree, mut model) = sim
+            .handle()
+            .block_on(async {
+                let (t, tree) = create(&fs, ROOT, 32).await.unwrap();
+                let before = t.buffers().backend().page_count();
+                let mut load = BulkLoad::new(&t, tree).await.unwrap();
+                for (k, v) in &entries {
+                    load.push(&t, k, v).await.unwrap();
+                }
+                load.finish(&t).await.unwrap();
+                let model: BTreeMap<_, _> = entries.iter().cloned().collect();
+                assert_eq!(contents(&t, &tree).await.unwrap(), model, "seed {seed}");
+                for (k, v) in &model {
+                    assert_eq!(tree.get(&t, k).await.unwrap().as_ref(), Some(v));
+                }
+                // Pages are about as full as in-order puts leave them.
+                let pages = (t.buffers().backend().page_count() - before) as usize;
+                let bytes: usize = entries.iter().map(|(k, v)| k.len() + v.len() + 12).sum();
+                assert!(
+                    pages <= bytes / PAGE_SIZE * 13 / 10 + 2,
+                    "{pages} pages for {bytes} bytes"
+                );
+                if count >= 20_000 {
+                    let level = t.buffers().read(tree.root(), |b| b[40]).await.unwrap();
+                    assert!(level >= 2, "root level {level}");
+                }
+                // The tree takes logged changes like any other once its
+                // pages are checkpointed.
+                t.checkpoint().await.unwrap();
+                let mut model = model;
+                for (i, (k, _)) in entries.iter().enumerate().step_by(3) {
+                    if i % 2 == 0 {
+                        assert!(tree.delete(&t, k).await.unwrap());
+                        model.remove(k);
+                    } else {
+                        let v = value_of(i as u64, 9, 50);
+                        tree.put(&t, k, &v).await.unwrap();
+                        model.insert(k.clone(), v);
+                    }
+                }
+                tree.put(&t, b"\xff new", b"after").await.unwrap();
+                model.insert(b"\xff new".to_vec(), b"after".to_vec());
+                t.flush_log().await.unwrap();
+                (tree, model)
+            })
+            .unwrap();
+        // A crash after the checkpoint keeps the loaded pages and the
+        // logged changes after them.
+        sim.crash();
+        let t = sim
+            .handle()
+            .block_on(reopen(&fs, ROOT, 32))
+            .unwrap()
+            .unwrap();
+        let all = sim.handle().block_on(contents(&t, &tree)).unwrap().unwrap();
+        assert_eq!(all.len(), model.len(), "seed {seed}");
+        assert!(all == std::mem::take(&mut model), "seed {seed}");
+    }
+}
+
+#[test]
+fn bulk_load_refuses_keys_out_of_order_and_full_trees() {
+    use urdr_bufmgr::btree::BulkLoad;
+    let sim = Sim::new(6);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let (t, tree) = create(&fs, ROOT, 16).await.unwrap();
+            let mut load = BulkLoad::new(&t, tree).await.unwrap();
+            load.push(&t, b"b", b"1").await.unwrap();
+            assert!(load.push(&t, b"b", b"2").await.is_err());
+            assert!(load.push(&t, b"a", b"2").await.is_err());
+            tree.put(&t, b"x", b"1").await.unwrap();
+            assert!(BulkLoad::new(&t, tree).await.is_err());
+        })
+        .unwrap();
+}

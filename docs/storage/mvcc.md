@@ -148,8 +148,10 @@ repacking inside the same file, which would not shrink it).
 
 **The copy.** `target` is an existing empty directory. The copy is a new
 database with the same database ID. Every named tree is copied in key
-order, so its pages come out about 90% full (keys in order split near
-the end, see `btree.md`). A versioned tree (one opened through
+order with `btree::BulkLoad`, which fills each page to 90% and writes it
+once without logging it (decision `unlogged-copies`, see `btree.md`): the
+copy is checkpointed before anything reads it, and a crash before that
+discards it. A versioned tree (one opened through
 `VTree::named`, which records this in the meta tree) gets only the newest
 committed version of each record, read from one snapshot, and writes it
 settled, with a 1-byte header (see Records). Other
