@@ -1302,8 +1302,9 @@ async fn search(
     let handle = catalog.fulltext_handle(&info).map_err(catalog_error)?;
     // How many of the best hits the query can use: those within its limit
     // when no hit is filtered out later, and one more than the first few
-    // a top-N query reads first; otherwise all. The index reads the
-    // labels of only those, with any that tie with the last.
+    // a top-N query reads first; otherwise all. The index breaks ties in
+    // the order below, by document path, so it reads the labels of only
+    // those.
     let mut wanted = [
         s.limit.filter(|_| filter.is_none()),
         s.top.map(|t| first_hits(t).saturating_add(1)),
@@ -1315,7 +1316,11 @@ async fn search(
     let mut hits: Vec<(String, OrdPath, f64)> = loop {
         let index = catalog.fulltext();
         let found = match wanted {
-            Some(n) => index.search_best(snapshot, &handle, &query, n).await,
+            Some(n) => {
+                index
+                    .search_best(snapshot, &handle, &query, n, |doc| known.path(doc))
+                    .await
+            }
             None => index.search(snapshot, &handle, &query, usize::MAX).await,
         };
         let found = match found {

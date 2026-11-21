@@ -23,7 +23,7 @@ use urdr_index::Result;
 use urdr_txn::VTree;
 
 use crate::def::corrupt;
-use crate::index::{RECORD_BYTES, put_doc, put_varint, varint};
+use crate::index::{RECORD_BYTES, put_doc, put_varint, skip_varints, varint};
 
 /// One unit's postings: document, unit, the unit's number of words, and
 /// the term's positions in it, in order.
@@ -135,7 +135,18 @@ pub(crate) fn decode(v: &[u8], mut f: impl FnMut(u64, u32, u32, Vec<u32>)) -> Re
 
 /// Calls `f` with each (document, unit, words, positions) of a shared
 /// record's value, in order, the positions borrowed.
-pub(crate) fn decode_each(v: &[u8], mut f: impl FnMut(u64, u32, u32, &[u32])) -> Result<()> {
+pub(crate) fn decode_each(v: &[u8], f: impl FnMut(u64, u32, u32, &[u32])) -> Result<()> {
+    decode_some(v, |_, _| true, f)
+}
+
+/// As [`decode_each`], for only the units that `want` (asked of each
+/// document and unit in order) says yes to: the positions of the others
+/// are stepped over, not decoded.
+pub(crate) fn decode_some(
+    v: &[u8],
+    mut want: impl FnMut(u64, u32) -> bool,
+    mut f: impl FnMut(u64, u32, u32, &[u32]),
+) -> Result<()> {
     let mut ps = Vec::with_capacity(PIECE);
     let mut at = 0;
     let mut doc: Option<u64> = None;
@@ -157,6 +168,10 @@ pub(crate) fn decode_each(v: &[u8], mut f: impl FnMut(u64, u32, u32, &[u32])) ->
             let words = u32::try_from(varint(v, &mut at)?)
                 .map_err(|_| corrupt("shared full-text record has a bad unit length"))?;
             let count = varint(v, &mut at)?;
+            if !want(d, unit) {
+                skip_varints(v, &mut at, count)?;
+                continue;
+            }
             ps.clear();
             let mut p = 0u32;
             for _ in 0..count {
@@ -203,6 +218,28 @@ mod tests {
             assert!(w[0].0 < w[1].0);
         }
         recs
+    }
+
+    #[test]
+    fn units_not_wanted_are_stepped_over() {
+        let postings: Vec<Posting> = (1..300u64)
+            .map(|d| (d, (d % 5) as u32, 9, vec![1, 200, 70_000]))
+            .collect();
+        let recs = round_trip(&postings);
+        let mut got = Vec::new();
+        for (_, v) in &recs {
+            decode_some(
+                v,
+                |d, u| d % 3 == 0 && u != 4,
+                |d, u, w, ps| got.push((d, u, w, ps.to_vec())),
+            )
+            .unwrap();
+        }
+        let want: Vec<Posting> = postings
+            .into_iter()
+            .filter(|p| p.0 % 3 == 0 && p.1 != 4)
+            .collect();
+        assert_eq!(got, want);
     }
 
     #[test]
