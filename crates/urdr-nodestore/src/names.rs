@@ -150,6 +150,36 @@ impl<F: Fs + Clone> Names<F> {
         }
     }
 
+    /// Every name in the dictionary, by ID.
+    pub(crate) async fn all(&self) -> Result<HashMap<u32, Arc<Name>>> {
+        let mut out = HashMap::new();
+        let mut bad = None;
+        self.tree
+            .scan(self.db.trees(), &[BY_ID], |k, v| {
+                if k.first() != Some(&BY_ID) {
+                    return false;
+                }
+                let parsed = <[u8; 4]>::try_from(&k[1..])
+                    .map_err(|_| corrupt("name ID is not 4 bytes"))
+                    .and_then(|id| Ok((u32::from_be_bytes(id), Name::decode(v)?)));
+                match parsed {
+                    Ok((id, name)) => {
+                        out.insert(id, Arc::new(name));
+                        true
+                    }
+                    Err(e) => {
+                        bad = Some(e);
+                        false
+                    }
+                }
+            })
+            .await?;
+        if let Some(e) = bad {
+            return Err(e);
+        }
+        Ok(out)
+    }
+
     /// The name with ID `id`.
     pub(crate) async fn get(&self, id: u32) -> Result<Arc<Name>> {
         if let Some(n) = self.names.borrow().get(&id) {

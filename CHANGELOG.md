@@ -6,6 +6,10 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 ## 0.1.0
 
+- `urdr-xml-validate`: wildcards (`xs:any`, `xs:anyAttribute`) with
+  `namespace`, `notNamespace`, `notQName` and `processContents`, read and
+  validated; an element particle takes precedence over a wildcard, as in
+  XSD 1.1 (SA-01, SA-03).
 - `urdr-fulltext`: build full-text indexes on several threads (decision
   `parallel-builds`). The database's thread reads each stored document while
   helper threads cut earlier ones into words and group them by term; it

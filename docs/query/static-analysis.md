@@ -70,11 +70,48 @@ Functions and Operators 3.1 function catalog and tagged with the language
 version each function first appears in. Constructor functions (`xs:integer`)
 and the built-in types come from the table in `urdr-xq-analyze`.
 
+## The static typing feature
+
+`urdr_xq_plan::check_static_types(&plan)` applies the optional static
+typing feature (XQuery 3.1, section 2.2.3.1) to a lowered plan. A host that
+wants it calls it after lowering; nothing calls it by default. It infers a
+static type for each operator, as a set of item types and a range of item
+counts, and raises errors pessimistically: where an operand's type does not
+guarantee that the operation succeeds, not only where it is sure to fail.
+
+- `XPTY0004` for:
+  - an argument whose type does not match the parameter type under the
+    function conversion rules (atomization, casting of untyped values,
+    numeric and URI promotion);
+  - a function item passed where a function type is expected that it is
+    not a subtype of. An inline function without a declared result type
+    gets its body's type;
+  - an operand of an arithmetic operator, unary sign, `to`, a value
+    comparison or `cast` that may be more than one item, or of a type the
+    operator does not take;
+  - values a comparison may not be able to compare;
+  - an effective boolean value that may not be defined, in `if`, `where`,
+    `and`, `or`, `satisfies`, `fn:boolean` and `fn:not`;
+  - a value that may not match a variable's or function's declared type.
+- `XPST0005` for an axis step that can only select the empty sequence,
+  such as `@a/child::node()`, `/..` or `self::b` on an element named `a`.
+
+Built-in functions take their types from the Functions and Operators
+catalog, except where the result follows the argument's type (`fn:head`,
+`fn:exactly-one`, `fn:data`, and `fn:avg`, `fn:min`, `fn:max` and
+`fn:sum`, as in the Formal Semantics). Some operators are not modelled:
+`switch`, `typeswitch`, `try`, lookups, dynamic and partial function
+calls, window clauses and computed namespace constructors. Their type is
+unknown, and no error is raised from an unknown type, so the pass never
+reports an error the inference cannot show. Their operands are still
+checked.
+
 ## Not covered
 
 - **Schemas.** Urdr is not schema-aware yet: `import schema` raises
   `XQST0009`, and only built-in types are known.
-- **Static typing.** No type inference; type errors are raised at run time.
+- **Static typing** is optional (below); by default type errors are
+  raised at run time.
 - **`fn:error`.** Static error codes a query raises itself at run time are
   dynamic errors.
 
