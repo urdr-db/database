@@ -1,1 +1,0 @@
-- `urdr-crashtest`: crash-injection harness that re-runs the test binary as a child, kills it by timer or at seeded crash points, restarts it and checks a user invariant; works on Linux, macOS and Windows (P0-05).

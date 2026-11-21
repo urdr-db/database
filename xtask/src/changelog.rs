@@ -60,7 +60,8 @@ pub fn check(root: &Path, base: &str) -> Result<String, Vec<String>> {
             }
         }
     }
-    if added.is_empty() {
+    // A release moves every fragment into CHANGELOG.md, so it adds none.
+    if added.is_empty() && !deletes_fragments {
         errors.push(format!(
             "no changelog fragment added; create {DIR}/<branch-name>.md (see {DIR}/{README})"
         ));

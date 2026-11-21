@@ -1,1 +1,0 @@
-- `urdr-xsd-types`: XML Schema 1.1 built-in atomic types (P0-08). Lexical parsing with whitespace handling and facets, canonical output with XPath's rules for `xs:double` and `xs:float`, the full casting table, and value comparisons with implicit timezones. All 5,081 QT3 cast and comparison tests the test evaluator can run pass. See `docs/query/xsd-types.md`.

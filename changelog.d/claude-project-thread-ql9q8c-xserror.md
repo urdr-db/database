@@ -1,2 +1,0 @@
-- `urdr-xq-plan`, `urdr-xq-exec`: the XSD 1.1 type `xs:error`, in sequence types, casts and as the function `xs:error#1` (P1-05).
-- `urdr-xq-exec`: `castable as` raises errors from evaluating its operand instead of answering `false` (P1-05).

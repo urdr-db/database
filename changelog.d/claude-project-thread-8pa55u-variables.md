@@ -1,2 +1,0 @@
-- `urdr-xq-plan`, `urdr-xq-exec`: global variable declarations (`declare variable $x external`, with optional type and default, and `declare variable $x := expr`), variable references and SequenceType checks of their values (P1-03).
-- `urdr-engine`: bind a request's external variables (strings, numbers, booleans, typed atomic values, XML and JSON) to the query; XPath queries use them without a prolog (P1-20, P1-22).

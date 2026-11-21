@@ -10,11 +10,14 @@ name: Release
 # the TypeScript client and a zip of the built Urðr Studio (ST-05), for
 # `urdr serve --studio DIR`. A pushed `v*` tag attaches them to a draft GitHub
 # release and pushes the image to GHCR; run on demand, it is a dry run that
-# keeps everything as workflow artifacts. See docs/releasing.md.
+# keeps everything as workflow artifacts. A pushed `image-v*` tag is an
+# image-only release: it tests on Linux, builds the Linux binary and pushes
+# only the Docker image, with no macOS or Windows runners and no GitHub
+# release. See docs/releasing.md.
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "image-v*"]
   workflow_dispatch:
 
 permissions:
@@ -27,10 +30,11 @@ env:
 jobs:
   test:
     name: Test (${{ matrix.os }})
+    needs: version
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.version.outputs.test-os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -64,6 +68,9 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
+      image-only: ${{ steps.platforms.outputs.image-only }}
+      test-os: ${{ steps.platforms.outputs.test-os }}
+      targets: ${{ steps.platforms.outputs.targets }}
     steps:
       - uses: actions/checkout@v4
       - name: Check the tag against the crate and npm versions
@@ -73,7 +80,8 @@ jobs:
             | jq -r '.packages[] | select(.name == "urdr-server") | .version')
           npm=$(jq -r .version clients/typescript/package.json)
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            version=${GITHUB_REF_NAME#v}
+            version=${GITHUB_REF_NAME#image-}
+            version=${version#v}
             for have in "$crate" "$npm"; do
               if [ "$have" != "$version" ]; then
                 echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $crate and package.json says $npm"
@@ -84,6 +92,32 @@ jobs:
             version="$crate-dev.${GITHUB_SHA::7}"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Choose platforms
+        id: platforms
+        run: |
+          # The Docker image needs only the Linux binary.
+          linux='{"target":"x86_64-unknown-linux-musl","os":"ubuntu-latest"}'
+          if [[ "$GITHUB_REF_TYPE" = tag && "$GITHUB_REF_NAME" == image-v* ]]; then
+            image_only=true
+            test_os='["ubuntu-latest"]'
+            targets="[$linux]"
+          else
+            image_only=false
+            test_os='["ubuntu-latest","macos-latest","windows-latest"]'
+            # x86_64-apple-darwin is built on an Apple silicon runner and
+            # cannot run there (cross). The Windows build links the C runtime
+            # in, so no Visual C++ redistributable is needed.
+            targets=$(jq -c -n --argjson linux "$linux" '[$linux,
+              {target: "aarch64-apple-darwin", os: "macos-latest"},
+              {target: "x86_64-apple-darwin", os: "macos-latest", cross: true},
+              {target: "x86_64-pc-windows-msvc", os: "windows-latest",
+               rustflags: "-C target-feature=+crt-static"}]')
+          fi
+          {
+            echo "image-only=$image_only"
+            echo "test-os=$test_os"
+            echo "targets=$targets"
+          } >> "$GITHUB_OUTPUT"
 
   binaries:
     name: Binary (${{ matrix.target }})
@@ -91,19 +125,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: x86_64-unknown-linux-musl
-            os: ubuntu-latest
-          - target: aarch64-apple-darwin
-            os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            # Built on an Apple silicon runner; cannot run there.
-            cross: true
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-            # Links the C runtime in, so no Visual C++ redistributable is needed.
-            rustflags: -C target-feature=+crt-static
+        # Chosen by the version job: all four, or only Linux for `image-v*`.
+        include: ${{ fromJSON(needs.version.outputs.targets) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
@@ -186,6 +209,7 @@ jobs:
   npm:
     name: npm package
     needs: version
+    if: needs.version.outputs.image-only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -211,6 +235,7 @@ jobs:
   studio:
     name: Urðr Studio
     needs: version
+    if: needs.version.outputs.image-only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -237,7 +262,10 @@ jobs:
 
   release:
     name: Draft release
-    if: github.ref_type == 'tag'
+    # npm and studio are skipped for an image-only release; a skipped job
+    # would otherwise skip this one too.
+    if: >-
+      github.ref_type == 'tag' && !cancelled() && !failure()
     needs: [version, test, binaries, docker, npm, studio]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -246,8 +274,10 @@ jobs:
       packages: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      IMAGE_ONLY: ${{ needs.version.outputs.image-only }}
     steps:
       - uses: actions/download-artifact@v4
+        if: env.IMAGE_ONLY != 'true'
         with:
           path: dist
           pattern: "{binary-*,npm-package,studio}"
@@ -256,6 +286,7 @@ jobs:
         with:
           name: docker-image
       - name: Checksums
+        if: env.IMAGE_ONLY != 'true'
         working-directory: dist
         run: sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Push the image to GHCR
@@ -271,6 +302,7 @@ jobs:
             docker push "$image:latest"
           fi
       - name: Create the draft release
+        if: env.IMAGE_ONLY != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

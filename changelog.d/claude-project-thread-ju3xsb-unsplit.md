@@ -1,1 +1,0 @@
-- CI: run the tests on one runner again; the two-runner split measured slower (6.5 vs 5 minutes).

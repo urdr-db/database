@@ -2,7 +2,7 @@
 //! (protocol message `CreateFullTextIndex`, FT-03).
 
 use urdr_fulltext::{FullTextDef, Language};
-use urdr_index::NameTest;
+use urdr_index::{NameTest, NodeTest, Step, StepAxis};
 
 use crate::error::{EngineError, ErrorCode};
 use crate::keys;
@@ -76,7 +76,60 @@ pub(crate) fn name_test(text: &str) -> Result<NameTest, String> {
     })
 }
 
+/// An element name test written as [`name_test`] reads it.
+fn name_text(t: &NameTest) -> String {
+    let local = t.local.as_deref().unwrap_or("*");
+    match t.uri.as_deref() {
+        Some("") => local.to_owned(),
+        Some(uri) => format!("Q{{{uri}}}{local}"),
+        None if t.local.is_none() => "*".to_owned(),
+        None => format!("*:{local}"),
+    }
+}
+
+/// A path such as `//sense/example`, as [`keys::target_steps`] reads it.
+fn path_text(steps: &[Step]) -> String {
+    let mut out = String::new();
+    for s in steps {
+        out.push_str(match s.axis {
+            StepAxis::Child => "/",
+            StepAxis::Descendant => "//",
+        });
+        if s.kind == NodeTest::Attribute {
+            out.push('@');
+        }
+        out.push_str(&name_text(&s.name));
+    }
+    out
+}
+
 impl FullTextSpec {
+    /// The spec that declares `def`, as `ListIndexes` reports it: `inline`
+    /// holds what was added to the default list, or, if the default list
+    /// was replaced, the whole list with `replace_inline`.
+    pub fn from_def(def: &FullTextDef) -> Self {
+        let defaults = FullTextDef::default_inline();
+        let (inline, replace_inline) = if def.inline.starts_with(&defaults) {
+            (&def.inline[defaults.len()..], false)
+        } else {
+            (&def.inline[..], true)
+        };
+        Self {
+            units: def.units.iter().map(|u| path_text(u)).collect(),
+            inline: inline.iter().map(name_text).collect(),
+            replace_inline,
+            skip: def.skip.iter().map(name_text).collect(),
+            language: match def.language {
+                Language::Czech => "cs",
+                Language::Latin => "la",
+                Language::English => "en",
+                Language::Other => "",
+            }
+            .to_owned(),
+            no_latin_rules: !def.latin_rules,
+        }
+    }
+
     /// The definition this spec describes.
     ///
     /// # Errors
@@ -147,6 +200,34 @@ mod tests {
         assert_eq!(t("*").unwrap(), (None, None));
         for bad in ["", "a b", "tei:hi", "Q{u", "*:*", "1a", "Q{a{b}c"] {
             assert!(name_test(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn definitions_become_specs_again() {
+        for spec in [
+            FullTextSpec {
+                units: vec!["//lemma".into(), "/dict//sense/example".into()],
+                inline: vec!["seg".into(), "*:w".into()],
+                skip: vec!["Q{http://www.tei-c.org/ns/1.0}note".into(), "Q{u}*".into()],
+                language: "la".into(),
+                no_latin_rules: true,
+                ..FullTextSpec::default()
+            },
+            FullTextSpec {
+                units: vec!["//entry".into()],
+                inline: vec!["hi".into(), "*".into()],
+                replace_inline: true,
+                ..FullTextSpec::default()
+            },
+            FullTextSpec {
+                units: vec!["//entry".into()],
+                ..FullTextSpec::default()
+            },
+        ] {
+            let def = spec.to_def().unwrap();
+            assert_eq!(FullTextSpec::from_def(&def), spec);
+            assert_eq!(FullTextSpec::from_def(&def).to_def().unwrap(), def);
         }
     }
 

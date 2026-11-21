@@ -2,8 +2,8 @@
 //! between protocol messages and engine types.
 
 use urdr_engine::{
-    BackupInfo, EngineError, ErrorCode, Grant, Privilege, ResourceInfo, ResourceKind,
-    ScramCredential, ServerPrivilege, UserInfo,
+    BackupInfo, CollectionIndexes, EngineError, ErrorCode, Grant, Privilege, ResourceInfo,
+    ResourceKind, ScramCredential, ServerPrivilege, UserInfo,
 };
 use urdr_protocol::{Message, v1};
 
@@ -264,6 +264,32 @@ pub(crate) fn collection_lists(
         ));
     }
     out
+}
+
+/// `IndexList` frames for `collections`, each at most about `budget`
+/// bytes (decision `list-indexes`).
+pub(crate) fn index_lists(collections: &[CollectionIndexes], budget: usize) -> Vec<Message> {
+    let items = collections.iter().map(|c| v1::CollectionIndexes {
+        collection: c.collection.clone(),
+        value_index: c.value_index,
+        value_index_deferred: c.value_index_deferred,
+        full_text: c
+            .full_text
+            .iter()
+            .map(|(name, spec)| v1::FullTextIndexInfo {
+                name: name.clone(),
+                units: spec.units.clone(),
+                inline: spec.inline.clone(),
+                replace_inline: spec.replace_inline,
+                skip: spec.skip.clone(),
+                language: spec.language.clone(),
+                no_latin_rules: spec.no_latin_rules,
+            })
+            .collect(),
+    });
+    split(items, budget, |collections| {
+        Message::IndexList(v1::IndexList { collections })
+    })
 }
 
 /// A document or binary resource as `ResourceEntry` on the wire.

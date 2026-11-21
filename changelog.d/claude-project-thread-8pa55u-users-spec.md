@@ -1,1 +1,0 @@
-- `spec/protocol`: frame types 64–76 to create and drop users and roles, set credentials, grant and revoke, and list users and roles; new passwords travel as SCRAM credentials, never as text (P1-21, decisions 48 and 50). `urdr-protocol` and `@urdr/client` gain the codecs and test vectors.

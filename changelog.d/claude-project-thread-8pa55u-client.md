@@ -1,2 +1,0 @@
-- `@urdr/client`: connect over TLS 1.3 with SCRAM-SHA-256-PLUS login, run and stream queries with JSON or XML results and cancel, manage databases, collections and documents, and report server errors as `UrdrError` with W3C codes (P1-24, slice 1).
-- CI: the TypeScript job builds `urdr` and runs the client's live tests against it; `tests/slice1/` holds the slice 1 scenario, which passes up to the restart step.
