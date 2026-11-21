@@ -169,13 +169,14 @@ impl<'s> Parser<'s> {
                 "the range is outside the source",
             ));
         }
-        let mut lx = Lexer::new(text, options.language);
+        let mut lx = Lexer::new(text, options.language).with_xml11(options.xml11);
         lx.reset(range.start);
         Ok(Parser {
             lx,
             src: text,
             xquery: options.language == Language::XQuery,
             depth: 0,
+            xml11: options.xml11,
         })
     }
 
