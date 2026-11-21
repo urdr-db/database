@@ -31,6 +31,10 @@ pub struct StaticContext {
     pub default_collation: Option<String>,
     /// Named decimal formats the host provides.
     pub decimal_formats: Vec<ExpandedName>,
+    /// Use the XML 1.1 rules for names, characters and line ends in the
+    /// query text, and allow namespace undeclarations (`xmlns:p=""`) in
+    /// direct constructors. Off by default: queries follow XML 1.0.
+    pub xml11: bool,
 }
 
 /// URIs of the collations every query can use.
@@ -76,6 +80,7 @@ impl StaticContext {
             collations: Vec::new(),
             default_collation: None,
             decimal_formats: Vec::new(),
+            xml11: false,
         }
     }
 }

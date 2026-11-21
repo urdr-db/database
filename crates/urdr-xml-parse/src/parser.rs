@@ -9,7 +9,9 @@ use std::rc::Rc;
 use quick_xml::Reader;
 use quick_xml::events::Event as Raw;
 
-use crate::chars::{is_char, is_name, is_ncname, is_space, normalize_newlines};
+use crate::chars::{
+    is_name, is_ncname, is_referable, is_restricted, is_space, normalize_line_ends,
+};
 use crate::dtd::{Dtd, DtdReader, Lookup, char_reference, collapse};
 use crate::encoding::{self, Detected};
 use crate::error::{ErrorKind, Result, XmlError, limit, ns, wf};
@@ -50,6 +52,109 @@ impl<R: BufRead> BufRead for Tap<R> {
         }
         self.inner.consume(amt);
     }
+}
+
+/// Normalizes XML 1.1 line ends in UTF-8 input before the tokenizer sees
+/// it, so that NEL (U+0085) and LS (U+2028) count as line ends everywhere,
+/// in tags too (XML 1.1, section 2.11): `\r\n`, `\r` NEL, lone `\r`, NEL
+/// and LS all become `\n`.
+struct LineEnds11<R> {
+    inner: R,
+    /// Translated bytes not yet read, from `pos`.
+    ready: Vec<u8>,
+    pos: usize,
+    /// The start of a NEL or LS split across two reads.
+    carry: Vec<u8>,
+}
+
+impl<R: BufRead> LineEnds11<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            ready: Vec::new(),
+            pos: 0,
+            carry: Vec::new(),
+        }
+    }
+
+    /// Translates `bytes` into `ready`, keeping an incomplete NEL or LS at
+    /// the end in `carry`.
+    fn translate(&mut self, bytes: &[u8]) {
+        let mut i = 0;
+        while i < bytes.len() {
+            let rest = &bytes[i..];
+            match rest {
+                [0xC2] | [0xE2] | [0xE2, 0x80] | [b'\r'] | [b'\r', 0xC2] => {
+                    self.carry.extend_from_slice(rest);
+                    return;
+                }
+                [b'\r', b'\n', ..] | [b'\r', 0xC2, 0x85, ..] => {
+                    self.ready.push(b'\n');
+                    i += if rest[1] == b'\n' { 2 } else { 3 };
+                }
+                [b'\r', ..] => {
+                    self.ready.push(b'\n');
+                    i += 1;
+                }
+                [0xC2, 0x85, ..] => {
+                    self.ready.push(b'\n');
+                    i += 2;
+                }
+                [0xE2, 0x80, 0xA8, ..] => {
+                    self.ready.push(b'\n');
+                    i += 3;
+                }
+                [b, ..] => {
+                    self.ready.push(*b);
+                    i += 1;
+                }
+                [] => return,
+            }
+        }
+    }
+}
+
+impl<R: BufRead> Read for LineEnds11<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.pos == self.ready.len() {
+            self.ready.clear();
+            self.pos = 0;
+            let chunk = self.inner.fill_buf()?;
+            if chunk.is_empty() {
+                if self.carry.is_empty() {
+                    return Ok(0);
+                }
+                self.ready.append(&mut self.carry);
+                break;
+            }
+            let mut bytes = std::mem::take(&mut self.carry);
+            bytes.extend_from_slice(chunk);
+            let n = chunk.len();
+            self.inner.consume(n);
+            self.translate(&bytes);
+        }
+        let n = (self.ready.len() - self.pos).min(buf.len());
+        buf[..n].copy_from_slice(&self.ready[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+/// Whether `start`, the first bytes of a document, is an XML declaration
+/// with `version="1.1"`.
+fn declares_xml11(start: &[u8]) -> bool {
+    let Some(rest) = start.strip_prefix(b"<?xml") else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&rest[..rest.len().min(64)]);
+    let Some(rest) = text.trim_start_matches(is_space).strip_prefix("version") else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start_matches(is_space).strip_prefix('=') else {
+        return false;
+    };
+    let rest = rest.trim_start_matches(is_space);
+    rest.starts_with("\"1.1\"") || rest.starts_with("'1.1'")
 }
 
 struct Frame<'a> {
@@ -101,6 +206,8 @@ pub struct Parser<'a> {
     /// default namespace, `None` URI undeclares.
     bindings: Vec<(Option<String>, Option<String>)>,
     queue: VecDeque<Event>,
+    /// The document declares XML 1.1 and [`ParseOptions::xml11`] is set.
+    xml11: bool,
 }
 
 impl std::fmt::Debug for Parser<'_> {
@@ -127,8 +234,15 @@ fn utf8(bytes: &[u8]) -> Result<&str> {
     std::str::from_utf8(bytes).map_err(|_| crate::error::encoding("the input is not valid UTF-8"))
 }
 
-fn check_chars(s: &str) -> Result<()> {
-    match s.chars().find(|c| !is_char(*c)) {
+/// Checks the characters of text. In an XML 1.1 document text may hold C0
+/// controls from character references, but its restricted characters
+/// cannot be written literally (`literal`: the text is in the document
+/// entity).
+fn check_chars(s: &str, xml11: bool, literal: bool) -> Result<()> {
+    match s
+        .chars()
+        .find(|c| !is_referable(*c, xml11) || (xml11 && literal && is_restricted(*c)))
+    {
         Some(c) => Err(wf(format!(
             "character U+{:04X} is not allowed",
             u32::from(c)
@@ -168,9 +282,14 @@ impl<'a> Parser<'a> {
         if start.starts_with("\u{feff}".as_bytes()) {
             return Err(wf("text is not allowed outside the root element"));
         }
+        let input: Box<dyn BufRead + 'a> = if options.xml11 && declares_xml11(start) {
+            Box::new(io::BufReader::new(LineEnds11::new(opened.reader)))
+        } else {
+            opened.reader
+        };
         let tap = Rc::new(RefCell::new(Vec::new()));
         let reader: Box<dyn BufRead + 'a> = Box::new(Tap {
-            inner: opened.reader,
+            inner: input,
             seen: Rc::clone(&tap),
         });
         Ok(Self {
@@ -193,6 +312,7 @@ impl<'a> Parser<'a> {
             elements: Vec::new(),
             bindings: Vec::new(),
             queue: VecDeque::new(),
+            xml11: false,
         })
     }
 
@@ -294,14 +414,14 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 let text = utf8(&c)?;
-                check_chars(text)?;
+                check_chars(text, self.xml11, self.frames.len() == 1)?;
                 let text = self.newlines(text).into_owned();
                 self.queue.push_back(Event::CData(text));
                 Ok(())
             }
             Raw::Comment(c) => {
                 let text = utf8(&c)?;
-                check_chars(text)?;
+                check_chars(text, self.xml11, self.frames.len() == 1)?;
                 if text.contains("--") || text.ends_with('-') {
                     return Err(wf("'--' is not allowed in a comment"));
                 }
@@ -334,6 +454,8 @@ impl<'a> Parser<'a> {
             ));
         }
         self.standalone = decl.standalone == Some(true);
+        self.xml11 = self.options.xml11 && decl.version.as_deref() == Some("1.1");
+        self.dtd.xml11 = self.xml11;
         self.queue.push_back(Event::XmlDeclaration {
             version: decl.version.unwrap_or_default(),
             encoding: decl.encoding,
@@ -349,7 +471,7 @@ impl<'a> Parser<'a> {
             ));
         }
         self.doctype_seen = true;
-        let text = normalize_newlines(text);
+        let text = normalize_line_ends(text, self.xml11);
         let base = self.frames.first().and_then(|f| f.base.clone());
         let mut reader = DtdReader::new(
             &mut self.dtd,
@@ -368,6 +490,7 @@ impl<'a> Parser<'a> {
                     doctype.public_id.as_deref(),
                     system_id,
                     base.as_deref(),
+                    self.xml11,
                 )?;
                 reader.external_subset(&subset, Some(location))?;
             }
@@ -386,14 +509,14 @@ impl<'a> Parser<'a> {
     /// `\r` from a character reference.
     fn newlines<'s>(&self, s: &'s str) -> std::borrow::Cow<'s, str> {
         if self.frames.len() == 1 {
-            normalize_newlines(s)
+            normalize_line_ends(s, self.xml11)
         } else {
             s.into()
         }
     }
 
     fn text(&mut self, raw: &str) -> Result<()> {
-        check_chars(raw)?;
+        check_chars(raw, self.xml11, self.frames.len() == 1)?;
         if self.elements.is_empty() {
             if raw.chars().all(is_space) {
                 return Ok(());
@@ -413,7 +536,7 @@ impl<'a> Parser<'a> {
             return Err(wf("a reference is not allowed outside the root element"));
         }
         if let Some(num) = name.strip_prefix('#') {
-            let c = char_reference(num)?;
+            let c = char_reference(num, self.xml11)?;
             self.queue.push_back(Event::Text(c.to_string()));
             return Ok(());
         }
@@ -433,7 +556,7 @@ impl<'a> Parser<'a> {
             } => match self.options.resolver {
                 Some(resolver) => {
                     let (text, location) =
-                        crate::load_external(resolver, public_id, system_id, base)?;
+                        crate::load_external(resolver, public_id, system_id, base, self.xml11)?;
                     (text, Some(location))
                 }
                 None => {
@@ -520,7 +643,7 @@ impl<'a> Parser<'a> {
             if attributes.iter().any(|a| a.0 == attr) {
                 return Err(wf(format!("the attribute '{attr}' appears twice")));
             }
-            check_chars(value)?;
+            check_chars(value, self.xml11, self.frames.len() == 1)?;
             let literal = self.newlines(value);
             let mut normalized = String::with_capacity(literal.len());
             let mut open = Vec::new();
@@ -711,7 +834,7 @@ impl<'a> Parser<'a> {
             }
             Some("xml") => return Ok(()),
             Some(p) if !is_ncname(p) => return Err(ns(format!("'{p}' is not a valid prefix"))),
-            Some(p) if uri.is_empty() => {
+            Some(p) if uri.is_empty() && !self.xml11 => {
                 return Err(ns(format!(
                     "the prefix '{p}' cannot be undeclared in XML 1.0"
                 )));

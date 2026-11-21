@@ -1,9 +1,10 @@
 //! Reading schema documents into components (SA-01).
 //!
-//! This first part reads what the schema slice needs: global and local
-//! element and attribute declarations, complex types with sequence, choice
-//! and all groups or simple content extending a simple type, and the
-//! built-in types including the list types. Every other construct is
+//! It reads global and local element and attribute declarations, simple
+//! types, complex types with sequence, choice and all groups or simple
+//! content extending a simple type, named model and attribute groups,
+//! wildcards, and the built-in types including the list types (the full
+//! list is in `docs/xml/validation.md`). Every other construct is
 //! reported as [`SchemaErrorKind::Unsupported`], never silently ignored.
 
 use std::collections::{HashMap, HashSet};
@@ -16,7 +17,8 @@ use urdr_xdm::{
 
 use super::components::{
     AttributeDecl, AttributeId, AttributeUse, ComplexType, Content, ElementDecl, ElementId, Name,
-    Particle, Schema, SimpleType, Term, TypeId, TypeInfo, TypeKind, TypeRef, Variety, builtin,
+    Namespaces, Particle, Process, Schema, SimpleType, Term, TypeId, TypeInfo, TypeKind, TypeRef,
+    Variety, Wildcard, WildcardId, builtin,
 };
 use super::error::{SchemaError, SchemaErrorKind};
 use urdr_xsd_types::restriction::{Facets, WhiteSpace};
@@ -126,6 +128,25 @@ struct DocContext {
     default_attributes: Option<(NodeHandle, String)>,
 }
 
+/// The attributes an attribute group or complex type allows: its
+/// attribute uses and attribute wildcard.
+#[derive(Debug, Clone, Default)]
+struct AttributeSet {
+    uses: Vec<AttributeUse>,
+    wildcard: Option<Wildcard>,
+}
+
+impl AttributeSet {
+    /// Adds another set's attributes; the wildcards intersect.
+    fn add(&mut self, other: AttributeSet) {
+        self.uses.extend(other.uses);
+        self.wildcard = match (self.wildcard.take(), other.wildcard) {
+            (Some(a), Some(b)) => Some(a.intersect(&b)),
+            (a, b) => a.or(b),
+        };
+    }
+}
+
 #[derive(Default)]
 struct Reader {
     schema: Schema,
@@ -147,9 +168,9 @@ struct Reader {
     /// Those built: a model group's particle (occurring once), an
     /// attribute group's attribute uses.
     built_groups: HashMap<Name, Particle>,
-    built_attribute_groups: HashMap<Name, Vec<AttributeUse>>,
+    built_attribute_groups: HashMap<Name, AttributeSet>,
     /// The attribute uses each attribute group declares itself.
-    own_attribute_uses: HashMap<Name, Vec<AttributeUse>>,
+    own_attribute_uses: HashMap<Name, AttributeSet>,
     /// Model groups being built, to catch circular references.
     building_groups: HashSet<Name>,
     /// Local element declarations in named model groups, whose type is
@@ -281,7 +302,7 @@ fn qname(node: &NodeHandle, value: &str) -> R<Name> {
         Some((p, l)) => (p, l),
         None => ("", value.as_str()),
     };
-    if local.is_empty() || local.contains(':') {
+    if local.is_empty() || local.contains(':') || (value.contains(':') && prefix.is_empty()) {
         return Err(invalid(
             "s4s-att-invalid",
             format!("'{value}' is not a QName"),
@@ -989,6 +1010,7 @@ impl Reader {
                 is_abstract,
                 content: Content::Empty,
                 attributes: Vec::new(),
+                attribute_wildcard: None,
             }),
         );
         if let Some(n) = name {
@@ -997,6 +1019,10 @@ impl Reader {
                 .insert(n.clone(), TypeRef::Defined(id));
         }
         let mut attributes = Vec::new();
+        // The type's own attribute wildcard, and those of the attribute
+        // groups it refers to.
+        let mut own_wildcard = None;
+        let mut groups = AttributeSet::default();
         let content_type = match derivation {
             Some(ext) => {
                 for c in content(&ext) {
@@ -1005,7 +1031,9 @@ impl Reader {
                             attributes.push(u);
                         }
                     } else if is_xs(&c, "attributeGroup") {
-                        attributes.extend(self.attribute_group_ref(&c)?);
+                        groups.add(self.attribute_group_ref(&c)?);
+                    } else if is_xs(&c, "anyAttribute") {
+                        own_wildcard = Some(self.wildcard(&c, ctx, false)?);
                     } else {
                         return Err(unsupported(format!(
                             "xs:{} in xs:extension is not supported yet",
@@ -1034,7 +1062,10 @@ impl Reader {
                             }
                         }
                         "attributeGroup" => {
-                            attributes.extend(self.attribute_group_ref(c)?);
+                            groups.add(self.attribute_group_ref(c)?);
+                        }
+                        "anyAttribute" => {
+                            own_wildcard = Some(self.wildcard(c, ctx, false)?);
                         }
                         "sequence" | "choice" | "all" | "group" => {
                             return Err(invalid(
@@ -1042,7 +1073,7 @@ impl Reader {
                                 format!("xs:{k} is out of place in xs:complexType"),
                             ));
                         }
-                        "complexContent" | "anyAttribute" | "assert" | "openContent" => {
+                        "complexContent" | "assert" | "openContent" => {
                             return Err(unsupported(format!("xs:{k} is not supported yet")));
                         }
                         _ => {
@@ -1071,13 +1102,19 @@ impl Reader {
             || boolean(node, "defaultAttributesApply")?;
         if applies && let Some((root, value)) = &ctx.default_attributes {
             let name = self.qname(root, value)?;
-            attributes.extend(self.named_attribute_group(&name)?);
+            groups.add(self.named_attribute_group(&name)?);
         }
-        let attributes = self.merge_uses(attributes, "ct-props-correct.4")?;
+        let mut set = AttributeSet {
+            uses: attributes,
+            wildcard: own_wildcard,
+        };
+        set.add(groups);
+        let attributes = self.merge_uses(set.uses, "ct-props-correct.4")?;
         self.schema.types[id.0].kind = TypeKind::Complex(ComplexType {
             is_abstract,
             content: content_type,
             attributes,
+            attribute_wildcard: set.wildcard,
         });
         Ok(TypeRef::Defined(id))
     }
@@ -1296,7 +1333,14 @@ impl Reader {
                     }
                 }
                 "any" => {
-                    return Err(unsupported(format!("xs:{k} is not supported yet")));
+                    let (min, max) = occurs(&c)?;
+                    let w = self.wildcard(&c, ctx, true)?;
+                    self.schema.wildcards.push(w);
+                    Particle {
+                        min,
+                        max,
+                        term: Term::Any(WildcardId(self.schema.wildcards.len() - 1)),
+                    }
                 }
                 _ => {
                     return Err(invalid(
@@ -1371,7 +1415,7 @@ impl Reader {
 
     /// The attribute uses a reference to an attribute group
     /// (`xs:attributeGroup ref`) brings in.
-    fn attribute_group_ref(&mut self, node: &NodeHandle) -> R<Vec<AttributeUse>> {
+    fn attribute_group_ref(&mut self, node: &NodeHandle) -> R<AttributeSet> {
         let Some(r) = attr(node, "ref") else {
             return Err(invalid(
                 "s4s-att-must-appear",
@@ -1385,9 +1429,9 @@ impl Reader {
     /// A named attribute group's attribute uses, built once: its own and
     /// those of the groups it refers to, at any depth. A group may refer to
     /// itself, directly or not; XSD 1.1 takes the union (§3.6.2.2).
-    fn named_attribute_group(&mut self, name: &Name) -> R<Vec<AttributeUse>> {
-        if let Some(uses) = self.built_attribute_groups.get(name) {
-            return Ok(uses.clone());
+    fn named_attribute_group(&mut self, name: &Name) -> R<AttributeSet> {
+        if let Some(set) = self.built_attribute_groups.get(name) {
+            return Ok(set.clone());
         }
         // The groups reachable from this one, in document order of
         // reference.
@@ -1416,31 +1460,29 @@ impl Reader {
             }
             stack.extend(refs.into_iter().rev());
         }
-        let mut uses = Vec::new();
+        let mut set = AttributeSet::default();
         for n in &order {
-            uses.extend(self.own_attribute_uses(n)?);
+            set.add(self.own_attribute_uses(n)?);
         }
-        let uses = self.merge_uses(uses, "ag-props-correct.2")?;
+        set.uses = self.merge_uses(set.uses, "ag-props-correct.2")?;
         self.built_attribute_groups
-            .insert(name.clone(), uses.clone());
-        Ok(uses)
+            .insert(name.clone(), set.clone());
+        Ok(set)
     }
 
     /// The attribute uses an attribute group declares itself, built once.
-    fn own_attribute_uses(&mut self, name: &Name) -> R<Vec<AttributeUse>> {
-        if let Some(uses) = self.own_attribute_uses.get(name) {
-            return Ok(uses.clone());
+    fn own_attribute_uses(&mut self, name: &Name) -> R<AttributeSet> {
+        if let Some(set) = self.own_attribute_uses.get(name) {
+            return Ok(set.clone());
         }
         let (node, ctx) = self.attribute_groups[name].clone();
-        let mut uses = Vec::new();
+        let mut set = AttributeSet::default();
         for c in content(&node) {
             let k = local_name(&c);
             match k.as_str() {
-                "attribute" => uses.extend(self.attribute_use(&c, &ctx)?),
+                "attribute" => set.uses.extend(self.attribute_use(&c, &ctx)?),
                 "attributeGroup" => {}
-                "anyAttribute" => {
-                    return Err(unsupported("xs:anyAttribute is not supported yet"));
-                }
+                "anyAttribute" => set.wildcard = Some(self.wildcard(&c, &ctx, false)?),
                 _ => {
                     return Err(invalid(
                         "s4s-elt-invalid-content",
@@ -1449,8 +1491,114 @@ impl Reader {
                 }
             }
         }
-        self.own_attribute_uses.insert(name.clone(), uses.clone());
-        Ok(uses)
+        self.own_attribute_uses.insert(name.clone(), set.clone());
+        Ok(set)
+    }
+
+    /// A wildcard (`xs:any` when `element`, else `xs:anyAttribute`).
+    fn wildcard(&self, node: &NodeHandle, ctx: &DocContext, element: bool) -> R<Wildcard> {
+        let what = if element { "xs:any" } else { "xs:anyAttribute" };
+        let bad = |a: &str, v: &str| {
+            invalid(
+                "s4s-att-invalid-value",
+                format!("'{v}' is not a valid @{a} on {what}"),
+            )
+        };
+        let token = |t: &str| -> Arc<str> {
+            match t {
+                "##targetNamespace" => Arc::clone(&ctx.target),
+                "##local" => Arc::from(""),
+                other => Arc::from(other),
+            }
+        };
+        let list = |a: &str, v: &str| -> R<Vec<Arc<str>>> {
+            let mut out: Vec<Arc<str>> = Vec::new();
+            for t in v.split_ascii_whitespace() {
+                if matches!(t, "##any" | "##other")
+                    || (t.starts_with("##") && token(t) == Arc::from(t))
+                {
+                    return Err(bad(a, v));
+                }
+                let n = token(t);
+                if !out.contains(&n) {
+                    out.push(n);
+                }
+            }
+            Ok(out)
+        };
+        let namespaces = match (attr(node, "namespace"), attr(node, "notNamespace")) {
+            (Some(_), Some(_)) => {
+                return Err(invalid(
+                    "src-wildcard.1",
+                    format!("{what} has both @namespace and @notNamespace"),
+                ));
+            }
+            (None, None) => Namespaces::Any,
+            (Some(v), None) => match collapse(&v).as_str() {
+                "##any" => Namespaces::Any,
+                "##other" => {
+                    let mut not = vec![Arc::from("")];
+                    if !ctx.target.is_empty() {
+                        not.push(Arc::clone(&ctx.target));
+                    }
+                    Namespaces::Not(not)
+                }
+                v => Namespaces::Only(list("namespace", v)?),
+            },
+            (None, Some(v)) => {
+                let l = list("notNamespace", &v)?;
+                if l.is_empty() {
+                    return Err(bad("notNamespace", &v));
+                }
+                Namespaces::Not(l)
+            }
+        };
+        let mut wildcard = Wildcard {
+            namespaces,
+            not_names: Vec::new(),
+            not_defined: false,
+            not_sibling: false,
+            process: Process::Strict,
+        };
+        if let Some(v) = attr(node, "notQName") {
+            for t in v.split_ascii_whitespace() {
+                match t {
+                    "##defined" => wildcard.not_defined = true,
+                    "##definedSibling" if element => wildcard.not_sibling = true,
+                    _ if t.starts_with("##") => return Err(bad("notQName", &v)),
+                    _ => {
+                        let mut n = qname(node, t)?;
+                        if n.0.is_empty()
+                            && self
+                                .docs
+                                .get(&node.tree().tree_id())
+                                .is_some_and(|d| d.chameleon)
+                        {
+                            n.0 = Arc::clone(&ctx.target);
+                        }
+                        if !wildcard.namespaces.allows(&n.0) {
+                            return Err(invalid(
+                                "wc-props-correct.4",
+                                format!(
+                                    "'{t}' in @notQName is in a namespace {what} does not allow"
+                                ),
+                            ));
+                        }
+                        wildcard.not_names.push(n);
+                    }
+                }
+            }
+        }
+        wildcard.process = match attr(node, "processContents")
+            .map(|v| collapse(&v))
+            .as_deref()
+        {
+            None | Some("strict") => Process::Strict,
+            Some("lax") => Process::Lax,
+            Some("skip") => Process::Skip,
+            Some(v) => return Err(bad("processContents", v)),
+        };
+        Ok(wildcard)
     }
 
     /// The union of attribute uses: one use of a declaration that several

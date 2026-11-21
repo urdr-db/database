@@ -292,6 +292,7 @@ fn eval_query(src: &str, language: Language) -> R<Seq> {
         ParseOptions {
             language,
             version: Version::V3_1,
+            ..ParseOptions::default()
         },
     )
     .map_err(|e| Fail::Error(e.code().into()))?;

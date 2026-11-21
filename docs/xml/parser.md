@@ -74,16 +74,40 @@ are safe:
 
 Each limit can be changed in `ParseOptions::limits`.
 
+## XML 1.1
+
+Documents are read as XML 1.0 by default, as XML 1.0 asks of a 1.0
+processor, even when they declare `version="1.1"`. With
+`ParseOptions::xml11` set, a document whose XML declaration says
+`version="1.1"` is read by the XML 1.1 rules (this replaces decision D12,
+which left XML 1.1 out; the maintainer chose to support it):
+
+- NEL (U+0085) and LS (U+2028) are line ends, alone or after `\r`; they
+  are normalized before the document is tokenized, so they count as
+  white space inside tags too.
+- Character references may name the C0 control characters (but not
+  NUL); the restricted characters (C0 controls, U+007F to U+0084, U+0086
+  to U+009F) cannot be written literally.
+- A prefix can be undeclared (`xmlns:p=""`); the in-memory tree records
+  it as a binding to the empty URI.
+- External entities may be XML 1.0 or 1.1 and are read by the 1.1 rules.
+
+Names are the same in both, since the fifth edition of XML 1.0 took over
+the XML 1.1 name characters. The parser does not check that a 1.1
+document is fully normalized (a "should" of XML 1.1).
+
 ## Not supported
 
-- XML 1.1 (decision D12).
 - Validation against the DTD.
 - UCS-4 and EBCDIC encodings.
 
 ## Tests
 
 - `tests/xmlconf.rs` runs the W3C XML conformance suite (xmlts20130923):
-  every XML 1.0 fifth-edition test, 1,974 in all. Not-well-formed
+  every XML 1.0 fifth-edition test, 1,974 in all, and separately, with
+  `ParseOptions::xml11`, every XML 1.1 and Namespaces 1.1 test, 266 in
+  all (their canonical form starts with the XML declaration and writes
+  C0, C1, NEL and LS characters as references). Not-well-formed
   documents must be rejected, the others accepted, and where the suite
   gives the expected output in canonical form it must match. All pass.
   `scripts/fetch-xmlconf.sh` downloads the suite (from the npm package

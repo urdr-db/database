@@ -98,6 +98,8 @@ impl AvailableDocuments for Available {
             &bytes,
             ParseOptions {
                 base_uri: Some(uri),
+                // Documents that declare XML 1.1 are read as 1.1.
+                xml11: true,
                 ..ParseOptions::default()
             },
         )

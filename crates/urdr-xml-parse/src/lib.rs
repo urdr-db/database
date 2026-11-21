@@ -19,7 +19,8 @@
 //! default); without one, a reference to an external entity is reported as
 //! [`Event::SkippedEntity`].
 //!
-//! XML 1.1 is not supported (decision D12).
+//! Documents are read as XML 1.0 unless [`ParseOptions::xml11`] is set;
+//! then one that declares `version="1.1"` is read by the XML 1.1 rules.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -288,6 +289,12 @@ pub struct ParseOptions<'r> {
     pub resolver: Option<&'r dyn EntityResolver>,
     /// The document's location, the base for its external entities.
     pub base_uri: Option<&'r str>,
+    /// Read a document that declares `version="1.1"` by the XML 1.1 rules
+    /// (line ends, character references to C0 controls, restricted
+    /// characters, namespace undeclarations). Off by default: every
+    /// document is read as XML 1.0, which is what XML 1.0 asks of a 1.0
+    /// processor.
+    pub xml11: bool,
 }
 
 impl Default for ParseOptions<'_> {
@@ -297,6 +304,7 @@ impl Default for ParseOptions<'_> {
             limits: Limits::default(),
             resolver: None,
             base_uri: None,
+            xml11: false,
         }
     }
 }
@@ -308,6 +316,7 @@ impl std::fmt::Debug for ParseOptions<'_> {
             .field("limits", &self.limits)
             .field("resolver", &self.resolver.is_some())
             .field("base_uri", &self.base_uri)
+            .field("xml11", &self.xml11)
             .finish()
     }
 }
@@ -494,12 +503,15 @@ pub(crate) fn parse_declaration(body: &str, text_decl: bool) -> Result<Declarati
 }
 
 /// Loads an external parsed entity: decodes it, removes its text
-/// declaration, checks its characters and normalizes line ends.
+/// declaration, checks its characters and normalizes line ends. In an XML
+/// 1.1 document (`xml11`) the entity may be 1.0 or 1.1 and is read by the
+/// 1.1 rules.
 pub(crate) fn load_external(
     resolver: &dyn EntityResolver,
     public_id: Option<&str>,
     system_id: &str,
     base: Option<&str>,
+    xml11: bool,
 ) -> Result<(String, String)> {
     let external = |e: std::io::Error| {
         XmlError::new(
@@ -528,7 +540,8 @@ pub(crate) fn load_external(
             .find("?>")
             .ok_or_else(|| wf("the text declaration is not closed"))?;
         let decl = parse_declaration(&body[2..end], true)?;
-        if decl.version.as_deref().is_some_and(|v| v != "1.0") {
+        let allowed = |v: &str| v == "1.0" || (xml11 && v == "1.1");
+        if decl.version.as_deref().is_some_and(|v| !allowed(v)) {
             return Err(wf(
                 "an XML 1.0 document cannot use an entity of another XML version",
             ));
@@ -542,11 +555,17 @@ pub(crate) fn load_external(
             "an entity not in UTF-8 needs an encoding declaration",
         ));
     }
-    if let Some(c) = body.chars().find(|c| !chars::is_char(*c)) {
+    if let Some(c) = body
+        .chars()
+        .find(|c| !chars::is_char(*c) || (xml11 && chars::is_restricted(*c)))
+    {
         return Err(wf(format!(
             "character U+{:04X} is not allowed",
             u32::from(c)
         )));
     }
-    Ok((chars::normalize_newlines(body).into_owned(), location))
+    Ok((
+        chars::normalize_line_ends(body, xml11).into_owned(),
+        location,
+    ))
 }

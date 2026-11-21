@@ -29,10 +29,14 @@ fn parse(args: &[Sequence], cx: &dyn Context, fragment: bool) -> XdmResult<Seque
     }
     let text = string_or_empty(&args[0])?;
     let base = cx.static_base_uri();
+    let options = ParseOptions {
+        xml11: cx.xml11(),
+        ..ParseOptions::default()
+    };
     let events = if fragment {
         fragment_events(&text)?
     } else {
-        parse_to_events(text.as_bytes(), ParseOptions::default()).map_err(|e| not_xml(&e))?
+        parse_to_events(text.as_bytes(), options).map_err(|e| not_xml(&e))?
     };
     // A fragment's document node keeps text at its top level, which a
     // whole document's does not have.

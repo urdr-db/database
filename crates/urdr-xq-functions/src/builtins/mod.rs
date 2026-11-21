@@ -85,6 +85,14 @@ pub trait Context {
         "en"
     }
 
+    /// Whether the query runs with XML 1.1 characters: C0 control
+    /// characters other than NUL are then valid in strings
+    /// (`fn:codepoints-to-string`), and `fn:parse-xml` reads XML 1.1
+    /// documents. Off by default (XML 1.0).
+    fn xml11(&self) -> bool {
+        false
+    }
+
     /// The value of the environment variable `name`, if the host makes
     /// it visible to queries (`fn:environment-variable`). By default no
     /// variable is visible, so a query cannot read the host's settings.

@@ -61,6 +61,7 @@ fn options() -> ParseOptions {
     ParseOptions {
         language: Language::XPath,
         version: Version::V3_1,
+        xml11: false,
     }
 }
 

@@ -8,7 +8,7 @@
 //! are the analyzer's job.
 
 use crate::ast::*;
-use crate::chars::{is_name_char, is_name_start};
+use crate::chars::{eol, is_name_char, is_name_start};
 use crate::error::SyntaxError;
 use crate::lexer::{Language, Lexer, Mode};
 use crate::span::Span;
@@ -22,6 +22,9 @@ pub struct ParseOptions {
     pub language: Language,
     /// The language version to accept when the query does not declare one.
     pub version: Version,
+    /// Follow XML 1.1 rather than XML 1.0 for end-of-line handling and
+    /// character references (the XML version of the static context).
+    pub xml11: bool,
 }
 
 impl Default for ParseOptions {
@@ -29,6 +32,7 @@ impl Default for ParseOptions {
         Self {
             language: Language::XQuery,
             version: Version::V3_1,
+            xml11: false,
         }
     }
 }
@@ -57,9 +61,10 @@ pub const OPERATOR_CHAIN_COST: u32 = 4;
 /// Parses a whole XQuery module, or an XPath expression wrapped in a module with no prolog.
 pub fn parse(src: &str, options: ParseOptions) -> Result<Module, SyntaxError> {
     let mut p = Parser {
-        lx: Lexer::new(src, options.language),
+        lx: Lexer::new(src, options.language).with_xml11(options.xml11),
         src,
         xquery: options.language == Language::XQuery,
+        xml11: options.xml11,
         depth: 0,
     };
     p.module()
@@ -141,6 +146,7 @@ struct Parser<'s> {
     lx: Lexer<'s>,
     src: &'s str,
     xquery: bool,
+    xml11: bool,
     depth: u32,
 }
 
@@ -163,13 +169,14 @@ impl<'s> Parser<'s> {
                 "the range is outside the source",
             ));
         }
-        let mut lx = Lexer::new(text, options.language);
+        let mut lx = Lexer::new(text, options.language).with_xml11(options.xml11);
         lx.reset(range.start);
         Ok(Parser {
             lx,
             src: text,
             xquery: options.language == Language::XQuery,
             depth: 0,
+            xml11: options.xml11,
         })
     }
 
@@ -364,7 +371,7 @@ impl<'s> Parser<'s> {
                 let close = text.find('}').unwrap_or(text.len());
                 let raw = text.get(2..close).unwrap_or("");
                 let uri = if self.xquery {
-                    resolve_refs(raw, t.span)?
+                    resolve_refs(raw, t.span, self.xml11)?
                 } else {
                     raw.to_string()
                 };
@@ -403,9 +410,16 @@ impl<'s> Parser<'s> {
         let text = self.text(t);
         let quote = text.chars().next().unwrap_or('"');
         let inner = text.get(1..text.len().saturating_sub(1)).unwrap_or("");
+        // XQuery normalizes line ends as XML does; XPath leaves that to
+        // its host language.
+        let inner = if self.xquery {
+            eol(inner, self.xml11)
+        } else {
+            inner.into()
+        };
         let doubled: String = inner.replace(&format!("{quote}{quote}"), &quote.to_string());
         if self.xquery {
-            resolve_refs(&doubled, t.span)
+            resolve_refs(&doubled, t.span, self.xml11)
         } else {
             Ok(doubled)
         }
@@ -1937,7 +1951,7 @@ impl<'s> Parser<'s> {
             K::UriWildcard => {
                 let raw = text.get(2..text.len().saturating_sub(2)).unwrap_or("");
                 let uri = if self.xquery {
-                    resolve_refs(raw, t.span)?
+                    resolve_refs(raw, t.span, self.xml11)?
                 } else {
                     raw.to_string()
                 };
@@ -2277,7 +2291,8 @@ impl<'s> Parser<'s> {
             let t = self.bump_in(Mode::StringConstructor)?;
             match t.kind {
                 K::Chars => {
-                    let text = self.text(t);
+                    let text = eol(self.text(t), self.xml11);
+                    let text = &*text;
                     if let Some(StringPart::Text(prev)) = parts.last_mut() {
                         prev.push_str(text);
                     } else {
@@ -2308,7 +2323,10 @@ impl<'s> Parser<'s> {
     fn dir_comment(&self, t: Token) -> Expr {
         let text = self.text(t);
         let inner = text.get(4..text.len().saturating_sub(3)).unwrap_or("");
-        Expr::new(ExprKind::DirComment(inner.to_string()), t.span)
+        Expr::new(
+            ExprKind::DirComment(eol(inner, self.xml11).into_owned()),
+            t.span,
+        )
     }
 
     fn dir_pi(&self, t: Token) -> Expr {
@@ -2319,7 +2337,8 @@ impl<'s> Parser<'s> {
         Expr::new(
             ExprKind::DirPi {
                 target: target.to_string(),
-                content: rest.trim_start_matches([' ', '\t', '\r', '\n']).to_string(),
+                content: eol(rest.trim_start_matches([' ', '\t', '\r', '\n']), self.xml11)
+                    .into_owned(),
             },
             t.span,
         )
@@ -2400,12 +2419,16 @@ impl<'s> Parser<'s> {
             let t = self.bump_in(Mode::AttrValue(quote))?;
             match t.kind {
                 K::AttrQuote => return Ok(parts),
-                K::Chars => push_text(&mut parts, self.text(t)),
+                K::Chars => push_text(&mut parts, &eol(self.text(t), self.xml11)),
                 K::EscapedQuote => push_text(&mut parts, &quote.to_string()),
                 K::EscapedLBrace => push_text(&mut parts, "{"),
                 K::EscapedRBrace => push_text(&mut parts, "}"),
                 K::EntityRef | K::CharRef => {
-                    parts.push(DirAttrPart::Ref(resolve_refs(self.text(t), t.span)?));
+                    parts.push(DirAttrPart::Ref(resolve_refs(
+                        self.text(t),
+                        t.span,
+                        self.xml11,
+                    )?));
                 }
                 K::LBrace => parts.push(DirAttrPart::Enclosed(self.enclosed_rest()?)),
                 _ => return Err(self.unexpected(t, "attribute value content")),
@@ -2425,16 +2448,20 @@ impl<'s> Parser<'s> {
         loop {
             let t = self.bump_in(Mode::ElementContent)?;
             match t.kind {
-                K::Chars => push_text(&mut content, self.text(t)),
+                K::Chars => push_text(&mut content, &eol(self.text(t), self.xml11)),
                 K::EscapedLBrace => push_text(&mut content, "{"),
                 K::EscapedRBrace => push_text(&mut content, "}"),
                 K::EntityRef | K::CharRef => {
-                    content.push(DirContent::Ref(resolve_refs(self.text(t), t.span)?));
+                    content.push(DirContent::Ref(resolve_refs(
+                        self.text(t),
+                        t.span,
+                        self.xml11,
+                    )?));
                 }
                 K::CData => {
                     let text = self.text(t);
                     let inner = text.get(9..text.len().saturating_sub(3)).unwrap_or("");
-                    content.push(DirContent::CData(inner.to_string()));
+                    content.push(DirContent::CData(eol(inner, self.xml11).into_owned()));
                 }
                 K::LBrace => content.push(DirContent::Enclosed(self.enclosed_rest()?)),
                 K::StartTagOpen => {
@@ -2714,7 +2741,7 @@ fn check_function_name(name: &Name) -> PResult<()> {
 }
 
 /// Resolves predefined entity and character references in `text`.
-fn resolve_refs(text: &str, span: Span) -> PResult<String> {
+fn resolve_refs(text: &str, span: Span, xml11: bool) -> PResult<String> {
     if !text.contains('&') {
         return Ok(text.to_string());
     }
@@ -2768,7 +2795,7 @@ fn resolve_refs(text: &str, span: Span) -> PResult<String> {
                 };
                 match code
                     .and_then(char::from_u32)
-                    .filter(|c| crate::chars::is_xml_char(*c))
+                    .filter(|c| crate::chars::is_referable_char(*c, xml11))
                 {
                     Some(c) => c,
                     None => {
