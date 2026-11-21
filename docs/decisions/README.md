@@ -25,7 +25,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`fulltext-default-inline`](fulltext-default-inline.md) | 2026-11-20 | Full-text indexes start with TEI elements that sit inside words as inline, in the TEI namespace or none |
 | [`fulltext-functions`](fulltext-functions.md) | 2026-11-21 | Queries search full text with `ft:search`, `ft:score` and `ft:snippet` in `urn:urdr:ft` and a search-box syntax, searching the nodes directly when no index covers them |
 | [`fulltext-inline-elements`](fulltext-inline-elements.md) | 2026-11-20 | Words break at every element in full-text units, except listed inline elements |
-| [`fulltext-shared-records`](fulltext-shared-records.md) | 2026-11-20 | Full-text postings are packed into records shared by many documents before compaction |
+| [`fulltext-shared-records`](fulltext-shared-records.md) | 2026-11-20 | Full-text postings are packed into records shared by many documents before compaction, and at once when an index is built over stored documents |
 | [`fulltext-stop-words`](fulltext-stop-words.md) | 2026-11-20 | The full-text index keeps stop words; searches ignore them when ranking |
 | [`implicit-timezone`](implicit-timezone.md) | 2026-11-20 | Queries take UTC as the implicit timezone, configurable per server and query |
 | [`medieval-latin-rules`](medieval-latin-rules.md) | 2026-11-20 | Medieval Latin spelling rules are on for Latin text by default, switchable per collection |

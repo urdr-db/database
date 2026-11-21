@@ -2655,11 +2655,14 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "unicode-segmentation",
+ "urdr-bufmgr",
  "urdr-collation",
  "urdr-index",
  "urdr-io",
  "urdr-nodestore",
+ "urdr-sim",
  "urdr-txn",
+ "urdr-wal",
  "urdr-xdm",
  "urdr-xml-parse",
 ]

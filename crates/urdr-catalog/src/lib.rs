@@ -25,7 +25,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use urdr_bufmgr::btree::BTree;
-use urdr_fulltext::{FullTextDef, FullTextHandle, FullTextIndex};
+use urdr_fulltext::{BUILD_MEMORY, FullTextDef, FullTextHandle, FullTextIndex};
 use urdr_index::{
     IndexError, KeyEvaluator, PathIndex, REBUILD_MEMORY, RangeIndex, RangeIndexDef,
     RangeIndexHandle, SimpleKeyEvaluator, ValueIndex,
@@ -544,14 +544,18 @@ impl<F: Fs + Clone> Catalog<F> {
     ) -> Result<()> {
         let h = self.fulltext_handle(index)?;
         let s = txn.snapshot().clone();
-        for d in self.documents(&s, &coll.name).await? {
-            if d.kind != DocumentKind::Xml {
-                continue;
-            }
+        // In ID order, as a build takes them, so the postings go straight
+        // into packed records.
+        let mut docs = self.documents(&s, &coll.name).await?;
+        docs.retain(|d| d.kind == DocumentKind::Xml);
+        docs.sort_unstable_by_key(|d| d.id);
+        let mut build = self.fulltext.build(&h, BUILD_MEMORY);
+        for d in docs {
             if let Some(doc) = self.nodes.read(&s, d.id).await? {
-                self.fulltext.add(txn, &h, &self.paths, &doc).await?;
+                build.add(txn, &self.paths, &doc).await?;
             }
         }
+        build.finish(txn).await?;
         Ok(())
     }
 
