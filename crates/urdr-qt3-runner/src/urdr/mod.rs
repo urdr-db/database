@@ -53,6 +53,9 @@ pub const FEATURES: &[&str] = &[
     "fn-load-xquery-module",
 ];
 
+/// The static typing feature, which tests may run with or without.
+const STATIC_TYPING: &str = "staticTyping";
+
 /// How long one test query may run.
 const TIME_LIMIT: Duration = Duration::from_secs(10);
 
@@ -519,6 +522,20 @@ impl UrdrProcessor {
                 .collect(),
         );
         let (plan, outputs) = Self::compile(&request.query, &sc, &modules)?;
+        // A test that needs the static typing feature runs with it.
+        let static_typing = request
+            .test_set
+            .dependencies
+            .iter()
+            .chain(&request.test_case.dependencies)
+            .any(|d| {
+                d.kind == "feature"
+                    && d.satisfied
+                    && d.value.split_whitespace().any(|v| v == STATIC_TYPING)
+            });
+        if static_typing {
+            urdr_xq_plan::check_static_types(&plan).map_err(plan_error)?;
+        }
         dc.modules = Some(Arc::new(modules));
         let dir = request.test_set.file.parent().unwrap_or(Path::new("."));
         let params = self.output_params(&outputs, dir);
@@ -776,6 +793,10 @@ impl Processor for UrdrProcessor {
             "unicode-version" => value == urdr_collation::UNICODE_VERSION,
             _ => true,
         }
+    }
+
+    fn switchable(&self, kind: &str, value: &str) -> bool {
+        kind == "feature" && value == STATIC_TYPING
     }
 
     fn execute(&mut self, request: &TestRequest<'_>) -> Execution {
