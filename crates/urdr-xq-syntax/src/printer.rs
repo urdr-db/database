@@ -116,6 +116,12 @@ impl Printer {
             match c {
                 '"' => self.w("\"\""),
                 '&' if self.xquery => self.w("&amp;"),
+                // XQuery normalizes line ends in string literals, so a
+                // line-end character that survived (from a reference) is
+                // written as one again.
+                '\r' | '\u{85}' | '\u{2028}' if self.xquery => {
+                    self.w(&format!("&#x{:X};", u32::from(c)));
+                }
                 _ => self.out.push(c),
             }
         }
@@ -850,6 +856,9 @@ impl Printer {
                                 '}' => self.w("}}"),
                                 '<' => self.w("&lt;"),
                                 '&' => self.w("&amp;"),
+                                '\r' | '\u{85}' | '\u{2028}' => {
+                                    self.w(&format!("&#x{:X};", u32::from(c)));
+                                }
                                 _ => self.out.push(c),
                             }
                         }
@@ -874,6 +883,9 @@ impl Printer {
                             '}' => self.w("}}"),
                             '<' => self.w("&lt;"),
                             '&' => self.w("&amp;"),
+                            '\r' | '\u{85}' | '\u{2028}' => {
+                                self.w(&format!("&#x{:X};", u32::from(c)));
+                            }
                             _ => self.out.push(c),
                         }
                     }
