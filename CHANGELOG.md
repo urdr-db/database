@@ -6,6 +6,22 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 ## 0.1.1
 
+- `clients/studio`: Studio no longer saves passwords in the browser's local storage, where they were plain text, and deletes any that 0.1.0 saved. The browser's password manager can remember them instead (ST-03).
+- `clients/studio`: the login shows the name instead of the logo, a new tagline and the languages it speaks; "Server label" says what the optional name is; every saved server has one of six colours, shown in the saved list, the title bar and the status line; the saved list shows the three most recent with "Show more". The title bar puts Urðr and the address on the left and the user on the right, the logo no longer disconnects, selected text, rows and tree nodes are clearly visible, and the document table's header sits flush (ST-03).
+- `urdr-xml-serialize`: the direct XML-to-JSON mapping of decision `xml-to-json`. With the new `json-nodes` parameter set to `direct`, the JSON method writes elements and documents as plain JSON objects (`{"entry": {"@num": "1", "lemma": "dům"}}`), with repeated elements as arrays and mixed content as `#text` and `#content`, instead of a string of their XML. `json-arrays` names elements that are always arrays (P1-07).
+- `urdr-engine`, `urdr-server`, `urdr-http-api`: JSON results, in Studio, the shell, the clients and `POST /v1/query`, now give elements and documents as plain JSON. Ask for the old string of XML with `?json=w3c`, the request parameter `Q{urn:urdr:serialization}json-nodes` set to `w3c`, or by setting `json-node-output-method`; `?arrays=` and `json-arrays` make chosen elements always arrays (P1-07).
+- `docs`: decision `entry-size-limit`: one B+tree entry stays limited to
+  about 1 KB, and every index cuts its entries to fit, instead of storage
+  taking larger entries on overflow pages.
+- `urdr-index`: rebuild the value index on several threads (decision
+  `parallel-builds`). Helper threads decode each document, find its nodes'
+  paths in a copy of the path summary (`PathIndex::table`, `PathTable`) and
+  compute its entries, which go to the sort in document order a fixed number
+  of documents later; the sort sorts each buffer on several threads. The disk
+  sees the same operations whatever the number of threads.
+  `ValueRebuild::add` takes a `BuildDoc` (a decoded document, or one as
+  stored with its name table), and `urdr_index::pipeline::Pipeline` offers
+  the scheme to other builds (performance lane after P1-33).
 - CI: the release button asks which parts to build and publish (Docker image with Studio, Studio zip, binaries, npm package) instead of offering fixed `image` and `full` modes; macOS and Windows run only when the binaries are asked for (`docs/releasing.md`).
 - `docs`: the user guide's examples use a made-up `library` database instead of real dictionary data, and `maintaining.md` makes that a rule for every page.
 - `urdr-xslt`: read XSLT 3.0 stylesheets: modules with `use-when`, static
