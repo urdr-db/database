@@ -83,6 +83,7 @@ The mark is the World tree: Algiz above, its mirror below as roots, and a copper
 - **Right-click** opens the menu of what is under the pointer, listing only the actions the user may take on it; Delete is an ordinary item that opens Studio's confirmation dialog. The last item, "Open browser menu", lets the next right-click through to the browser's own menu, as Shift+right-click always does.
 - **Panels resize** by dragging the gap between them: the explorer's width (the same on every page), the editor's height above the results, the preview's width. A double-click puts a panel back; the sizes are kept in the browser. The rail does not resize.
 - **Scrollbars** are thin, in the `strong` colour on a clear track.
+- **The plan** is a tree of steps on rounded `line` fills with no border, joined by hairline guides, each step folding what is under it. A dot and the operator's name take the colour of what the step does: reads documents (`ok`), uses an index (`fn`), filters (copper), builds the result (`kw`); literals and variables stay muted. The legend is pinned under the plan, and "Show as text" shows the server's own text.
 
 ## Layout
 
