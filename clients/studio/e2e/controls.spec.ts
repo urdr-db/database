@@ -64,6 +64,7 @@ test("a document's right-click menu lists its actions, and Delete asks first", a
     "Query this document",
     "Use as query context",
     "Bind to $doc in a new query",
+    "Edit as XML",
     /^Copy path/,
     "Download",
     "Delete…",
