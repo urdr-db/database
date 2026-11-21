@@ -77,7 +77,7 @@ Urdr's lines on these charts come from CI's QT3 job after each merge ("Urdr XQ31
 ## Running it
 
 ```sh
-cargo build --release -p urdr-server --bin urdr -p urdr-compare
+cargo build --release -p urdr-server --bin urdr -p urdr-compare --bin urdr-compare
 scripts/compare.sh 100MB target/compare --out target/compare/results.json
 ```
 

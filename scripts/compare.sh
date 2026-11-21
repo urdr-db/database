@@ -9,7 +9,7 @@
 # Needs Java 17 or later (BaseX), Docker (eXist-db, MySQL), curl, and a release
 # build of urdr and urdr-compare:
 #
-#   cargo build --release -p urdr-server --bin urdr -p urdr-compare
+#   cargo build --release -p urdr-server --bin urdr -p urdr-compare --bin urdr-compare
 #
 # Every server gets a fresh data folder under <work-dir>/servers, which is
 # removed first. The generated corpus is kept in <work-dir> and reused.
@@ -43,7 +43,7 @@ jar="$work/basex-$BASEX_VERSION.jar"
 
 for bin in "$urdr" "$compare"; do
   if [ ! -x "$bin" ]; then
-    echo "missing $bin; run: cargo build --release -p urdr-server --bin urdr -p urdr-compare" >&2
+    echo "missing $bin; run: cargo build --release -p urdr-server --bin urdr -p urdr-compare --bin urdr-compare" >&2
     exit 2
   fi
 done
