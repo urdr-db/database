@@ -4,6 +4,49 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.1.1
+
+- CI: the release button asks which parts to build and publish (Docker image with Studio, Studio zip, binaries, npm package) instead of offering fixed `image` and `full` modes; macOS and Windows run only when the binaries are asked for (`docs/releasing.md`).
+- `docs`: the user guide's examples use a made-up `library` database instead of real dictionary data, and `maintaining.md` makes that a rule for every page.
+- `urdr-xslt`: read XSLT 3.0 stylesheets: modules with `use-when`, static
+  parameters and variables, shadow attributes, includes and imports with
+  precedence, forwards- and backwards-compatible modes, and static errors
+  with W3C codes for every element, attribute, expression, pattern and
+  attribute value template (X-01, decision `xslt-shared-engine`).
+- `urdr-qt3-runner`: the `urdr-xslt30` runner compiles each test's
+  stylesheet with `urdr-xslt` and passes tests that expect static errors
+  (X-01).
+- `urdr-xq-syntax`: `parse_expr_in` and `parse_sequence_type_in` parse a
+  range of a larger text, so spans point into it (X-01).
+- `urdr-xml-parse`: `Parser::position` gives the byte offset reached (X-01).
+- `urdr-xslt`: check stylesheets across declarations: duplicate variables,
+  templates, functions and character maps; calls to undeclared templates
+  and parameters; undeclared or circular attribute sets and character
+  maps; conflicting `xsl:mode`, `xsl:output` and `xsl:decimal-format`
+  declarations; declared modes in packages; `xsl:break` and
+  `xsl:next-iteration` placement; reserved namespaces; and the lexical
+  form of names, modes and fixed attribute values (X-01).
+- `urdr-qt3-runner`: run the W3C XSLT 3.0 test suite: `scripts/fetch-xslt30.sh`, a
+  catalog reader, grading and reports, and the `urdr-xslt30` binary (X-00). See
+  `docs/testing/xslt30.md`.
+- `urdr-nodestore`: read a document's chunks as stored with
+  `NodeStore::read_encoded`, and decompress and decode them on any thread
+  with `EncodedDocument::decode`, given the names from
+  `NodeStore::name_table`, so index builds can decode documents on several
+  threads (decision `parallel-builds`; performance lane after P1-33).
+- `urdr-index`: storing a document no longer fails with "record of … bytes
+  exceeds the limit of 987" (`urdr:STOR0001`) when it holds several long
+  values that start the same, or very deep nodes: value and path index
+  lists now close before an entry would pass the B+tree's limit.
+  Performance lane after P1-33.
+- `urdr-xq-plan`: `check_static_types` applies the optional static typing feature to a plan: it infers static types and raises `XPTY0004` and `XPST0005` pessimistically. (P1-05)
+- `urdr-qt3-runner`: tests that need the `staticTyping` feature run with it, and tests that need it absent run without it. (P1-05)
+- `urdr-xml-parse`: `ParseOptions::xml11` reads documents that declare XML 1.1 by the 1.1 rules: NEL and LS line ends, character references to C0 controls, restricted characters, namespace undeclarations. All 266 XML 1.1 tests of the W3C XML conformance suite pass. (P1-05)
+- `urdr-xq-syntax`, `urdr-xq-analyze`: `ParseOptions::xml11` and `StaticContext::xml11` apply the XML 1.1 rules to query text (line ends, C0 character references) and allow namespace undeclarations in direct constructors. (P1-05)
+- `urdr-xq-exec`, `urdr-xq-functions`: `DynamicContext::xml11` lets `fn:codepoints-to-string` produce C0 controls and `fn:parse-xml` read XML 1.1 documents. (P1-05)
+- `urdr-qt3-runner`: tests that need XML 1.1 run with it. (P1-05)
+
+
 ## 0.1.0
 
 - `urdr-xml-validate`: wildcards (`xs:any`, `xs:anyAttribute`) with
