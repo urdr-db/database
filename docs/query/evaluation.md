@@ -178,10 +178,14 @@ of zero bytes in the first four (UTF-32 or UTF-16, big or little endian),
 otherwise UTF-8. Bytes that are not valid in that encoding raise
 `FOUT1200`.
 
-Relative URIs given to these functions and to `fn:doc` resolve against the
-static base URI, which the host passes to `lower_with_base` and
+Relative URIs given to these functions, to `fn:doc` and to
+`fn:collection` resolve against the static base URI (a collection URI that
+cannot be resolved raises `FODC0004`), which the host passes to `lower_with_base` and
 `declare base-uri` may change; the plan keeps it in its `Program` root.
-Without one they reach the host as written. `fn:static-base-uri()` is
+Without one they reach the host as written. A collection may hold any
+items, not only documents: `fn:collection` asks
+`AvailableDocuments::collection_items`, which by default returns the nodes
+`collection` returns. `fn:static-base-uri()` is
 folded while lowering, and `fn:resolve-uri($r)` gets the static base URI
 as its second argument (`FONS0005` without one). A `$relative` or
 `$base` that is not a valid URI (a bad `%` escape, or a colon in the first
@@ -948,4 +952,7 @@ code points until collations land (P1-06).
 Errors carry W3C codes and the source span of the expression that raised
 them (`XPDY0002` absent context item, `XPTY0019` and `XPTY0020` for
 non-nodes in paths, `XPTY0004` for incomparable values, `FORG0006` for
-an undefined effective boolean value, and so on).
+an undefined effective boolean value, and so on). A last path step that
+returns both nodes and other items raises `XPTY0018`, unless the path is
+itself the left side of another `/`: then it raises `XPTY0019`, the error
+that `/` would raise for those items anyway.

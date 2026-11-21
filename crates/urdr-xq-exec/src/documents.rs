@@ -29,24 +29,29 @@ fn run(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>>
         Some(arg) => uri_argument(arg, span)?,
         None => None,
     };
-    // A relative URI resolves against the static base URI, if any.
+    // A relative URI resolves against the static base URI, if any, for
+    // documents and collections alike (F&O 3.1, sections 14.6.1 and
+    // 14.6.6).
     let uri = match uri {
-        Some(u) if matches!(local, "doc" | "doc-available") => {
-            match crate::resources::resolve(&u, cx) {
-                Ok(r) => Some(r),
-                Err(_) if local == "doc-available" => {
-                    return Ok(vec![Item::Atomic(AtomicValue::boolean(false))]);
-                }
-                Err(why) => {
-                    return Err(DynamicError::w3c(
-                        "FODC0005",
-                        format!("'{u}' is not a valid document URI: {why}"),
-                        span,
-                    ));
-                }
+        Some(u) => match crate::resources::resolve(&u, cx) {
+            Ok(r) => Some(r),
+            Err(_) if local == "doc-available" => {
+                return Ok(vec![Item::Atomic(AtomicValue::boolean(false))]);
             }
-        }
-        u => u,
+            Err(why) => {
+                let (code, what) = if matches!(local, "doc" | "doc-available") {
+                    ("FODC0005", "document")
+                } else {
+                    ("FODC0004", "collection")
+                };
+                return Err(DynamicError::w3c(
+                    code,
+                    format!("'{u}' is not a valid {what} URI: {why}"),
+                    span,
+                ));
+            }
+        },
+        None => None,
     };
     let with_span = |mut e: DynamicError| {
         e.span = span;
@@ -68,8 +73,7 @@ fn run(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>>
         },
         "collection" => {
             let d = documents.ok_or_else(|| unavailable(&what(uri.as_deref()), span))?;
-            let nodes = d.collection(uri.as_deref()).map_err(with_span)?;
-            Ok(nodes.into_iter().map(Item::Node).collect())
+            d.collection_items(uri.as_deref()).map_err(with_span)
         }
         _ => {
             let d = documents.ok_or_else(|| unavailable(&what(uri.as_deref()), span))?;
