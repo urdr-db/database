@@ -4,7 +4,7 @@ use std::io::Write;
 
 use urdr_client::{ClientError, Grant, Holder, Privilege, v1};
 
-use crate::{Next, Shell, output_method};
+use crate::{Next, Shell, output_method, output_method_name};
 
 /// Every command, with its arguments and what it does, for `\help` and
 /// completion.
@@ -18,7 +18,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "format",
-        "[xml | json | adaptive | text]",
+        "[auto | xml | json | adaptive | text | html | xhtml]",
         "set or show the output method",
     ),
     (
@@ -156,7 +156,7 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         },
         ("context", ["off"]) => s.context = None,
         ("context", [db, path]) => s.context = Some(((*db).into(), (*path).into())),
-        ("format", []) => writeln!(out, "{}", s.method.as_str_name())?,
+        ("format", []) => writeln!(out, "{}", output_method_name(s.method))?,
         ("format", [f]) => {
             s.method = output_method(f).ok_or_else(|| usage("format"))?;
         }
@@ -306,6 +306,14 @@ fn new_password(user: &str) -> Result<String, ClientError> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn formats() {
+        assert_eq!(output_method("auto"), Some(v1::OutputMethod::Unspecified));
+        assert_eq!(output_method("xhtml"), Some(v1::OutputMethod::Xhtml));
+        assert_eq!(output_method("yaml"), None);
+        assert_eq!(output_method_name(v1::OutputMethod::Json), "json");
+    }
 
     #[test]
     fn grant_arguments() {

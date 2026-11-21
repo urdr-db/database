@@ -76,9 +76,10 @@ pub struct ShellArgs {
     /// Run the statements in this file and exit.
     #[arg(long, short = 'f')]
     pub file: Option<PathBuf>,
-    /// Output method: xml, json, adaptive or text.
-    #[arg(long, default_value = "xml")]
-    pub format: String,
+    /// Output method: xml, json, adaptive, text, html or xhtml. Without
+    /// it, each query's own `declare option output:method` applies, or xml.
+    #[arg(long)]
+    pub format: Option<String>,
     /// Print results exactly as the server sends them, without indenting.
     #[arg(long)]
     pub raw: bool,
@@ -148,12 +149,18 @@ impl Shell {
             let text = item.text();
             let shown = if self.settings.raw {
                 text
-            } else if self.settings.method == v1::OutputMethod::Json {
-                pretty::json(&text)
-            } else if is_node(item.kind) {
-                pretty::xml(&text)
             } else {
-                text
+                match self.settings.method {
+                    v1::OutputMethod::Json => pretty::json(&text),
+                    // The query may have declared its own method: indent
+                    // what looks like JSON or XML, as written.
+                    v1::OutputMethod::Unspecified if text.starts_with(['{', '[']) => {
+                        pretty::json(&text)
+                    }
+                    v1::OutputMethod::Unspecified if !text.starts_with('<') => text,
+                    _ if is_node(item.kind) => pretty::xml(&text),
+                    _ => text,
+                }
             };
             writeln!(out, "{shown}")?;
         }
@@ -175,14 +182,32 @@ fn is_node(kind: v1::ItemKind) -> bool {
     matches!(kind, v1::ItemKind::Document | v1::ItemKind::Element)
 }
 
+/// The output method named `name`; `auto` leaves it unspecified, so each
+/// query's own declaration applies (decision `output-precedence`).
 pub(crate) fn output_method(name: &str) -> Option<v1::OutputMethod> {
     Some(match name {
+        "auto" => v1::OutputMethod::Unspecified,
         "xml" => v1::OutputMethod::Xml,
         "json" => v1::OutputMethod::Json,
         "adaptive" => v1::OutputMethod::Adaptive,
         "text" => v1::OutputMethod::Text,
+        "html" => v1::OutputMethod::Html,
+        "xhtml" => v1::OutputMethod::Xhtml,
         _ => return None,
     })
+}
+
+/// The name `\format` shows for a method.
+pub(crate) fn output_method_name(method: v1::OutputMethod) -> &'static str {
+    match method {
+        v1::OutputMethod::Unspecified => "auto (the query's own, or xml)",
+        v1::OutputMethod::Xml => "xml",
+        v1::OutputMethod::Json => "json",
+        v1::OutputMethod::Adaptive => "adaptive",
+        v1::OutputMethod::Text => "text",
+        v1::OutputMethod::Html => "html",
+        v1::OutputMethod::Xhtml => "xhtml",
+    }
 }
 
 /// Runs `urdr shell`; returns the process exit code: 0 on success, 1 if a
@@ -198,12 +223,14 @@ pub fn main(args: &ShellArgs) -> i32 {
 }
 
 fn start(args: &ShellArgs) -> Result<i32, ClientError> {
-    let method = output_method(&args.format).ok_or_else(|| {
-        ClientError::Config(format!(
-            "unknown format {:?}; use xml, json, adaptive or text",
-            args.format
-        ))
-    })?;
+    let method = match &args.format {
+        None => v1::OutputMethod::Unspecified,
+        Some(f) => output_method(f).ok_or_else(|| {
+            ClientError::Config(format!(
+                "unknown format {f:?}; use auto, xml, json, adaptive, text, html or xhtml"
+            ))
+        })?,
+    };
     let one_shot =
         !args.command.is_empty() || args.file.is_some() || !std::io::stdin().is_terminal();
     let (runtime, client) = args.connect.connect("urdr-shell")?;
