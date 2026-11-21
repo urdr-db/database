@@ -284,6 +284,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     origins: settings.origins.clone(),
                     studio,
                 },
+                log: Default::default(),
             };
             // Queries run on the runtime's blocking threads. Their default
             // 2 MiB stack fits the deepest query the parser accepts only

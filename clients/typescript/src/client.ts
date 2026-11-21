@@ -321,6 +321,87 @@ function backupFromWire(b: v1.BackupInfo): BackupInfo {
   };
 }
 
+/** How a request in the server log ended. */
+export type ServerLogOutcome = "ok" | "error" | "cancelled" | "disconnected";
+
+/** One login attempt or request in the server log (decision `server-log`). */
+export interface ServerLogEntry {
+  /** Increases by one with each entry, from 1 when the server starts. */
+  id: number;
+  /** When the request arrived. */
+  started: Date;
+  /** The session's id; empty for a login that failed. */
+  session: string;
+  /** The logged-in user; for a login, the name given. */
+  user: string;
+  /** The client's IP address; empty if unknown. */
+  address: string;
+  /** The request, as its message is named: `Execute`, `StoreDocument`;
+   * `Login` for a login. */
+  request: string;
+  database: string;
+  path: string;
+  /** What else it named, in words: a user, a role, an index, a privilege. */
+  detail: string;
+  /** A query's text, at most its first 4096 bytes. */
+  query: string;
+  explain: boolean;
+  outcome: ServerLogOutcome;
+  /** Time from arrival to its last frame, in milliseconds. */
+  ms: number;
+  /** Items a query returned. */
+  items: number;
+  /** The error code, such as `urdr:PERM0001`, when `outcome` is "error". */
+  code?: string;
+  /** The error's message. */
+  error?: string;
+}
+
+/** Entries of the server log, and the id of the newest one the server has. */
+export interface ServerLog {
+  entries: ServerLogEntry[];
+  /** Lower than the `after` asked for once the server has restarted. */
+  lastId: number;
+}
+
+const OUTCOMES: Record<number, ServerLogOutcome> = {
+  [v1.ServerLogOutcome.OK]: "ok",
+  [v1.ServerLogOutcome.ERROR]: "error",
+  [v1.ServerLogOutcome.CANCELLED]: "cancelled",
+  [v1.ServerLogOutcome.DISCONNECTED]: "disconnected",
+};
+
+/** `CREATE_DATABASE` as `CreateDatabase`; a login as `Login`. */
+function requestName(type: v1.FrameType): string {
+  if (type === v1.FrameType.AUTH_START) return "Login";
+  const name = v1.FrameType[type] ?? String(type);
+  return name
+    .toLowerCase()
+    .split("_")
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join("");
+}
+
+function logEntryFromWire(e: v1.ServerLogEntry): ServerLogEntry {
+  return {
+    id: Number(e.id),
+    started: new Date(Number(e.startedUnixMillis)),
+    session: e.session,
+    user: e.user,
+    address: e.address,
+    request: requestName(e.request),
+    database: e.database,
+    path: e.path,
+    detail: e.detail,
+    query: e.query,
+    explain: e.explain,
+    outcome: OUTCOMES[e.outcome] ?? "error",
+    ms: Number(e.elapsedMicros) / 1000,
+    items: Number(e.items),
+    ...(e.error ? { code: `${e.error.prefix}:${e.error.localName}`, error: e.error.message } : {}),
+  };
+}
+
 export type StoreMode = "create" | "replace" | "upsert";
 
 const STORE_MODE: Record<StoreMode, v1.StoreMode> = {
@@ -929,6 +1010,39 @@ export class Client {
   /** Deletes backup `id` of `database`. Needs `manage-users`. */
   deleteBackup(database: string, id: string): Promise<void> {
     return this.resource(v1.FrameType.DELETE_BACKUP, { database, id });
+  }
+
+  /**
+   * The server log's entries newer than `after`: at most `limit` of them
+   * (0: every entry the server keeps), the newest, in id order. Reading the
+   * log is not itself logged, so a client may poll with `after` set to the
+   * last id it has; when `lastId` comes back lower than `after`, the server
+   * has restarted and the client asks again from 0. Needs `manage-users`.
+   */
+  readServerLog(after = 0, limit = 0): Promise<ServerLog> {
+    return new Promise((resolve, reject) => {
+      const entries: ServerLogEntry[] = [];
+      let lastId = 0;
+      this.request(
+        v1.FrameType.READ_SERVER_LOG,
+        { after: BigInt(after), limit },
+        {
+          onFrame: (f) => {
+            if (f.type === v1.FrameType.SERVER_LOG) {
+              entries.push(...f.message.entries.map(logEntryFromWire));
+              lastId = Number(f.message.lastId);
+              return false;
+            }
+            if (f.type === v1.FrameType.RESOURCE_DONE) {
+              resolve({ entries, lastId });
+              return true;
+            }
+            return false;
+          },
+          onError: reject,
+        },
+      );
+    });
   }
 
   /** Fetches a document and decodes it as UTF-8. */

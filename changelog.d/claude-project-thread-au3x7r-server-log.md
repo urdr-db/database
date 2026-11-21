@@ -1,0 +1,3 @@
+- `urdr-server`: keep the newest 10,000 logins and requests of Ratatoskr sessions in memory: who, from where, what, how long and how it ended, never document data, credentials or variable values. The new `ReadServerLog` request reads them, with `manage-users` (spec/protocol §4d, decision `server-log`, ST-07).
+- `urdr-client` and `@urdr/client`: read the server log with `read_server_log` and `readServerLog` (ST-07).
+- Urðr Studio: the Logs page switches between Studio's own log and the server's for a user who may manage users, and picks up new requests while it is open (ST-07).

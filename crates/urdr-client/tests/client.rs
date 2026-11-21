@@ -39,6 +39,7 @@ async fn start() -> TestServer {
         },
         http: None,
         web: Default::default(),
+        log: Default::default(),
     };
     let server = Server::bind("127.0.0.1:0".parse().unwrap(), config, shared)
         .await
@@ -626,4 +627,30 @@ async fn listing_databases_and_collections() {
     assert_eq!(ada.list_databases().await.unwrap(), ["dict"]);
     let e = ada.list_collection("arch", "").await.unwrap_err();
     assert_eq!(e.code(), Some("urdr:PERM0001"), "{e:?}");
+}
+
+#[tokio::test]
+async fn reading_the_server_log() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("logged").await.unwrap();
+    let e = db.drop_database("missing").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"), "{e}");
+    let (entries, last) = db.read_server_log(0, 0).await.unwrap();
+    let seen: Vec<_> = entries
+        .iter()
+        .map(|e| (e.request(), e.database.as_str(), e.outcome()))
+        .collect();
+    use v1::{FrameType as T, ServerLogOutcome as O};
+    assert_eq!(
+        seen,
+        [
+            (T::AuthStart, "", O::Ok),
+            (T::CreateDatabase, "logged", O::Ok),
+            (T::DropDatabase, "missing", O::Error),
+        ]
+    );
+    assert_eq!(last, entries[2].id);
+    // Nothing new since: reading the log is not logged.
+    assert!(db.read_server_log(last, 0).await.unwrap().0.is_empty());
 }

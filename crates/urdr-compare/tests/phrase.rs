@@ -35,6 +35,7 @@ fn start(dir: &std::path::Path) -> (u16, std::path::PathBuf) {
         limits: Limits::default(),
         http: None,
         web: Default::default(),
+        log: Default::default(),
     };
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

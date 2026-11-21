@@ -104,6 +104,13 @@ query, or double-click it, to open it again in a new tab.
 The list lives only in the page: Studio keeps the last 500 requests and
 forgets them when you reload.
 
+If you may manage users, **Server** at the top of the page switches to
+the server's own log: the logins and requests of every user and every
+program connected to the server, with who sent each one and from which
+address. New requests show up while the page is open. The server keeps
+its last 10,000 requests until it restarts. Your browser keeps nothing
+of it.
+
 ## Right-click and the browser's menu
 
 Studio's right-click menus replace the browser's own. To reach the

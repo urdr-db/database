@@ -189,6 +189,7 @@ async fn start() -> TestServer {
         },
         http: None,
         web: Default::default(),
+        log: Default::default(),
     };
     let server = Server::bind("127.0.0.1:0".parse().unwrap(), config, shared)
         .await
@@ -1508,4 +1509,143 @@ async fn slice_1_query_over_the_wire() {
         )
         .await;
     assert!(matches!(answer, Message::ResultChunk(_)), "{answer:?}");
+}
+
+/// Reads the whole server log as `reader`: its entries and `last_id`.
+async fn read_log(
+    reader: &mut Client,
+    rid: u32,
+    after: u64,
+    limit: u32,
+) -> (Vec<v1::ServerLogEntry>, u64) {
+    reader
+        .send(
+            rid,
+            Message::ReadServerLog(v1::ReadServerLog { after, limit }),
+        )
+        .await;
+    let mut entries = Vec::new();
+    let mut last = 0;
+    loop {
+        match reader.recv().await.unwrap().message {
+            Message::ServerLog(log) => {
+                entries.extend(log.entries);
+                last = log.last_id;
+            }
+            Message::ResourceDone(_) => return (entries, last),
+            other => panic!("expected ServerLog or ResourceDone, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_server_log_records_logins_and_requests() {
+    let server = start().await;
+    let mut admin = Client::ready(&server, 0).await;
+    let ada = "ada's long password";
+    let created = admin
+        .request(
+            1,
+            Message::CreateUser(v1::CreateUser {
+                name: "ada".into(),
+                credential: Some(wire_credential(ada)),
+            }),
+        )
+        .await;
+    assert!(matches!(created, Message::ResourceDone(_)), "{created:?}");
+
+    // A wrong password, then a login and a failing request.
+    let mut wrong = Client::connect(&server).await;
+    wrong.hello(0).await;
+    let refused = wrong.login("ada", "not the password", true).await;
+    assert_eq!(error_code(&refused), "urdr:AUTH0001");
+    let mut c = Client::connect(&server).await;
+    c.hello(0).await;
+    let Message::Ready(ready) = c.login("ada", ada, true).await else {
+        panic!("expected Ready");
+    };
+    let denied = c
+        .request(
+            1,
+            Message::DropDatabase(v1::DropDatabase { name: "d".into() }),
+        )
+        .await;
+    assert_eq!(error_code(&denied), "urdr:PERM0001");
+
+    // Only a user with manage-users may read the log.
+    let denied = c
+        .request(2, Message::ReadServerLog(v1::ReadServerLog::default()))
+        .await;
+    assert_eq!(error_code(&denied), "urdr:PERM0001");
+
+    // A query, with its text and item count.
+    admin
+        .send(
+            2,
+            Message::Execute(v1::Execute {
+                query: "1 to 3".into(),
+                ..v1::Execute::default()
+            }),
+        )
+        .await;
+    while !matches!(admin.recv().await.unwrap().message, Message::ResultEnd(_)) {}
+
+    let (entries, last) = read_log(&mut admin, 3, 0, 0).await;
+    let kinds: Vec<_> = entries
+        .iter()
+        .map(|e| (e.request(), e.user.as_str(), e.outcome()))
+        .collect();
+    use v1::{FrameType as T, ServerLogOutcome as O};
+    // A ReadServerLog that succeeds is not logged; ada's refused one is.
+    assert_eq!(
+        kinds,
+        [
+            (T::AuthStart, "admin", O::Ok),
+            (T::CreateUser, "admin", O::Ok),
+            (T::AuthStart, "ada", O::Error),
+            (T::AuthStart, "ada", O::Ok),
+            (T::DropDatabase, "ada", O::Error),
+            (T::ReadServerLog, "ada", O::Error),
+            (T::Execute, "admin", O::Ok),
+        ]
+    );
+    assert_eq!(last, entries.last().unwrap().id);
+    assert_eq!(entries[1].detail, "user ada");
+    assert_eq!(entries[2].error.as_ref().unwrap().local_name, "AUTH0001");
+    assert!(entries[2].session.is_empty());
+    assert_eq!(entries[3].session, ready.session_id);
+    assert_eq!(entries[3].detail, "SCRAM-SHA-256-PLUS");
+    assert_eq!(entries[3].address, "127.0.0.1");
+    assert_eq!(entries[4].database, "d");
+    assert_eq!(entries[4].error.as_ref().unwrap().local_name, "PERM0001");
+    assert_eq!((entries[6].query.as_str(), entries[6].items), ("1 to 3", 3));
+
+    // `after` and `limit` give the newest entries, in id order.
+    let (newest, _) = read_log(&mut admin, 4, 0, 2).await;
+    assert_eq!(newest, entries[5..]);
+    let (since, _) = read_log(&mut admin, 5, entries[4].id, 0).await;
+    assert_eq!(since, entries[5..]);
+
+    // A request still running when its connection closes is logged too.
+    c.send(
+        3,
+        Message::Execute(v1::Execute {
+            query: "items 500 0".into(),
+            ..v1::Execute::default()
+        }),
+    )
+    .await;
+    // Its 500 items take 10 s: it is still running when the client leaves.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(c);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let (after, _) = read_log(&mut admin, 6, last, 0).await;
+        if let Some(e) = after.iter().find(|e| e.request() == T::Execute) {
+            assert_eq!(e.outcome(), O::Disconnected);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{after:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

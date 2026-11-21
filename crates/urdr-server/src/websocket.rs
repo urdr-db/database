@@ -102,7 +102,7 @@ where
     // A browser cannot reach TLS keying material, so there is no channel
     // binding and the server offers plain `SCRAM-SHA-256`.
     let Some((reader, writer)) =
-        connection::serve_halves(reader, writer, ChannelBinding::None, shared).await
+        connection::serve_halves(reader, writer, ChannelBinding::None, Some(peer), shared).await
     else {
         return;
     };

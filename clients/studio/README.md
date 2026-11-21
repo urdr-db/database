@@ -8,7 +8,7 @@ The browser (ST-04) shows databases and collections as a tree, lists a collectio
 
 Studio draws its own controls rather than the browser's: drop-downs, menus and popovers on frosted glass, and thin scrollbars. A right-click on a database, collection, document, query tab or history entry opens a menu of what can be done with it; its last item, "Open browser menu", lets the next right-click through to the browser, as Shift+right-click always does. Explain shows the plan as a tree of coloured steps that fold, with a legend, or as the server's text. The explorer, the editor and the preview resize by dragging the gap beside them, and keep their size.
 
-Logs lists every request Studio sent to the server since the page opened, with how long it took and how it ended; Home's Activity card shows the latest.
+Logs lists every request Studio sent to the server since the page opened, with how long it took and how it ended; Home's Activity card shows the latest. A user who may manage users can switch it to the server's own log of every session (`readServerLog`, decision `server-log`).
 Guides shows the user guide (`docs/guide`), read into Studio when it is built: the pages in the order and groups of the guide's README, with search and an outline, and example queries that open in a new query tab.
 
 The server serves the built app itself at `https://HOST:7878/studio/` when started with `--studio dist` (or the folder of a release's `urdr-studio-VERSION.zip`), and the Docker image does so out of the box; see `docs/studio/running.md`.
