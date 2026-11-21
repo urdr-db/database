@@ -224,7 +224,7 @@ fn invalid_schemas_name_the_broken_constraint() {
                   </xs:complexType>"#),
             "ct-props-correct.4",
         ),
-        (xs(r#"<xs:elephant/>"#), "s4s-elt-invalid"),
+        (xs(r#"<xs:elephant/>"#), "s4s-elt-invalid-content"),
         ("<schema/>".to_owned(), "schema_reference"),
     ];
     for (text, constraint) in cases {
@@ -252,4 +252,107 @@ fn constructs_not_read_yet_are_reported_not_ignored() {
     ] {
         assert_eq!(error(&[&xs(body)]), SchemaErrorKind::Unsupported, "{body}");
     }
+}
+
+#[test]
+fn schema_documents_are_checked_against_the_schema_for_schemas() {
+    let xs = |body: &str| {
+        format!(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">{body}</xs:schema>"#)
+    };
+    let cases = [
+        (r#"<xs:element name="a" bogus="1"/>"#, "s4s-att-not-allowed"),
+        (
+            r#"<xs:element name="a" minOccurs="1"/>"#,
+            "s4s-att-not-allowed",
+        ),
+        (r#"<xs:element name="foo:"/>"#, "s4s-att-invalid-value"),
+        (
+            r#"<xs:element name="a" id="x"/><xs:element name="b" id="x"/>"#,
+            "s4s-att-invalid-value",
+        ),
+        (
+            r#"<xs:complexType name="t"><xs:all maxOccurs="2"><xs:element name="a"/></xs:all></xs:complexType>"#,
+            "s4s-att-invalid-value",
+        ),
+        (
+            r#"<xs:complexType name="t"><xs:attribute name="a"/><xs:sequence/></xs:complexType>"#,
+            "s4s-elt-invalid-content",
+        ),
+        (
+            r#"<xs:element name="a"><xs:complexType/><xs:annotation/></xs:element>"#,
+            "s4s-elt-invalid-content",
+        ),
+        (
+            r#"<xs:element name="a">text</xs:element>"#,
+            "s4s-elt-character",
+        ),
+        (
+            r#"<xs:element name="a" xmlns:vc="http://www.w3.org/2007/XMLSchema-versioning" vc:minVersion="10g"/>"#,
+            "s4s-att-invalid-value",
+        ),
+    ];
+    for (body, constraint) in cases {
+        assert_eq!(
+            error(&[&xs(body)]),
+            SchemaErrorKind::Invalid(constraint),
+            "{body}"
+        );
+    }
+    // Anything goes inside xs:appinfo and xs:documentation.
+    load(&[&xs(
+        r#"<xs:annotation><xs:appinfo><any thing="1">text</any></xs:appinfo></xs:annotation>"#,
+    )])
+    .unwrap();
+}
+
+#[test]
+fn content_models_must_be_unambiguous_and_consistent() {
+    let xs = |body: &str| {
+        format!(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:complexType name="t">{body}</xs:complexType></xs:schema>"#
+        )
+    };
+    let cases = [
+        // (a, (b, c | b, d)): after a, a b could start either branch.
+        (
+            r#"<xs:sequence><xs:element name="a"/><xs:choice>
+                 <xs:sequence><xs:element name="b"/><xs:element name="c"/></xs:sequence>
+                 <xs:sequence><xs:element name="b"/><xs:element name="d"/></xs:sequence>
+               </xs:choice></xs:sequence>"#,
+            "cos-nonambig",
+        ),
+        (
+            r#"<xs:sequence><xs:element name="a" maxOccurs="2"/><xs:element name="a"/></xs:sequence>"#,
+            "cos-nonambig",
+        ),
+        (
+            r#"<xs:all><xs:element name="a"/><xs:element name="a"/></xs:all>"#,
+            "cos-nonambig",
+        ),
+        (
+            r#"<xs:sequence><xs:element name="a" type="xs:int"/><xs:element name="b"/><xs:element name="a" type="xs:string"/></xs:sequence>"#,
+            "cos-element-consistent",
+        ),
+    ];
+    for (body, constraint) in cases {
+        assert_eq!(
+            error(&[&xs(body)]),
+            SchemaErrorKind::Invalid(constraint),
+            "{body}"
+        );
+    }
+    // Repetitions of one particle are not ambiguous.
+    load(&[&xs(
+        r#"<xs:sequence maxOccurs="3"><xs:element name="a" minOccurs="0" maxOccurs="2"/><xs:element name="b"/></xs:sequence>"#,
+    )])
+    .unwrap();
+}
+
+#[test]
+fn names_in_other_namespaces_need_an_import() {
+    let text = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                     targetNamespace="urn:a" xmlns:b="urn:b">
+                    <xs:element name="a" type="b:t"/>
+                  </xs:schema>"#;
+    assert_eq!(error(&[text]), SchemaErrorKind::Invalid("src-resolve.4.2"));
 }

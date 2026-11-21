@@ -79,7 +79,7 @@ fn elements(node: &NodeHandle) -> impl Iterator<Item = NodeHandle> + '_ {
 }
 
 /// The namespace of the conditional inclusion attributes (XSD 1.1 §4.2.2).
-const VC_NAMESPACE: &str = "http://www.w3.org/2007/XMLSchema-versioning";
+pub(super) const VC_NAMESPACE: &str = "http://www.w3.org/2007/XMLSchema-versioning";
 
 /// The XSD version this processor implements, for `vc:minVersion` and
 /// `vc:maxVersion`.
@@ -107,7 +107,7 @@ const FACETS: &[&str] = &[
 /// Whether conditional inclusion (XSD 1.1 §4.2.2) keeps an element of a
 /// schema document: its `vc:` attributes must all hold. A version that is
 /// not a decimal excludes nothing.
-fn included(node: &NodeHandle) -> bool {
+pub(super) fn included(node: &NodeHandle) -> bool {
     node.attributes().all(|a| {
         let Some(n) = a.name() else { return true };
         if n.namespace() != Some(VC_NAMESPACE) {
@@ -198,14 +198,31 @@ fn qname(node: &NodeHandle, value: &str) -> R<Name> {
         .iter()
         .find(|(p, _)| &**p == prefix)
         .map(|(_, u)| Arc::clone(u));
-    match uri {
-        Some(u) => Ok((u, Arc::from(local))),
-        None if prefix.is_empty() => Ok((Arc::from(""), Arc::from(local))),
-        None => Err(invalid(
-            "src-resolve.4.1",
-            format!("the prefix '{prefix}' in '{value}' is not declared"),
-        )),
+    let name: Name = match uri {
+        Some(u) => (u, Arc::from(local)),
+        None if prefix.is_empty() => (Arc::from(""), Arc::from(local)),
+        None => {
+            return Err(invalid(
+                "src-resolve.4.1",
+                format!("the prefix '{prefix}' in '{value}' is not declared"),
+            ));
+        }
+    };
+    // A name in another namespace needs an xs:import of it (none is
+    // read yet), except the XSD and XSI namespaces.
+    let target = node
+        .root()
+        .children()
+        .find(|c| c.kind() == NodeKind::Element)
+        .and_then(|r| attr(&r, "targetNamespace"))
+        .unwrap_or_default();
+    if *name.0 != *target && &*name.0 != XS_NAMESPACE && &*name.0 != XSI_NAMESPACE {
+        return Err(invalid(
+            "src-resolve.4.2",
+            format!("'{value}' is in a namespace this document does not import"),
+        ));
     }
+    Ok(name)
 }
 
 fn occurs(node: &NodeHandle) -> R<(u32, Option<u32>)> {
@@ -321,6 +338,7 @@ impl Reader {
                 "the document element is not xs:schema",
             ));
         }
+        super::s4s::check(&root)?;
         let form = |name: &str| match attr(&root, name).map(|v| collapse(&v)).as_deref() {
             None | Some("unqualified") => Ok(false),
             Some("qualified") => Ok(true),
@@ -412,11 +430,15 @@ impl Reader {
 
     /// Second pass: builds every global component.
     fn build(mut self) -> R<Schema> {
-        let names: Vec<Name> = self.types.keys().cloned().collect();
+        // In document order, so that which error a schema with several
+        // gets is always the same.
+        let mut names: Vec<Name> = self.types.keys().cloned().collect();
+        names.sort_by(|a, b| self.types[a].0.cmp(&self.types[b].0));
         for name in names {
             self.named_type(&name)?;
         }
-        let names: Vec<Name> = self.attributes.keys().cloned().collect();
+        let mut names: Vec<Name> = self.attributes.keys().cloned().collect();
+        names.sort_by(|a, b| self.attributes[a].0.cmp(&self.attributes[b].0));
         for name in names {
             self.global_attribute(&name)?;
         }
@@ -427,6 +449,15 @@ impl Reader {
             let decl = &mut self.schema.elements[id.0];
             decl.type_def = type_def;
             decl.nillable = boolean(&node, "nillable")?;
+        }
+        for t in &self.schema.types {
+            if let TypeKind::Complex(ComplexType {
+                content: Content::Elements { particle, .. },
+                ..
+            }) = &t.kind
+            {
+                super::content::check_model(&self.schema, particle)?;
+            }
         }
         Ok(self.schema)
     }
