@@ -318,6 +318,28 @@ fn model(node: &NodeHandle, scope: Scope) -> Option<(Vec<&'static str>, Vec<Slot
             attributes = vec!["id", "value", "fixed"];
             slots = vec![ANNOTATION];
         }
+        "any" => {
+            attributes = vec![
+                "id",
+                "minOccurs",
+                "maxOccurs",
+                "namespace",
+                "notNamespace",
+                "notQName",
+                "processContents",
+            ];
+            slots = vec![ANNOTATION];
+        }
+        "anyAttribute" => {
+            attributes = vec![
+                "id",
+                "namespace",
+                "notNamespace",
+                "notQName",
+                "processContents",
+            ];
+            slots = vec![ANNOTATION];
+        }
         "include" => {
             attributes = vec!["id", "schemaLocation"];
             slots = vec![ANNOTATION];
@@ -497,6 +519,7 @@ fn attributes(node: &NodeHandle, allowed: &[&str], ids: &mut HashSet<String>) ->
                 matches!(v, "qualified" | "unqualified")
             }
             "use" => matches!(v, "optional" | "prohibited" | "required"),
+            "processContents" => matches!(v, "strict" | "lax" | "skip"),
             "abstract" | "nillable" | "mixed" | "inheritable" | "defaultAttributesApply" => {
                 matches!(v, "true" | "false" | "1" | "0")
             }

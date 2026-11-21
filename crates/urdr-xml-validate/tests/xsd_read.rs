@@ -6,8 +6,8 @@ use std::path::Path;
 use urdr_xdm::{AtomicType, TypeAnnotation};
 use urdr_xml_parse::{ParseOptions, parse_tree};
 use urdr_xml_validate::xsd::{
-    self, Content, Schema, SchemaError, SchemaErrorKind, SimpleType, Term, TypeKind, TypeRef,
-    Variety,
+    self, Content, Namespaces, Process, Schema, SchemaError, SchemaErrorKind, SimpleType, Term,
+    TypeKind, TypeRef, Variety,
 };
 
 const TEST_NS: &str = "http://www.w3.org/XQueryTest";
@@ -249,7 +249,7 @@ fn constructs_not_read_yet_are_reported_not_ignored() {
              <xs:assertion test="$value gt 0"/>
            </xs:restriction></xs:simpleType>"#,
         r#"<xs:element name="a" default="1"/>"#,
-        r#"<xs:complexType name="t"><xs:sequence><xs:any/></xs:sequence></xs:complexType>"#,
+        r#"<xs:complexType name="t"><xs:complexContent><xs:extension base="xs:anyType"/></xs:complexContent></xs:complexType>"#,
         r#"<xs:complexType name="t"><xs:sequence>
              <xs:element name="a" maxOccurs="99999999999999"/>
            </xs:sequence></xs:complexType>"#,
@@ -736,4 +736,73 @@ fn named_groups_and_attribute_groups_are_read() {
     let missing = xs(r#"<xs:complexType name="t"/>"#)
         .replace("<xs:schema ", r#"<xs:schema defaultAttributes="none" "#);
     assert_eq!(error(&[&missing]), SchemaErrorKind::Invalid("src-resolve"));
+}
+
+#[test]
+fn wildcards_are_read() {
+    let xs = |body: &str| {
+        format!(
+            r###"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:t" xmlns:t="urn:t">{body}</xs:schema>"###
+        )
+    };
+    let schema = load(&[&xs(r###"
+        <xs:attributeGroup name="g"><xs:anyAttribute namespace="urn:a urn:b"/></xs:attributeGroup>
+        <xs:complexType name="t">
+          <xs:sequence><xs:any namespace="##other" processContents="lax" notQName="q:x" xmlns:q="urn:q"/></xs:sequence>
+          <xs:attributeGroup ref="t:g"/>
+          <xs:anyAttribute namespace="urn:b urn:c" processContents="skip"/>
+        </xs:complexType>"###)])
+    .unwrap();
+    let t = complex(&schema, schema.type_named("urn:t", "t").unwrap());
+    let Content::Elements { particle, .. } = &t.content else {
+        panic!("element content expected")
+    };
+    let Term::Sequence(ps) = &particle.term else {
+        panic!("a sequence expected")
+    };
+    let Term::Any(w) = ps[0].term else {
+        panic!("a wildcard expected")
+    };
+    let w = schema.wildcard(w);
+    assert_eq!(w.process, Process::Lax);
+    assert!(!w.namespaces.allows("urn:t") && !w.namespaces.allows(""));
+    assert!(w.namespaces.allows("urn:q"));
+    assert_eq!(w.not_names.len(), 1);
+    // The type's own wildcard and its group's intersect, keeping the
+    // type's processContents.
+    let a = t.attribute_wildcard.as_ref().unwrap();
+    assert_eq!(a.namespaces, Namespaces::Only(vec!["urn:b".into()]));
+    assert_eq!(a.process, Process::Skip);
+
+    let cases = [
+        (
+            r###"<xs:complexType name="u"><xs:sequence><xs:any namespace="##local" notNamespace="urn:a"/></xs:sequence></xs:complexType>"###,
+            "src-wildcard.1",
+        ),
+        (
+            r###"<xs:complexType name="u"><xs:sequence><xs:any namespace="##local" notQName="t:x"/></xs:sequence></xs:complexType>"###,
+            "wc-props-correct.4",
+        ),
+        (
+            r###"<xs:complexType name="u"><xs:anyAttribute processContents="maybe"/></xs:complexType>"###,
+            "s4s-att-invalid-value",
+        ),
+        (
+            r###"<xs:complexType name="u"><xs:choice><xs:any namespace="##any"/><xs:any namespace="urn:a"/></xs:choice></xs:complexType>"###,
+            "cos-nonambig",
+        ),
+    ];
+    for (body, constraint) in cases {
+        assert_eq!(
+            error(&[&xs(body)]),
+            SchemaErrorKind::Invalid(constraint),
+            "{body}"
+        );
+    }
+    // An element particle takes precedence over a wildcard that also
+    // matches its name (XSD 1.1), so the two do not compete.
+    load(&[&xs(
+        r###"<xs:complexType name="u"><xs:choice><xs:element name="a"/><xs:any namespace="##any"/></xs:choice></xs:complexType>"###,
+    )])
+    .unwrap();
 }

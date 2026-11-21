@@ -1,9 +1,9 @@
 //! Validating documents against a schema (SA-03).
 //!
-//! This first part validates what the schema slice needs: elements and
-//! attributes against the declarations [`load`](super::load) reads, content
-//! models of sequences, choices and all groups, simple content of built-in
-//! atomic and list types, `xsi:nil`, and ID and IDREF. Every other
+//! This first part validates elements and attributes against the
+//! declarations [`load`](super::load) reads, content models of sequences,
+//! choices, all groups and wildcards, simple values, `xsi:nil`, and ID
+//! and IDREF. Every other
 //! construct an instance uses (`xsi:type` for now) is reported as
 //! [`ValidationErrorKind::Unsupported`], never silently skipped.
 //!
@@ -24,10 +24,10 @@ use urdr_xdm::{
 };
 
 use super::components::{
-    AttributeUse, ComplexType, Content, ElementId, Name, Particle, Schema, SimpleType, Term,
-    TypeKind, TypeRef, Variety,
+    AttributeUse, ComplexType, Content, ElementId, Name, Particle, Process, Schema, SimpleType,
+    Term, TypeKind, TypeRef, Variety, Wildcard, WildcardId,
 };
-use super::content::{Nfa, all_group};
+use super::content::{Matched, Nfa, all_group};
 use super::error::{ValidationError, ValidationErrorKind};
 use super::read::XSI_NAMESPACE;
 use super::simple::{self, Scope};
@@ -50,6 +50,7 @@ pub fn validate(schema: &Schema, node: &NodeHandle) -> Result<NodeHandle, Vec<Va
         errors: Vec::new(),
         ids: HashMap::new(),
         idrefs: Vec::new(),
+        hints: has_hints_below(node),
     };
     let element = match node.kind() {
         NodeKind::Document => {
@@ -128,6 +129,24 @@ struct Validator<'s> {
     ids: HashMap<String, Option<NodeKey>>,
     /// IDREF values and where they occur, checked once every ID is known.
     idrefs: Vec<(NodeHandle, String)>,
+    /// Whether the document has schema location hints, which could
+    /// declare what a wildcard matches.
+    hints: bool,
+}
+
+/// Whether an element at or below `node` has schema location hints.
+fn has_hints_below(node: &NodeHandle) -> bool {
+    let mut stack = vec![node.clone()];
+    while let Some(n) = stack.pop() {
+        if n.kind() == NodeKind::Element && has_location_hints(&n) {
+            return true;
+        }
+        stack.extend(
+            n.children()
+                .filter(|c| matches!(c.kind(), NodeKind::Element | NodeKind::Document)),
+        );
+    }
+    false
 }
 
 fn expanded(node: &NodeHandle) -> Name {
@@ -238,12 +257,12 @@ impl Validator<'_> {
                 Some(vec![AtomicValue::untyped(node.string_value())])
             }
             TypeRef::AnySimpleType | TypeRef::Builtin(_) => {
-                self.attributes(node, None);
+                self.attributes(node, None, None);
                 self.simple_element(node, t, nil, &scope)
             }
             TypeRef::Defined(id) => match &self.schema.type_def(id).kind {
                 TypeKind::Simple(_) => {
-                    self.attributes(node, None);
+                    self.attributes(node, None, None);
                     self.simple_element(node, t, nil, &scope)
                 }
                 TypeKind::Complex(ct) if ct.is_abstract => {
@@ -380,7 +399,7 @@ impl Validator<'_> {
         nil: bool,
         scope: &Scope,
     ) -> Option<Vec<AtomicValue>> {
-        self.attributes(node, Some(&ct.attributes));
+        self.attributes(node, Some(&ct.attributes), ct.attribute_wildcard.as_ref());
         if nil {
             self.nil_content(node);
             return Some(Vec::new());
@@ -453,7 +472,46 @@ impl Validator<'_> {
                 }
             },
         };
-        if let Err(at) = matched {
+        let matched = match matched {
+            Ok(m) => m,
+            Err(at) => {
+                self.content_error(node, &kids, at);
+                return;
+            }
+        };
+        // The types of the model's element particles, by name, for the
+        // dynamic Element Declarations Consistent check.
+        let mut local_types: HashMap<Name, TypeRef> = HashMap::new();
+        if matched.iter().any(|m| matches!(m, Matched::Any(_))) {
+            element_types(self.schema, particle, &mut local_types);
+        }
+        for ((kid, name), m) in kids.iter().zip(&names).zip(matched) {
+            match m {
+                Matched::Element(d) => self.element(kid, d),
+                Matched::Any(w) => {
+                    if self.schema.wildcard(w).process != Process::Skip
+                        && let Some(local) = local_types.get(name)
+                        && let Some(d) = self.schema.element(&name.0, &name.1)
+                        && !derived(self.schema, self.schema.element_decl(d).type_def, *local)
+                    {
+                        self.error(
+                            kid,
+                            "cvc-complex-type.5",
+                            format!(
+                                "{} matches a wildcard, and its global declaration's type is not derived from the content model's",
+                                show(kid)
+                            ),
+                        );
+                        continue;
+                    }
+                    self.wildcard_element(kid, w);
+                }
+            }
+        }
+    }
+
+    fn content_error(&mut self, node: &NodeHandle, kids: &[NodeHandle], at: usize) {
+        {
             match kids.get(at) {
                 Some(k) => self.error(
                     k,
@@ -466,17 +524,50 @@ impl Validator<'_> {
                     format!("the content of {} is incomplete", show(node)),
                 ),
             }
-            return;
         }
-        // Element Declarations Consistent: every declaration of a name in a
-        // content model has the same type, so a child's declaration is the
-        // first one with its name.
-        let mut decls = HashMap::new();
-        declarations(self.schema, particle, &mut decls);
-        for (kid, name) in kids.iter().zip(&names) {
-            if let Some(d) = decls.get(name) {
-                self.element(kid, *d);
+    }
+
+    /// An element a wildcard matched, checked as the wildcard says.
+    fn wildcard_element(&mut self, node: &NodeHandle, w: WildcardId) {
+        let name = expanded(node);
+        let decl = self.schema.element(&name.0, &name.1);
+        match (self.schema.wildcard(w).process, decl) {
+            (Process::Skip, _) => self.skipped(node),
+            (_, Some(d)) => self.element(node, d),
+            (_, None) if self.hints => {
+                self.unsupported(node, "schema location hints are not followed yet");
             }
+            (Process::Lax, None) => self.any_content_unknown(node),
+            (Process::Strict, None) if has_xsi_type(node) => {
+                self.unsupported(node, "xsi:type is not supported yet");
+            }
+            (Process::Strict, None) => self.error(
+                node,
+                "cvc-complex-type.2.4",
+                format!(
+                    "{} matches a strict wildcard but has no global declaration",
+                    show(node)
+                ),
+            ),
+        }
+    }
+
+    /// An element a `skip` wildcard matched: neither it nor anything in it
+    /// is validated, so its elements are of type `xs:anyType` and its
+    /// attributes untyped.
+    fn skipped(&mut self, node: &NodeHandle) {
+        self.info.insert(
+            node.key(),
+            NodeInfo {
+                annotation: TypeAnnotation::AnyType,
+                typed: Some(vec![AtomicValue::untyped(node.string_value())]),
+                nilled: false,
+                is_id: false,
+                is_idrefs: false,
+            },
+        );
+        for c in node.children().filter(|c| c.kind() == NodeKind::Element) {
+            self.skipped(&c);
         }
     }
 
@@ -533,7 +624,12 @@ impl Validator<'_> {
 
     /// The attributes of an element against the attribute uses of its type;
     /// `None` for a simple type, which allows only `xsi:` attributes.
-    fn attributes(&mut self, node: &NodeHandle, uses: Option<&[AttributeUse]>) {
+    fn attributes(
+        &mut self,
+        node: &NodeHandle,
+        uses: Option<&[AttributeUse]>,
+        wildcard: Option<&Wildcard>,
+    ) {
         let uses = uses.unwrap_or(&[]);
         let mut seen = HashSet::new();
         for a in node.attributes() {
@@ -550,6 +646,29 @@ impl Validator<'_> {
             {
                 let t = self.schema.attribute_decl(id).type_def;
                 self.attribute(&a, t);
+            } else if let Some(w) = wildcard
+                && self.schema.wildcard_allows(w, &name, false)
+            {
+                let decl = self.schema.global_attributes.get(&name).copied();
+                match (w.process, decl) {
+                    (Process::Skip, _) => {}
+                    (_, Some(id)) => {
+                        let t = self.schema.attribute_decl(id).type_def;
+                        self.attribute(&a, t);
+                    }
+                    (Process::Lax | Process::Strict, None) if self.hints => {
+                        self.unsupported(&a, "schema location hints are not followed yet")
+                    }
+                    (Process::Lax, None) => {}
+                    (Process::Strict, None) => self.error(
+                        &a,
+                        "cvc-complex-type.3.2.2",
+                        format!(
+                            "{} matches a strict wildcard but has no global declaration",
+                            show(&a)
+                        ),
+                    ),
+                }
             } else {
                 self.error(
                     &a,
@@ -629,21 +748,6 @@ fn id_kinds(schema: &Schema, t: TypeRef, typed: &Option<Vec<AtomicValue>>) -> (b
         return (false, is(*item, AtomicType::IdRef));
     }
     (false, false)
-}
-
-/// The element declarations of a content model, by name.
-fn declarations(schema: &Schema, p: &Particle, out: &mut HashMap<Name, ElementId>) {
-    match &p.term {
-        Term::Element(id) => {
-            out.entry(schema.element_decl(*id).name.clone())
-                .or_insert(*id);
-        }
-        Term::Sequence(ps) | Term::Choice(ps) | Term::All(ps) => {
-            for p in ps {
-                declarations(schema, p, out);
-            }
-        }
-    }
 }
 
 /// A tree that validation produced: the input's nodes with what
@@ -751,5 +855,40 @@ impl TreeSource for ValidatedTree {
         self.info
             .get(&node)
             .map_or_else(|| self.inner.is_idrefs(node), |i| i.is_idrefs)
+    }
+}
+
+/// The types of a content model's element particles, by name.
+fn element_types(schema: &Schema, p: &Particle, out: &mut HashMap<Name, TypeRef>) {
+    match &p.term {
+        Term::Element(id) => {
+            let d = schema.element_decl(*id);
+            out.entry(d.name.clone()).or_insert(d.type_def);
+        }
+        Term::Sequence(ps) | Term::Choice(ps) | Term::All(ps) => {
+            for p in ps {
+                element_types(schema, p, out);
+            }
+        }
+        Term::Any(_) => {}
+    }
+}
+
+/// Whether `t` is `base` or validly derived from it, counting a type
+/// derived from a member of a union as derived from the union (Type
+/// Derivation OK, §3.16.6.3).
+fn derived(schema: &Schema, t: TypeRef, base: TypeRef) -> bool {
+    if schema.annotation(t).derives_from(&schema.annotation(base)) {
+        return true;
+    }
+    match base {
+        TypeRef::Defined(id) => match &schema.type_def(id).kind {
+            TypeKind::Simple(SimpleType {
+                variety: Variety::Union(members),
+                ..
+            }) => members.iter().any(|m| derived(schema, t, *m)),
+            _ => false,
+        },
+        _ => false,
     }
 }
