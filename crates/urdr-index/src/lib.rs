@@ -17,12 +17,14 @@
 #![forbid(unsafe_code)]
 
 mod path;
+pub mod pipeline;
 mod range;
 mod sort;
 mod value;
 
 pub use path::{
-    IndexError, NameTest, NodeTest, PathId, PathIndex, PathStep, Posting, Result, Step, StepAxis,
+    IndexError, NameTest, NodeTest, PathId, PathIndex, PathStep, PathTable, Posting, Result, Step,
+    StepAxis,
 };
 pub use range::{
     KeyEvaluator, KeyField, KeyType, MAX_KEYS_PER_NODE, MAX_STRING_KEY, RangeIndex, RangeIndexDef,
