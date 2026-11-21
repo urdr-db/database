@@ -125,23 +125,16 @@ impl Tree {
 /// Resolves a relative reference against a base URI: enough for `xml:base`
 /// values that are absolute, absolute paths or plain relative paths.
 fn resolve_uri(base: Option<&str>, reference: &str) -> Arc<str> {
-    let has_scheme = reference.split_once(':').is_some_and(|(s, _)| {
-        !s.is_empty()
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-    });
     match base {
-        Some(base) if !has_scheme => {
-            if reference.starts_with('/') {
-                // Keep the base's scheme and authority.
-                let authority_end = base
-                    .find("://")
-                    .and_then(|i| base[i + 3..].find('/').map(|j| i + 3 + j))
-                    .unwrap_or(base.len());
-                Arc::from(format!("{}{reference}", &base[..authority_end]))
-            } else {
-                let dir = base.rfind('/').map_or("", |i| &base[..=i]);
-                Arc::from(format!("{dir}{reference}"))
+        Some(base) if !crate::uri::has_scheme(reference) => {
+            match crate::uri::resolve_reference(reference, base) {
+                Some(r) => Arc::from(r),
+                // A relative base: join paths without normalizing.
+                None if reference.starts_with('/') => Arc::from(reference),
+                None => {
+                    let dir = base.rfind('/').map_or("", |i| &base[..=i]);
+                    Arc::from(format!("{dir}{reference}"))
+                }
             }
         }
         _ => Arc::from(reference),
@@ -237,10 +230,13 @@ impl TreeSource for Tree {
     fn base_uri(&self, node: NodeKey) -> Option<Arc<str>> {
         // Collect xml:base values from the node up, then resolve top down.
         let mut bases = Vec::new();
-        let mut current = self.get(node).map(|n| match n.kind {
-            NodeKind::Element | NodeKind::Document => node,
-            _ => link(n.parent).unwrap_or(node),
-        });
+        // Other nodes take their parent's base URI; without a parent they
+        // have none (XDM 3.1, section 5.2).
+        let mut current = match self.get(node) {
+            Some(n) if matches!(n.kind, NodeKind::Element | NodeKind::Document) => Some(node),
+            Some(n) => Some(link(n.parent)?),
+            None => None,
+        };
         while let Some(n) = current.and_then(|k| self.get(k)) {
             if n.kind == NodeKind::Element
                 && let Some(b) = self.xml_base(n)

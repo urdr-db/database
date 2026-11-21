@@ -15,6 +15,7 @@
 //! (`urdr:NIMP0001`) is reported as unsupported, never as an error, so it
 //! cannot pass a test that expects "any error".
 
+mod available;
 pub mod compare;
 
 use std::collections::HashMap;
@@ -28,7 +29,7 @@ use urdr_xml_parse::tree::{Tree, parse_tree};
 use urdr_xml_serialize::{Method, Params};
 use urdr_xq_analyze::{ExpandedName, ModuleResolver, StaticContext, analyze_query};
 use urdr_xq_exec::{DynamicContext, DynamicError, Interrupt, VarName, evaluate_to_sequence};
-use urdr_xq_plan::{Op, lower_in};
+use urdr_xq_plan::{Op, lower_with_base};
 use urdr_xq_syntax::{Language, Version};
 
 use crate::catalog::{Assertion, Environment, Expected};
@@ -189,7 +190,7 @@ impl UrdrProcessor {
             .or_insert_with(|| {
                 let bytes = std::fs::read(file)
                     .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-                let uri = format!("file://{}", file.display());
+                let uri = available::file_uri(file);
                 parse_tree(
                     &bytes,
                     ParseOptions {
@@ -209,6 +210,7 @@ impl UrdrProcessor {
         static_context: &StaticContext,
         modules: &Modules,
     ) -> Result<Op, Failure> {
+        let base_uri = static_context.base_uri.as_deref();
         let module = analyze_query(query, static_context, modules)
             .map_err(|e| Failure::Error(format!("err:{}", e.code()), e.message().to_owned()))?;
         let mut namespaces = static_context.namespaces.clone();
@@ -218,7 +220,7 @@ impl UrdrProcessor {
                 static_context.default_element_namespace.clone(),
             ));
         }
-        lower_in(&module, &namespaces).map_err(plan_error)
+        lower_with_base(&module, &namespaces, base_uri).map_err(plan_error)
     }
 
     /// Evaluates an XPath expression of the catalog (a parameter value or
@@ -286,9 +288,17 @@ impl UrdrProcessor {
             max_call_depth: Some(CALL_DEPTH),
             ..DynamicContext::default()
         };
+        // The static base URI is the test set's location unless the
+        // environment says otherwise.
+        sc.base_uri = Some(available::file_uri(&request.test_set.file));
+        let mut available = available::Available {
+            root: request.catalog.root.clone(),
+            ..available::Available::default()
+        };
         if let Some(env) = env {
-            self.environment(env, &mut sc, &mut dc)?;
+            self.environment(env, &mut sc, &mut dc, &mut available)?;
         }
+        dc.documents = Some(Arc::new(available));
         let modules = Modules(
             request
                 .test_case
@@ -308,8 +318,13 @@ impl UrdrProcessor {
         env: &Environment,
         sc: &mut StaticContext,
         dc: &mut DynamicContext,
+        available: &mut available::Available,
     ) -> Result<(), Failure> {
-        sc.base_uri.clone_from(&env.static_base_uri);
+        match env.static_base_uri.as_deref() {
+            Some("#UNDEFINED") => sc.base_uri = None,
+            Some(u) => sc.base_uri = Some(u.to_owned()),
+            None => {}
+        }
         sc.collations
             .extend(env.collations.iter().map(|c| c.uri.clone()));
         for f in &env.decimal_formats {
@@ -333,28 +348,63 @@ impl UrdrProcessor {
                     .collect(),
             });
         }
-        if !env.collections.is_empty() || !env.resources.is_empty() {
-            return Err(Failure::Unsupported(
-                "collections and unparsed resources".into(),
-            ));
+        for r in &env.resources {
+            let resource = available::TextResource {
+                file: r.file.clone(),
+                encoding: r.encoding.clone(),
+            };
+            // Known by its URI as written and as resolved.
+            if let Some(base) = &sc.base_uri
+                && let Ok(u) = urdr_xq_functions::builtins::resolve_uri(&r.uri, base)
+            {
+                available.resources.insert(u, resource.clone());
+            }
+            available.resources.insert(r.uri.clone(), resource);
+        }
+        for c in &env.collections {
+            if !c.queries.is_empty() {
+                return Err(Failure::Unsupported("collections built by queries".into()));
+            }
+            let mut nodes = Vec::new();
+            for s in &c.sources {
+                let Some(file) = &s.file else {
+                    return Err(Failure::Unsupported("a source without a file".into()));
+                };
+                nodes.push(
+                    self.document(file)
+                        .map_err(|e| Failure::Error("err:FODC0002".into(), e))?,
+                );
+            }
+            available.collections.insert(c.uri.clone(), nodes);
         }
         for s in &env.sources {
-            let Some(role) = s.role.as_deref() else {
-                // Reachable only through fn:doc.
-                return Err(Failure::Unsupported("fn:doc sources".into()));
-            };
             let Some(file) = &s.file else {
                 return Err(Failure::Unsupported("a source without a file".into()));
             };
             let doc = self
                 .document(file)
                 .map_err(|e| Failure::Error("err:FODC0002".into(), e))?;
-            if role == "." {
-                dc.context_item = Some(Item::Node(doc));
-            } else if let Some(var) = role.strip_prefix('$') {
-                let name = qname(var, &self.namespaces);
-                sc.variables.push(name.clone());
-                dc.variables.insert(var_name(&name), Sequence::one(doc));
+            if let Some(uri) = &s.uri {
+                if let Some(base) = &sc.base_uri
+                    && let Ok(u) = urdr_xq_functions::builtins::resolve_uri(uri, base)
+                {
+                    available.documents.insert(u, doc.clone());
+                }
+                available.documents.insert(uri.clone(), doc.clone());
+            }
+            available
+                .documents
+                .insert(available::file_uri(file), doc.clone());
+            match s.role.as_deref() {
+                Some(".") => dc.context_item = Some(Item::Node(doc)),
+                Some(role) => {
+                    if let Some(var) = role.strip_prefix('$') {
+                        let name = qname(var, &self.namespaces);
+                        sc.variables.push(name.clone());
+                        dc.variables.insert(var_name(&name), Sequence::one(doc));
+                    }
+                }
+                None => {}
             }
         }
         for p in &env.params {
