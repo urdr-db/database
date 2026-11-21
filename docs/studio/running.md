@@ -1,0 +1,56 @@
+# Running Urðr Studio
+
+Urðr Studio is the web app for trying XQuery and XPath and administering an Urdr server. The server serves it at `https://HOST:7878/studio/`, on the same port as everything else, when it is started with `--studio DIR` (work package ST-05, decision `studio-serving`). Studio talks to the server over WebSocket and logs in with a user's password, like any other client.
+
+## On this machine, with Docker
+
+The compose file in the repository runs the server with Studio, published on this machine's loopback address only:
+
+```sh
+URDR_ADMIN_PASSWORD='a long passphrase' docker compose up -d
+```
+
+Then open <https://localhost:7878/studio/> and log in as `admin` with that password.
+
+- **The certificate.** The first start makes a self-signed certificate for `localhost`. The browser warns about it once; accept it for `localhost:7878`. To trust it instead, copy it out with `docker compose cp urdr:/data/tls/server.crt .` and add it to the system's or browser's trusted certificates.
+- **The password.** Without `URDR_ADMIN_PASSWORD`, the first start makes a random password; `docker compose cp init:/data/security/initial-admin-password .` copies it out. Change it once logged in, and delete the copy. The variable matters only on the first start.
+- **Only this machine.** The port is published as `127.0.0.1:7878`, so other machines cannot connect at all. TLS and login are always on; there is no setting to turn either off.
+- **Data.** Everything lives in the `urdr-data` volume. `docker compose down` keeps it; `docker compose down --volumes` deletes it.
+- **Another version.** `URDR_IMAGE=ghcr.io/silencesys/urdr:VERSION docker compose up -d` runs that release. To run your own build, build the image as in `docs/server.md` ("Docker") and set `URDR_IMAGE=urdr`.
+
+## Without Docker
+
+Each release attaches `urdr-studio-VERSION.zip`. Unpack it and name the folder:
+
+```sh
+urdr serve --data-dir ./urdr-data --studio ./urdr-studio-VERSION
+```
+
+From a checkout, `npm run build` in `clients/studio` makes the same folder in `clients/studio/dist`. The server reads the files when it starts, so restart it after replacing them. In `urdr.toml` the setting is `dir` under `[studio]`.
+
+## Opening it to a network
+
+Studio is safe to open to other machines only as far as the server is. Before you do:
+
+1. **Use a real certificate** for the name people will type, such as `urdr.example.org`, and pass it with `--cert` and `--key` (or `cert` and `key` in `urdr.toml`). A self-signed certificate teaches people to click through warnings, which is how a man in the middle gets in. For a self-signed certificate on a private network, make it for that name with `urdr init --self-signed --hostname urdr.example.org` and give people `server.crt` to trust.
+2. **Use strong passwords**, and give each person their own user with only the grants they need (`docs/security/permissions.md`). Studio shows each user only the actions they may take, but the server checks every request whatever the page shows.
+3. **Publish the port** on the network: in `docker-compose.yml`, change `"127.0.0.1:7878:7878"` to `"7878:7878"`, or run `urdr serve` with `--listen 0.0.0.0:7878`. Allow the port in the firewall only from the networks that need it.
+4. **Keep it on HTTPS end to end.** The server speaks only TLS. A reverse proxy in front of it must pass WebSocket upgrades on `/ratatoskr` through and connect to the server over TLS too.
+
+### Origins
+
+A web page may open a WebSocket to the server only from the server's own origin, `https://` followed by the address in the browser's location bar (decision `websocket-origin`). Studio served by the server is on that origin, so it needs nothing more. A page from anywhere else gets `403 Forbidden`; this keeps other sites' pages from trying passwords from a visitor's browser, or from reaching a server that only that browser can reach.
+
+List an origin only to serve Studio from somewhere else that you control:
+
+```sh
+# Studio's development server
+urdr serve --data-dir ./urdr-data --allow-origin http://localhost:5173
+```
+
+```toml
+[websocket]
+origins = ["https://studio.example.org"]
+```
+
+An origin is `scheme://host[:port]`, with no path. Behind a reverse proxy that rewrites the `Host` header, list the address people type, such as `https://urdr.example.org`, since the server's own origin is taken from `Host`. Programs that are not browser pages, such as the shell and the clients, send no origin and are not affected.

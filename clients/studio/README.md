@@ -4,6 +4,8 @@ A web app for administering Urdr and trying XQuery and XPath (track ST, `docs/wo
 
 This first version has the connect screen and the query workbench: query tabs kept in the browser, CodeMirror with XQuery highlighting, Run (Ctrl+Enter) and Explain (Shift+Ctrl+Enter), the context document, output method and timeout, streamed results with Load all, Cancel (Esc), errors marked at their span, history, and light, dark or system themes. The database browser and the admin screens follow (ST-04, ST-06).
 
+The server serves the built app itself at `https://HOST:7878/studio/` when started with `--studio dist` (or the folder of a release's `urdr-studio-VERSION.zip`), and the Docker image does so out of the box; see `docs/studio/running.md`.
+
 ## Develop
 
 Studio uses the TypeScript client from this repository, so build that first:
@@ -15,13 +17,13 @@ npm run dev          # http://localhost:5173
 npm run build        # type-checks and writes dist/
 ```
 
-Connect to a server's address (`localhost:7878`, or a full `wss://` URL). The connection always uses TLS. A browser refuses a self-signed certificate without saying why; Studio then links to the server's HTTPS page, where you accept the certificate once.
+`npm run dev` serves Studio from its own origin, so start the server with `--allow-origin http://localhost:5173` to let it connect (decision `websocket-origin`). Connect to a server's address (`localhost:7878`, or a full `wss://` URL). The connection always uses TLS. A browser refuses a self-signed certificate without saying why; Studio then links to the server's HTTPS page, where you accept the certificate once.
 
 Saved servers, the open tabs and the query history live in the browser's local storage. A password is saved only when "Remember password in this browser" is ticked.
 
 ## Test
 
-The end-to-end tests run the built app in headless Chromium against a live server (`cargo build -p urdr-server`, or set `URDR_BIN`):
+The end-to-end tests run the built app in headless Chromium against a live server (`cargo build -p urdr-server`, or set `URDR_BIN`), both from `vite preview` and served by the server under `/studio/`:
 
 ```sh
 npm run build

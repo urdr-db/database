@@ -177,6 +177,7 @@ async fn start() -> TestServer {
             ..Limits::default()
         },
         http: None,
+        web: Default::default(),
     };
     let server = Server::bind("127.0.0.1:0".parse().unwrap(), config, shared)
         .await

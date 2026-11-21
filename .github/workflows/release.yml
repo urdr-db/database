@@ -6,8 +6,9 @@ name: Release
 # still compiles and lints both platforms on Linux for every pull request.
 #
 # It also packages a release (P1-26, decision 73): static `urdr` binaries,
-# the Docker image (tested with the slice 1 scenario) and the npm package of
-# the TypeScript client. A pushed `v*` tag attaches them to a draft GitHub
+# the Docker image (tested with the slice 1 scenario), the npm package of
+# the TypeScript client and a zip of the built Urðr Studio (ST-05), for
+# `urdr serve --studio DIR`. A pushed `v*` tag attaches them to a draft GitHub
 # release and pushes the image to GHCR; run on demand, it is a dry run that
 # keeps everything as workflow artifacts. See docs/releasing.md.
 
@@ -207,10 +208,37 @@ jobs:
           path: dist/*.tgz
           if-no-files-found: error
 
+  studio:
+    name: Urðr Studio
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci && npm run build
+        working-directory: clients/typescript
+      - run: npm ci && npm run build
+        working-directory: clients/studio
+      # One folder, urdr-studio-VERSION, to name with --studio.
+      - name: Zip the built app
+        run: |
+          name=urdr-studio-${{ needs.version.outputs.version }}
+          mkdir -p dist && cp -r clients/studio/dist "$name"
+          zip -qr "dist/$name.zip" "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio
+          retention-days: 1
+          path: dist/*.zip
+          if-no-files-found: error
+
   release:
     name: Draft release
     if: github.ref_type == 'tag'
-    needs: [version, test, binaries, docker, npm]
+    needs: [version, test, binaries, docker, npm, studio]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -222,7 +250,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
-          pattern: "{binary-*,npm-package}"
+          pattern: "{binary-*,npm-package,studio}"
           merge-multiple: true
       - uses: actions/download-artifact@v4
         with:
@@ -250,4 +278,4 @@ jobs:
           [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
             --draft "${prerelease[@]}" --verify-tag --title "Urdr $VERSION" \
-            --notes "Docker image: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr:$VERSION\`. The npm package is attached; publish it with \`npm publish\` (docs/releasing.md)."
+            --notes "Docker image: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr:$VERSION\`. The npm package is attached; publish it with \`npm publish\` (docs/releasing.md). \`urdr-studio-$VERSION.zip\` is Urðr Studio for \`urdr serve --studio DIR\`; the image already has it."

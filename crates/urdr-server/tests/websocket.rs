@@ -1,6 +1,7 @@
 //! Ratatoskr over WebSocket (spec/protocol §1 "WebSocket", decision 60):
 //! the HTTP upgrade on the Ratatoskr port, one frame per binary message,
-//! and login without channel binding.
+//! and login without channel binding; the check of a page's origin and
+//! Studio's files (work package ST-05).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::SocketAddr;
@@ -21,6 +22,7 @@ use urdr_engine::Engine;
 use urdr_protocol::{Frame, HANDSHAKE_MAX_FRAME_SIZE, Message, v1};
 use urdr_security::access::AccessControl;
 use urdr_security::scram::{ChannelBinding, ScramClient, ScramCredential};
+use urdr_server::web::{Studio, Web};
 use urdr_server::{Limits, Server, Shared, tls, websocket};
 
 const PASSWORD: &str = "correct horse battery";
@@ -36,6 +38,10 @@ struct TestServer {
 }
 
 async fn start() -> TestServer {
+    start_with(Web::default()).await
+}
+
+async fn start_with(web: Web) -> TestServer {
     let dir = tempfile::tempdir().unwrap();
     let (cert_pem, key_pem) = tls::generate_self_signed(&["localhost".into()]).unwrap();
     let cert_path = dir.path().join("c.pem");
@@ -55,6 +61,7 @@ async fn start() -> TestServer {
             ..Limits::default()
         },
         http: None,
+        web,
     };
     let server = Server::bind("127.0.0.1:0".parse().unwrap(), config, shared)
         .await
@@ -339,4 +346,166 @@ async fn the_server_never_selects_h2() {
     let server = start().await;
     let stream = tls(&server, &[b"h2", tls::ALPN_HTTP]).await;
     assert_eq!(stream.get_ref().1.alpn_protocol(), Some(tls::ALPN_HTTP));
+}
+
+const UPGRADE: &str = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+                       Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+                       Sec-WebSocket-Protocol: ratatoskr.v1\r\n";
+
+/// Reads one answer from `stream`: its head, and its body unless `head`
+/// (the answer to a `HEAD` request).
+async fn response(stream: &mut TlsStream<TcpStream>, head: bool) -> (String, Vec<u8>) {
+    let mut bytes = Vec::new();
+    while !bytes.ends_with(b"\r\n\r\n") {
+        let mut byte = [0u8; 1];
+        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut byte))
+            .await
+            .expect("server answers within 10 s")
+            .unwrap();
+        assert_eq!(n, 1, "connection closed after {bytes:?}");
+        bytes.push(byte[0]);
+    }
+    let text = String::from_utf8(bytes).unwrap();
+    let length: usize = text
+        .lines()
+        .find_map(|l| l.strip_prefix("Content-Length: "))
+        .map_or(0, |n| n.parse().unwrap());
+    let mut body = vec![0; if head { 0 } else { length }];
+    stream.read_exact(&mut body).await.unwrap();
+    (text, body)
+}
+
+#[tokio::test]
+async fn upgrades_from_other_origins_are_refused() {
+    let server = start_with(Web {
+        origins: vec!["http://localhost:5173".into()],
+        studio: None,
+    })
+    .await;
+    let port = server.addr.port();
+    let switching = "HTTP/1.1 101 Switching Protocols";
+    let forbidden = "HTTP/1.1 403 Forbidden";
+    for (headers, status) in [
+        // Not a browser: no origin.
+        (String::new(), switching),
+        // The server's own origin, and one from the configuration.
+        (format!("Origin: https://localhost:{port}\r\n"), switching),
+        (format!("Origin: HTTPS://LocalHost:{port}\r\n"), switching),
+        ("Origin: http://localhost:5173\r\n".to_owned(), switching),
+        // Anything else.
+        ("Origin: https://evil.example\r\n".to_owned(), forbidden),
+        (format!("Origin: http://localhost:{port}\r\n"), forbidden),
+        (
+            format!("Origin: https://localhost:{}\r\n", port + 1),
+            forbidden,
+        ),
+        ("Origin: http://localhost:5174\r\n".to_owned(), forbidden),
+        ("Origin: null\r\n".to_owned(), forbidden),
+        (
+            format!("Origin: https://localhost:{port}\r\nOrigin: https://evil.example\r\n"),
+            forbidden,
+        ),
+    ] {
+        let request =
+            format!("GET /ratatoskr HTTP/1.1\r\nHost: localhost:{port}\r\n{UPGRADE}{headers}\r\n");
+        let mut stream = tls(&server, &[tls::ALPN_HTTP]).await;
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let (head, _) = response(&mut stream, false).await;
+        assert!(head.starts_with(status), "{headers}: {head}");
+    }
+    // Without a Host header there is no own origin to match.
+    let request =
+        format!("GET /ratatoskr HTTP/1.1\r\n{UPGRADE}Origin: https://localhost:{port}\r\n\r\n");
+    let mut stream = tls(&server, &[tls::ALPN_HTTP]).await;
+    stream.write_all(request.as_bytes()).await.unwrap();
+    assert!(response(&mut stream, false).await.0.starts_with(forbidden));
+}
+
+#[tokio::test]
+async fn studio_files_are_served() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), "<!doctype html>").unwrap();
+    std::fs::create_dir(dir.path().join("assets")).unwrap();
+    std::fs::write(dir.path().join("assets/app-1.js"), "go()").unwrap();
+    let server = start_with(Web {
+        origins: Vec::new(),
+        studio: Some(Arc::new(Studio::load(dir.path()).unwrap())),
+    })
+    .await;
+    let http11: &[&[u8]] = &[tls::ALPN_HTTP];
+    for (request, status) in [
+        (
+            "GET /studio HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 301 Moved Permanently",
+        ),
+        (
+            "GET /studio/nothing.js HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 404 Not Found",
+        ),
+        (
+            "GET /studio/../index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 404 Not Found",
+        ),
+        (
+            "GET /studio/assets HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 404 Not Found",
+        ),
+        (
+            "POST /studio/ HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 405 Method Not Allowed",
+        ),
+        (
+            "GET /studio/ HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhello",
+            "HTTP/1.1 400 Bad Request",
+        ),
+        // HTTP/1.0 closes after the answer.
+        ("GET /studio/ HTTP/1.0\r\n\r\n", "HTTP/1.1 200 OK"),
+        // Other paths are not Studio's.
+        (
+            "GET /studiox HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "HTTP/1.1 404 Not Found",
+        ),
+    ] {
+        assert_eq!(http(&server, http11, request).await, status, "{request}");
+    }
+
+    // Two requests, sent at once, on one connection; then the upgrade.
+    let mut stream = tls(&server, http11).await;
+    stream
+        .write_all(
+            b"GET /studio/ HTTP/1.1\r\nHost: localhost\r\n\r\n\
+              HEAD /studio/assets/app-1.js HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let (head, body) = response(&mut stream, false).await;
+    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+    assert!(head.contains("Content-Type: text/html; charset=utf-8\r\n"));
+    assert!(head.contains("Content-Security-Policy: default-src 'self';"));
+    assert!(head.contains("X-Content-Type-Options: nosniff\r\n"));
+    assert_eq!(body, b"<!doctype html>");
+    let (head, _) = response(&mut stream, true).await;
+    assert!(head.contains("Content-Type: text/javascript; charset=utf-8\r\n"));
+    assert!(head.contains("Content-Length: 4\r\n"));
+    assert!(head.contains("Cache-Control: public, max-age=31536000, immutable\r\n"));
+    let request = format!(
+        "GET /ratatoskr HTTP/1.1\r\nHost: localhost:{0}\r\n{UPGRADE}Origin: https://localhost:{0}\r\n\r\n",
+        server.addr.port()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let (head, _) = response(&mut stream, false).await;
+    assert!(
+        head.starts_with("HTTP/1.1 101 Switching Protocols"),
+        "{head}"
+    );
+}
+
+#[tokio::test]
+async fn without_studio_its_path_is_not_found() {
+    let server = start().await;
+    let request = "GET /studio/ HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    assert_eq!(
+        http(&server, &[tls::ALPN_HTTP], request).await,
+        "HTTP/1.1 404 Not Found"
+    );
 }

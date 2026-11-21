@@ -1,13 +1,22 @@
-# The urdr server image (P1-26, decision 73).
+# The urdr server image (P1-26, decision 73), with Urðr Studio (ST-05).
 #
 # The image holds the static Linux binary that the release workflow
-# builds, nothing else: build it first, then the image.
+# builds and a built Studio, nothing else: build the binary first, then
+# the image, which builds Studio in its first stage.
 #
 #   cargo build --release --locked -p urdr-server --target x86_64-unknown-linux-musl
 #   docker build -t urdr .
 #
 # Data lives in the /data volume; the server runs as the distroless
-# `nonroot` user (65532). See "Docker" in docs/server.md.
+# `nonroot` user (65532) and serves Studio under /studio/. See "Docker"
+# in docs/server.md and docs/studio/running.md.
+
+FROM node:22-bookworm-slim AS studio
+WORKDIR /src
+COPY clients/typescript clients/typescript
+COPY clients/studio clients/studio
+RUN cd clients/typescript && npm ci && npm run build \
+ && cd ../studio && npm ci && npm run build
 
 FROM busybox:1.37 AS layout
 RUN mkdir -p /data && chown 65532:65532 /data && chmod 0700 /data
@@ -15,9 +24,10 @@ RUN mkdir -p /data && chown 65532:65532 /data && chmod 0700 /data
 FROM gcr.io/distroless/static-debian12:nonroot
 ARG URDR_BINARY=target/x86_64-unknown-linux-musl/release/urdr
 COPY --from=layout --chown=65532:65532 /data /data
+COPY --from=studio /src/clients/studio/dist /usr/share/urdr/studio
 COPY --chmod=0755 ${URDR_BINARY} /usr/local/bin/urdr
 VOLUME ["/data"]
 EXPOSE 7878
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/urdr"]
-CMD ["serve", "--data-dir", "/data", "--listen", "0.0.0.0:7878"]
+CMD ["serve", "--data-dir", "/data", "--listen", "0.0.0.0:7878", "--studio", "/usr/share/urdr/studio"]

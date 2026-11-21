@@ -6,6 +6,10 @@ The same port also serves the HTTP API under `/v1` (see `docs/http-api.md`, deci
 
 Browsers cannot open raw TLS connections, so the same port also accepts WebSocket (spec/protocol §1 "WebSocket"). A TLS client that offers ALPN `ratatoskr/1` gets the raw protocol; one that offers `http/1.1`, or no ALPN at all, gets HTTP/1.1. There `/ratatoskr` is the WebSocket upgrade, `wss://HOST:7878/ratatoskr` with subprotocol `ratatoskr.v1`, and every other path belongs to the HTTP API; a request there that is not such an upgrade gets `426`. Each binary message carries one protocol frame. WebSocket clients log in with `SCRAM-SHA-256`, since a browser cannot reach the TLS channel binding.
 
+A web page may open that WebSocket only from the server's own origin, `https://HOST:7878`, or from an origin listed with `--allow-origin` (decision `websocket-origin`); a page of any other site gets `403`. Clients that are not browser pages send no origin and are not affected.
+
+With `--studio DIR`, the server also serves Urðr Studio, the web app for trying queries and administering the server, at `https://HOST:7878/studio/` (decision `studio-serving`). See `docs/studio/running.md`.
+
 > Pre-alpha. Data is stored on disk and survives restarts and crashes, but the file format may still change between builds. Queries run on the evaluator as far as it goes; unsupported constructs answer `urdr:NIMP0001`.
 
 ## First start
@@ -37,20 +41,20 @@ For tests and local use, `urdr init --self-signed` writes `urdr-data/tls/server.
 
 ## Docker
 
-Each release pushes an image to `ghcr.io/silencesys/urdr` (decision 73). It holds only the static `urdr` binary on a distroless base, runs as an unprivileged user (uid 65532) and keeps its data in the `/data` volume. Initialise the volume once, then start the server:
+Each release pushes an image to `ghcr.io/silencesys/urdr` (decision 73). It holds only the static `urdr` binary and a built Urðr Studio on a distroless base, runs as an unprivileged user (uid 65532) and keeps its data in the `/data` volume. The quickest start is the compose file in the repository, which does all of this and opens Studio on this machine only (`docs/studio/running.md`). By hand, initialise the volume once, then start the server:
 
 ```sh
 docker volume create urdr-data
 docker run --rm -v urdr-data:/data -e URDR_ADMIN_PASSWORD='a long passphrase' \
   ghcr.io/silencesys/urdr:VERSION init --data-dir /data --self-signed --hostname localhost
-docker run -d --name urdr -p 7878:7878 -v urdr-data:/data ghcr.io/silencesys/urdr:VERSION
+docker run -d --name urdr -p 127.0.0.1:7878:7878 -v urdr-data:/data ghcr.io/silencesys/urdr:VERSION
 ```
 
-The default command is `serve --data-dir /data --listen 0.0.0.0:7878`; arguments after the image name replace it, so `urdr.toml` in the volume works as usual, but give the whole command (`serve --data-dir /data ...`) when you want its `listen` setting, since the default command passes `--listen`. The image has no shell. To copy the self-signed certificate out for clients: `docker cp urdr:/data/tls/server.crt .`
+`-p 127.0.0.1:7878:7878` lets only this machine connect; leave out `127.0.0.1:` to open the port to the network. `init --exists-ok` does nothing when the volume is already set up, for scripts that run it on every start. The default command is `serve --data-dir /data --listen 0.0.0.0:7878 --studio /usr/share/urdr/studio`; arguments after the image name replace it, so `urdr.toml` in the volume works as usual, but give the whole command (`serve --data-dir /data ...`) when you want its `listen` setting, since the default command passes `--listen`. The image has no shell. To copy the self-signed certificate out for clients: `docker cp urdr:/data/tls/server.crt .`
 
 To bind-mount a host folder instead of a volume, create it owned by uid 65532 with mode `0700`, or run the container as the folder's owner with `--user`: the server refuses a data directory that other accounts can write.
 
-Building the image yourself takes the Linux binary first (the image does not compile anything):
+Building the image yourself takes the Linux binary first (the image builds Studio, but not the server):
 
 ```sh
 cargo build --release --locked -p urdr-server --target x86_64-unknown-linux-musl
@@ -107,9 +111,15 @@ cache = "1GiB"                     # --cache-size; per database
 folders = ["/srv/urdr/import"]     # --allow-folder
 hosts = ["*.example.org"]          # --allow-host
 programs = []                      # --allow-program
+
+[studio]
+dir = "/usr/share/urdr/studio"     # --studio; no Studio by default
+
+[websocket]
+origins = ["https://studio.example.org"]   # --allow-origin
 ```
 
-Sizes are bytes, or a string with `KiB`, `MiB` or `GiB`. `timezone` is the implicit timezone of queries, an offset such as `+01:00`, `-05:00` or `Z`: dates and times written without a timezone are taken to be in it, and `current-dateTime()` reports it (decision `implicit-timezone`). It is a fixed offset, so a server that should follow daylight saving needs it changed twice a year. A query sent over HTTP can ask for its own with `"timezone"`. The data directory itself is chosen with `--data-dir` only, since the file lives in it.
+`studio` names the folder of a built Urðr Studio, served under `/studio/`; the files are read when the server starts. `origins` lists the origins, `scheme://host[:port]` with nothing after it, whose web pages may connect over WebSocket besides the server's own. Sizes are bytes, or a string with `KiB`, `MiB` or `GiB`. `timezone` is the implicit timezone of queries, an offset such as `+01:00`, `-05:00` or `Z`: dates and times written without a timezone are taken to be in it, and `current-dateTime()` reports it (decision `implicit-timezone`). It is a fixed offset, so a server that should follow daylight saving needs it changed twice a year. A query sent over HTTP can ask for its own with `"timezone"`. The data directory itself is chosen with `--data-dir` only, since the file lives in it.
 
 `cache` is how much memory each database may keep its pages in (decision `page-cache-size`). The memory is taken only as pages are read, so a small database uses little of it, but every large open database can grow to the full amount. A cache smaller than a database slows bulk loads most: each new document adds value-index entries all over the index, and an entry whose page is not in memory waits for the disk. At 100 MB of dictionary XML, a 128 MiB cache made the load take 92 s and 1 GiB took 56 s. Values below 512 KiB count as 512 KiB.
 
