@@ -10,7 +10,7 @@ scripts/fetch-xslt30.sh
 
 This downloads the suite at the commit pinned in `crates/urdr-qt3-runner/xslt30-commit.txt` into `testdata/xslt30/` (ignored by git) and writes the commit to `testdata/xslt30/.urdr-commit`. Only `catalog.xml` and `tests/` are checked out, about 300 MB; the implementation reports and admin files of the repository are left out. Running it again is a no-op until the pin changes. Set `URDR_XSLT30_DIR` to keep the suite elsewhere; the tests read the same variable.
 
-`scripts/fetch-testdata.sh` fetches it along with the other suites, so CI has it and its tests run there; CI does not publish an XSLT report yet.
+`scripts/fetch-testdata.sh` fetches it along with the other suites, so CI has it and its tests run there. CI caches the download by the pinned commit, so it is fetched once per pin. CI does not publish an XSLT report yet.
 
 Pinned now: `fddf1cf920087e791f13315d68dfbe874d97dc56` (10 June 2026). Its catalog lists 234 test sets with 14,601 test cases. A few test-set files in the repository are not listed in the catalog; the catalog decides what runs.
 
