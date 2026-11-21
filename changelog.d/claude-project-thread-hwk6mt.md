@@ -1,0 +1,1 @@
+- `urdr-compare`: the Comparison workflow now builds the `urdr-compare` binary; `--bin urdr` had filtered it out, so the Compare step stopped with "missing urdr-compare".
