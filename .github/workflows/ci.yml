@@ -133,6 +133,11 @@ jobs:
         with:
           path: testdata/qt3
           key: qt3-${{ hashFiles('crates/urdr-qt3-runner/qt3-commit.txt') }}
+      - name: Cache XSLT 3.0 suite
+        uses: actions/cache@v4
+        with:
+          path: testdata/xslt30
+          key: xslt30-${{ hashFiles('crates/urdr-qt3-runner/xslt30-commit.txt') }}
       - name: Fetch QT3 suite
         run: bash scripts/fetch-testdata.sh
       - uses: taiki-e/install-action@v2
