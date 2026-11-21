@@ -14,7 +14,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_engine::{
     BackupInfo, CancelToken, CompactReport, Engine, EngineError, FullTextSpec, Grant, ItemKind,
-    QueryRequest, SerializedItem, StoreMode, UserInfo,
+    QueryRequest, ResourceInfo, SerializedItem, StoreMode, UserInfo,
 };
 use urdr_protocol::v1;
 use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, Message};
@@ -111,6 +111,17 @@ impl Backend for TestBackend {
     }
     fn manage_users(&self, u: &str, command: UserCommand) -> Result<(), EngineError> {
         run_user_command(&self.0.session(u), command)
+    }
+    fn list_databases(&self, u: &str) -> Result<Vec<String>, EngineError> {
+        self.0.list_databases(u)
+    }
+    fn list_collection(
+        &self,
+        u: &str,
+        d: &str,
+        p: &str,
+    ) -> Result<(Vec<String>, Vec<ResourceInfo>), EngineError> {
+        self.0.list_collection(u, d, p)
     }
     fn list_users(&self, u: &str) -> Result<Vec<UserInfo>, EngineError> {
         self.0.list_users(u)
@@ -908,6 +919,128 @@ async fn users_roles_and_grants_over_the_wire() {
             .request(11, Message::DropUser(v1::DropUser { name: "ada".into() }))
             .await,
     );
+}
+
+/// Sends a listing request and gathers its `ResourceList` frames.
+async fn listing(c: &mut Client, rid: u32, message: Message) -> Result<v1::ResourceList, Message> {
+    c.send(rid, message).await;
+    let mut all = v1::ResourceList::default();
+    loop {
+        match c.recv().await.unwrap().message {
+            Message::ResourceList(l) => {
+                all.databases.extend(l.databases);
+                all.collections.extend(l.collections);
+                all.resources.extend(l.resources);
+            }
+            Message::ResourceDone(_) => return Ok(all),
+            other => return Err(other),
+        }
+    }
+}
+
+fn list_collection(database: &str, path: &str) -> Message {
+    Message::ListCollection(v1::ListCollection {
+        database: database.into(),
+        path: path.into(),
+    })
+}
+
+#[tokio::test]
+async fn listing_shows_only_what_a_user_may_read() {
+    let server = start().await;
+    let mut admin = Client::ready(&server, 0).await;
+    let done = |m: Message| assert!(matches!(m, Message::ResourceDone(_)), "{m:?}");
+    let mut rid = 0;
+    let mut next = || {
+        rid += 1;
+        rid
+    };
+    for name in ["d", "secret"] {
+        let m = Message::CreateDatabase(v1::CreateDatabase { name: name.into() });
+        done(admin.request(next(), m).await);
+    }
+    for path in ["b", "a", "a/x", "a/x/deep"] {
+        let m = Message::CreateCollection(v1::CreateCollection {
+            database: "d".into(),
+            path: path.into(),
+        });
+        done(admin.request(next(), m).await);
+    }
+    for (path, data) in [("a/2.xml", "<e n='2'/>"), ("a/1.xml", "<e n='1'/>")] {
+        let m = Message::StoreDocument(v1::StoreDocument {
+            database: "d".into(),
+            path: path.into(),
+            mode: v1::StoreMode::Create as i32,
+            data: data.as_bytes().to_vec(),
+            continued: false,
+        });
+        done(admin.request(next(), m).await);
+    }
+    let ada = "ada's long password";
+    let m = Message::CreateUser(v1::CreateUser {
+        name: "ada".into(),
+        credential: Some(wire_credential(ada)),
+    });
+    done(admin.request(next(), m).await);
+    let m = Message::Grant(v1::Grant {
+        grant: Some(v1::PermissionGrant {
+            privilege: v1::Privilege::Read.into(),
+            database: "d".into(),
+            collection: "a".into(),
+        }),
+        holder: Some(v1::grant::Holder::User("ada".into())),
+    });
+    done(admin.request(next(), m).await);
+
+    // The administrator sees everything, in name order.
+    let all = listing(
+        &mut admin,
+        next(),
+        Message::ListDatabases(v1::ListDatabases {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(all.databases, ["d", "secret"]);
+    let top = listing(&mut admin, next(), list_collection("d", ""))
+        .await
+        .unwrap();
+    assert_eq!(top.collections, ["a", "b"]);
+    assert!(top.resources.is_empty());
+    let a = listing(&mut admin, next(), list_collection("d", "a"))
+        .await
+        .unwrap();
+    assert_eq!(a.collections, ["a/x"]);
+    let names: Vec<&str> = a.resources.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["1.xml", "2.xml"]);
+    assert_eq!(a.resources[0].kind(), v1::ResourceKind::Xml);
+    assert!(a.resources[0].size > 0);
+    assert!(a.resources[0].created_unix_micros > 0);
+    assert_eq!(
+        a.resources[0].created_unix_micros,
+        a.resources[0].changed_unix_micros
+    );
+    let missing = listing(&mut admin, next(), list_collection("d", "nope")).await;
+    assert_eq!(error_code(&missing.unwrap_err()), "urdr:RES0001");
+
+    // A reader of one collection sees that database and that collection
+    // only, and learns nothing about the rest.
+    let mut c = Client::connect(&server).await;
+    c.hello(0).await;
+    assert!(matches!(c.login("ada", ada, true).await, Message::Ready(_)));
+    let mine = listing(&mut c, 1, Message::ListDatabases(v1::ListDatabases {}))
+        .await
+        .unwrap();
+    assert_eq!(mine.databases, ["d"]);
+    let top = listing(&mut c, 2, list_collection("d", "")).await.unwrap();
+    assert_eq!(top.collections, ["a"]);
+    let a = listing(&mut c, 3, list_collection("d", "a/x"))
+        .await
+        .unwrap();
+    assert_eq!(a.collections, ["a/x/deep"]);
+    for (rid, database, path) in [(4, "d", "b"), (5, "secret", ""), (6, "nothing", "")] {
+        let denied = listing(&mut c, rid, list_collection(database, path)).await;
+        assert_eq!(error_code(&denied.unwrap_err()), "urdr:PERM0001");
+    }
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use urdr_client::{ClientError, Grant, Holder, Privilege, v1};
+use urdr_client::{ClientError, Grant, Holder, Listing, Privilege, v1};
 
 use crate::{Next, Shell, output_method, output_method_name};
 
@@ -36,6 +36,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "timeout",
         "[MS]",
         "stop queries after MS milliseconds; 0 means no limit",
+    ),
+    (
+        "ls",
+        "[DB [PATH]]",
+        "list databases, or what is in a database or collection",
     ),
     ("create-database", "NAME", "create a database"),
     (
@@ -175,6 +180,16 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         }
         ("timeout", []) => writeln!(out, "{} ms", s.timeout_ms)?,
         ("timeout", [ms]) => s.timeout_ms = ms.parse().map_err(|_| usage("timeout"))?,
+        ("ls", []) => {
+            for d in rt.block_on(client.list_databases())? {
+                writeln!(out, "{d}")?;
+            }
+        }
+        ("ls", [d]) => print_listing(&rt.block_on(client.list_collection(d, ""))?, "", out)?,
+        ("ls", [d, p]) => {
+            let p = p.trim_matches('/');
+            print_listing(&rt.block_on(client.list_collection(d, p))?, p, out)?;
+        }
         ("create-database", [n]) => rt.block_on(client.create_database(n))?,
         ("drop-database", [n]) => rt.block_on(client.drop_database(n))?,
         ("create-collection", [d, p]) => rt.block_on(client.create_collection(d, p))?,
@@ -263,6 +278,27 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         }
     }
     Ok(Next::Continue)
+}
+
+/// Collections first, as `PATH/`, then documents and binary resources with
+/// their full paths and sizes, so each line can be passed to `\get`.
+fn print_listing(l: &Listing, path: &str, out: &mut dyn Write) -> Result<(), ClientError> {
+    for c in &l.collections {
+        writeln!(out, "{c}/")?;
+    }
+    for r in &l.resources {
+        let full = if path.is_empty() {
+            r.name.clone()
+        } else {
+            format!("{path}/{}", r.name)
+        };
+        let kind = match r.kind() {
+            v1::ResourceKind::Binary => " (binary)",
+            _ => "",
+        };
+        writeln!(out, "{full}  {} bytes{kind}", r.size)?;
+    }
+    Ok(())
 }
 
 fn list(items: &[String]) -> String {

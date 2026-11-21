@@ -157,7 +157,7 @@ fn scripts_queries_errors_and_users() {
              \\context d c/a.xml\n\
              (: a comment; :)\n/r\n;\n\
              \\create-user ada\n\\create-role readers\n\\add-role ada readers\n\
-             \\grant read d to role readers\n\\users\n\\roles\n",
+             \\grant read d to role readers\n\\users\n\\roles\n\\ls\n\\ls d\n",
             doc.display()
         ),
     )
@@ -173,7 +173,15 @@ fn scripts_queries_errors_and_users() {
         "<r>\n  <a>1</a>\n  <a>2</a>\n</r>\n\
          admin: roles admin\n\
          ada: roles readers\n\
-         readers: read on database d\n"
+         readers: read on database d\n\
+         d\n\
+         c/\n"
+    );
+    let o = shell(&data, live.port, &["-c", "\\ls d /c/"], None);
+    let listing = stdout(&o);
+    assert!(
+        listing.starts_with("c/a.xml  ") && listing.ends_with(" bytes\n"),
+        "{listing}"
     );
 
     // A failing statement stops the script with exit code 1 and a coded

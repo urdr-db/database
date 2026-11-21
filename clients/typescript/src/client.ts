@@ -239,6 +239,36 @@ function holderToWire(
   return "role" in h ? { case: "role", value: h.role } : { case: "user", value: h.user };
 }
 
+/** A document or binary resource, as {@link Client.listCollection} returns it. */
+export interface ResourceEntry {
+  /** The name inside its collection, without the collection path. */
+  name: string;
+  /** `xml` for a document, `binary` for anything else. */
+  kind: "xml" | "binary";
+  /** Stored size in bytes. */
+  size: number;
+  created: Date;
+  changed: Date;
+}
+
+/** One level of a database (decision `listing-requests`). */
+export interface Listing {
+  /** Full paths of the child collections, in name order. */
+  collections: string[];
+  /** The documents and binary resources, in name order. */
+  resources: ResourceEntry[];
+}
+
+function resourceFromWire(r: v1.ResourceEntry): ResourceEntry {
+  return {
+    name: r.name,
+    kind: r.kind === v1.ResourceKind.BINARY ? "binary" : "xml",
+    size: Number(r.size),
+    created: new Date(Number(r.createdUnixMicros / 1000n)),
+    changed: new Date(Number(r.changedUnixMicros / 1000n)),
+  };
+}
+
 /** A backup of one database (decision `database-backup`). */
 export interface BackupInfo {
   /** The database that was backed up. */
@@ -647,10 +677,15 @@ export class Client {
 
   /** A listing: list frames of `type`, then `ResourceDone`. */
   private list<T>(
-    type: typeof v1.FrameType.LIST_USERS | typeof v1.FrameType.LIST_ROLES | typeof v1.FrameType.LIST_BACKUPS,
+    type:
+      | typeof v1.FrameType.LIST_USERS
+      | typeof v1.FrameType.LIST_ROLES
+      | typeof v1.FrameType.LIST_BACKUPS
+      | typeof v1.FrameType.LIST_DATABASES
+      | typeof v1.FrameType.LIST_COLLECTION,
     item: v1.FrameType,
     take: (f: Frame) => T[],
-    message: { database?: string } = {},
+    message: { database?: string; path?: string } = {},
   ): Promise<T[]> {
     return new Promise((resolve, reject) => {
       const all: T[] = [];
@@ -669,6 +704,31 @@ export class Client {
         onError: reject,
       });
     });
+  }
+
+  /** The databases this user may read, in name order. */
+  listDatabases(): Promise<string[]> {
+    return this.list(v1.FrameType.LIST_DATABASES, v1.FrameType.RESOURCE_LIST, (f) => [
+      ...(f.message as v1.ResourceList).databases,
+    ]);
+  }
+
+  /**
+   * What is directly inside a collection, or the database's top-level
+   * collections when `path` is empty. Shows only what this user may read;
+   * a collection they may not read at all fails with `urdr:PERM0001`.
+   */
+  async listCollection(database: string, path = ""): Promise<Listing> {
+    const pieces = await this.list(
+      v1.FrameType.LIST_COLLECTION,
+      v1.FrameType.RESOURCE_LIST,
+      (f) => [f.message as v1.ResourceList],
+      { database, path },
+    );
+    return {
+      collections: pieces.flatMap((l) => l.collections),
+      resources: pieces.flatMap((l) => l.resources.map(resourceFromWire)),
+    };
   }
 
   /**
