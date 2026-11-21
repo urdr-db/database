@@ -3,11 +3,16 @@
 // Load all and Cancel, the plan, and errors marked at their span. Each tab
 // keeps its last results and its last plan until it is closed, and is named
 // from its query until the user renames it (double-click the tab).
+//
+// A document tab edits a stored XML document instead (Browse's "Edit as
+// XML"): its toolbar has Format and Save, its problems are marked as the
+// user types, and the lower panel lists them.
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { UrdrError, type OutputMethod, type QueryOptions, type ResultItem, type SourceSpan } from "@urdr/client";
+import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SourceSpan } from "@urdr/client";
+import { ConfirmDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
 import { useContextMenu } from "../components/Menu";
@@ -15,10 +20,12 @@ import { PlanLegend, PlanTree } from "../components/PlanTree";
 import { Select } from "../components/Select";
 import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
+import { documentExtensions, goToProblem, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
+import { checkWellFormed, formatXml, type Problem } from "../editor/xmlcheck";
 import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
 import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
-import { clearHistory, finishRun, historyRuns, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredTab } from "../lib/storage";
+import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
 import { tabName } from "../lib/tabname";
 
 /** Items shown before the user asks for all of them. */
@@ -74,8 +81,33 @@ interface Explained {
 interface Tab extends Omit<StoredTab, "text"> {
   run: Run;
   explained: Explained;
-  view: "results" | "plan" | "messages";
+  view: "results" | "plan" | "messages" | "problems";
   messages: Message[];
+  /** A document tab's problems as last checked; none while checking. */
+  problems?: Problem[];
+  /** A document tab whose document is being read, or could not be. */
+  loading?: "loading" | "failed";
+  saving?: boolean;
+}
+
+function basename(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
+function sameDocument(a: DocumentRef, b: DocumentRef): boolean {
+  return a.database === b.database && a.path === b.path;
+}
+
+/** When the server last changed a document, from its collection's listing;
+ * undefined when it is not there (any more). */
+async function changedAt(client: Client, ref: DocumentRef): Promise<number | undefined> {
+  const cut = ref.path.lastIndexOf("/");
+  const listing = await client.listCollection(ref.database, cut < 0 ? "" : ref.path.slice(0, cut));
+  return listing.resources.find((r) => r.name === basename(ref.path))?.changed.getTime();
+}
+
+function clock(): string {
+  return new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
 const IDLE: Run = { status: "idle", items: [], showAll: false };
@@ -113,29 +145,43 @@ function spanText(s: SourceSpan): string {
 export interface OpenRequest {
   text?: string;
   context: StoredTab["context"];
+  /** A document to open in a document tab, or to switch to if open. */
+  edit?: DocumentRef;
   /** Changes with every request. */
   n: number;
 }
 
 export interface WorkbenchProps {
-  client: import("@urdr/client").Client;
+  client: Client;
   open?: OpenRequest;
+  /** Whether the user may save a document there. */
+  canWrite(database: string, path: string): boolean;
+  /** Shows a document in Browse. */
+  onReveal(ref: DocumentRef): void;
   onStatus(text: string): void;
   onCursor(text: string): void;
+  /** What the active tab holds, for the status line. */
+  onLanguage?(text: string): void;
   onDisconnected(): void;
 }
 
-export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: WorkbenchProps) {
+export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor, onLanguage, onDisconnected }: WorkbenchProps) {
   const view = useRef<EditorView | null>(null);
   const handlers = useRef<EditorHandlers>({ onRun() {}, onExplain() {}, onChange() {}, onCursor() {} });
+  const docHandlers = useRef<DocumentHandlers>({ onSave() {}, onFormat() {}, onChange() {}, onCursor() {}, onProblems() {} });
   const extensions = useMemo(() => editorExtensions(handlers), []);
+  const docState = (id: number, text: string) => newState(text, documentExtensions(docHandlers, id));
   const states = useRef(new Map<number, EditorState>());
   const aborts = useRef(new Map<number, AbortController>());
+  /** Each document tab's text as the server has it. */
+  const saved = useRef(new Map<number, string>());
+  const [closing, setClosing] = useState<number>();
+  const [conflict, setConflict] = useState<number>();
 
   const [tabs, setTabs] = useState<Tab[]>(() =>
     loadTabs().map((t) => {
-      states.current.set(t.id, newState(t.text, extensions));
-      return { ...t, run: IDLE, explained: UNEXPLAINED, view: "results" as const, messages: [] };
+      states.current.set(t.id, t.document ? docState(t.id, t.text) : newState(t.text, extensions));
+      return { ...t, run: IDLE, explained: UNEXPLAINED, view: t.document ? ("problems" as const) : ("results" as const), messages: [], loading: t.document ? "loading" : undefined };
     }),
   );
   const [activeId, setActiveId] = useState(tabs[0]!.id);
@@ -163,19 +209,19 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
     window.clearTimeout(persist.current);
     persist.current = window.setTimeout(() => {
       saveTabs(
-        list.map(({ id, title, named, context, output, timeoutMs }) => ({
-          id,
-          title,
-          named,
-          context,
-          output,
-          timeoutMs,
-          text: states.current.get(id)?.doc.toString() ?? "",
-        })),
+        list.map(({ id, title, named, context, output, timeoutMs, document }) => {
+          const text = (id === activeRef.current && view.current ? view.current.state : states.current.get(id))?.doc.toString() ?? "";
+          // A document tab keeps its text only while it has unsaved
+          // changes; otherwise it opens the stored document again.
+          const keep = !document || (document.dirty && text.length <= KEEP_UNSAVED);
+          return { id, title, named, context, output, timeoutMs, document, text: keep ? text : "" };
+        }),
       );
     }, 300);
   }, []);
   useEffect(() => save(tabs), [tabs, save]);
+  const activeRef = useRef(activeId);
+  activeRef.current = activeId;
 
   const switchTo = (id: number) => {
     if (view.current) states.current.set(activeId, view.current.state);
@@ -209,23 +255,80 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
     setEditorState(states.current.get(id)!);
   };
 
+  /** Reads a document tab's document from the server. With `keep`, the
+   * tab's unsaved text stays and only the stored copy is read, to tell
+   * what changed. */
+  const load = async (id: number, ref: DocumentRef, keep = false) => {
+    patch(id, () => ({ loading: "loading", problems: undefined }));
+    try {
+      const changed = await changedAt(client, ref);
+      if (changed === undefined) throw new Error(`${ref.path} is not in ${ref.database} any more.`);
+      const text = await client.retrieveDocumentText(ref.database, ref.path);
+      saved.current.set(id, text);
+      const current = (id === activeRef.current && view.current ? view.current.state : states.current.get(id))?.doc.toString();
+      if (!keep || current === undefined) {
+        const state = docState(id, text);
+        states.current.set(id, state);
+        if (id === activeRef.current) setEditorState(state);
+      }
+      const dirty = keep && current !== undefined && current !== text;
+      patch(id, (t) => ({ loading: undefined, document: { ...t.document!, changed, dirty } }));
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e));
+      patch(id, (t) => ({ loading: "failed", view: "messages", messages: [{ kind: "error", code: err instanceof UrdrError ? err.code : undefined, text: err.message }, ...t.messages] }));
+    }
+  };
+
+  // Document tabs kept from the last visit read their document again.
+  useEffect(() => {
+    for (const t of tabs) if (t.document) void load(t.id, t.document, !!t.document.dirty);
+    // Only once, for the tabs the workbench started with.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const openDocument = (ref: DocumentRef) => {
+    const there = tabs.find((t) => t.document && sameDocument(t.document, ref));
+    if (there) {
+      switchTo(there.id);
+      return;
+    }
+    if (view.current) states.current.set(activeId, view.current.state);
+    const id = Math.max(0, ...tabs.map((t) => t.id)) + 1;
+    states.current.set(id, docState(id, ""));
+    const document: StoredDocument = { database: ref.database, path: ref.path };
+    setTabs((all) => [
+      ...all,
+      { id, title: basename(ref.path), context: null, output: "auto", timeoutMs: 0, document, run: IDLE, explained: UNEXPLAINED, view: "problems", messages: [], loading: "loading" },
+    ]);
+    setActiveId(id);
+    setEditorState(states.current.get(id)!);
+    void load(id, ref);
+  };
+
   const opened = useRef(0);
   useEffect(() => {
     if (open && open.n !== opened.current) {
       opened.current = open.n;
-      if (open.text === undefined) patch(active.id, () => ({ context: open.context }));
+      if (open.edit) openDocument(open.edit);
+      else if (open.text === undefined) patch(active.id, () => ({ context: open.context }));
       else addTab(open.text, open.context);
     }
     // addTab reads the current tabs; only a new request should run this.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  const closeTab = (id: number) => {
+  const closeTab = (id: number, discard = false) => {
+    const tab = tabs.find((t) => t.id === id);
+    if (tab?.document?.dirty && !discard) {
+      setClosing(id);
+      return;
+    }
+    saved.current.delete(id);
     aborts.current.get(id)?.abort();
     if (tabs.length === 1) {
-      // The last tab is emptied, not closed.
+      // The last tab is emptied, not closed; a document tab becomes a query.
       states.current.set(id, newState("", extensions));
-      patch(id, () => ({ run: IDLE, explained: UNEXPLAINED, messages: [] }));
+      patch(id, () => ({ run: IDLE, explained: UNEXPLAINED, messages: [], document: undefined, problems: undefined, loading: undefined, view: "results", title: "Query 1", named: false }));
       setEditorState(states.current.get(id)!);
       return;
     }
@@ -242,17 +345,86 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
 
   const closeOthers = (id: number) => {
     if (view.current) states.current.set(activeId, view.current.state);
+    // Documents with unsaved changes stay open.
+    const kept = (t: Tab) => t.id === id || !!t.document?.dirty;
     for (const t of tabs) {
-      if (t.id === id) continue;
+      if (kept(t)) continue;
       aborts.current.get(t.id)?.abort();
       states.current.delete(t.id);
     }
-    setTabs((all) => all.filter((t) => t.id === id));
+    setTabs((all) => all.filter(kept));
     setActiveId(id);
     setEditorState(states.current.get(id)!);
   };
 
   const tabText = (id: number) => (id === activeId && view.current ? view.current.state : states.current.get(id))?.doc.toString() ?? "";
+
+  const note = (id: number, m: Message, show = false) => patch(id, (t) => ({ messages: [m, ...t.messages], ...(show ? { view: "messages" as const } : {}) }));
+
+  /** Saves the active document tab. Without `force`, it stops when the
+   * stored document changed since Studio read it, and asks first. */
+  const saveDocument = async (force = false) => {
+    const tab = active;
+    const ref = tab.document;
+    if (!ref || tab.loading || tab.saving || !canWrite(ref.database, ref.path)) return;
+    const id = tab.id;
+    const text = tabText(id);
+    const wrong = checkWellFormed(text);
+    if (wrong.length) {
+      patch(id, () => ({ view: "problems" }));
+      onStatus("Not saved: the document is not well-formed");
+      return;
+    }
+    patch(id, () => ({ saving: true }));
+    onStatus("Saving…");
+    try {
+      const now = await changedAt(client, ref);
+      if (!force && ref.changed !== undefined && now !== undefined && now !== ref.changed) {
+        patch(id, () => ({ saving: false }));
+        onStatus("Not saved yet");
+        setConflict(id);
+        return;
+      }
+      await client.storeDocument(ref.database, ref.path, text);
+      saved.current.set(id, text);
+      const changed = await changedAt(client, ref);
+      const dirty = tabText(id) !== text;
+      patch(id, (t) => ({ saving: false, document: { ...t.document!, changed, dirty } }));
+      note(id, { kind: "info", text: `Saved at ${clock()}.` });
+      onStatus("Saved");
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e));
+      patch(id, () => ({ saving: false }));
+      note(id, err instanceof UrdrError ? { kind: "error", code: err.code, text: err.message.replace(`${err.code}: `, "") } : { kind: "error", text: err.message }, true);
+      onStatus(err instanceof UrdrError ? `Not saved: ${err.code}` : "Not saved");
+      if (err.name === "ConnectionClosedError" || (err instanceof UrdrError && err.fatal)) onDisconnected();
+    }
+  };
+
+  /** Indents the active document; one undo step takes it back. */
+  const formatDocument = () => {
+    const v = view.current;
+    if (!active.document || !v || v.state.readOnly) return;
+    const out = formatXml(v.state.doc.toString());
+    if ("error" in out) {
+      note(active.id, { kind: "error", text: out.error }, true);
+      onStatus("Not formatted");
+      return;
+    }
+    if (out.text !== v.state.doc.toString()) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: out.text } });
+    v.focus();
+    onStatus("Formatted");
+  };
+
+  /** Puts back the stored document, dropping unsaved changes. */
+  const revert = (id: number) => {
+    const text = saved.current.get(id);
+    const tab = tabs.find((t) => t.id === id);
+    if (text === undefined || !tab?.document) return;
+    if (id === activeId && view.current) view.current.dispatch({ changes: { from: 0, to: view.current.state.doc.length, insert: text } });
+    else states.current.set(id, docState(id, text));
+    patch(id, (t) => ({ document: { ...t.document!, dirty: false } }));
+  };
 
   const execute = async (mode: "run" | "explain") => {
     const tab = active;
@@ -330,6 +502,37 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
 
   const cancel = () => aborts.current.get(active.id)?.abort();
 
+  docHandlers.current = {
+    onSave: () => void saveDocument(),
+    onFormat: formatDocument,
+    onChange: (id, text) => {
+      const dirty = text !== saved.current.get(id);
+      const tab = tabs.find((t) => t.id === id);
+      if (tab?.document && !tab.loading && !!tab.document.dirty !== dirty) patch(id, (t) => ({ document: { ...t.document!, dirty } }));
+      save(tabs);
+    },
+    onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
+    onProblems: (id, problems) => patch(id, () => ({ problems })),
+  };
+
+  const isDocument = !!active.document;
+  useEffect(() => onLanguage?.(isDocument ? "XML" : "XQuery 3.1"), [isDocument, onLanguage]);
+
+  // Permissions can arrive after a document opens.
+  const readOnly = !!active.document && (!!active.loading || !canWrite(active.document.database, active.document.path));
+  useEffect(() => {
+    if (view.current && active.document) setReadOnly(view.current, readOnly);
+  }, [readOnly, editorState, active.document]);
+
+  // Leaving the page with unsaved text Studio cannot keep asks first.
+  useEffect(() => {
+    const onUnload = (e: BeforeUnloadEvent) => {
+      if (tabs.some((t) => t.document?.dirty && tabText(t.id).length > KEEP_UNSAVED)) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", onUnload);
+    return () => window.removeEventListener("beforeunload", onUnload);
+  });
+
   handlers.current = {
     onRun: () => void execute("run"),
     onExplain: () => void execute("explain"),
@@ -340,6 +543,13 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && aborts.current.has(active.id)) cancel();
+      // Ctrl/⌘S saves a document tab wherever the focus is on the page,
+      // not only in the editor, while the workbench is showing.
+      const shown = !!view.current && view.current.dom.offsetParent !== null;
+      if (shown && active.document && (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s" && !view.current!.hasFocus) {
+        e.preventDefault();
+        void saveDocument();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -413,8 +623,9 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
                   onClick={() => switchTo(t.id)}
                   onKeyDown={(e) => e.key === "Enter" && switchTo(t.id)}
                   onAuxClick={(e) => e.button === 1 && closeTab(t.id)}
+                  title={t.document ? `${t.document.database} / ${t.document.path}` : undefined}
                   onContextMenu={(e) =>
-                    contextMenu.open(e, t.title, [
+                    contextMenu.open(e, t.title, t.document ? documentTabMenu(t, t.document) : [
                       { label: "Rename", onSelect: () => setRenaming(t.id) },
                       { label: "Duplicate", onSelect: () => addTab(tabText(t.id), t.context) },
                       { label: "Copy query", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
@@ -425,7 +636,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
                   }
                 >
                   <span className="flare left" />
-                  <Icon name="file" size={14} />
+                  <Icon name={t.document ? "xml" : "file"} size={14} />
                   {renaming === t.id ? (
                     <input
                       className="title rename"
@@ -442,11 +653,12 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
                       }}
                     />
                   ) : (
-                    <span className="title" title="Double-click to rename" onDoubleClick={() => setRenaming(t.id)}>
+                    <span className="title" title={t.document ? undefined : "Double-click to rename"} onDoubleClick={() => !t.document && setRenaming(t.id)}>
                       {t.title}
                     </span>
                   )}
                   {(t.run.status === "running" || t.explained.status === "running") && <span className="dirty" title="Running" />}
+                  {t.document?.dirty && <span className="dirty unsaved" title="Unsaved changes" aria-label="Unsaved changes" />}
                   <span
                     role="button"
                     tabIndex={-1}
@@ -467,6 +679,17 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
               <Icon name="plus" size={14} />
             </button>
           </div>
+          {active.document ? (
+            <DocumentBar
+              tab={active}
+              document={active.document}
+              readOnly={readOnly}
+              onReveal={() => onReveal(active.document!)}
+              onFormat={formatDocument}
+              onSave={() => void saveDocument()}
+              onProblems={() => patch(active.id, () => ({ view: "problems" }))}
+            />
+          ) : (
           <div className="pickers">
             <span style={{ position: "relative" }}>
               <button ref={contextButton} type="button" className="quiet" aria-expanded={contextOpen} onClick={() => setContextOpen((o) => !o)}>
@@ -510,15 +733,17 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
               )}
             </span>
           </div>
+          )}
           <QueryEditor state={editorState} onView={(v) => (view.current = v)} />
         </section>
         <Splitter axis="y" label="Resize the editor" value={editorHeight} size={EDITOR} onChange={setEditorHeight} />
-        <section className="panel results" aria-label="Results">
+        <section className="panel results" aria-label={active.document ? "Checks" : "Results"}>
           <div className="results-head">
             <div role="tablist" aria-label="Output" style={{ display: "flex", gap: 20 }}>
-              {(["results", "plan", "messages"] as const).map((v) => (
+              {(active.document ? (["problems", "messages"] as const) : (["results", "plan", "messages"] as const)).map((v) => (
                 <button key={v} type="button" role="tab" className="ptab" aria-selected={active.view === v} onClick={() => patch(active.id, () => ({ view: v }))}>
-                  {v === "results" ? "Results" : v === "plan" ? "Plan" : "Messages"}
+                  {v === "results" ? "Results" : v === "plan" ? "Plan" : v === "problems" ? "Problems" : "Messages"}
+                  {v === "problems" && !!active.problems?.length && <span className="count">{active.problems.length}</span>}
                   {v === "results" && run.items.length > 0 && <span className="count">{run.items.length}</span>}
                   {v === "messages" && active.messages.some((m) => m.kind === "error") && <span className="count">{active.messages.length}</span>}
                 </button>
@@ -560,6 +785,29 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
             )}
           </div>
           <div className="results-body" role="tabpanel" aria-label={active.view}>
+            {active.view === "problems" &&
+              (active.loading === "loading" ? (
+                <div className="placeholder">Opening the document…</div>
+              ) : active.loading === "failed" ? (
+                <div className="placeholder">The document could not be opened; see Messages.</div>
+              ) : active.problems === undefined ? (
+                <div className="placeholder">Checking…</div>
+              ) : active.problems.length === 0 ? (
+                <div className="placeholder ok">
+                  <Icon name="check" size={14} />
+                  The document is well-formed.
+                </div>
+              ) : (
+                active.problems.map((p, i) => (
+                  <div key={i} className="message problem">
+                    <span className={`code-name ${p.severity}`}>{p.source === "schema" ? "Schema" : "Well-formedness"}</span>
+                    <pre>{p.message}</pre>
+                    <button type="button" className="where" onClick={() => view.current && goToProblem(view.current, p)}>
+                      line {p.line}, column {p.column}
+                    </button>
+                  </div>
+                ))
+              ))}
             {active.view === "results" &&
               (run.items.length === 0 ? (
                 <div className="placeholder">
@@ -613,7 +861,101 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
         </section>
       </main>
       {contextMenu.menu}
+      {closing !== undefined && (
+        <ConfirmDialog
+          title={`Close ${tabs.find((t) => t.id === closing)?.title ?? "the document"}?`}
+          action="Close without saving"
+          onClose={() => setClosing(undefined)}
+          onConfirm={async () => closeTab(closing, true)}
+        >
+          Its changes are not saved. Closing the tab drops them.
+        </ConfirmDialog>
+      )}
+      {conflict !== undefined && (
+        <ConfirmDialog
+          title="The stored document has changed"
+          action="Replace it"
+          onClose={() => setConflict(undefined)}
+          onConfirm={async () => {
+            if (conflict === activeId) await saveDocument(true);
+          }}
+        >
+          Someone saved{" "}
+          <span className="mono" style={{ color: "var(--text)" }}>
+            {tabs.find((t) => t.id === conflict)?.title}
+          </span>{" "}
+          since you opened it. Saving now replaces their version with yours.
+        </ConfirmDialog>
+      )}
     </>
+  );
+
+  function documentTabMenu(t: Tab, ref: StoredDocument) {
+    const writable = canWrite(ref.database, ref.path);
+    return [
+      t.id === activeId && writable && { label: "Save", hint: navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S", onSelect: () => void saveDocument() },
+      t.id === activeId && writable && { label: "Format", hint: "Shift+Alt+F", onSelect: formatDocument },
+      !!ref.dirty && { label: "Revert to the stored document", onSelect: () => revert(t.id) },
+      { label: "Query this document", onSelect: () => addTab("/*\n", { database: ref.database, path: ref.path }) },
+      { label: "Show in Browse", onSelect: () => onReveal(ref) },
+      { label: "Copy path", hint: `${ref.database}/${ref.path}`, onSelect: () => void navigator.clipboard?.writeText(`${ref.database}/${ref.path}`) },
+      "-" as const,
+      { label: "Close", hint: "Middle-click", onSelect: () => closeTab(t.id) },
+      tabs.length > 1 && { label: "Close other tabs", onSelect: () => closeOthers(t.id) },
+    ];
+  }
+}
+
+/** A document tab's toolbar: where the document is, how its checks went,
+ * then Format and Save on the right, all 30 px high like the query
+ * toolbar. */
+function DocumentBar({
+  tab,
+  document: ref,
+  readOnly,
+  onReveal,
+  onFormat,
+  onSave,
+  onProblems,
+}: {
+  tab: Tab;
+  document: StoredDocument;
+  readOnly: boolean;
+  onReveal(): void;
+  onFormat(): void;
+  onSave(): void;
+  onProblems(): void;
+}) {
+  const problems = tab.problems;
+  const mac = navigator.platform.startsWith("Mac");
+  return (
+    <div className="pickers document-bar">
+      <button type="button" className="quiet" title="Show in Browse" onClick={onReveal}>
+        Document <span className="value mono">{ref.database} / {ref.path}</span>
+      </button>
+      {tab.loading === undefined && (
+        <button
+          type="button"
+          className={`quiet check-state ${problems === undefined ? "checking" : problems.length ? "bad" : "good"}`}
+          aria-label="Problems"
+          onClick={onProblems}
+        >
+          <Icon name={problems?.length ? "alert" : "check"} size={14} />
+          {problems === undefined ? "Checking…" : problems.length ? `${problems.length} ${problems.length === 1 ? "problem" : "problems"}` : "Well-formed"}
+        </button>
+      )}
+      {readOnly && tab.loading === undefined && <span className="chip">Read only</span>}
+      <span className="tools">
+        <button type="button" className="btn" title="Format (Shift+Alt+F)" disabled={readOnly} onClick={onFormat}>
+          <Icon name="format" size={14} />
+          Format
+        </button>
+        <button type="button" className="btn primary" disabled={readOnly || tab.saving || !ref.dirty} onClick={onSave}>
+          <Icon name="save" size={14} />
+          {tab.saving ? "Saving…" : "Save"} <span className="kbd">{mac ? "⌘S" : "Ctrl S"}</span>
+        </button>
+      </span>
+    </div>
   );
 }
 

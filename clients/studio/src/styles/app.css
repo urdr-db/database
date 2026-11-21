@@ -1195,6 +1195,81 @@ button:disabled {
   color: var(--faint);
 }
 
+.placeholder.ok {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.placeholder.ok svg {
+  color: var(--ok);
+}
+
+/* ---------- document tabs (XML editing) ---------- */
+/* An unsaved document's dot is copper, like the editor's active line
+   number; a running query's dot is the same shape. */
+.tab .dirty.unsaved {
+  background: var(--accent-2);
+}
+
+.document-bar .value {
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.document-bar .check-state {
+  gap: 6px;
+  color: var(--muted);
+}
+
+.document-bar .check-state.good svg {
+  color: var(--ok);
+}
+
+.document-bar .check-state.bad {
+  color: var(--danger);
+}
+
+.message.problem .code-name {
+  font-family: var(--font-ui);
+  font-size: var(--sm);
+  font-weight: 600;
+}
+
+.message.problem .code-name.warning {
+  color: var(--accent-2);
+}
+
+/* CodeMirror's fold markers and problem marks, in Studio's colours. */
+.code .cm-foldGutter .cm-gutterElement {
+  padding: 0 2px;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+.code .cm-foldPlaceholder {
+  margin: 0 2px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--hover);
+  color: var(--muted);
+}
+
+.cm-tooltip-lint {
+  padding: 4px;
+}
+
+.cm-diagnostic {
+  padding: 4px 8px;
+  border-left: 3px solid var(--danger);
+  font-family: var(--font-ui);
+  font-size: var(--sm);
+}
+
 /* ---------- syntax colours (static highlighting and CodeMirror) ---------- */
 .t-kw {
   color: var(--kw);

@@ -1280,9 +1280,24 @@ fn streams(input: &Op, step: &Op) -> bool {
 }
 
 fn path<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span) -> Items<'a> {
+    path_of(input, step, cx, span, false)
+}
+
+/// `input/step`; `left` when the path is itself the left side of a `/`.
+/// Then a last step that returns both nodes and other items raises
+/// `XPTY0019` rather than `XPTY0018`: the outer `/` would raise it for
+/// those items anyway, and it is the error of the expression as a whole.
+fn path_of<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span, left: bool) -> Items<'a> {
     let ctx = cx.ctx();
     let inner = cx.clone();
-    let fs = match focuses(eval(input, cx), step, &inner, span) {
+    let source = match &input.kind {
+        OpKind::Path {
+            input: first,
+            step: second,
+        } => path_of(first, second, cx, input.span, true),
+        _ => eval(input, cx),
+    };
+    let fs = match focuses(source, step, &inner, span) {
         Ok(fs) => fs,
         Err(e) => return fail(e),
     };
@@ -1315,11 +1330,19 @@ fn path<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span) -> Items<'a> {
         return held(items.into_iter(), reservation);
     }
     if nodes != items.len() {
-        return fail(DynamicError::w3c(
-            "XPTY0018",
-            "the last step of a path returns both nodes and other items",
-            step.span,
-        ));
+        return fail(if left {
+            DynamicError::w3c(
+                "XPTY0019",
+                "the left side of '/' contains an item that is not a node",
+                step.span,
+            )
+        } else {
+            DynamicError::w3c(
+                "XPTY0018",
+                "the last step of a path returns both nodes and other items",
+                step.span,
+            )
+        });
     }
     held(sorted_nodes(items).into_iter().map(Item::Node), reservation)
 }

@@ -1,0 +1,115 @@
+// The editor's set-up for an XML document tab: XML highlighting, closing
+// tags as they are typed, and the document's problems marked in the text.
+// It shares the workbench's one CodeMirror view; a document tab's
+// EditorState carries these extensions instead of the query ones.
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, tooltips } from "@codemirror/view";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { bracketMatching, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting } from "@codemirror/language";
+import { lintGutter, linter, type Diagnostic } from "@codemirror/lint";
+import { xml } from "@codemirror/lang-xml";
+import { highlighter } from "./highlight";
+import { editorTheme } from "./QueryEditor";
+import { checkWellFormed, type Problem } from "./xmlcheck";
+
+export interface DocumentHandlers {
+  onSave(): void;
+  onFormat(): void;
+  onChange(tab: number, text: string): void;
+  onCursor(line: number, column: number): void;
+  /** The text's problems, each time they are checked again. */
+  onProblems(tab: number, problems: Problem[]): void;
+  /** Further checks, such as the server's schema validation; called after
+   * the well-formedness check passes. */
+  validate?(text: string): Promise<Problem[]>;
+}
+
+/** Character offsets of a problem in `state`. */
+export function problemRange(state: EditorState, p: Problem): { from: number; to: number } {
+  const doc = state.doc;
+  const line = doc.line(Math.min(Math.max(p.line, 1), doc.lines));
+  const from = Math.min(line.from + Math.max(p.column, 1) - 1, line.to);
+  // To the end of the word or tag the problem is at.
+  const rest = doc.sliceString(from, line.to);
+  const word = /^[^\s<>]+/.exec(rest)?.[0].length ?? 1;
+  return { from, to: Math.min(from + Math.max(word, 1), doc.length) };
+}
+
+/** Moves the cursor to a problem. */
+export function goToProblem(view: EditorView, p: Problem) {
+  const { from } = problemRange(view.state, p);
+  view.dispatch({ selection: { anchor: from }, scrollIntoView: true });
+  view.focus();
+}
+
+/** Whether the document can be changed: off when the user may not write
+ * it. Permissions arrive after the tab opens, so this is set on the view. */
+const editable = new Compartment();
+
+export function setReadOnly(view: EditorView, readOnly: boolean) {
+  if (view.state.readOnly !== readOnly) view.dispatch({ effects: editable.reconfigure(EditorState.readOnly.of(readOnly)) });
+}
+
+/** Documents larger than this are not opened in the editor; Browse
+ * offers Download for them instead. */
+export const EDIT_LIMIT = 16 * 1024 * 1024;
+
+/** How long after the last key the text is checked again. */
+export const CHECK_DELAY = 400;
+
+/** The extensions of the document tab `tab`; its handlers come through a
+ * ref, so that the state stays valid while the workbench re-renders. */
+export function documentExtensions(handlers: { current: DocumentHandlers }, tab: number): Extension[] {
+  return [
+    lineNumbers(),
+    foldGutter({ openText: "▾", closedText: "▸" }),
+    highlightActiveLineGutter(),
+    highlightActiveLine(),
+    history(),
+    drawSelection(),
+    indentOnInput(),
+    bracketMatching(),
+    lintGutter(),
+    xml(),
+    syntaxHighlighting(highlighter),
+    editorTheme,
+    tooltips({ parent: document.body }),
+    editable.of(EditorState.readOnly.of(false)),
+    EditorView.contentAttributes.of({ "aria-label": "Document" }),
+    keymap.of([
+      { key: "Mod-s", preventDefault: true, run: () => (handlers.current.onSave(), true) },
+      { key: "Shift-Alt-f", run: () => (handlers.current.onFormat(), true) },
+      ...foldKeymap,
+      ...defaultKeymap,
+      ...historyKeymap,
+      indentWithTab,
+    ]),
+    linter(
+      async (view): Promise<Diagnostic[]> => {
+        const text = view.state.doc.toString();
+        let problems = checkWellFormed(text);
+        if (!problems.length && handlers.current.validate) {
+          try {
+            problems = await handlers.current.validate(text);
+          } catch {
+            // The check is advisory; a failed request leaves no marks.
+            problems = [];
+          }
+          // A newer edit has its own check coming.
+          if (view.state.doc.toString() !== text) return [];
+        }
+        handlers.current.onProblems(tab, problems);
+        return problems.map((p) => ({ ...problemRange(view.state, p), severity: p.severity, message: p.message, source: p.source }));
+      },
+      { delay: CHECK_DELAY },
+    ),
+    EditorView.updateListener.of((u) => {
+      if (u.docChanged) handlers.current.onChange(tab, u.state.doc.toString());
+      if (u.docChanged || u.selectionSet) {
+        const head = u.state.selection.main.head;
+        const line = u.state.doc.lineAt(head);
+        handlers.current.onCursor(line.number, head - line.from + 1);
+      }
+    }),
+  ];
+}

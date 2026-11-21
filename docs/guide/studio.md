@@ -104,8 +104,40 @@ do with it. For a document:
 - **Use as query context** makes it the context of the tab you have open;
 - **Bind to `$doc` in a new query** opens a tab that starts with
   `let $doc := doc("library/books/catalog.xml")`;
+- **Edit as XML** opens it in a document tab of the workbench (see
+  below);
 - **Copy path**, **Download** and **Delete**. Delete asks first, and
   cannot be undone.
+
+## Editing documents
+
+**Edit as XML**, in a document's right-click menu or as the pencil above
+its preview, opens the document in a tab of the query workbench, next to
+your query tabs. If it is open already, Studio switches to its tab.
+
+- As you type, Studio checks that the text is well-formed XML: every tag
+  closed and nested right, attributes quoted. The first mistake is
+  underlined, and **Problems** below the editor says what and where;
+  click the line to jump to it.
+- **Format** (Shift+Alt+F) puts each element of element-only content on
+  its own line, indented. Text, mixed content such as
+  `<p>Dear <name>Ada</name>,</p>` and elements with
+  `xml:space="preserve"` keep every character, since a line break there
+  would change the text. Undo takes it back.
+- **Save** (Ctrl+S) stores the text. Studio does not save a document that
+  is not well-formed. If someone saved the document since you opened it,
+  Studio asks before it replaces their version.
+- A copper dot on the tab marks unsaved changes. They stay in your
+  browser between visits, for documents up to 1 MB, and closing the tab
+  asks first.
+- If you may only read the document, the tab is read only.
+
+The server stores what the document means, not every keystroke: it
+writes attributes with double quotes, drops spaces inside tags and after
+the last element, and stores character references such as `&#x41;` in
+text as the character itself. Entity references such as `&eacute;`,
+comments, processing instructions, CDATA sections and whitespace in the
+text stay as you wrote them.
 
 ## Logs
 
@@ -153,6 +185,8 @@ list on the left.
 |------|------|
 | Ctrl+K | Search Studio |
 | Ctrl+Enter | Run the query |
+| Ctrl+S | Save the document |
+| Shift+Alt+F | Format the document |
 | Shift+Ctrl+Enter | Explain the query |
 | Esc | Cancel a running query, or close a menu |
 | Shift+right-click | Open the browser's own menu |
