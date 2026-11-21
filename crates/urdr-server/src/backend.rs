@@ -98,6 +98,21 @@ pub trait Backend: Send + Sync + 'static {
         collection: &str,
         name: &str,
     ) -> Result<(), EngineError>;
+    /// Defers a collection's value index for a bulk import (decision
+    /// `bulk-import`).
+    fn defer_value_index(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+    ) -> Result<(), EngineError>;
+    /// Builds the value indexes a bulk import deferred.
+    fn build_value_indexes(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+    ) -> Result<(), EngineError>;
     fn execute(
         &self,
         user: &str,
@@ -232,6 +247,26 @@ impl Backend for Engine {
     ) -> Result<(), EngineError> {
         self.session(user)
             .drop_fulltext_index(database, collection, name)
+    }
+
+    fn defer_value_index(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+    ) -> Result<(), EngineError> {
+        self.session(user)
+            .defer_value_index(database, collection)
+            .map(|_| ())
+    }
+
+    fn build_value_indexes(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+    ) -> Result<(), EngineError> {
+        self.session(user).build_value_indexes(database, collection)
     }
 
     fn execute(

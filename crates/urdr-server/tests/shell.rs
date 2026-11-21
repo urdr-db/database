@@ -324,6 +324,20 @@ fn urdr_import_loads_a_folder() {
             .starts_with("compacted dict: "),
         "{lines}"
     );
+    // `--no-bulk` keeps the value index on whatever the size.
+    let o = compact(&[
+        "import",
+        "--no-bulk",
+        "--no-compact",
+        &src_arg,
+        "dict",
+        "lex",
+    ]);
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout).trim(),
+        "stored 1 document, created 0 collections, skipped 0 files, 0 failed"
+    );
     let o = compact(&["compact", "dict"]);
     assert_eq!(o.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&o.stdout).starts_with("compacted dict: "));
@@ -338,6 +352,8 @@ fn urdr_import_loads_a_folder() {
             "json",
             "-c",
             r"\compact dict",
+            "-c",
+            r"\reindex dict lex",
             "-c",
             r"\context dict lex/haller/haller1.xml",
             "-c",

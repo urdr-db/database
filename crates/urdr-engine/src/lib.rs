@@ -51,6 +51,7 @@
 
 mod available;
 mod backup;
+mod bulk;
 mod compact;
 mod error;
 mod fulltext;
@@ -73,8 +74,9 @@ pub use error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
 /// database makes nearly every new entry a disk read.
 pub const DEFAULT_CACHE_BYTES: u64 = 1 << 30;
 
+pub use bulk::{BULK_IMPORT_BYTES, Bulk};
 pub use fulltext::FullTextSpec;
-pub use import::{COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportReport};
+pub use import::{COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportOptions, ImportReport};
 pub use query::{
     CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest,
     SerializedItem, Value, parse_timezone,

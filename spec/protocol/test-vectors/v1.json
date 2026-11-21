@@ -805,6 +805,26 @@
         "name": "entries"
       },
       "frame": "000000253c00000000190a0c64696374696f6e6172696573120668616c6c65721a07656e7472696573"
+    },
+    {
+      "name": "defer-value-index",
+      "requestId": 26,
+      "type": "FRAME_TYPE_DEFER_VALUE_INDEX",
+      "message": {
+        "database": "dictionaries",
+        "collection": "haller"
+      },
+      "frame": "0000001c53000000001a0a0c64696374696f6e6172696573120668616c6c6572"
+    },
+    {
+      "name": "build-value-indexes",
+      "requestId": 27,
+      "type": "FRAME_TYPE_BUILD_VALUE_INDEXES",
+      "message": {
+        "database": "dictionaries",
+        "collection": "haller"
+      },
+      "frame": "0000001c54000000001b0a0c64696374696f6e6172696573120668616c6c6572"
     }
   ]
 }

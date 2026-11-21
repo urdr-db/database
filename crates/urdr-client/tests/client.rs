@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use urdr_client::{
-    Client, ClientError, Compaction, ConnectOptions, Grant, Holder, Privilege, Query, v1,
+    Bulk, Client, ClientError, Compaction, ConnectOptions, Grant, Holder, ImportOptions, Privilege,
+    Query, v1,
 };
 use urdr_engine::{AccessControl, Engine, ScramCredential};
 use urdr_server::{Limits, Server, Shared, tls};
@@ -311,6 +312,71 @@ async fn compact_on_request_and_after_imports() {
     );
     let e = db.compact_database("missing").await.unwrap_err();
     assert_eq!(e.code(), Some("urdr:RES0001"), "{e:?}");
+}
+
+#[tokio::test]
+async fn bulk_imports_build_the_value_index_at_their_end() {
+    // Decision `bulk-import`.
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let root = src.path();
+    std::fs::create_dir(root.join("a")).unwrap();
+    std::fs::write(root.join("1.xml"), "<e><lemma>všemír</lemma></e>").unwrap();
+    std::fs::write(root.join("a/2.xml"), "<e><lemma>bratr</lemma></e>").unwrap();
+    let lemmas = async |db: &mut Client, collection: &str, word: &str| -> Vec<String> {
+        let q = format!("collection('dict/{collection}')//lemma[. = '{word}']/string()");
+        let r = db.query(&Query::new(&q)).await.unwrap();
+        r.items.iter().map(urdr_client::Item::text).collect()
+    };
+
+    // Small: the default keeps the index entry by entry.
+    let report = db.import(root, "dict", "c").await.unwrap();
+    assert!(!report.bulk && report.stored == 2);
+    let bulk = ImportOptions {
+        compaction: Compaction::Never,
+        bulk: Bulk::Always,
+    };
+    let report = db.import_with(root, "dict", "c", bulk).await.unwrap();
+    assert!(report.bulk && report.stored == 2 && report.compacted.is_none());
+    assert_eq!(lemmas(&mut db, "c", "všemír").await, ["všemír"]);
+    assert_eq!(lemmas(&mut db, "c/a", "bratr").await, ["bratr"]);
+
+    // By hand: each document is found as soon as it is stored, before the
+    // index is built and after.
+    db.defer_value_index("dict", "c").await.unwrap();
+    db.store_document(
+        "dict",
+        "c/3.xml",
+        v1::StoreMode::Create,
+        "<e><lemma>vesmír</lemma></e>".as_bytes(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(lemmas(&mut db, "c", "vesmír").await, ["vesmír"]);
+    db.build_value_indexes("dict", "c").await.unwrap();
+    assert_eq!(lemmas(&mut db, "c", "vesmír").await, ["vesmír"]);
+
+    // Both need `write` on the collection, which must exist.
+    let e = db.defer_value_index("dict", "none").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"), "{e:?}");
+    db.create_user("ada", "ada's long password").await.unwrap();
+    db.grant(
+        &Holder::User("ada".into()),
+        &Grant::database(Privilege::Read, "dict"),
+    )
+    .await
+    .unwrap();
+    let mut ada = Client::connect(&options(&server, "ada", "ada's long password"))
+        .await
+        .unwrap();
+    for e in [
+        ada.defer_value_index("dict", "c").await.unwrap_err(),
+        ada.build_value_indexes("dict", "c").await.unwrap_err(),
+    ] {
+        assert_eq!(e.code(), Some("urdr:PERM0001"), "{e:?}");
+    }
 }
 
 #[tokio::test]

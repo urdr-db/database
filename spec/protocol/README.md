@@ -96,6 +96,8 @@ Frame types:
 | 80 | `BackupList` | server → client | that of the `ListBackups` |
 | 81 | `RestoreDatabase` | client → server | client-chosen, non-zero |
 | 82 | `DeleteBackup` | client → server | client-chosen, non-zero |
+| 83 | `DeferValueIndex` | client → server | client-chosen, non-zero |
+| 84 | `BuildValueIndexes` | client → server | client-chosen, non-zero |
 | 127 | `Error` | server → client | that of the failed request, or 0 |
 
 Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 61–63 (more resource messages: listing, binary resources, metadata), 83–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
@@ -177,7 +179,7 @@ Each resource request runs in its own transaction, committed before the server a
 
 | Request | Answer on success |
 | --- | --- |
-| `CreateDatabase`, `DropDatabase`, `CreateCollection`, `DropCollection`, `DeleteDocument`, `CreateFullTextIndex`, `DropFullTextIndex` | `ResourceDone` |
+| `CreateDatabase`, `DropDatabase`, `CreateCollection`, `DropCollection`, `DeleteDocument`, `CreateFullTextIndex`, `DropFullTextIndex`, `DeferValueIndex`, `BuildValueIndexes` | `ResourceDone` |
 | `StoreDocument` | `ResourceDone`, after the last piece is stored |
 | `RetrieveDocument` | one or more `DocumentData`, then `ResourceDone` |
 | `CompactDatabase` | `DatabaseCompacted` |
@@ -185,6 +187,7 @@ Each resource request runs in its own transaction, committed before the server a
 - **Storing.** `StoreDocument.data` carries the document's bytes exactly as they are to be stored. `mode` chooses between create only, replace only, and create-or-replace (the default). If the document does not fit in one frame, `StoreDocument` carries the first piece with `continued = true`, and `DocumentData` frames with the same request id carry the rest, the last one with `continued = false`. The client MUST NOT send other frames for that request id in between. The server parses the whole document under the same security limits as any stored document (architecture invariant 16) and stores nothing if it is not well-formed.
 - **Retrieving.** The server sends the document exactly as stored (architecture invariant 21), in `DocumentData` pieces no larger than the client's frame limit, the last with `continued = false`.
 - **Full-text indexes.** `CreateFullTextIndex` declares a full-text index on a collection (work packages FT-02 and FT-03): its units (paths such as `//entry` or `//sense/example`, each matching node one search result), elements whose text joins the words around it (`inline`, added to the default TEI list or replacing it), elements left out (`skip`), the language of text without `xml:lang` (`cs`, `la`, `en` or none) and whether Latin text uses the medieval spelling rules. The server builds it for the stored documents in the same transaction and keeps it up to date; queries use it for `ft:search` over its unit paths. An element name is written `local` (no namespace), `Q{uri}local`, `*:local`, `Q{uri}*` or `*`. `DropFullTextIndex` removes one. Both need `manage` on the collection. An invalid definition fails with `urdr:INDX0001`, a taken name with `urdr:RES0002`.
+- **Bulk imports.** `DeferValueIndex` turns off the value index of a collection for an import (decision `bulk-import`): the documents stored next are stored without value entries, several times faster, and each is visible as soon as it is stored. Until the index is built, queries in the collection give the same answers but do not use it. `BuildValueIndexes` builds every deferred value index of the database from its documents in one step; writes to the database wait meanwhile. Both need `write` on the collection named. The server also builds deferred indexes when the database has been idle for five minutes and when it opens the database, so an import cut short leaves no index off for long. `DeferValueIndex` does nothing for a collection whose value index is off.
 - **Compacting.** `CompactDatabase` copies the newest version of every record of a database, packed, into fresh files that replace the old ones, so the files shrink to what the data needs (decision 77). It needs `manage` on the database. Writes to that database wait until it finishes; reads go on. `DatabaseCompacted` reports the records copied and the data file's size before and after. A failed compaction leaves the database as it was. `Cancel` does not stop a compaction once it has started.
 
 ## 4b. Users, roles and grants
