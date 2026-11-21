@@ -13,7 +13,7 @@ A comparison is only worth trusting if every database is set up the way someone 
 - **Each database's own bulk load.** Urdr imports the folder the way `urdr import` does, compacting at the end. BaseX runs `CREATE DB` on the folder. eXist-db stores each file with an HTTP `PUT`.
 - **Over the network, as an application would.** One client times every lookup from the moment the request is sent until the whole answer has arrived: Urdr over its wire protocol (with TLS), BaseX over its client protocol (port 1984), and eXist-db over its REST API. Urdr also reports its own server-side time (`server_p99_ms` in the JSON), so a difference caused by the protocol rather than the engine can be told apart.
 - **Same answers.** Each lookup is first run in a `count(…)` form on every database. If the databases return different numbers of results for any lookup, the run says so and exits with status 1, because then they are not doing the same work.
-- **Same memory.** BaseX runs with a 1.5 GB heap and eXist-db in a container with 2 GB, of which its image gives 75% to the heap.
+- **Same memory.** BaseX and eXist-db each run with a 1.5 GB heap. eXist-db runs in a container with 3 GB, so the memory its JVM uses beyond the heap (Lucene, metaspace, threads) has room; with 2 GB it died mid-run. If it stops during a run, the script prints its exit code, whether it was killed for memory, and the end of its log.
 
 ## The lookups
 
