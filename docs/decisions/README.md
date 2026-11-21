@@ -59,3 +59,4 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`websocket-origin`](websocket-origin.md) | 2026-11-21 | The server refuses WebSocket upgrades from browser pages of origins other than its own and those listed |
 | [`xml-to-json`](xml-to-json.md) | 2026-11-20 | A direct XML-to-JSON mapping with no XML strings |
 | [`xsd-version`](xsd-version.md) | 2026-11-21 | The validator follows XSD 1.1 in full from the start, with XPath in schemas run through a trait the engine implements |
+| [`xslt-shared-engine`](xslt-shared-engine.md) | 2026-11-21 | Stylesheets compile into the query tree XQuery uses and run on the shared analyzer, planner and evaluator |

@@ -28,3 +28,4 @@ urdr-xq-plan = { path = "../urdr-xq-plan" }
 urdr-xq-syntax = { path = "../urdr-xq-syntax" }
 urdr-xsd-regex = { path = "../urdr-xsd-regex" }
 urdr-xsd-types = { path = "../urdr-xsd-types" }
+urdr-xslt = { path = "../urdr-xslt" }
