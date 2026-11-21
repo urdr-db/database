@@ -6,6 +6,9 @@ import { useCallback, useEffect, useState } from "react";
 import type { BackupInfo, Client, Grant, GrantHolder, Privileges, RoleInfo, UserInfo } from "@urdr/client";
 import { ConfirmDialog, FormDialog, NameDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
+import { Select } from "../components/Select";
+import { Splitter } from "../components/Splitter";
+import { EXPLORER, useStoredSize } from "../lib/layout";
 import type { Permissions } from "../lib/perms";
 import { formatSize } from "./Browse";
 import { Indexes } from "./Indexes";
@@ -112,13 +115,14 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
     onChanged();
   };
 
+  const [explorerWidth, setExplorerWidth] = useStoredSize("explorer", EXPLORER);
   const visible = SECTIONS.filter((s) => manager || (s.id !== "users" && s.id !== "roles"));
   const user = section === "users" ? users?.find((u) => u.name === selected) : undefined;
   const role = section === "roles" ? roles?.find((r) => r.name === selected) : undefined;
 
   return (
     <>
-      <aside className="panel explorer" aria-label="Admin">
+      <aside className="panel explorer" aria-label="Admin" style={{ flexBasis: explorerWidth }}>
         <div className="head label">
           <span>Admin</span>
         </div>
@@ -131,6 +135,7 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
           ))}
         </nav>
       </aside>
+      <Splitter axis="x" label="Resize the sections" value={explorerWidth} size={EXPLORER} onChange={setExplorerWidth} />
       {section === "indexes" && <Indexes client={client} perms={perms} />}
       {section !== "indexes" && (
         <main className="browse">
@@ -545,12 +550,7 @@ function Holder({
                 if (adding) void onAddRole(adding).then(() => setAdding(""));
               }}
             >
-              <select className="input small" aria-label="Role to add" value={adding} onChange={(e) => setAdding(e.target.value)}>
-                <option value="">Choose a role…</option>
-                {missing.map((r) => (
-                  <option key={r}>{r}</option>
-                ))}
-              </select>
+              <Select small label="Role to add" placeholder="Choose a role…" value={adding} options={missing.map((r) => ({ value: r, label: r }))} onChange={setAdding} />
               <button type="submit" className="btn" disabled={!adding}>
                 Add role
               </button>
@@ -668,18 +668,15 @@ function GrantDialog({
     >
       <label className="field">
         <span>Privilege</span>
-        <select className="input" value={privilege} onChange={(e) => setPrivilege(e.target.value as Privilege)}>
-          <optgroup label="On a database or collection">
-            {SCOPED.map((p) => (
-              <option key={p}>{p}</option>
-            ))}
-          </optgroup>
-          <optgroup label="On the server">
-            {SERVER.map((p) => (
-              <option key={p}>{p}</option>
-            ))}
-          </optgroup>
-        </select>
+        <Select<Privilege>
+          label="Privilege"
+          value={privilege}
+          options={[
+            ...SCOPED.map((p) => ({ value: p, label: p, group: "On a database or collection" })),
+            ...SERVER.map((p) => ({ value: p, label: p, group: "On the server" })),
+          ]}
+          onChange={setPrivilege}
+        />
       </label>
       {scoped && (
         <>
@@ -718,11 +715,7 @@ function BackupDialog({
     <FormDialog title="Back up a database" action="Back up" valid={!!database} onClose={onClose} onSubmit={() => onSubmit(database)}>
       <label className="field">
         <span>Database</span>
-        <select className="input" value={database} onChange={(e) => setDatabase(e.target.value)}>
-          {databases.map((d) => (
-            <option key={d}>{d}</option>
-          ))}
-        </select>
+        <Select label="Database" value={database} options={databases.map((d) => ({ value: d, label: d }))} onChange={setDatabase} />
       </label>
       <div className="faint">Writes to the database wait while the copy is made; reads go on.</div>
     </FormDialog>

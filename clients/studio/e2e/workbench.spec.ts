@@ -3,6 +3,7 @@
 // downloads JSON results as valid JSON (Studio after 0.1.0, ST-03).
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import { choose } from "./controls";
 import { PASSWORD } from "./server";
 
 async function login(page: Page) {
@@ -109,8 +110,8 @@ test("clears the history and the messages", async ({ page }) => {
 test("downloads several JSON items as one JSON array", async ({ page }) => {
   await login(page);
   await type(page, '(1, "two", map { "three": 3 })');
-  await page.getByRole("combobox", { name: "Output" }).selectOption("json");
-  await page.keyboard.press("ControlOrMeta+Enter");
+  await choose(page.getByRole("combobox", { name: "Output" }), "JSON");
+  await page.getByRole("button", { name: /^Run/ }).click();
   await expect(page.locator(".result pre")).toHaveCount(3);
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download results" }).click()]);
   const text = readFileSync((await download.path())!, "utf8");

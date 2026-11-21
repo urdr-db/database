@@ -4,7 +4,7 @@ The reference for Studio's look (decision `studio-design`). The approved mockups
 
 ## Principles
 
-- **Flat surfaces, rare glass.** No gradients, shadows or raised effects in the interface. Frosted glass (translucent fill, blur, hairline edge, no shadow) only for what floats over content: result ribbons, toasts, the command palette.
+- **Flat surfaces, rare glass.** No gradients, shadows or raised effects in the interface. Frosted glass (translucent fill, blur, a soft `float` shadow and, being rounded, no border) only for what floats over content: menus, drop-down lists, popovers, dialogs, result ribbons, toasts, the command palette.
 - **Illustration only where there is room.** The marbled phthalo-and-ink illustration appears only on the login screen's left half and on empty states. It moves slowly where the browser allows; a still image otherwise and when the system asks for reduced motion.
 - **Colour marks, it does not fill.** Phthalo green marks what is selected or what runs. Copper marks, sparingly, what needs a glance: unsaved, counts, the current line, "last used". Selected rows and tree nodes get a phthalo `tint` that is clearly stronger than hover; the current page in the rail gets the neutral `hover` wash.
 - **Inset panels.** Each area is a panel with a hairline border and 10 px corners on a slightly darker window, 6 px apart. Panels separate themselves; few lines inside them.
@@ -79,6 +79,10 @@ The mark is the World tree: Algiz above, its mirror below as roots, and a copper
 - Radii: 6 px chips, 7 px toolbar controls, 8 px form controls and tabs, 10 px panels.
 - Spacing on a 4 px grid; panels 6 px apart; rows 28–32 px.
 - Buttons are flat: primary is solid phthalo with white text; secondary has a hairline border; ghost is text only; danger is red text with a hairline border.
+- **Studio's own controls, not the browser's.** Drop-downs open a glass list of options (the picked one has a check; the active one is solid phthalo with white text) and work by keyboard as a select does. Menus look the same, 30 px items with a hint on the right in faint type, groups divided by hairlines.
+- **Right-click** opens the menu of what is under the pointer, listing only the actions the user may take on it; Delete is an ordinary item that opens Studio's confirmation dialog. The last item, "Open browser menu", lets the next right-click through to the browser's own menu, as Shift+right-click always does.
+- **Panels resize** by dragging the gap between them: the explorer's width (the same on every page), the editor's height above the results, the preview's width. A double-click puts a panel back; the sizes are kept in the browser. The rail does not resize.
+- **Scrollbars** are thin, in the `strong` colour on a clear track.
 
 ## Layout
 

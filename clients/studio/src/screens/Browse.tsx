@@ -1,12 +1,17 @@
 // The database browser (work package ST-04): the tree of databases and
 // collections, opened lazily with ListCollection; the collection listing;
 // the document preview with highlighting; creating and dropping databases
-// and collections, uploading and deleting documents, and "query this".
-import { useCallback, useEffect, useRef, useState } from "react";
+// and collections, uploading and deleting documents, and "query this". A
+// right-click on a database, collection or document lists what can be done
+// with it.
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import type { Client, DocumentRef, Listing, ResourceEntry } from "@urdr/client";
 import { ConfirmDialog, NameDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
+import { useContextMenu, type MenuEntry } from "../components/Menu";
+import { Splitter } from "../components/Splitter";
 import { highlighted } from "../editor/highlight";
+import { EXPLORER, PREVIEW, useStoredSize } from "../lib/layout";
 import type { Permissions } from "../lib/perms";
 
 /** Previews show at most this many bytes of a document. */
@@ -20,7 +25,7 @@ interface Place {
 
 type Modal =
   | { kind: "new-database" }
-  | { kind: "new-collection" }
+  | { kind: "new-collection"; place: Place }
   | { kind: "drop"; place: Place }
   | { kind: "delete"; ref: DocumentRef }
   | { kind: "compact"; database: string }
@@ -30,6 +35,16 @@ const key = (p: Place) => `${p.database}\u0000${p.path}`;
 const last = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const join = (path: string, name: string) => (path ? `${path}/${name}` : name);
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const parentOf = (p: Place): Place => ({ database: p.database, path: p.path.includes("/") ? p.path.slice(0, p.path.lastIndexOf("/")) : "" });
+/** A collection's or document's name as `collection()` and `doc()` take it. */
+const uri = (database: string, path: string) => [database, path].filter(Boolean).join("/");
+
+async function downloadDocument(client: Client, ref: DocumentRef, entry: ResourceEntry) {
+  const bytes = await client.retrieveDocument(ref.database, ref.path);
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: entry.kind === "xml" ? "application/xml" : "application/octet-stream" }));
+  Object.assign(document.createElement("a"), { href: url, download: entry.name }).click();
+  URL.revokeObjectURL(url);
+}
 
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -45,11 +60,13 @@ export interface BrowseProps {
   client: Client;
   perms: Permissions;
   onQuery(text: string, context: DocumentRef | null): void;
+  /** Makes a document the context of the current query tab. */
+  onContext(ref: DocumentRef): void;
   /** A database to show, such as Home's Browse button asks for. */
   goto?: { database: string; n: number };
 }
 
-export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
+export function Browse({ client, perms, onQuery, onContext, goto }: BrowseProps) {
   const [databases, setDatabases] = useState<string[]>();
   const [treeError, setTreeError] = useState<string>();
   const [children, setChildren] = useState<Map<string, string[]>>(new Map());
@@ -61,6 +78,10 @@ export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
   const [modal, setModal] = useState<Modal>();
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string }>();
   const upload = useRef<HTMLInputElement>(null);
+  const uploadTo = useRef<Place | undefined>(undefined);
+  const [explorerWidth, setExplorerWidth] = useStoredSize("explorer", EXPLORER);
+  const [previewWidth, setPreviewWidth] = useStoredSize("preview", PREVIEW);
+  const contextMenu = useContextMenu();
 
   const loadDatabases = useCallback(async () => {
     try {
@@ -141,9 +162,16 @@ export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
     }
   };
 
+  const startUpload = (p: Place) => {
+    uploadTo.current = p;
+    if (!at || key(at) !== key(p)) void show(p);
+    upload.current?.click();
+  };
+
   const onUpload = async (files: FileList | null) => {
-    if (!files || !at || !at.path) return;
-    const place = at;
+    const place = uploadTo.current ?? at;
+    uploadTo.current = undefined;
+    if (!files || !place || !place.path) return;
     let stored = 0;
     const failed: string[] = [];
     for (const f of Array.from(files)) {
@@ -177,6 +205,49 @@ export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
     }
   };
 
+  const collectionQuery = (p: Place) => `for $doc in collection("${uri(p.database, p.path)}")\nreturn base-uri($doc)\n`;
+
+  /** The menu of a database (empty path) or collection. */
+  const placeMenu = (e: MouseEvent, p: Place) => {
+    const canWrite = p.path ? perms.canWrite(p.database, p.path) : perms.canManage(p.database);
+    const manage = perms.canManage(p.database);
+    const items: (MenuEntry | false)[] = [
+      { label: "Open", onSelect: () => void show(p) },
+      { label: `Query this ${p.path ? "collection" : "database"}`, onSelect: () => onQuery(collectionQuery(p), null) },
+      "-",
+      canWrite && { label: "New collection…", onSelect: () => setModal({ kind: "new-collection", place: p }) },
+      !!p.path && perms.canWrite(p.database, p.path) && { label: "Upload…", onSelect: () => startUpload(p) },
+      !p.path && manage && { label: "Back up", onSelect: () => void show(p).then(() => backUp(p.database)) },
+      !p.path && manage && { label: "Compact…", onSelect: () => setModal({ kind: "compact", database: p.database }) },
+      "-",
+      { label: "Copy path", hint: uri(p.database, p.path), onSelect: () => void navigator.clipboard?.writeText(uri(p.database, p.path)) },
+      manage && { label: p.path ? "Drop collection…" : "Drop database…", onSelect: () => setModal({ kind: "drop", place: p }) },
+    ];
+    contextMenu.open(e, p.path ? last(p.path) : p.database, items);
+  };
+
+  /** The menu of a document in the listing. */
+  const documentMenu = (e: MouseEvent, p: Place, r: ResourceEntry) => {
+    const ref: DocumentRef = { database: p.database, path: join(p.path, r.name) };
+    const xml = r.kind === "xml";
+    contextMenu.open(e, r.name, [
+      xml && { label: "Query this document", onSelect: () => onQuery("/*\n", ref) },
+      xml && { label: "Use as query context", onSelect: () => onContext(ref) },
+      xml && {
+        label: (
+          <>
+            Bind to <span className="mono">$doc</span> in a new query
+          </>
+        ),
+        onSelect: () => onQuery(`let $doc := doc("${uri(ref.database, ref.path)}")\nreturn $doc/*\n`, null),
+      },
+      "-",
+      { label: "Copy path", hint: uri(ref.database, ref.path), onSelect: () => void navigator.clipboard?.writeText(uri(ref.database, ref.path)) },
+      { label: "Download", onSelect: () => void downloadDocument(client, ref, r) },
+      perms.canWrite(p.database, p.path) && { label: "Delete…", onSelect: () => setModal({ kind: "delete", ref }) },
+    ]);
+  };
+
   const tree = (p: Place, depth: number) => {
     const k = key(p);
     const isOpen = open.has(k);
@@ -190,6 +261,7 @@ export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
           aria-current={selected ? "true" : undefined}
           style={{ paddingLeft: 8 + depth * 14 }}
           onClick={() => void show(p)}
+          onContextMenu={(e) => placeMenu(e, p)}
         >
           <span
             className="chev"
@@ -214,12 +286,10 @@ export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
   const crumbs = at ? [at.database, ...(at.path ? at.path.split("/") : [])] : [];
   const resources = listing?.resources ?? [];
   const total = resources.reduce((n, r) => n + r.size, 0);
-  const collectionQuery = (p: Place) =>
-    `for $doc in collection("${[p.database, p.path].filter(Boolean).join("/")}")\nreturn base-uri($doc)\n`;
 
   return (
     <>
-      <aside className="panel explorer" aria-label="Databases">
+      <aside className="panel explorer" aria-label="Databases" style={{ flexBasis: explorerWidth }}>
         <div className="head label">
           <span>Databases</span>
           <span className="head-tools">
@@ -239,6 +309,16 @@ export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
           {databases?.map((d) => tree({ database: d, path: "" }, 0))}
         </div>
       </aside>
+      <Splitter axis="x" label="Resize the databases" value={explorerWidth} size={EXPLORER} onChange={setExplorerWidth} />
+      <input
+        ref={upload}
+        type="file"
+        accept=".xml,application/xml,text/xml"
+        multiple
+        hidden
+        aria-label="Upload documents"
+        onChange={(e) => void onUpload(e.target.files)}
+      />
       <main className="browse">
         <section className="panel listing" aria-label="Collection">
           {!at ? (
@@ -278,27 +358,16 @@ export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
                     Query this {at.path ? "collection" : "database"}
                   </button>
                   {(at.path ? perms.canWrite(at.database, at.path) : perms.canManage(at.database)) && (
-                    <button type="button" className="btn" onClick={() => setModal({ kind: "new-collection" })}>
+                    <button type="button" className="btn" onClick={() => setModal({ kind: "new-collection", place: at })}>
                       <Icon name="plus" size={14} />
                       New collection
                     </button>
                   )}
                   {at.path && perms.canWrite(at.database, at.path) && (
-                    <>
-                      <input
-                        ref={upload}
-                        type="file"
-                        accept=".xml,application/xml,text/xml"
-                        multiple
-                        hidden
-                        aria-label="Upload documents"
-                        onChange={(e) => void onUpload(e.target.files)}
-                      />
-                      <button type="button" className="btn primary" onClick={() => upload.current?.click()}>
-                        <Icon name="upload" size={14} />
-                        Upload
-                      </button>
-                    </>
+                    <button type="button" className="btn primary" onClick={() => startUpload(at)}>
+                      <Icon name="upload" size={14} />
+                      Upload
+                    </button>
                   )}
                   {!at.path && perms.canManage(at.database) && (
                     <>
@@ -348,7 +417,12 @@ export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
                     </thead>
                     <tbody>
                       {listing.collections.map((c) => (
-                        <tr key={c} className="clickable" onClick={() => void show({ database: at.database, path: c })}>
+                        <tr
+                          key={c}
+                          className="clickable"
+                          onClick={() => void show({ database: at.database, path: c })}
+                          onContextMenu={(e) => placeMenu(e, { database: at.database, path: c })}
+                        >
                           <td>
                             <button type="button" className="cell-name">
                               <Icon name="folder" size={15} />
@@ -361,7 +435,17 @@ export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
                         </tr>
                       ))}
                       {resources.map((r) => (
-                        <tr key={r.name} className="clickable" aria-selected={doc?.name === r.name} onClick={() => setDoc(r)}>
+                        <tr
+                          key={r.name}
+                          className="clickable"
+                          aria-selected={doc?.name === r.name}
+                          onClick={() => setDoc(r)}
+                          onDoubleClick={() => r.kind === "xml" && onQuery("/*\n", { database: at.database, path: join(at.path, r.name) })}
+                          onContextMenu={(e) => {
+                            setDoc(r);
+                            documentMenu(e, at, r);
+                          }}
+                        >
                           <td>
                             <button type="button" className="cell-name">
                               <Icon name="file" size={15} />
@@ -384,7 +468,11 @@ export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
           )}
         </section>
         {at && doc && (
+          <Splitter axis="x" after label="Resize the preview" value={previewWidth} size={PREVIEW} onChange={setPreviewWidth} />
+        )}
+        {at && doc && (
           <Preview
+            width={previewWidth}
             key={`${key(at)}/${doc.name}`}
             client={client}
             place={at}
@@ -395,6 +483,7 @@ export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
           />
         )}
       </main>
+      {contextMenu.menu}
       {modal?.kind === "new-database" && (
         <NameDialog
           title="New database"
@@ -408,16 +497,18 @@ export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
           }}
         />
       )}
-      {modal?.kind === "new-collection" && at && (
+      {modal?.kind === "new-collection" && (
         <NameDialog
           title="New collection"
           label="Name"
           action="Create"
-          prefix={`${[at.database, at.path].filter(Boolean).join("/")}/`}
+          prefix={`${uri(modal.place.database, modal.place.path)}/`}
           onClose={() => setModal(undefined)}
           onSubmit={async (name) => {
-            await client.createCollection(at.database, join(at.path, name));
-            await refresh();
+            const p = modal.place;
+            await client.createCollection(p.database, join(p.path, name));
+            if (at && key(at) === key(p)) await refresh();
+            else await list(p).catch(() => undefined);
           }}
         />
       )}
@@ -448,12 +539,13 @@ export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
             const p = modal.place;
             if (p.path) {
               await client.dropCollection(p.database, p.path);
-              const parent = { database: p.database, path: p.path.includes("/") ? p.path.slice(0, p.path.lastIndexOf("/")) : "" };
-              await show(parent);
+              await show(parentOf(p));
             } else {
               await client.dropDatabase(p.database);
-              setAt(undefined);
-              setListing(undefined);
+              if (at?.database === p.database) {
+                setAt(undefined);
+                setListing(undefined);
+              }
               await loadDatabases();
             }
           }}
@@ -486,6 +578,7 @@ export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
 }
 
 function Preview({
+  width,
   client,
   place,
   entry,
@@ -493,6 +586,7 @@ function Preview({
   onQuery,
   onDelete,
 }: {
+  width: number;
   client: Client;
   place: Place;
   entry: ResourceEntry;
@@ -517,15 +611,8 @@ function Preview({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const download = async () => {
-    const bytes = await client.retrieveDocument(ref.database, ref.path);
-    const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: entry.kind === "xml" ? "application/xml" : "application/octet-stream" }));
-    Object.assign(document.createElement("a"), { href: url, download: entry.name }).click();
-    URL.revokeObjectURL(url);
-  };
-
   return (
-    <section className="panel preview" aria-label="Preview">
+    <section className="panel preview" aria-label="Preview" style={{ flex: `0 1 ${width}px` }}>
       <div className="preview-head">
         <Icon name="file" size={16} />
         <span className="title">{entry.name}</span>
@@ -535,7 +622,7 @@ function Preview({
               <Icon name="query" />
             </button>
           )}
-          <button type="button" className="btn ghost icon" aria-label="Download" title="Download" onClick={() => void download()}>
+          <button type="button" className="btn ghost icon" aria-label="Download" title="Download" onClick={() => void downloadDocument(client, ref, entry)}>
             <Icon name="download" />
           </button>
           {canDelete && (

@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { Client, CollectionIndexes, FullTextIndex } from "@urdr/client";
 import { ConfirmDialog, FormDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
+import { Select } from "../components/Select";
 import type { Permissions } from "../lib/perms";
 
 type FullText = CollectionIndexes["fullText"][number];
@@ -80,11 +81,7 @@ export function Indexes({ client, perms }: { client: Client; perms: Permissions 
             <h1 className="section-title">Indexes</h1>
             <span className="actions">
               {databases && databases.length > 0 && (
-                <select className="input small" aria-label="Database" value={database} onChange={(e) => pick(e.target.value)}>
-                  {databases.map((d) => (
-                    <option key={d}>{d}</option>
-                  ))}
-                </select>
+                <Select small label="Database" value={database} options={databases.map((d) => ({ value: d, label: d }))} onChange={pick} />
               )}
               <button type="button" className="btn ghost icon" aria-label="Refresh" title="Refresh" onClick={() => void load()}>
                 <Icon name="refresh" size={15} />
@@ -367,13 +364,7 @@ function FullTextDialog({
       </label>
       <label className="field">
         <span>Language of text without xml:lang</span>
-        <select className="input" value={language} onChange={(e) => setLanguage(e.target.value as typeof language)}>
-          {LANGUAGES.map((l) => (
-            <option key={l.code} value={l.code}>
-              {l.name}
-            </option>
-          ))}
-        </select>
+        <Select label="Language of text without xml:lang" value={language} options={LANGUAGES.map((l) => ({ value: l.code, label: l.name }))} onChange={setLanguage} />
       </label>
       <label className="field">
         <span>

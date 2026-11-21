@@ -1,0 +1,168 @@
+// Studio's own controls (Studio 0.1.1): right-click menus that list what can
+// be done, Delete through Studio's own confirmation, drop-downs by mouse and
+// keyboard, popovers that close on a press outside, and panels resized by
+// dragging, kept between visits.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import { connect } from "@urdr/client";
+import { PASSWORD } from "./server";
+
+async function login(page: Page) {
+  await page.goto("./");
+  await page.evaluate(() => {
+    localStorage.removeItem("urdr-studio.tabs");
+    localStorage.removeItem("urdr-studio.layout");
+  });
+  await page.reload();
+  await page.getByLabel("Address").fill(`localhost:${process.env.URDR_PORT}`);
+  await page.getByLabel("User").fill("admin");
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+}
+
+const rail = (page: Page, name: string) => page.getByRole("navigation", { name: "Main" }).getByRole("button", { name, exact: true });
+const menu = (page: Page) => page.getByRole("menu");
+
+test("a document's right-click menu lists its actions, and Delete asks first", async ({ page }) => {
+  const setup = await connect({
+    port: Number(process.env.URDR_PORT),
+    ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+    username: "admin",
+    password: PASSWORD,
+  });
+  await setup.createDatabase("pantry");
+  await setup.createCollection("pantry", "poems");
+  await setup.storeDocument("pantry", "poems/one.xml", "<poem><line>first</line></poem>");
+  await setup.storeDocument("pantry", "poems/two.xml", "<poem><line>second</line></poem>");
+  await setup.close();
+
+  await login(page);
+  await rail(page, "Browse").click();
+  const tree = page.getByRole("tree", { name: "Databases" });
+  await tree.getByRole("button", { name: "pantry" }).click({ button: "right" });
+  await expect(menu(page)).toHaveAccessibleName("pantry");
+  await expect(menu(page).getByRole("menuitem")).toHaveText([
+    "Open",
+    "Query this database",
+    "New collection…",
+    "Back up",
+    "Compact…",
+    /^Copy path/,
+    "Drop database…",
+    /^Open browser menu/,
+  ]);
+  await page.keyboard.press("Escape");
+  await expect(menu(page)).toHaveCount(0);
+
+  await tree.getByRole("button", { name: "pantry" }).click();
+  await page.getByRole("row", { name: /poems Collection/ }).click();
+  const two = page.getByRole("row", { name: /two\.xml/ });
+  await two.click({ button: "right" });
+  await expect(menu(page).getByRole("menuitem")).toHaveText([
+    "Query this document",
+    "Use as query context",
+    "Bind to $doc in a new query",
+    /^Copy path/,
+    "Download",
+    "Delete…",
+    /^Open browser menu/,
+  ]);
+
+  // Delete opens Studio's confirmation; Cancel keeps the document.
+  await menu(page).getByRole("menuitem", { name: "Delete…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete document" });
+  await expect(dialog).toContainText("pantry/poems/two.xml");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(two).toBeVisible();
+  await two.click({ button: "right" });
+  await menu(page).getByRole("menuitem", { name: "Delete…" }).click();
+  await page.getByRole("dialog", { name: "Delete document" }).getByRole("button", { name: "Delete" }).click();
+  await expect(two).toHaveCount(0);
+
+  // "Use as query context" sets the current tab's context.
+  await page.getByRole("row", { name: /one\.xml/ }).click({ button: "right" });
+  await menu(page).getByRole("menuitem", { name: "Use as query context" }).click();
+  await expect(page.getByRole("button", { name: /^Context/ })).toContainText("pantry / poems/one.xml");
+
+  // "Open browser menu" lets the next right-click through to the browser.
+  await rail(page, "Browse").click();
+  await page.getByRole("row", { name: /one\.xml/ }).click({ button: "right" });
+  await menu(page).getByRole("menuitem", { name: /^Open browser menu/ }).click();
+  await page.getByRole("row", { name: /one\.xml/ }).click({ button: "right" });
+  await expect(menu(page)).toHaveCount(0);
+  await page.getByRole("row", { name: /one\.xml/ }).click({ button: "right" });
+  await expect(menu(page)).toBeVisible();
+  await page.mouse.click(5, 5);
+  await expect(menu(page)).toHaveCount(0);
+});
+
+test("query tabs have a menu, and drop-downs work by keyboard", async ({ page }) => {
+  await login(page);
+  await rail(page, "Query").click();
+  const tabs = page.getByRole("tablist", { name: "Queries" }).getByRole("tab");
+  await expect(tabs).toHaveCount(1);
+  await tabs.first().click({ button: "right" });
+  await menu(page).getByRole("menuitem", { name: "Duplicate" }).click();
+  await expect(tabs).toHaveCount(2);
+  await tabs.first().click({ button: "right" });
+  await menu(page).getByRole("menuitem", { name: "Close other tabs" }).click();
+  await expect(tabs).toHaveCount(1);
+
+  // The Output drop-down: arrows move, Enter picks, Escape closes.
+  const output = page.getByRole("combobox", { name: "Output" });
+  await expect(output).toContainText("Auto");
+  await output.focus();
+  await page.keyboard.press("Enter");
+  const list = page.getByRole("listbox", { name: "Output" });
+  await expect(list.getByRole("option", { selected: true })).toHaveText("Auto");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(list).toHaveCount(0);
+  await expect(output).toContainText("JSON");
+  await output.click();
+  await expect(list).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(list).toHaveCount(0);
+  await expect(output).toContainText("JSON");
+
+  // The context popover closes on a press outside it.
+  await page.getByRole("button", { name: /^Context/ }).click();
+  await expect(page.getByRole("form", { name: "Context document" })).toBeVisible();
+  await page.getByRole("region", { name: "Results" }).click();
+  await expect(page.getByRole("form", { name: "Context document" })).toHaveCount(0);
+});
+
+test("panels resize by dragging, and keep their size", async ({ page }) => {
+  await login(page);
+  await rail(page, "Query").click();
+  const history = page.getByRole("complementary", { name: "History" });
+  const before = (await history.boundingBox())!.width;
+  const splitter = page.getByRole("separator", { name: "Resize the history" });
+  const box = (await splitter.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 80, box.y + 100, { steps: 5 });
+  await page.mouse.up();
+  const after = (await history.boundingBox())!.width;
+  expect(after).toBeGreaterThan(before + 60);
+
+  const editor = page.locator(".code");
+  const tall = (await editor.boundingBox())!.height;
+  await page.getByRole("separator", { name: "Resize the editor" }).focus();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  expect((await editor.boundingBox())!.height).toBe(tall - 32);
+
+  // Every page shares the explorer's width, and it survives a reload.
+  await rail(page, "Browse").click();
+  expect((await page.getByRole("complementary", { name: "Databases" }).boundingBox())!.width).toBeCloseTo(after, 0);
+  await page.reload();
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await rail(page, "Query").click();
+  expect((await history.boundingBox())!.width).toBeCloseTo(after, 0);
+  expect((await editor.boundingBox())!.height).toBe(tall - 32);
+});

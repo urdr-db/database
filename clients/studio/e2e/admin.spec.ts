@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { connect } from "@urdr/client";
+import { choose } from "./controls";
 import { PASSWORD } from "./server";
 
 async function login(page: Page, user = "admin", password = PASSWORD) {
@@ -69,7 +70,7 @@ test("manages users, roles and grants, which then apply", async ({ page, browser
   await dialog(page).getByRole("button", { name: "Create" }).click();
   const role = page.getByRole("region", { name: "Role editors" });
   await role.getByRole("button", { name: "Add grant" }).click();
-  await dialog(page).getByLabel("Privilege").selectOption("write");
+  await choose(dialog(page).getByLabel("Privilege"), "write");
   await dialog(page).getByLabel("Database", { exact: true }).fill("drafts");
   await dialog(page).getByRole("button", { name: "Grant" }).click();
   await expect(role.getByText("write on drafts")).toBeVisible();
@@ -78,11 +79,11 @@ test("manages users, roles and grants, which then apply", async ({ page, browser
   await sections(page).getByRole("button", { name: "Users" }).click();
   await page.getByRole("row", { name: /lena/ }).click();
   const lena = page.getByRole("region", { name: "User lena" });
-  await lena.getByLabel("Role to add").selectOption("editors");
+  await choose(lena.getByLabel("Role to add"), "editors");
   await lena.getByRole("button", { name: "Add role" }).click();
   await expect(lena.locator(".chip")).toHaveText(["editors"]);
   await lena.getByRole("button", { name: "Add grant" }).click();
-  await dialog(page).getByLabel("Privilege").selectOption("create-database");
+  await choose(dialog(page).getByLabel("Privilege"), "create-database");
   await dialog(page).getByRole("button", { name: "Grant" }).click();
   await expect(lena.getByText("create-database")).toBeVisible();
   await lena.getByRole("button", { name: "Revoke create-database" }).click();
@@ -157,7 +158,7 @@ test("backs up, compacts, restores and deletes backups", async ({ page, browser 
   await expect(as.getByRole("table").getByRole("row")).toHaveCount(2);
   await expect(as.getByRole("button", { name: "Restore" })).toHaveCount(0);
   await as.getByRole("button", { name: "Back up a database" }).click();
-  await expect(dialog(as).getByLabel("Database")).toHaveValue("archive");
+  await expect(dialog(as).getByLabel("Database")).toHaveText("archive");
   await dialog(as).getByRole("button", { name: "Back up" }).click();
   await expect(as.getByText(/^Backed up archive:/)).toBeVisible();
   await expect(as.getByRole("table").getByRole("row")).toHaveCount(3);
@@ -196,7 +197,7 @@ test("lists, creates and drops full-text indexes and defers and builds value ind
   await login(page);
   await page.getByRole("button", { name: "Admin", exact: true }).click();
   await sections(page).getByRole("button", { name: "Indexes" }).click();
-  await page.getByLabel("Database").selectOption("lexicon");
+  await choose(page.getByLabel("Database"), "lexicon");
   const table = page.getByRole("table");
   await expect(table.getByRole("row")).toHaveCount(3);
   await expect(table.getByRole("row", { name: /entries/ })).toContainText("On");
@@ -207,7 +208,7 @@ test("lists, creates and drops full-text indexes and defers and builds value ind
   await detail.getByRole("button", { name: "New full-text index" }).click();
   await dialog(page).getByLabel("Name").fill("lemmas");
   await dialog(page).getByLabel(/^Units/).fill("//entry, //lemma");
-  await dialog(page).getByLabel("Language of text without xml:lang").selectOption("cs");
+  await choose(dialog(page).getByLabel("Language of text without xml:lang"), "Czech");
   await dialog(page).getByLabel(/^Skipped elements/).fill("note");
   await dialog(page).getByRole("button", { name: "Create" }).click();
   await expect(page.getByText("Created full-text index lemmas on entries.")).toBeVisible();
@@ -231,7 +232,7 @@ test("lists, creates and drops full-text indexes and defers and builds value ind
   await as.getByRole("button", { name: "Admin", exact: true }).click();
   await expect(sections(as).getByRole("button", { name: "Users" })).toHaveCount(0);
   await sections(as).getByRole("button", { name: "Indexes" }).click();
-  await as.getByLabel("Database").selectOption("lexicon");
+  await choose(as.getByLabel("Database"), "lexicon");
   await as.getByRole("table").getByRole("row", { name: /notes/ }).click();
   const notes = as.getByRole("region", { name: "Indexes of notes" });
   await expect(notes.getByRole("button", { name: "Defer for an import" })).toHaveCount(0);
