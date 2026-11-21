@@ -1,0 +1,1 @@
+- `scripts/chartbook.sh`: the QT3 "pass rate by area" chart no longer reports 0% for an area with no applicable tests, such as Serialization under XP31, whose test sets are XQuery-only (P1-04).

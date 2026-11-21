@@ -208,10 +208,14 @@ qt3() {
         | (.[0].test_set | area) as $a
         | (map(.counts.pass) | add) as $pass
         | (map(.counts.pass + .counts.fail + .counts.error) | add) as $applicable
+        # An area with no applicable tests under this spec (the method-*
+        # sets are XQuery-only, so XP31 has no Serialization tests) sends
+        # no point; a rate of 0 would read as every test failing.
+        | select($applicable > 0)
         | {
             run: "\($spec) \($sel) \($a)",
             meta: { label: "\($spec) \($a)" },
-            points: [{ x: $x, values: { "pass rate": (if $applicable == 0 then 0 else 100 * $pass / $applicable * 100 | round / 100 end) } }],
+            points: [{ x: $x, values: { "pass rate": (100 * $pass / $applicable * 100 | round / 100) } }],
             chart: { title: "QT3 pass rate by area", yLabel: "%" }
           }' "$index" > "$tmp/areas" || { warn "cannot read $index"; continue; }
       while IFS= read -r row; do
