@@ -39,6 +39,7 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
         | OpKind::LocalVariable(_)
         | OpKind::FunctionRef(_) => Vec::new(),
         OpKind::InlineFunction(f) => vec![&f.body],
+        OpKind::Scope { body, .. } => vec![body],
         OpKind::MapConstructor(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
         OpKind::ArrayConstructor { members, .. } => members.iter().collect(),
         OpKind::Lookup { base, key } => {
@@ -269,6 +270,10 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
         },
         OpKind::TextConstructor(e) => OpKind::TextConstructor(r!(e)),
         OpKind::CommentConstructor(e) => OpKind::CommentConstructor(r!(e)),
+        OpKind::Scope { scope, body } => OpKind::Scope {
+            scope,
+            body: r!(body),
+        },
         OpKind::InlineFunction(func) => OpKind::InlineFunction(Arc::new(InlineFunction {
             body: Arc::new(f((*func.body).clone())),
             ..(*func).clone()
@@ -276,14 +281,14 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
         OpKind::Program {
             functions,
             default_collation,
-            decimal_formats,
+            scope,
             base_uri,
             collations,
             context_item,
             body,
         } => OpKind::Program {
             default_collation,
-            decimal_formats,
+            scope,
             base_uri,
             collations,
             context_item: context_item.map(|c| ContextItemDecl {

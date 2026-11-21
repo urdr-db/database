@@ -151,7 +151,7 @@ impl<'c> Builder<'c> {
     fn new(cx: &Cx<'c>, span: Span) -> R<Self> {
         let ctx = cx.q.ctx;
         Ok(Self {
-            tree: TreeBuilder::fragment().with_base_uri(cx.q.base_uri.as_deref()),
+            tree: TreeBuilder::fragment().with_base_uri(cx.base_uri().map(|b| &**b)),
             frames: Vec::new(),
             held: ctx.interrupt.reserve(0, span)?,
             cx: ctx,

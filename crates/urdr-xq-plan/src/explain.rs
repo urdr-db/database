@@ -280,6 +280,7 @@ fn label(kind: &OpKind) -> String {
     match kind {
         OpKind::If { .. } => "If".into(),
         OpKind::Program { functions, .. } => format!("Program ({} functions)", functions.len()),
+        OpKind::Scope { .. } => "Scope".into(),
         OpKind::UserCall { function, args } => format!("UserCall #{function}/{}", args.len()),
         OpKind::FunctionRef(crate::FunctionRef::User(i)) => format!("FunctionRef #{i}"),
         OpKind::FunctionRef(

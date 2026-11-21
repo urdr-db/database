@@ -1,0 +1,1 @@
+- `urdr-xq-plan`, `urdr-xq-exec`: names known only at run time resolve with the static context of the module whose code runs: untyped values compared with `xs:QName`s, `xs:QName#1`, computed `fn:format-number` format names. Each library module keeps its own decimal formats and base URI, and `resolve-uri#1` works through a function item (P1-05).

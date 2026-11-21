@@ -117,7 +117,7 @@ fn cannot_read(href: &str, why: &str, span: Span) -> DynamicError {
 
 /// Resolves `href` against the static base URI, when there is one.
 pub(crate) fn resolve(href: &str, cx: &Cx<'_>) -> Result<String, String> {
-    match &cx.q.base_uri {
+    match cx.base_uri() {
         Some(base) => {
             urdr_xq_functions::builtins::resolve_uri(href, base).map_err(|e| e.message().to_owned())
         }
