@@ -9,6 +9,7 @@
 
 pub mod catalog;
 pub mod run;
+pub mod urdr;
 
 use std::path::PathBuf;
 
@@ -21,6 +22,7 @@ pub use run::{
     TARGET_FEATURES, XsltProcessor, XsltRequest, XsltRun, XsltRunOptions, XsltStubProcessor,
     run_xslt_case, run_xslt_catalog, select_xslt, xslt_spec_matches,
 };
+pub use urdr::UrdrXsltProcessor;
 
 /// The `w3c/xslt30-test` commit this runner is pinned to.
 pub const XSLT30_COMMIT: &str = include_str!("../../xslt30-commit.txt").trim_ascii();

@@ -20,7 +20,7 @@ pub mod version;
 
 pub use error::SyntaxError;
 pub use lexer::{Language, Lexer, Mode, tokenize};
-pub use parser::{ParseOptions, parse};
+pub use parser::{ParseOptions, parse, parse_expr_in, parse_sequence_type_in};
 pub use printer::{print_expr, print_module};
 pub use span::Span;
 pub use token::{Token, TokenKind};

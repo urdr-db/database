@@ -1,12 +1,13 @@
 //! Runs the W3C XSLT 3.0 test suite and writes reports.
 //!
 //! ```text
-//! urdr-xslt30 [--out DIR] [--suite DIR] [--set PREFIX]... [--select WHICH] [--budget SECS]
+//! urdr-xslt30 [--out DIR] [--suite DIR] [--set PREFIX]... [--select WHICH] [--budget SECS] [--stub]
 //! ```
 //!
-//! Until the XSLT processor exists (work package X-02), tests run on the
-//! stub processor, which fails every applicable test; the report then
-//! shows how many tests apply to the features Urdr is built to offer.
+//! Tests run on `urdr-xslt` ([`UrdrXsltProcessor`]). Until the template
+//! engine exists (X-02) it only compiles stylesheets, so only tests that
+//! expect a static error can pass. `--stub` uses the stub processor, which
+//! fails every applicable test.
 //!
 //! The run stops after `--budget` seconds (15 minutes by default): cases
 //! not run by then count as errors. Cases that take more than two seconds
@@ -19,12 +20,12 @@ use std::time::Duration;
 
 use urdr_qt3_runner::holdout::seed_from_env;
 use urdr_qt3_runner::xslt::{
-    XSLT30_COMMIT, XsltCatalog, XsltProcessor, XsltRunOptions, XsltStubProcessor, run_xslt_catalog,
+    UrdrXsltProcessor, XSLT30_COMMIT, XsltCatalog, XsltProcessor, XsltRunOptions, XsltStubProcessor, run_xslt_catalog,
     select_xslt, xslt30_dir,
 };
 use urdr_qt3_runner::{Detail, RunInfo, Selection, write_suite_reports};
 
-const USAGE: &str = "usage: urdr-xslt30 [--out DIR] [--suite DIR] [--set PREFIX]... [--select all|visible|holdout] [--budget SECS]";
+const USAGE: &str = "usage: urdr-xslt30 [--out DIR] [--suite DIR] [--set PREFIX]... [--select all|visible|holdout] [--budget SECS] [--stub]";
 
 struct Args {
     out: PathBuf,
@@ -32,6 +33,7 @@ struct Args {
     sets: Vec<String>,
     selection: Selection,
     budget: Duration,
+    stub: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -41,6 +43,7 @@ fn parse_args() -> Result<Args, String> {
         sets: Vec::new(),
         selection: Selection::All,
         budget: Duration::from_secs(15 * 60),
+        stub: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -59,6 +62,7 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|_| "--budget takes a number of seconds".to_owned())?;
                 args.budget = Duration::from_secs(secs);
             }
+            "--stub" => args.stub = true,
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -99,7 +103,11 @@ fn run() -> ExitCode {
             }
         },
     };
-    let mut processor: Box<dyn XsltProcessor> = Box::new(XsltStubProcessor);
+    let mut processor: Box<dyn XsltProcessor> = if args.stub {
+        Box::new(XsltStubProcessor)
+    } else {
+        Box::new(UrdrXsltProcessor::new())
+    };
     let mut options = XsltRunOptions {
         set_prefixes: args.sets,
         budget: Some(args.budget),

@@ -65,6 +65,41 @@ pub fn parse(src: &str, options: ParseOptions) -> Result<Module, SyntaxError> {
     p.module()
 }
 
+/// Parses one expression written in `src[range]`, such as an XPath
+/// expression in an XSLT attribute. Spans in the result and in errors are
+/// offsets into the whole of `src`, so a host that keeps many expressions in
+/// one text can tell them apart. The text before the range is not read.
+///
+/// # Errors
+/// A syntax error, or an empty or out-of-bounds range.
+pub fn parse_expr_in(
+    src: &str,
+    range: std::ops::Range<usize>,
+    options: ParseOptions,
+) -> Result<Expr, SyntaxError> {
+    let mut p = Parser::within(src, range, options)?;
+    let e = p.expr()?;
+    p.end()?;
+    Ok(e)
+}
+
+/// Parses one sequence type written in `src[range]`, such as the `as`
+/// attribute of an XSLT variable, with spans into the whole of `src` as
+/// [`parse_expr_in`] does.
+///
+/// # Errors
+/// A syntax error, or an empty or out-of-bounds range.
+pub fn parse_sequence_type_in(
+    src: &str,
+    range: std::ops::Range<usize>,
+    options: ParseOptions,
+) -> Result<SequenceType, SyntaxError> {
+    let mut p = Parser::within(src, range, options)?;
+    let t = p.sequence_type()?;
+    p.end()?;
+    Ok(t)
+}
+
 /// Names that cannot be used unprefixed as function names in a function call.
 const RESERVED_FUNCTION_NAMES: &[&str] = &[
     "array",
@@ -114,6 +149,43 @@ fn syntax(span: Span, message: impl Into<String>) -> SyntaxError {
 }
 
 impl<'s> Parser<'s> {
+    /// A parser over `src[range]` whose spans count from the start of `src`.
+    fn within(
+        src: &'s str,
+        range: std::ops::Range<usize>,
+        options: ParseOptions,
+    ) -> PResult<Self> {
+        let Some(text) = src.get(..range.end) else {
+            return Err(syntax(
+                Span::new(range.start, range.end),
+                "the range is outside the source",
+            ));
+        };
+        if !text.is_char_boundary(range.start.min(text.len())) || range.start > range.end {
+            return Err(syntax(
+                Span::new(range.start, range.end),
+                "the range is outside the source",
+            ));
+        }
+        let mut lx = Lexer::new(text, options.language);
+        lx.reset(range.start);
+        Ok(Parser {
+            lx,
+            src: text,
+            xquery: options.language == Language::XQuery,
+            depth: 0,
+        })
+    }
+
+    /// Expects the end of the text.
+    fn end(&mut self) -> PResult<()> {
+        let end = self.bump_in(Mode::Operator)?;
+        if end.kind != K::Eof {
+            return Err(self.unexpected(end, "end of expression"));
+        }
+        Ok(())
+    }
+
     // ---- token helpers ----
 
     fn text(&self, t: Token) -> &'s str {

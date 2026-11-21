@@ -230,6 +230,18 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// How far the parser has read the document entity, in bytes. For UTF-8
+    /// input this is an offset into the input after any byte order mark;
+    /// for other encodings it counts the decoded text. Right
+    /// after [`Parser::next_event`] returns a start tag that was not inside
+    /// an entity's replacement text, this is the offset just past that tag,
+    /// so a host can point at elements of the document, as the XSLT
+    /// compiler does for stylesheet errors.
+    #[must_use]
+    pub fn position(&self) -> u64 {
+        self.offset()
+    }
+
     fn offset(&self) -> u64 {
         self.frames
             .first()

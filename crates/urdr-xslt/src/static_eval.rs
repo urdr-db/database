@@ -1,0 +1,341 @@
+//! Static expressions: `use-when`, static parameters and variables, and
+//! shadow attributes (section 3.13 of the specification). They are
+//! evaluated while the stylesheet is compiled, on the shared XPath engine.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use urdr_xdm::Sequence;
+use urdr_xq_analyze::{ExpandedName, NoModules, StaticContext};
+use urdr_xq_exec::{DynamicContext, VarName, evaluate_to_sequence};
+use urdr_xq_plan::LowerOptions;
+use urdr_xq_syntax::ast::{Argument, Expr, ExprKind, Literal, Module};
+use urdr_xq_syntax::{Language, Span, Version};
+
+use crate::error::XsltError;
+use crate::names::{FN_NS, XSLT_NS};
+use crate::xpath::{NameContext, R, resolve_qname, walk_exprs};
+
+/// The static variables and parameters in scope, by expanded name.
+#[derive(Debug, Clone, Default)]
+pub struct StaticScope {
+    /// Values of static variables and parameters declared so far.
+    pub values: HashMap<(String, String), Sequence>,
+}
+
+/// Values of `system-property` for the `xsl` properties (section 20.4.3).
+#[must_use]
+pub fn system_property(local: &str) -> &'static str {
+    match local {
+        "version" => "3.0",
+        "vendor" => "Urdr",
+        "vendor-url" => "https://github.com/silencesys/dh--urdr",
+        "product-name" => "Urdr",
+        "product-version" => env!("CARGO_PKG_VERSION"),
+        "is-schema-aware"
+        | "supports-namespace-axis"
+        | "supports-streaming"
+        | "supports-dynamic-evaluation" => "no",
+        "supports-serialization"
+        | "supports-backwards-compatibility"
+        | "supports-higher-order-functions" => "yes",
+        "xpath-version" => "3.1",
+        "xsd-version" => "1.1",
+        _ => "",
+    }
+}
+
+/// Whether `xsl:local` names an element this processor implements, for
+/// `element-available`.
+#[must_use]
+pub fn element_available(local: &str) -> bool {
+    // Dynamic evaluation is an optional feature Urdr does not offer.
+    local != "evaluate" && crate::names::element(local).is_some()
+}
+
+/// XSLT functions a static expression may call, and whether a call with
+/// `arity` arguments exists.
+fn xslt_function(local: &str, arity: usize) -> bool {
+    match local {
+        "system-property" | "element-available" | "type-available" => arity == 1,
+        "function-available" => arity == 1 || arity == 2,
+        "available-system-properties" => arity == 0,
+        _ => false,
+    }
+}
+
+fn string_arg(args: &[Argument]) -> Option<&str> {
+    match args.first() {
+        Some(Argument::Expr(Expr {
+            kind: ExprKind::Literal(Literal::String(s)),
+            ..
+        })) => Some(s),
+        _ => None,
+    }
+}
+
+fn integer_arg(args: &[Argument]) -> Option<usize> {
+    match args.get(1) {
+        Some(Argument::Expr(Expr {
+            kind: ExprKind::Literal(Literal::Integer(s)),
+            ..
+        })) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+fn literal(kind: ExprKind, span: Span) -> Expr {
+    Expr::new(kind, span)
+}
+
+fn string(s: &str, span: Span) -> Expr {
+    literal(ExprKind::Literal(Literal::String(s.to_owned())), span)
+}
+
+fn boolean(b: bool, span: Span) -> Expr {
+    let name = urdr_xq_syntax::ast::Name {
+        prefix: None,
+        uri: Some(FN_NS.to_owned()),
+        local: if b { "true" } else { "false" }.to_owned(),
+        span,
+    };
+    literal(
+        ExprKind::FunctionCall {
+            name,
+            args: Vec::new(),
+        },
+        span,
+    )
+}
+
+/// Replaces calls to the XSLT functions a static expression may use
+/// (`system-property`, `element-available`, `function-available`,
+/// `type-available`, `available-system-properties`) by their values.
+/// Their arguments must be string literals here.
+fn substitute_xslt_functions(e: &mut Expr, ctx: &NameContext) -> R {
+    walk_exprs(e, &mut |e: &mut Expr| {
+        let span = e.span;
+        let ExprKind::FunctionCall { name, args } = &e.kind else {
+            return Ok(());
+        };
+        let in_fn = name.uri.as_deref().is_none_or(|u| u == FN_NS) && name.prefix.is_none()
+            || name.uri.as_deref() == Some(FN_NS);
+        if !in_fn || !xslt_function(&name.local, args.len()) {
+            return Ok(());
+        }
+        let not_literal = || {
+            (
+                XsltError::new(
+                    "XTDE1390",
+                    format!("the argument of {}() must be a string literal here", name.local),
+                ),
+                span,
+            )
+        };
+        let replacement = match name.local.as_str() {
+            "available-system-properties" => {
+                let names = [
+                    "version",
+                    "vendor",
+                    "vendor-url",
+                    "product-name",
+                    "product-version",
+                    "is-schema-aware",
+                    "supports-serialization",
+                    "supports-backwards-compatibility",
+                    "supports-namespace-axis",
+                    "supports-streaming",
+                    "supports-dynamic-evaluation",
+                    "supports-higher-order-functions",
+                    "xpath-version",
+                    "xsd-version",
+                ];
+                let items = names
+                    .iter()
+                    .map(|n| {
+                        let qname = urdr_xq_syntax::ast::Name {
+                            prefix: None,
+                            uri: Some(FN_NS.to_owned()),
+                            local: "QName".to_owned(),
+                            span,
+                        };
+                        literal(
+                            ExprKind::FunctionCall {
+                                name: qname,
+                                args: vec![
+                                    Argument::Expr(string(XSLT_NS, span)),
+                                    Argument::Expr(string(&format!("xsl:{n}"), span)),
+                                ],
+                            },
+                            span,
+                        )
+                    })
+                    .collect();
+                literal(ExprKind::Sequence(items), span)
+            }
+            local => {
+                let arg = string_arg(args).ok_or_else(not_literal)?;
+                // Unprefixed function names are in the default function
+                // namespace.
+                let default = (local == "function-available").then_some(FN_NS);
+                let qname = resolve_qname(arg, ctx, default).map_err(|_| {
+                    (
+                        XsltError::new(
+                            "XTDE1390",
+                            format!("'{arg}' is not a valid QName with a declared prefix"),
+                        ),
+                        span,
+                    )
+                })?;
+                match local {
+                    "system-property" => string(
+                        if qname.uri == XSLT_NS {
+                            system_property(&qname.local)
+                        } else {
+                            ""
+                        },
+                        span,
+                    ),
+                    "element-available" => boolean(
+                        qname.uri == XSLT_NS && element_available(&qname.local),
+                        span,
+                    ),
+                    "type-available" => boolean(
+                        qname.uri == crate::names::XS_NS
+                            && urdr_xdm::AtomicType::from_local_name(&qname.local)
+                                .is_some(),
+                        span,
+                    ),
+                    _ => {
+                        let arity = integer_arg(args);
+                        let available = if qname.uri == XSLT_NS || qname.uri == FN_NS {
+                            xslt_function(&qname.local, arity.unwrap_or(1))
+                                || urdr_xq_functions::lookup(FN_NS, &qname.local, Version::V3_1)
+                                    .is_some_and(|f| arity.is_none_or(|a| f.accepts(a)))
+                        } else {
+                            urdr_xq_functions::lookup(&qname.uri, &qname.local, Version::V3_1)
+                                .is_some_and(|f| arity.is_none_or(|a| f.accepts(a)))
+                        };
+                        boolean(available, span)
+                    }
+                }
+            }
+        };
+        *e = replacement;
+        Ok(())
+    })
+}
+
+/// Evaluates a static expression. Its names must already be resolved
+/// ([`crate::xpath::resolve_names`]); `ctx` resolves the QNames passed to
+/// `system-property` and its relatives.
+///
+/// # Errors
+/// Static errors of the expression and dynamic errors of its evaluation,
+/// with the span they are about.
+pub fn evaluate(
+    mut expr: Expr,
+    ctx: &NameContext,
+    scope: &StaticScope,
+    base_uri: Option<&str>,
+) -> Result<Sequence, (XsltError, Span)> {
+    substitute_xslt_functions(&mut expr, ctx)?;
+    let span = expr.span;
+    let mut module = Module {
+        version: None,
+        module_decl: None,
+        prolog: Vec::new(),
+        body: Some(expr),
+        span,
+    };
+    let mut sc = StaticContext::new(Language::XPath, Version::V3_1);
+    sc.base_uri = base_uri.map(str::to_owned);
+    for (ns, local) in scope.values.keys() {
+        sc.variables.push(ExpandedName::new(ns, local));
+    }
+    urdr_xq_analyze::analyze(&mut module, &sc, &NoModules)
+        .map_err(|e| (XsltError::new(e.code(), e.message().to_owned()), e.span()))?;
+    let plan = urdr_xq_plan::lower_with(
+        &module,
+        &LowerOptions {
+            namespaces: &[],
+            base_uri,
+            default_collation: None,
+            libraries: &[],
+        },
+    )
+    .map_err(|e| (XsltError::new(e.code, e.message.clone()), e.span))?;
+    let mut dc = DynamicContext::default();
+    for ((ns, local), value) in &scope.values {
+        dc.variables.insert(
+            VarName {
+                namespace: Arc::from(ns.as_str()),
+                local: Arc::from(local.as_str()),
+            },
+            value.clone(),
+        );
+    }
+    evaluate_to_sequence(&plan, &dc).map_err(|e| {
+        let (_, code) = e.code_name();
+        (XsltError::new(code.to_owned(), e.message.clone()), e.span)
+    })
+}
+
+/// The effective boolean value of a static expression's result.
+///
+/// # Errors
+/// `FORG0006` if it has none.
+pub fn ebv(value: &Sequence) -> Result<bool, XsltError> {
+    urdr_xq_functions::builtins::ebv(value)
+        .map_err(|e| XsltError::new("FORG0006", e.message().to_owned()))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // Tests may unwrap.
+mod tests {
+    use super::*;
+    use crate::tree::Pos;
+    use crate::xpath::{XPathText, resolve_names};
+
+    fn eval(src: &str, scope: &StaticScope) -> Result<Sequence, XsltError> {
+        let ctx = NameContext {
+            namespaces: Arc::new(vec![
+                ("xsl".into(), XSLT_NS.into()),
+                ("xs".into(), crate::names::XS_NS.into()),
+            ]),
+            default_element_namespace: String::new(),
+        };
+        let mut x = XPathText::default();
+        let mut e = x.expr(src, Pos::default()).map_err(|e| e.0)?;
+        resolve_names(&mut e, &ctx).map_err(|e| e.0)?;
+        evaluate(e, &ctx, scope, None).map_err(|e| e.0)
+    }
+
+    fn holds(src: &str) -> bool {
+        ebv(&eval(src, &StaticScope::default()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn xslt_functions() {
+        assert!(holds("system-property('xsl:version') = '3.0'"));
+        assert!(holds("element-available('xsl:if')"));
+        assert!(!holds("element-available('xsl:evaluate')"));
+        assert!(holds("function-available('concat')"));
+        assert!(holds("function-available('abs', 1)"));
+        assert!(!holds("function-available('abs', 3)"));
+        assert!(holds("function-available('system-property')"));
+        assert!(holds("type-available('xs:integer')"));
+        assert!(holds("count(available-system-properties()) > 5"));
+    }
+
+    #[test]
+    fn static_variables() {
+        let mut scope = StaticScope::default();
+        scope
+            .values
+            .insert((String::new(), "debug".into()), eval("true()", &scope).unwrap());
+        assert!(ebv(&eval("$debug and 1 = 1", &scope).unwrap()).unwrap());
+        let err = eval("$other", &scope).unwrap_err();
+        assert_eq!(err.code(), "XPST0008");
+    }
+}
