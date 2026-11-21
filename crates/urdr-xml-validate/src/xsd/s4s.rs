@@ -59,6 +59,29 @@ struct Slot(&'static [&'static str], u32, Option<u32>);
 
 const ANNOTATION: Slot = Slot(&["annotation"], 0, Some(1));
 
+/// What may follow the base of a simple type's restriction: the facets,
+/// and elements in other namespaces (implementation-defined facets).
+const FACETS: &[&str] = &[
+    "minExclusive",
+    "minInclusive",
+    "maxExclusive",
+    "maxInclusive",
+    "totalDigits",
+    "fractionDigits",
+    "length",
+    "minLength",
+    "maxLength",
+    "enumeration",
+    "whiteSpace",
+    "pattern",
+    "assertion",
+    "explicitTimezone",
+    OTHER,
+];
+
+/// In a slot: any element outside the XSD namespace.
+const OTHER: &str = "##other";
+
 /// The attributes an element allows (besides those in other namespaces)
 /// and the children it allows, in order. `None` when the reader does not
 /// read the element yet.
@@ -224,6 +247,43 @@ fn model(node: &NodeHandle, scope: Scope) -> Option<(Vec<&'static str>, Vec<Slot
                 Slot(&["assert"], 0, None),
             ];
         }
+        "simpleType" => {
+            attributes = if scope == Scope::Global {
+                vec!["id", "name", "final"]
+            } else {
+                vec!["id"]
+            };
+            slots = vec![
+                ANNOTATION,
+                Slot(&["restriction", "list", "union"], 1, Some(1)),
+            ];
+        }
+        "restriction" if parent_is(node, "simpleType") => {
+            attributes = vec!["id", "base"];
+            slots = vec![
+                ANNOTATION,
+                Slot(&["simpleType"], 0, Some(1)),
+                Slot(FACETS, 0, None),
+            ];
+        }
+        "list" => {
+            attributes = vec!["id", "itemType"];
+            slots = vec![ANNOTATION, Slot(&["simpleType"], 0, Some(1))];
+        }
+        "union" => {
+            attributes = vec!["id", "memberTypes"];
+            slots = vec![ANNOTATION, Slot(&["simpleType"], 0, None)];
+        }
+        "enumeration" | "pattern" => {
+            attributes = vec!["id", "value"];
+            slots = vec![ANNOTATION];
+        }
+        "length" | "minLength" | "maxLength" | "whiteSpace" | "maxInclusive" | "maxExclusive"
+        | "minInclusive" | "minExclusive" | "totalDigits" | "fractionDigits"
+        | "explicitTimezone" => {
+            attributes = vec!["id", "value", "fixed"];
+            slots = vec![ANNOTATION];
+        }
         "annotation" => {
             attributes = vec!["id"];
             slots = vec![Slot(&["appinfo", "documentation"], 0, None)];
@@ -241,6 +301,10 @@ fn parent_is(node: &NodeHandle, name: &str) -> bool {
 /// Checks an element of the schema document and, for those the reader
 /// reads, its children.
 fn element(node: &NodeHandle, scope: Scope, ids: &mut HashSet<String>) -> R<()> {
+    if !in_xs(node) {
+        // Implementation-defined facets: Urdr has none.
+        return Ok(());
+    }
     let name = local(node);
     if matches!(name.as_str(), "appinfo" | "documentation") {
         // Any content, any attributes in other namespaces; only `source`
@@ -294,8 +358,11 @@ fn element(node: &NodeHandle, scope: Scope, ids: &mut HashSet<String>) -> R<()> 
     for Slot(names, min, max) in &slots {
         let mut n = 0u32;
         while i < children.len()
-            && in_xs(&children[i])
-            && names.contains(&local(&children[i]).as_str())
+            && if in_xs(&children[i]) {
+                names.contains(&local(&children[i]).as_str())
+            } else {
+                names.contains(&OTHER)
+            }
             && max.is_none_or(|m| n < m)
         {
             i += 1;
@@ -391,6 +458,10 @@ fn attributes(node: &NodeHandle, allowed: &[&str], ids: &mut HashSet<String>) ->
             "abstract" | "nillable" | "mixed" | "inheritable" | "defaultAttributesApply" => {
                 matches!(v, "true" | "false" | "1" | "0")
             }
+            // On facets `fixed` is a boolean; on declarations a value.
+            "fixed" if !matches!(element.as_str(), "element" | "attribute") => {
+                matches!(v, "true" | "false" | "1" | "0")
+            }
             "block" | "final" | "blockDefault" | "finalDefault" => {
                 derivation_set(&element, name, v)
             }
@@ -420,7 +491,9 @@ fn derivation_set(element: &str, attribute: &str, v: &str) -> bool {
         ("element", "block") | ("schema", "blockDefault") => {
             &["extension", "restriction", "substitution"]
         }
-        ("schema", "finalDefault") => &["extension", "restriction", "list", "union"],
+        ("schema", "finalDefault") | ("simpleType", "final") => {
+            &["extension", "restriction", "list", "union"]
+        }
         _ => &["extension", "restriction"],
     };
     v.split_ascii_whitespace().all(|t| allowed.contains(&t))

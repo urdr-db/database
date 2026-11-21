@@ -14,6 +14,8 @@
 //!   and Operators 3.1, section 19.
 //! - [`compare`] implements the value comparisons `eq`, `ne`, `lt`, `le`,
 //!   `gt` and `ge` between atomic values.
+//! - [`restriction`] checks the constraining facets of user-defined simple
+//!   types, with XML Schema's own equality and order of values.
 //!
 //! Dates follow XML Schema 1.1: year 0000 exists and means 1 BCE.
 #![forbid(unsafe_code)]
@@ -24,6 +26,7 @@ mod cast;
 mod compare;
 pub mod facets;
 mod lexical;
+pub mod restriction;
 
 pub use canonical::to_string;
 pub use cast::{cast, castable};

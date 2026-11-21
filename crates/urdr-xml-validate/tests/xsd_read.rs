@@ -7,6 +7,7 @@ use urdr_xdm::{AtomicType, TypeAnnotation};
 use urdr_xml_parse::{ParseOptions, parse_tree};
 use urdr_xml_validate::xsd::{
     self, Content, Schema, SchemaError, SchemaErrorKind, SimpleType, Term, TypeKind, TypeRef,
+    Variety,
 };
 
 const TEST_NS: &str = "http://www.w3.org/XQueryTest";
@@ -116,8 +117,9 @@ fn reads_elements_simple_content_and_list_types() {
     };
     assert!(matches!(
         schema.type_def(idrefs).kind,
-        TypeKind::Simple(SimpleType::List {
-            item: TypeRef::Builtin(AtomicType::IdRef)
+        TypeKind::Simple(SimpleType {
+            variety: Variety::List(TypeRef::Builtin(AtomicType::IdRef)),
+            ..
         })
     ));
     let name = schema.annotation(kids[3].1).name().unwrap();
@@ -243,7 +245,9 @@ fn constructs_not_read_yet_are_reported_not_ignored() {
     };
     for body in [
         r#"<xs:import namespace="urn:x"/>"#,
-        r#"<xs:simpleType name="s"><xs:restriction base="xs:int"/></xs:simpleType>"#,
+        r#"<xs:simpleType name="s"><xs:restriction base="xs:int">
+             <xs:assertion test="$value gt 0"/>
+           </xs:restriction></xs:simpleType>"#,
         r#"<xs:element name="a" default="1"/>"#,
         r#"<xs:complexType name="t"><xs:sequence><xs:any/></xs:sequence></xs:complexType>"#,
         r#"<xs:complexType name="t"><xs:sequence>
@@ -355,4 +359,83 @@ fn names_in_other_namespaces_need_an_import() {
                     <xs:element name="a" type="b:t"/>
                   </xs:schema>"#;
     assert_eq!(error(&[text]), SchemaErrorKind::Invalid("src-resolve.4.2"));
+}
+
+#[test]
+fn simple_types_must_restrict_their_base() {
+    let st = |body: &str| {
+        format!(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                 <xs:simpleType name="s">{body}</xs:simpleType>
+               </xs:schema>"#
+        )
+    };
+    let cases = [
+        (
+            r#"<xs:restriction base="xs:string"><xs:minInclusive value="1"/></xs:restriction>"#,
+            "cos-applicable-facets",
+        ),
+        (
+            r#"<xs:restriction base="xs:byte"><xs:maxInclusive value="200"/></xs:restriction>"#,
+            "maxInclusive-valid-restriction",
+        ),
+        (
+            r#"<xs:restriction base="xs:int">
+                 <xs:minInclusive value="5"/><xs:maxInclusive value="4"/>
+               </xs:restriction>"#,
+            "minInclusive-less-than-equal-to-maxInclusive",
+        ),
+        (
+            r#"<xs:restriction base="xs:token"><xs:whiteSpace value="preserve"/></xs:restriction>"#,
+            "whiteSpace-valid-restriction",
+        ),
+        (
+            r#"<xs:restriction base="xs:int"><xs:enumeration value="x"/></xs:restriction>"#,
+            "enumeration-valid-restriction",
+        ),
+        (
+            r#"<xs:restriction base="xs:string"><xs:pattern value="(?:a)"/></xs:restriction>"#,
+            "cos-pattern-valid",
+        ),
+        (
+            r#"<xs:restriction base="xs:anySimpleType"/>"#,
+            "st-props-correct.1",
+        ),
+        (r#"<xs:restriction base="s"/>"#, "st-props-correct.2"),
+        (r#"<xs:list itemType="xs:IDREFS"/>"#, "cos-st-restricts.2.1"),
+        (
+            r#"<xs:restriction base="xs:string">
+                 <xs:length value="2"/><xs:maxLength value="3"/>
+               </xs:restriction>"#,
+            "length-minLength-maxLength",
+        ),
+    ];
+    for (body, constraint) in cases {
+        assert_eq!(
+            error(&[&st(body)]),
+            SchemaErrorKind::Invalid(constraint),
+            "{body}"
+        );
+    }
+    // A fixed facet cannot change, and final forbids the derivation.
+    let fixed = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+        <xs:simpleType name="a" final="list">
+          <xs:restriction base="xs:string"><xs:maxLength value="5" fixed="true"/></xs:restriction>
+        </xs:simpleType>
+        <xs:simpleType name="b">
+          <xs:restriction base="a"><xs:maxLength value="4"/></xs:restriction>
+        </xs:simpleType>
+      </xs:schema>"#;
+    assert_eq!(
+        error(&[fixed]),
+        SchemaErrorKind::Invalid("maxLength-valid-restriction")
+    );
+    let final_list = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+        <xs:simpleType name="a" final="list"><xs:restriction base="xs:string"/></xs:simpleType>
+        <xs:simpleType name="b"><xs:list itemType="a"/></xs:simpleType>
+      </xs:schema>"#;
+    assert_eq!(
+        error(&[final_list]),
+        SchemaErrorKind::Invalid("st-props-correct.3")
+    );
 }
