@@ -78,7 +78,11 @@ enum FrameType {
   FRAME_TYPE_BACKUP_LIST = 80;         // server -> client
   FRAME_TYPE_RESTORE_DATABASE = 81;    // client -> server
   FRAME_TYPE_DELETE_BACKUP = 82;       // client -> server
-  // 83-95 reserved for other admin commands.
+
+  // Bulk imports (request id chosen by the client).
+  FRAME_TYPE_DEFER_VALUE_INDEX = 83;    // client -> server
+  FRAME_TYPE_BUILD_VALUE_INDEXES = 84;  // client -> server
+  // 85-95 reserved for other admin commands.
   // 96-111 reserved for change streams (Subscribe, Event).
 
   FRAME_TYPE_ERROR = 127;         // server -> client
@@ -479,6 +483,37 @@ message DropFullTextIndex {
   string database = 1;
   string collection = 2;
   string name = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Bulk imports
+// ---------------------------------------------------------------------------
+//
+// A big import turns off the value index of each collection it fills and
+// builds it once at its end, which stores the documents several times
+// faster (decision `bulk-import`). Each document is visible as soon as it is
+// stored; until the build, queries in those collections give the same
+// answers, more slowly.
+
+// Turns off the value index of a collection until BuildValueIndexes: its
+// documents are stored without value entries, and queries in it do not use
+// the index. Nothing happens for a collection whose value index is off.
+// Needs `write` on the collection. Answered with ResourceDone, or Error:
+// urdr:RES0001 if the collection does not exist.
+message DeferValueIndex {
+  string database = 1;
+  string collection = 2;
+}
+
+// Builds every value index of the database that DeferValueIndex turned off,
+// from its documents, in one step, and turns it on again. Writes to the
+// database wait meanwhile. The server also does this when the database has
+// been idle for a while, and when it opens the database. Needs `write` on
+// `collection`, the collection the import filled. Answered with
+// ResourceDone or Error.
+message BuildValueIndexes {
+  string database = 1;
+  string collection = 2;
 }
 
 // ---------------------------------------------------------------------------

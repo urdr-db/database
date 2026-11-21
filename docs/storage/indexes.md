@@ -151,6 +151,14 @@ clearing is logged after the swap, so it is never durable without it.
 The mark is not transactional: an import's aborted transactions leave
 it, and so does a crash; `Catalog::open` builds what is still marked.
 
+The engine and the client use this for imports of 16 MB of XML or more
+(`Bulk::Auto`, `BULK_IMPORT_BYTES`): the import defers each collection it
+creates or fills, stores the documents and builds the indexes before it
+compacts. A database thread that has had no job for five minutes
+(`worker::BUILD_IDLE`) builds what an import cut short left deferred.
+Clients reach both steps through the `DeferValueIndex` and
+`BuildValueIndexes` requests of the protocol.
+
 **Rebuilding** (decision `bulk-import`). `ValueIndex::rebuild(memory)`
 starts building the whole index again and returns a `ValueRebuild`; no
 transaction can start until it ends. The caller reads each document from

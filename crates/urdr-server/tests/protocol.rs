@@ -80,6 +80,12 @@ impl Backend for TestBackend {
     fn drop_fulltext_index(&self, u: &str, d: &str, c: &str, n: &str) -> Result<(), EngineError> {
         self.0.drop_fulltext_index(u, d, c, n)
     }
+    fn defer_value_index(&self, u: &str, d: &str, c: &str) -> Result<(), EngineError> {
+        self.0.defer_value_index(u, d, c)
+    }
+    fn build_value_indexes(&self, u: &str, d: &str, c: &str) -> Result<(), EngineError> {
+        self.0.build_value_indexes(u, d, c)
+    }
     fn execute(
         &self,
         u: &str,
@@ -531,6 +537,41 @@ async fn store_and_retrieve_the_haller_fixture_in_pieces() {
         }
     }
     assert_eq!(again, fetched);
+
+    // Bulk import mode (decision `bulk-import`): defer the collection's
+    // value index, then build it; a missing collection is an error.
+    for (rid, message) in [
+        (
+            7,
+            Message::DeferValueIndex(v1::DeferValueIndex {
+                database: "dict".into(),
+                collection: "haller".into(),
+            }),
+        ),
+        (
+            8,
+            Message::BuildValueIndexes(v1::BuildValueIndexes {
+                database: "dict".into(),
+                collection: "haller".into(),
+            }),
+        ),
+    ] {
+        let answer = c.request(rid, message).await;
+        assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
+    }
+    let answer = c
+        .request(
+            9,
+            Message::DeferValueIndex(v1::DeferValueIndex {
+                database: "dict".into(),
+                collection: "none".into(),
+            }),
+        )
+        .await;
+    let Message::Error(e) = answer else {
+        panic!("expected Error, got {answer:?}");
+    };
+    assert_eq!(e.local_name, "RES0001", "{e:?}");
 }
 
 /// Backups over the wire (spec/protocol §4c): back up, list, restore under

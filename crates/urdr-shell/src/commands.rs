@@ -70,6 +70,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "DB",
         "copy a database, packed, into fresh files so it takes less disk space",
     ),
+    (
+        "reindex",
+        "DB COLLECTION",
+        "build the value indexes an import cut short left off",
+    ),
     ("users", "", "list users with their roles and own grants"),
     ("roles", "", "list roles with their grants"),
     (
@@ -209,6 +214,7 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
             let report = rt.block_on(client.compact_database(d))?;
             crate::print_compacted(d, &report, out)?;
         }
+        ("reindex", [d, c]) => rt.block_on(client.build_value_indexes(d, c))?,
         ("users", []) => {
             for u in rt.block_on(client.list_users())? {
                 let grants: Vec<String> = u.grants.iter().map(ToString::to_string).collect();

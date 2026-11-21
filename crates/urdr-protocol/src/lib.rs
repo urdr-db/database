@@ -132,6 +132,10 @@ pub enum Message {
     RestoreDatabase(v1::RestoreDatabase),
     /// `FRAME_TYPE_DELETE_BACKUP`
     DeleteBackup(v1::DeleteBackup),
+    /// `FRAME_TYPE_DEFER_VALUE_INDEX`
+    DeferValueIndex(v1::DeferValueIndex),
+    /// `FRAME_TYPE_BUILD_VALUE_INDEXES`
+    BuildValueIndexes(v1::BuildValueIndexes),
     /// `FRAME_TYPE_ERROR`
     Error(v1::Error),
 }
@@ -183,6 +187,8 @@ impl Message {
             Message::BackupList(_) => FrameType::BackupList,
             Message::RestoreDatabase(_) => FrameType::RestoreDatabase,
             Message::DeleteBackup(_) => FrameType::DeleteBackup,
+            Message::DeferValueIndex(_) => FrameType::DeferValueIndex,
+            Message::BuildValueIndexes(_) => FrameType::BuildValueIndexes,
             Message::Error(_) => FrameType::Error,
         }
     }
@@ -235,6 +241,8 @@ impl Message {
             Message::BackupList(m) => m.encode_raw(buf),
             Message::RestoreDatabase(m) => m.encode_raw(buf),
             Message::DeleteBackup(m) => m.encode_raw(buf),
+            Message::DeferValueIndex(m) => m.encode_raw(buf),
+            Message::BuildValueIndexes(m) => m.encode_raw(buf),
             Message::Error(m) => m.encode_raw(buf),
         }
     }
@@ -285,6 +293,8 @@ impl Message {
             Message::BackupList(m) => m.encoded_len(),
             Message::RestoreDatabase(m) => m.encoded_len(),
             Message::DeleteBackup(m) => m.encoded_len(),
+            Message::DeferValueIndex(m) => m.encoded_len(),
+            Message::BuildValueIndexes(m) => m.encoded_len(),
             Message::Error(m) => m.encoded_len(),
         }
     }
@@ -401,6 +411,12 @@ impl Message {
             }
             FrameType::DeleteBackup => {
                 Message::DeleteBackup(v1::DeleteBackup::decode(payload).map_err(bad)?)
+            }
+            FrameType::DeferValueIndex => {
+                Message::DeferValueIndex(v1::DeferValueIndex::decode(payload).map_err(bad)?)
+            }
+            FrameType::BuildValueIndexes => {
+                Message::BuildValueIndexes(v1::BuildValueIndexes::decode(payload).map_err(bad)?)
             }
             FrameType::Error => Message::Error(v1::Error::decode(payload).map_err(bad)?),
         })

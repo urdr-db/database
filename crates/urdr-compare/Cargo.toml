@@ -27,3 +27,9 @@ urdr-xml-serialize = { path = "../urdr-xml-serialize" }
 urdr-xsd-types = { path = "../urdr-xsd-types" }
 urdr-xsd-regex = { path = "../urdr-xsd-regex" }
 urdr-xq-syntax = { path = "../urdr-xq-syntax" }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "net", "time"] }
+urdr-engine = { path = "../urdr-engine" }
+urdr-server = { path = "../urdr-server" }

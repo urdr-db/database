@@ -25,6 +25,74 @@ pub enum Compaction {
     Never,
 }
 
+/// An import in [`Bulk::Auto`] mode defers the value index once the XML
+/// files it is given hold at least this much (decision `bulk-import`).
+/// Below it, keeping the index entry by entry costs less than building it
+/// again from all the collection's documents.
+pub const BULK_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Whether an import defers the value index of the collections it fills
+/// and builds it at its end (decision `bulk-import`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Bulk {
+    /// When the files to import hold at least [`BULK_IMPORT_BYTES`] of XML.
+    #[default]
+    Auto,
+    /// Always.
+    Always,
+    /// Never: every document's value entries are written as it is stored.
+    Never,
+}
+
+/// How an import runs. A [`Compaction`] alone converts into options with
+/// the default [`Bulk`] mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImportOptions {
+    /// Whether to compact the database at the end.
+    pub compaction: Compaction,
+    /// Whether to defer the value index while storing.
+    pub bulk: Bulk,
+}
+
+impl From<Compaction> for ImportOptions {
+    fn from(compaction: Compaction) -> Self {
+        Self {
+            compaction,
+            ..Self::default()
+        }
+    }
+}
+
+/// Bytes of the `.xml` files an import of `source` reads: the file itself,
+/// or those in the folder and its sub-folders. Symbolic links and files
+/// that cannot be read count nothing, as the import skips them.
+fn xml_bytes(source: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(source) else {
+        return 0;
+    };
+    if meta.is_file() {
+        return meta.len();
+    }
+    let mut total = 0;
+    let mut pending = vec![source.to_owned()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => pending.push(path),
+                Ok(t) if t.is_file() && is_xml(&path) => {
+                    total += entry.metadata().map_or(0, |m| m.len());
+                }
+                _ => {}
+            }
+        }
+    }
+    total
+}
+
 /// What an import did.
 #[derive(Debug, Default)]
 pub struct ImportReport {
@@ -40,6 +108,9 @@ pub struct ImportReport {
     /// Files and folders that could not be imported, and why. The import
     /// goes on after each of these.
     pub failed: Vec<(PathBuf, ClientError)>,
+    /// Whether it deferred the value index of the collections it filled
+    /// and built it at the end (bulk import mode).
+    pub bulk: bool,
     /// What the compaction at the end did, if one ran.
     pub compacted: Option<v1::DatabaseCompacted>,
 }
@@ -74,8 +145,13 @@ impl Client {
     /// accept, no permission) is listed in [`ImportReport::failed`] and the
     /// import goes on.
     ///
-    /// A big import compacts the database at its end ([`Compaction::Auto`]);
-    /// [`import_with`](Self::import_with) chooses otherwise.
+    /// A big import stores its documents without value index entries and
+    /// builds the value index once at its end ([`Bulk::Auto`], decision
+    /// `bulk-import`); each document is visible as soon as it is stored,
+    /// and queries in the collections give the same answers meanwhile,
+    /// more slowly. A big import also compacts the database at its end
+    /// ([`Compaction::Auto`]). [`import_with`](Self::import_with) chooses
+    /// otherwise.
     ///
     /// # Errors
     /// The connection failed, or `source` cannot be read at all.
@@ -85,25 +161,36 @@ impl Client {
         database: &str,
         collection: &str,
     ) -> Result<ImportReport, ClientError> {
-        self.import_with(source, database, collection, Compaction::Auto)
+        self.import_with(source, database, collection, ImportOptions::default())
             .await
     }
 
-    /// [`import`](Self::import), then a compaction as `compaction` says.
+    /// [`import`](Self::import), in bulk import mode and with a compaction
+    /// as `options` say. A [`Compaction`] alone chooses only the
+    /// compaction.
     ///
     /// # Errors
-    /// As for [`import`](Self::import), and the compaction failed.
+    /// As for [`import`](Self::import), and the build of the value
+    /// indexes or the compaction failed.
     pub async fn import_with(
         &mut self,
         source: &Path,
         database: &str,
         collection: &str,
-        compaction: Compaction,
+        options: impl Into<ImportOptions>,
     ) -> Result<ImportReport, ClientError> {
+        let ImportOptions { compaction, bulk } = options.into();
         let collection = collection.trim_matches('/');
         let meta = std::fs::symlink_metadata(source)
             .map_err(|e| ClientError::Config(format!("{}: {e}", source.display())))?;
-        let mut report = ImportReport::default();
+        let mut report = ImportReport {
+            bulk: match bulk {
+                Bulk::Auto => xml_bytes(source) >= BULK_IMPORT_BYTES,
+                Bulk::Always => true,
+                Bulk::Never => false,
+            },
+            ..ImportReport::default()
+        };
         if !self
             .ensure_collection(database, collection, &mut report)
             .await?
@@ -118,6 +205,9 @@ impl Client {
                 .await?;
         } else {
             report.skipped.push(source.to_owned());
+        }
+        if report.bulk {
+            self.build_value_indexes(database, collection).await?;
         }
         let compact = match compaction {
             Compaction::Auto => report.bytes >= COMPACT_AFTER_IMPORT_BYTES,
@@ -136,20 +226,29 @@ impl Client {
         Ok(report)
     }
 
-    /// Creates `collection` unless it exists; false (with the error in
-    /// `report`) if the server refused.
+    /// Creates `collection` unless it exists, and in bulk import mode
+    /// defers its value index; false (with the error in `report`) if the
+    /// server refused.
     async fn ensure_collection(
         &mut self,
         database: &str,
         collection: &str,
         report: &mut ImportReport,
     ) -> Result<bool, ClientError> {
-        match self.create_collection(database, collection).await {
+        let created = match self.create_collection(database, collection).await {
             Ok(()) => {
                 report.collections += 1;
-                Ok(true)
+                Ok(())
             }
-            Err(e) if e.code() == Some("urdr:RES0002") => Ok(true),
+            Err(e) if e.code() == Some("urdr:RES0002") => Ok(()),
+            Err(e) => Err(e),
+        };
+        let ready = match created {
+            Ok(()) if report.bulk => self.defer_value_index(database, collection).await,
+            other => other,
+        };
+        match ready {
+            Ok(()) => Ok(true),
             Err(e) if ends_import(&e) => Err(e),
             Err(e) => {
                 report

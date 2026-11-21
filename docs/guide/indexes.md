@@ -56,6 +56,22 @@ off removes the value index for that collection; the path index stays.
 Turn it off for a collection you only ever fetch whole documents from, to
 save disk space and load time.
 
+**Big imports:** an import of 16 MB of XML or more turns the value index
+of each collection it fills off while it stores the documents, and builds
+it in one step at the end, which is several times faster than adding
+each document's values one by one (decision
+[`bulk-import`](../decisions/bulk-import.md)). Think of filing a stack of
+cards: sorting the whole stack once and slotting it in beats walking to
+the drawer for every card. Meanwhile each document can be queried as soon
+as it is stored, and lookups in those collections give the same answers,
+only more slowly. An import cut short leaves the index off until the
+database has been idle for five minutes or next opens, or until
+`\reindex` in the shell (`Session::build_value_indexes`) builds it.
+`urdr import --no-bulk` keeps the index on throughout. Embedding
+programs can do the same as an import with
+`Session::defer_value_index` before storing and
+`Session::build_value_indexes` after.
+
 **Also per collection:** `CollectionSettings::collation`, the default
 sort order for the collection's indexes (see
 [`docs/query/collations.md`](../query/collations.md)).

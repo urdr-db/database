@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::bulk::Bulk;
 use crate::{CompactReport, EngineError, ErrorCode, Session, StoreMode};
 
 /// An import in [`Compaction::Auto`] mode compacts the database at its end
@@ -24,6 +25,26 @@ pub enum Compaction {
     Never,
 }
 
+/// How an import runs. A [`Compaction`] alone converts into options with
+/// the default [`Bulk`] mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImportOptions {
+    /// Whether to compact the database at the end.
+    pub compaction: Compaction,
+    /// Whether to defer the value index of the collections it fills and
+    /// build it at the end (decision `bulk-import`).
+    pub bulk: Bulk,
+}
+
+impl From<Compaction> for ImportOptions {
+    fn from(compaction: Compaction) -> Self {
+        Self {
+            compaction,
+            ..Self::default()
+        }
+    }
+}
+
 /// What an import did.
 #[derive(Debug, Default)]
 pub struct ImportReport {
@@ -39,6 +60,9 @@ pub struct ImportReport {
     /// Files and folders that could not be imported, and why. The import
     /// goes on after each of these.
     pub failed: Vec<(PathBuf, EngineError)>,
+    /// Whether it deferred the value index of the collections it filled
+    /// and built it at the end (bulk import mode).
+    pub bulk: bool,
     /// What the compaction at the end did, if one ran.
     pub compacted: Option<CompactReport>,
 }
@@ -47,7 +71,7 @@ fn io_error(path: &Path, e: &std::io::Error) -> EngineError {
     EngineError::new(ErrorCode::RES0001, format!("{}: {e}", path.display()))
 }
 
-fn is_xml(path: &Path) -> bool {
+pub(crate) fn is_xml(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("xml"))
 }
@@ -73,8 +97,13 @@ impl Session {
     /// to the file system: this is for the host, not something to offer a
     /// remote user, whose file access goes through the query sandbox.
     ///
-    /// A big import compacts the database at its end ([`Compaction::Auto`]);
-    /// [`import_with`](Self::import_with) chooses otherwise.
+    /// A big import stores its documents without value index entries and
+    /// builds the value index once at its end ([`Bulk::Auto`], decision
+    /// `bulk-import`); each document is visible as soon as it is stored,
+    /// and queries in the collections give the same answers meanwhile,
+    /// more slowly. A big import also compacts the database at its end
+    /// ([`Compaction::Auto`]). [`import_with`](Self::import_with) chooses
+    /// otherwise.
     ///
     /// # Errors
     /// `source` cannot be read at all, `collection` cannot be created, or
@@ -85,24 +114,31 @@ impl Session {
         database: &str,
         collection: &str,
     ) -> Result<ImportReport, EngineError> {
-        self.import_with(source, database, collection, Compaction::Auto)
+        self.import_with(source, database, collection, ImportOptions::default())
     }
 
-    /// [`import`](Self::import), then a compaction as `compaction` says.
+    /// [`import`](Self::import), in bulk import mode and with a compaction
+    /// as `options` say. A [`Compaction`] alone chooses only the
+    /// compaction.
     ///
     /// # Errors
     /// As for [`import`](Self::import), and those of
-    /// [`compact_database`](Self::compact_database) when it runs.
+    /// [`build_value_indexes`](Self::build_value_indexes) and
+    /// [`compact_database`](Self::compact_database) when they run.
     pub fn import_with(
         &self,
         source: &Path,
         database: &str,
         collection: &str,
-        compaction: Compaction,
+        options: impl Into<ImportOptions>,
     ) -> Result<ImportReport, EngineError> {
+        let ImportOptions { compaction, bulk } = options.into();
         let collection = collection.trim_matches('/');
         let meta = std::fs::symlink_metadata(source).map_err(|e| io_error(source, &e))?;
-        let mut report = ImportReport::default();
+        let mut report = ImportReport {
+            bulk: bulk.applies(source),
+            ..ImportReport::default()
+        };
         if !self.ensure_collection(database, collection, &mut report)? {
             return Err(report.failed.pop().map(|(_, e)| e).unwrap_or_else(|| {
                 EngineError::new(ErrorCode::RES0001, "collection not created")
@@ -114,6 +150,9 @@ impl Session {
             self.import_file(source, database, collection, &mut report)?;
         } else {
             report.skipped.push(source.to_owned());
+        }
+        if report.bulk {
+            self.build_value_indexes(database, collection)?;
         }
         let compact = match compaction {
             Compaction::Auto => {
@@ -135,12 +174,24 @@ impl Session {
         collection: &str,
         report: &mut ImportReport,
     ) -> Result<bool, EngineError> {
-        match self.create_collection(database, collection) {
+        let created = match self.create_collection(database, collection) {
             Ok(()) => {
                 report.collections += 1;
-                Ok(true)
+                Ok(())
             }
-            Err(e) if e.code == ErrorCode::RES0002 => Ok(true),
+            Err(e) if e.code == ErrorCode::RES0002 => Ok(()),
+            Err(e) => Err(e),
+        };
+        // In bulk import mode, the collection's value index waits for the
+        // end of the import.
+        let ready = created.and_then(|()| {
+            if report.bulk {
+                self.defer_value_index(database, collection)?;
+            }
+            Ok(())
+        });
+        match ready {
+            Ok(()) => Ok(true),
             Err(e) if ends_import(&e) => Err(e),
             Err(e) => {
                 report

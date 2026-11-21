@@ -7,7 +7,8 @@
 //!
 //! Between jobs the thread checkpoints the database: after a job once
 //! [`CHECKPOINT_LOG_BYTES`] were logged since the last checkpoint, and when
-//! idle for [`CHECKPOINT_IDLE`] after any change.
+//! idle for [`CHECKPOINT_IDLE`] after any change. Idle for [`BUILD_IDLE`],
+//! it also builds the value indexes a bulk import left deferred.
 //!
 //! A compaction (decision 77) also runs between jobs: the thread copies
 //! its database into [`COMPACT_DIR`], closes it, and opens it again, which
@@ -21,7 +22,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, JoinHandle, Thread};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use urdr_catalog::Catalog;
 use urdr_io::PoolFs;
@@ -42,6 +43,12 @@ const CHECKPOINT_LOG_BYTES: u64 = 256 * 1024 * 1024;
 /// A database thread with nothing to do for this long checkpoints if
 /// anything changed since the last checkpoint.
 const CHECKPOINT_IDLE: Duration = Duration::from_secs(30);
+
+/// A database thread with nothing to do for this long builds the value
+/// indexes a bulk import deferred and did not build, such as one cut
+/// short (decision `bulk-import`). Long enough that a pause between the
+/// files of an import does not trigger it.
+pub(crate) const BUILD_IDLE: Duration = Duration::from_secs(300);
 
 /// The subdirectory of a database directory that a compaction copies into.
 /// It is removed once the copy has been swapped in, and whatever an
@@ -111,6 +118,7 @@ impl Worker {
                         return;
                     }
                 };
+                let mut last_job = Instant::now();
                 loop {
                     // A failed checkpoint is safe to skip: the log still
                     // holds every change, and the next one tries again.
@@ -118,6 +126,7 @@ impl Worker {
                         Ok(Msg::Job(job)) => {
                             block_on(job(&ctx));
                             let _ = block_on(ctx.db.checkpoint_if_due(CHECKPOINT_LOG_BYTES));
+                            last_job = Instant::now();
                         }
                         Ok(Msg::Compact(reply)) => {
                             let (reopened, result) =
@@ -132,6 +141,12 @@ impl Worker {
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
+                            // Nothing deferred costs one read of an empty
+                            // tree; a failed build leaves the indexes
+                            // deferred for the next try or open.
+                            if last_job.elapsed() >= BUILD_IDLE {
+                                let _ = block_on(ctx.catalog.build_value_indexes());
+                            }
                             let _ = block_on(ctx.db.checkpoint_if_due(0));
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
