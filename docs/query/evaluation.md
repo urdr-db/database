@@ -443,8 +443,37 @@ raises `XPTY0004` instead (`XPTY0117` for an `xs:untypedAtomic` code).
 
 A string literal cast to `xs:QName` or `xs:NOTATION`
 (`xs:QName('p:local')`) is resolved while lowering, with the namespaces
-declared in the prolog and by enclosing direct constructors; the evaluator
-itself knows no prefixes.
+declared in the prolog and by enclosing direct constructors.
+
+Some names are only known when the query runs. For these the evaluator
+uses the static context of the module whose code is running, a
+`StaticScope` in the plan: the module's namespaces after its prolog, its
+decimal formats and its base URI. The main module's scope is on the
+`Program` root; a query that declares a namespace, a decimal format or a
+base URI, or whose host binds more namespaces, therefore always has one.
+In a query that imports library modules, the bodies of functions, of
+inline functions and the initializers of variables are each wrapped in a
+`Scope` operator with their own module's scope. The scope is used for:
+
+- an untyped value compared with an `xs:QName` in a general comparison
+  (`$untyped = node-name(.)`), and a string given to `xs:QName#1` or to
+  `function-lookup(xs:QName('xs:QName'), 1)`. The namespaces are those of
+  the module where the call runs; ones declared on enclosing direct
+  element constructors are not seen here (a cast written as `cast as`
+  sees them);
+- a decimal format name computed at run time (`format-number($n, $p,
+  'a:' || $f)`): its prefix resolves with the module's namespaces, and a
+  name without a prefix is in no namespace;
+- the decimal formats `fn:format-number` sees: each module sees only its
+  own, then those of the host;
+- the base URI of nodes constructed in a library, and of
+  `resolve-uri#1` and `static-base-uri#0` called through a function item.
+
+A function item for a built-in function that reads the context keeps the
+context where it was made (XPath 3.1, section 3.1.5.1): `fn:name#0`
+keeps the focus, and `fn:function-lookup#2`, `fn:static-base-uri#0` and
+`fn:resolve-uri#1` keep the module scope, so `function-lookup#2` made in a
+library finds functions that see the library's base URI.
 
 Arithmetic follows Functions and Operators 3.1 and lives in
 `urdr-xq-functions` (`ops`), which the evaluator calls. Integers have no
@@ -553,9 +582,10 @@ expose one, so a query cannot read the server's settings or secrets.
 
 `fn:format-number` lives in `urdr-xq-functions`
 (`builtins::format_number`) and runs through the evaluator, which knows
-the decimal formats: those the query declares (`declare decimal-format`),
+the decimal formats: those the module declares (`declare decimal-format`),
 then those the host supplies in `DynamicContext::decimal_formats`. A
-literal format name with a prefix (`'p:f'`) is resolved while lowering.
+literal format name with a prefix (`'p:f'`) is resolved while lowering,
+a computed one when the call runs.
 Integers and decimals are formatted from their exact digits; doubles and
 floats are scaled for `%` and `‰` in their own type.
 
@@ -789,8 +819,9 @@ variables join the main module's in one `Program`, so a call into a
 library is an ordinary `UserCall`. Each declaration is lowered with the
 prolog settings of its own module: namespace declarations, boundary-space,
 copy-namespaces and the empty order. A library's own default collation
-and base URI are not kept apart from the main module's yet (`declare
-base-uri` in a library is ignored).
+is not kept apart from the main module's yet. Its decimal formats, its
+namespaces for names resolved at run time, and its base URI are (see
+`StaticScope` above).
 
 The host decides where libraries come from through the `ModuleResolver`
 it passes to the analyzer. The engine passes none yet, so `import module`

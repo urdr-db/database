@@ -526,8 +526,9 @@ pub enum OpKind {
         /// codepoint collation: comparisons of strings and functions
         /// without a collation argument use it.
         default_collation: Option<Arc<str>>,
-        /// The declared decimal formats.
-        decimal_formats: Arc<[DecimalFormatDecl]>,
+        /// The main module's statically known namespaces and decimal
+        /// formats, which values only known at run time are resolved with.
+        scope: Arc<StaticScope>,
         /// The static base URI, which relative URIs given to
         /// `fn:unparsed-text`, `fn:json-doc` and `fn:doc` resolve against.
         base_uri: Option<Arc<str>>,
@@ -537,6 +538,17 @@ pub enum OpKind {
         /// `declare context item`, if any module of the query has one.
         context_item: Option<ContextItemDecl>,
         /// The query body.
+        body: Box<Op>,
+    },
+    /// `body`, evaluated in the static context of another module than the
+    /// main one: the lowerer wraps the function bodies, inline function
+    /// bodies and variable initializers of a query that imports library
+    /// modules, so that each sees its own module's namespaces and decimal
+    /// formats.
+    Scope {
+        /// The module's static context.
+        scope: Arc<StaticScope>,
+        /// The expression.
         body: Box<Op>,
     },
     /// A static call of a declared function.
@@ -710,6 +722,40 @@ pub struct Param {
     pub ty: Option<SeqType>,
 }
 
+/// What the evaluator needs of a module's static context: the namespaces
+/// that resolve names it only learns at run time (the prefix of a string
+/// cast to `xs:QName` in a general comparison or by `xs:QName#1`, and of
+/// a decimal format name computed for `fn:format-number`), the module's
+/// decimal formats, and its base URI.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StaticScope {
+    /// The statically known namespaces after the prolog, as `(prefix,
+    /// uri)`, innermost last; the empty prefix is the default element
+    /// namespace.
+    pub namespaces: Namespaces,
+    /// The decimal formats the module declares.
+    pub decimal_formats: Arc<[DecimalFormatDecl]>,
+    /// The module's static base URI, which nodes constructed in it get.
+    pub base_uri: Option<Arc<str>>,
+}
+
+impl StaticScope {
+    /// The static context of a query that declares nothing: the
+    /// predeclared namespaces (XQuery 3.1, section C.2) and no decimal
+    /// formats.
+    #[must_use]
+    pub fn predeclared() -> Self {
+        StaticScope {
+            namespaces: lower::PREDECLARED
+                .iter()
+                .map(|(p, u)| (Arc::from(*p), Arc::from(*u)))
+                .collect(),
+            decimal_formats: Arc::from(Vec::new()),
+            base_uri: None,
+        }
+    }
+}
+
 /// A `declare (default) decimal-format` of the prolog.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecimalFormatDecl {
@@ -751,8 +797,9 @@ pub enum FunctionRef {
     /// A declared function, by index into the program's functions.
     User(usize),
     /// A built-in function that reads the focus (`fn:name#0`,
-    /// `fn:position#0`): the function item keeps the focus where the
-    /// reference is evaluated.
+    /// `fn:position#0`) or the static context (`fn:function-lookup#2`,
+    /// `fn:static-base-uri#0`): the function item keeps the focus and the
+    /// module scope where the reference is evaluated.
     Focused(&'static urdr_xq_functions::BuiltinFunction, usize),
     /// The constructor function `xs:T#1`.
     Constructor(AtomicType),

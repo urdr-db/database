@@ -117,6 +117,24 @@ pub trait Context {
 /// The Unicode codepoint collation.
 pub const CODEPOINT_COLLATION: &str = "http://www.w3.org/2005/xpath-functions/collation/codepoint";
 
+/// Whether a function item for `f` with `arity` arguments keeps the
+/// context it was made in: the focus, for a function that takes the
+/// context item or reads the position, and the static context, for
+/// `function-lookup#2`, `static-base-uri#0` and `resolve-uri#1`
+/// (XPath 3.1, section 3.1.5.1: such a function item captures the
+/// context of the reference).
+#[must_use]
+pub fn keeps_context(f: &BuiltinFunction, arity: usize) -> bool {
+    takes_context_item(f, arity)
+        || (f.namespace == Namespace::Fn
+            && matches!(
+                (f.local, arity),
+                ("position" | "last" | "static-base-uri", 0)
+                    | ("resolve-uri", 1)
+                    | ("function-lookup", 2)
+            ))
+}
+
 /// Whether the call `f` with `arity` arguments takes the context item as
 /// an implicit last argument: `fn:string()` means `fn:string(.)`.
 #[must_use]
