@@ -9,7 +9,7 @@ use std::rc::Rc;
 use urdr_bufmgr::BufferConfig;
 use urdr_catalog::{Catalog, CatalogError, CollectionSettings, DocumentKind};
 use urdr_index::{KeyForm, NameTest, NodeTest, Step, StepAxis};
-use urdr_sim::{Sim, SimFs};
+use urdr_sim::{FaultConfig, Runner, Sim, SimFs};
 use urdr_txn::{Database, DbConfig, VTree, WallClock};
 use urdr_wal::WalConfig;
 use urdr_xdm::TreeSource;
@@ -582,4 +582,103 @@ fn value_lists_hold_many_nodes_with_one_value() {
         );
     })
     .unwrap();
+}
+
+/// Makes the value index look built by an older version: no entries and
+/// no recorded fold version.
+async fn make_stale(db: &Database<SimFs>, cat: &Catalog<SimFs>) {
+    let t = db.begin().await.unwrap();
+    cat.values().clear(&t).await.unwrap();
+    VTree::named(db, "idx.value.meta")
+        .await
+        .unwrap()
+        .delete(&t, b"fold-version")
+        .await
+        .unwrap();
+    t.commit().await.unwrap();
+    db.checkpoint().await.unwrap();
+}
+
+/// Opens the database and its catalog after a crash; whether the value
+/// index is current and how many `k` elements it finds equal to `v3`.
+async fn reopen_and_count(fs: &SimFs) -> Result<(bool, usize), String> {
+    let e = |e: &dyn std::fmt::Display| e.to_string();
+    let db = Database::open(fs, Path::new(DIR), config())
+        .await
+        .map_err(|x| e(&x))?;
+    let cat = Catalog::open(&db, Rc::new(TestClock::default()))
+        .await
+        .map_err(|x| e(&x))?;
+    let s = db.snapshot();
+    let current = cat.values().is_current(&s).await.map_err(|x| e(&x))?;
+    let k = [Step {
+        axis: StepAxis::Descendant,
+        kind: NodeTest::Element,
+        name: NameTest::local("k"),
+    }];
+    let hits = cat
+        .values()
+        .find_eq(&s, cat.paths(), &k, "v3", KeyForm::Exact, None)
+        .await
+        .map_err(|x| e(&x))?;
+    drop(s);
+    make_stale(&db, &cat).await;
+    Ok((current, hits.len()))
+}
+
+/// A crash at any moment of the value index rebuild at open (decision
+/// `bulk-import`), including its sort, checkpoint and swap, leaves an
+/// index that the next open finds complete or builds again.
+#[test]
+fn a_crash_while_the_value_index_is_rebuilt_loses_nothing() {
+    Runner::new("catalog-value-rebuild-crash")
+        .faults(FaultConfig::default())
+        .run(|sim| {
+            let fs = sim.fs();
+            let h = sim.handle();
+            h.block_on(async {
+                let (db, cat) = open(&fs, true).await;
+                let t = db.begin().await.unwrap();
+                cat.create_collection(&t, "c", CollectionSettings::default())
+                    .await
+                    .unwrap();
+                for n in 0..40 {
+                    let xml = format!("<r><k>v{}</k><k>v{}</k><e>{n}</e></r>", n % 7, n % 5);
+                    cat.store_xml(&t, "c", &format!("d{n}"), xml.as_bytes())
+                        .await
+                        .unwrap();
+                }
+                t.commit().await.unwrap();
+                make_stale(&db, &cat).await;
+            })
+            .map_err(|e| e.to_string())?;
+            sim.crash();
+            for round in 0..2 {
+                // Each round opens the database, which rebuilds the stale
+                // index, and crashes at a random moment.
+                let fs2 = fs.clone();
+                let task = h.spawn(async move {
+                    let Ok(db) = Database::open(&fs2, Path::new(DIR), config()).await else {
+                        return;
+                    };
+                    let _ = Catalog::open(&db, Rc::new(TestClock::default())).await;
+                });
+                // About half the crashes land before the open is done.
+                let wait = h.random_below(10_000_000);
+                h.block_on(h.sleep(std::time::Duration::from_nanos(wait)))
+                    .map_err(|e| e.to_string())?;
+                drop(task);
+                sim.crash();
+                let (current, hits) = h
+                    .block_on(reopen_and_count(&fs))
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| format!("round {round}: {e}"))?;
+                // `v3` is the first `k` of 6 documents and the second of 8.
+                if !current || hits != 14 {
+                    return Err(format!("round {round}: current {current}, {hits} hits"));
+                }
+                sim.crash();
+            }
+            Ok(())
+        });
 }

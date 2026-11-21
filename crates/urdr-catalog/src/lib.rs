@@ -27,8 +27,8 @@ use std::sync::Arc;
 use urdr_bufmgr::btree::BTree;
 use urdr_fulltext::{FullTextDef, FullTextHandle, FullTextIndex};
 use urdr_index::{
-    IndexError, KeyEvaluator, PathIndex, RangeIndex, RangeIndexDef, RangeIndexHandle,
-    SimpleKeyEvaluator, ValueIndex,
+    IndexError, KeyEvaluator, PathIndex, REBUILD_MEMORY, RangeIndex, RangeIndexDef,
+    RangeIndexHandle, SimpleKeyEvaluator, ValueIndex,
 };
 use urdr_io::Fs;
 use urdr_nodestore::{NodeStore, NodeStoreError, StoredDocument};
@@ -820,16 +820,17 @@ impl<F: Fs + Clone> Catalog<F> {
         Ok(())
     }
 
-    /// Rebuilds the value index in one transaction when it was built with
+    /// Rebuilds the value index from the documents when it was built with
     /// another fold version or entry layout (or before folded keys
-    /// existed). A new database only records the version.
+    /// existed), page by page (decision `bulk-import`), then records the
+    /// version. A crash before the record means another rebuild at the
+    /// next open.
     async fn refresh_values(&self) -> Result<()> {
         if self.values.is_current(&self.db.snapshot()).await? {
             return Ok(());
         }
-        let txn = self.db.begin().await?;
-        let s = txn.snapshot().clone();
-        self.values.clear(&txn).await?;
+        let mut rebuild = self.values.rebuild(REBUILD_MEMORY).await?;
+        let s = rebuild.snapshot().clone();
         for c in self.collections(&s).await? {
             if !c.settings.path_index {
                 continue;
@@ -839,10 +840,12 @@ impl<F: Fs + Clone> Catalog<F> {
                     continue;
                 }
                 if let Some(doc) = self.nodes.read(&s, d.id).await? {
-                    self.values.add(&txn, &self.paths, &doc).await?;
+                    rebuild.add(&self.paths, &doc).await?;
                 }
             }
         }
+        rebuild.finish().await?;
+        let txn = self.db.begin().await?;
         self.values.mark_current(&txn).await?;
         txn.commit().await?;
         Ok(())

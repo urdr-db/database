@@ -29,15 +29,20 @@ use std::fmt;
 use urdr_collation::{FOLD_VERSION, fold, fold_prefix};
 use urdr_io::Fs;
 use urdr_nodestore::{OrdPath, StoredDocument};
-use urdr_txn::{Database, Snapshot, Txn, VTree, prefix_end};
+use urdr_txn::{Database, Rebuild, Snapshot, Txn, VTree, prefix_end};
 use urdr_xdm::{NodeKey, NodeKind, TreeSource};
 
 use crate::path::{
     LIST_BYTES, PathId, PathIndex, Posting, Result, Step, corrupt, put_label, put_varint, varint,
 };
+use crate::sort::Sorter;
 
 /// Most bytes of a value kept in a key or an entry.
 pub const MAX_KEY_VALUE: usize = 200;
+
+/// Bytes of entries a [`ValueIndex::rebuild`] sorts in memory before it
+/// writes them to a run file.
+pub const REBUILD_MEMORY: usize = 64 << 20;
 
 /// Which form of the value a lookup compares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,6 +331,65 @@ fn decide(test: Test<'_>, folded_key: &[u8], flags: u8, exact: &[u8]) -> Option<
     }
 }
 
+/// The entries of `doc`, sorted by key: one per path and folded value
+/// (or per path, for wrapper markers), split when a list grows past
+/// [`LIST_BYTES`].
+async fn entries_of<F: Fs + Clone>(
+    paths: &PathIndex<F>,
+    doc: &StoredDocument,
+) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    // (head, label, the node's bytes after its label)
+    let mut nodes: Vec<(Vec<u8>, OrdPath, Vec<u8>)> = Vec::new();
+    let id = doc.doc_id();
+    for (path, label) in paths.postings_of(doc).await? {
+        let node = doc
+            .find(&label)
+            .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
+        if is_wrapper(doc, node) {
+            nodes.push((marker_head(path, id), label, Vec::new()));
+            continue;
+        }
+        let value = doc.string_value(node);
+        let folded = fold(&value);
+        let (f, truncated) = cut(&folded);
+        let mut entry = vec![if truncated { TRUNCATED } else { 0 }];
+        if value != folded {
+            let (v, exact_cut) = cut(&value);
+            entry[0] |= HAS_EXACT;
+            if exact_cut {
+                entry[0] |= EXACT_TRUNCATED;
+            }
+            put_varint(v.len(), &mut entry);
+            entry.extend_from_slice(v.as_bytes());
+        }
+        nodes.push((entry_head(path, f.as_bytes(), id), label, entry));
+    }
+    // No head is a prefix of another (values end in `0x00 0x00`, which
+    // escaping never writes inside; document IDs carry their length),
+    // so this is key order, and labels within a head in document order.
+    nodes.sort();
+    let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut head_len = 0;
+    let mut prev: &[u8] = &[];
+    for (head, label, entry) in &nodes {
+        let l = label.as_bytes();
+        match out.last_mut() {
+            Some((k, list)) if k[..head_len] == head[..] && list.len() < LIST_BYTES => {
+                put_label(prev, l, list);
+                list.extend_from_slice(entry);
+            }
+            _ => {
+                let mut k = head.clone();
+                k.extend_from_slice(l);
+                head_len = head.len();
+                out.push((k, entry.clone()));
+            }
+        }
+        prev = l;
+    }
+    Ok(out)
+}
+
 /// The path-value index of one database.
 pub struct ValueIndex<F: Fs + Clone> {
     db: Database<F>,
@@ -351,9 +415,9 @@ impl<F: Fs + Clone> ValueIndex<F> {
 
     /// Whether the entries visible in `snapshot` were built with the
     /// current [`FOLD_VERSION`] and entry layout. When not (a new
-    /// database, a new fold or an older layout), the caller rebuilds:
-    /// [`clear`](Self::clear), [`add`](Self::add) every indexed document,
-    /// then [`mark_current`](Self::mark_current), all in one transaction.
+    /// database, a new fold or an older layout), the caller rebuilds the
+    /// index with [`rebuild`](Self::rebuild) from every indexed document,
+    /// then records [`mark_current`](Self::mark_current).
     pub async fn is_current(&self, snapshot: &Snapshot) -> Result<bool> {
         let v = self.meta.get(&self.db, snapshot, FOLD_VERSION_KEY).await?;
         Ok(v.as_deref() == Some(&built_with()[..]))
@@ -378,66 +442,6 @@ impl<F: Fs + Clone> ValueIndex<F> {
         Ok(())
     }
 
-    /// The entries of `doc`, sorted by key: one per path and folded value
-    /// (or per path, for wrapper markers), split when a list grows past
-    /// [`LIST_BYTES`].
-    async fn entries_of(
-        &self,
-        paths: &PathIndex<F>,
-        doc: &StoredDocument,
-    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-        // (head, label, the node's bytes after its label)
-        let mut nodes: Vec<(Vec<u8>, OrdPath, Vec<u8>)> = Vec::new();
-        let id = doc.doc_id();
-        for (path, label) in paths.postings_of(doc).await? {
-            let node = doc
-                .find(&label)
-                .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
-            if is_wrapper(doc, node) {
-                nodes.push((marker_head(path, id), label, Vec::new()));
-                continue;
-            }
-            let value = doc.string_value(node);
-            let folded = fold(&value);
-            let (f, truncated) = cut(&folded);
-            let mut entry = vec![if truncated { TRUNCATED } else { 0 }];
-            if value != folded {
-                let (v, exact_cut) = cut(&value);
-                entry[0] |= HAS_EXACT;
-                if exact_cut {
-                    entry[0] |= EXACT_TRUNCATED;
-                }
-                put_varint(v.len(), &mut entry);
-                entry.extend_from_slice(v.as_bytes());
-            }
-            nodes.push((entry_head(path, f.as_bytes(), id), label, entry));
-        }
-        // No head is a prefix of another (values end in `0x00 0x00`, which
-        // escaping never writes inside; document IDs carry their length),
-        // so this is key order, and labels within a head in document order.
-        nodes.sort();
-        let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-        let mut head_len = 0;
-        let mut prev: &[u8] = &[];
-        for (head, label, entry) in &nodes {
-            let l = label.as_bytes();
-            match out.last_mut() {
-                Some((k, list)) if k[..head_len] == head[..] && list.len() < LIST_BYTES => {
-                    put_label(prev, l, list);
-                    list.extend_from_slice(entry);
-                }
-                _ => {
-                    let mut k = head.clone();
-                    k.extend_from_slice(l);
-                    head_len = head.len();
-                    out.push((k, entry.clone()));
-                }
-            }
-            prev = l;
-        }
-        Ok(out)
-    }
-
     /// Indexes the values of every element and attribute of `doc` in `txn`.
     pub async fn add(
         &self,
@@ -445,7 +449,7 @@ impl<F: Fs + Clone> ValueIndex<F> {
         paths: &PathIndex<F>,
         doc: &StoredDocument,
     ) -> Result<()> {
-        for (k, v) in self.entries_of(paths, doc).await? {
+        for (k, v) in entries_of(paths, doc).await? {
             self.entries.put(txn, &k, &v).await?;
         }
         Ok(())
@@ -459,10 +463,35 @@ impl<F: Fs + Clone> ValueIndex<F> {
         paths: &PathIndex<F>,
         doc: &StoredDocument,
     ) -> Result<()> {
-        for (k, _) in self.entries_of(paths, doc).await? {
+        for (k, _) in entries_of(paths, doc).await? {
             self.entries.delete(txn, &k).await?;
         }
         Ok(())
+    }
+
+    /// Starts building the whole index again from the documents
+    /// (decision `bulk-import`), much faster than [`add`](Self::add) in a
+    /// transaction: the entries are sorted, with what does not fit in
+    /// `memory` bytes sorted in run files in the database directory, then
+    /// written page by page and swapped in at once.
+    ///
+    /// No transaction can start until the returned [`ValueRebuild`] is
+    /// finished or dropped.
+    ///
+    /// # Errors
+    /// [`TxnError::Busy`](urdr_txn::TxnError::Busy) while a transaction
+    /// runs, another rebuild or a backup is under way, or a snapshot older
+    /// than the newest commit is in use; storage errors.
+    pub async fn rebuild(&self, memory: usize) -> Result<ValueRebuild<F>> {
+        // Claimed first: only one rebuild at a time uses the run files.
+        let rebuild = self.entries.rebuild(&self.db).await?;
+        let sorter = Sorter::new(self.db.fs().clone(), self.db.dir(), memory).await?;
+        Ok(ValueRebuild {
+            db: self.db.clone(),
+            entries: self.entries,
+            rebuild,
+            sorter,
+        })
     }
 
     /// Reads the entries of `path` whose folded key starts with `key`
@@ -632,6 +661,166 @@ impl<F: Fs + Clone> ValueIndex<F> {
     ) -> Result<Vec<ValueHit>> {
         let ids = paths.match_paths(steps);
         self.eq(snapshot, &ids, value, form, doc).await
+    }
+}
+
+/// The document of an entry key.
+fn doc_of(k: &[u8]) -> Result<u64> {
+    match k.get(4) {
+        Some(&VALUE_ENTRY) => Ok(split_key(k)?.1),
+        Some(&WRAPPER_MARKER) => Ok(take_doc(&k[5..])?.0),
+        _ => Err(corrupt("bad value index key")),
+    }
+}
+
+/// Current entries read in key order while the index is rebuilt.
+const OLD_BATCH: usize = 1024;
+
+/// A rebuild of the value index in progress, from
+/// [`ValueIndex::rebuild`]. Dropping it unfinished leaves the index as it
+/// was.
+pub struct ValueRebuild<F: Fs + Clone> {
+    db: Database<F>,
+    entries: VTree,
+    rebuild: Rebuild<F>,
+    sorter: Sorter<F>,
+}
+
+impl<F: Fs + Clone> fmt::Debug for ValueRebuild<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValueRebuild").finish_non_exhaustive()
+    }
+}
+
+impl<F: Fs + Clone> ValueRebuild<F> {
+    /// The snapshot to read the documents from. Nothing commits until the
+    /// rebuild ends.
+    pub fn snapshot(&self) -> &Snapshot {
+        self.rebuild.snapshot()
+    }
+
+    /// Adds the entries of `doc`, read from [`snapshot`](Self::snapshot).
+    ///
+    /// # Errors
+    /// Storage errors, including those of the run files.
+    pub async fn add(&mut self, paths: &PathIndex<F>, doc: &StoredDocument) -> Result<()> {
+        for (k, v) in entries_of(paths, doc).await? {
+            self.sorter.push(&k, &v).await?;
+        }
+        Ok(())
+    }
+
+    /// Replaces every entry by those added, and returns when the new
+    /// index is durable.
+    ///
+    /// # Errors
+    /// A document added twice, or storage errors. The index keeps its
+    /// old entries unless the swap itself was logged.
+    pub async fn finish(self) -> Result<()> {
+        self.swap(None).await
+    }
+
+    /// Like [`finish`](Self::finish), but keeps the current entries of
+    /// every document `keep` accepts, such as those of the collections
+    /// that were not rebuilt.
+    ///
+    /// # Errors
+    /// A document both kept and added, or one added twice; storage
+    /// errors.
+    pub async fn finish_keeping(self, keep: impl Fn(u64) -> bool) -> Result<()> {
+        self.swap(Some(&keep)).await
+    }
+
+    async fn swap(self, keep: Option<&dyn Fn(u64) -> bool>) -> Result<()> {
+        let Self {
+            db,
+            entries,
+            mut rebuild,
+            sorter,
+        } = self;
+        let mut added = sorter.finish().await?;
+        let merged = async {
+            let mut old = OldEntries {
+                db: &db,
+                entries,
+                snapshot: rebuild.snapshot().clone(),
+                batch: Vec::new().into_iter(),
+                from: Some(Vec::new()),
+            };
+            let mut next_old = match keep {
+                Some(keep) => old.next_kept(keep).await?,
+                None => None,
+            };
+            let mut next_new = added.next().await?;
+            loop {
+                let take_old = match (&next_old, &next_new) {
+                    (None, None) => return Ok(()),
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (Some((a, _)), Some((b, _))) if a == b => {
+                        return Err(corrupt("a document is both kept and added"));
+                    }
+                    (Some((a, _)), Some((b, _))) => a < b,
+                };
+                if take_old {
+                    if let (Some((k, v)), Some(keep)) = (next_old.take(), keep) {
+                        rebuild.push(&k, &v).await?;
+                        next_old = old.next_kept(keep).await?;
+                    }
+                } else if let Some((k, v)) = next_new.take() {
+                    rebuild.push(&k, &v).await?;
+                    next_new = added.next().await?;
+                }
+            }
+        }
+        .await;
+        // The run files go whatever happened; the next sort would remove
+        // them otherwise.
+        let closed = added.close().await;
+        merged?;
+        closed?;
+        rebuild.finish().await?;
+        Ok(())
+    }
+}
+
+/// The entries of the index before the rebuild, read in batches.
+struct OldEntries<'a, F: Fs + Clone> {
+    db: &'a Database<F>,
+    entries: VTree,
+    snapshot: Snapshot,
+    batch: std::vec::IntoIter<(Vec<u8>, Vec<u8>)>,
+    /// Where the next batch starts; `None` after the last.
+    from: Option<Vec<u8>>,
+}
+
+impl<F: Fs + Clone> OldEntries<'_, F> {
+    async fn next_kept(
+        &mut self,
+        keep: &dyn Fn(u64) -> bool,
+    ) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+        loop {
+            for (k, v) in self.batch.by_ref() {
+                if keep(doc_of(&k)?) {
+                    return Ok(Some((k, v)));
+                }
+            }
+            let Some(from) = self.from.take() else {
+                return Ok(None);
+            };
+            let batch = self
+                .entries
+                .range_limit(self.db, &self.snapshot, &from, None, OLD_BATCH)
+                .await?;
+            if batch.len() == OLD_BATCH {
+                if let Some((k, _)) = batch.last() {
+                    let mut next = k.clone();
+                    next.push(0);
+                    self.from = Some(next);
+                }
+            }
+            self.batch = batch.into_iter();
+        }
     }
 }
 

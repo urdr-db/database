@@ -125,11 +125,30 @@ another sorts first. The tree `idx.value.meta` records the `FOLD_VERSION`
 and the entry layout version the index was built with; when the catalog
 opens a database whose index was built with another fold, another layout
 (the current one is 3), or before folded keys existed, it rebuilds the
-whole value index in one transaction.
+whole value index from the documents (below), then records the versions
+in a transaction. A crash before that record means another rebuild at the
+next open.
 
 Like the path index, entries change in the same transaction as the
 document. Collections can turn the value index off with the existing
 `path_index` setting; the path index itself stays on.
+
+**Rebuilding** (decision `bulk-import`). `ValueIndex::rebuild(memory)`
+starts building the whole index again and returns a `ValueRebuild`; no
+transaction can start until it ends. The caller reads each document from
+`ValueRebuild::snapshot()` and hands it to `add`, which computes the
+document's entries and sorts them: entries collect in memory until they
+hold `memory` bytes (`REBUILD_MEMORY`, 64 MiB, for the catalog), then are
+sorted and written to a run file `~sort-run-N` in the database directory.
+`finish` merges the runs in key order and writes the entries page by page
+into a new tree that replaces the old one in one logged step
+(`VTree::rebuild`, `docs/storage/mvcc.md`); `finish_keeping(keep)` also
+keeps the current entries of every document `keep` accepts, such as
+those of collections that were not rebuilt. Run files are removed at the
+end, and a sort removes those a crash left before it starts. Building the
+index of the 100 MB dictionary corpus this way takes 14.5 s, against 33 s
+for `add` in one transaction; 3.8 s of it reads the documents and about
+6 s computes the entries, which both ways pay.
 
 **API.** `ValueIndex::eq(snapshot, paths, value, form, doc)` and
 `starts_with(snapshot, paths, prefix, form, doc)` return `ValueHit`s
@@ -148,7 +167,14 @@ certain; the random documents put whitespace between children for some
 elements so that wrappers occur. `urdr-collation/tests/fold.rs` checks that
 `fold_prefix` gives a prefix of the folded whole for any Unicode string. `catalog.rs` finds the Haller headword
 `všemír` exactly and as `VSEMIR`, checks the per-collection opt-out, and
-checks the rebuild when the fold version is missing.
+checks the rebuild when the fold version is missing. `path_index.rs` then
+rebuilds the value index from half of the documents, keeping the entries
+of the others, and from all of them, sorting through run files, and checks
+it against the scan again. `catalog.rs` crashes at a random moment of the
+rebuild at open, twice per seed with injected faults, and checks that the next
+open finds the index current and complete. The sort's unit tests check
+key order from memory and from runs, the removal of runs an unfinished
+sort left, and the refusal of records over 64 KiB.
 
 ## Declared range indexes (P1-14c)
 
