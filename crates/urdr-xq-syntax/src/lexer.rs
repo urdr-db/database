@@ -57,6 +57,7 @@ pub struct Lexer<'s> {
     language: Language,
     pos: usize,
     trivia: Vec<Span>,
+    xml11: bool,
 }
 
 type LexResult = Result<Token, SyntaxError>;
@@ -71,7 +72,16 @@ impl<'s> Lexer<'s> {
             language,
             pos: 0,
             trivia: Vec::new(),
+            xml11: false,
         }
+    }
+
+    /// Follows XML 1.1 rules for character references: they may denote
+    /// the C0 controls other than NUL.
+    #[must_use]
+    pub fn with_xml11(mut self, xml11: bool) -> Self {
+        self.xml11 = xml11;
+        self
     }
 
     /// The source text.
@@ -500,7 +510,10 @@ impl<'s> Lexer<'s> {
             }
             self.pos += 1;
             let value = u32::from_str_radix(digits, if hex { 16 } else { 10 }).ok();
-            if !value.and_then(char::from_u32).is_some_and(is_xml_char) {
+            if !value
+                .and_then(char::from_u32)
+                .is_some_and(|c| crate::chars::is_referable_char(c, self.xml11))
+            {
                 return Err(SyntaxError::new(
                     "XQST0090",
                     "character reference does not denote a valid XML character",

@@ -1,6 +1,7 @@
 //! P0-12 acceptance test: the W3C XML conformance suite (xmlts20130923).
 //!
-//! Every XML 1.0 (fifth edition) test is run. A `not-wf` test passes when
+//! Every XML 1.0 (fifth edition) test is run, and separately every XML 1.1
+//! test with [`ParseOptions::xml11`] set. A `not-wf` test passes when
 //! parsing fails; a `valid` or `invalid` test passes when parsing succeeds
 //! (the parser does not validate, so invalid documents are still
 //! well-formed). `error` tests may go either way and are not counted.
@@ -13,6 +14,15 @@ use urdr_xml_parse::{Event, FileResolver, ParseOptions, Parser};
 
 /// Share of tests that must pass.
 const REQUIRED: f64 = 0.95;
+
+/// Which tests to run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edition {
+    /// XML 1.0, fifth edition.
+    Xml10,
+    /// XML 1.1 and Namespaces in XML 1.1.
+    Xml11,
+}
 
 fn suite_dir() -> PathBuf {
     match std::env::var_os("URDR_XMLCONF_DIR") {
@@ -56,7 +66,7 @@ fn set_files(dir: &Path) -> Vec<String> {
 /// Reads the `TEST` elements of a test-set file with the parser itself.
 /// A test-set file is an external parsed entity (it has many `TEST`
 /// elements at top level), so it is read through an entity reference.
-fn tests_in(dir: &Path, file: &str) -> Vec<Test> {
+fn tests_in(dir: &Path, file: &str, edition_wanted: Edition) -> Vec<Test> {
     let wrapper = format!("<!DOCTYPE x [<!ENTITY set SYSTEM '{file}'>]><x>&set;</x>");
     let bytes = wrapper.into_bytes();
     let resolver = FileResolver::new(dir);
@@ -88,11 +98,14 @@ fn tests_in(dir: &Path, file: &str) -> Vec<Test> {
         let version = attr("VERSION").unwrap_or_default();
         let recommendation = attr("RECOMMENDATION").unwrap_or_default();
         let edition = attr("EDITION");
-        // XML 1.1 is not supported (decision D12); names follow the fifth
-        // edition.
+        // Names follow the fifth edition of XML 1.0, as in XML 1.1.
         let xml10 = !version.contains("1.1") || version.contains("1.0");
         let fifth = edition.is_none_or(|e| e.split(' ').any(|x| x == "5"));
-        if !xml10 || recommendation.ends_with("1.1") || !fifth {
+        let wanted = match edition_wanted {
+            Edition::Xml10 => xml10 && !recommendation.ends_with("1.1"),
+            Edition::Xml11 => version.contains("1.1") || recommendation.ends_with("1.1"),
+        };
+        if !wanted || !fifth {
             continue;
         }
         tests.push(Test {
@@ -109,9 +122,17 @@ fn tests_in(dir: &Path, file: &str) -> Vec<Test> {
     tests
 }
 
-fn escape(s: &str, out: &mut String) {
+/// Escapes text for the canonical form. The XML 1.1 form also writes the
+/// characters that 1.1 restricts, and NEL and LS, as references.
+fn escape(s: &str, out: &mut String, xml11: bool) {
     for c in s.chars() {
         match c {
+            c if xml11
+                && matches!(u32::from(c), 0x1..=0x1F | 0x7F..=0x9F | 0x2028)
+                && !matches!(c, '\t' | '\n' | '\r') =>
+            {
+                out.push_str(&format!("&#{};", u32::from(c)));
+            }
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
@@ -126,9 +147,13 @@ fn escape(s: &str, out: &mut String) {
 
 /// James Clark's canonical form of a document: the element tree with
 /// sorted attributes, escaped text and processing instructions; no
-/// comments, declarations or DOCTYPE.
-fn canonical(events: &[Event]) -> String {
+/// comments or DOCTYPE. The form for an XML 1.1 document starts with its
+/// XML declaration.
+fn canonical(events: &[Event], xml11: bool) -> String {
     let mut out = String::new();
+    if xml11 {
+        out.push_str("<?xml version=\"1.1\"?>");
+    }
     for e in events {
         match e {
             Event::StartElement(s) => {
@@ -151,7 +176,7 @@ fn canonical(events: &[Event]) -> String {
                     out.push(' ');
                     out.push_str(&name);
                     out.push_str("=\"");
-                    escape(&value, &mut out);
+                    escape(&value, &mut out, xml11);
                     out.push('"');
                 }
                 out.push('>');
@@ -161,7 +186,7 @@ fn canonical(events: &[Event]) -> String {
                 out.push_str(&n.lexical());
                 out.push('>');
             }
-            Event::Text(t) | Event::CData(t) => escape(t, &mut out),
+            Event::Text(t) | Event::CData(t) => escape(t, &mut out, xml11),
             Event::ProcessingInstruction { target, data } => {
                 out.push_str("<?");
                 out.push_str(target);
@@ -175,13 +200,14 @@ fn canonical(events: &[Event]) -> String {
     out
 }
 
-fn parses(dir: &Path, test: &Test) -> Result<(), String> {
+fn parses(dir: &Path, test: &Test, edition: Edition) -> Result<(), String> {
     let bytes = std::fs::read(dir.join(&test.path)).map_err(|e| e.to_string())?;
     let resolver = FileResolver::new(dir);
     let options = ParseOptions {
         namespaces: test.namespaces,
         resolver: Some(&resolver),
         base_uri: Some(&test.path),
+        xml11: edition == Edition::Xml11,
         ..ParseOptions::default()
     };
     let mut parser = Parser::new(bytes.as_slice(), options).map_err(|e| e.to_string())?;
@@ -193,7 +219,10 @@ fn parses(dir: &Path, test: &Test) -> Result<(), String> {
         let expected = std::fs::read_to_string(dir.join(output)).map_err(|e| e.to_string())?;
         // The second canonical form (with notations) is not compared.
         if !expected.contains("<!DOCTYPE") {
-            let actual = canonical(&events);
+            let declared11 = events
+                .iter()
+                .any(|e| matches!(e, Event::XmlDeclaration { version, .. } if version == "1.1"));
+            let actual = canonical(&events, edition == Edition::Xml11 && declared11);
             if actual != expected {
                 return Err(format!(
                     "output differs:\n    expected {expected:?}\n    actual   {actual:?}"
@@ -206,6 +235,15 @@ fn parses(dir: &Path, test: &Test) -> Result<(), String> {
 
 #[test]
 fn xml_conformance_suite() {
+    run_suite(Edition::Xml10);
+}
+
+#[test]
+fn xml11_conformance_suite() {
+    run_suite(Edition::Xml11);
+}
+
+fn run_suite(edition: Edition) {
     let dir = suite_dir();
     if !dir.join("xmlconf.xml").is_file() {
         assert!(
@@ -224,11 +262,11 @@ fn xml_conformance_suite() {
     let mut failures = Vec::new();
     let mut by_kind = std::collections::BTreeMap::<String, (usize, usize)>::new();
     for file in set_files(&dir) {
-        for test in tests_in(&dir, &file) {
+        for test in tests_in(&dir, &file, edition) {
             if test.kind == "error" {
                 continue;
             }
-            let result = parses(&dir, &test);
+            let result = parses(&dir, &test, edition);
             let ok = match test.kind.as_str() {
                 "not-wf" => result.is_err(),
                 _ => result.is_ok(),

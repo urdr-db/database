@@ -81,7 +81,9 @@ fn xml_to_json() {
         xml(&format!(
             "xml-to-json(<string {NS} escaped='true'>\\t/\"</string>)"
         )),
-        r#""\t/\"""#
+        // An unescaped solidus is escaped too (F&O 3.1, 17.5.4; QT3
+        // xml-to-json-072).
+        r#""\t\/\"""#
     );
     assert_eq!(
         xml(&format!("xml-to-json(<number {NS}>1e2</number>)")),

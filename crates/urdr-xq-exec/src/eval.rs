@@ -363,6 +363,10 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     fn default_language(&self) -> &str {
         self.0.ctx.default_language.as_deref().unwrap_or("en")
     }
+
+    fn xml11(&self) -> bool {
+        self.0.ctx.xml11
+    }
 }
 
 /// Local variable bindings: an immutable list, innermost first.

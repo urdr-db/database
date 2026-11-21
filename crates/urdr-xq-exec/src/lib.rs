@@ -224,6 +224,10 @@ pub struct DynamicContext {
     /// The default language, as an `xs:language` value
     /// (`fn:default-language`); `None` means `en`.
     pub default_language: Option<String>,
+    /// Use XML 1.1 at run time: `fn:codepoints-to-string` accepts the C0
+    /// control characters, and `fn:parse-xml` reads documents that declare
+    /// XML 1.1 by the 1.1 rules. Pair it with the static context's `xml11`.
+    pub xml11: bool,
 }
 
 /// Library modules a host offers to `fn:load-xquery-module`.

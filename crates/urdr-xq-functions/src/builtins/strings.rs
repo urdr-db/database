@@ -40,7 +40,7 @@ pub(super) fn call(
         "upper-case" => string_or_empty(&args[0]).map(|s| string(s.to_uppercase())),
         "lower-case" => string_or_empty(&args[0]).map(|s| string(s.to_lowercase())),
         "translate" => translate(args),
-        "codepoints-to-string" => codepoints_to_string(&args[0]),
+        "codepoints-to-string" => codepoints_to_string(&args[0], cx.xml11()),
         "string-to-codepoints" => string_or_empty(&args[0]).map(|s| {
             s.chars()
                 .map(|c| Item::Atomic(AtomicValue::integer(i64::from(u32::from(c)))))
@@ -236,11 +236,14 @@ fn translate(args: &[Sequence]) -> XdmResult<Sequence> {
     Ok(string(out))
 }
 
-fn is_xml_char(c: char) -> bool {
+/// `Char` of XML 1.0, or of XML 1.1 (`xml11`), which adds the C0 controls
+/// other than NUL.
+fn is_xml_char(c: char, xml11: bool) -> bool {
     matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
+        || (xml11 && matches!(c, '\u{1}'..='\u{1F}'))
 }
 
-fn codepoints_to_string(arg: &Sequence) -> XdmResult<Sequence> {
+fn codepoints_to_string(arg: &Sequence, xml11: bool) -> XdmResult<Sequence> {
     let mut out = String::new();
     for a in atomize(arg)? {
         let n = match a.payload() {
@@ -250,7 +253,7 @@ fn codepoints_to_string(arg: &Sequence) -> XdmResult<Sequence> {
         let c = n
             .and_then(|n| u32::try_from(n).ok())
             .and_then(char::from_u32)
-            .filter(|c| is_xml_char(*c))
+            .filter(|c| is_xml_char(*c, xml11))
             .ok_or_else(|| {
                 XdmError::new("FOCH0001", "the codepoint is not a valid XML character")
             })?;

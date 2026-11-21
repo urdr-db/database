@@ -7,7 +7,10 @@
 
 use std::collections::HashMap;
 
-use crate::chars::{is_char, is_name, is_name_char, is_name_start, is_pubid_char, is_space};
+use crate::chars::{
+    is_char, is_name, is_name_char, is_name_start, is_pubid_char, is_referable, is_restricted,
+    is_space,
+};
 use crate::error::{Result, limit, wf};
 use crate::{Budget, EntityResolver, Limits};
 
@@ -57,6 +60,9 @@ pub(crate) struct Dtd {
     /// An external parameter entity was not read; later entity and
     /// attribute-list declarations are not processed (section 5.1).
     pub(crate) skipping: bool,
+    /// The document is XML 1.1, so character references may produce C0
+    /// controls.
+    pub(crate) xml11: bool,
 }
 
 /// How a general entity reference resolves.
@@ -127,7 +133,7 @@ impl Dtd {
             match c {
                 '<' => return Err(wf("'<' is not allowed in an attribute value")),
                 '&' => {
-                    let (reference, after) = split_reference(rest)?;
+                    let (reference, after) = split_reference(rest, self.xml11)?;
                     rest = after;
                     match reference {
                         Reference::Char(c) => out.push(c),
@@ -170,7 +176,7 @@ pub(crate) enum Reference<'a> {
 }
 
 /// Splits `&...;` off the start of `s`.
-pub(crate) fn split_reference(s: &str) -> Result<(Reference<'_>, &str)> {
+pub(crate) fn split_reference(s: &str, xml11: bool) -> Result<(Reference<'_>, &str)> {
     let body = &s[1..];
     let Some(end) = body.find(';') else {
         return Err(wf("a reference must end with ';'"));
@@ -178,7 +184,7 @@ pub(crate) fn split_reference(s: &str) -> Result<(Reference<'_>, &str)> {
     let name = &body[..end];
     let rest = &body[end + 1..];
     if let Some(num) = name.strip_prefix('#') {
-        return Ok((Reference::Char(char_reference(num)?), rest));
+        return Ok((Reference::Char(char_reference(num, xml11)?), rest));
     }
     if !is_name(name) {
         return Err(wf(format!("'&{name};' is not a valid reference")));
@@ -187,7 +193,8 @@ pub(crate) fn split_reference(s: &str) -> Result<(Reference<'_>, &str)> {
 }
 
 /// The character of a character reference, without `&#` and `;`.
-pub(crate) fn char_reference(num: &str) -> Result<char> {
+/// `xml11` also allows the C0 controls other than NUL.
+pub(crate) fn char_reference(num: &str, xml11: bool) -> Result<char> {
     let value = if let Some(hex) = num.strip_prefix('x') {
         if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
             None
@@ -200,7 +207,7 @@ pub(crate) fn char_reference(num: &str) -> Result<char> {
         num.parse().ok()
     };
     match value.and_then(char::from_u32) {
-        Some(c) if is_char(c) => Ok(c),
+        Some(c) if is_referable(c, xml11) => Ok(c),
         _ => Err(wf(format!("'&#{num};' is not a valid character reference"))),
     }
 }
@@ -354,7 +361,11 @@ impl<'p> DtdReader<'p> {
 
     /// Parses `<!DOCTYPE ...>` including the internal subset.
     pub(crate) fn doctype(&mut self, text: &str, base: Option<&str>) -> Result<Doctype> {
-        if let Some(c) = text.chars().find(|c| !is_char(*c)) {
+        let xml11 = self.dtd.xml11;
+        if let Some(c) = text
+            .chars()
+            .find(|c| !is_char(*c) || (xml11 && is_restricted(*c)))
+        {
             return Err(wf(format!(
                 "character U+{:04X} is not allowed",
                 u32::from(c)
@@ -857,7 +868,7 @@ impl<'p> DtdReader<'p> {
                         .find(';')
                         .ok_or_else(|| wf("a reference must end with ';'"))?;
                     let reference = &rest[..=end];
-                    match split_reference(reference)? {
+                    match split_reference(reference, self.dtd.xml11)? {
                         (Reference::Char(c), _) => out.push(c),
                         (Reference::Entity(_), _) => out.push_str(reference),
                     }
@@ -935,7 +946,8 @@ impl<'p> DtdReader<'p> {
         let Some(resolver) = self.resolver else {
             return Ok(None);
         };
-        let (text, base) = crate::load_external(resolver, public_id, system_id, base)?;
+        let (text, base) =
+            crate::load_external(resolver, public_id, system_id, base, self.dtd.xml11)?;
         if text.len() > self.limits.max_expanded_bytes {
             return Err(limit("an external entity is too large"));
         }
