@@ -36,6 +36,7 @@ const PATHS = {
   key: "M12.5 3.5a4 4 0 1 1-3.3 6.3L4 15v2h2.5v-1.5H8V14h1.5l1.2-1.2M13.5 7h.01",
   compress: "M4 8h4V4M16 8h-4V4M4 12h4v4M16 12h-4v4",
   refresh: "M16 10a6 6 0 1 1-1.8-4.3M16 4v3.5h-3.5",
+  logs: "M5 4h10v12H5zM8 8h4M8 11h4M8 14h2",
 } as const;
 
 export type IconName = keyof typeof PATHS | "play";
