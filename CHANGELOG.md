@@ -6,6 +6,8 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 ## 0.1.1
 
+- `urdr-xq-exec`: `DynamicContext::xpath1_compatibility` runs a query in XPath 1.0 compatibility mode: built-in function arguments, arithmetic and general comparisons follow the XPath 1.0 conversions (P1-05).
+- `urdr-qt3-runner`: tests that need the `xpath-1.0-compatibility` feature run in that mode (P1-05).
 - CI: pull requests that change only the TypeScript client, Urðr Studio or the Docker files skip the Rust build, lint and test jobs (decision `ci-split`).
 - `clients/studio`: Studio draws its own controls: drop-downs, menus and popovers on frosted glass that close on a click outside or Escape, and thin scrollbars. A right-click on a database, collection, document, query tab or history entry lists what can be done with it (Delete asks in Studio's own dialog), with "Open browser menu" last; Shift+right-click opens the browser's menu. The explorer, the editor and the preview resize by dragging, and keep their size (ST-03, ST-04).
 - `clients/studio`: Guides, the last item of the rail, shows the user guide inside Studio: the pages in the order and groups of the guide's README, search, an outline of the page, and an "Open in a new query" button on example queries (shell examples keep the context their session set). Home links to the guides. The Docker image's Studio stage now copies `docs/guide` (ST-03).
