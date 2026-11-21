@@ -114,6 +114,34 @@ fn a_deferred_value_index_changes_no_answers() {
     }
     let missing = b.defer_value_index("d", "none").unwrap_err();
     assert_eq!(missing.code.to_string(), "urdr:RES0001");
+
+    // Building pauses every write to the database, so `write` on one
+    // collection may defer its index but not build: that needs `manage`
+    // on the database.
+    b.create_user("writer", "writer password").unwrap();
+    b.grant_user(
+        "writer",
+        Grant::Collection {
+            database: "d".into(),
+            collection: "c".into(),
+            privilege: Privilege::Write,
+        },
+    )
+    .unwrap();
+    let w = e2.session("writer");
+    assert!(w.defer_value_index("d", "c").unwrap());
+    let refused = w.build_value_indexes("d", "c").unwrap_err();
+    assert_eq!(refused.code.to_string(), "urdr:PERM0001");
+    b.grant_user(
+        "writer",
+        Grant::Database {
+            database: "d".into(),
+            privilege: Privilege::Manage,
+        },
+    )
+    .unwrap();
+    w.build_value_indexes("d", "c").unwrap();
+    assert_eq!(answers(&b), want);
     drop(b);
     drop(e2);
 
@@ -164,4 +192,21 @@ fn imports_defer_the_value_index_when_bulk_mode_applies() {
     assert!(a.defer_value_index("d", "c").unwrap());
     assert!(a.defer_value_index("d", "c/sub").unwrap());
     a.build_value_indexes("d", "c").unwrap();
+
+    // A user who may write but not manage the database cannot build the
+    // index at the end, so asking for bulk mode fails at the build.
+    a.create_collection("d", "w").unwrap();
+    a.create_user("writer", "writer password").unwrap();
+    a.grant_user(
+        "writer",
+        Grant::Collection {
+            database: "d".into(),
+            collection: "w".into(),
+            privilege: Privilege::Write,
+        },
+    )
+    .unwrap();
+    let w = e.session("writer");
+    let refused = w.import_with(src.path(), "d", "w", options).unwrap_err();
+    assert_eq!(refused.code.to_string(), "urdr:PERM0001");
 }

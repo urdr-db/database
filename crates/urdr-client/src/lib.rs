@@ -600,8 +600,9 @@ impl Client {
 
     /// Builds every value index of `database` that
     /// [`defer_value_index`](Self::defer_value_index) turned off, in one
-    /// step. Writes to the database wait meanwhile. Needs `write` on
-    /// `collection`, the collection the import filled.
+    /// step. Writes to the whole database wait meanwhile, so this needs
+    /// `manage` on the database, as compaction does; `collection` names
+    /// the collection the import filled.
     pub async fn build_value_indexes(
         &mut self,
         database: &str,
