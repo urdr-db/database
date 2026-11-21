@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use serde::Deserialize;
@@ -37,6 +37,23 @@ pub(crate) struct Body {
     timezone: Option<String>,
 }
 
+/// The query string: how JSON results write nodes (decision `xml-to-json`).
+#[derive(Deserialize)]
+pub(crate) struct Options {
+    /// `direct` (the default) or `w3c`.
+    json: Option<String>,
+    /// Element names that are always arrays, separated by commas.
+    arrays: Option<String>,
+}
+
+/// Urdr's serialization parameter `local`, by its expanded name.
+fn extension(local: &str, value: &str) -> (String, String) {
+    (
+        format!("Q{{{}}}{local}", urdr_engine::URDR_SERIALIZATION_NAMESPACE),
+        value.to_owned(),
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Context {
@@ -48,6 +65,7 @@ pub(crate) async fn run(
     State(api): State<Arc<Api>>,
     caller: Caller,
     headers: HeaderMap,
+    Query(options): Query<Options>,
     WholeBody(body): WholeBody,
 ) -> Result<Response, ApiError> {
     // Only JSON: a browser asks the server before sending that from
@@ -91,6 +109,7 @@ pub(crate) async fn run(
         // item on its own (a lone attribute is SENR0001 with XML), and
         // [`xml`] unpacks it again.
         output_method: Some(OutputMethod::Json),
+        output_parameters: output_parameters(format, &options)?,
         timeout_ms: body.timeout_ms,
         implicit_timezone,
         context: body.context.map(|c| DocumentRef {
@@ -107,6 +126,28 @@ pub(crate) async fn run(
     })
     .await?;
     Ok(answer(format, json(&items), xml(&items)))
+}
+
+/// Urdr's JSON parameters for the request. The XML format unpacks nodes
+/// from their XML in a JSON string, so it always asks for that form.
+fn output_parameters(format: Format, options: &Options) -> Result<Vec<(String, String)>, ApiError> {
+    if format == Format::Xml {
+        return Ok(vec![extension("json-nodes", "w3c")]);
+    }
+    let mut parameters = Vec::new();
+    match options.json.as_deref() {
+        None | Some("direct") => {}
+        Some("w3c") => parameters.push(extension("json-nodes", "w3c")),
+        Some(other) => {
+            return Err(ApiError::bad_request(format!(
+                "unknown json {other:?}; use direct or w3c"
+            )));
+        }
+    }
+    if let Some(arrays) = &options.arrays {
+        parameters.push(extension("json-arrays", arrays));
+    }
+    Ok(parameters)
 }
 
 /// `name` or `Q{uri}local` as namespace URI and local name.

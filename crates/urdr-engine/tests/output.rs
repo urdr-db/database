@@ -36,7 +36,7 @@ fn the_query_declaration_applies_by_default() {
     assert_eq!(
         run(&s, &r).unwrap(),
         vec![
-            r#"{"a":"<b x=\"1\">c<\/b>"}"#.to_owned(),
+            r##"{"a":{"b":{"@x":"1","#text":"c"}}}"##.to_owned(),
             r#""s""#.to_owned()
         ]
     );
@@ -72,6 +72,69 @@ fn attributes_come_back_as_json_values() {
         ..QueryRequest::default()
     };
     assert_eq!(run(&s, &r).unwrap(), vec![r#""1""#.to_owned()]);
+}
+
+/// Elements and documents come back as plain JSON (decision
+/// `xml-to-json`), not as a string holding their XML.
+#[test]
+fn nodes_come_back_as_plain_json() {
+    let (_dir, s) = session();
+    let json = |query: &str, parameters: &[(&str, &str)]| {
+        let r = QueryRequest {
+            query: query.into(),
+            output_method: Some(OutputMethod::Json),
+            output_parameters: parameters
+                .iter()
+                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+                .collect(),
+            ..QueryRequest::default()
+        };
+        run(&s, &r)
+    };
+    let entry = r#"<entry n="1"><sense>a</sense><p>Vidím <hi>nebe</hi>.</p></entry>"#;
+    assert_eq!(
+        json(entry, &[]).unwrap(),
+        [
+            r##"{"entry":{"@n":"1","sense":"a","p":{"#text":"Vidím nebe.","#content":["Vidím ",{"hi":"nebe"},"."]}}}"##
+        ]
+    );
+    assert_eq!(json("document { <r/> }", &[]).unwrap(), [r#"{"r":""}"#]);
+    // Urdr's own parameters, by their expanded names.
+    assert_eq!(
+        json(
+            "<e><sense>a</sense></e>",
+            &[("Q{urn:urdr:serialization}json-arrays", "sense")]
+        )
+        .unwrap(),
+        [r#"{"e":{"sense":["a"]}}"#]
+    );
+    let w3c = [r#""<e>1<\/e>""#];
+    assert_eq!(
+        json(
+            "<e>1</e>",
+            &[("Q{urn:urdr:serialization}json-nodes", "w3c")]
+        )
+        .unwrap(),
+        w3c
+    );
+    // Asking for a node output method asks for the W3C form.
+    assert_eq!(
+        json("<e>1</e>", &[("json-node-output-method", "xml")]).unwrap(),
+        w3c
+    );
+    let declared = r#"declare option Q{http://www.w3.org/2010/xslt-xquery-serialization}json-node-output-method "xml"; <e>1</e>"#;
+    assert_eq!(json(declared, &[]).unwrap(), w3c);
+    // ... unless json-nodes says otherwise.
+    assert_eq!(
+        json(
+            declared,
+            &[("Q{urn:urdr:serialization}json-nodes", "direct")]
+        )
+        .unwrap(),
+        [r#"{"e":"1"}"#]
+    );
+    let bad = json("1", &[("Q{urn:urdr:serialization}nodes", "x")]).unwrap_err();
+    assert_eq!(bad.code.local_name, "SEPM0017");
 }
 
 #[test]

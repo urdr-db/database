@@ -2925,6 +2925,7 @@ version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "icu_normalizer",
+ "serde_json",
  "urdr-xdm",
  "urdr-xml-parse",
  "urdr-xsd-types",
