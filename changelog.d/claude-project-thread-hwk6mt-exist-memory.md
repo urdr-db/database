@@ -1,0 +1,1 @@
+- `urdr-compare`: `scripts/compare.sh` gives eXist-db a 3 GB container with the same 1.5 GB heap as BaseX, so it no longer dies mid-run, and prints how eXist-db stopped (exit code, killed for memory, end of its log) if it does.
