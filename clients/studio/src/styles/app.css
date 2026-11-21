@@ -1181,11 +1181,12 @@ button:disabled {
 }
 
 .table tr.clickable:hover td {
-  background: var(--hover);
+  background: var(--selected);
 }
 
+/* Selected is stronger than hover, so the open document stays clear. */
 .table tr[aria-selected="true"] td {
-  background: var(--selected);
+  background: var(--hover);
 }
 
 .table tr[aria-selected="true"] .cell-name span {
@@ -1269,7 +1270,8 @@ button:disabled {
   font-family: var(--font-code);
   font-size: var(--md);
   line-height: 21px;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* ---------- dialogs ---------- */
