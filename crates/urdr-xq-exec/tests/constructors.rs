@@ -228,8 +228,10 @@ fn namespace_nodes_and_element_names() {
     // A namespace node may take the prefix fixup chose for the name: the
     // name gets another prefix.
     assert_eq!(
-        xml("let $r := element { QName('u2', 'p:e') } { namespace p { 'u1' } } \
-             return (prefix-from-QName(node-name($r)) != 'p', namespace-uri-for-prefix('p', $r))"),
+        xml(
+            "let $r := element { QName('u2', 'p:e') } { namespace p { 'u1' } } \
+             return (prefix-from-QName(node-name($r)) != 'p', namespace-uri-for-prefix('p', $r))"
+        ),
         "true u1"
     );
     // A default namespace on an element in no namespace is an error.
@@ -239,7 +241,9 @@ fn namespace_nodes_and_element_names() {
     );
     // A namespaced attribute with no element still gets a prefix.
     assert_eq!(
-        xml("string-length(prefix-from-QName(node-name(attribute { QName('u', 'a') } { () }))) > 0"),
+        xml(
+            "string-length(prefix-from-QName(node-name(attribute { QName('u', 'a') } { () }))) > 0"
+        ),
         "true"
     );
     // xml:id values are whitespace-collapsed.

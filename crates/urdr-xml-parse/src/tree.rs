@@ -882,7 +882,8 @@ mod tests {
         assert!(b.rename_open(QName::local("x")).is_err());
         b.start_element(QName::new(Some("u"), Some("p"), "e"), Vec::new())
             .unwrap();
-        b.rename_open(QName::new(Some("u"), Some("q"), "e")).unwrap();
+        b.rename_open(QName::new(Some("u"), Some("q"), "e"))
+            .unwrap();
         b.text("t");
         assert!(b.rename_open(QName::local("x")).is_err());
         b.end().unwrap();

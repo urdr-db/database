@@ -49,7 +49,10 @@ pub(crate) fn construct(op: &Op, cx: &Cx<'_>) -> R<Option<Item>> {
         OpKind::AttributeConstructor { name, value } => {
             let mut name = attribute_name(name, cx, span)?;
             // A namespaced attribute needs a prefix even with no element.
-            if let Some(uri) = name.namespace().filter(|_| name.prefix().is_none_or(str::is_empty)) {
+            if let Some(uri) = name
+                .namespace()
+                .filter(|_| name.prefix().is_none_or(str::is_empty))
+            {
                 name = QName::new(Some(uri), Some("ns0"), name.local_name());
             }
             let value = parts(value, cx)?;
@@ -278,12 +281,8 @@ impl<'c> Builder<'c> {
                     // Keep the prefix if this element can declare it, else
                     // use one already bound to the URI, else make one.
                     // (A prefix this element undeclares may be bound again.)
-                    let usable = prefix.filter(|p| {
-                        !frame
-                            .own
-                            .iter()
-                            .any(|(q, u)| &**q == *p && !u.is_empty())
-                    });
+                    let usable = prefix
+                        .filter(|p| !frame.own.iter().any(|(q, u)| &**q == *p && !u.is_empty()));
                     let existing = frame
                         .scope
                         .iter()
@@ -671,7 +670,11 @@ impl<'c> Builder<'c> {
 /// whitespace collapsed (xml:id 1.0, section 4).
 fn xml_id_value<'v>(name: &QName, value: &'v str) -> std::borrow::Cow<'v, str> {
     if name.namespace() == Some(XML_NS) && name.local_name() == "id" {
-        value.split_ascii_whitespace().collect::<Vec<_>>().join(" ").into()
+        value
+            .split_ascii_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .into()
     } else {
         value.into()
     }
