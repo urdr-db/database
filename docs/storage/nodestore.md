@@ -100,6 +100,25 @@ query planner may use a partial read only when the rest of the query
 stays inside the found nodes, for example returning or serializing them;
 otherwise it reads the whole document.
 
+## Decoding on other threads (decision `parallel-builds`)
+
+Index builds read every document of a collection, and decompressing and
+decoding the chunks is most of that work. It needs no storage, so a build
+may do it on helper threads while the database's thread reads the next
+documents. `NodeStore::read_encoded(snapshot, doc)` reads a document's
+chunks as they are stored and returns an `EncodedDocument`, which may be
+sent to another thread. `EncodedDocument::decode(names)` decompresses and
+decodes it into the same `StoredDocument` that `NodeStore::read` gives;
+`read` itself fetches and decodes in the same two steps.
+
+Decoding needs the element and attribute names by ID. The name
+dictionary lives in storage, so `NodeStore::name_table()` reads all of it
+into a `NameTable` that helpers share. Names are never removed, and a
+name is in the dictionary before any document using it commits, so a
+table read after the build's snapshot was taken has every name the
+documents it reads use. A document using a name the table lacks fails to
+decode with a corruption error rather than getting a wrong name.
+
 ## Not yet (when P1-12 widens)
 
 - Careting for inserts between siblings, and edits that rewrite, split and
