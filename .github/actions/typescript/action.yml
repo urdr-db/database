@@ -1,8 +1,9 @@
 name: TypeScript client
 description: >-
   Type-checks and tests the TypeScript client, including live tests against a
-  real `urdr` server and the slice 1 scenarios. Shared by ci.yml and
-  extras.yml; expects the repository to be checked out.
+  real `urdr` server and the slice 1 scenarios, then builds Urðr Studio and
+  runs its end-to-end tests in headless Chromium against the same server.
+  Shared by ci.yml and extras.yml; expects the repository to be checked out.
 
 runs:
   using: composite
@@ -39,6 +40,15 @@ runs:
         node --test tests/slice1/scenario.mjs
         # The same scenario over the HTTP API (P1-23).
         node --test tests/slice1/http.mjs
+    # Urðr Studio on the client just built (clients/studio, ST-03).
+    - shell: bash
+      working-directory: clients/studio
+      run: |
+        set -euo pipefail
+        npm ci
+        npm run build
+        npx playwright install --with-deps chromium
+        npm run e2e
     - name: Generated code is up to date
       shell: bash
       working-directory: clients/typescript
