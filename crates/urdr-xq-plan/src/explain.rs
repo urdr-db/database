@@ -49,6 +49,17 @@ fn test_text(test: &NodeTest) -> String {
                 Some(ns) => format!("Q{{{ns}}}{local}"),
             }
         }
+        NodeTest::Document(inner) => format!("document-node({})", test_text(inner)),
+        NodeTest::Typed {
+            test,
+            namespace,
+            local,
+            nillable,
+        } => format!(
+            "{} as Q{{{namespace}}}{local}{}",
+            test_text(test),
+            if *nillable { "?" } else { "" }
+        ),
     }
 }
 
@@ -339,6 +350,13 @@ fn label(kind: &OpKind) -> String {
             ..
         } => format!(
             "{} {target}{}",
+            if *castable { "Castable" } else { "Cast" },
+            if *optional { "?" } else { "" }
+        ),
+        OpKind::CastNumeric {
+            castable, optional, ..
+        } => format!(
+            "{} xs:numeric{}",
             if *castable { "Castable" } else { "Cast" },
             if *optional { "?" } else { "" }
         ),
