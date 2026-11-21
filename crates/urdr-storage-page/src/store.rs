@@ -509,7 +509,9 @@ impl<F: Fs> StorageBackend for PageStore<F> {
         let mut io = IoBuf::with_len(bufs.len() * PAGE_SIZE);
         for (to, buf) in io
             .as_mut_slice()
-            .chunks_exact_mut(PAGE_SIZE)
+            .as_chunks_mut::<PAGE_SIZE>()
+            .0
+            .iter_mut()
             .zip(bufs.iter())
         {
             to.copy_from_slice(buf.as_bytes());
