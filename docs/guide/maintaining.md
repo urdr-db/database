@@ -32,6 +32,9 @@ the code, it says so in the pull request instead of guessing.
 - How it is measured, when there is a target, with the date and commit
   of each number.
 - A link to the detailed reference elsewhere in `docs/`.
+- Examples use made-up data, such as the `library` database of
+  [Your first database](first-database.md), never the names, paths or
+  text of a real project's data.
 
 ## Sync marker
 

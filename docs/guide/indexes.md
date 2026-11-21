@@ -10,10 +10,10 @@ Urdr has four kinds. Two are automatic and need no setup; two you declare.
 
 | Index | On by default | Answers | You configure |
 | --- | --- | --- | --- |
-| Path index | always | "which nodes are at `//entry/lemma`?" | nothing |
-| Value index | yes, per collection | "which `lemma` equals `všemír`?" | on or off per collection |
+| Path index | always | "which nodes are at `//entry/term`?" | nothing |
+| Value index | yes, per collection | "which `term` equals `café`?" | on or off per collection |
 | Range index | no, declared | "which entries are dated 1850 to 1859?", sorted lookups | target, key fields, types, collation |
-| Full-text index | no, declared | "which examples contain the phrase *v nebi*?" | see [Full-text search](full-text.md) |
+| Full-text index | no, declared | "which examples contain the phrase *open sea*?" | see [Full-text search](full-text.md) |
 
 > **Where to set these today.** Collection settings and declared indexes
 > are set through the Rust API (`urdr-catalog`) by programs that embed
@@ -34,8 +34,8 @@ listed yet.
 ## Path index (always on)
 
 Urdr lists every distinct route from a document's root to an element or
-attribute, such as `TEI/text/body/entry/@num`, and files every node under
-its route. A query such as `//entry/lemma` then reads only the nodes it
+attribute, such as `glossary/entry/@key`, and files every node under
+its route. A query such as `//entry/term` then reads only the nodes it
 needs instead of walking whole documents. Names are matched by namespace
 and local name, never by prefix.
 
@@ -46,7 +46,7 @@ the dictionary benchmark.
 
 Every element and attribute value is indexed under its path, so a lookup
 on any path, even one nobody declared, is fast. This is what lets
-`//lemma[. = "vsemir"]` find `VŠEMÍR`: values are stored in a **folded**
+`//term[. = "cafe"]` find `CAFÉ`: values are stored in a **folded**
 form, meaning accents removed and case ignored, and an exact lookup then
 re-checks the original spelling when the query asks for it.
 

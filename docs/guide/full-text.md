@@ -1,6 +1,6 @@
 # Full-text search
 
-Full-text search finds words inside running text: a word in a dictionary
+Full-text search finds words inside running text: a word in a glossary
 example, a phrase in an edition, ranked best match first. It differs from
 the [value index](indexes.md), which matches whole values.
 
@@ -13,15 +13,15 @@ keeps it up to date as documents are stored, replaced and deleted. From
 the TypeScript client:
 
 ```ts
-await db.createFullTextIndex("dict", "haller", "entries", {
+await db.createFullTextIndex("library", "glossary", "entries", {
   units: ["//entry", "//example"],
   skip: ["note"],
-  language: "cs",
+  language: "en",
 });
 const hits = await db.queryJson(
-  "ft:search(collection('dict/haller')//entry, '\"nebe a země\"') ! string(@num)",
-); // ["1"]
-await db.dropFullTextIndex("dict", "haller", "entries");
+  "ft:search(collection('library/glossary')//entry, '\"open sea\"') ! string(@key)",
+); // ["harbour"]
+await db.dropFullTextIndex("library", "glossary", "entries");
 ```
 
 The Rust client has `create_fulltext_index` and `drop_fulltext_index`,
@@ -42,8 +42,8 @@ normalised spelling, the way a librarian files "MacDonald" and
 "McDonald" together.
 
 1. **Cut into words** at Unicode word boundaries. Punctuation and spaces
-   go; `Rakousko-Uhersko` is two words, `1850` and `don't` are one each.
-2. **Fold**: accents removed, case ignored. `Země` becomes `zeme`.
+   go; `Austria-Hungary` is two words, `1850` and `don't` are one each.
+2. **Fold**: accents removed, case ignored. `Café` becomes `cafe`.
 3. **Spelling rules** for the language (Latin, below).
 4. **Mark stop words** (below).
 
@@ -80,8 +80,8 @@ rules off. `choice` and `prefer` keep their defaults there.
 Why this matters: in `<w>Pra<hi>g</hi>ue</w>`, the `hi` sits *inside* a
 word. If Urdr broke words at every element, it would index `Pra`, `g`,
 `ue` and nobody could find "Prague". But in
-`<lemma>dům</lemma><gloss>house</gloss>`, the elements *separate* words,
-and joining them would index one word, `dumhouse`. So words break at every element
+`<term>maison</term><gloss>house</gloss>`, the elements *separate* words,
+and joining them would index one word, `maisonhouse`. So words break at every element
 except those listed as inline (decision `fulltext-inline-elements`).
 
 The default list holds TEI elements that often sit inside a word: `hi`,
@@ -122,14 +122,14 @@ Stop words are the most common words of a language: Czech `a`, `v`, `se`;
 Latin `et`, `in`; English `the`, `of`. Urdr **keeps** them in the index and
 only ignores them when ranking a plain word search (decision
 `fulltext-stop-words`). Dropping them would make the index about a quarter
-smaller, but the phrase "v nebi" would then also match "nebi" alone. The
+smaller, but the phrase "of the sea" would then also match "sea" alone. The
 lists are fixed for now (`crates/urdr-fulltext/src/analysis/stop.rs`);
 words that are also real terms, such as Czech `byt` ("flat"), are left off.
 
 ## Searching and ranking
 
 - A word, or several words as a **phrase** (next to each other, in order).
-- A **prefix**: words starting with `neb` (at most 10,000 different words).
+- A **prefix**: words starting with `harb` (at most 10,000 different words).
 - **And**, **Or**, and **Not** inside And.
 
 The query text is analysed with every language's rules, so a Latin
@@ -141,8 +141,8 @@ more when few results contain it. Parameters are k1 = 1.2, b = 0.75.
 ## Searching from a query
 
 ```xquery
-for $hit in ft:search(collection("dict/dict")//example, 'nebe NOT země', map { "limit": 20 })
-return <hit score="{ ft:score($hit) }">{ ft:snippet($hit, 'nebe NOT země') }</hit>
+for $hit in ft:search(collection("library/glossary")//example, 'sea NOT storm', map { "limit": 20 })
+return <hit score="{ ft:score($hit) }">{ ft:snippet($hit, 'sea NOT storm') }</hit>
 ```
 
 - `ft:search(nodes, query)` gives back the nodes that match, best first.
@@ -157,13 +157,13 @@ The query is written like in a search box:
 
 | Write | To find |
 | --- | --- |
-| `nebe` | the word, ignoring accents and case |
-| `"v nebi"` | the words next to each other |
-| `neb*` | words starting with `neb` |
-| `nebe země` | both words (same as `nebe AND země`) |
-| `nebe OR ráj` | either word |
-| `nebe NOT země` | the first without the second |
-| `(nebe OR ráj) země` | grouping |
+| `sea` | the word, ignoring accents and case |
+| `"open sea"` | the words next to each other |
+| `harb*` | words starting with `harb` |
+| `sea storm` | both words (same as `sea AND storm`) |
+| `sea OR ocean` | either word |
+| `sea NOT storm` | the first without the second |
+| `(sea OR ocean) storm` | grouping |
 
 `AND`, `OR` and `NOT` must be in capitals. A query Urdr cannot read fails
 with `urdr:FTQY0001`, which says what is wrong.
@@ -171,10 +171,10 @@ with `urdr:FTQY0001`, which says what is wrong.
 **Using the index.** The search is fast when a full-text index answers it:
 search the index's units from `collection(...)` or `doc(...)`, and write
 the query as a string or pass it as an external variable. For an index
-whose units are `//lemma` and `//example`:
+whose units are `//term` and `//example`:
 
 ```xquery
-ft:search(collection("dict/dict")//lemma | collection("dict/dict")//example, '"v nebi"')
+ft:search(collection("library/glossary")//term | collection("library/glossary")//example, '"open sea"')
 ```
 
 Searching only `//example` uses the index too. Without an index, or for

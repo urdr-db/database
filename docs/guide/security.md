@@ -54,8 +54,8 @@ holder has, so it is not a back door to more power. The built-in `admin`
 user and role can do everything and cannot be dropped. Changes apply at
 once, also to users already logged in.
 
-Shell examples: `\grant read dict to role readers`,
-`\grant write dict/haller to user ada`. Full table of what each operation
+Shell examples: `\grant read library to role readers`,
+`\grant write library/letters to user ada`. Full table of what each operation
 needs: [`docs/security/permissions.md`](../security/permissions.md).
 
 ## Sandbox: what queries can reach
