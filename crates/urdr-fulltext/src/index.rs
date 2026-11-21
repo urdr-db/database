@@ -38,6 +38,7 @@ use urdr_txn::{Database, Snapshot, Txn, VTree, prefix_end};
 use urdr_xdm::{NodeKey, TreeSource};
 
 use crate::analysis::{ANALYZER_VERSION, AnalysisConfig, Analyzer, Language};
+use crate::build::FullTextBuild;
 use crate::def::{FullTextDef, corrupt};
 use crate::shared;
 use crate::unit::{Langs, NameLists, Out, UnitText, Words};
@@ -202,14 +203,14 @@ fn post_id(id: u64) -> Vec<u8> {
 }
 
 /// The key prefix of `term` in index `id`: ID, escaped term, terminator.
-fn term_key(id: u64, term: &str) -> Vec<u8> {
+pub(crate) fn term_key(id: u64, term: &str) -> Vec<u8> {
     let mut k = post_id(id);
     put_escaped(&mut k, cut_term(term).as_bytes());
     k.extend_from_slice(&[0, 0]);
     k
 }
 
-fn doc_key(id: u64, doc: u64) -> [u8; 16] {
+pub(crate) fn doc_key(id: u64, doc: u64) -> [u8; 16] {
     let mut k = [0u8; 16];
     k[..8].copy_from_slice(&id.to_be_bytes());
     k[8..].copy_from_slice(&doc.to_be_bytes());
@@ -260,195 +261,8 @@ impl Records {
 
 // ---------------------------------------------------------------------------
 
-/// Bytes of memory a term's entry in a [`FullTextBuild`] takes besides its
-/// postings, roughly: the map's slot and the term's and buffer's headers.
-const BUILD_TERM_BYTES: usize = 96;
-
-/// Documents being added to a full-text index at once, from
-/// [`FullTextIndex::build`].
-///
-/// Each document's units and stats records are written as it is added;
-/// its postings are kept, per term, until the kept postings take the
-/// build's memory or the build finishes. Then each term's postings are
-/// written in shared records (decision `fulltext-shared-records`), terms
-/// in key order. Documents must come in increasing ID order: a term's
-/// shared records then hold increasing documents, as packing leaves
-/// them, even when one term's postings are written in several batches.
-/// Everything is written in the transaction passed to each call, so
-/// aborting it leaves the index as it was.
-pub struct FullTextBuild<'a, F: Fs + Clone> {
-    fulltext: &'a FullTextIndex<F>,
-    index: &'a FullTextHandle,
-    memory: usize,
-    /// Per term, its kept postings.
-    terms: HashMap<String, Kept, foldhash::fast::RandomState>,
-    /// About how much memory `terms` takes.
-    bytes: usize,
-    last_doc: Option<u64>,
-}
-
-/// One term's postings kept by a [`FullTextBuild`], as varints: for each
-/// unit its document and number, then its positions, each as the gap
-/// from the one before (the first plus one), so none is 0; a 0 ends the
-/// unit's positions when another unit follows. Words are added one at a
-/// time, so how many positions a unit has is not known when its first
-/// is written.
-#[derive(Default)]
-struct Kept {
-    bytes: Vec<u8>,
-    /// The document, unit and position of the last word added.
-    last: Option<(u64, usize, u32)>,
-}
-
-impl Kept {
-    fn add(&mut self, doc: u64, unit: usize, position: u32) {
-        let gap = match self.last {
-            Some((d, u, p)) if d == doc && u == unit => {
-                if position <= p {
-                    // Positions in a unit only grow; one cannot repeat.
-                    return;
-                }
-                position - p
-            }
-            last => {
-                if last.is_some() {
-                    self.bytes.push(0);
-                }
-                put_varint(doc as usize, &mut self.bytes);
-                put_varint(unit, &mut self.bytes);
-                position.saturating_add(1)
-            }
-        };
-        put_varint(gap as usize, &mut self.bytes);
-        self.last = Some((doc, unit, position));
-    }
-
-    /// The postings, in the order added.
-    fn postings(&self) -> Result<Vec<shared::Posting>> {
-        let b = &self.bytes;
-        let bad = || corrupt("bad kept full-text postings");
-        let mut out: Vec<shared::Posting> = Vec::new();
-        let mut at = 0;
-        while at < b.len() {
-            let doc = varint(b, &mut at)? as u64;
-            let unit = u32::try_from(varint(b, &mut at)?).map_err(|_| bad())?;
-            let mut positions = Vec::new();
-            let mut next = 0u32;
-            while at < b.len() {
-                let gap = u32::try_from(varint(b, &mut at)?).map_err(|_| bad())?;
-                if gap == 0 {
-                    break;
-                }
-                let p = next.checked_add(gap - 1).ok_or_else(bad)?;
-                positions.push(p);
-                next = p.checked_add(1).ok_or_else(bad)?;
-            }
-            out.push((doc, unit, positions));
-        }
-        Ok(out)
-    }
-}
-
-/// Gives the words of one document to a [`FullTextBuild`]'s terms.
-struct BuildTerms<'a> {
-    terms: &'a mut HashMap<String, Kept, foldhash::fast::RandomState>,
-    bytes: &'a mut usize,
-    doc: u64,
-}
-
-impl Terms for BuildTerms<'_> {
-    fn add(&mut self, unit: usize, term: &str, position: u32) {
-        let kept = match self.terms.get_mut(term) {
-            Some(kept) => kept,
-            None => {
-                *self.bytes += term.len() + BUILD_TERM_BYTES;
-                self.terms.entry(term.to_owned()).or_default()
-            }
-        };
-        let before = kept.bytes.len();
-        kept.add(self.doc, unit, position);
-        *self.bytes += kept.bytes.len() - before;
-    }
-}
-
-impl<F: Fs + Clone> fmt::Debug for FullTextBuild<'_, F> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FullTextBuild")
-            .field("terms", &self.terms.len())
-            .field("bytes", &self.bytes)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<F: Fs + Clone> FullTextBuild<'_, F> {
-    /// Adds the units of `doc`, in `txn`.
-    ///
-    /// # Errors
-    /// A document whose ID is not above every one added before, or
-    /// storage errors.
-    pub async fn add(
-        &mut self,
-        txn: &Txn<F>,
-        paths: &PathIndex<F>,
-        doc: &StoredDocument,
-    ) -> Result<()> {
-        let id = doc.doc_id();
-        if self.last_doc.is_some_and(|d| d >= id) {
-            return Err(corrupt("documents added to a full-text build out of order"));
-        }
-        if usize::try_from(id).is_err() {
-            return Err(corrupt("document ID too large"));
-        }
-        self.last_doc = Some(id);
-        let fulltext = self.fulltext;
-        let mut terms = BuildTerms {
-            terms: &mut self.terms,
-            bytes: &mut self.bytes,
-            doc: id,
-        };
-        let DocRecords { units, stats } =
-            fulltext.text_of(self.index, paths, doc, &mut terms).await?;
-        for (k, v) in &units {
-            fulltext.units.put(txn, k, v).await?;
-        }
-        fulltext
-            .stats
-            .put(txn, &doc_key(self.index.id, id), &stats)
-            .await?;
-        if self.bytes >= self.memory {
-            self.write(txn).await?;
-        }
-        Ok(())
-    }
-
-    /// Writes the postings still kept, in `txn`.
-    ///
-    /// # Errors
-    /// Storage errors.
-    pub async fn finish(mut self, txn: &Txn<F>) -> Result<()> {
-        self.write(txn).await
-    }
-
-    /// Writes the kept postings in shared records, terms in key order, and
-    /// forgets them.
-    async fn write(&mut self, txn: &Txn<F>) -> Result<()> {
-        let mut terms: Vec<(Vec<u8>, Kept)> = self
-            .terms
-            .drain()
-            .map(|(term, kept)| (term_key(self.index.id, &term), kept))
-            .collect();
-        self.bytes = 0;
-        terms.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        for (prefix, kept) in terms {
-            for (k, v) in shared::encode(&prefix, &kept.postings()?) {
-                self.fulltext.shared.put(txn, &k, &v).await?;
-            }
-        }
-        Ok(())
-    }
-}
-
 /// A full-text index ready for use: its ID, definition and analyzers.
+#[derive(Clone)]
 pub struct FullTextHandle {
     id: u64,
     def: FullTextDef,
@@ -740,7 +554,7 @@ struct DocEntries {
 
 /// Takes the words of one document's units, unit after unit in document
 /// order, from [`FullTextIndex::text_of`].
-trait Terms {
+pub(crate) trait Terms {
     /// Word `term` (already cut to [`MAX_TERM`]) at `position` of the
     /// document's unit number `unit`.
     fn add(&mut self, unit: usize, term: &str, position: u32);
@@ -779,9 +593,57 @@ impl<T: Terms> Words for UnitWords<'_, T> {
 }
 
 /// The units and stats records one document makes in one index.
-struct DocRecords {
-    units: Vec<(Vec<u8>, Vec<u8>)>,
-    stats: [u8; 12],
+pub(crate) struct DocRecords {
+    pub(crate) units: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(crate) stats: [u8; 12],
+}
+
+/// Reads units `labels` of `doc` for `index`, giving their words to
+/// `terms`, and makes the document's units and stats records. Reads no
+/// storage, so a build runs it on other threads.
+pub(crate) fn read_units(
+    index: &FullTextHandle,
+    doc: &StoredDocument,
+    labels: &[OrdPath],
+    terms: &mut impl Terms,
+) -> Result<DocRecords> {
+    let mut units = Records::new();
+    let mut total = 0u64;
+    let mut unit_prefix = index.id.to_be_bytes().to_vec();
+    unit_prefix.extend_from_slice(&doc.doc_id().to_be_bytes());
+    let mut langs = Langs::default();
+    let mut out = Out::new(UnitWords {
+        terms,
+        unit: 0,
+        count: 0,
+    });
+    let mut body = Vec::new();
+    for (i, label) in labels.iter().enumerate() {
+        let node = doc
+            .find(label)
+            .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
+        out.words.unit = i;
+        out.words.count = 0;
+        index.read_into(doc, node, &mut langs, &mut out);
+        let count = out.words.count;
+        total += count as u64;
+        body.clear();
+        put_varint(count, &mut body);
+        units.add(label.as_bytes(), &body, |first| {
+            let mut k = unit_prefix.clone();
+            if !first {
+                k.extend_from_slice(label.as_bytes());
+            }
+            k
+        });
+    }
+    let mut stats = [0u8; 12];
+    stats[..4].copy_from_slice(&(labels.len() as u32).to_le_bytes());
+    stats[4..].copy_from_slice(&total.to_le_bytes());
+    Ok(DocRecords {
+        units: units.out,
+        stats,
+    })
 }
 
 /// The full-text indexes of one database.
@@ -790,9 +652,9 @@ pub struct FullTextIndex<F: Fs + Clone> {
     post: VTree,
     /// Postings of many documents per record, made by
     /// [`pack`](FullTextIndex::pack) and [`build`](FullTextIndex::build).
-    shared: VTree,
-    units: VTree,
-    stats: VTree,
+    pub(crate) shared: VTree,
+    pub(crate) units: VTree,
+    pub(crate) stats: VTree,
     meta: VTree,
 }
 
@@ -839,45 +701,8 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         doc: &StoredDocument,
         terms: &mut impl Terms,
     ) -> Result<DocRecords> {
-        let id = index.id;
         let labels = paths.nodes_matching(doc, &index.def.units).await?;
-        let mut units = Records::new();
-        let mut total = 0u64;
-        let mut unit_prefix = id.to_be_bytes().to_vec();
-        unit_prefix.extend_from_slice(&doc.doc_id().to_be_bytes());
-        let mut langs = Langs::default();
-        let mut out = Out::new(UnitWords {
-            terms,
-            unit: 0,
-            count: 0,
-        });
-        let mut body = Vec::new();
-        for (i, label) in labels.iter().enumerate() {
-            let node = doc
-                .find(label)
-                .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
-            out.words.unit = i;
-            out.words.count = 0;
-            index.read_into(doc, node, &mut langs, &mut out);
-            let count = out.words.count;
-            total += count as u64;
-            body.clear();
-            put_varint(count, &mut body);
-            units.add(label.as_bytes(), &body, |first| {
-                let mut k = unit_prefix.clone();
-                if !first {
-                    k.extend_from_slice(label.as_bytes());
-                }
-                k
-            });
-        }
-        let mut stats = [0u8; 12];
-        stats[..4].copy_from_slice(&(labels.len() as u32).to_le_bytes());
-        stats[4..].copy_from_slice(&total.to_le_bytes());
-        Ok(DocRecords {
-            units: units.out,
-            stats,
-        })
+        read_units(index, doc, &labels, terms)
     }
 
     /// The entries `doc` makes in `index`: its own postings records, and
@@ -968,16 +793,10 @@ impl<F: Fs + Clone> FullTextIndex<F> {
     /// the postings go straight into shared records, already packed, so
     /// the index is written in far fewer, bigger records, in key order.
     /// The postings are kept in memory until they take about `memory`
-    /// bytes, then written out. See [`FullTextBuild`].
+    /// bytes, then written out. The text is read on several threads
+    /// (decision `parallel-builds`). See [`FullTextBuild`].
     pub fn build<'a>(&'a self, index: &'a FullTextHandle, memory: usize) -> FullTextBuild<'a, F> {
-        FullTextBuild {
-            fulltext: self,
-            index,
-            memory,
-            terms: HashMap::default(),
-            bytes: 0,
-            last_doc: None,
-        }
+        FullTextBuild::new(self, index, memory)
     }
 
     /// Removes the units of `doc` from `index` in `txn`. Reading text is
@@ -1653,33 +1472,6 @@ fn phrase_count(first: &[u32], unit: &UnitKey, rest: &[&BTreeMap<UnitKey, Vec<u3
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-
-    #[test]
-    fn kept_postings_come_back_as_added() {
-        let words = [
-            (3, 0, 0),
-            (3, 0, 5),
-            (3, 0, 5),
-            (3, 0, 300),
-            (3, 2, 1),
-            (9, 0, 0),
-            (1 << 40, 7, u32::MAX - 1),
-        ];
-        let mut kept = Kept::default();
-        for (doc, unit, position) in words {
-            kept.add(doc, unit, position);
-        }
-        assert_eq!(
-            kept.postings().unwrap(),
-            [
-                (3, 0, vec![0, 5, 300]),
-                (3, 2, vec![1]),
-                (9, 0, vec![0]),
-                (1 << 40, 7, vec![u32::MAX - 1]),
-            ]
-        );
-        assert!(Kept::default().postings().unwrap().is_empty());
-    }
 
     #[test]
     fn terms_escape_and_split() {

@@ -1,1 +1,0 @@
-- `urdr-difftest`: the `urdr-difftest` tool runs dictionary and TEI query lists on Urdr, BaseX and eXist-db and reports every answer where Urdr differs, with `scripts/difftest-refs.sh` to set up the reference processors (P1-32).

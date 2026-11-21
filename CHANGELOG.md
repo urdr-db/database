@@ -3,3 +3,718 @@
 Unreleased changes live as fragments in `changelog.d/` until the next release (see `changelog.d/README.md`).
 
 <!-- releases below -->
+
+## 0.1.0
+
+- `clients/studio`: Admin › Indexes lists each collection's value index state
+  and full-text indexes, declares and drops full-text indexes, and defers and
+  builds value indexes, showing each action only to users who may take it;
+  tall dialogs scroll instead of running off the screen (ST-06).
+- `urdr-protocol`: `ListIndexes` lists each collection's value index state and
+  full-text indexes with their definitions, answered by `IndexList` frames
+  (decision `list-indexes`, ST-06).
+- `urdr-engine`: `Session::indexes` and `FullTextSpec::from_def` (ST-06).
+- `urdr-server`: serve `ListIndexes` (ST-06).
+- `urdr-client`: `Client::list_indexes`; the shell lists indexes with
+  `\indexes DB [COLLECTION]` (ST-06).
+- `@urdr/client`: `listIndexes(database, collection?)` (ST-06).
+- `urdr-xq-exec`: `declare copy-namespaces no-inherit` is honoured; an
+  element built in an enclosed expression sees the namespace declarations
+  of enclosing direct constructors; a nested element does not inherit the
+  bindings namespace fixup made for its parent; a namespace node that
+  conflicts with the element's name renames it or raises `XQDY0102`;
+  `xml:id` values are whitespace-collapsed (P1-05).
+- `urdr-xq-plan`: element constructors carry the namespace declarations of
+  their enclosing direct constructors (P1-05).
+- `urdr-xml-parse`: `TreeBuilder::rename_open` renames the element just
+  opened (P1-05).
+- `urdr-xml-validate`: named model groups (`xs:group`), attribute groups
+  (`xs:attributeGroup`, circular references taken as a union, as XSD 1.1
+  says) and `defaultAttributes` on `xs:schema` (SA-01).
+- `urdr-storage-mem`: in-memory `StorageBackend` and the shared backend conformance suite (`conformance` feature, `backend_conformance_tests!`), reused by the page store.
+- `urdr-sim`: deterministic simulation harness with a seeded single-threaded async executor, simulated clock, fault-injecting simulated disk (lost, torn and reordered writes, sync errors, full disk), deterministic sync primitives, and a seed runner that replays failures (P0-04).
+- `urdr-xdm`: XDM core types (P0-07): items, immutable shared sequences, atomic values with all XPath 3.1 built-in atomic types, unbounded `Integer` and `Decimal`, date/time and duration values, node handles over a `TreeSource` trait, insertion-ordered maps with `op:same-key` keys, arrays, and a function item placeholder.
+- `urdr-storage-api`: on-disk format version 1 (8 KiB pages, 32-byte page header with CRC-32C checksum, page ID and LSN; file header with feature flags) and the async `StorageBackend` trait. See `docs/storage/format.md`.
+- Ratatoskr wire protocol 1.0 draft (P0-19): frame format, session, auth, query, result, cancel and error messages as a Protocol Buffers schema in `spec/protocol`, shared test vectors, a generated Rust codec in `urdr-protocol` and a generated TypeScript codec in `@urdr/client`.
+- Workspace scaffold: layered crates, layer check, CI, architecture and agent guides, Phase 0 work packages.
+- Changelog fragments: pull requests add `changelog.d/<branch>.md` instead of editing `CHANGELOG.md`; `cargo xtask changelog-check` runs in CI and `cargo xtask changelog-release` assembles a release section.
+- CI: run pull requests, `main` and nightly jobs on Linux only; macOS and Windows tests move to a new release workflow (`v*` tags or manual). Clippy cross-checks the Windows and macOS targets on Linux, fuzzing moves from every pull request to a nightly workflow, superseded pull request runs are cancelled, and documentation-only changes skip build and test jobs.
+- `docs`: user guide: install from source in Getting started, a new
+  walkthrough "Your first database" with checked examples, and a page
+  "What works today" listing which features each tool reaches.
+- `urdr-io`: I/O completion port backend `IocpFs` for Windows, with overlapped requests that own their buffers until completion and the shared I/O test suite (P0-15, part 3).
+- `urdr-io`: io_uring backend `UringFs` for Linux, with owned buffers held until completion, short-transfer resubmission and the shared I/O test suite (P0-15, part 2).
+- `urdr-wal`: write-ahead log with checksummed, self-locating records in preallocated segments, group commit, checkpoints, segment truncation and recovery that discards a torn tail but stops on mid-log damage (P0-16, part 1). See `docs/storage/wal.md`.
+- `urdr-wal`: crash simulation suite on the simulated disk: no acknowledged commit is lost across 10,000 seeded crash runs, also with failing syncs; pull requests run 1,000 seeds and a nightly workflow runs 10,000 per platform (P0-16, part 2).
+- `urdr-storage-page`: the page map survives any crash: with a write-ahead log attached, every allocate and free is logged, map pages are logged as full images before they are written, and `PageStore::open_with_wal` replays the log; new WAL record kinds `PAGE_ALLOC` and `PAGE_FREE`; crash suite on the simulated disk, 10,000 seeds nightly (P0-17, part 2).
+- `urdr-storage-page`: B+tree node page format: slotted pages with fence keys, the keys' shared prefix stored once, four-byte key heads for fast search, compaction and splitting with suffix-truncated separators (P0-17, part 3). See `docs/storage/page-store.md`.
+- CI: the nightly storage crash simulation runs on Linux only; the release workflow runs the 10,000-seed sweeps on macOS and Windows, matching the Linux-only policy for pull requests, main and nightly.
+- `urdr-storage-page`: `PageStore`, the on-disk storage backend: one data file of checksummed 8 KiB pages, a two-bit page map per 32,576-page group, lowest-free-first allocation and stepped file growth; passes the backend conformance suite on the simulated and real disk (P0-17, part 1). See `docs/storage/page-store.md`.
+- `urdr-bench`: add a buffer manager hit-path benchmark (optimistic read,
+  shared and exclusive fix, and a miss for scale), run nightly (P0-18).
+- `urdr-bufmgr`: add the buffer manager: one memory slot per page ID
+  (vmcache), clock eviction, optimistic reads with locked writes, and
+  write-back only after the log is durable up to the page's LSN (P0-18).
+- `urdr-bufmgr`: add a B+tree on the buffer manager: optimistic walks that
+  restart on change, splits up to the root, freeing of empty leaves, and
+  WAL logging with full page images and crash recovery (P0-18b).
+- `urdr-bufmgr`: add page pins and `try_fix_exclusive`, so a change can
+  latch several pages without waiting while it holds a latch (P0-18b).
+- `urdr-io`: `Fs` and `File` traits with owned 4096-aligned buffers, the portable thread-pool backend with direct I/O, durable flush per platform and poisoning after a failed flush, and the shared I/O test suite (`testsuite` feature) (P0-15, part 1). See `docs/storage/io.md`.
+- `urdr-collation`: the `fold` collation, `urn:urdr:collation:fold`, matches text ignoring accents and case, exactly as the value index's folded keys do (P1-34 b, decision `fold-collation`).
+- `urdr-xq-exec`: comparisons, `order by`, `group by`, `declare default collation` and the collation-aware built-ins (`compare`, `sort`, `distinct-values`, `index-of`, `min`, `max`, `contains`, `starts-with`, `ends-with`) use the query's collations instead of only the codepoint collation (P1-34 b).
+- `urdr-xq-plan`: `=` and `starts-with` lookups under the fold collation use the value index's folded keys; `EXPLAIN` shows `folded equal to` and `folded starting with` (P1-34 b).
+- `urdr-engine`: queries search whole collections with `fn:collection`, `fn:uri-collection`, `fn:doc` and `fn:doc-available`, named database first (`collection("dictdb/dict")`); lookups that start there use the path and value indexes and read only the documents with hits (P1-34, decisions `collection-uris` and `collection-reads`).
+- `urdr-xq-plan`: index scans start at `fn:collection` and `fn:doc` too, and carry a value-index lookup for `=`, `eq` and `starts-with` predicates, also for the context document; `EXPLAIN` shows both (P1-34).
+- `urdr-compare`: run the W3C QT3 suite on BaseX 13.0 and eXist-db 6.4.1 through Urdr's QT3 runner and grader (`urdr-compare-qt3`, `scripts/qt3-references.sh`), weekly in the `Comparison` workflow, and chart each engine's pass rate per area next to Urdr's (decision `qt3-references`).
+- `urdr-compare`: add MySQL 8.4 as a relational speed reference: the dictionary is parsed into entry and folded lemma tables and bulk-loaded, and load time, size and the `exact`, `prefix` and `fetch` lookups are timed and charted as "MySQL (relational reference)" (P1-33, decision `mysql-baseline`).
+- `scripts/chartbook.sh`: the QT3 "pass rate by area" chart no longer reports 0% for an area with no applicable tests, such as Serialization under XP31, whose test sets are XQuery-only (P1-04).
+- `urdr-shell`: without `--format`, queries keep their own `declare option
+  output:method` (`auto`); `\format` also takes `auto`, `html` and `xhtml`
+  (decision `output-precedence`).
+- `urdr-xml-serialize`: tests for `canonical` against the Canonical XML 1.1
+  examples (P1-04).
+- `spec/protocol`: a request's output method and parameters take precedence over the query prolog's output declarations, and an unspecified method keeps the query's declared one (decision `output-precedence`).
+- `urdr-xml-serialize`: Serialization 3.1 in full: the `xhtml`, `html`,
+  `text` and `adaptive` methods next to `xml` and `json`, every
+  serialization parameter (indentation, encodings, CDATA sections,
+  doctypes, character maps, Unicode normalization, ...), parameter
+  documents, and encoded output with `serialize_to_bytes` (P1-04).
+- `urdr-xq-functions`: `fn:serialize` with an options map or an
+  `output:serialization-parameters` element (P1-04).
+- `urdr-engine`: result items follow the query's `declare option
+  output:...` declarations; an output method or parameter the request
+  sets explicitly wins, and `QueryRequest::output_method` is now an
+  `Option` (decision `output-precedence`).
+- `urdr-qt3-runner`: serialization assertions use the parameters the test
+  query declares, including parameter documents.
+- `clients/typescript`: a query without an `output` option leaves the
+  method unspecified, so the query's own declaration applies.
+- `urdr-difftest`: the `urdr-difftest` tool runs dictionary and TEI query lists on Urdr, BaseX and eXist-db and reports every answer where Urdr differs, with `scripts/difftest-refs.sh` to set up the reference processors (P1-32).
+- `urdr-bench`: seeded dictionary and TEI corpus generators shaped like the Haller and Sermo fixtures, with made-up words, 1 MB to 1 GB, and the `urdr-datagen` command to generate corpora and check their ratios (P1-30).
+- `spec/protocol`: the `BackupDatabase`, `ListBackups`, `RestoreDatabase` and `DeleteBackup` requests (§4c, decision `database-backup`), with test vectors. The server refuses them until the rest of P1-27 lands.
+- `urdr-server`: back up a database into the data directory's `backups/` folder, list backups, restore one under a new name and delete one (spec/protocol §4c, decision `database-backup`, P1-27). `urdr-engine` has the same as `Session::backup_database`, `list_backups`, `restore_database` and `delete_backup` after `Engine::with_backups`; `urdr-txn` adds `Database::backup_into`, the compaction copy without the swap. The TypeScript client has `backupDatabase`, `listBackups`, `restoreDatabase` and `deleteBackup`.
+- `urdr-engine`: binary resources (`Session::store_binary`, `Session::retrieve`) and listing of databases, collections and their contents, filtered by read access (P1-20, for P1-23).
+- `urdr-client`: flush each frame after writing it, so a large request no longer stalls when TLS keeps its end buffered. Windows, with its small socket buffers, waited 30 s for an answer to storing a 260 KB document.
+- `@urdr/client`: connect over TLS 1.3 with SCRAM-SHA-256-PLUS login, run and stream queries with JSON or XML results and cancel, manage databases, collections and documents, and report server errors as `UrdrError` with W3C codes (P1-24, slice 1).
+- CI: the TypeScript job builds `urdr` and runs the client's live tests against it; `tests/slice1/` holds the slice 1 scenario, which passes up to the restart step.
+- `urdr serve` reads its settings from `urdr.toml` in the data directory, or the file given with `--config`; command-line flags win (P1-22, decision 72).
+- `urdr-server`: the config-file test uses a path that is absolute on Windows too, so the Windows release tests pass.
+- `urdr-server`: the protocol and WebSocket tests flush their TLS writes, like the client since the flush fix, so large frames reach the server on Windows too.
+- Repository: `.gitattributes` checks text files out with LF line ends on every platform, so the full-text golden files match on Windows.
+- `urdr-server`: after ending a connection, the server reads what the client still sends for up to 2 s before closing, so a client sending an oversized message gets the `urdr:PROT0004` error instead of a reset connection, as happened on Windows.
+- `urdr-difftest`: open the engine with an administrator-only access control, after the engine started checking permissions (P1-21).
+- `urdr-engine`: first engine API (unstable): sessions, databases, collections and documents with exact round trip and well-formedness checks, kept in memory until the catalog and node store land; queries run on the evaluator with a stored document as context item, each result item serialized on its own (P1-20, slice 1).
+- `spec/protocol`: `Execute.explain` asks the server for a query's plan, as one `xs:string` item, instead of running it (P1-22, decision 58).
+- `urdr-engine`, `urdr-server`: `Session::explain` and `Execute.explain` return the plan a query would run with, including the indexes of its context document's collection, without running it (P1-22, decision 58).
+- `urdr-shell`: `\explain QUERY` prints the plan; `urdr-client` has `Client::explain` and `Query::explain`, and the TypeScript client `explain()` (P1-25, P1-24).
+- `urdr-protocol`: fuzz target `frame_decoder` for the Ratatoskr frame decoder, run 10 minutes nightly; it checks that decoding never panics and that re-encoding is stable (P1-22).
+- `urdr-http-api`, `urdr-server`: the HTTP API under `/v1` on the server's TLS port: databases, collections, XML documents, binary resources and queries, answered in JSON or XML by `Accept`; HTTP Basic login or one-hour tokens, which end with a new password; at most 4 password checks at once and a growing wait after 5 failed logins from one address; cross-site requests and non-JSON queries refused; timeouts for slow clients; described in `docs/http-api.openapi.json` (P1-23, decision 75). Work package P1-07 plans a direct XML-to-JSON mapping (decision `xml-to-json`).
+- Docs: new decisions are one file each in `docs/decisions/`, named by slug, so parallel pull requests no longer claim the same decision number (decision `decision-files`).
+- `urdr import`, `\import` in the shell, `Client::import` and `Session::import`: bulk import of a file or folder tree, with sub-folders as sub-collections, through a running server with the user's permissions (P1-20, decision 65).
+- `spec/protocol`: error codes `urdr:LIMT0001` (query memory limit) and `urdr:LIMT0002` (result-size limit) (P1-20).
+- `urdr-client`: a load test holds 1,000 idle logged-in connections while 50 others stream query results, and checks that every connection is still served (P1-22).
+- Workspace: the minimum supported Rust version is now 1.88 (was 1.85), so dependency security fixes can be used (decision 31).
+- `urdr-security`: SCRAM-SHA-256 and SCRAM-SHA-256-PLUS login with `tls-exporter` channel binding, and the built-in `admin` user created from `URDR_ADMIN_PASSWORD` or a generated password (P1-21, slice 1).
+- `urdr-server`: release builds of `urdr` for Linux (static, musl), macOS and Windows, and a Docker image on GHCR tested with the slice 1 scenario; a `v*` tag makes a draft GitHub release with them (P1-26, decision 73).
+- `@urdr/client`: ready for npm, with repository metadata, public access and a build before packing; the release attaches the package for publishing by hand (P1-26).
+- `urdr-engine`, `urdr-server`: queries run under a memory limit (`urdr:LIMT0001`) and a result-size limit (`urdr:LIMT0002`), set with `urdr serve --max-query-memory` (1 GiB) and `--max-result-size` (256 MiB) (P1-20).
+- `spec/protocol`: resource messages for creating and dropping databases and collections and for storing, retrieving and deleting documents, with the `urdr:RES0001`-`RES0003`, `DOC0001`, `PERM0001` and `NIMP0001` error codes (P1-22, slice 1).
+- `urdr-protocol`, `@urdr/client`: encode and decode the new resource messages; shared test vectors cover each one.
+- `spec/protocol`: `Execute.context_database` and `context_path` name the stored document a query starts from (decision 32).
+- `urdr-security`: users, roles and grants with read, write and manage on databases and collections, saved crash-safely in `security/access.json` (P1-21, decisions 46 and 47).
+- `urdr-engine`: every operation is checked against the caller's grants and refused with `urdr:PERM0001`; sessions can manage users, roles and grants, and whoever creates a database gets `manage` on it (P1-21, decision 49).
+- `urdr-server`: loads users and grants from the data directory, and refuses to start if other accounts can read or change the security files (P1-21). Data directories made by earlier builds may need `chmod go-rwx` on `security/`.
+- `spec/protocol`: privileges `FILES`, `NETWORK` and `PROCESSES` for the query sandbox: a query reaches files, hosts and programs only with the grant and only those the server opens (P1-21, decision 59).
+- `urdr-security`: the query sandbox. Grants `files`, `network` and `processes`, and `Sandbox`, which checks a file, host or program against them and the server's allow-lists; everything is closed by default and the server's own files never open (P1-21, decision 59).
+- `urdr-server`: `urdr serve --allow-folder`, `--allow-host` and `--allow-program`; the engine gets `Engine::with_sandbox` and `Session::sandbox_file`, `sandbox_host` and `sandbox_program` (P1-21).
+- `urdr-client`, `urdr-shell`: the Rust and TypeScript clients and the shell know the `files`, `network` and `processes` grants (P1-24, P1-25).
+- `urdr-server`: the `urdr` binary with `init` and `serve`: TLS 1.3 listener, Ratatoskr handshake, SCRAM-SHA-256(-PLUS) login, queries with streamed result chunks and cancel, and database, collection and document requests with documents sent in pieces (P1-22, slice 1).
+- CI: the macOS and Windows clippy cross-check skips `urdr-server`, whose TLS library needs the target's C headers; release builds test it natively.
+- `urdr-client`: new Rust client for Ratatoskr: TLS 1.3, SCRAM-SHA-256-PLUS login, queries, databases, collections, documents in pieces, and users, roles and grants (P1-25, decision 53).
+- `urdr-shell`: `urdr shell` with history, completion, multi-line queries ended by `;`, backslash commands, indented XML and JSON, and one-shot mode for scripts (`-c`, `-f`, standard input) (P1-25, decisions 54 and 55).
+- `urdr-engine`: keep databases on disk, one directory each, with collections and documents in the catalog and node store; every request is one transaction, and data survives restarts (P1-20).
+- `urdr-server`: `urdr serve` stores databases under `<data-dir>/databases`; storage failures answer the new `urdr:STOR0001` (P1-22).
+- `urdr-xq-exec`: `Interrupt` stops a running query from outside, checked at every node an axis step visits (P1-03).
+- `urdr-engine`: enforce a query's `timeout_ms` with `urdr:TIME0001`, and let `CancelToken` stop a query mid-evaluation; no limit unless the client sets one (decision 41, P1-20).
+- TypeScript client: `connectWebSocket` connects over WebSocket, and a browser entry point (the `browser` export condition, or `@urdr/client/browser`) loads no Node.js module (P1-24).
+- `spec/protocol`: frame types 64–76 to create and drop users and roles, set credentials, grant and revoke, and list users and roles; new passwords travel as SCRAM credentials, never as text (P1-21, decisions 48 and 50). `urdr-protocol` and `@urdr/client` gain the codecs and test vectors.
+- `urdr-server`: handle the user-management messages (create and drop users and roles, set credentials, grant, revoke, list users and roles), so clients can manage access over the network (P1-21).
+- `@urdr/client`: `createUser`, `setPassword`, `createRole`, `addRole`, `grant`, `revoke`, `listUsers`, `listRoles` and the rest; new passwords are turned into SCRAM credentials in the client (P1-24, decision 50).
+- `urdr-security`: `ScramCredential::from_parts` builds a credential a client derived, refusing weak parameters (P1-21).
+- `spec/protocol`: say that new passwords are prepared as at login (UTF-8 bytes, no SASLprep yet) and that salts may be at most 1024 bytes.
+- `urdr-xq-plan`, `urdr-xq-exec`: global variable declarations (`declare variable $x external`, with optional type and default, and `declare variable $x := expr`), variable references and SequenceType checks of their values (P1-03).
+- `urdr-engine`: bind a request's external variables (strings, numbers, booleans, typed atomic values, XML and JSON) to the query; XPath queries use them without a prolog (P1-20, P1-22).
+- `urdr-security`: `scram::verify_password` checks a clear-text password against a stored SCRAM credential, for HTTP Basic authentication (P1-23, decision 75).
+- `spec/protocol`: WebSocket on the same TLS port, chosen by ALPN; `GET /ratatoskr` with subprotocol `ratatoskr.v1`, one binary message per frame (P1-22, decision 60).
+- `urdr-server`: browsers can connect over WebSocket on the Ratatoskr port (`wss://HOST:7878/ratatoskr`, subprotocol `ratatoskr.v1`), chosen by ALPN in the TLS handshake (P1-22, decision 60).
+- `urdr-io`: open database files on Windows without `FILE_FLAG_WRITE_THROUGH`, so a page write no longer waits for the disk; `sync_data` at commit still makes changes durable, as on Linux and macOS.
+- CI: an `image-v*` tag makes an image-only release, which tests on Linux and pushes only the Docker image to GHCR, without macOS or Windows runners or a GitHub release (`docs/releasing.md`).
+- `urdr-xsd-types`: XML Schema 1.1 built-in atomic types (P0-08). Lexical parsing with whitespace handling and facets, canonical output with XPath's rules for `xs:double` and `xs:float`, the full casting table, and value comparisons with implicit timezones. All 5,081 QT3 cast and comparison tests the test evaluator can run pass. See `docs/query/xsd-types.md`.
+- `urdr-xq-syntax`: recursive-descent parser for XQuery 3.1 and XPath 3.1 (P0-10) with a typed AST, source spans and grammar-level static errors (`XPST0003`, `XQST0031`, `XQST0087`, `XQST0090`, `XQST0118`), and a canonical printer; every applicable QT3 query parses or fails with an expected error, and parse-print-parse round-trips. New `xq_parser` fuzz target.
+- `urdr-xq-analyze`: static analysis (P0-10b). Builds the static context from the host, the prolog and imported library modules, resolves every name in the AST in place, and raises the static errors of XQuery 3.1 and XPath 3.1 that need no static typing (`XPST0008`, `XPST0017`, `XPST0081`, `XPST0051`, `XQST0045` and about 50 more). Every applicable QT3 test that expects only static errors fails with an expected code, and no other test gets a static error. See `docs/query/static-analysis.md`.
+- `urdr-xq-functions`: signature table of the 197 built-in functions of Functions and Operators 3.1, tagged by language version.
+- `urdr-xq-syntax`: a `namespace-node()` step without an axis selects namespace nodes in XPath and raises `XQST0134` in XQuery.
+- `urdr-xsd-regex`: the XPath regular-expression dialect (P0-11). Parses XML Schema 1.1 regexes with the XPath additions, applies the flags `s`, `m`, `i`, `x` and `q` with their XPath meaning, and runs patterns on the linear-time `regex` crate, or on `fancy-regex` with a step limit for back-references and multi-line `^`. Implements the regex parts of `fn:matches`, `fn:replace` and `fn:tokenize` with the codes `FORX0001` to `FORX0004`. All 1,292 QT3 regex cases the test evaluator can run pass. See `docs/query/regex.md`.
+- `urdr-xml-parse`: streaming XML 1.0 parser (P0-12). Checks well-formedness and Namespaces in XML 1.0 on top of `quick-xml`, decodes UTF-8, UTF-16, ISO-8859-1 and the WHATWG encodings, reads the internal DTD subset for entities and attribute defaults, and expands entities. Reports entity references, CDATA sections and the DOCTYPE so documents can be written back as authored (decision D16). External entities load only through an explicit resolver; entity bombs, deep nesting and huge tags hit configurable limits. Passes all 1,974 applicable tests of the W3C XML conformance suite. See `docs/xml/parser.md`.
+- `ARCHITECTURE.md`: invariant 21 now also keeps entity references, CDATA sections and the document type declaration (decision D16).
+- `scripts/fetch-xmlconf.sh` fetches the W3C XML conformance suite; `scripts/fetch-testdata.sh` calls it. New fuzz target `xml_parser`, run in the nightly workflow.
+- `urdr-xq-syntax`: context-sensitive XPath/XQuery lexer (P0-09) with parser-driven modes, source spans, comments kept as trivia, and a stand-alone `tokenize` driver; every applicable QT3 query tokenizes. New `fuzz/` crate with a lexer fuzz target, run for 10 minutes in CI.
+- `clients/studio`: admin screens: the user's own account and password; users, roles and grants; backups (back up, list, restore, delete); and database compaction from the browser. Each shows only the actions the user may take (ST-06).
+- `clients/typescript`: export the `BackupInfo` type (ST-06).
+- `clients/studio`: a database browser, with a tree of databases and collections, document listings and previews, uploads, downloads, new databases and collections, deletes, and queries opened on a collection or document. It shows only the actions the logged-in user may take (ST-04).
+- `urdr-server`: answer `ListDatabases` and `ListCollection` with what the user may read, split over frames under the client's frame limit; `list_databases` and `list_collection` in the Rust client, `listDatabases` and `listCollection` in the TypeScript client, and `\ls` in the shell (decision `listing-requests`, ST-02).
+- `spec/protocol`: add `ShowPrivileges`, answered with `Privileges` frames, so any user can read their own roles and every grant that applies to them (decision `own-privileges`, ST-04). The server answers it, the Rust client has `privileges()`, the TypeScript client `showPrivileges()`, and the shell `\whoami`.
+- `urdr-server`: refuse WebSocket upgrades from web pages of other origins with `403`, unless listed with `--allow-origin` or `origins` under `[websocket]` (decision `websocket-origin`, ST-05).
+- `urdr-server`: serve Urðr Studio under `/studio/` from the folder named with `--studio` or `dir` under `[studio]` (decision `studio-serving`, ST-05).
+- `urdr-server`: `urdr init --exists-ok` succeeds without changes when the data directory is already set up, and an empty `URDR_ADMIN_PASSWORD` counts as unset (ST-05).
+- Docker: the image includes Urðr Studio and serves it, `docker-compose.yml` runs it on this machine only, releases attach `urdr-studio-VERSION.zip`, and `docs/studio/running.md` explains opening it to a network (ST-05).
+- `ci`: build Urðr Studio and run its end-to-end tests in the TypeScript client job, which now also runs when `clients/studio/` changes (ST-03).
+- `clients/studio`: add Urðr Studio, a React web app on the TypeScript client, with the connect screen and the query workbench: query tabs, CodeMirror with XQuery highlighting, Run and Explain, context, output and timeout pickers, streamed results with Load all and Cancel, errors marked at their span, history, light and dark themes, and the new logo (ST-03).
+- `spec/protocol`: add `ListDatabases` and `ListCollection` requests, answered with `ResourceList` frames, so clients can list the databases and collections a user may read (decision `listing-requests`, ST-01). The server answers them with `urdr:NIMP0001` until ST-02 lands.
+- `docs`: add the Urðr Studio track (`docs/work-packages/studio.md`), its design language (`docs/studio/design.md`) and decisions `studio-client` and `studio-design`.
+- `urdr-compare`: Urdr now runs the path lookup across the whole dictionary with `fn:collection`, and fetches entries with `fn:doc` instead of a context document (P1-33, P1-34).
+- `urdr-compare`: Urdr now runs the accent- and case-insensitive exact and prefix lemma lookups with the `fold` collation; all three databases compare a lemma's whole value with the same folding (P1-33, P1-34).
+- `urdr-compare`: new tool that compares Urdr's load time, size on disk and lookup latency with BaseX and eXist-db on the dictionary workload, over each server's network interface and with matching indexes; `scripts/compare.sh` starts all three, and the weekly `compare.yml` workflow archives the results and charts them (P1-33, decision `database-comparison`). Lookups across the whole dictionary run in BaseX and eXist-db only until Urdr has `fn:collection`.
+- `urdr-security`, `urdr-engine`: a user with `manage-users` may only hand
+  out grants they hold, and roles whose every grant they hold; only
+  administrators give the `admin` role. Changing another user's password
+  or dropping them needs every privilege that user has. Before,
+  `manage-users` could give itself `admin` or the sandbox's `files`,
+  `network` and `processes` (decision 76, security baseline finding H2).
+- `urdr-xq-syntax`: count each descent through the operator levels as
+  four units of the nesting limit, so the deepest query the parser accepts
+  fits a 2 MiB stack in release builds. Before, about 200 nested
+  parentheses overflowed the stack and aborted the process (security
+  baseline finding H1).
+- `urdr-server`: run on threads with a 16 MiB stack
+  (`QUERY_THREAD_STACK`), so deeply nested queries also fit in debug
+  builds and the evaluator has headroom.
+- CI: the nightly benchmark job and the QT3 job on `main` also send their results to the maintainer's chart notebook (`scripts/chartbook.sh`). Sending is skipped without the `CHARTBOOK_TOKEN` secret and never fails CI. The `bench-results` branch and the CI artifacts stay the record (P0-06, P0-02).
+- `urdr-qt3-runner`: `Processor` trait, spec and dependency filtering, result grading, JSON and HTML reports per test set, the `urdr-qt3` binary with a stub processor, and a CI job that uploads the report (P0-02).
+- `urdr-qt3-runner`: secret-seeded 10% holdout split with `--select all|visible|holdout`; holdout reports carry counts only, and CI publishes visible results and holdout totals separately (P0-03).
+- `urdr-crashtest`: crash-injection harness that re-runs the test binary as a child, kills it by timer or at seeded crash points, restarts it and checks a user invariant; works on Linux, macOS and Windows (P0-05).
+- `urdr-bench`: seeded XMark-shaped document generator (`urdr-xmark`), a parse-only criterion baseline, and a nightly workflow that archives results per commit on the `bench-results` branch (P0-06).
+- `urdr-sim`: `SimFs` and `SimFile` implement `urdr_io::Fs` and `File` on the simulated disk and pass the shared `urdr-io` test suite. The simulated disk now models directory durability (create, rename and remove survive a crash only after `sync_dir`), queues `set_len` like a write, and can make the next sync fail on purpose (`fail_next_sync`, `fail_next_sync_of`). `SimHandle::block_on` now accepts futures that borrow from the caller (P0-15).
+- `urdr-qt3-runner`: QT3 catalog reader and `scripts/fetch-testdata.sh`, pinned to qt3tests commit `201a6e4` (428 test sets, 31,821 test cases); CI fetches the suite and requires it (P0-01).
+- `docs`: user guide in `docs/guide/`: configuration reference, indexes,
+  full-text options, compaction, security and limits, and how Urdr is
+  measured, refreshed daily (decision `user-guide`).
+- `urdr-compare`: `scripts/compare.sh` gives eXist-db a 3 GB container with the same 1.5 GB heap as BaseX, so it no longer dies mid-run, and prints how eXist-db stopped (exit code, killed for memory, end of its log) if it does.
+- `urdr-compare`: the Comparison workflow now builds the `urdr-compare` binary; `--bin urdr` had filtered it out, so the Compare step stopped with "missing urdr-compare".
+- CI: after each merge to `main`, the test job sends the XSD test suite totals to the maintainer's chart notebook (`xsd-pass-rate`, `xsd-passed`). Skipped without the `CHARTBOOK_TOKEN` secret and never fails CI (SA-00).
+- `urdr-bench`: `urdr-dictbench` records the peak resident memory of the run (`peak_resident_mb`), and `scripts/chartbook.sh dictionary` sends it as `dict-peak-memory`, with the load split into import and compaction as `dict-load-parts` (P0-06).
+- `urdr-xml-validate`: the XSD test suite harness also writes `totals.json` to `URDR_XSDTESTS_REPORT`, and `scripts/chartbook.sh xsd` sends its pass rate and passed count as `xsd-pass-rate` and `xsd-passed` (SA-00).
+- CI: a merge to `main` cancels the older, still-running `main` CI run, as pull requests already did.
+- CI: a cancelled run no longer reports a red `Test (ubuntu-latest)` check.
+- CI: build the tests once and run them in two halves on two runners.
+- CI: artifacts are kept for 7 days (QT3 reports from `main`) or 1 day (everything else).
+- CI: time limits on every job, a 5-minute limit per test, and a memory cap on the QT3 run, so a runaway query or a hung test fails the job instead of stalling it and its cancellation.
+- CI: artifacts expire sooner (7 days for pull request QT3 reports and benchmark files, 90 for QT3 reports from `main`), and only `main` saves the Rust build cache.
+- CI: run the tests on one runner again; the two-runner split measured slower (6.5 vs 5 minutes).
+- CI: run the pull request tests with cargo-nextest, which runs every crate's tests side by side, and build tests with line-table debug info only, cutting the test job from about 7 minutes to about 3.
+- `urdr-server`: the `urdr` program uses the mimalloc memory allocator
+  (decision `memory-allocator`). The 100 MB dictionary benchmark loads in
+  about 18 s instead of 25 s, and its lookups are 10 to 35% faster at the
+  99th percentile; peak memory during the load is about 14% higher.
+- `urdr-fulltext`: reading the text of a full-text index's units takes
+  about half the time: each element's name is looked up once in the skip,
+  inline and choice lists instead of compared with every entry, and the
+  `xml:lang` of a document's elements is looked up once per document
+  instead of once per unit. Building the index over the 100 MB dictionary
+  benchmark takes about 11.8 s instead of 13.8 s.
+- `urdr-catalog`: a bulk import can defer a collection's value index
+  (decision `bulk-import`, the one exception to invariant 9 in
+  `ARCHITECTURE.md`). `Catalog::defer_value_index` marks it: documents
+  are then stored without value entries and lookups in the collection
+  use the path index. `Catalog::build_value_indexes` builds every
+  deferred index from its documents in one step, and `Catalog::open`
+  builds what a crash left deferred. `CollectionInfo` reports it with
+  `values_deferred` and `has_value_index`. `urdr-txn`: `Rebuild::finish`
+  holds transactions off until the rebuild is dropped.
+- `urdr-txn`: `VTree::rebuild` replaces everything in a versioned tree by
+  records pushed in key order, written page by page and swapped in under
+  the tree's root in one logged step, with transactions held off
+  meanwhile (decision `bulk-import`). `urdr-bufmgr` adds `BTree::pages`
+  and `BTree::replace_with` for it. The first step of the bulk import
+  mode.
+- `urdr-nodestore`: decoding a stored document allocates less: short
+  ORDPATH labels are kept inline, labels are rebuilt in one reused
+  buffer, and linking nodes no longer copies parent labels. Reading a
+  100 MB dictionary's 15,000-node file drops from about 5.4 ms to
+  3.7 ms, which every query that reads whole documents gains.
+- `urdr-bufmgr`: a checkpoint writes neighbouring dirty pages together, up
+  to 32 in one write (`StorageBackend::write_pages`), with up to 8 writes in
+  flight, instead of one page at a time. At 100 MB in `urdr-compare`, the
+  compaction after an import drops from about 5 to 2.2 s and the value
+  index build from about 9.5 to 7 s.
+- `urdr-storage-page`: only one change of the data file's length is in
+  flight at a time. Two writes that grew the file at once could have
+  their `set_len` calls land out of order, and the shorter one cut off
+  pages the other had just written.
+- `urdr-index`: make a document's value entries in one pass over its
+  records instead of finding every node and reading its string value, and
+  look up each name's path once per parent path. Building the value index
+  of the 100 MB dictionary takes 9.1 s instead of 10.4 s, and storing it
+  with the index kept 36.4 s instead of 39.9 s.
+- `urdr-collation`: fold Latin text (Latin-1, Latin Extended, General
+  Punctuation) character by character from a table made once with the
+  full rules, skipping ICU4X; the folded keys do not change. Building the
+  value index of the 100 MB dictionary takes 10.4 s instead of 12.0 s.
+- `urdr-fulltext`, `urdr-catalog`: a full-text index built over documents
+  already stored, such as one declared on a full collection, is written
+  in one pass straight into packed shared records (`FullTextIndex::build`,
+  decision `fulltext-shared-records`) instead of records per document and
+  term, so the build writes far fewer records and the next compaction has
+  nothing to pack.
+- `urdr-fulltext`: build full-text indexes with less work per word. Words go
+  straight from the text into the build's term lists, with no token, string
+  or per-document map made for each word; plain Latin text is cut into words
+  by a fast path that gives the same words as the full Unicode rules; the
+  build's maps use a faster hash. On the 100 MB dictionary benchmark the
+  full-text step of a load drops from about 8.1 s to 7.2 s (performance lane
+  after P1-33).
+- `urdr-engine`, `urdr-client`, `urdr-shell`: imports of 16 MB of XML or
+  more store their documents without value index entries and build the
+  index in one step at the end (decision `bulk-import`); `urdr import
+  --no-bulk` keeps it on, and `\reindex DB COLLECTION` builds what an
+  import cut short left off. A database idle for five minutes builds it
+  too.
+- `urdr-protocol`: `DeferValueIndex` and `BuildValueIndexes` requests
+  (frames 83 and 84), also in the TypeScript client.
+- `urdr-nodestore`: reading part of a document (decision `partial-reads`)
+  no longer builds a label for each record it leaves out, and label
+  lengths are worked out from each code's first byte instead of decoding
+  its value. On the 100 MB dictionary benchmark, fetching one entry from
+  a named document and the prefix lookup are about 10 to 15% faster at
+  the 99th percentile.
+- `urdr-bufmgr`: compaction and backup copies build each tree page by page
+  from keys in order with the new `btree::BulkLoad`, without logging, and
+  checkpoint before the copy is used (decision `unlogged-copies`). The
+  100 MB dictionary import with its compaction went from 52.7 s to 44.3 s,
+  and the data on disk from 2.37 to 2.21 times the XML.
+- `urdr-client`: turn off Nagle's algorithm on the connection, as the
+  server already does, so the last piece of a request no longer waits for
+  the server's delayed acknowledgement. Storing the 100 MB dictionary
+  with the index deferred drops from 20 s to 10 s. The TypeScript client
+  does the same under Node.
+- `urdr-nodestore`: a partial read stops decoding a chunk once nothing
+  after the current record in it is needed. At 100 MB in `urdr-compare`,
+  prefix p99 drops from about 32 to 25 ms.
+- `urdr-engine`: an index lookup over `fn:collection` or `fn:doc` reads
+  only the found nodes' subtrees and ancestors, not their whole
+  documents, when the query provably looks only inside them (decision
+  `partial-reads`). At 100 MB, `path` lookups drop from about 10 to
+  4.5 ms at p99 and `fetch` from 9.7 to 4.0 ms.
+- `urdr-fulltext`: a search builds the label and reads the length of only
+  the units it matched, not of every unit in each document with a match.
+  Phrases of very common words, which match in hundreds of documents, are
+  found in half the time: over the 100 MB dictionary benchmark, the search
+  for "u a" takes about 29 ms instead of 61 ms, and the whole phrase
+  lookup about 143 ms instead of 175 ms.
+- `urdr-client`: imports keep two documents in flight, so the next one is
+  sent and parsed while the server stores the last. `urdr-engine`: a
+  document is parsed on the caller's thread before its job reaches the
+  database thread, with `Catalog::store_events` (`urdr-catalog`) storing
+  the parsed events. Storing the 100 MB dictionary with the value index
+  deferred takes 6.0 s instead of 9.7 s.
+- `urdr-xq-functions`: `fn:matches`, `fn:replace`, `fn:tokenize` and
+  `fn:analyze-string` reuse the last 64 patterns each thread compiled
+  instead of compiling the pattern again for every call. A phrase lookup
+  that cleans each text node with `replace(., '[^\p{L}\p{N}]+', ' ')`
+  spent over 90% of its time compiling that pattern.
+- `urdr-bufmgr`: a B+tree scan copies entries out of a leaf only up to its
+  end key and in growing batches, and `VTree::range` keeps the copies
+  instead of copying each key and value twice more. At 100 MB in
+  `urdr-compare`, prefix lookups with many hits are about 10% faster and
+  exact and fetch medians about 12% faster.
+- `urdr-nodestore`: a partial read steps over the records it does not
+  keep instead of building and dropping them. At 100 MB in the
+  comparison, the top-50 prefix lookup drops from about 83 to 30 ms at
+  p99 and `path` lookups from 4.1 to 2.7 ms.
+- `urdr-index`, `urdr-engine`: `ValueIndex::eq_each` and
+  `starts_with_each` hand value index hits over one at a time, with their
+  values borrowed, and a top-N lookup in ascending order keeps its first
+  hits as they come, copying only their values. Lookups also no longer
+  copy the folded value out of each key or collect each entry's nodes.
+- `urdr-engine`: a top-N lookup keeps the first N hits as it goes
+  through them, mostly with one collation comparison per hit, and
+  `ValueIndex::eq_valued` and `starts_with_valued` no longer sort hits
+  nobody needs sorted. At 100 MB in `urdr-compare`, prefix lookups with
+  12,000 to 26,000 hits are about 25% faster and others about 15%.
+- `urdr-engine`: a query that wants the first few full-text hits passing
+  a filter, `(ft:search(...)[P])[position() le N]`, reads only the
+  documents of the best few hits first, and every hit only if too few of
+  those pass (decision `best-hits-first`). Answers do not change. Over
+  the 100 MB dictionary benchmark the phrase lookup for "u a" takes about
+  34 ms instead of 134 ms, and the phrase p99 is about 33 ms.
+- `urdr-xq-exec`: `[position() le N]` and `[position() lt N]` stop
+  pulling their input after the `N`-th item, as `[N]` already did; items
+  after it are not evaluated. Hosts learn through
+  `IndexResults::fulltext_ran_out` when a query used every full-text hit
+  they gave.
+- `urdr-engine`, `urdr-index`: a query that sorts an index lookup's hits
+  by their own value and keeps the first N, such as the comparison's
+  "first 50 lemmas starting with a prefix in Czech order", now sorts the
+  hits by the values the value index holds and reads only those N. At
+  100 MB its p99 drops from 3.3 s to about 80 ms. New
+  `ValueIndex::eq_valued` and `starts_with_valued` return each hit's
+  whole value where the index holds it.
+- `urdr-engine`: a query that calls functions it declares itself still
+  reads only the parts of documents its index lookups found, when every
+  declared function's body only steps down too (decision
+  `partial-reads`). Before, any call of a declared function made it read
+  whole documents.
+- `urdr-index`: `ValueIndex::rebuild` builds the value index again from
+  the documents: entries are sorted, in run files next to the database
+  when they outgrow 64 MiB, then written page by page and swapped in
+  (decision `bulk-import`). `finish_keeping` keeps the entries of
+  documents that were not rebuilt. The catalog uses it when the fold or
+  the entry layout changes: 14.5 s instead of 33 s for 100 MB of
+  dictionary XML. `urdr-txn` adds `Database::fs`.
+- `urdr-engine`, `urdr-server`: each database now caches up to 1 GiB of
+  pages by default instead of 128 MiB, set with `[storage] cache` in
+  `urdr.toml` or `--cache-size` (decision `page-cache-size`). Loading the
+  100 MB comparison dictionary drops from 92 s to about 56 s.
+- `urdr-xq-plan`: add the path index hook: `use_path_index` turns paths
+  from the document node into index scans with a walking fallback, and
+  `EXPLAIN` shows them (P1-02).
+- `urdr-xq-exec`: run index scans from host-supplied `IndexResults`,
+  falling back to walking the document (P1-02).
+- `urdr-engine`: read path index entries with the context document before
+  a query runs, and use them for every path that fits (P1-02, P1-14).
+- `urdr-xq-plan`: `use_range_indexes` answers filters that compare a declared range index's keys with a literal or an external variable from a `RangeScan`, only where the result is exactly that of walking the document (decision 56); `range_scans` lists them and `EXPLAIN` shows them (P1-02, P1-14c).
+- `urdr-xq-exec`: evaluate `RangeScan`s from the host's index results, and `evaluate_atomized` for index keys (P1-02).
+- `urdr-engine`: key expressions of declared indexes run on the XQuery evaluator (decision 51); `Session::create_index` and `drop_index`; queries read range indexes with the context document; new error `urdr:INDX0001` (P1-14c).
+- `urdr-index`: `KeyEvaluator::evaluate` takes the document as `&Arc<StoredDocument>`, so an evaluator can hand out its nodes (P1-14c).
+- `urdr-xml-serialize`: add `write_events`, which writes parser events back
+  as the markup the author wrote (entity references, CDATA, DOCTYPE), for
+  returning stored documents (P1-04, slice 1).
+- `urdr-xml-parse`: add an immutable in-memory XDM tree built from parser
+  events, implementing `TreeSource` (P1-01, slice 1).
+- `urdr-xml-serialize`: add the `xml` and `json` output methods and a
+  Canonical XML 1.1 writer; JSON writes attributes as their value (P1-04,
+  slice 1).
+- `urdr-xq-plan`: lower analyzed queries to logical plans for paths,
+  predicates and comparisons, merge `//` steps, and print `EXPLAIN` text
+  (P1-02, slice 1).
+- `urdr-xq-exec`: evaluate plans as lazy pull-based iterators on any
+  `TreeSource`, with every axis but `namespace` (P1-03, slice 1).
+- `urdr-engine`: building deferred value indexes (`BuildValueIndexes`,
+  `Session::build_value_indexes`, `\reindex`) now needs `manage` on the
+  database, as compaction does, since every write to the database waits
+  while it runs; `write` on one collection could stall the whole database
+  before. Imports by users without it keep the index entry by entry
+  (engine) or leave the build to the server's idle build (client, shell).
+- `urdr-xq-functions`: `fn:format-date`, `fn:format-time`,
+  `fn:format-dateTime` with English, Czech and German names (decision
+  `format-date-languages`), `fn:format-integer`, and `fn:parse-ietf-date`
+  (P1-05 c).
+- `urdr-server`: the `timezone` setting (`--timezone`), a fixed offset such
+  as `+01:00` that queries take as their implicit timezone; UTC by default
+  (decision `implicit-timezone`).
+- `urdr-http-api`: a query may ask for its own implicit timezone with
+  `"timezone"`.
+- `urdr-engine`: `Engine::with_implicit_timezone`,
+  `QueryRequest::implicit_timezone` and `parse_timezone`.
+- `urdr-xq-functions`: arithmetic on dates, times and durations, the date and
+  duration component functions, timezone adjustment, `fn:dateTime` and the
+  current date and time (P1-05 c).
+- `urdr-xq-exec`: `DynamicContext::current_datetime`, fixed for a whole query;
+  UTC stays the implicit timezone (decision `implicit-timezone`).
+- `urdr-xq-plan`, `urdr-xq-exec`: casts and constructor functions for the list types `xs:NMTOKENS`, `xs:IDREFS` and `xs:ENTITIES`, also as function items and through `fn:function-lookup` (P1-05).
+- `urdr-xq-exec`, `urdr-xq-functions`: an untyped value converted to `xs:QName` or `xs:NOTATION` raises `XPTY0117` (P1-05).
+- `urdr-xq-functions`: `fn:min` and `fn:max` reject a lone value of an unordered type and keep `xs:anyURI` when every value is one; `fn:sum` rejects `xs:duration` (`FORG0006`) (P1-05).
+- `urdr-qt3-runner`: answer the `xsd-version` dependency with XML Schema 1.1, which the casting rules follow (P1-05).
+- `urdr-xq-plan`: hosts can define collations under their own URIs with
+  `LowerOptions::collations`, each mapped to a URI Urdr knows; the plan
+  carries them to the evaluator (P1-05).
+- `urdr-collation`: `Collation::with_uri` gives a collation another name
+  (P1-05).
+- `urdr-qt3-runner`: the suite's `caseblind` collation is the UCA at
+  secondary strength (P1-05).
+- `urdr-xq-functions`: the parameter and return types of every built-in function, generated from the Functions and Operators 3.1 function catalog (`types::types`) (P1-05).
+- `urdr-xq-plan`: `ItemTest::Function` keeps its parameter and result types; `parse_seq_type` and `is_subtype` implement the subtype relation of XPath 3.1, section 2.5.6 (P1-05).
+- `urdr-xq-exec`: `instance of function(T) as R` compares signatures, for declared, inline, built-in and partially applied functions, maps and arrays; function items passed where a function type is declared are coerced; a `filter` predicate's result is converted to `xs:boolean` (P1-05).
+- `urdr-xml-parse`: attribute events and in-memory trees keep the identifier type the DTD declares (`Attribute::declared`, `AttributeType`); `xml:id` is always an ID.
+- `urdr-xdm`: `TreeSource::is_id` and `is_idrefs`, false unless a source keeps attribute types.
+- `urdr-xq-functions`: add `fn:id`, `fn:element-with-id` and `fn:idref` (P1-05).
+- `urdr-xq-exec`: `fn:json-doc` reads the resource's bytes through the new
+  `AvailableDocuments::resource_bytes` and detects UTF-16 and UTF-32 as RFC
+  7159 says; bytes that are not valid in that encoding raise `FOUT1200`.
+  `fn:unparsed-text` and its siblings raise `FOUT1190` for an unknown
+  encoding and `XPTY0004` for an encoding argument that is not one string.
+  `fn:error` raises `XPTY0004` (`XPTY0117` for `xs:untypedAtomic`) for a
+  code that is not an `xs:QName` (P1-05).
+- `urdr-xq-functions`: `fn:resolve-uri` raises `FORG0002` for an invalid
+  URI and for a relative base URI; `fn:string` raises `FOTY0013` for a
+  function item (P1-05).
+- `urdr-xq-plan`, `urdr-xq-exec`: kind tests with a built-in type (`element(a, xs:integer)`, `attribute(*, xs:date?)`), `document-node(element(...))`, `xs:numeric` in sequence types, casts and its constructor, and string constructors (P1-05).
+- `urdr-xq-exec`: computed element and attribute names may be EQName strings, `Q{uri}local` (P1-05).
+- `urdr-qt3-runner`: `assert-eq` compares a single node result by its typed value (P1-05).
+- `urdr-xq-exec`: add `fn:load-xquery-module`, which loads library modules from the host's `DynamicContext::modules` (a `ModuleSource`); function items remember the program they belong to (P1-05).
+- `urdr-xq-plan`: library modules' decimal formats are lowered with the main module's; module and import prefixes are statically known namespaces (P1-05).
+- `urdr-qt3-runner`: offer a test's modules to `fn:load-xquery-module`, and read namespaces declared on a `param` element (P1-05).
+- `urdr-xq-functions`: add `fn:analyze-string`, `fn:parse-xml` and `fn:parse-xml-fragment`; the parser never loads external entities (P1-05).
+- `urdr-xq-exec`: add `fn:random-number-generator`, deterministic for a seed (P1-05).
+- `urdr-xsd-regex`: `Regex::parent_group` tells which group a capturing group sits in.
+- `urdr-xq-analyze`: `analyze_program` returns the analyzed library modules with the main module (P1-05).
+- `urdr-xq-plan`: lower imported library modules (`LowerOptions::libraries`), `declare context item`, annotated variable declarations, and casts to `xs:QName` of values known only at run time (P1-05).
+- `urdr-xq-exec`: run `declare context item`; a global variable that depends on itself through a function call raises `XQDY0054`; `$s[3]` no longer drops an error raised before the third item (P1-05).
+- `urdr-qt3-runner`: pass a test's library modules to the planner; a single-item result is the context item of an `assert` check.
+- `urdr-qt3-runner`: an `assert` passes on the effective boolean value of its expression, as the QT3 catalog defines it, in Urdr's runner and in the BaseX and eXist-db grader; `unicode-version` dependencies are met only by the Unicode version of Urdr's character data (P1-05).
+- `urdr-xq-plan`: `//T[p]` stays a child step when `p` calls
+  `fn:position` or `fn:last`; `group by` keys name the last binding of
+  their variable, and a declared key type applies to the atomized key
+  (P1-05).
+- `urdr-xq-exec`: `for ... allowing empty` checks the declared type
+  against the empty sequence, and `DynamicContext::default_language` sets
+  `fn:default-language` (P1-05).
+- `urdr-xq-syntax`: a `processing-instruction("...")` test normalizes the
+  string's spaces and raises `XPTY0004` if it is not an NCName;
+  `declare base-uri` collapses whitespace (P1-05).
+- `urdr-qt3-runner`: an environment namespace with an empty prefix sets the
+  default element namespace, and a `default-language` dependency sets the
+  default language (P1-05).
+- `urdr-collation`: find one string in another under any collation, including UCA (`Collation::contains`, `starts_with`, `ends_with`, `find`), and normalize text to NFC, NFD, NFKC, NFKD or FULLY-NORMALIZED (P1-05).
+- `urdr-xq-functions`: add `fn:normalize-unicode` and `fn:collation-key`; `fn:contains`, `fn:starts-with`, `fn:ends-with`, `fn:substring-before`, `fn:substring-after` and `fn:deep-equal` take every collation; relative collation URIs resolve against the static base URI (P1-05).
+- `urdr-xq-plan`: `lower_with` and `LowerOptions`, so a host can set the default collation of an XPath expression (P1-05).
+- `urdr-xq-plan`, `urdr-xq-exec`: the XSD 1.1 type `xs:error`, in sequence types, casts and as the function `xs:error#1` (P1-05).
+- `urdr-xq-exec`: `castable as` raises errors from evaluating its operand instead of answering `false` (P1-05).
+- `urdr-xq-functions`: add `fn:innermost`, `fn:outermost`, `fn:path`, `fn:generate-id`, `fn:lang`, `fn:contains-token`, `fn:trace`, `fn:default-collation`, `fn:default-language`, `fn:static-base-uri`, `fn:environment-variable` and `fn:available-environment-variables` (P1-05). Queries see no environment variables unless the host exposes them.
+- `urdr-compare`: Urdr answers the `phrase` lookup with `ft:search` over a full-text index on `lemma` and `example`, declared after the load, and a test checks that `EXPLAIN` shows the index for every phrase the workload picks (FT-03).
+- `urdr-xq-plan`, `urdr-xq-exec`, `urdr-xml-parse`: direct and computed node constructors, with content rules, node copying, namespace fixup and the `boundary-space` and `copy-namespaces` declarations (P1-03).
+- `urdr-xq-exec`, `urdr-xq-plan`: evaluate local variables, FLWOR expressions (without window clauses), `if`, `some`/`every`, arithmetic, unary minus, `to`, `||`, `union`/`intersect`/`except`, node comparisons, `!`, `instance of`, `treat as`, `cast as`, `castable as`, `switch`, `typeswitch` and `try`/`catch`; global variables are computed once per query and may refer forwards (P1-03).
+- `urdr-xq-functions`: numeric arithmetic operators with unbounded integers and decimals (P1-05).
+- `urdr-xq-analyze`: resolve `prefix:*` name tests to their namespace URI.
+- `urdr-xq-exec`, `urdr-xq-plan`, `urdr-xq-functions`: `fn:error` with any QName as its code and `$err:value`; `xs:QName` casts of literals resolve prefixes; `prefix-from-QName`, `local-name-from-QName`, `namespace-uri-from-QName`, `in-scope-prefixes`, `namespace-uri-for-prefix` and `resolve-QName` (P1-03, P1-05).
+- `urdr-xq-functions`, `urdr-xq-exec`, `urdr-xq-plan`: `fn:format-number` with declared and host-supplied decimal formats; `lower_in` takes the static context's namespaces; the QT3 runner passes environment decimal formats and namespaces (P1-03, P1-05).
+- `urdr-xq-plan`, `urdr-engine`: `ft:search` over the unit paths of a declared full-text index, from `collection(...)` or `doc(...)`, is answered by the index and reads only the documents with hits; `use_fulltext_indexes` makes it a `FullTextScan` that `EXPLAIN` shows, `IndexResults::fulltext` hands over the hits and scores, and `Session::create_fulltext_index` and `drop_fulltext_index` declare and drop indexes (FT-03).
+- `urdr-server`: protocol messages `CreateFullTextIndex` and `DropFullTextIndex` let clients declare and drop full-text indexes; the Rust and TypeScript clients send them (`create_fulltext_index`, `createFullTextIndex`), and a TypeScript scenario suite checks hits and snippets against a live server (FT-03).
+  `ft:snippet` makes runs of whitespace one space, and a full-text unit path may no longer hold an attribute step.
+- `urdr-xq-exec`, `urdr-xq-functions`, `urdr-fulltext`: full-text search from queries with `ft:search`, `ft:score` and `ft:snippet` in namespace `urn:urdr:ft` (predeclared prefix `ft`) and a search-box query syntax of words, phrases, prefixes, `AND`, `OR`, `NOT` and parentheses, with `urdr:FTQY0001` for an invalid query; nodes are searched directly by `FullTextHandle::search_units`, which ranks exactly as the index does (FT-03, decision `fulltext-functions`).
+- `urdr-xq-plan`, `urdr-xq-exec`: declared functions (with recursion limited by `DynamicContext::max_call_depth`, `urdr:LIMT0002`), inline functions that close over local variables, named function references, dynamic calls of functions, maps and arrays, and the higher-order built-ins `for-each`, `filter`, `fold-left`, `fold-right`, `for-each-pair`, `sort`, `apply`, `function-lookup`, `function-name` and `function-arity` (P1-03, P1-05).
+- `urdr-xq-functions`: `fn:QName`.
+- `urdr-xq-exec`: `order by` and `fn:sort` report keys that cannot all be compared as `XPTY0004` instead of panicking.
+- `urdr-xq-plan`, `urdr-xq-exec`: function items for constructor functions (`xs:int#1`) and for focus functions (`name#0`, `last#0`), by reference and through `fn:function-lookup` (P1-03).
+- `urdr-xq-functions`, `urdr-xq-plan`, `urdr-xq-exec`: call built-in functions: boolean, sequence, aggregate, string, regular-expression, numeric, `math` and node-name functions, `fn:deep-equal`, `fn:position` and `fn:last`, constructor functions such as `xs:integer(...)`, and the arrow operator with a static function name (P1-05).
+- `urdr-xq-functions`, `urdr-xq-exec`: `fn:json-to-xml` and `fn:xml-to-json`; the QT3 runner ignores whitespace around an `assert-xml` fragment (P1-03, P1-05).
+- `urdr-xq-plan`, `urdr-xq-exec`, `urdr-xq-functions`: map and array constructors, `?` lookups, and the `map:` and `array:` functions (P1-03, P1-05).
+- `urdr-xq-functions`, `urdr-xq-exec`: `fn:parse-json` with all its options, including a `fallback` function (P1-03, P1-05).
+- `urdr-xq-plan`, `urdr-xq-exec`: partial function application with `?` placeholders in static, dynamic and arrow calls (P1-03).
+- `urdr-qt3-runner`: run the QT3 suite on the Urdr query engine instead of the stub processor, with result comparisons done independently of the engine; baseline XQ31 7.4%, XP31 6.0% (P1-03).
+- `urdr-qt3-runner`: read `assert-xml` expected results as text, not re-escaped markup.
+- `scripts`: send the QT3 pass rate per area of the suite (language, functions, operators, serialization, applications) to the chart notebook (P1-03).
+- `urdr-xq-exec`: collected values count against the query's memory limit, and `count`, `exists`, `empty`, `head` and `subsequence` stream their input, so a query over a huge sequence no longer exhausts memory.
+- `urdr-qt3-runner`: each test may hold 256 MB, the whole run has a 15-minute budget (`--budget`), and slow cases are named on stderr outside holdout runs.
+- `urdr-xq-exec`, `urdr-xq-plan`, `urdr-xq-functions`, `urdr-xml-parse`: text resources (`fn:unparsed-text`, `unparsed-text-lines`, `unparsed-text-available`, `json-doc`) through a new `AvailableDocuments::unparsed_text` hook, the static base URI (`lower_with_base`, `declare base-uri`, `static-base-uri`, `resolve-uri`), `fn:base-uri`, `document-uri`, `nilled`, `encode-for-uri`, `iri-to-uri` and `escape-html-uri`; RFC 3986 URI resolution in `urdr_xml_parse::uri`; the QT3 runner serves environment documents, collections and resources (P1-03, P1-05).
+- `urdr-xq-plan`, `urdr-xq-exec`: tumbling and sliding window clauses in FLWOR expressions (P1-03).
+- `urdr-collation`: code point, HTML ASCII case-insensitive and UCA collations
+  with URI parameters on ICU4X, including the Czech tailoring; sort keys that
+  order like their collation; accent- and case-folded keys for search indexes,
+  so `vesmir` matches `VESMÍR` (P1-06).
+- CI: a new `conflicts.yml` workflow labels open pull requests that conflict with `main` as `has conflicts` and comments once, so their authors know to merge the latest `main`; the label comes off when the conflicts are gone.
+- `urdr-engine`: database threads checkpoint between requests, after every 64 MB of log
+  and after 30 s idle, so old versions are collected while the server runs (P1-10).
+- `urdr-txn`: `Database::checkpoint_if_due` and `Database::log_since_checkpoint` (P1-10).
+- `urdr-engine`: `Session::compact_database` compacts a database on its
+  thread, between requests, so its files shrink to what the data needs;
+  an import of 16 MB of XML or more compacts at its end (decision `compaction-schedule`).
+- `urdr-server`: the `CompactDatabase` protocol request, `urdr compact DB`,
+  `\compact DB` in the shell, and `urdr import --compact` / `--no-compact`.
+- `urdr-txn`: `Database::compact_into` copies a database, packed and
+  without old versions, into fresh files that the next open swaps in,
+  crash-safely, so the data file really shrinks (decision 77).
+- `urdr-wal`: `Wal::file_names` and `Wal::remove_files` list and delete a
+  log's files.
+- `urdr-txn`: compacted records are stored settled, with a 1-byte header
+  instead of 17 bytes, and behave like any old commit (decision 78).
+- `urdr-nodestore`: stored documents are compressed chunk by chunk with
+  LZ4 when that makes them smaller; in the 10 MB dictionary they take
+  0.57 times the XML size instead of 1.23 (decision `chunk-compression`,
+  P1-10).
+- `urdr-bench`: `urdr-dictbench` reports the log bytes a load writes and where
+  the disk space goes (each index, the documents, page slack and old
+  versions, the log file), and the dictionary benchmark job sends lookup
+  latencies, load time, size on disk, log volume, memory and the size
+  breakdown to the chart notebook.
+- `urdr-bench`: add `urdr-dictbench`, the dictionary workload of `docs/benchmarks.md`
+  (bulk load with indexes, exact and prefix lemma lookups, undeclared path lookups),
+  run nightly at 100 MB and weekly at 1 GB (P1-12, P1-14).
+- `urdr-index`: `RangeIndex::first` returns the first nodes in index order, reading
+  only as much of the index as it needs (P1-14).
+- `urdr-txn`: `VTree::range_limit` reads the first records of a key range (P1-10).
+- `urdr-bufmgr`: the clock hand no longer gives up with "buffer pool exhausted" while it is
+  still writing dirty pages back that other tasks keep changing.
+- `urdr-fulltext`: analyzers for full-text search: words at Unicode
+  boundaries, folded like the value index, medieval Latin spelling rules,
+  stop words for Czech, Latin and English kept but marked, and the
+  analyzer chosen by the inherited `xml:lang` (decisions
+  `fulltext-stop-words` and `medieval-latin-rules`, FT-01).
+- `urdr-fulltext`: the full-text index: units picked by path, words that
+  break at every element except listed inline ones (TEI `hi`, `expan` and
+  similar by default), one reading of each TEI `choice`, positions for
+  phrases, prefix search, `AND`/`OR`/`NOT`, BM25 ranking and snippets, in
+  versioned B+trees updated with the documents (decisions
+  `fulltext-inline-elements`, `fulltext-default-inline` and
+  `fulltext-choice-readings`, FT-02).
+- `urdr-catalog`: declare, drop and list full-text indexes per collection;
+  they are kept up to date on every store and delete and rebuilt when the
+  analyzer or fold version changes (FT-02).
+- `urdr-fulltext`: pack each word's postings of many documents into shared
+  records before compacting, which takes the full-text index from 0.80× to
+  0.35× the XML in the dictionary benchmark; `urdr-catalog` gains
+  `pack_fulltext`, and the engine runs it before every compaction
+  (decision `fulltext-shared-records`, FT-02).
+- `urdr-fulltext`: postings name units by their number within the
+  document instead of their full label, a quarter less space for the
+  full-text index (0.80× the XML in the dictionary benchmark, from 1.07×);
+  existing indexes are rebuilt when the database opens (FT-02).
+- `urdr-txn`: collect garbage at every checkpoint: free undo pages no
+  snapshot in use can need and remove deleted records for good, so the
+  data file stops growing under updates (P1-10).
+- `urdr-txn`: snapshots are now registered while they live, so
+  `Snapshot` is `Clone` instead of `Copy`; drop it when a read ends
+  (P1-10).
+- `urdr-bufmgr`: page splits are logged as one `BTREE_SPLIT` record describing the cut,
+  with only the new page's bytes, and pages are cut near the end when keys arrive in
+  order, so they stay 90% full (decision 71).
+- `urdr-wal`: records leave out runs of 64 or more zero bytes (flag bit 0), mostly the
+  empty middle of page images. Together these cut the log of a 10 MB dictionary load
+  from 875 MB to 404 MB.
+- `urdr-index`: add the always-on path summary and path index, updated in
+  the same transaction as the data; name queries such as `//lemma` merge
+  the paths that end in the name (P1-14a).
+- `urdr-catalog`: keep the path index up to date when documents are
+  stored, replaced and deleted (P1-14a).
+- `urdr-nodestore`: return the stored document from `store_xml_doc` and
+  `store_events_doc`, and look up names by ID with `name_by_id` (P1-14a).
+- `urdr-index`: find values by their accent- and case-folded form, so
+  `vsemir` finds `všemír`; value lookups take a `KeyForm` (P1-14b).
+- `urdr-catalog`: rebuild the value index when it was built with another
+  fold version (P1-14b).
+- `urdr-index`: add the automatic path-value index with exact keys; every
+  element and attribute is indexed by its value, cut to 200 bytes, with
+  re-checks for longer values (P1-14b).
+- `urdr-catalog`: keep the value index up to date when documents are
+  stored, replaced and deleted, and skip it for collections that turn
+  indexing off (P1-14b).
+- `urdr-index`: add declared range indexes with typed and composite keys
+  computed by XQuery expressions through a pluggable `KeyEvaluator`
+  (P1-14c).
+- `urdr-catalog`: declare, build, drop and maintain range indexes per
+  collection in the same transaction as the documents (P1-14c).
+- `urdr-nodestore`: `NodeStore::read_partial` reads only the chunks holding the given
+  nodes' subtrees and ancestors, so a lookup no longer decodes a whole document
+  (P1-12, decision 61). `urdr-dictbench` reads its hits this way.
+- `urdr-engine`: database threads checkpoint after 256 MB of log instead of 64 MB, since
+  each checkpoint makes the next change to every page log a full image (decision 62).
+- `urdr-index`: the path index keeps one list of node labels per path and
+  document instead of one entry per node: 0.13 times the XML size instead
+  of 1.01 in the 10 MB dictionary, and a 30% faster load; an index of the
+  older layout is rebuilt when the catalog opens (decision `path-index-lists`, P1-14a).
+- `urdr-index`: the range index no longer keeps a second copy of each
+  entry to find a document's entries; it computes them again on removal,
+  checked against a per-document count and checksum, and reads the whole
+  index when they no longer match; an index of the older layout is rebuilt
+  when the catalog opens (decision `range-index-removal`, P1-14c).
+- `urdr-bufmgr`: a leaf whose keys arrive in order in its middle is split
+  where they arrive instead of in the middle, so pages behind each run stay
+  nearly full; a 10 MB dictionary load needs 12% fewer leaf pages (P0-18).
+- `urdr-storage-page`: `PageStore::trim` shortens the data file to the
+  pages in use, and compaction calls it on the copy, so a compacted
+  database keeps no room reserved ahead (P1-10).
+- `urdr-wal`: new databases use 16 MiB log segments instead of 64 MiB, so
+  the log takes 16 MiB at rest (P1-10).
+- `urdr-index`: the path-value index keeps one entry per node, keyed by the
+  folded value with the exact value beside it, and a small marker instead of
+  the text of elements that only wrap other elements, so it takes about half
+  the space. Existing indexes are rebuilt on open (decision 74).
+- `urdr-collation`: `fold_prefix` gives the folded key that every value
+  starting with an exact prefix begins with.
+- `urdr-index`: nodes of one document with the same path and folded value
+  share one value index entry, and document IDs in its keys take only
+  their significant bytes; an index of the older layout is rebuilt when
+  the catalog opens (decision `value-index-lists`, P1-14b).
+- `urdr-nodestore`: add ORDPATH labels with a byte-aligned, order-preserving
+  encoding (P1-11, slice 1).
+- `urdr-txn`: add snapshot-isolation transactions over undo pages and a
+  transaction status array, with group commit, rollback on abort and after
+  a crash, and a crash suite (P1-10, slice 1).
+- `urdr-storage-api`: add the undo and transaction status page types behind
+  the incompatible feature flag `INCOMPAT_MVCC_UNDO` (P1-10).
+- `urdr-nodestore`: store documents as chunks with a label directory, keep
+  declarations, entity references and CDATA exactly, and read documents
+  back as a `TreeSource` (P1-12, slice 1).
+- `urdr-catalog`: add transactional collections, XML documents and binary
+  resources (P1-13, slice 1).
+- `urdr-xml-validate`: run the W3C XML Schema test suite (`w3c/xsdtests`, about 41,700
+  cases) with a harness that applies the suite's version and status rules for an XSD 1.1
+  processor and reports results per test set; `scripts/fetch-xsdtests.sh` fetches it at a
+  pinned commit (SA-00, part 1). See `docs/testing/xsdtests.md`.
+- `urdr-xml-validate`: `xs:include` and `xs:import` through a
+  `SchemaResolver` the caller supplies (`xsd::load_with`), with chameleon
+  includes, cycles read once, and the XML namespace's attributes built in
+  (SA-01).
+- `urdr-qt3-runner`: environment schemas may include and import other
+  schema documents of the suite (SA-07).
+- `urdr-xml-validate`: read XSD schema documents into components with
+  `xsd::load`: element and attribute declarations, complex types with
+  model groups or simple content, built-in and list types, and
+  conditional inclusion; the W3C suite harness now runs it (SA-01, first
+  part, schema slice).
+- `urdr-xml-validate`: reject invalid schemas: schema documents are
+  checked against the schema for schema documents, content models for
+  Unique Particle Attribution and Element Declarations Consistent, and
+  names in other namespaces need an import; global components are built
+  in document order (SA-01).
+- `urdr-xml-validate`: user-defined simple types: restrictions with
+  every facet but `xs:assertion`, lists and unions, checked against their
+  base types when a schema loads and applied to values when a document
+  is validated; IDs and IDREFs inside lists and unions count (SA-02).
+- `urdr-xsd-types`: `restriction` module with the constraining facets and
+  XML Schema's equality and order of values (SA-02).
+- `urdr-xsd-regex`: `Regex::xsd` compiles patterns in XML Schema's own
+  dialect; the surrogate blocks match nothing instead of failing to
+  compile (SA-02).
+- `urdr-xdm`: atomic values can link to a schema-defined atomic type
+  (`AtomicValue::schema_type`, `SchemaTypeId`), a small number into a
+  process-wide list, so values stay 40 bytes (SA-02).
+- `urdr-xml-validate`: values validated against a user-defined atomic
+  type link to it; list items to the item type, union values to the
+  member type that accepted them (SA-02).
+- `urdr-xml-validate`: validate documents against an XSD schema with
+  `xsd::validate`, which gives a typed tree: type annotations, typed
+  values, `nilled`, `is-id` and `is-idrefs` per node; content models,
+  built-in and list values, attributes, `xsi:nil`, abstract types and
+  XSD 1.1 IDs (SA-03, first part, schema slice).
+- `urdr-xdm`: `TreeSource::typed_value` returns `None` for nodes without
+  a typed value, such as elements with element-only content (SA-04).
+- `urdr-xdm`: nodes have a type annotation, typed value, `nilled`, `is-id` and `is-idrefs`
+  (`TypeAnnotation`, `SchemaType`, new `TreeSource` methods with untyped defaults), so
+  validated trees can type their nodes (SA-04, part 1; decision `type-annotations`).
+- `urdr-xq-exec`, `urdr-xq-functions`: atomizing a node gives its typed
+  value, so queries over validated documents compute with the schema's
+  types (`FOTY0012` for element-only content); `fn:nilled`, `fn:id`,
+  `fn:element-with-id` and `fn:idref` read the properties validation
+  sets (SA-04, schema slice).
+- `urdr-qt3-runner`: environments with schemas load them and validate
+  their `strict` sources, so their tests run on typed documents (SA-07,
+  schema slice).
+- `urdr-xml-validate`: plan the schema awareness and validation track, packages SA-00 to
+  SA-14: XSD 1.1 with typed queries, RELAX NG, Schematron, DTD validation and static
+  typing (`docs/work-packages/schema.md`), with decisions `xsd-version`,
+  `schema-types-in-memory`, `schema-sources`, `schema-languages`, `static-typing`,
+  `validation-functions` and `schematron-xslt-parts`.
+- `docs`: user guide refresh for 21 Nov 2026: a backups and restore page,
+  the shell's `auto` output method, value index rebuilds and the deferred
+  value index for bulk imports, MySQL in the comparison, and the latest
+  disk size, p99 and QT3 numbers (decision `user-guide`).
+- CI: pull request labels add costly checks on demand (decision `ci-labels`): `ci: windows` runs the tests and crash simulations on Windows, `ci: bench` the benchmarks, `ci: fuzz` the fuzz targets, `ci: simulation` the 10,000-seed crash simulations, and `ci: everything` all of them. macOS stays release-only. A new `extras.yml` workflow runs them; `ci-labels.yml` creates the labels.
+- CI: pull requests run the QT3 report, TypeScript client and `cargo deny` jobs only when the change touches what they check (`scripts/ci-select.py`); the `ci: qt3`, `ci: typescript` and `ci: deny` labels force them, and pushes to `main` run everything. The test job builds the storage crates with light optimisation, about 30% faster.
+- Docs: automatic path index decision (24) and the MySQL comparison benchmark gate in `docs/benchmarks.md`.
+- Docs: Phase 1 work packages in `docs/work-packages/phase-1.md`, with the design decisions they rest on.
+- Architecture: round-trip fidelity and mixed-namespace invariants (21, 22); dictionary and TEI benchmark gate in `docs/benchmarks.md`.
+- Docs: full-text search and XSLT 3.0 tracks in `docs/work-packages/`, with their packages and pending decisions.
+- Test data: real dictionary and TEI fixtures in `testdata/fixtures/` for round-trip, mixed-namespace and benchmark tests; decision log entries 19 to 23.
+

@@ -1,2 +1,0 @@
-- `urdr-bench`: `urdr-dictbench` records the peak resident memory of the run (`peak_resident_mb`), and `scripts/chartbook.sh dictionary` sends it as `dict-peak-memory`, with the load split into import and compaction as `dict-load-parts` (P0-06).
-- `urdr-xml-validate`: the XSD test suite harness also writes `totals.json` to `URDR_XSDTESTS_REPORT`, and `scripts/chartbook.sh xsd` sends its pass rate and passed count as `xsd-pass-rate` and `xsd-passed` (SA-00).

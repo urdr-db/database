@@ -1,1 +1,0 @@
-- CI: the nightly benchmark job and the QT3 job on `main` also send their results to the maintainer's chart notebook (`scripts/chartbook.sh`). Sending is skipped without the `CHARTBOOK_TOKEN` secret and never fails CI. The `bench-results` branch and the CI artifacts stay the record (P0-06, P0-02).

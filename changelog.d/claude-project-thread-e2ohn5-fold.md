@@ -1,1 +1,0 @@
-- `urdr-compare`: Urdr now runs the accent- and case-insensitive exact and prefix lemma lookups with the `fold` collation; all three databases compare a lemma's whole value with the same folding (P1-33, P1-34).

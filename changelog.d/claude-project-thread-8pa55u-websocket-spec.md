@@ -1,1 +1,0 @@
-- `spec/protocol`: WebSocket on the same TLS port, chosen by ALPN; `GET /ratatoskr` with subprotocol `ratatoskr.v1`, one binary message per frame (P1-22, decision 60).

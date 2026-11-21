@@ -1,2 +1,0 @@
-- `urdr-engine`, `urdr-server`: `Session::explain` and `Execute.explain` return the plan a query would run with, including the indexes of its context document's collection, without running it (P1-22, decision 58).
-- `urdr-shell`: `\explain QUERY` prints the plan; `urdr-client` has `Client::explain` and `Query::explain`, and the TypeScript client `explain()` (P1-25, P1-24).
