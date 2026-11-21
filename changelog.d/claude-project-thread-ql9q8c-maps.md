@@ -1,0 +1,1 @@
+- `urdr-xdm`: maps of more than 32 entries are persistent tries, so `map:put` and `map:remove` on a large map that is still in use no longer copy the whole map (P1-05).
