@@ -8,6 +8,7 @@
 #   scripts/chartbook.sh qt3 <report-dir> [<holdout-dir>]
 #   scripts/chartbook.sh qt3-reference <report-dir>...  # from urdr-compare-qt3
 #   scripts/chartbook.sh compare <compare.json>        # from urdr-compare --out
+#   scripts/chartbook.sh xsd <report-dir>              # URDR_XSDTESTS_REPORT of the xsdtests harness
 #
 # Environment:
 #   CHARTBOOK_URL    base address, ending before /{identifier}
@@ -156,12 +157,20 @@ dictionary() {
   done
   chart dict-load-time "Dictionary bulk load, indexes included (target 3 min at 1 GB)" s \
     "$size" "$size" s "$(jq '.load_seconds * 10 | round / 10' "$results")"
+  # Where the load time goes: the import (documents and every index, kept
+  # up to date per document) and the compaction after it, one stacked bar.
+  chart dict-load-parts "Where the load time goes" s \
+    "import, $size" "import, $size" s "$(jq '.load_seconds * 10 | round / 10' "$results")"
+  chart dict-load-parts "Where the load time goes" s \
+    "compaction, $size" "compaction, $size" s "$(jq 'if .compact_seconds then .compact_seconds * 10 | round / 10 else null end' "$results")"
   chart dict-size-ratio "Database size on disk ÷ XML size (target 3×)" "× XML" \
     "$size" "$size" "× XML" "$(jq ".database_bytes / $xml * 100 | round / 100" "$results")"
   chart dict-log-ratio "Log written during the dictionary load ÷ XML size" "× XML" \
     "$size" "$size" "× XML" "$(jq "if .log_written_bytes then .log_written_bytes / $xml * 100 | round / 100 else null end" "$results")"
   chart dict-memory "Resident memory after the dictionary benchmark (target 2 GB at 1 GB)" MB \
     "$size" "$size" MB "$(jq '.resident_mb | round' "$results")"
+  chart dict-peak-memory "Peak resident memory during the dictionary benchmark (target 2 GB at 1 GB)" MB \
+    "$size" "$size" MB "$(jq 'if .peak_resident_mb then .peak_resident_mb | round else null end' "$results")"
   n="$(jq '.parts // [] | length' "$results")"
   for ((i = 0; i < n; i++)); do
     part="$(jq -r ".parts[$i].name" "$results")"
@@ -289,6 +298,26 @@ qt3_reference() {
   done
 }
 
+# XSD test suite totals (totals.json from the xsdtests harness): pass rate
+# and passed count, one line each for schema tests and instance tests.
+xsd() {
+  local totals="$1/totals.json" kind label
+  if ! jq -e 'type == "object" and length > 0' "$totals" >/dev/null 2>&1; then
+    warn "no XSD totals in $totals"
+    return 0
+  fi
+  for kind in schema instance; do
+    jq -e --arg k "$kind" 'has($k)' "$totals" >/dev/null || continue
+    label="$kind tests"
+    chart xsd-pass-rate "XSD test suite pass rate over applicable tests" "%" \
+      "$label" "$label" "pass rate" \
+      "$(jq --arg k "$kind" '.[$k] | (.passed + .failed + .not_supported) as $a
+        | if $a == 0 then null else 100 * .passed / $a * 100 | round / 100 end' "$totals")"
+    chart xsd-passed "XSD tests passed" tests \
+      "$label" "$label" passed "$(jq --arg k "$kind" '.[$k].passed' "$totals")"
+  done
+}
+
 # One line per database on each chart: load time, size ratio and the p99
 # of each lookup. A database that cannot answer a lookup sends no point.
 # MySQL, a different kind of database, is labelled as a relational
@@ -327,6 +356,7 @@ case "${1:-}" in
   qt3) shift; [ $# -ge 1 ] && qt3 "$@" || warn "usage: chartbook.sh qt3 <report-dir> [<holdout-dir>]" ;;
   qt3-reference) shift; [ $# -ge 1 ] && qt3_reference "$@" || warn "usage: chartbook.sh qt3-reference <report-dir>..." ;;
   compare) [ $# -eq 2 ] && compare "$2" || warn "usage: chartbook.sh compare <compare.json>" ;;
-  *) warn "usage: chartbook.sh bench|dictionary|qt3|qt3-reference|compare ..." ;;
+  xsd) [ $# -eq 2 ] && xsd "$2" || warn "usage: chartbook.sh xsd <report-dir>" ;;
+  *) warn "usage: chartbook.sh bench|dictionary|qt3|qt3-reference|compare|xsd ..." ;;
 esac
 exit 0

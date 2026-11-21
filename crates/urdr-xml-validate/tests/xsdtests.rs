@@ -10,8 +10,9 @@
 //! The processor is [`Urdr`]: it reads schemas (SA-01) and validates
 //! instances against them (SA-03).
 //!
-//! Set `URDR_XSDTESTS_REPORT` to a directory to also write `summary.md`
-//! and `results.tsv` (one line per case) there.
+//! Set `URDR_XSDTESTS_REPORT` to a directory to also write `summary.md`,
+//! `results.tsv` (one line per case) and `totals.json` (counts per kind)
+//! there.
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -556,6 +557,25 @@ fn summary(cases: &[&Case], outcomes: &[Outcome]) -> (String, BTreeMap<Kind, Cou
     (out, by_kind)
 }
 
+/// The counts per kind as JSON, for `scripts/chartbook.sh xsd`:
+/// `{"schema": {"passed": 1, "failed": 0, "not_supported": 2, "skipped": 3}, ...}`.
+fn totals_json(by_kind: &BTreeMap<Kind, Counts>) -> String {
+    let kinds: Vec<String> = by_kind
+        .iter()
+        .map(|(kind, c)| {
+            format!(
+                "  \"{}\": {{\"passed\": {}, \"failed\": {}, \"not_supported\": {}, \"skipped\": {}}}",
+                kind.label(),
+                c.passed,
+                c.failed,
+                c.not_supported,
+                c.skipped
+            )
+        })
+        .collect();
+    format!("{{\n{}\n}}\n", kinds.join(",\n"))
+}
+
 fn tsv(cases: &[&Case], outcomes: &[Outcome]) -> String {
     let mut out = String::from("set\tgroup\ttest\tkind\tresult\tdetail\n");
     for (c, r) in cases.iter().zip(outcomes) {
@@ -595,6 +615,7 @@ fn xsd_test_suite() {
         std::fs::create_dir_all(&out).unwrap();
         std::fs::write(out.join("summary.md"), &report).unwrap();
         std::fs::write(out.join("results.tsv"), tsv(&cases, &outcomes)).unwrap();
+        std::fs::write(out.join("totals.json"), totals_json(&by_kind)).unwrap();
     }
 
     // The harness must see the whole suite: a pinned commit with far fewer
@@ -648,5 +669,24 @@ fn verdicts_are_graded_against_the_expected_outcome() {
     assert_eq!(
         grade(&Expected::Skip(Skip::Disputed), Verdict::Valid),
         Outcome::Skipped(Skip::Disputed)
+    );
+}
+
+#[test]
+fn totals_are_written_per_kind() {
+    let mut by_kind = BTreeMap::new();
+    by_kind.insert(
+        Kind::Schema,
+        Counts {
+            passed: 3,
+            failed: 1,
+            not_supported: 2,
+            skipped: 4,
+        },
+    );
+    by_kind.insert(Kind::Instance, Counts::default());
+    assert_eq!(
+        totals_json(&by_kind),
+        "{\n  \"schema\": {\"passed\": 3, \"failed\": 1, \"not_supported\": 2, \"skipped\": 4},\n  \"instance\": {\"passed\": 0, \"failed\": 0, \"not_supported\": 0, \"skipped\": 0}\n}\n"
     );
 }
