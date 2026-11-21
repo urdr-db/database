@@ -37,6 +37,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`output-precedence`](output-precedence.md) | 2026-11-21 | Server results follow the query's output declarations unless the request sets a method or parameter explicitly |
 | [`own-privileges`](own-privileges.md) | 2026-11-21 | Any user may read their own roles and grants with `ShowPrivileges`, so clients offer only what they may do |
 | [`page-cache-size`](page-cache-size.md) | 2026-11-20 | Each database caches up to 1 GiB of pages by default, configurable per server |
+| [`parallel-builds`](parallel-builds.md) | 2026-11-21 | Bulk loads and index builds may use several CPU cores: helper threads do work that needs no storage, and the database thread applies their results in document order, so what is stored is the same |
 | [`partial-reads`](partial-reads.md) | 2026-11-20 | Documents read only for index hits are read in part when the query, with the functions it declares, provably looks only inside the hits |
 | [`path-index-lists`](path-index-lists.md) | 2026-11-20 | Path index entries are lists per path and document |
 | [`qt3-references`](qt3-references.md) | 2026-11-21 | BaseX and eXist-db run QT3 weekly through Urdr's runner and grader, charted per area next to Urdr |
