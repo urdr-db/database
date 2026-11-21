@@ -43,6 +43,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`parallel-builds`](parallel-builds.md) | 2026-11-21 | Bulk loads and index builds may use several CPU cores: helper threads do work that needs no storage, and the database thread applies their results in document order, so what is stored is the same |
 | [`partial-reads`](partial-reads.md) | 2026-11-20 | Documents read only for index hits are read in part when the query, with the functions it declares, provably looks only inside the hits |
 | [`path-index-lists`](path-index-lists.md) | 2026-11-20 | Path index entries are lists per path and document |
+| [`prefix-early-stop`](prefix-early-stop.md) | 2026-11-21 | Top-N prefix lookups stop reading the value index once nothing later can come first; values that would break that are filed apart (entry layout 4) |
 | [`qt3-references`](qt3-references.md) | 2026-11-21 | BaseX and eXist-db run QT3 weekly through Urdr's runner and grader, charted per area next to Urdr |
 | [`range-index-removal`](range-index-removal.md) | 2026-11-20 | Range index entries are found again by recomputing, checked by a count and checksum |
 | [`schema-languages`](schema-languages.md) | 2026-11-21 | The schema track covers XSD 1.1, RELAX NG, Schematron and DTD validation, behind one validation entry point |
