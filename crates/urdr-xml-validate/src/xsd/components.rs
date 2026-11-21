@@ -71,6 +71,9 @@ pub enum SimpleType {
 /// A complex type definition.
 #[derive(Debug)]
 pub struct ComplexType {
+    /// Whether the type is abstract: no element may have it as its type
+    /// (only types derived from it, through `xsi:type`).
+    pub is_abstract: bool,
     /// What the element's children may be.
     pub content: Content,
     /// The attributes the type declares.

@@ -102,7 +102,10 @@ fn parsed_trees_are_untyped() {
     let a = doc.children().next().unwrap();
     assert_eq!(a.type_annotation(), Some(TypeAnnotation::Untyped));
     assert_eq!(a.nilled(), Some(false));
-    assert_eq!(a.typed_value(), vec![urdr_xdm::AtomicValue::untyped("t")]);
+    assert_eq!(
+        a.typed_value(),
+        Some(vec![urdr_xdm::AtomicValue::untyped("t")])
+    );
     let attrs: Vec<NodeHandle> = a.attributes().collect();
     let untyped_atomic = Some(TypeAnnotation::Atomic(AtomicType::UntypedAtomic));
     for attr in &attrs {
@@ -123,12 +126,12 @@ fn parsed_trees_are_untyped() {
     assert_eq!(kids[0].kind(), NodeKind::Comment);
     assert_eq!(
         kids[0].typed_value(),
-        vec![urdr_xdm::AtomicValue::string("c")]
+        Some(vec![urdr_xdm::AtomicValue::string("c")])
     );
     assert_eq!(kids[0].type_annotation(), None);
     assert_eq!(
         kids[1].typed_value(),
-        vec![urdr_xdm::AtomicValue::string("d")]
+        Some(vec![urdr_xdm::AtomicValue::string("d")])
     );
     assert_eq!(kids[2].type_annotation(), untyped_atomic);
     assert!(!kids[3].is_id());

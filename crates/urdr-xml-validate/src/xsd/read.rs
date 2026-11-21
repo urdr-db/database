@@ -252,9 +252,16 @@ fn to_qname(name: &Name) -> QName {
 
 /// Attributes on schema elements whose meaning this version does not
 /// apply yet; a schema using them is reported unsupported.
-const UNSUPPORTED_ATTRIBUTES: &[&str] = &["default", "fixed", "substitutionGroup"];
+const UNSUPPORTED_ATTRIBUTES: &[&str] =
+    &["default", "fixed", "substitutionGroup", "targetNamespace"];
 
 fn check_supported_attributes(node: &NodeHandle) -> R<()> {
+    if boolean(node, "abstract")? {
+        return Err(unsupported(format!(
+            "abstract xs:{} is not supported yet",
+            local_name(node)
+        )));
+    }
     for name in UNSUPPORTED_ATTRIBUTES {
         if attr(node, name).is_some() {
             return Err(unsupported(format!(
@@ -536,6 +543,7 @@ impl Reader {
     ) -> R<TypeRef> {
         let children: Vec<NodeHandle> = content(node).collect();
         let mixed = boolean(node, "mixed")?;
+        let is_abstract = boolean(node, "abstract")?;
         let simple_content = children.iter().find(|c| is_xs(c, "simpleContent"));
         // The base type and how the content is given.
         let (base, derivation) = match simple_content {
@@ -573,6 +581,7 @@ impl Reader {
         let id = self.schema.add_type(
             info,
             TypeKind::Complex(ComplexType {
+                is_abstract,
                 content: Content::Empty,
                 attributes: Vec::new(),
             }),
@@ -656,6 +665,7 @@ impl Reader {
             }
         }
         self.schema.types[id.0].kind = TypeKind::Complex(ComplexType {
+            is_abstract,
             content: content_type,
             attributes,
         });
