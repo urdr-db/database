@@ -650,12 +650,13 @@ pub(crate) async fn read(
         let only = (ids.len() == 1)
             .then(|| ids.iter().next().copied())
             .flatten();
-        // The value index holds values only of collections that keep it.
+        // The value index holds values only of collections that keep it,
+        // and not while a bulk import defers it.
         let value_ok = value_index_current
             && docs.iter().all(|p| {
                 p.rsplit_once('/')
                     .and_then(|(c, _)| all.get(c))
-                    .is_some_and(|c| c.settings.path_index)
+                    .is_some_and(|c| c.has_value_index())
             });
         let mut hits: BTreeMap<u64, BTreeSet<OrdPath>> = BTreeMap::new();
         match scan.value.as_ref().filter(|_| value_ok) {

@@ -33,7 +33,8 @@ use urdr_txn::{Database, Rebuild, Snapshot, Txn, VTree, prefix_end};
 use urdr_xdm::{NodeKey, NodeKind, TreeSource};
 
 use crate::path::{
-    LIST_BYTES, PathId, PathIndex, Posting, Result, Step, corrupt, put_label, put_varint, varint,
+    IndexError, LIST_BYTES, PathId, PathIndex, Posting, Result, Step, corrupt, put_label,
+    put_varint, varint,
 };
 use crate::sort::Sorter;
 
@@ -490,7 +491,7 @@ impl<F: Fs + Clone> ValueIndex<F> {
             db: self.db.clone(),
             entries: self.entries,
             rebuild,
-            sorter,
+            sorter: Some(sorter),
         })
     }
 
@@ -664,6 +665,10 @@ impl<F: Fs + Clone> ValueIndex<F> {
     }
 }
 
+fn finished() -> IndexError {
+    corrupt("value index rebuild already finished")
+}
+
 /// The document of an entry key.
 fn doc_of(k: &[u8]) -> Result<u64> {
     match k.get(4) {
@@ -677,13 +682,14 @@ fn doc_of(k: &[u8]) -> Result<u64> {
 const OLD_BATCH: usize = 1024;
 
 /// A rebuild of the value index in progress, from
-/// [`ValueIndex::rebuild`]. Dropping it unfinished leaves the index as it
-/// was.
+/// [`ValueIndex::rebuild`]. Transactions are held off until it is
+/// dropped. Dropping it unfinished leaves the index as it was.
 pub struct ValueRebuild<F: Fs + Clone> {
     db: Database<F>,
     entries: VTree,
     rebuild: Rebuild<F>,
-    sorter: Sorter<F>,
+    /// `None` once finished.
+    sorter: Option<Sorter<F>>,
 }
 
 impl<F: Fs + Clone> fmt::Debug for ValueRebuild<F> {
@@ -704,19 +710,21 @@ impl<F: Fs + Clone> ValueRebuild<F> {
     /// # Errors
     /// Storage errors, including those of the run files.
     pub async fn add(&mut self, paths: &PathIndex<F>, doc: &StoredDocument) -> Result<()> {
+        let sorter = self.sorter.as_mut().ok_or_else(finished)?;
         for (k, v) in entries_of(paths, doc).await? {
-            self.sorter.push(&k, &v).await?;
+            sorter.push(&k, &v).await?;
         }
         Ok(())
     }
 
     /// Replaces every entry by those added, and returns when the new
-    /// index is durable.
+    /// index is durable. Transactions stay held off until the
+    /// `ValueRebuild` is dropped, as for [`Rebuild::finish`].
     ///
     /// # Errors
-    /// A document added twice, or storage errors. The index keeps its
-    /// old entries unless the swap itself was logged.
-    pub async fn finish(self) -> Result<()> {
+    /// A document added twice, a second call, or storage errors. The
+    /// index keeps its old entries unless the swap itself was logged.
+    pub async fn finish(&mut self) -> Result<()> {
         self.swap(None).await
     }
 
@@ -727,22 +735,18 @@ impl<F: Fs + Clone> ValueRebuild<F> {
     /// # Errors
     /// A document both kept and added, or one added twice; storage
     /// errors.
-    pub async fn finish_keeping(self, keep: impl Fn(u64) -> bool) -> Result<()> {
+    pub async fn finish_keeping(&mut self, keep: impl Fn(u64) -> bool) -> Result<()> {
         self.swap(Some(&keep)).await
     }
 
-    async fn swap(self, keep: Option<&dyn Fn(u64) -> bool>) -> Result<()> {
-        let Self {
-            db,
-            entries,
-            mut rebuild,
-            sorter,
-        } = self;
+    async fn swap(&mut self, keep: Option<&dyn Fn(u64) -> bool>) -> Result<()> {
+        let sorter = self.sorter.take().ok_or_else(finished)?;
+        let rebuild = &mut self.rebuild;
         let mut added = sorter.finish().await?;
         let merged = async {
             let mut old = OldEntries {
-                db: &db,
-                entries,
+                db: &self.db,
+                entries: self.entries,
                 snapshot: rebuild.snapshot().clone(),
                 batch: Vec::new().into_iter(),
                 from: Some(Vec::new()),
