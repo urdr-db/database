@@ -25,6 +25,18 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   but `xs:assertion`, lists and unions, `final` and `finalDefault`;
 - named and anonymous complex types with `xs:sequence`, `xs:choice` and
   `xs:all` (nested), `mixed`, and simple content extending a simple type;
+- named model groups (`xs:group`) and attribute groups
+  (`xs:attributeGroup`), and references to them. A group may hold an
+  element whose type refers to the group again, but not a reference to
+  itself (`mg-props-correct.2`); an all group may only be a whole content
+  model or be added to another all group (`cos-all-limited`). Attribute
+  groups may refer to each other in a circle: as XSD 1.1 says, a type
+  gets the union of their attributes, once each. Two different
+  declarations of one attribute name in a type are an error
+  (`ct-props-correct.4`, `ag-props-correct.2`);
+- `defaultAttributes` on `xs:schema`: every complex type of that document
+  gets the attribute group it names, unless it says
+  `defaultAttributesApply="false"`;
 - the built-in types, including the list types `xs:NMTOKENS`,
   `xs:IDREFS` and `xs:ENTITIES`;
 - several schema documents with the same or different target namespaces,
@@ -49,7 +61,7 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   `vc:facetUnavailable`), as an XSD 1.1 processor.
 
 Abstract complex types are read too. Everything else (`xs:assertion`,
-restrictions of `xs:NOTATION`, `xs:redefine` and `xs:override`, model groups and attribute groups,
+restrictions of `xs:NOTATION`, `xs:redefine` and `xs:override`,
 wildcards, `xs:complexContent`, default and fixed values, substitution
 groups, abstract elements, `targetNamespace` on local declarations,
 assertions, identity constraints and the rest) gives `SchemaErrorKind::Unsupported`, never a schema that
@@ -64,7 +76,7 @@ values of their types (names, IDs unique in the document, occurrence
 counts, `form`, `use`, booleans, derivation sets, `xml:lang`, the
 conditional inclusion attributes), and children in the order it gives;
 `xs:appinfo` and `xs:documentation` may hold anything. Each complex type's
-content model is checked for Element Declarations Consistent (one name,
+content model, and each named model group's, is checked for Element Declarations Consistent (one name,
 one type) and Unique Particle Attribution (no child can match two
 particles), the latter by exploring the model's automaton; models of more
 than 5,000 states are not checked for it yet. A QName in a namespace
