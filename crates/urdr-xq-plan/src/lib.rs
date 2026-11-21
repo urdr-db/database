@@ -60,7 +60,7 @@ pub use index::{
     DocumentCall, IndexPath, IndexStep, ScanRef, ValueKey, ValueTest, document_calls, index_scans,
     use_path_index,
 };
-pub use lower::{lower, lower_in, lower_with_base};
+pub use lower::{LowerOptions, lower, lower_in, lower_with, lower_with_base};
 pub use range::{
     KeyKind, RangeBound, RangeField, RangeIndexSpec, RangeScanRef, operand_fits, range_scans,
     same_expression, use_range_indexes,

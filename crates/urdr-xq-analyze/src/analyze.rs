@@ -410,8 +410,10 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
         Ok(())
     }
 
-    fn known_collation(&self, uri: &str) -> bool {
-        let resolved = self.resolve_uri(uri);
+    /// The collation `uri` names, as an absolute URI: `uri` itself, or
+    /// `uri` resolved against the static base URI. `None` if neither is a
+    /// collation the processor knows.
+    fn known_collation(&self, uri: &str) -> Option<String> {
         let check = |u: &str| {
             BUILTIN_COLLATIONS.contains(&u)
                 || u == UCA_COLLATION
@@ -419,7 +421,11 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                     .is_some_and(|rest| rest.starts_with('?'))
                 || self.ctx().collations.iter().any(|c| c == u)
         };
-        check(uri) || check(&resolved)
+        if check(uri) {
+            return Some(uri.to_owned());
+        }
+        let resolved = self.resolve_uri(uri);
+        check(&resolved).then_some(resolved)
     }
 
     /// Resolves a relative URI against the static base URI.
@@ -466,8 +472,11 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                 }
                 PrologDecl::DefaultCollation { uri, span } => {
                     once("default collation", "XQST0038", *span)?;
-                    if !self.known_collation(uri) {
-                        return err("XQST0038", *span, format!("unknown collation '{uri}'"));
+                    match self.known_collation(uri) {
+                        Some(absolute) => *uri = absolute,
+                        None => {
+                            return err("XQST0038", *span, format!("unknown collation '{uri}'"));
+                        }
                     }
                 }
                 PrologDecl::Construction { span, .. } => {
@@ -991,11 +1000,15 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
         Ok(n)
     }
 
-    fn collation(&self, uri: &str, span: Span) -> R {
-        if self.known_collation(uri) {
-            Ok(())
-        } else {
-            err("XQST0076", span, format!("unknown collation '{uri}'"))
+    /// Checks the collation of an `order by` or `group by` spec, and
+    /// makes a relative URI absolute.
+    fn collation(&self, uri: &mut String, span: Span) -> R {
+        match self.known_collation(uri) {
+            Some(absolute) => {
+                *uri = absolute;
+                Ok(())
+            }
+            None => err("XQST0076", span, format!("unknown collation '{uri}'")),
         }
     }
 
@@ -1360,7 +1373,7 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                         if let Some(t) = &mut s.ty {
                             self.sequence_type(t)?;
                         }
-                        if let Some(c) = &s.collation {
+                        if let Some(c) = &mut s.collation {
                             self.collation(c, s.var.span)?;
                         }
                         match &mut s.expr {
@@ -1388,7 +1401,7 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                 Clause::OrderBy { specs, .. } => {
                     for s in specs {
                         self.expr(&mut s.expr)?;
-                        if let Some(c) = &s.collation {
+                        if let Some(c) = &mut s.collation {
                             self.collation(c, s.expr.span)?;
                         }
                     }

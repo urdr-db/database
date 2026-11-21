@@ -32,7 +32,7 @@ use urdr_xq_analyze::{
     output_declarations,
 };
 use urdr_xq_exec::{DynamicContext, DynamicError, Interrupt, VarName, evaluate_to_sequence};
-use urdr_xq_plan::{Op, lower_with_base};
+use urdr_xq_plan::{LowerOptions, Op, lower_with};
 use urdr_xq_syntax::{Language, Version};
 
 use crate::catalog::{Assertion, Environment, Expected};
@@ -224,7 +224,15 @@ impl UrdrProcessor {
             ));
         }
         Ok((
-            lower_with_base(&module, &namespaces, base_uri).map_err(plan_error)?,
+            lower_with(
+                &module,
+                &LowerOptions {
+                    namespaces: &namespaces,
+                    base_uri,
+                    default_collation: static_context.default_collation.as_deref(),
+                },
+            )
+            .map_err(plan_error)?,
             outputs,
         ))
     }
@@ -365,6 +373,9 @@ impl UrdrProcessor {
         }
         sc.collations
             .extend(env.collations.iter().map(|c| c.uri.clone()));
+        if let Some(c) = env.collations.iter().find(|c| c.default) {
+            sc.default_collation = Some(c.uri.clone());
+        }
         for f in &env.decimal_formats {
             // A prefix may be declared on the decimal-format element itself.
             let mut namespaces = self.namespaces.clone();

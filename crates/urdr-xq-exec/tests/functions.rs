@@ -162,3 +162,109 @@ fn id_and_idref_read_the_dtd() {
     );
     assert_eq!(error("id('a', <e id='a'/>)"), "err:FODC0001");
 }
+
+const UCA_PRIMARY: &str = "http://www.w3.org/2013/collation/UCA?lang=en;strength=primary";
+
+#[test]
+fn substrings_under_a_uca_collation() {
+    let q = |f: &str| eval(&format!("{f}, '{UCA_PRIMARY}')"));
+    assert_eq!(q("contains('Le Café', 'CAFE'"), "true");
+    assert_eq!(q("starts-with('Éclair', 'ecl'"), "true");
+    assert_eq!(q("ends-with('naïve', 'IVE'"), "true");
+    assert_eq!(q("substring-before('xx Ab yy', 'ab'"), "xx ");
+    assert_eq!(q("substring-after('xx Ab yy', 'ab'"), " yy");
+    assert_eq!(q("substring-after('abc', 'zz'"), "");
+}
+
+#[test]
+fn deep_equal_and_collation_keys_follow_the_collation() {
+    assert_eq!(
+        eval(&format!(
+            "deep-equal(('A', <a>B</a>), ('a', <a>b</a>), '{UCA_PRIMARY}'), deep-equal('A', 'a')"
+        )),
+        "true false"
+    );
+    assert_eq!(
+        eval(&format!(
+            "collation-key('A', '{UCA_PRIMARY}') eq collation-key('a', '{UCA_PRIMARY}'), collation-key('A') eq collation-key('a')"
+        )),
+        "true false"
+    );
+}
+
+#[test]
+fn relative_collation_uris_resolve_against_the_base_uri() {
+    assert_eq!(
+        eval(
+            "declare base-uri 'http://www.w3.org/2005/xpath-functions/'; \
+             declare default collation 'collation/codepoint'; \
+             default-collation(), compare('a', 'b', 'collation/codepoint')"
+        ),
+        "http://www.w3.org/2005/xpath-functions/collation/codepoint -1"
+    );
+}
+
+#[test]
+fn normalize_unicode() {
+    assert_eq!(
+        eval(
+            "string-to-codepoints(normalize-unicode('A&#x30A;')), \
+             string-to-codepoints(normalize-unicode('&#xC5;', ' nfd ')), \
+             normalize-unicode('&#xFB01;', 'NFKC'), \
+             normalize-unicode((), 'NFC') eq ''"
+        ),
+        "197 65 778 fi true"
+    );
+    assert_eq!(error("normalize-unicode('a', 'ZZZ')"), "err:FOCH0003");
+}
+
+#[test]
+fn analyze_string_nests_groups() {
+    assert_eq!(
+        eval("serialize(analyze-string('2026-11-21', '(\\d+)-((\\d)\\d)'))"),
+        "<analyze-string-result xmlns=\"http://www.w3.org/2005/xpath-functions\">\
+         <match><group nr=\"1\">2026</group>-<group nr=\"2\"><group nr=\"3\">1</group>1</group></match>\
+         <non-match>-21</non-match></analyze-string-result>"
+    );
+    assert_eq!(eval("count(analyze-string('', 'a')/*)"), "0");
+    assert_eq!(error("analyze-string('abc', 'x*')"), "err:FORX0003");
+}
+
+#[test]
+fn parse_xml_and_fragments() {
+    assert_eq!(eval("parse-xml('<a><b/></a>')/a/b ! name()"), "b");
+    assert_eq!(error("parse-xml('<a>')"), "err:FODC0006");
+    assert_eq!(
+        eval(
+            "let $d := parse-xml-fragment('<?xml version=\"1.0\" encoding=\"utf-8\"?>x<a/>y') return (count($d/node()), string($d))"
+        ),
+        "3 xy"
+    );
+    assert_eq!(
+        error("parse-xml-fragment('<?xml version=\"1.0\"?><a/>')"),
+        "err:FODC0006"
+    );
+    // External entities are never loaded: the reference is skipped.
+    assert_eq!(
+        eval(
+            "parse-xml('<!DOCTYPE a [<!ENTITY e SYSTEM \"/etc/passwd\">]><a>&amp;e;</a>')/a/string()"
+        ),
+        ""
+    );
+}
+
+#[test]
+fn random_number_generator_is_deterministic() {
+    assert_eq!(
+        eval(
+            "let $r := random-number-generator(42) \
+             return ($r?number eq random-number-generator(42)?number, \
+                     $r?number ge 0 and $r?number lt 1, \
+                     $r?next()?number ne $r?number, \
+                     sort($r?permute(1 to 10)) = 1 to 10, \
+                     count($r?permute(1 to 10)), \
+                     random-number-generator()?number eq random-number-generator()?number)"
+        ),
+        "true true true true 10 true"
+    );
+}

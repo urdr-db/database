@@ -26,6 +26,9 @@ pub struct StaticContext {
     pub base_uri: Option<String>,
     /// Collation URIs the host provides besides the built-in ones.
     pub collations: Vec<String>,
+    /// The default collation, as an absolute URI; `None` for the codepoint
+    /// collation. A query's `declare default collation` replaces it.
+    pub default_collation: Option<String>,
     /// Named decimal formats the host provides.
     pub decimal_formats: Vec<ExpandedName>,
 }
@@ -71,6 +74,7 @@ impl StaticContext {
             variables: Vec::new(),
             base_uri: None,
             collations: Vec::new(),
+            default_collation: None,
             decimal_formats: Vec::new(),
         }
     }

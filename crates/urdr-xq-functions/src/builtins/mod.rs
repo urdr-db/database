@@ -10,6 +10,7 @@
 //! evaluator itself. A function that is not implemented yet raises
 //! `urdr:NIMP0001`.
 
+mod analyze;
 mod arrays;
 mod datetime;
 mod deep_equal;
@@ -26,6 +27,7 @@ pub use json_xml::{FN_NAMESPACE, json_to_xml, xml_to_json};
 mod maps;
 mod nodes;
 mod numeric;
+mod parse;
 mod picture;
 mod sequences;
 mod serialize;
@@ -45,7 +47,7 @@ use urdr_collation::Collation;
 use crate::signatures::{BuiltinFunction, Namespace};
 
 pub use datetime::datetime_from_unix_nanos;
-pub use deep_equal::deep_equal;
+pub use deep_equal::{deep_equal, deep_equal_with};
 pub use sequences::subsequence_bounds;
 
 /// The parts of the dynamic context that built-in functions read.
@@ -174,8 +176,8 @@ fn fn_namespace(local: &str, args: &[Sequence], cx: &dyn Context) -> Option<XdmR
         "false" => Ok(boolean(false)),
         "not" => ebv(&args[0]).map(|b| boolean(!b)),
         "boolean" => ebv(&args[0]).map(boolean),
-        "deep-equal" => codepoint_only(args.get(2), cx, "deep-equal")
-            .and_then(|()| deep_equal(&args[0], &args[1], tz))
+        "deep-equal" => collation(args.get(2), cx)
+            .and_then(|c| deep_equal_with(&args[0], &args[1], tz, &c))
             .map(boolean),
         "default-collation" if args.is_empty() => Ok(Sequence::one(AtomicValue::string(
             cx.default_collation().uri(),
@@ -198,12 +200,14 @@ fn fn_namespace(local: &str, args: &[Sequence], cx: &dyn Context) -> Option<XdmR
         "environment-variable" => required_string(&args[0])
             .map(|n| opt(cx.environment_variable(&n).map(AtomicValue::string))),
         "trace" => trace(args, cx),
+        "analyze-string" => analyze::analyze_string(args),
         _ if args.is_empty() => return None,
         _ => {
             return sequences::call(local, args, cx)
                 .or_else(|| strings::call(local, args, cx))
                 .or_else(|| numeric::call(local, args))
                 .or_else(|| tree::call(local, args))
+                .or_else(|| parse::call(local, args, cx))
                 .or_else(|| nodes::call(local, args))
                 .or_else(|| format_datetime::call(local, args))
                 .or_else(|| format_number::call(local, args))
@@ -394,7 +398,16 @@ pub(crate) fn collation(arg: Option<&Sequence>, cx: &dyn Context) -> XdmResult<C
         return Ok(cx.default_collation());
     };
     let uri = required_string(arg)?;
-    Collation::from_uri(&uri).map_err(|e| XdmError::new(e.code(), e.to_string()))
+    match Collation::from_uri(&uri) {
+        Ok(c) => Ok(c),
+        // A relative URI names a collation relative to the static base URI.
+        Err(e) => cx
+            .static_base_uri()
+            .and_then(|base| resolve_uri(&uri, &base).ok())
+            .filter(|resolved| *resolved != *uri)
+            .and_then(|resolved| Collation::from_uri(&resolved).ok())
+            .ok_or_else(|| XdmError::new(e.code(), e.to_string())),
+    }
 }
 
 /// Compares two atomic values as `eq`, `lt` and the other value
@@ -427,23 +440,6 @@ pub fn compare_with(
         C::Gt => o == Ordering::Greater,
         C::Ge => o != Ordering::Less,
     })
-}
-
-/// Like [`collation`], for functions that support only the codepoint
-/// collation so far: `urdr:NIMP0001` for any other.
-pub(crate) fn codepoint_only(arg: Option<&Sequence>, cx: &dyn Context, f: &str) -> XdmResult<()> {
-    let c = collation(arg, cx)?;
-    if c.is_codepoint() {
-        Ok(())
-    } else {
-        Err(XdmError::new(
-            "NIMP0001",
-            format!(
-                "fn:{f} with the collation {} is not implemented yet",
-                c.uri()
-            ),
-        ))
-    }
 }
 
 /// The string value of an item (`fn:string`).
