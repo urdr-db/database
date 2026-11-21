@@ -292,6 +292,26 @@ fn model(node: &NodeHandle, scope: Scope) -> Option<(Vec<&'static str>, Vec<Slot
                 Slot(&["assert"], 0, None),
             ];
         }
+        "unique" | "key" | "keyref" => {
+            attributes = if local(node) == "keyref" {
+                vec!["id", "name", "ref", "refer"]
+            } else {
+                vec!["id", "name", "ref"]
+            };
+            slots = if has(node, "ref") {
+                vec![ANNOTATION]
+            } else {
+                vec![
+                    ANNOTATION,
+                    Slot(&["selector"], 1, Some(1)),
+                    Slot(&["field"], 1, None),
+                ]
+            };
+        }
+        "selector" | "field" => {
+            attributes = vec!["id", "xpath", "xpathDefaultNamespace"];
+            slots = vec![ANNOTATION];
+        }
         "complexContent" => {
             attributes = vec!["id", "mixed"];
             slots = vec![ANNOTATION, Slot(&["restriction", "extension"], 1, Some(1))];
