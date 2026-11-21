@@ -18,6 +18,7 @@ use urdr_http_api::Api;
 use urdr_security::users::ADMIN_PASSWORD_ENV;
 use urdr_server::config::{self, Overrides, parse_size};
 use urdr_server::datadir::{self, InitOptions};
+use urdr_server::web::{Studio, Web};
 use urdr_server::{Limits, Server, Shared, tls};
 
 #[derive(Parser)]
@@ -44,6 +45,11 @@ enum Command {
         /// Host name for the self-signed certificate (repeatable).
         #[arg(long = "hostname", default_values_t = vec!["localhost".to_owned()])]
         hostnames: Vec<String>,
+        /// Do nothing, and succeed, if the data directory is already
+        /// initialized; for scripts and containers that run init on every
+        /// start.
+        #[arg(long)]
+        exists_ok: bool,
     },
     /// Run the server.
     Serve {
@@ -97,6 +103,16 @@ enum Command {
         /// +01:00, -05:00 or Z [default: Z, that is UTC].
         #[arg(long, value_name = "OFFSET", value_parser = urdr_engine::parse_timezone, allow_hyphen_values = true)]
         timezone: Option<i16>,
+        /// Serve Urðr Studio under /studio/ from this folder of a built
+        /// Studio (clients/studio/dist, or studio.zip of a release). Off by
+        /// default. The files are read once, at start.
+        #[arg(long, value_name = "DIR")]
+        studio: Option<PathBuf>,
+        /// An origin besides the server's own whose web pages may connect
+        /// over WebSocket, such as https://studio.example.org (repeatable).
+        /// By default only pages the server itself serves may.
+        #[arg(long = "allow-origin", value_name = "ORIGIN")]
+        allow_origins: Vec<String>,
     },
     /// Connect to a server and run queries and commands.
     ///
@@ -151,9 +167,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             data_dir,
             self_signed,
             hostnames,
+            exists_ok,
         } => {
+            if exists_ok && datadir::is_initialized(&data_dir) {
+                println!("{} is already initialized", data_dir.display());
+                return Ok(());
+            }
             let options = InitOptions {
-                admin_password: std::env::var(ADMIN_PASSWORD_ENV).ok(),
+                // Empty counts as unset, as a container passes it on.
+                admin_password: std::env::var(ADMIN_PASSWORD_ENV)
+                    .ok()
+                    .filter(|p| !p.is_empty()),
                 self_signed: self_signed.then_some(hostnames),
             };
             let report = datadir::init(&data_dir, &options)?;
@@ -186,6 +210,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             max_result_size,
             cache_size,
             timezone,
+            studio,
+            allow_origins,
         } => {
             let loaded = datadir::load(&data_dir)?;
             let settings = config::load(
@@ -202,8 +228,16 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     folders: allow_folders,
                     hosts: allow_hosts,
                     programs: allow_programs,
+                    studio,
+                    origins: allow_origins,
                 },
             )?;
+            let studio = settings
+                .studio
+                .as_deref()
+                .map(Studio::load)
+                .transpose()?
+                .map(std::sync::Arc::new);
             let tls = tls::server_config(&settings.cert, &settings.key)?;
             // What queries may reach outside the database (invariant 15).
             let sandbox = Sandbox::new(
@@ -246,6 +280,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 login_secret: loaded.login_secret,
                 limits,
                 http: Some(http),
+                web: Web {
+                    origins: settings.origins.clone(),
+                    studio,
+                },
             };
             // Queries run on the runtime's blocking threads. Their default
             // 2 MiB stack fits the deepest query the parser accepts only
@@ -265,6 +303,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("configuration: {}", file.display());
                 }
                 eprintln!("sandbox: {sandbox_summary}");
+                if let Some(dir) = &settings.studio {
+                    eprintln!("studio: {} served under /studio/", dir.display());
+                }
+                if !settings.origins.is_empty() {
+                    eprintln!(
+                        "web pages may also connect from: {}",
+                        settings.origins.join(", ")
+                    );
+                }
                 eprintln!(
                     "query limits: memory {}, results {}",
                     shown(max_query_memory),

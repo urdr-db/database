@@ -1,0 +1,37 @@
+# Urdr with Urðr Studio, reachable only from this machine (ST-05).
+#
+#   URDR_ADMIN_PASSWORD='a long passphrase' docker compose up -d
+#
+# then open https://localhost:7878/studio/ and log in as `admin`. The
+# server makes a self-signed certificate on first start; the browser
+# asks you to accept it once. Without URDR_ADMIN_PASSWORD the first start
+# makes a random password: `docker compose cp
+# init:/data/security/initial-admin-password .` copies it out.
+#
+# To open it to other machines, read docs/studio/running.md first.
+
+services:
+  # Sets up the data volume on the first start; does nothing later.
+  init:
+    image: ${URDR_IMAGE:-ghcr.io/silencesys/urdr:latest}
+    command: ["init", "--data-dir", "/data", "--self-signed", "--hostname", "localhost", "--exists-ok"]
+    environment:
+      URDR_ADMIN_PASSWORD: ${URDR_ADMIN_PASSWORD:-}
+    volumes:
+      - urdr-data:/data
+
+  urdr:
+    image: ${URDR_IMAGE:-ghcr.io/silencesys/urdr:latest}
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    # Published on the loopback address only: other machines cannot
+    # connect. TLS and login are always on.
+    ports:
+      - "127.0.0.1:7878:7878"
+    volumes:
+      - urdr-data:/data
+    restart: unless-stopped
+
+volumes:
+  urdr-data:

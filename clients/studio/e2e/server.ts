@@ -7,7 +7,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const PASSWORD = "studio test password";
+/** The port `vite preview` serves the built app on for the tests. */
+export const PREVIEW_PORT = 4174;
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
+const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 
 function binary(): string {
   const bin = process.env.URDR_BIN ?? join(repo, "target", "debug", process.platform === "win32" ? "urdr.exe" : "urdr");
@@ -21,7 +24,11 @@ export async function startServer(): Promise<{ port: number; dataDir: string; st
     env: { ...process.env, URDR_ADMIN_PASSWORD: PASSWORD },
     stdio: "pipe",
   });
-  const child = spawn(binary(), ["serve", "--data-dir", dataDir, "--listen", "127.0.0.1:0"], {
+  // The server serves the built app itself under /studio/, and also lets
+  // pages from `vite preview` connect.
+  const args = ["serve", "--data-dir", dataDir, "--listen", "127.0.0.1:0", "--studio", dist];
+  args.push("--allow-origin", `http://localhost:${PREVIEW_PORT}`);
+  const child = spawn(binary(), args, {
     stdio: ["ignore", "pipe", "inherit"],
   });
   const port = await new Promise<number>((resolve, reject) => {
