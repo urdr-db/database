@@ -9,26 +9,42 @@ name: Release
 # the Docker image (tested with the slice 1 scenario), the npm package of
 # the TypeScript client and a zip of the built Urðr Studio (ST-05), for
 # `urdr serve --studio DIR`. A pushed `v*` tag attaches them to a draft GitHub
-# release and pushes the image to GHCR; run on demand, it is a dry run that
-# keeps everything as workflow artifacts. A pushed `image-v*` tag is an
+# release and pushes the image to GHCR. A pushed `image-v*` tag is an
 # image-only release: it tests on Linux, builds the Linux binary and pushes
 # only the Docker image, with no macOS or Windows runners and no GitHub
-# release. Started by hand with `release` set to `image` or `full`, it does
-# the same from `main` and creates the tag itself once everything has passed.
-# See docs/releasing.md.
+# release. Started by hand from the Actions tab, it builds the parts that are
+# ticked (Docker image, Studio zip, binaries, npm package); with `publish`
+# ticked it also creates the tag `vVERSION` on the tested commit once
+# everything has passed and publishes those parts; without it, it is a dry
+# run that keeps them as workflow artifacts. See docs/releasing.md.
 
 on:
   push:
     tags: ["v*", "image-v*"]
   workflow_dispatch:
     inputs:
-      release:
-        description: "dry-run builds and tests only; image pushes the Docker image; full also makes a draft GitHub release"
-        type: choice
-        options: [dry-run, image, full]
-        default: dry-run
+      docker:
+        description: "Docker image (with Urðr Studio inside), pushed to GHCR"
+        type: boolean
+        default: true
+      studio:
+        description: "Urðr Studio zip, for running urdr without Docker"
+        type: boolean
+        default: false
+      binaries:
+        description: "urdr binaries for Linux, macOS and Windows (also tests on macOS and Windows)"
+        type: boolean
+        default: false
+      npm:
+        description: "npm package of the TypeScript client"
+        type: boolean
+        default: false
+      publish:
+        description: "Publish: tag the commit vVERSION and release the parts above. Leave off for a dry run."
+        type: boolean
+        default: false
       version:
-        description: "Version to release, such as 0.1.0. Must match Cargo.toml and package.json. Not needed for dry-run."
+        description: "Version to publish, such as 0.1.0. Must match Cargo.toml and package.json."
         type: string
         required: false
 
@@ -82,43 +98,57 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       publish: ${{ steps.version.outputs.publish }}
-      image-only: ${{ steps.version.outputs.image-only }}
+      docker: ${{ steps.version.outputs.docker }}
+      studio: ${{ steps.version.outputs.studio }}
+      binaries: ${{ steps.version.outputs.binaries }}
+      npm: ${{ steps.version.outputs.npm }}
+      attach: ${{ steps.version.outputs.attach }}
       test-os: ${{ steps.platforms.outputs.test-os }}
       targets: ${{ steps.platforms.outputs.targets }}
     steps:
       - uses: actions/checkout@v4
-      - name: Check the version against the crate and npm versions
+      - name: Check the version and choose the parts
         id: version
         env:
-          KIND: ${{ inputs.release }}
+          PUBLISH: ${{ inputs.publish }}
           INPUT_VERSION: ${{ inputs.version }}
+          DOCKER: ${{ inputs.docker }}
+          STUDIO: ${{ inputs.studio }}
+          BINARIES: ${{ inputs.binaries }}
+          NPM: ${{ inputs.npm }}
         run: |
           crate=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "urdr-server") | .version')
           npm=$(jq -r .version clients/typescript/package.json)
-          tag= publish=false image_only=false
+          tag= publish=false
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            # A pushed tag.
+            # A pushed tag: `v*` makes every part, `image-v*` only the image.
             tag=$GITHUB_REF_NAME
             publish=true
-            [[ "$tag" == image-v* ]] && image_only=true
-          elif [ "$KIND" = image ] || [ "$KIND" = full ]; then
-            # Started by hand: the workflow makes the tag itself.
+            DOCKER=true STUDIO=true BINARIES=true NPM=true
+            [[ "$tag" == image-v* ]] && STUDIO=false BINARIES=false NPM=false
+          elif [ "$PUBLISH" = true ]; then
+            # Started by hand: the release job makes the tag itself.
             if [ "$GITHUB_REF" != refs/heads/main ]; then
               echo "::error::releases are made from main, not $GITHUB_REF"
               exit 1
             fi
             if [ -z "$INPUT_VERSION" ]; then
-              echo "::error::give the version to release"
+              echo "::error::give the version to publish"
               exit 1
             fi
             tag=v$INPUT_VERSION
-            [ "$KIND" = image ] && tag=image-v$INPUT_VERSION && image_only=true
-            if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
-              echo "::error::tag $tag already exists"
-              exit 1
-            fi
+            for t in "$tag" "image-$tag"; do
+              if git ls-remote --exit-code --tags origin "refs/tags/$t" > /dev/null; then
+                echo "::error::tag $t already exists"
+                exit 1
+              fi
+            done
             publish=true
+          fi
+          if [[ "$DOCKER$STUDIO$BINARIES$NPM" != *true* ]]; then
+            echo "::error::tick at least one part to build"
+            exit 1
           fi
           if [ -n "$tag" ]; then
             version=${tag#image-}
@@ -132,20 +162,28 @@ jobs:
           else
             version="$crate-dev.${GITHUB_SHA::7}"
           fi
+          # Parts that go on a GitHub release rather than to GHCR.
+          attach=false
+          [[ "$STUDIO$BINARIES$NPM" == *true* ]] && attach=true
           {
             echo "version=$version"
             echo "tag=$tag"
             echo "publish=$publish"
-            echo "image-only=$image_only"
+            echo "docker=$DOCKER"
+            echo "studio=$STUDIO"
+            echo "binaries=$BINARIES"
+            echo "npm=$NPM"
+            echo "attach=$attach"
           } >> "$GITHUB_OUTPUT"
       - name: Choose platforms
         id: platforms
         env:
-          IMAGE_ONLY: ${{ steps.version.outputs.image-only }}
+          BINARIES: ${{ steps.version.outputs.binaries }}
         run: |
-          # The Docker image needs only the Linux binary.
+          # The Docker image needs only the Linux binary; macOS and Windows
+          # are built and tested only when the binaries are asked for.
           linux='{"target":"x86_64-unknown-linux-musl","os":"ubuntu-latest"}'
-          if [ "$IMAGE_ONLY" = true ]; then
+          if [ "$BINARIES" != true ]; then
             test_os='["ubuntu-latest"]'
             targets="[$linux]"
           else
@@ -167,6 +205,7 @@ jobs:
   binaries:
     name: Binary (${{ matrix.target }})
     needs: version
+    if: needs.version.outputs.binaries == 'true' || needs.version.outputs.docker == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -217,6 +256,7 @@ jobs:
   docker:
     name: Docker image
     needs: [version, binaries]
+    if: needs.version.outputs.docker == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -254,7 +294,7 @@ jobs:
   npm:
     name: npm package
     needs: version
-    if: needs.version.outputs.image-only != 'true'
+    if: needs.version.outputs.npm == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -280,7 +320,7 @@ jobs:
   studio:
     name: Urðr Studio
     needs: version
-    if: needs.version.outputs.image-only != 'true'
+    if: needs.version.outputs.studio == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -307,8 +347,8 @@ jobs:
 
   release:
     name: Release
-    # npm and studio are skipped for an image-only release; a skipped job
-    # would otherwise skip this one too.
+    # Parts that were not asked for are skipped jobs, which would otherwise
+    # skip this one too.
     if: >-
       needs.version.outputs.publish == 'true' && !cancelled() && !failure()
     needs: [version, test, binaries, docker, npm, studio]
@@ -320,7 +360,9 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       TAG: ${{ needs.version.outputs.tag }}
-      IMAGE_ONLY: ${{ needs.version.outputs.image-only }}
+      DOCKER: ${{ needs.version.outputs.docker }}
+      BINARIES: ${{ needs.version.outputs.binaries }}
+      ATTACH: ${{ needs.version.outputs.attach }}
     steps:
       # A release started by hand tags the tested commit only now, after
       # every check has passed, so a failed run leaves no tag behind. (A tag
@@ -333,19 +375,25 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/git/refs" \
             -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
       - uses: actions/download-artifact@v4
-        if: env.IMAGE_ONLY != 'true'
+        if: env.ATTACH == 'true'
         with:
           path: dist
           pattern: "{binary-*,npm-package,studio}"
           merge-multiple: true
       - uses: actions/download-artifact@v4
+        if: env.DOCKER == 'true'
         with:
           name: docker-image
       - name: Checksums
-        if: env.IMAGE_ONLY != 'true'
+        if: env.ATTACH == 'true'
         working-directory: dist
-        run: sha256sum * > SHA256SUMS && cat SHA256SUMS
+        run: |
+          # The Linux binary is built for the image even when the binaries
+          # were not asked for; attach it only when they were.
+          [ "$BINARIES" = true ] || rm -f urdr-*-x86_64-unknown-linux-musl.tar.gz
+          sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Push the image to GHCR
+        if: env.DOCKER == 'true'
         run: |
           image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
@@ -358,12 +406,16 @@ jobs:
             docker push "$image:latest"
           fi
       - name: Create the draft release
-        if: env.IMAGE_ONLY != 'true'
+        if: env.ATTACH == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           prerelease=()
           [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)
+          notes=()
+          [ "$DOCKER" = true ] && notes+=("Docker image, with Urðr Studio: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr:$VERSION\`.")
+          ls dist/urdr-client-*.tgz > /dev/null 2>&1 && notes+=("The npm package is attached; publish it with \`npm publish\` (docs/releasing.md).")
+          ls dist/urdr-studio-*.zip > /dev/null 2>&1 && notes+=("\`urdr-studio-$VERSION.zip\` is Urðr Studio for \`urdr serve --studio DIR\`.")
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
             --draft "${prerelease[@]}" --verify-tag --title "Urdr $VERSION" \
-            --notes "Docker image: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr:$VERSION\`. The npm package is attached; publish it with \`npm publish\` (docs/releasing.md). \`urdr-studio-$VERSION.zip\` is Urðr Studio for \`urdr serve --studio DIR\`; the image already has it."
+            --notes "${notes[*]}"
