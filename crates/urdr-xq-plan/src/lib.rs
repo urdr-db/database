@@ -445,6 +445,10 @@ pub enum OpKind {
         optional: bool,
         /// `castable as` rather than `cast as`.
         castable: bool,
+        /// A cast to a built-in list type (`xs:NMTOKENS`, `xs:IDREFS`,
+        /// `xs:ENTITIES`): `target` is its item type, and the result is
+        /// one value per whitespace-separated token.
+        list: bool,
         /// For a cast to `xs:QName` or `xs:NOTATION` of a value only known
         /// at run time, the statically known namespaces as `(prefix,
         /// uri)`, innermost last, which resolve its prefix; `None`
@@ -720,6 +724,32 @@ pub enum FunctionRef {
     Focused(&'static urdr_xq_functions::BuiltinFunction, usize),
     /// The constructor function `xs:T#1`.
     Constructor(AtomicType),
+    /// The constructor function of a built-in list type, by its item
+    /// type: `xs:NMTOKENS#1` is `ListConstructor(NmToken)`.
+    ListConstructor(AtomicType),
+}
+
+/// The built-in list type whose items are of type `item`
+/// (`xs:NMTOKEN` gives `NMTOKENS`), or `None`.
+#[must_use]
+pub fn list_type_name(item: AtomicType) -> Option<&'static str> {
+    match item {
+        AtomicType::NmToken => Some("NMTOKENS"),
+        AtomicType::IdRef => Some("IDREFS"),
+        AtomicType::Entity => Some("ENTITIES"),
+        _ => None,
+    }
+}
+
+/// The item type of the built-in list type `xs:{local}`, or `None`.
+#[must_use]
+pub fn list_item_type(local: &str) -> Option<AtomicType> {
+    match local {
+        "NMTOKENS" => Some(AtomicType::NmToken),
+        "IDREFS" => Some(AtomicType::IdRef),
+        "ENTITIES" => Some(AtomicType::Entity),
+        _ => None,
+    }
 }
 
 /// A local variable: its name, for messages, and a number unique within
