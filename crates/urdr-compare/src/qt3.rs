@@ -840,7 +840,7 @@ fn harness(p: &Plan, dialect: Dialect, nonce: u64) -> String {
     let mut checks = String::new();
     for (i, c) in p.checks.iter().enumerate() {
         checks.push_str(&format!(
-            ",\n      <c i=\"{i}\">{{ try {{ let $v := {} return if (count($v) eq 1 and $v instance of xs:boolean) then string($v) else 'not one boolean' }} catch * {{ 'error ' || string($err:code) }} }}</c>",
+            ",\n      <c i=\"{i}\">{{ try {{ string(boolean({})) }} catch * {{ 'error ' || string($err:code) }} }}</c>",
             check_call(c)
         ));
     }

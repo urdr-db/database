@@ -602,9 +602,10 @@ impl UrdrProcessor {
                 Failure::Unsupported(why) => format!("cannot evaluate check: {why}"),
                 Failure::Error(code, message) => format!("check raised {code}: {message}"),
             })?;
-        UrdrValue(value, Ok(Params::default()))
-            .as_boolean()
-            .ok_or_else(|| "the check did not return one boolean".into())
+        // The catalog: "an XPath expression whose effective boolean value
+        // must be true".
+        urdr_xq_functions::builtins::ebv(&value)
+            .map_err(|e| format!("the check has no effective boolean value: {}", e.message()))
     }
 }
 
@@ -648,6 +649,11 @@ impl Processor for UrdrProcessor {
             "xml-version" => !(value.contains("1.1") || value.contains("1.0:4-")),
             // Not schema-aware, so no XSD 1.1 types either.
             "xsd-version" => value == "1.0",
+            // The character data is that of one Unicode version; tests
+            // written against older data expect characters that version
+            // left unassigned (maintainer's choice: report it, do not
+            // ship old data).
+            "unicode-version" => value == urdr_collation::UNICODE_VERSION,
             _ => true,
         }
     }
