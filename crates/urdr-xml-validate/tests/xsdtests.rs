@@ -15,7 +15,8 @@
 //! there.
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -326,30 +327,87 @@ trait Processor {
 /// SA-03.
 struct Urdr;
 
+/// The schema documents of one schema test, read from the suite's files:
+/// those the test names and those they include or import by a relative
+/// location. Each file is read once, so a document named twice, or an
+/// include cycle, gives the same tree. Locations on the web are not
+/// fetched.
+#[derive(Default)]
+struct Files {
+    read: RefCell<HashMap<PathBuf, NodeHandle>>,
+}
+
+impl Files {
+    fn read(&self, path: &Path) -> Result<NodeHandle, String> {
+        let path = normalize_path(path);
+        if let Some(root) = self.read.borrow().get(&path) {
+            return Ok(root.clone());
+        }
+        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+        let base = path.to_string_lossy();
+        let options = ParseOptions {
+            base_uri: Some(&base),
+            ..ParseOptions::default()
+        };
+        // The suite's documents are well-formed; one the parser rejects
+        // needs something it lacks (XML 1.1, for one).
+        let root = parse_tree(&bytes, options)
+            .map_err(|e| e.to_string())?
+            .root_handle();
+        self.read.borrow_mut().insert(path, root.clone());
+        Ok(root)
+    }
+}
+
+/// `path` without `.` and `..` steps.
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+impl xsd::SchemaResolver for Files {
+    fn resolve(
+        &self,
+        base: Option<&str>,
+        location: Option<&str>,
+        _namespace: Option<&str>,
+    ) -> Result<Option<NodeHandle>, String> {
+        let (Some(location), Some(base)) = (location, base) else {
+            return Ok(None);
+        };
+        let Some(dir) = Path::new(base).parent() else {
+            return Ok(None);
+        };
+        let path = dir.join(location);
+        if location.contains("://") || !path.is_file() {
+            return Ok(None);
+        }
+        self.read(&path).map(Some)
+    }
+}
+
 impl Processor for Urdr {
     type Schema = Schema;
 
     fn load(&mut self, dir: &Path, documents: &[String]) -> (Verdict, Option<Schema>) {
+        let files = Files::default();
         let mut roots = Vec::new();
         for doc in documents {
-            let path = dir.join(doc);
-            let bytes = match std::fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(e) => return (Verdict::NotSupported(format!("{doc}: {e}")), None),
-            };
-            let base = path.to_string_lossy();
-            let options = ParseOptions {
-                base_uri: Some(&base),
-                ..ParseOptions::default()
-            };
-            match parse_tree(&bytes, options) {
-                Ok(tree) => roots.push(tree.root_handle()),
-                // The suite's documents are well-formed; one the parser
-                // rejects needs something it lacks (XML 1.1, for one).
+            match files.read(&dir.join(doc)) {
+                Ok(root) => roots.push(root),
                 Err(e) => return (Verdict::NotSupported(format!("{doc}: {e}")), None),
             }
         }
-        match xsd::load(&roots) {
+        match xsd::load_with(&roots, &files) {
             Ok(schema) => (Verdict::Valid, Some(schema)),
             Err(e) => match e.kind {
                 SchemaErrorKind::Invalid(_) => (Verdict::Invalid, None),
