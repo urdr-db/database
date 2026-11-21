@@ -228,6 +228,12 @@ pub struct DynamicContext {
     /// control characters, and `fn:parse-xml` reads documents that declare
     /// XML 1.1 by the 1.1 rules. Pair it with the static context's `xml11`.
     pub xml11: bool,
+    /// The language version the query was compiled for: before 3.1 a few
+    /// functions and casts follow their older rules (`fn:error#1` and
+    /// `fn:string-join` take the older argument types, `fn:format-number`
+    /// knows no exponents, and version 1.0 casts to `xs:QName` only string
+    /// literals). Pair it with the static context's `version`.
+    pub version: urdr_xq_syntax::Version,
 }
 
 /// Library modules a host offers to `fn:load-xquery-module`.
