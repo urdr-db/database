@@ -14,6 +14,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`bulk-import`](bulk-import.md) | 2026-11-21 | A big import builds the value index once at its end, with the collection's index off meanwhile |
 | [`chunk-compression`](chunk-compression.md) | 2026-11-20 | Stored document chunks are compressed with LZ4 when that makes them smaller |
 | [`ci-labels`](ci-labels.md) | 2026-11-20 | Labels add costly CI checks and force side jobs, which otherwise run only when the change needs them; labels stay in force, never skip checks, never run macOS |
+| [`ci-split`](ci-split.md) | 2026-11-21 | Changes only to the TypeScript client, Studio or Docker files skip the Rust jobs; Rust changes still run the TypeScript job for any crate the server uses |
 | [`collection-reads`](collection-reads.md) | 2026-11-20 | Queries over collections read only the documents the path and value indexes find; other calls read whole documents within the memory limit |
 | [`collection-uris`](collection-uris.md) | 2026-11-20 | `collection("db/path")` and `doc("db/path/name.xml")` name the database first; collections include sub-collections |
 | [`compaction-schedule`](compaction-schedule.md) | 2026-11-20 | Compact on request and after imports of 16 MB of XML or more |
