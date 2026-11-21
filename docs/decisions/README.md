@@ -10,6 +10,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 
 | Decision | Date | Choice |
 | --- | --- | --- |
+| [`bulk-import`](bulk-import.md) | 2026-11-21 | A big import builds the value index once at its end, with the collection's index off meanwhile |
 | [`chunk-compression`](chunk-compression.md) | 2026-11-20 | Stored document chunks are compressed with LZ4 when that makes them smaller |
 | [`ci-labels`](ci-labels.md) | 2026-11-20 | Labels add costly CI checks and force side jobs, which otherwise run only when the change needs them; labels stay in force, never skip checks, never run macOS |
 | [`collection-reads`](collection-reads.md) | 2026-11-20 | Queries over collections read only the documents the path and value indexes find; other calls read whole documents within the memory limit |
