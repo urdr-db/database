@@ -1,0 +1,1 @@
+- `clients/studio`: Explain shows the plan as a tree of steps coloured by what they do (read documents, use an index, filter, build the result), each folding what is under it, with the legend pinned under the plan; "Show as text" shows the server's text (ST-03).
