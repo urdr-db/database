@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import type { DocumentRef } from "@urdr/client";
 import { Icon } from "./components/Icon";
 import { Mark } from "./components/Mark";
@@ -75,11 +75,15 @@ export function App() {
     <div className="window">
       <header className="titlebar">
         <span className="side">
-          <span className="server">{session.name}</span>
-          {session.name !== session.address && <span>{session.address}</span>}
+          <span className="app">Urðr</span>
+          <span className="server-dot" style={{ background: session.color }} title={session.name} aria-hidden="true" />
+          <span className="address" title={session.name}>
+            {session.address}
+          </span>
         </span>
         <span className="side">
-          <span className="avatar" title={session.user} aria-label={`Signed in as ${session.user}`}>
+          <span className="user">{session.user}</span>
+          <span className="avatar" aria-hidden="true">
             {session.user.slice(0, 2)}
           </span>
           <button type="button" className="btn ghost icon" aria-label="Disconnect" title="Disconnect" onClick={leave}>
@@ -89,7 +93,7 @@ export function App() {
       </header>
       <div className="body">
         <nav className="rail" aria-label="Main">
-          <button type="button" className="mark" aria-label="Switch server" title="Switch server" onClick={leave}>
+          <button type="button" className="mark" aria-label="Home" title="Home" onClick={() => setPage("query")}>
             <Mark size={20} />
           </button>
           <button type="button" className="item" aria-label="Query" title="Query" aria-current={page === "query" ? "page" : undefined} onClick={() => setPage("query")}>
@@ -125,7 +129,7 @@ export function App() {
         )}
       </div>
       <footer className="statusline">
-        <span className={connected ? "dot" : "dot off"} aria-hidden="true" />
+        <span className={connected ? "dot" : "dot off"} style={{ "--server": session.color } as CSSProperties} aria-hidden="true" />
         <span className="first">{connected ? "Connected" : "Disconnected"}</span>
         <span>
           {session.name} · {session.user}
