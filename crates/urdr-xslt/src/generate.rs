@@ -13,6 +13,17 @@
 //! - `xsl:function`, global variables and parameters become prolog
 //!   declarations; sequence constructors become sequences, FLWOR `let`
 //!   clauses for local variables, and constructors.
+//! - A template runs once per rule it is in: the alternatives of a union
+//!   pattern are separate rules, each with its own next rule for
+//!   `xsl:next-match`. Named templates get the caller's current mode and
+//!   rule as functions in hidden entries of the tunnel map.
+//! - `xsl:key`, `xsl:attribute-set`, `xsl:for-each-group`,
+//!   `xsl:iterate`, `xsl:number` and `xsl:analyze-string` are generated
+//!   from XQuery text with holes for the stylesheet's own expressions
+//!   (`parse_template`).
+//! - `xsl:result-document` leaves a marker map in the result that rises
+//!   past element constructors; [`crate::transform`] takes the markers
+//!   out as secondary results.
 
 use std::collections::HashMap;
 
