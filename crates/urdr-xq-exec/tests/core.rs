@@ -860,3 +860,27 @@ fn function_coercion() {
         "1 3"
     );
 }
+
+#[test]
+fn xs_error_has_no_values() {
+    assert_eq!(eval("xs:error(())"), "");
+    assert_eq!(eval("() cast as xs:error?"), "");
+    assert_eq!(
+        eval("(() castable as xs:error?, 1 castable as xs:error)"),
+        "true false"
+    );
+    assert_eq!(error("1 cast as xs:error"), "err:FORG0001");
+    assert_eq!(error("() cast as xs:error"), "err:XPTY0004");
+    assert_eq!(error("xs:error(1)"), "err:FORG0001");
+    assert_eq!(error("1 treat as xs:error"), "err:XPDY0050");
+    assert_eq!(
+        eval(
+            "(xs:error#1 instance of function(xs:anyAtomicType?) as empty-sequence(), \
+             function() as empty-sequence() { () } instance of function() as xs:error?)"
+        ),
+        "true true"
+    );
+    // Errors in evaluating the operand of `castable as` are raised.
+    assert_eq!(error("error() castable as xs:integer"), "err:FOER0000");
+    assert_eq!(eval("(1 to 3) castable as xs:integer"), "false");
+}
