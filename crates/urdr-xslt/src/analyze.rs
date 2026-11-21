@@ -25,6 +25,10 @@ const RESERVED: &[&str] = &[
 /// An expanded name: namespace URI and local part.
 type Name = (String, String);
 
+/// An attribute value a declaration sets: its precedence, the value and
+/// where it is written.
+type Setting = (u32, String, Pos);
+
 /// Runs the checks on a stylesheet whose modules are all read.
 ///
 /// # Errors
@@ -194,7 +198,10 @@ impl<'s> Checker<'s> {
                         if !(tail && last) {
                             return Err(self.err(
                                 "XTSE3120",
-                                format!("xsl:{} must be the last instruction of its xsl:iterate", x.name),
+                                format!(
+                                    "xsl:{} must be the last instruction of its xsl:iterate",
+                                    x.name
+                                ),
                                 x.pos,
                             ));
                         }
@@ -331,7 +338,7 @@ impl<'s> Checker<'s> {
     /// with a higher precedence gives it too).
     fn conflicts(&self, kind: &str, code: &str, skip: &[&str]) -> Result<()> {
         // (declaration name, attribute) -> (precedence, value, pos)
-        let mut seen: HashMap<(Option<Name>, &str), Vec<(u32, String, Pos)>> = HashMap::new();
+        let mut seen: HashMap<(Option<Name>, &str), Vec<Setting>> = HashMap::new();
         for d in self
             .s
             .declarations
@@ -389,7 +396,7 @@ impl<'s> Checker<'s> {
                 let ok = z
                     .chars()
                     .next()
-                    .and_then(|c| char_digit_value(c))
+                    .and_then(char_digit_value)
                     .is_some_and(|v| v == 0);
                 if !ok {
                     return Err(self.err(
