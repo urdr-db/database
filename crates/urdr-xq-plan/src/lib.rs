@@ -26,6 +26,10 @@
 //! ([`OpKind::RangeScan`]), but only where the index's typed keys compare
 //! exactly as the query does (decision 56). [`range_scans`] lists them.
 //!
+//! [`use_fulltext_indexes`] lets a host's full-text index answer calls
+//! of `ft:search` on such paths ([`OpKind::FullTextScan`], FT-03);
+//! [`fulltext_scans`] lists them.
+//!
 //! [`explain`] writes a plan as indented text.
 //!
 //! Lowering covers paths, comparisons, variables (global and local), FLWOR
@@ -39,6 +43,7 @@
 #![deny(missing_docs)]
 
 mod explain;
+mod fulltext;
 mod index;
 mod lower;
 mod range;
@@ -48,6 +53,9 @@ use std::fmt;
 use std::sync::Arc;
 
 pub use explain::explain;
+pub use fulltext::{
+    FullTextCandidate, FullTextScanRef, fulltext_candidates, fulltext_scans, use_fulltext_indexes,
+};
 pub use index::{
     DocumentCall, IndexPath, IndexStep, ScanRef, ValueKey, ValueTest, document_calls, index_scans,
     use_path_index,
@@ -285,6 +293,30 @@ pub enum OpKind {
         /// The upper end of the key range.
         upper: RangeBound,
         /// The nodes the index targets, as an ordinary plan.
+        fallback: Box<Op>,
+    },
+    /// A call of `ft:search` answered by a host's full-text index (FT-03):
+    /// the units of index `index` on `paths` from `source` that match
+    /// `query`, best first, which the host looks up before the query
+    /// runs. Without a host result, `fallback` (the call itself, which
+    /// searches the nodes directly) is evaluated instead.
+    FullTextScan {
+        /// Identifies the scan among the plan's full-text scans, for the
+        /// host's results.
+        id: usize,
+        /// The name of the index the host chose.
+        index: Arc<str>,
+        /// The `fn:doc` or `fn:collection` call the paths start from.
+        source: Box<Op>,
+        /// The searched paths, each a unit path of the index.
+        paths: Vec<IndexPath>,
+        /// The query argument: a literal or an external variable.
+        query: Box<Op>,
+        /// The options argument, if any.
+        options: Option<Box<Op>>,
+        /// The `limit` option, when the options show it as a literal.
+        limit: Option<usize>,
+        /// The `ft:search` call.
         fallback: Box<Op>,
     },
     /// A reference to a global variable (`$name`).

@@ -257,6 +257,49 @@ The engine reads the context document's collection's index definitions,
 rewrites the plan and reads each scan's nodes, all in the snapshot in
 which it reads the document.
 
+### Full-text indexes
+
+`use_fulltext_indexes` runs after `use_path_index` and lets a host's
+full-text index answer `ft:search` (FT-03). A call is a candidate
+(`fulltext_candidates`) when its nodes are a path scan from `fn:doc` or
+`fn:collection` with no value key, or a union of such scans from the same
+call, and its query is a literal or an external variable. The host names
+the index that answers each candidate, or none, and the call becomes a
+`FullTextScan` whose fallback is the call itself:
+
+```text
+FullTextScan #0 fulltext-index text //lemma | //example
+  From
+    Call fn:collection#1
+      Literal xs:string "dictdb/dict"
+  Query
+    Literal xs:string "nebe"
+  Limit 20
+  Options
+    Map/1
+      ...
+```
+
+The host looks each scan up before the query runs (`fulltext_scans`) and
+hands the evaluator the hits with their scores through
+`IndexResults::fulltext`, best first, ties in document order. The
+evaluator still reads the query and options, so an invalid query fails
+as it does without the index, and applies `limit`. The scan's paths are
+the host's: the path scans inside it are not listed by `index_scans`,
+so their documents are not read. Without a host result the evaluator runs
+the call, which searches the nodes directly.
+
+The engine (`Resources::use_fulltext`) uses an index of the collection
+the source names when the index's unit paths include every searched
+path, preferring one whose units are exactly those paths; not when the
+collection has a sub-collection the user may read, which has indexes of
+its own. It searches the index, keeps the hits of the searched paths
+and, for `doc(...)`, of that document, and reads only their documents, in
+part where the query allows (decision `partial-reads`). Choosing the
+index happens in one snapshot and searching it in the one the documents
+are read in; an index dropped in between leaves the query to its
+fallback.
+
 Constructs that are not supported yet fail with `urdr:NIMP0001` (not
 implemented). So far: literals, `.`, sequences, path expressions on every
 axis except `namespace`, name and kind tests, predicates, `and`, `or`,

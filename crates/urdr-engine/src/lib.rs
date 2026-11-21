@@ -22,7 +22,8 @@
 //! [`Session::create_index`] declares a range index on a collection; its
 //! key expressions run on the XQuery evaluator (decision 51), and queries
 //! with that collection's documents as context use it where its answer is
-//! exact (decision 56).
+//! exact (decision 56). [`Session::create_fulltext_index`] declares a
+//! full-text index, which `ft:search` over its unit paths uses (FT-03).
 //!
 //! Every operation is checked against the users, roles and grants in an
 //! [`AccessControl`] (P1-21, decision 46); a refused one fails with
@@ -77,6 +78,7 @@ pub use query::{
     SerializedItem, Value, parse_timezone,
 };
 pub use resources::{ResourceInfo, ResourceKind, StoreMode};
+pub use urdr_fulltext::{FullTextDef, Language as FullTextLanguage};
 pub use urdr_index::{KeyField, KeyType};
 pub use urdr_security::access::{AccessControl, Grant, Privilege, ServerPrivilege, UserInfo};
 pub use urdr_security::sandbox::{Sandbox, SandboxConfig};
@@ -309,6 +311,39 @@ impl Session {
             name,
             urdr_index::RangeIndexDef { target, fields },
         )
+    }
+
+    /// Declares full-text index `name` on `collection` (FT-02): the units
+    /// and reading rules of `def`. The index is built for the documents
+    /// already stored and kept up to date as documents change. Queries
+    /// use it for `ft:search` over its unit paths from
+    /// `collection("db/c")` or `doc("db/c/d")` (FT-03).
+    ///
+    /// # Errors
+    /// `urdr:INDX0001` if `def` has no unit path or does not fit when
+    /// stored; `urdr:RES0002` if the name is taken.
+    pub fn create_fulltext_index(
+        &self,
+        database: &str,
+        collection: &str,
+        name: &str,
+        def: FullTextDef,
+    ) -> Result<(), EngineError> {
+        self.engine
+            .resources
+            .create_fulltext_index(&self.user, database, collection, name, def)
+    }
+
+    /// Drops full-text index `name` of `collection`.
+    pub fn drop_fulltext_index(
+        &self,
+        database: &str,
+        collection: &str,
+        name: &str,
+    ) -> Result<(), EngineError> {
+        self.engine
+            .resources
+            .drop_fulltext_index(&self.user, database, collection, name)
     }
 
     /// Drops range index `name` of `collection`.
