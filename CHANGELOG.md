@@ -6,6 +6,27 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 ## 0.1.0
 
+- `urdr-protocol`: `ListIndexes` lists each collection's value index state and
+  full-text indexes with their definitions, answered by `IndexList` frames
+  (decision `list-indexes`, ST-06).
+- `urdr-engine`: `Session::indexes` and `FullTextSpec::from_def` (ST-06).
+- `urdr-server`: serve `ListIndexes` (ST-06).
+- `urdr-client`: `Client::list_indexes`; the shell lists indexes with
+  `\indexes DB [COLLECTION]` (ST-06).
+- `@urdr/client`: `listIndexes(database, collection?)` (ST-06).
+- `urdr-xq-exec`: `declare copy-namespaces no-inherit` is honoured; an
+  element built in an enclosed expression sees the namespace declarations
+  of enclosing direct constructors; a nested element does not inherit the
+  bindings namespace fixup made for its parent; a namespace node that
+  conflicts with the element's name renames it or raises `XQDY0102`;
+  `xml:id` values are whitespace-collapsed (P1-05).
+- `urdr-xq-plan`: element constructors carry the namespace declarations of
+  their enclosing direct constructors (P1-05).
+- `urdr-xml-parse`: `TreeBuilder::rename_open` renames the element just
+  opened (P1-05).
+- `urdr-xml-validate`: named model groups (`xs:group`), attribute groups
+  (`xs:attributeGroup`, circular references taken as a union, as XSD 1.1
+  says) and `defaultAttributes` on `xs:schema` (SA-01).
 - `urdr-storage-mem`: in-memory `StorageBackend` and the shared backend conformance suite (`conformance` feature, `backend_conformance_tests!`), reused by the page store.
 - `urdr-sim`: deterministic simulation harness with a seeded single-threaded async executor, simulated clock, fault-injecting simulated disk (lost, torn and reordered writes, sync errors, full disk), deterministic sync primitives, and a seed runner that replays failures (P0-04).
 - `urdr-xdm`: XDM core types (P0-07): items, immutable shared sequences, atomic values with all XPath 3.1 built-in atomic types, unbounded `Integer` and `Decimal`, date/time and duration values, node handles over a `TreeSource` trait, insertion-ordered maps with `op:same-key` keys, arrays, and a function item placeholder.
