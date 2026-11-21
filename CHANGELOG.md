@@ -6,6 +6,24 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 ## 0.1.1
 
+- CI: pull requests that change only the TypeScript client, Urðr Studio or the Docker files skip the Rust build, lint and test jobs (decision `ci-split`).
+- `clients/studio`: Studio draws its own controls: drop-downs, menus and popovers on frosted glass that close on a click outside or Escape, and thin scrollbars. A right-click on a database, collection, document, query tab or history entry lists what can be done with it (Delete asks in Studio's own dialog), with "Open browser menu" last; Shift+right-click opens the browser's menu. The explorer, the editor and the preview resize by dragging, and keep their size (ST-03, ST-04).
+- `clients/studio`: Guides, the last item of the rail, shows the user guide inside Studio: the pages in the order and groups of the guide's README, search, an outline of the page, and an "Open in a new query" button on example queries (shell examples keep the context their session set). Home links to the guides. The Docker image's Studio stage now copies `docs/guide` (ST-03).
+- `docs/guide`: a new page, "Using Studio", and the page list grouped into Querying and Running a server.
+- `clients/studio`: Studio opens on a Home screen, which the logo leads back to: a greeting with the server's version and address, New query and Browse data, the databases you can read with Browse and Query for each, recent queries with Clear history, and a hint on querying a whole collection (ST-03).
+- `clients/studio`: Logs, a new page in the rail, lists every request Studio sent to the server since the page opened: when, what, on what, how long it took, and how it ended (items returned, or the error code and message). Show only failed requests, download the log as text, clear it, or open a logged query again. Home's Activity card shows the latest requests (ST-03).
+- `clients/studio`: Explain shows the plan as a tree of steps coloured by what they do (read documents, use an index, filter, build the result), each folding what is under it, with the legend pinned under the plan; "Show as text" shows the server's text (ST-03).
+- `urdr-fulltext`: a full-text build decodes documents and finds their units on
+  its helper threads too, through the shared build pipeline
+  (`urdr_index::pipeline`), so the database's thread only reads each
+  document as stored and merges the results (decision `parallel-builds`).
+  `FullTextBuild::add` takes a `BuildDoc` (performance lane after P1-33).
+- `urdr-collation`: `alternate=blanked` ignores spaces and punctuation at every level, and numeric UCA collations report that they cannot match parts of strings, so `fn:contains` and its relatives raise `FOCH0004` with them (P1-05).
+- `urdr-qt3-runner`: offers the `infoset-dtd`, `simple-uca-fallback`, `advanced-uca-fallback`, `non_unicode_codepoint_collation` and `non_empty_sequence_collection` features; an environment collection with `uri=""` is the default collection (P1-05).
+- `urdr-xq-syntax`: queries can be parsed as XQuery 1.0 and 3.0 or XPath 2.0 and 3.0 (`Version::V1_0`, `Version::V3_0`): later syntax is a syntax error and reserved function names follow the version (P1-05).
+- `urdr-xq-analyze`: built-in functions and arities follow the language version, and XQuery 1.0's prolog rules apply in 1.0 (variables in scope only after their declaration, `XQST0054` for circular variables, `XQST0093` for circular modules, `XPST0051` for casts to non-atomic types) (P1-05).
+- `urdr-xq-exec`: `DynamicContext::version` applies the pre-3.1 argument rules of `fn:error`, `fn:string-join` and `fn:format-number`, and XQuery 1.0's `xs:QName` cast rules (P1-05).
+- `urdr-qt3-runner`: tests written only for earlier language versions run in that version within the XQuery and XPath 3.1 reports; `--exact-spec` restores the old counting (P1-05).
 - `clients/studio`: query tabs are named from their query (for example "count book in books") until renamed by double-click; each tab keeps its last results and its last plan until it is closed; the history and the messages can be cleared; several JSON items are copied and downloaded as one JSON array, so the file is valid JSON (ST-03).
 - `clients/studio`: Studio no longer saves passwords in the browser's local storage, where they were plain text, and deletes any that 0.1.0 saved. The browser's password manager can remember them instead (ST-03).
 - `clients/studio`: the login shows the name instead of the logo, a new tagline and the languages it speaks; "Server label" says what the optional name is; every saved server has one of six colours, shown in the saved list, the title bar and the status line; the saved list shows the three most recent with "Show more". The title bar puts Urðr and the address on the left and the user on the right, the logo no longer disconnects, selected text, rows and tree nodes are clearly visible, and the document table's header sits flush (ST-03).

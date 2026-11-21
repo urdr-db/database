@@ -1,2 +1,0 @@
-- `clients/studio`: Guides, the last item of the rail, shows the user guide inside Studio: the pages in the order and groups of the guide's README, search, an outline of the page, and an "Open in a new query" button on example queries (shell examples keep the context their session set). Home links to the guides. The Docker image's Studio stage now copies `docs/guide` (ST-03).
-- `docs/guide`: a new page, "Using Studio", and the page list grouped into Querying and Running a server.
