@@ -1,5 +1,39 @@
 # Getting started
 
+This page takes you from nothing to a running server you can log in to.
+When it works, carry on with [Your first database](first-database.md),
+which stores a few documents and queries them.
+
+## Install
+
+There is no released version yet, so you build Urdr from its source code.
+That needs two things:
+
+- **Rust**, the language Urdr is written in. Install it with
+  [rustup](https://rustup.rs); any stable version from 1.88 on works.
+- **A C compiler**, for one cryptography library. Linux usually has one
+  (`gcc` or `clang`); on macOS run `xcode-select --install`; on Windows
+  rustup offers to install the Visual Studio Build Tools.
+
+Then fetch the code and build the `urdr` program:
+
+```sh
+git clone https://github.com/silencesys/dh--urdr.git
+cd dh--urdr
+cargo install --locked --path crates/urdr-server
+```
+
+The first build takes a few minutes. `cargo install` puts `urdr` in
+`~/.cargo/bin`, which rustup has already added to your `PATH`, so
+`urdr --version` should now answer. (If you would rather not install it,
+`cargo build --release -p urdr-server` leaves the program at
+`target/release/urdr`.)
+
+Once releases start, they will also come as ready-made archives and as a
+Docker image; see [`docs/server.md`](../server.md#docker).
+
+## The `urdr` program
+
 Urdr is one program, `urdr`, with five commands:
 
 | Command | What it does |
@@ -10,6 +44,8 @@ Urdr is one program, `urdr`, with five commands:
 | `urdr import` | Loads an XML file or a folder tree into a running server. |
 | `urdr compact` | Shrinks a database's files on a running server (see [Compaction](compaction.md)). |
 
+`urdr help COMMAND` lists each command's options.
+
 ## First start
 
 ```sh
@@ -19,14 +55,23 @@ urdr init --data-dir ./urdr-data --self-signed --hostname localhost
 urdr serve --data-dir ./urdr-data --listen 127.0.0.1:7878
 ```
 
+`init` answers with three lines, ending `wrote a self-signed certificate
+to ./urdr-data/tls/server.crt`. `serve` says
+`urdr 0.0.0 listening on 127.0.0.1:7878` and keeps running; stop it with
+Ctrl-C. Leave it running and open a second terminal for the next steps.
+
 `--self-signed` makes a TLS certificate for testing. TLS is the encryption
 web browsers use for `https`; Urdr always requires it. A self-signed
 certificate encrypts just as well as a bought one, but clients do not trust
 it automatically, so you hand them the file `urdr-data/tls/server.crt`:
 
 ```sh
+export URDR_PASSWORD='a long passphrase'   # or leave unset to be asked
 urdr shell --ca urdr-data/tls/server.crt
 ```
+
+You get an `urdr>` prompt. Type `1 + 1;` and press Enter: the answer is
+`2`. `\help` lists the commands and `\q` leaves.
 
 Without `URDR_ADMIN_PASSWORD`, `init` writes a random password to
 `urdr-data/security/initial-admin-password`, readable only by you.
@@ -38,11 +83,17 @@ see [`docs/server.md`](../server.md).
 
 One port (7878 by default) serves all of these:
 
-- **Ratatoskr**, Urdr's binary protocol, used by the shell and the
-  TypeScript client (`clients/`). Spec: [`spec/protocol`](../../spec/protocol).
+- **The shell**, `urdr shell`, for typing queries and managing databases
+  and users. Reference: [`docs/shell.md`](../shell.md).
+- **HTTP API** under `/v1`, for scripts, `curl` and any language with an
+  HTTP library. See [`docs/http-api.md`](../http-api.md).
+- **Ratatoskr**, Urdr's binary protocol, used by the shell, the Rust
+  client (`urdr-client`) and the TypeScript client (`clients/`). Spec:
+  [`spec/protocol`](../../spec/protocol).
 - **WebSocket** at `/ratatoskr`, the same protocol for browsers.
-- **HTTP API** under `/v1`, for any language with an HTTP library. See
-  [`docs/http-api.md`](../http-api.md).
+
+Not every feature is reachable from every one of these yet; see
+[What works today](what-works.md).
 
 ## Loading data
 
@@ -51,6 +102,9 @@ URDR_PASSWORD=... urdr import --ca urdr-data/tls/server.crt ./dictionary dict ha
 ```
 
 This stores every `.xml` file under `./dictionary` in database `dict`,
-collection `haller`; sub-folders become sub-collections. Importing the same
-folder again replaces changed documents. Details:
-[`docs/shell.md`](../shell.md#importing-files).
+collection `haller`; sub-folders become sub-collections. The database must
+exist first (`\create-database dict` in the shell); the collection is
+created when missing. Importing the same folder
+again replaces changed documents. Details:
+[`docs/shell.md`](../shell.md#importing-files). For a worked example, see
+[Your first database](first-database.md).
