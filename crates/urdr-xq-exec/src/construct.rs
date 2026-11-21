@@ -725,6 +725,19 @@ fn resolve(name: &NodeName, cx: &Cx<'_>, span: Span) -> R<QName> {
     let s = s.trim();
     let invalid =
         || DynamicError::w3c("XQDY0074", format!("'{s}' is not a valid QName here"), span);
+    // An EQName, `Q{uri}local` (XQuery 3.1, section 3.9.3.1); whitespace in
+    // the URI is collapsed as in a URI literal.
+    if let Some((uri, local)) = s.strip_prefix("Q{").and_then(|r| r.split_once('}')) {
+        if !is_ncname(local) || uri.contains('{') {
+            return Err(invalid());
+        }
+        let uri = uri.split_whitespace().collect::<Vec<_>>().join(" ");
+        return Ok(QName::new(
+            Some(uri.as_str()).filter(|u| !u.is_empty()),
+            None,
+            local,
+        ));
+    }
     let (prefix, local) = match s.split_once(':') {
         Some((p, l)) => (Some(p), l),
         None => (None, s),

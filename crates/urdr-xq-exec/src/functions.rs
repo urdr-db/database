@@ -117,6 +117,18 @@ fn convert(value: Vec<Item>, ty: Option<&SeqType>, what: &str, span: Span) -> R<
             .into_iter()
             .map(|a| promote(a, *t, span).map(Item::Atomic))
             .collect::<R<Vec<_>>>()?,
+        // An untyped value becomes the first member type, xs:double.
+        Some(ItemTest::Numeric) => atomize_all(Box::new(value.into_iter().map(Ok)), span)?
+            .into_iter()
+            .map(|a| {
+                if a.type_annotation() == AtomicType::UntypedAtomic {
+                    promote(a, AtomicType::Double, span)
+                } else {
+                    Ok(a)
+                }
+            })
+            .map(|r| r.map(Item::Atomic))
+            .collect::<R<Vec<_>>>()?,
         _ => value,
     };
     if matches_type(&value, ty) {

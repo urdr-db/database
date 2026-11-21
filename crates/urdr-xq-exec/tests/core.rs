@@ -708,3 +708,48 @@ fn focus_and_constructor_function_items() {
     );
     assert_eq!(error("let $f := name#0 return $f()"), "err:XPDY0002");
 }
+
+#[test]
+fn kind_tests_with_types_and_document_tests() {
+    assert_eq!(
+        eval(
+            "let $e := <a x='1'>t</a> return ($e instance of element(*, xs:untyped), \
+             $e instance of element(a, xs:anyType), $e instance of element(*, xs:string), \
+             $e/@x instance of attribute(x, xs:untypedAtomic), \
+             $e/@x instance of attribute(*, xs:anySimpleType), \
+             $e/@x instance of attribute(*, xs:integer))"
+        ),
+        "true true false true true false"
+    );
+    assert_eq!(
+        eval(
+            "let $d := document { <!--c-->, <a/>, <?p?> } return \
+             ($d instance of document-node(element(a)), $d instance of document-node(element(b)), \
+             document { <a/>, <b/> } instance of document-node(element(*)), \
+             document { 'text', <a/> } instance of document-node(element(*)))"
+        ),
+        "true false false false"
+    );
+}
+
+#[test]
+fn string_constructors() {
+    assert_eq!(
+        eval(r#"let $n := (1, 2) return ``[a `{$n}` b `{}` `{<x>y</x>}`!]``"#),
+        "a 1 2 b  y!"
+    );
+    assert_eq!(error("``[`{map {}}`]``"), "err:FOTY0013");
+}
+
+#[test]
+fn xs_numeric() {
+    assert_eq!(
+        eval(
+            "(3 instance of xs:numeric, 'a' instance of xs:numeric, \
+             xs:numeric('12') instance of xs:double, 17 cast as xs:numeric instance of xs:integer, \
+             '1.5.1' castable as xs:numeric, \
+             (function($n as xs:numeric) { $n + 1 })(<a>2</a>) instance of xs:double)"
+        ),
+        "true false true true false true"
+    );
+}
