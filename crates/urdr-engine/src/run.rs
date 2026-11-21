@@ -5,13 +5,15 @@ use std::time::{Duration, Instant};
 
 use std::collections::HashMap;
 
-use urdr_xdm::{Item, NodeHandle, NodeKey, NodeKind, Sequence, TreeSource};
+use urdr_xdm::{AtomicValue, Item, NodeHandle, NodeKey, NodeKind, Sequence, TreeSource};
 use urdr_xml_serialize::{Method, Params, serialize};
 use urdr_xq_analyze::{ExpandedName, NoModules, StaticContext, analyze_query};
 use urdr_xq_exec::{
     AvailableDocuments, DynamicContext, IndexResults, Interrupt, evaluate_to_sequence,
 };
-use urdr_xq_plan::{Op, VarName, document_calls, index_scans, lower, use_path_index};
+use urdr_xq_plan::{
+    Op, VarName, document_calls, fulltext_scans, index_scans, lower, use_path_index,
+};
 use urdr_xq_syntax::{Language, Version};
 
 use crate::available::Prefetched;
@@ -40,20 +42,16 @@ pub(crate) fn execute(
     let params = params(request)?;
 
     let variables = crate::vars::convert(&request.variables)?;
-    let mut plan = plan(request, language, &variables)?;
-    let values = variables
-        .iter()
-        .filter_map(|(name, value)| match value.iter().collect::<Vec<_>>()[..] {
-            [Item::Atomic(a)] => Some((name.clone(), a.clone())),
-            _ => None,
-        })
-        .collect();
+    let plan = plan(request, language, &variables)?;
+    let values = single_values(&variables);
+    let mut plan = resources.use_fulltext(user, request.context.as_ref(), plan, &values)?;
     let mut index = None;
     let mut documents = None;
     let mut context_item = None;
-    let uses_documents = request.context.is_some() || !document_calls(&plan).is_empty() || {
-        index_scans(&plan).iter().any(|s| s.source.is_some())
-    };
+    let uses_documents = request.context.is_some()
+        || !document_calls(&plan).is_empty()
+        || index_scans(&plan).iter().any(|s| s.source.is_some())
+        || !fulltext_scans(&plan).is_empty();
     if uses_documents {
         let (rewritten, available) =
             resources.prepare(user, request.context.as_ref(), plan, values, limits.memory)?;
@@ -78,6 +76,7 @@ pub(crate) fn execute(
         index = Some(Arc::new(Prefetched {
             context,
             sources: available.scan_results(),
+            fulltext: available.fulltext_results(),
         }) as Arc<dyn IndexResults>);
         documents = Some(Arc::new(available) as Arc<dyn AvailableDocuments>);
     }
@@ -128,6 +127,18 @@ pub(crate) fn execute(
     })))
 }
 
+/// The external variables bound to one atomic value, which the host can
+/// use before the query runs.
+fn single_values(variables: &HashMap<VarName, Sequence>) -> HashMap<VarName, AtomicValue> {
+    variables
+        .iter()
+        .filter_map(|(name, value)| match value.iter().collect::<Vec<_>>()[..] {
+            [Item::Atomic(a)] => Some((name.clone(), a.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Analyzes and plans the query: everything up to reading storage.
 fn plan(
     request: &QueryRequest,
@@ -169,7 +180,13 @@ pub(crate) fn explain(
 ) -> Result<String, EngineError> {
     let language = check_language(request)?;
     let variables = crate::vars::convert(&request.variables)?;
-    let mut plan = plan(request, language, &variables)?;
+    let plan = plan(request, language, &variables)?;
+    let mut plan = resources.use_fulltext(
+        user,
+        request.context.as_ref(),
+        plan,
+        &single_values(&variables),
+    )?;
     if let Some(doc) = &request.context {
         plan = resources.plan_for(user, &doc.database, &doc.path, plan)?;
     }

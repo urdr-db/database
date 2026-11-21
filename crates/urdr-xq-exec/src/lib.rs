@@ -455,6 +455,19 @@ pub trait IndexResults: fmt::Debug + Send + Sync {
         let _ = id;
         None
     }
+
+    /// The hits of full-text scan `id` (an `ft:search` the host's index
+    /// answers, listed by `urdr_xq_plan::fulltext_scans`): the matching
+    /// units with their scores, best first, ties in document order,
+    /// without duplicates; at least the first `limit` of them when the
+    /// scan shows a limit. An error if the index refused the query (a
+    /// prefix matching too many words: `urdr:FTQY0001`). `None` if the
+    /// host has no result, in which case the evaluator searches the nodes
+    /// directly. The default has none.
+    fn fulltext(&self, id: usize) -> Option<Result<Vec<(NodeHandle, f64)>, DynamicError>> {
+        let _ = id;
+        None
+    }
 }
 
 /// The available documents and collections of the dynamic context, as the

@@ -29,3 +29,9 @@ When no full-text index covers `$nodes`, `ft:search` searches the nodes
 directly, so it gives the same answer with or without an index; `EXPLAIN`
 shows whether an index answered it. The maintainer chose this over an
 error on 21 Nov 2026.
+
+An index answers `ft:search` over its unit paths from `collection(...)`
+or `doc(...)`. Searching exactly its units gives the hits and scores of a
+direct search over the same nodes; searching some of them, or one
+document, ranks the hits among all the index's units, which keeps the
+search to the index and the documents with hits.

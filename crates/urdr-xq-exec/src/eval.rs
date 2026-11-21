@@ -486,6 +486,29 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             }
             eval(fallback, cx)
         }
+        OpKind::FullTextScan {
+            id,
+            query,
+            options,
+            fallback,
+            ..
+        } => {
+            if let Some(index) = &ctx.index
+                && let Some(hits) = index.fulltext(*id)
+            {
+                return result(crate::fulltext::indexed(
+                    hits.map_err(|mut e| {
+                        e.span = span;
+                        e
+                    }),
+                    query,
+                    options.as_deref(),
+                    &cx,
+                    span,
+                ));
+            }
+            eval(fallback, cx)
+        }
         OpKind::IndexScan { id, fallback, .. } | OpKind::RangeScan { id, fallback, .. } => {
             let root = match context_node(cx.focus.as_ref(), span) {
                 Ok(n) => n.root(),

@@ -5,9 +5,8 @@ example, a phrase in an edition, ranked best match first. It differs from
 the [value index](indexes.md), which matches whole values.
 
 > **Where to set this today.** Full-text indexes are declared with the
-> Rust API (`Catalog::create_fulltext_index` with a `FullTextDef`). Queries
-> search with `ft:search` (below), which does not use the index yet: it
-> reads the nodes it is given, which is slow on a large collection.
+> Rust API (`Session::create_fulltext_index` with a `FullTextDef`); a
+> client cannot declare one yet. Queries search with `ft:search` (below).
 
 ## How text becomes searchable words
 
@@ -137,6 +136,21 @@ The query is written like in a search box:
 
 `AND`, `OR` and `NOT` must be in capitals. A query Urdr cannot read fails
 with `urdr:FTQY0001`, which says what is wrong.
+
+**Using the index.** The search is fast when a full-text index answers it:
+search the index's units from `collection(...)` or `doc(...)`, and write
+the query as a string or pass it as an external variable. For an index
+whose units are `//lemma` and `//example`:
+
+```xquery
+ft:search(collection("dict/dict")//lemma | collection("dict/dict")//example, '"v nebi"')
+```
+
+Searching only `//example` uses the index too. Without an index, or for
+other nodes (`//entry`, or `//example[1]`), Urdr reads every document and
+searches the nodes one by one: same results, but slow, and a big
+collection may not fit in the query's memory limit. `EXPLAIN` shows
+`FullTextScan ... fulltext-index <name>` when the index is used.
 
 ## Disk space
 
