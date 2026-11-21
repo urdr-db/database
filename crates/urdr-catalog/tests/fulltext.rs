@@ -599,6 +599,24 @@ fn long_postings_span_many_records() {
                     .await
                     .unwrap()
             );
+            // Picked in the caller's order of documents, exactly n, ties
+            // in document order; none from a document it does not place.
+            let best_by = |n: usize, known: bool| {
+                let (s, h, cat) = (s.clone(), h.clone(), &cat);
+                async move {
+                    cat.fulltext()
+                        .search_best_by(&s, &h, &w("pes"), n, |_| known.then_some(()))
+                        .await
+                        .unwrap()
+                }
+            };
+            assert!(best_by(0, true).await.is_empty());
+            assert!(best_by(5, false).await.is_empty());
+            assert_eq!(best_by(1, true).await, hits);
+            let mut first = best(2).await;
+            first.truncate(40);
+            assert_eq!(best_by(40, true).await, first);
+            assert_eq!(best_by(400, true).await.len(), 301);
             // A hit in the last unit only: its label is read past the
             // records of the 300 units before it.
             let hits = cat
