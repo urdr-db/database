@@ -15,6 +15,8 @@ async function login(page: Page, password = PASSWORD) {
 
 /** Replaces the editor's text. */
 async function type(page: Page, query: string) {
+  // Studio opens on Home; the rail's Query button opens the workbench.
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Query", exact: true }).click();
   const editor = page.getByRole("textbox", { name: "Query" });
   await editor.click();
   await page.keyboard.press("ControlOrMeta+a");
@@ -158,9 +160,33 @@ test("every server has a colour that marks the title bar", async ({ page }) => {
   await expect(bar.getByText(address(), { exact: true })).toBeVisible();
   await expect(bar.locator(".server-dot")).toHaveCSS("background-color", "rgb(138, 63, 160)");
   // The logo goes home; it does not disconnect.
-  await page.getByRole("button", { name: "Browse" }).click();
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
   await page.getByRole("button", { name: "Home" }).click();
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
   const saved = JSON.parse(await page.evaluate(() => localStorage.getItem("urdr-studio.servers") ?? "[]"));
   expect(saved[0]).toMatchObject({ name: "Test server", color: "#8a3fa0" });
+});
+
+test("opens on Home, which leads to the next step", async ({ page }) => {
+  await page.goto("./");
+  await page.evaluate(() => localStorage.setItem("urdr-studio.history", JSON.stringify(["1 + 2"])));
+  await login(page);
+  await expect(page.getByRole("heading", { name: /^Good (morning|afternoon|evening), admin$/ })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Databases" })).toBeVisible();
+
+  // A recent query opens in a new tab of the workbench.
+  await page.getByRole("region", { name: "Recent queries" }).getByRole("button", { name: "1 + 2" }).click();
+  await expect(page.getByRole("textbox", { name: "Query" })).toContainText("1 + 2");
+
+  // The logo goes back Home; clearing the history there clears it everywhere.
+  await page.getByRole("button", { name: "Home" }).click();
+  await page.getByRole("button", { name: "Clear history" }).click();
+  await expect(page.getByRole("region", { name: "Recent queries" }).getByText("Queries you run appear here.")).toBeVisible();
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Query", exact: true }).click();
+  await expect(page.getByRole("complementary", { name: "History" }).getByText("Queries you run appear here.")).toBeVisible();
+
+  // New query opens an empty tab.
+  await page.getByRole("button", { name: "Home" }).click();
+  await page.getByRole("button", { name: "New query" }).click();
+  await expect(page.getByRole("textbox", { name: "Query" })).toHaveText("");
 });

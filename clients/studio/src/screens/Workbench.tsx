@@ -10,7 +10,7 @@ import { UrdrError, type OutputMethod, type QueryOptions, type ResultItem, type 
 import { Icon } from "../components/Icon";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
 import { highlighted, type CodeKind } from "../editor/highlight";
-import { clearHistory, loadHistory, loadTabs, pushHistory, saveTabs, type StoredTab } from "../lib/storage";
+import { clearHistory, loadHistory, loadTabs, onHistory, pushHistory, saveTabs, type StoredTab } from "../lib/storage";
 import { tabName } from "../lib/tabname";
 
 /** Items shown before the user asks for all of them. */
@@ -124,6 +124,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
   );
   const [activeId, setActiveId] = useState(tabs[0]!.id);
   const [history, setHistory] = useState(loadHistory);
+  useEffect(() => onHistory(setHistory), []);
   const [contextOpen, setContextOpen] = useState(false);
   const [renaming, setRenaming] = useState<number>();
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0]!;

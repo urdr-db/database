@@ -45,9 +45,11 @@ export interface BrowseProps {
   client: Client;
   perms: Permissions;
   onQuery(text: string, context: DocumentRef | null): void;
+  /** A database to show, such as Home's Browse button asks for. */
+  goto?: { database: string; n: number };
 }
 
-export function Browse({ client, perms, onQuery }: BrowseProps) {
+export function Browse({ client, perms, onQuery, goto }: BrowseProps) {
   const [databases, setDatabases] = useState<string[]>();
   const [treeError, setTreeError] = useState<string>();
   const [children, setChildren] = useState<Map<string, string[]>>(new Map());
@@ -99,6 +101,14 @@ export function Browse({ client, perms, onQuery }: BrowseProps) {
     },
     [list],
   );
+
+  const went = useRef(0);
+  useEffect(() => {
+    if (goto && goto.n !== went.current) {
+      went.current = goto.n;
+      void show({ database: goto.database, path: "" });
+    }
+  }, [goto, show]);
 
   const toggle = async (p: Place) => {
     const k = key(p);

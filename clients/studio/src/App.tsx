@@ -8,6 +8,7 @@ import { loadPermissions, UNKNOWN, type Permissions } from "./lib/perms";
 import { Admin } from "./screens/Admin";
 import { Browse } from "./screens/Browse";
 import { Connect } from "./screens/Connect";
+import { Home } from "./screens/Home";
 import { Workbench, type OpenRequest } from "./screens/Workbench";
 
 const THEME_ICON = { system: "monitor", light: "sun", dark: "moon" } as const;
@@ -19,7 +20,8 @@ export function App() {
   const [connected, setConnected] = useState(true);
   const [status, setStatus] = useState("Ready");
   const [cursor, setCursor] = useState("Ln 1, Col 1");
-  const [page, setPage] = useState<"query" | "browse" | "admin">("query");
+  const [page, setPage] = useState<"home" | "query" | "browse" | "admin">("home");
+  const [goto, setGoto] = useState<{ database: string; n: number }>();
   // The browser loads on its first visit and then keeps its place.
   const [browsed, setBrowsed] = useState(false);
   useEffect(() => {
@@ -59,6 +61,7 @@ export function App() {
       <Connect
         onConnected={(s) => {
           setSession(s);
+          setPage("home");
           setConnected(true);
           setStatus("Ready");
         }}
@@ -93,7 +96,7 @@ export function App() {
       </header>
       <div className="body">
         <nav className="rail" aria-label="Main">
-          <button type="button" className="mark" aria-label="Home" title="Home" onClick={() => setPage("query")}>
+          <button type="button" className="mark" aria-label="Home" title="Home" aria-current={page === "home" ? "page" : undefined} onClick={() => setPage("home")}>
             <Mark size={20} />
           </button>
           <button type="button" className="item" aria-label="Query" title="Query" aria-current={page === "query" ? "page" : undefined} onClick={() => setPage("query")}>
@@ -107,7 +110,23 @@ export function App() {
           </button>
           <span className="bottom">{themeButton}</span>
         </nav>
-        {/* Both pages stay mounted, so the editor keeps its state. */}
+        {page === "home" && (
+          <div className="page">
+            <Home
+              client={session.client}
+              user={session.user}
+              address={session.address}
+              canCreateDatabase={perms.canCreateDatabase()}
+              onQuery={(text) => openQuery(text, null)}
+              onNewQuery={() => openQuery("", null)}
+              onBrowse={(database) => {
+                if (database) setGoto((g) => ({ database, n: (g?.n ?? 0) + 1 }));
+                setPage("browse");
+              }}
+            />
+          </div>
+        )}
+        {/* Query and Browse stay mounted, so they keep their state. */}
         <div className="page" hidden={page !== "query"}>
           <Workbench
             client={session.client}
@@ -119,7 +138,7 @@ export function App() {
         </div>
         {browsed && (
           <div className="page" hidden={page !== "browse"}>
-            <Browse client={session.client} perms={perms} onQuery={openQuery} />
+            <Browse client={session.client} perms={perms} onQuery={openQuery} goto={goto} />
           </div>
         )}
         {page === "admin" && (

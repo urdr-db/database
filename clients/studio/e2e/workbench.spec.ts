@@ -20,6 +20,8 @@ async function login(page: Page) {
 }
 
 async function type(page: Page, query: string) {
+  // Studio opens on Home; the rail's Query button opens the workbench.
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Query", exact: true }).click();
   const editor = page.getByRole("textbox", { name: "Query" });
   await editor.click();
   await page.keyboard.press("ControlOrMeta+a");
@@ -106,8 +108,8 @@ test("clears the history and the messages", async ({ page }) => {
 
 test("downloads several JSON items as one JSON array", async ({ page }) => {
   await login(page);
-  await page.getByRole("combobox", { name: "Output" }).selectOption("json");
   await type(page, '(1, "two", map { "three": 3 })');
+  await page.getByRole("combobox", { name: "Output" }).selectOption("json");
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect(page.locator(".result pre")).toHaveCount(3);
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download results" }).click()]);
