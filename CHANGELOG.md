@@ -6,6 +6,23 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 ## 0.1.0
 
+- CI: the release button asks which parts to build and publish (Docker image with Studio, Studio zip, binaries, npm package) instead of offering fixed `image` and `full` modes; macOS and Windows run only when the binaries are asked for (`docs/releasing.md`).
+- `urdr-qt3-runner`: run the W3C XSLT 3.0 test suite: `scripts/fetch-xslt30.sh`, a
+  catalog reader, grading and reports, and the `urdr-xslt30` binary (X-00). See
+  `docs/testing/xslt30.md`.
+- `urdr-nodestore`: read a document's chunks as stored with
+  `NodeStore::read_encoded`, and decompress and decode them on any thread
+  with `EncodedDocument::decode`, given the names from
+  `NodeStore::name_table`, so index builds can decode documents on several
+  threads (decision `parallel-builds`; performance lane after P1-33).
+- `urdr-xml-parse`: `ParseOptions::xml11` reads documents that declare XML 1.1 by the 1.1 rules: NEL and LS line ends, character references to C0 controls, restricted characters, namespace undeclarations. All 266 XML 1.1 tests of the W3C XML conformance suite pass. (P1-05)
+- `urdr-xq-syntax`, `urdr-xq-analyze`: `ParseOptions::xml11` and `StaticContext::xml11` apply the XML 1.1 rules to query text (line ends, C0 character references) and allow namespace undeclarations in direct constructors. (P1-05)
+- `urdr-xq-exec`, `urdr-xq-functions`: `DynamicContext::xml11` lets `fn:codepoints-to-string` produce C0 controls and `fn:parse-xml` read XML 1.1 documents. (P1-05)
+- `urdr-qt3-runner`: tests that need XML 1.1 run with it. (P1-05)
+- `urdr-xml-validate`: wildcards (`xs:any`, `xs:anyAttribute`) with
+  `namespace`, `notNamespace`, `notQName` and `processContents`, read and
+  validated; an element particle takes precedence over a wildcard, as in
+  XSD 1.1 (SA-01, SA-03).
 - `urdr-fulltext`: build full-text indexes on several threads (decision
   `parallel-builds`). The database's thread reads each stored document while
   helper threads cut earlier ones into words and group them by term; it
