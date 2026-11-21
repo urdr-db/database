@@ -2592,10 +2592,13 @@ dependencies = [
  "quick-xml",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "tokio",
  "urdr-bench",
  "urdr-client",
  "urdr-collation",
+ "urdr-engine",
+ "urdr-server",
 ]
 
 [[package]]
