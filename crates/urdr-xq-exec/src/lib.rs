@@ -554,6 +554,17 @@ pub trait AvailableDocuments: fmt::Debug + Send + Sync {
     /// `FODC0004` if `uri` is not a valid collection name.
     fn collection(&self, uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError>;
 
+    /// The items of collection `uri` (the default one for `None`), as
+    /// `fn:collection` returns them. XPath 3.1 lets a collection hold any
+    /// items, such as maps parsed from JSON; the default is the nodes
+    /// [`AvailableDocuments::collection`] returns.
+    ///
+    /// # Errors
+    /// As for [`AvailableDocuments::collection`].
+    fn collection_items(&self, uri: Option<&str>) -> Result<Vec<Item>, DynamicError> {
+        Ok(self.collection(uri)?.into_iter().map(Item::Node).collect())
+    }
+
     /// The URIs of the documents of collection `uri` (the default one for
     /// `None`), as `fn:uri-collection` returns them: each one `fn:doc`
     /// accepts.

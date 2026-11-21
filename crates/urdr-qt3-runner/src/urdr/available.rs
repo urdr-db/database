@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use urdr_xdm::NodeHandle;
+use urdr_xdm::{Item, NodeHandle};
 use urdr_xml_parse::ParseOptions;
 use urdr_xml_parse::tree::{Tree, parse_tree};
 use urdr_xq_exec::{AvailableDocuments, DynamicError};
@@ -31,8 +31,9 @@ pub struct Available {
     pub root: PathBuf,
     /// Documents by URI.
     pub documents: HashMap<String, NodeHandle>,
-    /// Collections by URI; `None` is the default collection.
-    pub collections: HashMap<Option<String>, Vec<NodeHandle>>,
+    /// Collections by URI; `None` is the default collection. A collection
+    /// built by a query may hold any items, not only documents.
+    pub collections: HashMap<Option<String>, Vec<Item>>,
     /// Text resources by URI.
     pub resources: HashMap<String, TextResource>,
     /// Suite files parsed through `fn:doc`, so the same URI gives the
@@ -113,6 +114,17 @@ impl AvailableDocuments for Available {
     }
 
     fn collection(&self, uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
+        Ok(self
+            .collection_items(uri)?
+            .into_iter()
+            .filter_map(|i| match i {
+                Item::Node(n) => Some(n),
+                _ => None,
+            })
+            .collect())
+    }
+
+    fn collection_items(&self, uri: Option<&str>) -> Result<Vec<Item>, DynamicError> {
         self.collections
             .get(&uri.map(str::to_owned))
             .cloned()
