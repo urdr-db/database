@@ -1,7 +1,10 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties, type MouseEvent } from "react";
 import type { DocumentRef } from "@urdr/client";
 import { Icon } from "./components/Icon";
 import { Mark } from "./components/Mark";
+import { useContextMenu } from "./components/Menu";
+import { Search, SEARCH_KEY, type Command } from "./components/Search";
+import { textActions } from "./lib/editmenu";
 import { nextTheme, useTheme } from "./lib/theme";
 import type { Session } from "./lib/session";
 import { loadPermissions, UNKNOWN, type Permissions } from "./lib/perms";
@@ -26,7 +29,7 @@ export function App() {
   const [guide, setGuide] = useState<{ file: string; n: number }>();
   // Guides keep their place once opened.
   const [read, setRead] = useState(false);
-  const [goto, setGoto] = useState<{ database: string; n: number }>();
+  const [goto, setGoto] = useState<{ database: string; path?: string; document?: string; n: number }>();
   // The browser loads on its first visit and then keeps its place.
   const [browsed, setBrowsed] = useState(false);
   useEffect(() => {
@@ -49,6 +52,54 @@ export function App() {
     setOpen((o) => ({ text, context, n: (o?.n ?? 0) + 1 }));
     setPage("query");
   };
+  const browse = (database: string, path = "", document?: string) => {
+    setGoto((g) => ({ database, path, document, n: (g?.n ?? 0) + 1 }));
+    setPage("browse");
+  };
+  const openGuide = (file: string) => {
+    setGuide((g) => ({ file, n: (g?.n ?? 0) + 1 }));
+    setPage("guides");
+  };
+
+  // Studio's menu where nothing under the pointer has one of its own:
+  // the text actions, then the page's.
+  const fallbackMenu = useContextMenu();
+  const onContextMenu = (e: MouseEvent) => {
+    const text = textActions(e.target);
+    const page = session
+      ? [
+          { label: "Search Studio", hint: SEARCH_KEY, onSelect: () => document.querySelector<HTMLElement>('[aria-label="Search Studio"]')?.focus() },
+          { label: "New query", onSelect: () => openQuery("", null) },
+        ]
+      : [];
+    fallbackMenu.open(e, text.length ? "Edit" : "Studio", [...text, "-", ...page]);
+  };
+
+  const commands = useMemo((): Command[] => {
+    const go = (label: string, to: typeof page, icon: Command["icon"], words?: string): Command => ({ label, words, icon, run: () => setPage(to) });
+    return [
+      { label: "New query", words: "tab xquery", icon: "plus", run: () => openQuery("", null) },
+      go("Go to Home", "home", "home"),
+      go("Go to Query", "query", "query", "workbench editor"),
+      go("Go to Browse", "browse", "browse", "databases collections documents"),
+      go("Go to Admin", "admin", "settings", "users roles backups indexes account password"),
+      go("Go to Logs", "logs", "logs", "requests history"),
+      go("Go to Guides", "guides", "book", "help documentation user guide"),
+      { label: "Theme: follow the system", words: "appearance", icon: "monitor", run: () => setTheme("system") },
+      { label: "Theme: light", words: "appearance", icon: "sun", run: () => setTheme("light") },
+      { label: "Theme: dark", words: "appearance", icon: "moon", run: () => setTheme("dark") },
+      {
+        label: "Disconnect",
+        words: "log out sign out leave",
+        icon: "logout",
+        run: () => {
+          session?.client.close();
+          setSession(undefined);
+        },
+      },
+    ];
+    // The other functions only call state setters, which never change.
+  }, [session, setTheme]);
 
   const themeButton = (
     <button
@@ -64,14 +115,17 @@ export function App() {
 
   if (!session) {
     return (
-      <Connect
-        onConnected={(s) => {
-          setSession(s);
-          setPage("home");
-          setConnected(true);
-          setStatus("Ready");
-        }}
-      />
+      <div style={{ display: "contents" }} onContextMenu={onContextMenu}>
+        {fallbackMenu.menu}
+        <Connect
+          onConnected={(s) => {
+            setSession(s);
+            setPage("home");
+            setConnected(true);
+            setStatus("Ready");
+          }}
+        />
+      </div>
     );
   }
 
@@ -81,7 +135,8 @@ export function App() {
   };
 
   return (
-    <div className="window">
+    <div className="window" onContextMenu={onContextMenu}>
+      {fallbackMenu.menu}
       <header className="titlebar">
         <span className="side">
           <span className="app">Urðr</span>
@@ -90,6 +145,7 @@ export function App() {
             {session.address}
           </span>
         </span>
+        <Search client={session.client} commands={commands} onBrowse={browse} onGuide={openGuide} />
         <span className="side">
           <span className="user">{session.user}</span>
           <span className="avatar" aria-hidden="true">
@@ -132,14 +188,8 @@ export function App() {
               onQuery={(text) => openQuery(text, null)}
               onNewQuery={() => openQuery("", null)}
               onLogs={() => setPage("logs")}
-              onGuide={(file) => {
-                if (file) setGuide((g) => ({ file, n: (g?.n ?? 0) + 1 }));
-                setPage("guides");
-              }}
-              onBrowse={(database) => {
-                if (database) setGoto((g) => ({ database, n: (g?.n ?? 0) + 1 }));
-                setPage("browse");
-              }}
+              onGuide={(file) => (file ? openGuide(file) : setPage("guides"))}
+              onBrowse={(database) => (database ? browse(database) : setPage("browse"))}
             />
           </div>
         )}

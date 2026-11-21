@@ -10,8 +10,11 @@ export interface Size {
   max: number;
 }
 
-/** The explorer's width: the same on every page. */
+/** The explorer's width. Each page keeps its own (see `explorerName`). */
 export const EXPLORER: Size = { initial: 240, min: 180, max: 480 };
+
+/** The stored name of `page`'s explorer width. */
+export const explorerName = (page: "query" | "browse" | "admin" | "guides") => `explorer.${page}`;
 /** The query editor's height above the results. */
 export const EDITOR: Size = { initial: 268, min: 120, max: 900 };
 /** The preview's width beside a listing. */
@@ -31,10 +34,13 @@ const listeners = new Map<string, Set<(v: number) => void>>();
 
 export const clamp = (v: number, s: Size) => Math.min(s.max, Math.max(s.min, Math.round(v)));
 
-/** A panel size named `name`, kept in the browser. */
-export function useStoredSize(name: string, size: Size): [number, (v: number) => void] {
+/** A panel size named `name`, kept in the browser. Until it is set, the
+ * size named `fallback` (if any) is used: the one width that Studio 0.1.1
+ * shared between all pages. */
+export function useStoredSize(name: string, size: Size, fallback?: string): [number, (v: number) => void] {
   const [value, setValue] = useState(() => {
-    const v = read()[name];
+    const stored = read();
+    const v = stored[name] ?? (fallback === undefined ? undefined : stored[fallback]);
     return typeof v === "number" && Number.isFinite(v) ? clamp(v, size) : size.initial;
   });
   useEffect(() => {

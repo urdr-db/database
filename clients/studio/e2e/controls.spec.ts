@@ -156,9 +156,9 @@ test("panels resize by dragging, and keep their size", async ({ page }) => {
   await page.keyboard.press("ArrowUp");
   expect((await editor.boundingBox())!.height).toBe(tall - 32);
 
-  // Every page shares the explorer's width, and it survives a reload.
+  // Each page keeps its own explorer width, and it survives a reload.
   await rail(page, "Browse").click();
-  expect((await page.getByRole("complementary", { name: "Databases" }).boundingBox())!.width).toBeCloseTo(after, 0);
+  expect((await page.getByRole("complementary", { name: "Databases" }).boundingBox())!.width).toBeCloseTo(before, 0);
   await page.reload();
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await page.getByRole("button", { name: "Connect", exact: true }).click();

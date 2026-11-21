@@ -5,12 +5,13 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DocumentRef } from "@urdr/client";
 import { Icon } from "../components/Icon";
+import { PanelHead } from "../components/PanelHead";
 import { Splitter } from "../components/Splitter";
 import { highlighted } from "../editor/highlight";
 import { GUIDE, ORDER, PAGES, resolve, type GuideItem } from "../guides/content";
 import { examples } from "../guides/examples";
 import { inline, parse, plain, render, type RenderOptions } from "../guides/markdown";
-import { EXPLORER, useStoredSize } from "../lib/layout";
+import { EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 
 export interface GuidesProps {
   /** A page to show, such as Home asks for. */
@@ -23,7 +24,7 @@ export function Guides({ goto, onQuery }: GuidesProps) {
   const [anchor, setAnchor] = useState<string>();
   const [search, setSearch] = useState("");
   const [closed, setClosed] = useState<Set<string>>(new Set());
-  const [explorerWidth, setExplorerWidth] = useStoredSize("explorer", EXPLORER);
+  const [explorerWidth, setExplorerWidth] = useStoredSize(explorerName("guides"), EXPLORER, "explorer");
   const article = useRef<HTMLElement>(null);
   const [current, setCurrent] = useState<string>();
 
@@ -165,6 +166,7 @@ export function Guides({ goto, onQuery }: GuidesProps) {
   return (
     <>
       <aside className="panel explorer guides-list" aria-label="Guides" style={{ flexBasis: explorerWidth }}>
+        <PanelHead label="Guides" />
         <label className="search">
           <Icon name="search" size={13} />
           <input type="search" aria-label="Search the guides" placeholder="Search the guides" value={search} onChange={(e) => setSearch(e.target.value)} />
