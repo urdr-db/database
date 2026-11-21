@@ -203,7 +203,14 @@ impl QueryValue for UrdrValue {
 
     fn serialize(&self) -> Result<String, String> {
         let params = self.1.clone()?;
-        urdr_xml_serialize::serialize(&self.0, &params).map_err(|e| format!("err:{}", e.code()))
+        let text = urdr_xml_serialize::serialize(&self.0, &params)
+            .map_err(|e| format!("err:{}", e.code()))?;
+        // The byte order mark is part of the file the test reads back.
+        Ok(if params.byte_order_mark {
+            format!("\u{feff}{text}")
+        } else {
+            text
+        })
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
