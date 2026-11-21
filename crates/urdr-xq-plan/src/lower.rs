@@ -219,8 +219,12 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
     let body = match &module.body {
         Some(body) => l.expr(body)?,
         None => {
-            return Err(PlanError::not_implemented(
-                "evaluating a library module",
+            // A query needs a main module (XQuery 3.1, section 5); the
+            // specification gives no code for running a library, so this
+            // is the grammar error.
+            return Err(PlanError::w3c(
+                "XPST0003",
+                "a library module cannot be run as a query; only a main module can",
                 module.span,
             ));
         }

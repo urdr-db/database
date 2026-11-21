@@ -344,6 +344,9 @@ struct Fields {
     v: DateTime,
     has_date: bool,
     has_time: bool,
+    /// The name of the value's timezone at the `$place` given, if Urdr
+    /// knows one.
+    zone_name: Option<&'static str>,
 }
 
 fn iso_weekday(v: &DateTime) -> u8 {
@@ -509,7 +512,15 @@ fn format_component(m: &Marker, f: &Fields, s: &Settings) -> XdmResult<String> {
         'm' => i64::from(v.minute),
         's' => i64::from(v.second),
         'f' => return fraction(v.nanosecond, first, m),
-        'Z' => return Ok(timezone(v.timezone, first, m.second, "")),
+        'Z' => {
+            if let (Some(case), Some(name)) = (name_case(first), f.zone_name) {
+                return Ok(match case {
+                    Case::Lower => name.to_lowercase(),
+                    _ => name.to_owned(),
+                });
+            }
+            return Ok(timezone(v.timezone, first, m.second, ""));
+        }
         'z' => return Ok(timezone(v.timezone, first, m.second, "GMT")),
         'E' => i64::from(v.year <= 0),
         _ => 0,
@@ -654,15 +665,17 @@ fn format(args: &[Sequence], ty: AtomicType) -> XdmResult<Sequence> {
         Some(a) => opt_string(a)?,
         None => None,
     };
-    if let Some(place) = args.get(4) {
-        opt_string(place)?;
-    }
+    let place = match args.get(4) {
+        Some(place) => opt_string(place)?,
+        None => None,
+    };
     let Some(value) = value else {
         return Ok(Sequence::empty());
     };
     let Payload::DateTime(v) = value.payload() else {
         return Err(super::type_error(format!("expected {ty}")));
     };
+    let (v, zone_name) = at_place(*v, ty != AtomicType::Time, place.as_deref())?;
     let mut out = String::new();
     if let Some(cal) = calendar.as_deref() {
         let cal = cal.trim();
@@ -695,9 +708,10 @@ fn format(args: &[Sequence], ty: AtomicType) -> XdmResult<Sequence> {
     let parts = parse_picture(&picture)?;
     let mut day_before_month = false;
     let fields = Fields {
-        v: *v,
+        v,
         has_date: ty != AtomicType::Time,
         has_time: ty != AtomicType::Date,
+        zone_name,
     };
     for part in &parts {
         match part {
@@ -715,6 +729,31 @@ fn format(args: &[Sequence], ty: AtomicType) -> XdmResult<Sequence> {
         }
     }
     Ok(string(out))
+}
+
+/// The value as it is shown at `place` (F&O 3.1, section 9.8.4.8), with
+/// the name of its timezone there. An IANA timezone name, such as
+/// `America/New_York`, moves a value with a timezone to the time in force
+/// there; a country code, such as `us`, only chooses the name. A place
+/// Urdr does not know changes nothing. A time of day without a date is in
+/// standard time.
+fn at_place(
+    v: DateTime,
+    has_date: bool,
+    place: Option<&str>,
+) -> XdmResult<(DateTime, Option<&'static str>)> {
+    let (Some(place), Some(tz)) = (place.map(str::trim), v.timezone) else {
+        return Ok((v, None));
+    };
+    let utc = has_date.then(|| v.instant(0).0);
+    let Some(zone) = super::time_zones::named(place) else {
+        return Ok((v, super::time_zones::name(tz, utc, place)));
+    };
+    let (offset, name) = zone.at(utc);
+    let shift = i128::from(offset - tz) * 60 * 1_000_000_000;
+    let moved =
+        crate::temporal::from_local_nanos(crate::temporal::local_nanos(&v) + shift, Some(offset))?;
+    Ok((moved, Some(name)))
 }
 
 /// English words for `n`, for tests of this module.
