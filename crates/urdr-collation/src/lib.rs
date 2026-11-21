@@ -126,7 +126,8 @@ pub struct Collation {
 enum Kind {
     Codepoint,
     HtmlAsciiCaseInsensitive,
-    Uca(Arc<CollatorBorrowed<'static>>),
+    /// The collator, and whether it is numeric (`numeric=yes`).
+    Uca(Arc<CollatorBorrowed<'static>>, bool),
     Fold,
 }
 
@@ -161,7 +162,7 @@ impl Collation {
         let collator = uca_collator(&uri, options)?;
         Ok(Collation {
             uri: Arc::from(uri),
-            kind: Kind::Uca(Arc::new(collator)),
+            kind: Kind::Uca(Arc::new(collator), numeric(options)),
         })
     }
 
@@ -195,7 +196,7 @@ impl Collation {
         let collator = uca_collator(uri, &options)?;
         Ok(Collation {
             uri: Arc::from(uri),
-            kind: Kind::Uca(Arc::new(collator)),
+            kind: Kind::Uca(Arc::new(collator), numeric(&options)),
         })
     }
 
@@ -235,9 +236,19 @@ impl Collation {
                 .bytes()
                 .map(|b| b.to_ascii_lowercase())
                 .cmp(b.bytes().map(|b| b.to_ascii_lowercase())),
-            Kind::Uca(c) => c.compare(a, b),
+            Kind::Uca(c, _) => c.compare(a, b),
             Kind::Fold => fold(a).cmp(&fold(b)),
         }
+    }
+
+    /// Whether the collation can match parts of strings ("collation units"),
+    /// as `fn:contains`, `fn:starts-with`, `fn:ends-with`,
+    /// `fn:substring-before` and `fn:substring-after` need. A numeric UCA
+    /// collation cannot: it compares a run of digits as one number, so
+    /// `10` is not a prefix of `100` under it. Those functions raise
+    /// `FOCH0004` for such a collation.
+    pub fn supports_collation_units(&self) -> bool {
+        !matches!(self.kind, Kind::Uca(_, true))
     }
 
     /// Whether two strings are equal under this collation.
@@ -255,7 +266,7 @@ impl Collation {
                 .to_ascii_lowercase()
                 .contains(&needle.to_ascii_lowercase()),
             Kind::Fold => fold(haystack).contains(&fold(needle)),
-            Kind::Uca(_) => self.find(haystack, needle).is_some(),
+            Kind::Uca(..) => self.find(haystack, needle).is_some(),
         }
     }
 
@@ -268,7 +279,7 @@ impl Collation {
                 .to_ascii_lowercase()
                 .starts_with(&needle.to_ascii_lowercase()),
             Kind::Fold => fold(haystack).starts_with(&fold(needle)),
-            Kind::Uca(_) => search::prefix(haystack, needle, &|a, b| self.compare(a, b)).is_some(),
+            Kind::Uca(..) => search::prefix(haystack, needle, &|a, b| self.compare(a, b)).is_some(),
         }
     }
 
@@ -281,7 +292,7 @@ impl Collation {
                 .to_ascii_lowercase()
                 .ends_with(&needle.to_ascii_lowercase()),
             Kind::Fold => fold(haystack).ends_with(&fold(needle)),
-            Kind::Uca(_) => search::suffix(haystack, needle, &|a, b| self.compare(a, b)).is_some(),
+            Kind::Uca(..) => search::suffix(haystack, needle, &|a, b| self.compare(a, b)).is_some(),
         }
     }
 
@@ -300,7 +311,9 @@ impl Collation {
                     .find(&needle)
                     .map(|i| i..i + needle.len())
             }
-            Kind::Fold | Kind::Uca(_) => search::find(haystack, needle, &|a, b| self.compare(a, b)),
+            Kind::Fold | Kind::Uca(..) => {
+                search::find(haystack, needle, &|a, b| self.compare(a, b))
+            }
         }
     }
 
@@ -319,7 +332,7 @@ impl Collation {
             Kind::HtmlAsciiCaseInsensitive => {
                 out.extend(s.bytes().map(|b| b.to_ascii_lowercase()));
             }
-            Kind::Uca(c) => {
+            Kind::Uca(c, _) => {
                 // Writing into a Vec cannot fail.
                 let Ok(()) = c.write_sort_key_to(s, out);
             }
@@ -367,7 +380,10 @@ fn uca_collator(
         prefs.numeric_ordering = options.numeric;
     }
     let mut icu_options = CollatorOptions::default();
-    icu_options.strength = options.strength;
+    icu_options.strength = match options.strength {
+        Some(Strength::Quaternary) if options.blanked => Some(Strength::Tertiary),
+        s => s,
+    };
     icu_options.alternate_handling = options.alternate;
     icu_options.max_variable = options.max_variable;
     icu_options.case_level = options.case_level;
@@ -375,6 +391,10 @@ fn uca_collator(
         uri: uri.to_owned(),
         reason: e.to_string(),
     })
+}
+
+fn numeric(options: &UcaOptions) -> bool {
+    options.numeric == Some(icu_collator::preferences::CollationNumericOrdering::True)
 }
 
 /// The canonical URI for a set of UCA options.
@@ -401,6 +421,7 @@ fn uca_uri(options: &UcaOptions) -> String {
     if let Some(a) = options.alternate {
         params.push(
             match a {
+                AlternateHandling::Shifted if options.blanked => "alternate=blanked",
                 AlternateHandling::Shifted => "alternate=shifted",
                 _ => "alternate=non-ignorable",
             }
@@ -506,6 +527,32 @@ mod tests {
         .unwrap();
         assert!(shifted.contains("co-operate", "cooperate"));
         assert_eq!(shifted.find("a-b-c", "bc"), Some(2..5));
+    }
+
+    #[test]
+    fn blanked_ignores_spaces_at_every_level() {
+        let uca = |q: &str| Collation::from_uri(&format!("{UCA_URI}?{q}")).unwrap();
+        let blanked = uca("lang=en;alternate=blanked;strength=quaternary");
+        assert!(blanked.equals("database", "data base"));
+        let shifted = uca("lang=en;alternate=shifted;strength=quaternary");
+        assert!(!shifted.equals("database", "data base"));
+        assert_eq!(
+            Collation::from_uri(blanked.uri()).unwrap().uri(),
+            blanked.uri()
+        );
+    }
+
+    #[test]
+    fn numeric_collations_have_no_collation_units() {
+        let numeric = Collation::from_uri(&format!("{UCA_URI}?numeric=yes")).unwrap();
+        assert!(!numeric.supports_collation_units());
+        assert!(numeric.compare("a2", "a10").is_lt());
+        assert!(
+            Collation::from_uri(UCA_URI)
+                .unwrap()
+                .supports_collation_units()
+        );
+        assert!(Collation::codepoint().supports_collation_units());
     }
 
     #[test]
