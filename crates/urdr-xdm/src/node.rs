@@ -110,6 +110,21 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
 
     /// Compares two nodes of this tree in document order.
     fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering;
+
+    /// Whether the node is an attribute of type `ID` (XDM `dm:is-id`):
+    /// declared so in the DTD, or `xml:id`. `false` unless the source
+    /// keeps attribute types.
+    fn is_id(&self, node: NodeKey) -> bool {
+        let _ = node;
+        false
+    }
+
+    /// Whether the node is an attribute of type `IDREF` or `IDREFS` (XDM
+    /// `dm:is-idrefs`). `false` unless the source keeps attribute types.
+    fn is_idrefs(&self, node: NodeKey) -> bool {
+        let _ = node;
+        false
+    }
 }
 
 /// A reference to one node: the tree it belongs to and its key in that tree.
@@ -192,6 +207,17 @@ impl NodeHandle {
     /// The string value.
     pub fn string_value(&self) -> String {
         self.tree.string_value(self.key)
+    }
+
+    /// Whether this is an attribute of type `ID` (see [`TreeSource::is_id`]).
+    pub fn is_id(&self) -> bool {
+        self.tree.is_id(self.key)
+    }
+
+    /// Whether this is an attribute of type `IDREF` or `IDREFS` (see
+    /// [`TreeSource::is_idrefs`]).
+    pub fn is_idrefs(&self) -> bool {
+        self.tree.is_idrefs(self.key)
     }
 }
 

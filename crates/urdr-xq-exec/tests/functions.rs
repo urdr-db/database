@@ -136,3 +136,29 @@ fn trace_and_context_accessors() {
     );
     assert_eq!(error("environment-variable(())"), "err:XPTY0004");
 }
+
+const IDS: &str = r#"<!DOCTYPE r [
+<!ATTLIST e id ID #IMPLIED ref IDREF #IMPLIED refs IDREFS #IMPLIED>
+]><r><e id="a"/><e id="b" ref="a"/><e refs="a b"/><x xml:id="c"/><e id="a"/></r>"#;
+
+#[test]
+fn id_and_idref_read_the_dtd() {
+    let d = doc(IDS);
+    assert_eq!(
+        eval_in(
+            "count(id('a b c')), id('b')/@id/string(), id('c') ! name(), count(id('zz'))",
+            Some(d.clone())
+        )
+        .unwrap(),
+        "3 b x 0"
+    );
+    assert_eq!(
+        eval_in("idref('a') ! name(), count(idref('b'))", Some(d.clone())).unwrap(),
+        "ref refs 1"
+    );
+    assert_eq!(
+        eval_in("element-with-id('a') is id('a')", Some(d)).unwrap(),
+        "true"
+    );
+    assert_eq!(error("id('a', <e id='a'/>)"), "err:FODC0001");
+}

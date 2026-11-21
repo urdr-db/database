@@ -40,6 +40,8 @@ pub(crate) struct AttDef {
     pub(crate) tokenized: bool,
     /// The normalized default value, unless `#REQUIRED` or `#IMPLIED`.
     pub(crate) default: Option<String>,
+    /// The declared type, as far as identifiers are concerned.
+    pub(crate) ty: crate::AttributeType,
 }
 
 /// What the parser keeps from the DTD.
@@ -660,23 +662,30 @@ impl<'p> DtdReader<'p> {
             }
             let name = s.name()?;
             self.require_space(s, "the attribute name")?;
-            let tokenized = if s.eat("CDATA") {
-                false
+            use crate::AttributeType;
+            let (tokenized, ty) = if s.eat("CDATA") {
+                (false, AttributeType::Cdata)
             } else if s.eat("NOTATION") {
                 self.require_space(s, "NOTATION")?;
                 self.enumeration(s, true)?;
-                true
+                (true, AttributeType::Other)
             } else if s.at("(") {
                 self.enumeration(s, false)?;
-                true
+                (true, AttributeType::Other)
             } else {
                 let types = [
-                    "IDREFS", "IDREF", "ID", "ENTITY", "ENTITIES", "NMTOKENS", "NMTOKEN",
+                    ("IDREFS", AttributeType::Idrefs),
+                    ("IDREF", AttributeType::Idref),
+                    ("ID", AttributeType::Id),
+                    ("ENTITY", AttributeType::Other),
+                    ("ENTITIES", AttributeType::Other),
+                    ("NMTOKENS", AttributeType::Other),
+                    ("NMTOKEN", AttributeType::Other),
                 ];
-                if !types.iter().any(|t| s.eat(t)) {
-                    return Err(wf("an attribute type is expected"));
+                match types.iter().find(|(t, _)| s.eat(t)) {
+                    Some((_, ty)) => (true, *ty),
+                    None => return Err(wf("an attribute type is expected")),
                 }
-                true
             };
             self.require_space(s, "the attribute type")?;
             let default = if s.eat("#REQUIRED") || s.eat("#IMPLIED") {
@@ -707,6 +716,7 @@ impl<'p> DtdReader<'p> {
                     name,
                     tokenized,
                     default,
+                    ty,
                 });
             }
         }

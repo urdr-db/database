@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use urdr_xdm::{NodeKey, NodeKind, QName as XQName, TreeId, TreeSource};
-use urdr_xml_parse::{Attribute, Event, NamespaceDecl, QName, StartElement};
+use urdr_xml_parse::{Attribute, AttributeType, Event, NamespaceDecl, QName, StartElement};
 
 use crate::error::{Result, corrupt};
 use crate::names::Name;
@@ -244,6 +244,8 @@ impl StoredDocument {
                             value: value.clone(),
                             raw: raw.clone(),
                             specified: *specified,
+                            // Stored records keep no attribute types.
+                            declared: AttributeType::default(),
                         });
                         i += 1;
                     }

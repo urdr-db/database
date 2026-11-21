@@ -1,6 +1,13 @@
 //! Functions that look at a node's place in its tree: `fn:innermost`,
-//! `fn:outermost`, `fn:path`, `fn:generate-id` and `fn:lang`
+//! `fn:outermost`, `fn:path`, `fn:generate-id`, `fn:lang`, and the
+//! identifier functions `fn:id`, `fn:element-with-id` and `fn:idref`
 //! (Functions and Operators 3.1, sections 13 and 14).
+//!
+//! An *ID* is an attribute value that names its element, like a primary
+//! key: the DTD declares the attribute as type `ID`, or it is `xml:id`.
+//! An *IDREF* attribute refers to such a name (`IDREFS`: to several,
+//! separated by spaces). `fn:id('a1')` finds the element whose ID is `a1`;
+//! `fn:idref('a1')` finds the attributes that refer to it.
 
 use std::collections::HashSet;
 
@@ -22,6 +29,8 @@ pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>
         ("generate-id", 1) => opt_node(&args[0], "fn:generate-id")
             .map(|n| string(n.map_or_else(String::new, |n| generate_id(&n)))),
         ("lang", 2) => lang(args),
+        ("id" | "element-with-id", 2) => ids(&args[0], &args[1], local),
+        ("idref", 2) => idrefs(&args[0], &args[1]),
         _ => return None,
     })
 }
@@ -188,4 +197,108 @@ fn lang(args: &[Sequence]) -> XdmResult<Sequence> {
         d == t || d.strip_prefix(&t).is_some_and(|rest| rest.starts_with('-'))
     });
     Ok(super::boolean(matches))
+}
+
+/// The NCName tokens of an `xs:string*` argument, each value split at
+/// whitespace. Tokens that are not NCNames can match no ID.
+fn tokens(arg: &Sequence) -> XdmResult<HashSet<String>> {
+    let mut out = HashSet::new();
+    for v in super::atomize(arg)? {
+        for t in super::atomic_string(&v).split([' ', '\t', '\n', '\r']) {
+            if urdr_xsd_types::facets::is_ncname(t) {
+                out.insert(t.to_owned());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The document node the target node belongs to (`FODC0001` if its tree
+/// has none).
+fn document_of(arg: &Sequence, f: &str) -> XdmResult<NodeHandle> {
+    let node = match (arg.get(0), arg.len()) {
+        (Some(Item::Node(n)), 1) => n.clone(),
+        _ => return Err(type_error(format!("{f} expects one node"))),
+    };
+    let root = node.root();
+    if root.kind() == NodeKind::Document {
+        Ok(root)
+    } else {
+        Err(urdr_xdm::XdmError::new(
+            "FODC0001",
+            format!("{f} needs a node in a tree whose root is a document node"),
+        ))
+    }
+}
+
+/// Every element of the tree below `root`, in document order.
+fn elements(root: &NodeHandle) -> Vec<NodeHandle> {
+    let mut out = Vec::new();
+    let mut stack: Vec<NodeHandle> = root.children().collect();
+    stack.reverse();
+    while let Some(n) = stack.pop() {
+        if n.kind() != NodeKind::Element {
+            continue;
+        }
+        let mut children: Vec<NodeHandle> = n.children().collect();
+        children.reverse();
+        stack.extend(children);
+        out.push(n);
+    }
+    out
+}
+
+fn is_id_attribute(a: &NodeHandle) -> bool {
+    a.is_id()
+        || a.name()
+            .is_some_and(|q| q.local_name() == "id" && q.namespace() == Some(XML_NAMESPACE))
+}
+
+/// `fn:id` and `fn:element-with-id`: the elements whose ID is one of the
+/// tokens; for an ID that several elements carry, the first. Without
+/// schema types an ID is always an attribute, so the two functions agree.
+fn ids(arg: &Sequence, node: &Sequence, f: &str) -> XdmResult<Sequence> {
+    let wanted = tokens(arg)?;
+    let root = document_of(node, &format!("fn:{f}"))?;
+    if wanted.is_empty() {
+        return Ok(Sequence::empty());
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for e in elements(&root) {
+        let found = e.attributes().any(|a| {
+            is_id_attribute(&a) && {
+                let v = a.string_value();
+                let v = v.trim_matches([' ', '\t', '\n', '\r']);
+                wanted.contains(v) && seen.insert(v.to_owned())
+            }
+        });
+        if found {
+            out.push(Item::Node(e));
+        }
+    }
+    Ok(out.into())
+}
+
+/// `fn:idref`: the `IDREF` and `IDREFS` attributes that refer to one of
+/// the tokens, in document order.
+fn idrefs(arg: &Sequence, node: &Sequence) -> XdmResult<Sequence> {
+    let wanted = tokens(arg)?;
+    let root = document_of(node, "fn:idref")?;
+    if wanted.is_empty() {
+        return Ok(Sequence::empty());
+    }
+    let mut out = Vec::new();
+    for e in elements(&root) {
+        for a in e.attributes() {
+            if a.is_idrefs()
+                && a.string_value()
+                    .split([' ', '\t', '\n', '\r'])
+                    .any(|t| wanted.contains(t))
+            {
+                out.push(Item::Node(a));
+            }
+        }
+    }
+    Ok(out.into())
 }
