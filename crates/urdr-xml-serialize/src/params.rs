@@ -449,15 +449,16 @@ impl Params {
                 })
                 .map(|a| a.string_value())
                 .ok_or_else(|| invalid_document(&format!("{local} has no value attribute")))?;
+            // An unprefixed element name in a list (`cdata-section-elements`,
+            // `suppress-indentation`) is in the default namespace in scope
+            // on the parameter's element.
             let scope = child.tree().in_scope_namespaces(child.key());
             let resolve = |prefix: &str| {
-                if prefix.is_empty() {
-                    return None;
-                }
                 scope
                     .iter()
                     .find(|(p, _)| &**p == prefix)
                     .map(|(_, u)| u.to_string())
+                    .filter(|u| !prefix.is_empty() || !u.is_empty())
             };
             // In a document an invalid value makes the document invalid.
             self.set(&local, &value, &resolve).map_err(|e| {

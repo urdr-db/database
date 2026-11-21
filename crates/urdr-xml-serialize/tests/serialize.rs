@@ -406,3 +406,52 @@ fn parameter_document() {
         "SEPM0017"
     );
 }
+
+#[test]
+fn unprefixed_names_in_a_parameter_document_use_the_default_namespace() {
+    let d = doc(
+        "<output:serialization-parameters xmlns:output='http://www.w3.org/2010/xslt-xquery-serialization'>\
+           <output:omit-xml-declaration value='yes'/>\
+           <output:cdata-section-elements xmlns='urn:d' value='e'/>\
+         </output:serialization-parameters>",
+    );
+    let mut p = Params::default();
+    p.apply_document(&d).unwrap();
+    assert_eq!(
+        serialize(
+            &Sequence::one(doc("<r><e xmlns='urn:d'>x</e><e>y</e></r>")),
+            &p
+        )
+        .unwrap(),
+        "<r><e xmlns=\"urn:d\"><![CDATA[x]]></e><e>y</e></r>"
+    );
+}
+
+#[test]
+fn doctype_and_standalone_need_one_element() {
+    let two = Sequence::from(vec![
+        Item::Node(doc("<a/>").children().next().unwrap()),
+        Item::Node(doc("<b/>").children().next().unwrap()),
+    ]);
+    let standalone = Params {
+        standalone: Some(true),
+        ..Params::default()
+    };
+    assert_eq!(serialize(&two, &standalone).unwrap_err().code(), "SEPM0004");
+    let doctype = Params {
+        doctype_system: Some("urn:x".into()),
+        ..Params::default()
+    };
+    assert_eq!(serialize(&two, &doctype).unwrap_err().code(), "SEPM0004");
+    let text = Sequence::from(vec![
+        Item::Node(doc("<a/>").children().next().unwrap()),
+        Item::Atomic(AtomicValue::string("t")),
+    ]);
+    assert_eq!(serialize(&text, &doctype).unwrap_err().code(), "SEPM0004");
+    let one = Sequence::one(doc("<!--c--><a/>"));
+    assert!(
+        serialize(&one, &standalone)
+            .unwrap()
+            .ends_with("<!--c--><a/>")
+    );
+}
