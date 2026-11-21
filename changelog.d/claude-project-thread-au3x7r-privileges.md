@@ -1,1 +1,0 @@
-- `spec/protocol`: add `ShowPrivileges`, answered with `Privileges` frames, so any user can read their own roles and every grant that applies to them (decision `own-privileges`, ST-04). The server answers it, the Rust client has `privileges()`, the TypeScript client `showPrivileges()`, and the shell `\whoami`.

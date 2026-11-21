@@ -1,1 +1,0 @@
-- `urdr-qt3-runner`: QT3 catalog reader and `scripts/fetch-testdata.sh`, pinned to qt3tests commit `201a6e4` (428 test sets, 31,821 test cases); CI fetches the suite and requires it (P0-01).

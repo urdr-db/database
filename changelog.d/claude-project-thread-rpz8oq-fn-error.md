@@ -1,1 +1,0 @@
-- `urdr-xq-exec`, `urdr-xq-plan`, `urdr-xq-functions`: `fn:error` with any QName as its code and `$err:value`; `xs:QName` casts of literals resolve prefixes; `prefix-from-QName`, `local-name-from-QName`, `namespace-uri-from-QName`, `in-scope-prefixes`, `namespace-uri-for-prefix` and `resolve-QName` (P1-03, P1-05).

@@ -25,7 +25,7 @@ Start **Release** by hand from the Actions tab. Every job runs, and the archives
 
 ## Making a release
 
-1. Set the same version in `Cargo.toml` (`[workspace.package] version`) and `clients/typescript/package.json`, and run `cargo xtask changelog-release VERSION`. Merge that.
+1. Set the same version in `Cargo.toml` (`[workspace.package] version`), `clients/typescript/package.json` (with `CLIENT_VERSION` in `clients/typescript/src/client.ts`, which the client reports to the server) and `clients/studio/package.json`, update both `package-lock.json` files and `Cargo.lock`, and run `cargo xtask changelog-release VERSION`. Merge that.
 2. Tag the merge commit and push the tag: `git tag v0.1.0 && git push origin v0.1.0`. The workflow refuses a tag that does not match both versions.
 3. When the workflow is green, the image is on GHCR and a draft release with the archives is on the Releases page. A version with a hyphen (`0.1.0-alpha.1`) is marked as a pre-release and does not move the image's `latest` tag.
 4. Check the draft and publish it.

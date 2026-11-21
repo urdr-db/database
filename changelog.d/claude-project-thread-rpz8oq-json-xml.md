@@ -1,1 +1,0 @@
-- `urdr-xq-functions`, `urdr-xq-exec`: `fn:json-to-xml` and `fn:xml-to-json`; the QT3 runner ignores whitespace around an `assert-xml` fragment (P1-03, P1-05).

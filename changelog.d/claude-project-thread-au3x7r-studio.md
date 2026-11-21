@@ -1,1 +1,0 @@
-- `clients/studio`: add Urðr Studio, a React web app on the TypeScript client, with the connect screen and the query workbench: query tabs, CodeMirror with XQuery highlighting, Run and Explain, context, output and timeout pickers, streamed results with Load all and Cancel, errors marked at their span, history, light and dark themes, and the new logo (ST-03).

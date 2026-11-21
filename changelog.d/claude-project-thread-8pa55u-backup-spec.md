@@ -1,1 +1,0 @@
-- `spec/protocol`: the `BackupDatabase`, `ListBackups`, `RestoreDatabase` and `DeleteBackup` requests (§4c, decision `database-backup`), with test vectors. The server refuses them until the rest of P1-27 lands.

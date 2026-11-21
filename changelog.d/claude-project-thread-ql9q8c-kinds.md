@@ -1,3 +1,0 @@
-- `urdr-xq-plan`, `urdr-xq-exec`: kind tests with a built-in type (`element(a, xs:integer)`, `attribute(*, xs:date?)`), `document-node(element(...))`, `xs:numeric` in sequence types, casts and its constructor, and string constructors (P1-05).
-- `urdr-xq-exec`: computed element and attribute names may be EQName strings, `Q{uri}local` (P1-05).
-- `urdr-qt3-runner`: `assert-eq` compares a single node result by its typed value (P1-05).

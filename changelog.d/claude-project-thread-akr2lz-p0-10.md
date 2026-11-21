@@ -1,1 +1,0 @@
-- `urdr-xq-syntax`: recursive-descent parser for XQuery 3.1 and XPath 3.1 (P0-10) with a typed AST, source spans and grammar-level static errors (`XPST0003`, `XQST0031`, `XQST0087`, `XQST0090`, `XQST0118`), and a canonical printer; every applicable QT3 query parses or fails with an expected error, and parse-print-parse round-trips. New `xq_parser` fuzz target.

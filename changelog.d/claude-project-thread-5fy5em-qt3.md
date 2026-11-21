@@ -1,1 +1,0 @@
-- `urdr-compare`: run the W3C QT3 suite on BaseX 13.0 and eXist-db 6.4.1 through Urdr's QT3 runner and grader (`urdr-compare-qt3`, `scripts/qt3-references.sh`), weekly in the `Comparison` workflow, and chart each engine's pass rate per area next to Urdr's (decision `qt3-references`).

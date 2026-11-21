@@ -1,1 +1,0 @@
-- CI: an `image-v*` tag makes an image-only release, which tests on Linux and pushes only the Docker image to GHCR, without macOS or Windows runners or a GitHub release (`docs/releasing.md`).
