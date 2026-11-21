@@ -56,6 +56,10 @@ export async function connect(options: ConnectOptions): Promise<Client> {
       minVersion: "TLSv1.3",
       ALPNProtocols: [ALPN],
     });
+    // Requests are written in pieces and then answered: without this, the
+    // last piece of each can wait for the server's delayed acknowledgement
+    // (Nagle's algorithm).
+    s.setNoDelay(true);
     s.once("secureConnect", () => resolve(s));
     s.once("error", reject);
   });
