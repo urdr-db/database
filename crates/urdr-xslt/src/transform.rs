@@ -130,6 +130,10 @@ pub fn transform(stylesheet: &Stylesheet, options: TransformOptions) -> Result<T
         documents: options.documents.clone(),
         max_call_depth: options.max_call_depth,
         interrupt: options.interrupt.clone(),
+        // A 1.0 stylesheet runs its expressions with XPath 1.0
+        // compatibility. Regions with another `[xsl:]version` follow the
+        // stylesheet as a whole for now.
+        xpath1_compatibility: stylesheet.settings.backwards_compatible(),
         ..DynamicContext::default()
     };
     let raw = evaluate_to_sequence(&plan, &dc).map_err(|e| {
