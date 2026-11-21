@@ -3,10 +3,11 @@
 //! It reads global and local element and attribute declarations, simple
 //! types, complex types with sequence, choice and all groups, complex
 //! types derived from other types by extension or restriction (simple or
-//! complex content), named model and attribute groups, wildcards, and the
-//! built-in types including the list types (the full list is in
-//! `docs/xml/validation.md`). Every other construct is
-//! reported as [`SchemaErrorKind::Unsupported`], never silently ignored.
+//! complex content), named model and attribute groups, wildcards,
+//! identity constraints, and the built-in types including the list
+//! types (the full list is in `docs/xml/validation.md`). Every other
+//! construct is reported as [`SchemaErrorKind::Unsupported`], never
+//! silently ignored.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -17,9 +18,10 @@ use urdr_xdm::{
 };
 
 use super::components::{
-    AttributeDecl, AttributeId, AttributeUse, ComplexType, Content, Derivation, ElementDecl,
-    ElementId, Name, Namespaces, Particle, Process, Schema, SimpleType, Term, TypeId, TypeInfo,
-    TypeKind, TypeRef, ValueConstraint, Variety, Wildcard, WildcardId, builtin,
+    AttributeDecl, AttributeId, AttributeUse, Category, ComplexType, ConstraintId, Content,
+    Derivation, ElementDecl, ElementId, IdentityConstraint, Name, Namespaces, Particle, Process,
+    Schema, SimpleType, Term, TypeId, TypeInfo, TypeKind, TypeRef, ValueConstraint, Variety,
+    Wildcard, WildcardId, builtin,
 };
 use super::content::Restricts;
 use super::error::{SchemaError, SchemaErrorKind};
@@ -129,6 +131,8 @@ struct DocContext {
     /// `blockDefault`: the substitutions element declarations block
     /// unless they say otherwise.
     block_default: Vec<&'static str>,
+    /// `xpathDefaultNamespace` on `xs:schema`, as written.
+    xpath_default: Option<String>,
     /// `defaultAttributes`: the attribute group complex types take unless
     /// they say otherwise, as written on the `xs:schema` element.
     default_attributes: Option<(NodeHandle, String)>,
@@ -210,6 +214,14 @@ struct Reader {
     pending_values: Vec<(NodeHandle, ElementId)>,
     /// The wildcard of `xs:anyType`'s content, made when a type extends it.
     any_type_wildcard: Option<WildcardId>,
+    /// Identity constraints by name.
+    constraints: HashMap<Name, ConstraintId>,
+    /// The constraint each `xs:keyref` refers to (`refer`), resolved once
+    /// every constraint is read.
+    refers: Vec<(NodeHandle, ConstraintId, Name)>,
+    /// References to identity constraints (`ref`), with the element
+    /// declaration that has them and the kind they must be.
+    constraint_refs: Vec<(NodeHandle, ElementId, &'static str, Name)>,
 }
 
 fn is_xs(node: &NodeHandle, local: &str) -> bool {
@@ -714,6 +726,7 @@ impl Reader {
             attributes_qualified: form("attributeFormDefault")?,
             final_default: derivations(attr(&root, "finalDefault").as_deref()),
             block_default: blocked(attr(&root, "blockDefault").as_deref()),
+            xpath_default: attr(&root, "xpathDefaultNamespace"),
             default_attributes: attr(&root, "defaultAttributes").map(|v| (root.clone(), v)),
         };
         if let Some(d) = &ctx.default_attributes {
@@ -748,6 +761,7 @@ impl Reader {
                                 nillable: false,
                                 value: None,
                                 block: Vec::new(),
+                                identity_constraints: Vec::new(),
                             });
                             self.elements.push((child.clone(), ctx.clone(), id));
                             self.schema
@@ -915,6 +929,7 @@ impl Reader {
             decl.type_def = type_def;
             decl.nillable = boolean(&node, "nillable")?;
             decl.block = block_set(&node, &ctx);
+            self.identity_constraints(&node, &ctx, id)?;
             self.element_value_when_complete(&node, id)?;
         }
         // The types whose base was not complete, and the local elements of
@@ -947,6 +962,7 @@ impl Reader {
             let type_def = self.schema.elements[id.0].type_def;
             self.schema.elements[id.0].value = self.element_value(&node, type_def)?;
         }
+        self.resolve_constraint_references()?;
         // The constraints on model groups hold for named groups too, even
         // those no type uses.
         let mut groups: Vec<&Name> = self.built_groups.keys().collect();
@@ -1103,7 +1119,10 @@ impl Reader {
             .collect();
         for c in content(node) {
             let k = local_name(&c);
-            if !matches!(k.as_str(), "complexType" | "simpleType") {
+            if !matches!(
+                k.as_str(),
+                "complexType" | "simpleType" | "unique" | "key" | "keyref"
+            ) {
                 return Err(unsupported(format!(
                     "xs:{k} in xs:element is not supported yet"
                 )));
@@ -2217,7 +2236,9 @@ impl Reader {
             nillable,
             value: None,
             block: block_set(node, ctx),
+            identity_constraints: Vec::new(),
         });
+        self.identity_constraints(node, ctx, id)?;
         if in_group {
             self.local_elements.push((node.clone(), ctx.clone(), id));
         } else {
@@ -2588,6 +2609,208 @@ impl Reader {
                 ),
             )),
         }
+    }
+
+    /// Reads the identity constraints of an element declaration.
+    fn identity_constraints(
+        &mut self,
+        node: &NodeHandle,
+        ctx: &DocContext,
+        element: ElementId,
+    ) -> R<()> {
+        for c in content(node) {
+            let category = local_name(&c);
+            let category: &'static str = match category.as_str() {
+                "unique" => "unique",
+                "key" => "key",
+                "keyref" => "keyref",
+                _ => continue,
+            };
+            if let Some(r) = attr(&c, "ref") {
+                if attr(&c, "name").is_some()
+                    || attr(&c, "refer").is_some()
+                    || content(&c).next().is_some()
+                {
+                    return Err(invalid(
+                        "src-identity-constraint.1",
+                        format!("a reference xs:{category} has neither @name nor content"),
+                    ));
+                }
+                let name = self.qname(&c, &r)?;
+                self.constraint_refs
+                    .push((c.clone(), element, category, name));
+                continue;
+            }
+            let Some(local) = attr(&c, "name") else {
+                return Err(invalid(
+                    "s4s-att-must-appear",
+                    format!("xs:{category} needs @name or @ref"),
+                ));
+            };
+            let name: Name = (
+                Arc::clone(&ctx.target),
+                Arc::from(collapse(&local).as_str()),
+            );
+            let parts: Vec<NodeHandle> = content(&c).collect();
+            let Some((selector, fields)) = parts.split_first() else {
+                return Err(invalid(
+                    "s4s-elt-must-match",
+                    format!("xs:{category} needs xs:selector and xs:field"),
+                ));
+            };
+            if !is_xs(selector, "selector")
+                || fields.is_empty()
+                || !fields.iter().all(|f| is_xs(f, "field"))
+            {
+                return Err(invalid(
+                    "s4s-elt-must-match",
+                    format!("xs:{category} needs one xs:selector, then xs:field"),
+                ));
+            }
+            let selector = self.xpath(selector, ctx, false)?;
+            let mut paths = Vec::new();
+            for f in fields {
+                paths.push(self.xpath(f, ctx, true)?);
+            }
+            let id = ConstraintId(self.schema.identity_constraints.len());
+            self.schema.identity_constraints.push(IdentityConstraint {
+                name: name.clone(),
+                category: match category {
+                    "unique" => Category::Unique,
+                    "key" => Category::Key,
+                    _ => Category::KeyRef(id),
+                },
+                selector,
+                fields: paths,
+            });
+            if self.constraints.insert(name.clone(), id).is_some() {
+                return Err(invalid(
+                    "sch-props-correct.2",
+                    format!("two identity constraints are named {}", display(&name)),
+                ));
+            }
+            if category == "keyref" {
+                let Some(r) = attr(&c, "refer") else {
+                    return Err(invalid("s4s-att-must-appear", "xs:keyref needs @refer"));
+                };
+                let refer = self.qname(&c, &r)?;
+                self.refers.push((c.clone(), id, refer));
+            }
+            self.schema.elements[element.0]
+                .identity_constraints
+                .push(id);
+        }
+        Ok(())
+    }
+
+    /// The `@xpath` of an `xs:selector` or `xs:field`, in the subset of
+    /// XPath identity constraints use.
+    fn xpath(&self, node: &NodeHandle, ctx: &DocContext, field: bool) -> R<super::identity::Paths> {
+        let (what, constraint) = if field {
+            ("xs:field", "c-fields-xpaths")
+        } else {
+            ("xs:selector", "c-selector-xpath")
+        };
+        let Some(text) = attr(node, "xpath") else {
+            return Err(invalid(
+                "s4s-att-must-appear",
+                format!("{what} needs @xpath"),
+            ));
+        };
+        let namespaces = node.tree().in_scope_namespaces(node.key());
+        let in_scope = |p: &str| {
+            namespaces
+                .iter()
+                .find(|(q, _)| &**q == p)
+                .map(|(_, u)| Arc::clone(u))
+        };
+        let default = match attr(node, "xpathDefaultNamespace")
+            .or_else(|| ctx.xpath_default.clone())
+            .map(|v| collapse(&v))
+            .as_deref()
+        {
+            None | Some("##local") => Arc::from(""),
+            Some("##targetNamespace") => Arc::clone(&ctx.target),
+            Some("##defaultNamespace") => in_scope("").unwrap_or_else(|| Arc::from("")),
+            Some(uri) => Arc::from(uri),
+        };
+        let resolve = |p: &str| {
+            if p.is_empty() {
+                Some(Arc::clone(&default))
+            } else {
+                in_scope(p)
+            }
+        };
+        super::identity::parse(&text, field, &resolve).map_err(|m| {
+            invalid(
+                constraint,
+                format!("'{}' is not a valid {what} expression: {m}", text.trim()),
+            )
+        })
+    }
+
+    /// Resolves what each `xs:keyref` refers to and the references to
+    /// identity constraints.
+    fn resolve_constraint_references(&mut self) -> R<()> {
+        for (_, id, refer) in std::mem::take(&mut self.refers) {
+            let Some(target) = self.constraints.get(&refer).copied() else {
+                return Err(self.missing(
+                    &refer,
+                    format!("no identity constraint is named {}", display(&refer)),
+                ));
+            };
+            let t = &self.schema.identity_constraints[target.0];
+            if matches!(t.category, Category::KeyRef(_)) {
+                return Err(invalid(
+                    "c-props-correct.1",
+                    format!("a keyref refers to the keyref {}", display(&refer)),
+                ));
+            }
+            let fields = t.fields.len();
+            let c = &mut self.schema.identity_constraints[id.0];
+            if c.fields.len() != fields {
+                return Err(invalid(
+                    "c-props-correct.2",
+                    format!(
+                        "the keyref {} has {} fields and the constraint it refers to {fields}",
+                        display(&c.name),
+                        c.fields.len()
+                    ),
+                ));
+            }
+            c.category = Category::KeyRef(target);
+        }
+        for (_, element, category, name) in std::mem::take(&mut self.constraint_refs) {
+            let Some(target) = self.constraints.get(&name).copied() else {
+                return Err(self.missing(
+                    &name,
+                    format!("no identity constraint is named {}", display(&name)),
+                ));
+            };
+            let same = matches!(
+                (
+                    category,
+                    self.schema.identity_constraints[target.0].category
+                ),
+                ("unique", Category::Unique)
+                    | ("key", Category::Key)
+                    | ("keyref", Category::KeyRef(_))
+            );
+            if !same {
+                return Err(invalid(
+                    "src-identity-constraint.2",
+                    format!(
+                        "xs:{category} refers to {}, which is not a {category}",
+                        display(&name)
+                    ),
+                ));
+            }
+            let list = &mut self.schema.elements[element.0].identity_constraints;
+            if !list.contains(&target) {
+                list.push(target);
+            }
+        }
+        Ok(())
     }
 
     /// Sets an element declaration's default or fixed value: now, or once

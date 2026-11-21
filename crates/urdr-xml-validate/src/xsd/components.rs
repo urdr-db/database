@@ -13,6 +13,8 @@ use std::sync::Arc;
 use urdr_xdm::{AtomicType, AtomicValue, QName, SchemaType, SchemaTypeId, TypeAnnotation};
 use urdr_xsd_types::restriction::Facets;
 
+use super::identity::Paths;
+
 /// An expanded name: namespace URI (empty for none) and local name.
 pub type Name = (Arc<str>, Arc<str>);
 
@@ -27,6 +29,10 @@ pub struct ElementId(pub(crate) usize);
 /// Index of an element wildcard in [`Schema::wildcards`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WildcardId(pub(crate) usize);
+
+/// Index of an identity constraint in [`Schema::identity_constraints`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ConstraintId(pub(crate) usize);
 
 /// Index of an attribute declaration in [`Schema::attributes`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -256,6 +262,35 @@ pub struct ElementDecl {
     /// The substitutions it blocks (`block`): any of `extension`,
     /// `restriction` and `substitution`.
     pub block: Vec<&'static str>,
+    /// Its identity constraints (`xs:unique`, `xs:key`, `xs:keyref`).
+    pub identity_constraints: Vec<ConstraintId>,
+}
+
+/// An identity constraint: the elements its selector selects, below an
+/// element of the declaration that has it, must have distinct values of
+/// its fields (`unique`), all fields and distinct values (`key`), or
+/// values that a key or unique constraint has (`keyref`).
+#[derive(Debug)]
+pub struct IdentityConstraint {
+    /// Its expanded name.
+    pub name: Name,
+    /// Which kind.
+    pub category: Category,
+    /// `xs:selector`: the elements it applies to.
+    pub selector: Paths,
+    /// `xs:field`s: what makes up each element's value.
+    pub fields: Vec<Paths>,
+}
+
+/// The kind of an identity constraint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    /// `xs:unique`.
+    Unique,
+    /// `xs:key`.
+    Key,
+    /// `xs:keyref`, and the key or unique constraint it refers to.
+    KeyRef(ConstraintId),
 }
 
 /// An attribute declaration, global or local.
@@ -276,6 +311,7 @@ pub struct Schema {
     pub(crate) elements: Vec<ElementDecl>,
     pub(crate) attributes: Vec<AttributeDecl>,
     pub(crate) wildcards: Vec<Wildcard>,
+    pub(crate) identity_constraints: Vec<IdentityConstraint>,
     pub(crate) global_elements: HashMap<Name, ElementId>,
     pub(crate) global_attributes: HashMap<Name, AttributeId>,
     pub(crate) global_types: HashMap<Name, TypeRef>,
@@ -305,6 +341,11 @@ impl Schema {
     /// An attribute declaration.
     pub fn attribute_decl(&self, id: AttributeId) -> &AttributeDecl {
         &self.attributes[id.0]
+    }
+
+    /// An identity constraint.
+    pub fn identity_constraint(&self, id: ConstraintId) -> &IdentityConstraint {
+        &self.identity_constraints[id.0]
     }
 
     /// An element wildcard.

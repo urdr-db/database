@@ -2,8 +2,8 @@
 //!
 //! This first part validates elements and attributes against the
 //! declarations [`load`](super::load) reads, content models of sequences,
-//! choices, all groups and wildcards, simple values, `xsi:nil`, and ID
-//! and IDREF. Every other
+//! choices, all groups and wildcards, simple values, `xsi:nil`, ID and
+//! IDREF, and identity constraints. Every other
 //! construct an instance uses (`xsi:type` for now) is reported as
 //! [`ValidationErrorKind::Unsupported`], never silently skipped.
 //!
@@ -24,11 +24,13 @@ use urdr_xdm::{
 };
 
 use super::components::{
-    AttributeUse, ComplexType, Content, Derivation, ElementId, Name, Particle, Process, Schema,
-    SimpleType, Term, TypeKind, TypeRef, ValueConstraint, Variety, Wildcard, WildcardId,
+    AttributeUse, Category, ComplexType, ConstraintId, Content, Derivation, ElementId,
+    IdentityConstraint, Name, Particle, Process, Schema, SimpleType, Term, TypeKind, TypeRef,
+    ValueConstraint, Variety, Wildcard, WildcardId,
 };
 use super::content::{Matched, Nfa, all_group};
 use super::error::{ValidationError, ValidationErrorKind};
+use super::identity::{self, Selected};
 use super::read::XSI_NAMESPACE;
 use super::read::same_values;
 use super::simple::{self, Scope};
@@ -53,6 +55,17 @@ pub fn validate(schema: &Schema, node: &NodeHandle) -> Result<NodeHandle, Vec<Va
         idrefs: Vec::new(),
         hints: has_hints_below(node),
         defaulted: Vec::new(),
+        element_kinds: HashMap::new(),
+        skipped_nodes: HashSet::new(),
+        tables: Vec::new(),
+        referenced: schema
+            .identity_constraints
+            .iter()
+            .filter_map(|c| match c.category {
+                Category::KeyRef(t) => Some(t),
+                _ => None,
+            })
+            .collect(),
     };
     let element = match node.kind() {
         NodeKind::Document => {
@@ -139,6 +152,57 @@ struct Validator<'s> {
     hints: bool,
     /// Attributes validation adds from defaults: for each, its element.
     defaulted: Vec<(NodeKey, Defaulted)>,
+    /// For each element validated against a declaration: whether its
+    /// type is simple (or has simple content), and whether the
+    /// declaration is nillable, for identity constraints' fields.
+    element_kinds: HashMap<NodeKey, (bool, bool)>,
+    /// Elements a `skip` wildcard matched, and those in them: no identity
+    /// constraint applies to them.
+    skipped_nodes: HashSet<NodeKey>,
+    /// The key and unique constraint tables gathered below each element
+    /// being validated, innermost last.
+    tables: Vec<Tables>,
+    /// The constraints some keyref refers to, whose tables go up the tree.
+    referenced: HashSet<ConstraintId>,
+}
+
+/// Key and unique constraint tables, by constraint.
+type Tables = HashMap<ConstraintId, Table>;
+
+/// The key-sequences of a constraint's elements (§3.11.5): each with the
+/// element it belongs to, found by a fingerprint of its values.
+#[derive(Debug, Default)]
+struct Table {
+    entries: Vec<Entry>,
+    index: HashMap<String, Vec<usize>>,
+}
+
+#[derive(Debug, Clone)]
+struct Entry {
+    key: Vec<Vec<AtomicValue>>,
+    fingerprint: String,
+    node: NodeKey,
+    /// Two elements below have this key-sequence, so neither counts.
+    conflict: bool,
+}
+
+impl Table {
+    /// The entry whose key-sequence equals this one's.
+    fn find(&self, e: &Entry) -> Option<usize> {
+        self.index.get(&e.fingerprint)?.iter().copied().find(|i| {
+            let other = &self.entries[*i];
+            other.key.len() == e.key.len()
+                && other.key.iter().zip(&e.key).all(|(a, b)| same_values(a, b))
+        })
+    }
+
+    fn push(&mut self, e: Entry) {
+        self.index
+            .entry(e.fingerprint.clone())
+            .or_default()
+            .push(self.entries.len());
+        self.entries.push(e);
+    }
 }
 
 /// An attribute that validation adds to an element from a default or
@@ -182,6 +246,14 @@ fn has_location_hints(node: &NodeHandle) -> bool {
 fn has_xsi_type(node: &NodeHandle) -> bool {
     node.attributes()
         .any(|a| expanded(&a) == (Arc::from(XSI_NAMESPACE), Arc::from("type")))
+}
+
+fn show_name(n: &Name) -> String {
+    if n.0.is_empty() {
+        n.1.to_string()
+    } else {
+        format!("Q{{{}}}{}", n.0, n.1)
+    }
 }
 
 fn show(node: &NodeHandle) -> String {
@@ -251,6 +323,9 @@ impl Validator<'_> {
                 _ => {}
             }
         }
+        self.tables.push(Tables::new());
+        self.element_kinds
+            .insert(node.key(), (simple_content(self.schema, t), nillable));
         // Without nillable, xsi:nil may not appear at all (cvc-elt.3.1).
         if nil_attribute && !nillable {
             self.error(
@@ -331,6 +406,260 @@ impl Validator<'_> {
                 is_idrefs,
             },
         );
+        let below = self.tables.pop().unwrap_or_default();
+        let tables = self.identity(node, &decl.identity_constraints, below);
+        if let Some(parent) = self.tables.last_mut() {
+            for (c, table) in tables {
+                let into = parent.entry(c).or_default();
+                for e in table.entries.into_iter().filter(|e| !e.conflict) {
+                    match into.find(&e) {
+                        Some(i) if into.entries[i].node != e.node => {
+                            into.entries[i].conflict = true;
+                        }
+                        Some(_) => {}
+                        None => into.push(e),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Checks an element's identity constraints (cvc-identity-constraint)
+    /// and gives the tables it passes up: its own key and unique
+    /// constraints' and those from below that do not clash with them.
+    fn identity(
+        &mut self,
+        node: &NodeHandle,
+        constraints: &[ConstraintId],
+        mut below: Tables,
+    ) -> Tables {
+        if constraints.is_empty() {
+            return below;
+        }
+        let schema = self.schema;
+        let mut own = Tables::new();
+        // Key and unique constraints first, so that a keyref of the same
+        // element sees them.
+        for &c in constraints {
+            let ic = schema.identity_constraint(c);
+            let key = match ic.category {
+                Category::Unique => false,
+                Category::Key => true,
+                Category::KeyRef(_) => continue,
+            };
+            let mut table = Table::default();
+            for (target, e) in self.qualified(node, ic, key) {
+                if table.find(&e).is_some() {
+                    let (constraint, what) = if key {
+                        ("cvc-identity-constraint.4.2.2", "key")
+                    } else {
+                        ("cvc-identity-constraint.4.1", "unique constraint")
+                    };
+                    self.error(
+                        &target,
+                        constraint,
+                        format!(
+                            "{} has the same value as another element for the {what} {}",
+                            show(&target),
+                            show_name(&ic.name)
+                        ),
+                    );
+                    continue;
+                }
+                table.push(e);
+            }
+            own.insert(c, table);
+        }
+        for &c in constraints {
+            let ic = schema.identity_constraint(c);
+            let Category::KeyRef(refer) = ic.category else {
+                continue;
+            };
+            for (target, e) in self.qualified(node, ic, false) {
+                let found = |t: Option<&Table>| {
+                    t.and_then(|t| t.find(&e))
+                        .is_some_and(|i| t.is_some_and(|t| !t.entries[i].conflict))
+                };
+                if !found(own.get(&refer)) && !found(below.get(&refer)) {
+                    self.error(
+                        &target,
+                        "cvc-identity-constraint.4.3",
+                        format!(
+                            "the value of {} for the keyref {} matches no {}",
+                            show(&target),
+                            show_name(&ic.name),
+                            show_name(&schema.identity_constraint(refer).name)
+                        ),
+                    );
+                }
+            }
+        }
+        for (c, mut table) in own {
+            if !self.referenced.contains(&c) {
+                continue;
+            }
+            if let Some(from_below) = below.remove(&c) {
+                for e in from_below.entries.into_iter().filter(|e| !e.conflict) {
+                    if table.find(&e).is_none() {
+                        table.push(e);
+                    }
+                }
+            }
+            below.insert(c, table);
+        }
+        below
+    }
+
+    /// The elements an identity constraint's selector selects below
+    /// `node` that have a value for every field, each with its
+    /// key-sequence. Reports fields that select more than one node or one
+    /// without a simple type, and for a key elements without a value for
+    /// every field.
+    fn qualified(
+        &mut self,
+        node: &NodeHandle,
+        ic: &IdentityConstraint,
+        key: bool,
+    ) -> Vec<(NodeHandle, Entry)> {
+        let defaulted: Vec<(NodeKey, Name, usize)> = self
+            .defaulted
+            .iter()
+            .enumerate()
+            .map(|(i, (e, d))| {
+                let ns = d.name.namespace().unwrap_or("");
+                (*e, (Arc::from(ns), Arc::from(d.name.local_name())), i)
+            })
+            .collect();
+        let added = |n: &NodeHandle| -> Vec<(Name, Selected)> {
+            defaulted
+                .iter()
+                .filter(|(e, _, _)| *e == n.key())
+                .map(|(_, name, i)| (name.clone(), Selected::Defaulted(n.clone(), *i)))
+                .collect()
+        };
+        let mut out = Vec::new();
+        for target in identity::select(&ic.selector, node, &added) {
+            let Selected::Node(target) = target else {
+                continue;
+            };
+            if target.kind() != NodeKind::Element || self.skipped_nodes.contains(&target.key()) {
+                continue;
+            }
+            let mut values = Vec::with_capacity(ic.fields.len());
+            for field in &ic.fields {
+                let mut found = identity::select(field, &target, &added);
+                found.retain(|s| match s {
+                    Selected::Node(n) if n.kind() == NodeKind::Element => {
+                        !self.skipped_nodes.contains(&n.key())
+                    }
+                    Selected::Node(n) => n
+                        .parent()
+                        .is_none_or(|p| !self.skipped_nodes.contains(&p.key())),
+                    Selected::Defaulted(..) => true,
+                });
+                match found.as_slice() {
+                    [] => break,
+                    [one] => match self.field_value(one, key) {
+                        Ok(Some(v)) => values.push(v),
+                        Ok(None) => break,
+                        Err((constraint, m)) => {
+                            self.error(&target, constraint, m);
+                            break;
+                        }
+                    },
+                    _ => {
+                        self.error(
+                            &target,
+                            "cvc-identity-constraint.3",
+                            format!(
+                                "a field of {} selects more than one node below {}",
+                                show_name(&ic.name),
+                                show(&target)
+                            ),
+                        );
+                        break;
+                    }
+                }
+            }
+            if values.len() < ic.fields.len() {
+                if key {
+                    self.error(
+                        &target,
+                        "cvc-identity-constraint.4.2.1",
+                        format!(
+                            "{} has no value for every field of the key {}",
+                            show(&target),
+                            show_name(&ic.name)
+                        ),
+                    );
+                }
+                continue;
+            }
+            let fingerprint = values
+                .iter()
+                .map(|v| identity::fingerprint(v))
+                .collect::<Vec<_>>()
+                .join("\u{4}");
+            out.push((
+                target.clone(),
+                Entry {
+                    key: values,
+                    fingerprint,
+                    node: target.key(),
+                    conflict: false,
+                },
+            ));
+        }
+        out
+    }
+
+    /// The value a field selects: `None` for a nilled element; an error
+    /// for an element without a simple type, or for a key, one whose
+    /// declaration is nillable.
+    fn field_value(
+        &self,
+        s: &Selected,
+        key: bool,
+    ) -> Result<Option<Vec<AtomicValue>>, (&'static str, String)> {
+        match s {
+            Selected::Defaulted(_, i) => Ok(self.defaulted[*i].1.info.typed.clone()),
+            Selected::Node(n) if n.kind() == NodeKind::Attribute => {
+                match self.info.get(&n.key()).and_then(|i| i.typed.clone()) {
+                    Some(v) => Ok(Some(v)),
+                    None => Err((
+                        "cvc-identity-constraint.3",
+                        format!("a field selects {}, which was not validated", show(n)),
+                    )),
+                }
+            }
+            Selected::Node(n) => {
+                let (simple, nillable) = self
+                    .element_kinds
+                    .get(&n.key())
+                    .copied()
+                    .unwrap_or_default();
+                if !simple {
+                    return Err((
+                        "cvc-identity-constraint.3",
+                        format!("a field selects {}, which has no simple type", show(n)),
+                    ));
+                }
+                if key && nillable {
+                    return Err((
+                        "cvc-identity-constraint.4.2.3",
+                        format!(
+                            "a key field selects {}, whose declaration is nillable",
+                            show(n)
+                        ),
+                    ));
+                }
+                let info = self.info.get(&n.key());
+                if info.is_some_and(|i| i.nilled) {
+                    return Ok(None);
+                }
+                Ok(info.and_then(|i| i.typed.clone()))
+            }
+        }
     }
 
     /// Records the IDs and IDREFs among a node's typed value: values of
@@ -688,6 +1017,7 @@ impl Validator<'_> {
     /// is validated, so its elements are of type `xs:anyType` and its
     /// attributes untyped.
     fn skipped(&mut self, node: &NodeHandle) {
+        self.skipped_nodes.insert(node.key());
         self.info.insert(
             node.key(),
             NodeInfo {
