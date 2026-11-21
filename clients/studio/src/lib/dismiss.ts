@@ -38,6 +38,16 @@ export function useDismiss(inside: RefObject<HTMLElement | null>[], onClose: () 
   }, [active]);
 }
 
+/** Where a box `width` wide goes under `anchor`, `gap` below it, its left
+ * edge lined up with the anchor's and kept on screen. Floating boxes are
+ * drawn in a portal on the page's body, since a backdrop blur inside a
+ * parent that clips or blurs shows nothing behind it. */
+export function below(anchor: Element, gap: number, width = anchor.getBoundingClientRect().width): { left: number; top: number; width: number } {
+  const r = anchor.getBoundingClientRect();
+  const margin = 8;
+  return { left: Math.max(margin, Math.min(r.left, window.innerWidth - margin - width)), top: r.bottom + gap, width };
+}
+
 /** Where a floating box of size `w`×`h` goes so that it stays on screen:
  * at (x, y), or flipped to the other side of `flipX`/`flipY` when it would
  * run off the right or bottom edge. */

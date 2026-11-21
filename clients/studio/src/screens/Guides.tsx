@@ -12,6 +12,7 @@ import { GUIDE, ORDER, PAGES, resolve, type GuideItem } from "../guides/content"
 import { examples } from "../guides/examples";
 import { inline, parse, plain, render, type RenderOptions } from "../guides/markdown";
 import { EXPLORER, explorerName, useStoredSize } from "../lib/layout";
+import { loadOpenGroups, saveOpenGroups } from "../lib/storage";
 
 export interface GuidesProps {
   /** A page to show, such as Home asks for. */
@@ -19,11 +20,15 @@ export interface GuidesProps {
   onQuery(text: string, context: DocumentRef | null): void;
 }
 
+/** A group is known by its name, and remembered open by its path of names. */
+const itemKey = (i: GuideItem) => ("page" in i ? i.page.file : i.folder.name);
+
 export function Guides({ goto, onQuery }: GuidesProps) {
   const [file, setFile] = useState(ORDER[0]?.file ?? "README.md");
   const [anchor, setAnchor] = useState<string>();
   const [search, setSearch] = useState("");
-  const [closed, setClosed] = useState<Set<string>>(new Set());
+  // Groups stay folded until the user opens one, and stay as they left them.
+  const [opened, setOpened] = useState(loadOpenGroups);
   const [explorerWidth, setExplorerWidth] = useStoredSize(explorerName("guides"), EXPLORER, "explorer");
   const article = useRef<HTMLElement>(null);
   const [current, setCurrent] = useState<string>();
@@ -139,7 +144,7 @@ export function Guides({ goto, onQuery }: GuidesProps) {
           <span className="name">{i.page.title}</span>
         </button>
       );
-    const isOpen = !closed.has(key);
+    const isOpen = opened.has(key);
     return (
       <div key={key} className="guide-folder">
         <button
@@ -148,9 +153,10 @@ export function Guides({ goto, onQuery }: GuidesProps) {
           aria-expanded={isOpen}
           style={{ paddingLeft: 6 + depth * 18 }}
           onClick={() =>
-            setClosed((c) => {
-              const n = new Set(c);
+            setOpened((o) => {
+              const n = new Set(o);
               if (!n.delete(key)) n.add(key);
+              saveOpenGroups(n);
               return n;
             })
           }
@@ -158,7 +164,7 @@ export function Guides({ goto, onQuery }: GuidesProps) {
           <Icon name={isOpen ? "chevd" : "chev"} size={12} />
           <span className="name">{i.folder.name}</span>
         </button>
-        {isOpen && i.folder.items.map((c, j) => item(c, depth + 1, `${key}/${j}`))}
+        {isOpen && i.folder.items.map((c) => item(c, depth + 1, `${key}/${itemKey(c)}`))}
       </div>
     );
   };
@@ -174,7 +180,7 @@ export function Guides({ goto, onQuery }: GuidesProps) {
         <nav aria-label="Guide pages" style={{ display: "flex", flexDirection: "column", gap: 1 }}>
           {q
             ? found.map((p) => item({ page: p }, 0, p.file))
-            : GUIDE.map((i, j) => item(i, 0, String(j)))}
+            : GUIDE.map((i) => item(i, 0, itemKey(i)))}
           {q && found.length === 0 && <div className="empty">No page mentions “{search.trim()}”.</div>}
         </nav>
       </aside>
