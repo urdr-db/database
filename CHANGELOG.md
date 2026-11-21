@@ -6,6 +6,15 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 ## 0.1.2
 
+- `urdr-studio`: finish the dashboard design for 0.1.2. Home names the
+  roles you signed in with, how many collections each database has and when
+  each recent query ran, in the design's two columns; the query history
+  shows each run's item count, time and clock time; the guide list keeps its
+  groups folded until you open one; menus, drop-downs, the search's results,
+  the context popover and dialogs are drawn on the page's body, and their
+  glass is blurred again in Chrome and Firefox (the build had dropped the
+  unprefixed `backdrop-filter`); a press on the login screen's marbled half
+  sends a ripple through the ink (ST-03).
 - `urdr-studio`: style the Guides page again: an unclosed rule in 0.1.1 left
   its list, search box, page and "On this page" unstyled. The build now
   stops on a stylesheet that nests a rule or leaves a block open (ST-03).
