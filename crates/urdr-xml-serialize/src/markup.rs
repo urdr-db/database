@@ -152,9 +152,15 @@ fn needed(
         .filter(|(p, u)| &**p != "xml" && (p.is_empty() || !unprefixed.contains(&&**u)))
         .collect();
     if let Some((prefix, uri)) = own {
-        inner.retain(|(p, _)| &**p != prefix);
-        if !(prefix.is_empty() && uri.is_empty()) {
-            inner.push((Arc::from(prefix), Arc::from(uri)));
+        // The element's own binding, in place so declarations keep their
+        // order.
+        match inner.iter().position(|(p, _)| &**p == prefix) {
+            Some(i) if prefix.is_empty() && uri.is_empty() => {
+                inner.remove(i);
+            }
+            Some(i) => inner[i].1 = Arc::from(uri),
+            None if prefix.is_empty() && uri.is_empty() => {}
+            None => inner.push((Arc::from(prefix), Arc::from(uri))),
         }
     }
     let mut decls: Scope = inner
@@ -280,8 +286,11 @@ impl<'o, 'p> Markup<'o, 'p> {
                 self.out.raw(&self.params.encoding)?;
                 self.out.push("\"");
                 if let Some(s) = self.params.standalone {
-                    self.out
-                        .push(if s { " standalone=\"yes\"" } else { " standalone=\"no\"" });
+                    self.out.push(if s {
+                        " standalone=\"yes\""
+                    } else {
+                        " standalone=\"no\""
+                    });
                 }
                 self.out.push("?>");
                 if self.params.indent {
@@ -403,7 +412,8 @@ impl<'o, 'p> Markup<'o, 'p> {
         };
         match (public, system) {
             (Some(p), Some(s)) => {
-                self.out.raw(&format!(" PUBLIC {} {}", quoted(p), quoted(s)))?;
+                self.out
+                    .raw(&format!(" PUBLIC {} {}", quoted(p), quoted(s)))?;
             }
             (Some(p), None) => self.out.raw(&format!(" PUBLIC {}", quoted(p)))?,
             (None, Some(s)) => self.out.raw(&format!(" SYSTEM {}", quoted(s)))?,
@@ -465,8 +475,11 @@ impl<'o, 'p> Markup<'o, 'p> {
                     self.out.push(" ");
                     self.out.raw(&data)?;
                 }
-                self.out
-                    .push(if self.method == Method::Html { ">" } else { "?>" });
+                self.out.push(if self.method == Method::Html {
+                    ">"
+                } else {
+                    "?>"
+                });
             }
             NodeKind::Attribute | NodeKind::Namespace => {
                 return Err(XdmError::new(
@@ -525,15 +538,18 @@ impl<'o, 'p> Markup<'o, 'p> {
             self.first_element = false;
             self.doctype(&info)?;
         }
-        let own = node.name().map(|_| (info.prefix.as_str(), info.namespace.as_str()));
+        let own = node
+            .name()
+            .map(|_| (info.prefix.as_str(), info.namespace.as_str()));
         let undeclare = self.params.undeclare_prefixes
             && self.params.version.as_deref() == Some("1.1")
             && self.method != Method::Html;
-        let unprefixed: &[&str] = if self.html5 && matches!(self.method, Method::Html | Method::Xhtml) {
-            &[XHTML, SVG, MATHML]
-        } else {
-            &[]
-        };
+        let unprefixed: &[&str] =
+            if self.html5 && matches!(self.method, Method::Html | Method::Xhtml) {
+                &[XHTML, SVG, MATHML]
+            } else {
+                &[]
+            };
         let (decls, inner) = needed(node, scope, own, undeclare, unprefixed);
         let name = Self::lexical(&info);
         self.out.push("<");
@@ -552,12 +568,17 @@ impl<'o, 'p> Markup<'o, 'p> {
         let is_head = info.html && info.local.eq_ignore_ascii_case("head");
         for attr in node.attributes() {
             let qn = attr.name();
-            let local = qn.as_ref().map(|n| n.local_name().to_owned()).unwrap_or_default();
+            let local = qn
+                .as_ref()
+                .map(|n| n.local_name().to_owned())
+                .unwrap_or_default();
             let attr_name = match qn.as_ref().and_then(|n| n.prefix()) {
                 Some(p) => format!("{p}:{local}"),
                 None => local.clone(),
             };
-            let in_no_namespace = qn.as_ref().is_none_or(|n| n.namespace().is_none_or(str::is_empty));
+            let in_no_namespace = qn
+                .as_ref()
+                .is_none_or(|n| n.namespace().is_none_or(str::is_empty));
             let value = attr.string_value();
             self.out.push(" ");
             self.out.raw(&attr_name)?;
@@ -619,9 +640,9 @@ impl<'o, 'p> Markup<'o, 'p> {
         self.out.push(">");
         let lower = info.local.to_ascii_lowercase();
         let preserve = node.attributes().any(|a| {
-            a.name().is_some_and(|n| {
-                n.namespace() == Some(XML) && n.local_name() == "space"
-            }) && a.string_value().trim() == "preserve"
+            a.name()
+                .is_some_and(|n| n.namespace() == Some(XML) && n.local_name() == "space")
+                && a.string_value().trim() == "preserve"
         });
         let mut indent_inside = indent
             && !preserve
@@ -639,9 +660,12 @@ impl<'o, 'p> Markup<'o, 'p> {
         // HTML renders comments and processing instructions inline too.
         let html_inline = info.html
             && (has_inline
-                || children
-                    .iter()
-                    .any(|c| matches!(c.kind(), NodeKind::Comment | NodeKind::ProcessingInstruction)));
+                || children.iter().any(|c| {
+                    matches!(
+                        c.kind(),
+                        NodeKind::Comment | NodeKind::ProcessingInstruction
+                    )
+                }));
         let indent_here = indent_inside && !has_text && !html_inline;
         if has_text {
             // Mixed content: whitespace is not added inside, but may be
@@ -661,10 +685,15 @@ impl<'o, 'p> Markup<'o, 'p> {
             let media = self.params.media_type.as_deref().unwrap_or("text/html");
             self.out
                 .push("<meta http-equiv=\"Content-Type\" content=\"");
-            self.out
-                .text(&format!("{media}; charset={}", self.params.encoding), Escape::XmlAttribute)?;
-            self.out
-                .push(if self.method == Method::Html { "\">" } else { "\" />" });
+            self.out.text(
+                &format!("{media}; charset={}", self.params.encoding),
+                Escape::XmlAttribute,
+            )?;
+            self.out.push(if self.method == Method::Html {
+                "\">"
+            } else {
+                "\" />"
+            });
         }
         for child in &children {
             if indent_here {

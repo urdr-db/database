@@ -44,7 +44,9 @@ fn repertoire(name: &str) -> Option<Repertoire> {
 /// # Errors
 /// `SESU0007` otherwise.
 pub(crate) fn check_encoding(name: &str) -> XdmResult<()> {
-    repertoire(name).map(|_| ()).ok_or_else(|| unsupported(name))
+    repertoire(name)
+        .map(|_| ())
+        .ok_or_else(|| unsupported(name))
 }
 
 fn unsupported(name: &str) -> XdmError {
@@ -88,7 +90,10 @@ pub(crate) fn encode(text: &str, params: &Params) -> XdmResult<Vec<u8>> {
                 // The writer already replaced every character the
                 // encoding lacks.
                 Repertoire::Ascii | Repertoire::Latin1 => {
-                    out.extend(text.chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')));
+                    out.extend(
+                        text.chars()
+                            .map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')),
+                    );
                 }
                 Repertoire::Other(enc) => {
                     let (bytes, _, _) = enc.encode(text);
@@ -129,7 +134,8 @@ impl<'p> Out<'p> {
     pub(crate) fn new(params: &'p Params) -> XdmResult<Self> {
         Ok(Self {
             buf: String::new(),
-            repertoire: repertoire(&params.encoding).ok_or_else(|| unsupported(&params.encoding))?,
+            repertoire: repertoire(&params.encoding)
+                .ok_or_else(|| unsupported(&params.encoding))?,
             maps: &params.character_maps,
             form: params.normalization_form,
         })

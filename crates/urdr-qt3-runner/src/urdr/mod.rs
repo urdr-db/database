@@ -312,7 +312,11 @@ impl UrdrProcessor {
     /// The serialization parameters a query declares: a parameter
     /// document first (relative to the test set's file), then the other
     /// declarations, which take precedence over it.
-    fn output_params(&mut self, outputs: &OutputDeclarations, dir: &Path) -> Result<Params, String> {
+    fn output_params(
+        &mut self,
+        outputs: &OutputDeclarations,
+        dir: &Path,
+    ) -> Result<Params, String> {
         let mut params = Params::default();
         let code = |e: urdr_xml_serialize::XdmError| format!("err:{}", e.code());
         for (name, value) in &outputs.options {

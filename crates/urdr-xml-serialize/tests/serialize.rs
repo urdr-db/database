@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use urdr_xdm::{AtomicValue, Item, NodeHandle, Sequence, XdmArray, XdmMap};
 use urdr_xml_parse::{ParseOptions, parse_tree};
-use urdr_xml_serialize::{Method, Params, canonical, serialize};
+use urdr_xml_serialize::{Method, Params, canonical, serialize, serialize_to_bytes};
 
 fn doc(xml: &str) -> NodeHandle {
     parse_tree(xml.as_bytes(), ParseOptions::default())
@@ -82,9 +82,15 @@ fn json_method() {
     assert_eq!(json(&Sequence::one(map)).unwrap(), r#"{"k":["1",null]}"#);
     let d = doc("<entry num='1'><b>x</b></entry>");
     let entry = d.children().next().unwrap();
-    // Attributes are written as their value (Urdr extension).
+    // A lone attribute is an error, unless the Urdr extension writes it
+    // as its value.
     let attr = entry.attributes().next().unwrap();
-    assert_eq!(json(&Sequence::one(attr)).unwrap(), r#""1""#);
+    assert_eq!(json(&Sequence::one(attr.clone())), Err("SENR0001"));
+    let values = Params {
+        json_attribute_values: true,
+        ..Params::for_method(Method::Json)
+    };
+    assert_eq!(serialize(&Sequence::one(attr), &values).unwrap(), r#""1""#);
     assert_eq!(
         json(&Sequence::one(entry)).unwrap(),
         r#""<entry num=\"1\"><b>x<\/b><\/entry>""#
@@ -128,4 +134,275 @@ fn fixtures_round_trip() {
         assert_eq!(canonical(&first), canonical(&second), "{}", path.display());
         assert!(canonical(&first).len() > 1000);
     }
+}
+
+/// Parameters from `declare option`-style name and value pairs.
+fn params(pairs: &[(&str, &str)]) -> Params {
+    let mut p = Params::default();
+    let resolve = |prefix: &str| (prefix == "p").then(|| "urn:p".to_owned());
+    for (name, value) in pairs {
+        p.set(name, value, &resolve).unwrap();
+    }
+    p
+}
+
+fn with(seq: &Sequence, pairs: &[(&str, &str)]) -> Result<String, &'static str> {
+    serialize(seq, &params(pairs)).map_err(|e| e.code())
+}
+
+#[test]
+fn parameters_by_name() {
+    let p = params(&[
+        ("indent", " yes "),
+        ("standalone", "omit"),
+        ("method", "Q{}html"),
+    ]);
+    assert!(p.indent);
+    assert_eq!(p.method, Method::Html);
+    let mut p = Params::default();
+    let none = |_: &str| None;
+    assert_eq!(
+        p.set("indent", "maybe", &none).unwrap_err().code(),
+        "SEPM0016"
+    );
+    assert_eq!(
+        p.set("colour", "red", &none).unwrap_err().code(),
+        "SEPM0017"
+    );
+    assert_eq!(
+        p.set("encoding", "no-such-encoding", &none)
+            .unwrap_err()
+            .code(),
+        "SESU0007"
+    );
+    assert_eq!(
+        p.set("cdata-section-elements", "q:a", &none)
+            .unwrap_err()
+            .code(),
+        "SEPM0016"
+    );
+}
+
+#[test]
+fn xml_parameters() {
+    let d = doc("<a><b>x</b><c>1 ]]&gt; 2</c></a>");
+    let one = Sequence::one(d.clone());
+    assert_eq!(
+        with(
+            &one,
+            &[("omit-xml-declaration", "no"), ("standalone", "yes")]
+        )
+        .unwrap(),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><a><b>x</b><c>1 ]]&gt; 2</c></a>"
+    );
+    assert_eq!(
+        with(
+            &one,
+            &[("omit-xml-declaration", "yes"), ("standalone", "yes")]
+        ),
+        Err("SEPM0009")
+    );
+    assert_eq!(
+        with(&one, &[("omit-xml-declaration", "yes"), ("indent", "yes")]).unwrap(),
+        "<a>\n  <b>x</b>\n  <c>1 ]]&gt; 2</c>\n</a>"
+    );
+    assert_eq!(
+        with(
+            &one,
+            &[
+                ("omit-xml-declaration", "yes"),
+                ("cdata-section-elements", "c")
+            ]
+        )
+        .unwrap(),
+        "<a><b>x</b><c><![CDATA[1 ]]]]><![CDATA[> 2]]></c></a>"
+    );
+    assert_eq!(
+        with(
+            &one,
+            &[("omit-xml-declaration", "yes"), ("doctype-system", "a.dtd")]
+        )
+        .unwrap(),
+        "<!DOCTYPE a SYSTEM \"a.dtd\">\n<a><b>x</b><c>1 ]]&gt; 2</c></a>"
+    );
+    let text = Sequence::one(AtomicValue::string("é\u{85}"));
+    assert_eq!(
+        with(
+            &text,
+            &[("omit-xml-declaration", "yes"), ("encoding", "US-ASCII")]
+        )
+        .unwrap(),
+        "&#xE9;&#x85;"
+    );
+    let three = Sequence::from(vec![
+        Item::from(AtomicValue::integer(1)),
+        Item::from(AtomicValue::integer(2)),
+        Item::Node(d),
+    ]);
+    assert_eq!(
+        with(
+            &three,
+            &[("omit-xml-declaration", "yes"), ("item-separator", "|")]
+        )
+        .unwrap(),
+        "1|2|<a><b>x</b><c>1 ]]&gt; 2</c></a>"
+    );
+}
+
+#[test]
+fn character_maps_and_normalization() {
+    let mut p = params(&[
+        ("omit-xml-declaration", "yes"),
+        ("normalization-form", "NFC"),
+    ]);
+    p.character_maps.insert('<', "<!-- lt -->".to_owned());
+    let seq = Sequence::one(doc("<a x='c&#807;'>&lt;c&#807;</a>"));
+    assert_eq!(
+        serialize(&seq, &p).unwrap(),
+        "<a x=\"\u{e7}\"><!-- lt -->\u{e7}</a>"
+    );
+}
+
+#[test]
+fn html_and_xhtml() {
+    let page = Sequence::one(doc(
+        "<html><head><title>T</title></head><body><p>a<br/>b</p><option selected='selected'/><script>if (a &lt; b) x()</script></body></html>",
+    ));
+    assert_eq!(
+        with(&page, &[("method", "html")]).unwrap(),
+        "<!DOCTYPE html>\n<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\"><title>T</title></head><body><p>a<br>b</p><option selected></option><script>if (a < b) x()</script></body></html>"
+    );
+    assert_eq!(
+        with(
+            &page,
+            &[
+                ("method", "xhtml"),
+                ("omit-xml-declaration", "yes"),
+                ("include-content-type", "no")
+            ]
+        )
+        .unwrap(),
+        "<!DOCTYPE html>\n<html><head><title>T</title></head><body><p>a<br />b</p><option selected=\"selected\"></option><script>if (a &lt; b) x()</script></body></html>"
+    );
+    let link = Sequence::one(doc("<a href='b c/\u{e9}.html'>x</a>"));
+    assert_eq!(
+        with(&link, &[("method", "html")]).unwrap(),
+        "<a href=\"b c/%C3%A9.html\">x</a>"
+    );
+}
+
+#[test]
+fn text_method() {
+    let seq = Sequence::from(vec![
+        Item::Node(doc("<a>x &amp; <b>y</b><!--c--></a>")),
+        Item::from(AtomicValue::string("<z>")),
+    ]);
+    assert_eq!(with(&seq, &[("method", "text")]).unwrap(), "x & y<z>");
+    assert_eq!(
+        with(
+            &Sequence::one(AtomicValue::string("é")),
+            &[("method", "text"), ("encoding", "US-ASCII")]
+        ),
+        Err("SERE0008")
+    );
+}
+
+#[test]
+fn json_parameters() {
+    let mut map = XdmMap::new();
+    map.insert(
+        AtomicValue::string("a"),
+        Sequence::one(AtomicValue::string("é")),
+    );
+    let mut array = XdmArray::new();
+    array.push(Sequence::one(AtomicValue::integer(1)));
+    map.insert(AtomicValue::string("b"), Sequence::one(array));
+    let seq = Sequence::one(map);
+    assert_eq!(
+        with(&seq, &[("method", "json"), ("indent", "yes")]).unwrap(),
+        "{\n  \"a\": \"é\",\n  \"b\": [\n    1\n  ]\n}"
+    );
+    assert_eq!(
+        with(&seq, &[("method", "json"), ("encoding", "us-ascii")]).unwrap(),
+        "{\"a\":\"\\u00E9\",\"b\":[1]}"
+    );
+    let node = Sequence::one(doc("<e>hi</e>"));
+    assert_eq!(
+        with(
+            &node,
+            &[("method", "json"), ("json-node-output-method", "text")]
+        )
+        .unwrap(),
+        "\"hi\""
+    );
+}
+
+#[test]
+fn adaptive_method() {
+    let mut map = XdmMap::new();
+    map.insert(
+        AtomicValue::integer(1),
+        Sequence::from(vec![
+            Item::from(AtomicValue::boolean(true)),
+            Item::from(AtomicValue::double(1.5)),
+        ]),
+    );
+    let attr = doc("<a x='1&lt;'/>")
+        .children()
+        .next()
+        .unwrap()
+        .attributes()
+        .next()
+        .unwrap();
+    let seq = Sequence::from(vec![
+        Item::from(AtomicValue::string("say \"hi\"")),
+        Item::Map(map),
+        Item::Node(attr),
+        Item::from(AtomicValue::double(f64::NEG_INFINITY)),
+    ]);
+    assert_eq!(
+        with(&seq, &[("method", "adaptive")]).unwrap(),
+        "\"say \"\"hi\"\"\"\nmap{1:(true(),1.5e0)}\nx=\"1&lt;\"\n-INF"
+    );
+}
+
+#[test]
+fn encoded_output() {
+    let seq = Sequence::one(AtomicValue::string("é"));
+    let latin = params(&[("method", "text"), ("encoding", "ISO-8859-1")]);
+    assert_eq!(serialize_to_bytes(&seq, &latin).unwrap(), vec![0xE9]);
+    let bom = params(&[("method", "text"), ("byte-order-mark", "yes")]);
+    assert_eq!(
+        serialize_to_bytes(&seq, &bom).unwrap(),
+        vec![0xEF, 0xBB, 0xBF, 0xC3, 0xA9]
+    );
+    let utf16 = params(&[("method", "text"), ("encoding", "UTF-16")]);
+    assert_eq!(
+        serialize_to_bytes(&seq, &utf16).unwrap(),
+        vec![0xFE, 0xFF, 0x00, 0xE9]
+    );
+}
+
+#[test]
+fn parameter_document() {
+    let d = doc(
+        "<output:serialization-parameters xmlns:output='http://www.w3.org/2010/xslt-xquery-serialization'>\
+           <output:method value='xml'/><output:omit-xml-declaration value='yes'/>\
+           <output:use-character-maps><output:character-map character='a' map-string='AAA'/></output:use-character-maps>\
+         </output:serialization-parameters>",
+    );
+    let mut p = Params::default();
+    p.apply_document(&d).unwrap();
+    assert_eq!(
+        serialize(&Sequence::one(doc("<x>abc</x>")), &p).unwrap(),
+        "<x>AAAbc</x>"
+    );
+    let bad = doc(
+        "<output:serialization-parameters xmlns:output='http://www.w3.org/2010/xslt-xquery-serialization'>\
+           <output:indent value='maybe'/></output:serialization-parameters>",
+    );
+    assert_eq!(
+        Params::default().apply_document(&bad).unwrap_err().code(),
+        "SEPM0017"
+    );
 }

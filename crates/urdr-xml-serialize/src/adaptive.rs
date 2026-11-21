@@ -16,7 +16,12 @@ fn double(d: f64) -> String {
         return if d > 0.0 { "INF" } else { "-INF" }.into();
     }
     if d == 0.0 {
-        return if d.is_sign_negative() { "-0.0e0" } else { "0.0e0" }.into();
+        return if d.is_sign_negative() {
+            "-0.0e0"
+        } else {
+            "0.0e0"
+        }
+        .into();
     }
     let s = format!("{d:e}");
     let (mantissa, exponent) = s.split_once('e').unwrap_or((&s, "0"));
@@ -82,7 +87,10 @@ impl Adaptive<'_> {
                     Ok(())
                 }
                 NodeKind::Namespace => {
-                    let prefix = n.name().map(|q| q.local_name().to_owned()).unwrap_or_default();
+                    let prefix = n
+                        .name()
+                        .map(|q| q.local_name().to_owned())
+                        .unwrap_or_default();
                     out.push("xmlns");
                     if !prefix.is_empty() {
                         out.push(":");

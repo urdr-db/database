@@ -135,4 +135,3 @@ fn escape_attribute(s: &str, out: &mut String) {
         }
     }
 }
-

@@ -62,7 +62,9 @@ const STRINGS: &[&str] = &[
 ];
 
 fn wrong_type(name: &str, expected: &str) -> urdr_xdm::XdmError {
-    type_error(format!("the serialization option {name} must be {expected}"))
+    type_error(format!(
+        "the serialization option {name} must be {expected}"
+    ))
 }
 
 /// Sets one entry of an options map; entries with other names are ignored.
@@ -131,7 +133,10 @@ fn option(params: &mut Params, name: &str, value: &Sequence) -> XdmResult<()> {
                 let Payload::QName(q) = a.payload() else {
                     return Err(wrong_type(name, "a sequence of xs:QName"));
                 };
-                names.push(ElementName::new(q.namespace().unwrap_or(""), q.local_name()));
+                names.push(ElementName::new(
+                    q.namespace().unwrap_or(""),
+                    q.local_name(),
+                ));
             }
             if name == "cdata-section-elements" {
                 params.cdata_section_elements = names;

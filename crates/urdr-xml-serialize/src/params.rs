@@ -385,8 +385,9 @@ impl Params {
             let value = child
                 .attributes()
                 .find(|a| {
-                    a.name()
-                        .is_some_and(|n| n.local_name() == "value" && n.namespace().is_none_or(str::is_empty))
+                    a.name().is_some_and(|n| {
+                        n.local_name() == "value" && n.namespace().is_none_or(str::is_empty)
+                    })
                 })
                 .map(|a| a.string_value())
                 .ok_or_else(|| invalid_document(&format!("{local} has no value attribute")))?;
@@ -512,9 +513,7 @@ fn is_nmtoken(s: &str) -> bool {
 
 fn is_ncname(s: &str) -> bool {
     let mut chars = s.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_alphabetic() || c == '_')
+    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
         && chars.all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '\u{B7}'))
 }
 

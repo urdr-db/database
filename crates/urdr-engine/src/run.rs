@@ -8,8 +8,7 @@ use std::collections::HashMap;
 use urdr_xdm::{Item, NodeHandle, NodeKey, NodeKind, Sequence, TreeSource};
 use urdr_xml_serialize::{Method, Params, serialize};
 use urdr_xq_analyze::{
-    ExpandedName, NoModules, OutputDeclarations, StaticContext, analyze_query,
-    output_declarations,
+    ExpandedName, NoModules, OutputDeclarations, StaticContext, analyze_query, output_declarations,
 };
 use urdr_xq_exec::{
     AvailableDocuments, DynamicContext, IndexResults, Interrupt, evaluate_to_sequence,
@@ -226,13 +225,15 @@ fn serialize_item(item: Item, params: &Params) -> Result<SerializedItem, EngineE
 /// query declares with `declare option output:...`, then what the request
 /// sets explicitly, which wins.
 fn params(request: &QueryRequest, outputs: &OutputDeclarations) -> Result<Params, EngineError> {
-    let mut params = Params::default();
-    // Items are serialized one by one; an XML declaration on each would be
-    // noise, so it is off unless asked for.
-    params.omit_xml_declaration = true;
-    // Attributes come back as their values in JSON (maintainer's decision,
-    // slice 1 of Phase 1).
-    params.json_attribute_values = true;
+    let mut params = Params {
+        // Items are serialized one by one; an XML declaration on each
+        // would be noise, so it is off unless asked for.
+        omit_xml_declaration: true,
+        // Attributes come back as their values in JSON (maintainer's
+        // decision, slice 1 of Phase 1).
+        json_attribute_values: true,
+        ..Params::default()
+    };
     let resolve = |p: &str| outputs.resolve(p);
     for (name, value) in &outputs.options {
         if name == "parameter-document" {
@@ -240,7 +241,9 @@ fn params(request: &QueryRequest, outputs: &OutputDeclarations) -> Result<Params
             // (invariant 15).
             return Err(not_implemented("output:parameter-document"));
         }
-        params.set(name, value, &resolve).map_err(serialization_error)?;
+        params
+            .set(name, value, &resolve)
+            .map_err(serialization_error)?;
     }
     if let Some(method) = request.output_method {
         params.method = match method {
@@ -254,9 +257,13 @@ fn params(request: &QueryRequest, outputs: &OutputDeclarations) -> Result<Params
     }
     for (name, value) in &request.output_parameters {
         if name == "parameter-document" || name == "use-character-maps" {
-            return Err(not_implemented(&format!("the serialization parameter {name} in a request")));
+            return Err(not_implemented(&format!(
+                "the serialization parameter {name} in a request"
+            )));
         }
-        params.set(name, value, &resolve).map_err(serialization_error)?;
+        params
+            .set(name, value, &resolve)
+            .map_err(serialization_error)?;
     }
     Ok(params)
 }
