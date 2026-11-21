@@ -792,6 +792,162 @@ fn top_n_lookups_read_only_the_first_hits_and_those_the_index_cannot_order() {
 }
 
 #[test]
+fn top_n_prefix_lookups_that_stop_early_give_the_first_hits_of_the_whole_order() {
+    // An ascending top-N prefix lookup in a collation with a folded bound
+    // stops reading the index once nothing later can come first. Words
+    // that sort before what their folded keys say are planted among a
+    // thousand random ones: a combining letter (`bͣzz` sorts as `bazz`),
+    // an isolated Arabic vowel mark, `čh`, which is not the Czech `ch`,
+    // and bytes the bound does not order (`_`, `,`, Cyrillic). Each answer
+    // must be the first N of sorting every hit.
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    let letters = [
+        "a", "á", "b", "c", "č", "ch", "d", "e", "é", "ě", "h", "i", "í", "k", "l", "m", "n", "o",
+        "p", "r", "ř", "s", "š", "t", "u", "ú", "ů", "v", "y", "z", "ž",
+    ];
+    let mut seed = 11u64;
+    let mut next = |m: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(seed >> 33).unwrap() % m
+    };
+    let mut words: Vec<String> = Vec::new();
+    for _ in 0..1200 {
+        let mut w = String::new();
+        for _ in 0..1 + next(5) {
+            let l = letters[next(letters.len())];
+            if next(9) == 0 {
+                w.push_str(&l.to_uppercase());
+            } else {
+                w.push_str(l);
+            }
+            match next(40) {
+                0 => w.push(' '),
+                1 => w.push('-'),
+                2 => w.push('.'),
+                3 => w.push_str(&next(10).to_string()),
+                _ => {}
+            }
+        }
+        words.push(w);
+    }
+    for w in [
+        "b\u{363}zz",
+        "a\u{366}zz",
+        "u\u{366}",
+        "a\u{FE70}zz",
+        "čhzz",
+        "Čhz",
+        "c\u{301}hz",
+        "a_z",
+        "c_z",
+        "a,b",
+        "c,",
+        "aя",
+        "cя",
+        "c{",
+        "chž",
+        "ch",
+        "CH",
+        "Ch",
+        "cH",
+        "bb",
+    ] {
+        words.push(w.to_owned());
+    }
+    words.push(format!("c{}", "x".repeat(300)));
+    // Prefixes where the planted word must come first, behind more words
+    // than the index reads before it first asks whether it can stop.
+    for i in 0..100 {
+        words.push(format!("xb{i:02}"));
+        words.push(format!("q a{i:02}"));
+        words.push(format!("chb{i:02}"));
+    }
+    words.extend(["x\u{363}zz", "q\u{FE70}", "čhzz"].map(str::to_owned));
+    let lemmas = |ws: &[String]| -> String {
+        ws.iter()
+            .enumerate()
+            .map(|(i, w)| {
+                // Some lemmas start with a usage label, as dictionaries do.
+                let w = w.replace('&', "&amp;").replace('<', "&lt;");
+                if i % 17 == 0 {
+                    format!("<entry><lemma><usg>astr.</usg> {w}</lemma></entry>")
+                } else {
+                    format!("<entry><lemma>{w}</lemma></entry>")
+                }
+            })
+            .collect()
+    };
+    for (i, ws) in words.chunks(250).enumerate() {
+        a.store_document(
+            "dict",
+            &format!("dict/t{i}.xml"),
+            StoreMode::Create,
+            format!("<dict>{}</dict>", lemmas(ws)).into_bytes(),
+        )
+        .unwrap();
+    }
+    let fold = "'urn:urdr:collation:fold'";
+    let show = "concat(string($l), '@', string((root($l)//lemma)[1]), '#', \
+                count($l/../preceding-sibling::entry))";
+    let uca = "http://www.w3.org/2013/collation/UCA";
+    let collations = [
+        format!("{uca}?lang=cs"),
+        format!("{uca}?lang=sk"),
+        format!("{uca}?lang=en"),
+        uca.to_owned(),
+    ];
+    let mut compared = 0;
+    for prefix in ["", "a", "b", "c", "ch", "u", "as", "astr. c", "s", "x", "q"] {
+        let hits = format!("collection('dict/dict')//lemma[starts-with(., '{prefix}', {fold})]");
+        let count: usize = one(&a, &format!("count({hits})")).parse().unwrap();
+        for c in &collations {
+            for (order, n) in [("", 1), ("", 13), ("", 50), ("", 300), ("descending", 13)] {
+                let order = format!("{order} collation '{c}'");
+                let top = format!(
+                    "for $l in (for $l in {hits} order by string($l) {order} return $l)\
+                     [position() le {n}] return {show}"
+                );
+                let all = format!(
+                    "for $l in subsequence((for $l in {hits} order by string($l) {order} \
+                     return $l), 1, {n}) return {show}"
+                );
+                let got = run(&a, &top).unwrap();
+                assert_eq!(got, run(&a, &all).unwrap(), "{prefix:?} {order} {n}");
+                assert_eq!(got.len(), n.min(count), "{prefix:?} {order} {n}");
+                compared += 1;
+            }
+        }
+    }
+    assert_eq!(compared, 11 * 4 * 5);
+    // The planted words come first where they should.
+    let cs = format!("collation '{uca}?lang=cs'");
+    let first = |prefix: &str, n: usize| {
+        run(
+            &a,
+            &format!(
+                "(for $l in collection('dict/dict')//lemma[starts-with(., '{prefix}', {fold})] \
+                 order by string($l) {cs} return $l)[position() le {n}] ! string(.)"
+            ),
+        )
+        .unwrap()
+    };
+    assert_eq!(first("x", 1), ["x\u{363}zz"]);
+    assert_eq!(first("q", 1), ["q\u{FE70}"]);
+    assert!(
+        first("ch", 3)
+            .iter()
+            .any(|w| w.starts_with("čh") || w.starts_with("Čh"))
+    );
+    // `bͣzz` sorts as `bazz`, before `bb`, though its folded key is `bzz`.
+    let b = first("b", 300);
+    let at = |w: &str| b.iter().position(|x| x == w).unwrap();
+    assert!(at("b\u{363}zz") < at("bb"), "{b:?}");
+}
+
+#[test]
 fn top_n_exact_matches_keep_ties_in_document_order() {
     // Every `cesta` is equal under the fold, in the setup's documents and
     // these: the first N are the first in document order, across

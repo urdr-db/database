@@ -33,6 +33,7 @@
 //! changes.
 #![forbid(unsafe_code)]
 
+mod bound;
 pub mod fold;
 mod normalize;
 mod search;
@@ -45,6 +46,7 @@ use std::sync::Arc;
 use icu_collator::options::CollatorOptions;
 use icu_collator::{CollatorBorrowed, CollatorPreferences};
 
+pub use bound::FoldedBound;
 pub use fold::{FOLD_VERSION, fold, fold_into, fold_prefix};
 pub use normalize::{NormalizationForm, normalize};
 pub use uri::UcaOptions;
@@ -126,8 +128,13 @@ pub struct Collation {
 enum Kind {
     Codepoint,
     HtmlAsciiCaseInsensitive,
-    /// The collator, and whether it is numeric (`numeric=yes`).
-    Uca(Arc<CollatorBorrowed<'static>>, bool),
+    /// The collator, whether it is numeric (`numeric=yes`), and its
+    /// options when they keep a [`FoldedBound`].
+    Uca(
+        Arc<CollatorBorrowed<'static>>,
+        bool,
+        Option<Arc<UcaOptions>>,
+    ),
     Fold,
 }
 
@@ -162,7 +169,7 @@ impl Collation {
         let collator = uca_collator(&uri, options)?;
         Ok(Collation {
             uri: Arc::from(uri),
-            kind: Kind::Uca(Arc::new(collator), numeric(options)),
+            kind: Kind::Uca(Arc::new(collator), numeric(options), bounded(options)),
         })
     }
 
@@ -196,7 +203,7 @@ impl Collation {
         let collator = uca_collator(uri, &options)?;
         Ok(Collation {
             uri: Arc::from(uri),
-            kind: Kind::Uca(Arc::new(collator), numeric(&options)),
+            kind: Kind::Uca(Arc::new(collator), numeric(&options), bounded(&options)),
         })
     }
 
@@ -236,7 +243,7 @@ impl Collation {
                 .bytes()
                 .map(|b| b.to_ascii_lowercase())
                 .cmp(b.bytes().map(|b| b.to_ascii_lowercase())),
-            Kind::Uca(c, _) => c.compare(a, b),
+            Kind::Uca(c, ..) => c.compare(a, b),
             Kind::Fold => fold(a).cmp(&fold(b)),
         }
     }
@@ -248,7 +255,7 @@ impl Collation {
     /// `10` is not a prefix of `100` under it. Those functions raise
     /// `FOCH0004` for such a collation.
     pub fn supports_collation_units(&self) -> bool {
-        !matches!(self.kind, Kind::Uca(_, true))
+        !matches!(self.kind, Kind::Uca(_, true, _))
     }
 
     /// Whether two strings are equal under this collation.
@@ -332,11 +339,25 @@ impl Collation {
             Kind::HtmlAsciiCaseInsensitive => {
                 out.extend(s.bytes().map(|b| b.to_ascii_lowercase()));
             }
-            Kind::Uca(c, _) => {
+            Kind::Uca(c, ..) => {
                 // Writing into a Vec cannot fail.
                 let Ok(()) = c.write_sort_key_to(s, out);
             }
             Kind::Fold => out.extend_from_slice(fold(s).as_bytes()),
+        }
+    }
+}
+
+impl Collation {
+    /// A lower bound on where strings sort in this collation, from their
+    /// folded keys, when the collation keeps one: a UCA collation of the
+    /// root order or of a language in [`FoldedBound::LANGS`], with spaces,
+    /// punctuation and digits handled by default. A top-N lookup over the
+    /// value index uses it to stop reading early.
+    pub fn folded_bound(&self) -> Option<FoldedBound> {
+        match &self.kind {
+            Kind::Uca(_, _, Some(options)) => FoldedBound::new(options),
+            _ => None,
         }
     }
 }
@@ -391,6 +412,10 @@ fn uca_collator(
         uri: uri.to_owned(),
         reason: e.to_string(),
     })
+}
+
+fn bounded(options: &UcaOptions) -> Option<Arc<UcaOptions>> {
+    FoldedBound::holds_for(options).then(|| Arc::new(options.clone()))
 }
 
 fn numeric(options: &UcaOptions) -> bool {
