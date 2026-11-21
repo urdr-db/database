@@ -432,10 +432,13 @@ and matches sublanguages case-insensitively (`lang('en')` is true for
 collation.
 
 `id` and `element-with-id` find the elements whose ID (an attribute the
-DTD declares as `ID`, or `xml:id`) is one of the given names; `idref`
-finds the `IDREF` and `IDREFS` attributes that refer to one. Without
-schema types an ID is always an attribute, so `id` and `element-with-id`
-give the same elements. The node must be in a tree with a document node
+DTD declares as `ID`, `xml:id`, or in a validated document an attribute
+or element of type `xs:ID`) is one of the given names; `idref` finds the
+`IDREF` and `IDREFS` attributes and elements that refer to one. An ID
+attribute identifies its element; an element of type `xs:ID` identifies
+itself for `id` and its parent for `element-with-id`, the only case where
+the two differ. `nilled` reads the node's `nilled` property, true only
+for an element validation found nilled. The node must be in a tree with a document node
 at its root (`FODC0001` otherwise).
 
 `analyze-string` splits a string into `fn:match` and `fn:non-match`
@@ -617,6 +620,14 @@ as `//lemma/ancestor::entry` may reach the same `entry` from many lemmas,
 and the result must be in document order without duplicates, so that step
 collects, sorts and removes duplicates. Paths that start from one node and
 step along a forward axis (`/a/b`, `//a`) are already in order and stream.
+
+Atomizing a node gives its typed value (`TreeSource::typed_value`). In
+a document nobody validated that is the string value as
+`xs:untypedAtomic`; in a document validated against an XSD schema
+(`urdr_xml_validate::xsd::validate`) it is the values of the node's type,
+so `/root/n + 1` on an `xs:integer` element is integer arithmetic, and an
+element whose type allows only child elements has no typed value:
+atomizing it raises `FOTY0012`.
 
 A running query can be stopped from outside through
 `DynamicContext::interrupt`: the client cancels it (`urdr:CANC0001`) or
