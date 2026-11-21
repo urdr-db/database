@@ -1756,10 +1756,7 @@ fn cast_list(
         Ok(Some(a)) => a,
         // An operand that cannot be atomized is not castable either.
         Ok(None) if castable => return Ok(vec![Item::Atomic(AtomicValue::boolean(false))]),
-        Ok(None) => match atomize_first(eval(input, cx.clone()), 2, input.span) {
-            Ok(a) => a,
-            Err(e) => return Err(e),
-        },
+        Ok(None) => atomize_first(eval(input, cx.clone()), 2, input.span)?,
         Err(e) => return Err(e),
     };
     let result = (|| {
@@ -1822,10 +1819,7 @@ fn cast_error(input: &Op, optional: bool, castable: bool, cx: &Cx<'_>, span: Spa
         Ok(Some(a)) => a,
         // An operand that cannot be atomized is not castable either.
         Ok(None) if castable => return Ok(vec![Item::Atomic(AtomicValue::boolean(false))]),
-        Ok(None) => match atomize_first(eval(input, cx.clone()), 2, input.span) {
-            Ok(a) => a,
-            Err(e) => return Err(e),
-        },
+        Ok(None) => atomize_first(eval(input, cx.clone()), 2, input.span)?,
         Err(e) => return Err(e),
     };
     if castable {
