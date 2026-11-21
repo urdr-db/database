@@ -263,6 +263,53 @@ async fn import_a_folder_tree() {
     assert_eq!(e.code(), Some("urdr:RES0001"), "{e:?}");
 }
 
+#[tokio::test]
+async fn imports_keep_two_documents_in_flight() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let root = src.path();
+    // Ten files, the fifth broken, in a folder and a sub-folder: answers
+    // come back for the right files, and the sub-collection is created
+    // only after the folder's stores are answered.
+    std::fs::create_dir(root.join("sub")).unwrap();
+    for dir in [root.to_owned(), root.join("sub")] {
+        for i in 0..10 {
+            let text = if i == 4 {
+                "<r>".to_owned()
+            } else {
+                format!("<r>{i}</r>")
+            };
+            std::fs::write(dir.join(format!("{i}.xml")), text).unwrap();
+        }
+    }
+    let report = db.import(root, "dict", "c").await.unwrap();
+    assert_eq!((report.stored, report.collections), (18, 2));
+    let failed: Vec<_> = report.failed.iter().map(|(p, _)| p.clone()).collect();
+    assert_eq!(failed, [root.join("4.xml"), root.join("sub/4.xml")]);
+    for (_, e) in &report.failed {
+        assert_eq!(e.code(), Some("urdr:DOC0001"), "{e:?}");
+    }
+    assert_eq!(
+        db.retrieve_document("dict", "c/sub/9.xml").await.unwrap(),
+        b"<r>9</r>"
+    );
+    // The connection is in step afterwards.
+    let r = db
+        .query(&Query::new("count(collection('dict/c'))"))
+        .await
+        .unwrap();
+    assert_eq!(r.items[0].text(), "18");
+    // A collection that is missing is reported before the document is
+    // found not to be well-formed, as before the parse moved.
+    let e = db
+        .store_document("dict", "none/x.xml", v1::StoreMode::Upsert, b"<r>")
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"), "{e:?}");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn import_does_not_follow_links() {

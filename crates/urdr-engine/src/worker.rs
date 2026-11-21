@@ -3,7 +3,10 @@
 //! A [`urdr_txn::Database`] is neither `Send` nor `Sync`: it lives on one
 //! thread and is driven by futures. Each database therefore gets its own
 //! thread that runs one job at a time to completion, and callers on other
-//! threads hand it jobs and wait for the answer.
+//! threads hand it jobs and wait for the answer. Work that needs no
+//! database, such as parsing a document to store, is done by the caller
+//! before it hands the job over, so callers working in parallel keep the
+//! thread busy with storing alone.
 //!
 //! Between jobs the thread checkpoints the database: after a job once
 //! [`CHECKPOINT_LOG_BYTES`] were logged since the last checkpoint, and when

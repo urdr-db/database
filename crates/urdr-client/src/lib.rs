@@ -618,6 +618,21 @@ impl Client {
         mode: v1::StoreMode,
         data: &[u8],
     ) -> Result<(), ClientError> {
+        let id = self.send_store(database, path, mode, data).await?;
+        self.finish(id, &mut |m| Err(unexpected("ResourceDone", &m)))
+            .await
+            .map(drop)
+    }
+
+    /// Sends a `StoreDocument` request, in pieces, without waiting for its
+    /// answer; returns its request ID for [`finish_any`](Self::finish_any).
+    pub(crate) async fn send_store(
+        &mut self,
+        database: &str,
+        path: &str,
+        mode: v1::StoreMode,
+        data: &[u8],
+    ) -> Result<u32, ClientError> {
         let piece = self.piece_size();
         let mut pieces = data.chunks(piece).peekable();
         let first = pieces.next().unwrap_or(&[]);
@@ -643,9 +658,31 @@ impl Client {
             )
             .await?;
         }
-        self.finish(id, &mut |m| Err(unexpected("ResourceDone", &m)))
-            .await
-            .map(drop)
+        Ok(id)
+    }
+
+    /// Waits until one of the requests in `pending`, each answered by
+    /// `ResourceDone`, ends; returns its ID and how it ended. Frames of
+    /// other requests are skipped, but an `Error` for none of them ends
+    /// the wait with that error.
+    pub(crate) async fn finish_any(
+        &mut self,
+        pending: &[u32],
+    ) -> Result<(u32, Result<(), ClientError>), ClientError> {
+        loop {
+            let frame = self.recv().await?;
+            let id = frame.request_id;
+            let ours = pending.contains(&id);
+            match frame.message {
+                Message::Error(e) if ours => {
+                    return Ok((id, Err(ClientError::Server(ServerError::from(e)))));
+                }
+                Message::Error(e) => return Err(ClientError::Server(ServerError::from(e))),
+                Message::ResourceDone(_) if ours => return Ok((id, Ok(()))),
+                m if ours => return Ok((id, Err(unexpected("ResourceDone", &m)))),
+                _ => {}
+            }
+        }
     }
 
     /// Fetches a stored document.
