@@ -2068,6 +2068,106 @@ body[data-resizing="y"] {
   background: var(--kind);
 }
 
+/* ---------- logs ---------- */
+.segmented {
+  display: inline-flex;
+  height: 30px;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 7px;
+  background: var(--line);
+}
+
+.segmented button {
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--sm);
+}
+
+.segmented button[aria-checked="true"] {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.table.logs td.time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.table.logs td.detail {
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--sm);
+}
+
+.table.logs td.result {
+  white-space: nowrap;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.result .mark {
+  display: inline-block;
+  width: 16px;
+}
+
+.result.ok .mark {
+  color: var(--ok);
+}
+
+.result.error {
+  color: var(--danger);
+}
+
+.result.error .why {
+  color: var(--muted);
+}
+
+.result.running,
+.result.cancelled {
+  color: var(--muted);
+}
+
+.activity-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  font-size: var(--sm);
+}
+
+.activity-row .text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-row .when {
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-row .mark {
+  width: 14px;
+  text-align: center;
+}
+
+.activity-row.ok .mark {
+  color: var(--ok);
+}
+
+.activity-row.error .mark {
+  color: var(--danger);
 .home-row.guide {
   min-height: 34px;
 }

@@ -10,6 +10,7 @@ import { Browse } from "./screens/Browse";
 import { Connect } from "./screens/Connect";
 import { Guides } from "./screens/Guides";
 import { Home } from "./screens/Home";
+import { Logs } from "./screens/Logs";
 import { Workbench, type OpenRequest } from "./screens/Workbench";
 
 const THEME_ICON = { system: "monitor", light: "sun", dark: "moon" } as const;
@@ -21,7 +22,7 @@ export function App() {
   const [connected, setConnected] = useState(true);
   const [status, setStatus] = useState("Ready");
   const [cursor, setCursor] = useState("Ln 1, Col 1");
-  const [page, setPage] = useState<"home" | "query" | "browse" | "admin" | "guides">("home");
+  const [page, setPage] = useState<"home" | "query" | "browse" | "admin" | "logs" | "guides">("home");
   const [guide, setGuide] = useState<{ file: string; n: number }>();
   // Guides keep their place once opened.
   const [read, setRead] = useState(false);
@@ -113,6 +114,9 @@ export function App() {
           <button type="button" className="item" aria-label="Admin" title="Admin" aria-current={page === "admin" ? "page" : undefined} onClick={() => setPage("admin")}>
             <Icon name="settings" size={18} />
           </button>
+          <button type="button" className="item" aria-label="Logs" title="Logs" aria-current={page === "logs" ? "page" : undefined} onClick={() => setPage("logs")}>
+            <Icon name="logs" size={18} />
+          </button>
           <button type="button" className="item" aria-label="Guides" title="Guides" aria-current={page === "guides" ? "page" : undefined} onClick={() => setPage("guides")}>
             <Icon name="book" size={18} />
           </button>
@@ -127,6 +131,7 @@ export function App() {
               canCreateDatabase={perms.canCreateDatabase()}
               onQuery={(text) => openQuery(text, null)}
               onNewQuery={() => openQuery("", null)}
+              onLogs={() => setPage("logs")}
               onGuide={(file) => {
                 if (file) setGuide((g) => ({ file, n: (g?.n ?? 0) + 1 }));
                 setPage("guides");
@@ -160,6 +165,11 @@ export function App() {
               }}
               goto={goto}
             />
+          </div>
+        )}
+        {page === "logs" && (
+          <div className="page">
+            <Logs onQuery={openQuery} />
           </div>
         )}
         {read && (

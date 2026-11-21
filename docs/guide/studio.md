@@ -23,7 +23,8 @@ page: open it once, accept the certificate, and connect again.
 
 Studio opens on Home, and the logo at the top of the left rail always
 leads back to it. It lists the databases you can read, each with
-**Browse** and **Query**, your recent queries, and pages of this guide.
+**Browse** and **Query**, your recent queries, what Studio last asked
+the server, and pages of this guide.
 
 ## The query workbench
 
@@ -90,6 +91,18 @@ do with it. For a document:
   `let $doc := doc("library/books/catalog.xml")`;
 - **Copy path**, **Download** and **Delete**. Delete asks first, and
   cannot be undone.
+
+## Logs
+
+The **Logs** page lists every request Studio sent to the server since
+you opened the page: when, what it asked for, how long it took, and how
+it ended. A query shows how many items it returned; a failure shows its
+error code and message. **Failed** shows only the failures, **Download**
+saves the list as text, and **Clear** empties it. Right-click a logged
+query, or double-click it, to open it again in a new tab.
+
+The list lives only in the page: Studio keeps the last 500 requests and
+forgets them when you reload.
 
 ## Right-click and the browser's menu
 
