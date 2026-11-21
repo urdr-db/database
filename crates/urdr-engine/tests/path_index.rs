@@ -76,6 +76,9 @@ fn indexed_queries_match_in_memory_walks() {
             let request = QueryRequest {
                 query: (*q).into(),
                 output_method: Some(OutputMethod::Json),
+                // Nodes as their XML in a JSON string, to compare with
+                // the in-memory walk's XML.
+                output_parameters: vec![("json-node-output-method".into(), "xml".into())],
                 context: Some(DocumentRef {
                     database: "d".into(),
                     path: format!("c/{name}"),

@@ -120,6 +120,30 @@ urdr> array { //book ! map { 'title': string(title), 'year': xs:integer(@year) }
 urdr> \format auto
 ```
 
+Elements come back as JSON objects too, not as XML in a string:
+attributes become `@` members and child elements members by name, and
+repeated elements become arrays. With `\format json`, `//book[1]` gives:
+
+```json
+{
+  "book": {
+    "@id": "b1",
+    "@year": "1851",
+    "title": "Moby-Dick",
+    "author": "Herman Melville",
+    "price": "12.50",
+    "blurb": "A sailor tells of the captain who hunts the white whale across the oceans."
+  }
+}
+```
+
+Values stay strings, since XML text has no types. Text mixed with
+markup, such as `<p>Read <i>this</i>.</p>`, keeps both the whole text
+and the parts in order: `{"p": {"#text": "Read this.", "#content":
+["Read ", {"i": "this"}, "."]}}`. The
+[serialization page](../xml/serialization.md#xml-as-plain-json) has the
+whole mapping.
+
 `auto` goes back to the default: each query's own
 `declare option output:method`, or XML.
 

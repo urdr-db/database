@@ -56,6 +56,24 @@ impl Method {
     }
 }
 
+/// The namespace of Urdr's own serialization parameters, which requests
+/// name as `Q{urn:urdr:serialization}json-nodes`.
+pub const URDR_SERIALIZATION_NAMESPACE: &str = "urn:urdr:serialization";
+
+/// How the JSON method writes element and document nodes (Urdr's
+/// `json-nodes` parameter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JsonNodes {
+    /// `w3c` (the default): as Serialization 3.1 says, a JSON string
+    /// holding the node serialized with `json-node-output-method`.
+    #[default]
+    W3c,
+    /// `direct`: as plain JSON objects, by the mapping of decision
+    /// `xml-to-json`. Text, comment and processing-instruction nodes are
+    /// their string values.
+    Direct,
+}
+
 /// The `normalization-form` parameter: Unicode normalization of text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NormalizationForm {
@@ -150,6 +168,15 @@ pub struct Params {
     /// Server results use it (maintainer's decision, slice 1 of Phase 1);
     /// `fn:serialize` does not.
     pub json_attribute_values: bool,
+    /// Urdr extension `json-nodes`: how the JSON method writes element and
+    /// document nodes (default [`JsonNodes::W3c`]). Server results use
+    /// [`JsonNodes::Direct`] (decision `xml-to-json`); `fn:serialize` does
+    /// not.
+    pub json_nodes: JsonNodes,
+    /// Urdr extension `json-arrays`: with [`JsonNodes::Direct`], elements
+    /// with these prefixed names are always JSON arrays, even when one
+    /// occurs alone.
+    pub json_arrays: Vec<String>,
 }
 
 impl Default for Params {
@@ -177,6 +204,8 @@ impl Default for Params {
             character_maps: BTreeMap::new(),
             version: None,
             json_attribute_values: false,
+            json_nodes: JsonNodes::W3c,
+            json_arrays: Vec::new(),
         }
     }
 }
@@ -318,6 +347,35 @@ impl Params {
                 return Err(XdmError::new(
                     "SEPM0017",
                     format!("{name} is not a serialization parameter"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets one of Urdr's own parameters, in the namespace
+    /// [`URDR_SERIALIZATION_NAMESPACE`], by its local name:
+    ///
+    /// - `json-nodes`: `direct` or `w3c` (see [`JsonNodes`]);
+    /// - `json-arrays`: prefixed element names, separated by spaces or
+    ///   commas, that the direct mapping always writes as arrays.
+    ///
+    /// # Errors
+    /// `SEPM0016` for an invalid value and `SEPM0017` for an unknown name.
+    pub fn set_extension(&mut self, name: &str, value: &str) -> XdmResult<()> {
+        match name {
+            "json-nodes" => {
+                self.json_nodes = match value.trim() {
+                    "direct" => JsonNodes::Direct,
+                    "w3c" => JsonNodes::W3c,
+                    _ => return Err(bad_value(name, value)),
+                };
+            }
+            "json-arrays" => self.json_arrays = crate::direct::array_names(value),
+            _ => {
+                return Err(XdmError::new(
+                    "SEPM0017",
+                    format!("{name} is not one of Urdr's serialization parameters"),
                 ));
             }
         }

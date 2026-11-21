@@ -6,12 +6,14 @@ export interface Session {
   name: string;
   address: string;
   user: string;
+  /** The server's colour, from its saved entry. */
+  color: string;
 }
 
 /** Opens a connection and logs in; rejects with the server's error. */
-export async function openSession(name: string, address: string, user: string, password: string): Promise<Session> {
+export async function openSession(name: string, address: string, user: string, password: string, color: string): Promise<Session> {
   const client = await connectWebSocket({ url: serverUrl(address), username: user, password });
-  return { client, name, address, user };
+  return { client, name, address, user, color };
 }
 
 /** A readable message for anything a connection attempt throws. */
