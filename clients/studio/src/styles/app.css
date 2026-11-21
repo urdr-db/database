@@ -1289,6 +1289,9 @@ button:disabled {
 
 .dialog {
   width: min(420px, calc(100vw - 32px));
+  /* A tall form scrolls inside the dialog instead of off the screen. */
+  max-height: calc(82vh - 24px);
+  overflow-y: auto;
   padding: 18px;
   display: flex;
   flex-direction: column;
@@ -1453,4 +1456,36 @@ button:disabled {
   justify-content: flex-end;
   align-items: center;
   gap: 4px;
+}
+
+/* ---------- indexes ---------- */
+.admin-text {
+  margin: 0;
+  color: var(--muted);
+}
+
+.row-actions.start {
+  justify-content: flex-start;
+}
+
+.index-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.index-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding: 2px 4px 2px 12px;
+  font-weight: 600;
+}
+
+.facts.index-facts {
+  grid-template-columns: 72px 1fr;
+  padding: 0 12px 10px;
+  border-bottom: 0;
+  font-size: var(--sm);
 }
