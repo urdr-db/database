@@ -1111,9 +1111,10 @@ export const DeferValueIndexSchema: GenMessage<DeferValueIndex> = /*@__PURE__*/
  * Builds every value index of the database that DeferValueIndex turned off,
  * from its documents, in one step, and turns it on again. Writes to the
  * database wait meanwhile. The server also does this when the database has
- * been idle for a while, and when it opens the database. Needs `write` on
- * `collection`, the collection the import filled. Answered with
- * ResourceDone or Error.
+ * been idle for a while, and when it opens the database. Needs `manage` on
+ * the database, as CompactDatabase does, since every write to it waits;
+ * `collection` names the collection the import filled. Answered with
+ * ResourceDone, or Error: urdr:PERM0001 without `manage`.
  *
  * @generated from message urdr.ratatoskr.v1.BuildValueIndexes
  */
