@@ -78,7 +78,7 @@ key is:
 | Bytes | Content |
 |-------|---------|
 | 4 | path ID, big-endian |
-| 1 | `1` (a value entry) |
+| 1 | `1` (a value entry), or `3` for a value filed apart (below) |
 | n | the folded value, cut to at most 200 bytes on a character boundary, with `0x00` written as `0x00 0xFF` |
 | 2 | terminator `0x00 0x00` |
 | 1–9 | document ID: a length byte, then its big-endian bytes without leading zeros, so IDs sort like numbers |
@@ -103,6 +103,21 @@ Sharing entries matters in a dictionary, where the same short values come
 back thousands of times in one document: a comma in its own element, or a
 usage label such as `zř.`. Before decision `value-index-lists` every node had its own
 entry, which cost about 57 bytes for a value of 10.
+
+**Values filed apart.** The keys of most values are a lower bound on
+where the values sort in the root UCA order and in Czech, Slovak and
+English (`urdr_collation::FoldedBound`, decision `prefix-early-stop`), so
+a top-N prefix lookup can stop reading early (see "Top-N lookups" in
+`docs/query/evaluation.md`). A few values sort before what their keys say:
+those with a combining Latin letter (U+0363 to U+036F and a few more,
+written above another letter in older texts, as in `uͦ`), which folding
+drops but the collations sort as a letter; those with an isolated Arabic
+vowel mark, which folds to a space but sorts before it; and those whose
+folded key has a `ch` that is not a plain `c` and `h` side by side
+(`čh`), which Czech and Slovak do not sort as the letter `ch`.
+`FoldedBound::breaks` tells them, and they take the byte `3` instead of
+`1`. Every lookup reads both, so they are found like any other value; a
+lookup that stops early reads all of the apart ones.
 
 **Lookups.** A folded lookup folds its input and reads the keys equal to it.
 An exact lookup reads the same keys and compares the stored exact value,
@@ -138,7 +153,8 @@ The escaping keeps keys in value order, so a value that is a prefix of
 another sorts first. The tree `idx.value.meta` records the `FOLD_VERSION`
 and the entry layout version the index was built with; when the catalog
 opens a database whose index was built with another fold, another layout
-(the current one is 3), or before folded keys existed, it rebuilds the
+(the current one is 4, which files values apart), or before folded keys
+existed, it rebuilds the
 whole value index from the documents (below), then records the versions
 in a transaction. A crash before that record means another rebuild at the
 next open.
@@ -209,6 +225,14 @@ for `add` in one transaction; 3.8 s of it reads the documents and about
 (posting plus `certain`), where `form` is `KeyForm::Exact` or
 `KeyForm::Folded`; `find_eq(snapshot, path_index, steps, value, form, doc)`
 first matches the steps against the path summary.
+`starts_with_until(…, f, past)` hands each hit to `f` as
+`starts_with_each` does, but reads each path's value entries in batches
+(64 entries, doubling up to 4,096) and asks `past(key, fixed)` after each
+with the folded key of the last entry and the length of the folded
+prefix. Once `past` says yes, it reads only the entries that leave that
+key, after the prefix, for a byte `FoldedBound::orders` does not order
+(anything but space, `-`, `.`, digits and `a`–`z`), plus the values filed
+apart and the wrapper markers, which it reads in full anyway.
 
 **Tests.** `crates/urdr-catalog/tests/path_index.rs` also checks, after
 each random step and for every snapshot, that `eq` for every path and value

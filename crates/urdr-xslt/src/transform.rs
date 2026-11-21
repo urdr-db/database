@@ -13,6 +13,8 @@ use urdr_xq_syntax::{Language, Version};
 use crate::compile::Stylesheet;
 use crate::error::{Result, XsltError};
 use crate::generate::{Entry, GEN_NS, QName, RESULT_DOCUMENT_KEY, generate};
+use crate::output::output_settings;
+use urdr_xml_serialize::Params;
 
 /// How to run a transformation.
 #[derive(Debug, Default)]
@@ -52,14 +54,28 @@ fn var_name(uri: &str, local: &str) -> VarName {
 }
 
 /// What a transformation produced.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct TransformResult {
-    /// The principal result, as a raw sequence (not yet wrapped in a
-    /// document node).
+    /// The principal result: a document node, or the raw sequence when
+    /// the output definition does not build a tree (`json`, `adaptive`).
     pub principal: Sequence,
-    /// The secondary results of `xsl:result-document`, each a document
-    /// node, by their `href` as written (in the order they were made).
-    pub result_documents: Vec<(String, Sequence)>,
+    /// How to serialize the principal result: the unnamed output
+    /// definition, or the serialization error it gives.
+    pub output: std::result::Result<Params, XsltError>,
+    /// The secondary results of `xsl:result-document`, in the order they
+    /// were made.
+    pub result_documents: Vec<ResultDocument>,
+}
+
+/// A secondary result of `xsl:result-document`.
+#[derive(Debug)]
+pub struct ResultDocument {
+    /// Its `href`, as written.
+    pub href: String,
+    /// The document node, or the raw sequence as for the principal result.
+    pub value: Sequence,
+    /// How to serialize it.
+    pub output: std::result::Result<Params, XsltError>,
 }
 
 /// Runs `stylesheet` and returns its principal and secondary results.
@@ -85,6 +101,7 @@ pub fn transform(stylesheet: &Stylesheet, options: TransformOptions) -> Result<T
     });
     let generated = generate(stylesheet, &entry)?;
     let mut module = generated.module;
+    let generated_names = generated.result_document_names;
     let mut sc = StaticContext::new(Language::XQuery, Version::V3_1);
     sc.base_uri = Some(stylesheet.settings.base_uri.clone());
     urdr_xq_analyze::analyze(&mut module, &sc, &NoModules)
@@ -140,61 +157,161 @@ pub fn transform(stylesheet: &Stylesheet, options: TransformOptions) -> Result<T
         let (_, code) = e.code_name();
         XsltError::new(code.to_owned(), e.message.clone())
     })?;
-    split_result_documents(raw)
+    split_result_documents(stylesheet, &generated_names, raw)
 }
 
 /// Takes the `xsl:result-document` markers out of a result. A document
 /// with an empty `href` is the principal result; two with the same
 /// `href` are `XTDE1490`.
-fn split_result_documents(raw: Sequence) -> Result<TransformResult> {
-    let key = urdr_xdm::AtomicValue::string(RESULT_DOCUMENT_KEY);
-    let value_key = urdr_xdm::AtomicValue::string("value");
-    let mut out = TransformResult::default();
+fn split_result_documents(
+    stylesheet: &Stylesheet,
+    generated_names: &[crate::xpath::NameContext],
+    raw: Sequence,
+) -> Result<TransformResult> {
+    let get = |m: &urdr_xdm::XdmMap, k: &str| m.get(&urdr_xdm::AtomicValue::string(k)).cloned();
+    let text = |v: Option<Sequence>| {
+        v.unwrap_or_default()
+            .iter()
+            .map(|i| match i {
+                Item::Atomic(a) => urdr_xsd_types::to_string(a),
+                _ => String::new(),
+            })
+            .collect::<String>()
+    };
+    let mut documents: Vec<ResultDocument> = Vec::new();
     let mut principal = Vec::new();
-    let mut replaced = None;
+    let mut replaced: Option<ResultDocument> = None;
     for item in raw.iter() {
-        let marker = match item {
-            Item::Map(m) => m
-                .get(&key)
-                .map(|href| (href.clone(), m.get(&value_key).cloned())),
-            _ => None,
+        let Item::Map(m) = item else {
+            principal.push(item.clone());
+            continue;
         };
-        match marker {
-            Some((href, value)) => {
-                let href = href
-                    .iter()
-                    .map(|i| match i {
-                        Item::Atomic(a) => urdr_xsd_types::to_string(a),
-                        _ => String::new(),
-                    })
-                    .collect::<String>();
-                let value = value.unwrap_or_default();
-                if href.is_empty() && replaced.is_none() {
-                    replaced = Some(value);
-                } else if out.result_documents.iter().any(|(h, _)| *h == href) || href.is_empty() {
-                    return Err(XsltError::new(
-                        "XTDE1490",
-                        format!("two result documents have the URI '{href}'"),
-                    ));
-                } else {
-                    out.result_documents.push((href, value));
+        let Some(href) = get(m, RESULT_DOCUMENT_KEY) else {
+            principal.push(item.clone());
+            continue;
+        };
+        let href = text(Some(href));
+        let value = get(m, "value").unwrap_or_default();
+        let index = text(get(m, "names")).parse::<usize>().unwrap_or(0);
+        let names = generated_names.get(index).cloned().unwrap_or_default();
+        let format = text(get(m, "format"));
+        let output = (|| {
+            let format = match format.trim() {
+                "" => None,
+                f => {
+                    let q = crate::xpath::resolve_qname(f, &names, None)
+                        .map_err(|e| XsltError::new("XTDE1460", e.to_string()))?;
+                    Some((q.uri, q.local))
+                }
+            };
+            let mut settings = output_settings(stylesheet, format.as_ref())?;
+            if let Some(Item::Map(sm)) = get(m, "settings").and_then(|s| s.iter().next().cloned()) {
+                for (k, v) in sm.iter() {
+                    let k = urdr_xsd_types::to_string(k);
+                    let v = text(Some(v.clone()));
+                    if k == "use-character-maps" {
+                        continue;
+                    }
+                    settings.add(&k, &v, &names)?;
                 }
             }
-            None => principal.push(item.clone()),
+            Ok(settings)
+        })();
+        let (value, output) = match output {
+            Ok(settings) => {
+                let value = if settings.build_tree() {
+                    document(value)?
+                } else {
+                    value
+                };
+                let output = settings.params(&value);
+                (value, output)
+            }
+            Err(e) => (value, Err(e)),
+        };
+        let doc = ResultDocument {
+            href,
+            value,
+            output,
+        };
+        if doc.href.is_empty() && replaced.is_none() {
+            replaced = Some(doc);
+        } else if doc.href.is_empty() || documents.iter().any(|d| d.href == doc.href) {
+            return Err(XsltError::new(
+                "XTDE1490",
+                format!("two result documents have the URI '{}'", doc.href),
+            ));
+        } else {
+            documents.push(doc);
         }
     }
-    out.principal = match replaced {
-        Some(v) if principal.is_empty() => v,
+    let (principal, output) = match replaced {
+        Some(d) if principal.is_empty() => (d.value, d.output),
         Some(_) => {
             return Err(XsltError::new(
                 "XTDE1490",
                 "the principal result is written twice (an xsl:result-document without href)",
             ));
         }
-        None => principal.into_iter().collect(),
+        None => {
+            let principal: Sequence = principal.into_iter().collect();
+            match output_settings(stylesheet, None) {
+                Ok(settings) => {
+                    let principal = if settings.build_tree() {
+                        document(principal)?
+                    } else {
+                        principal
+                    };
+                    let output = settings.params(&principal);
+                    (principal, output)
+                }
+                Err(e) => (principal, Err(e)),
+            }
+        }
     };
-    Ok(out)
+    Ok(TransformResult {
+        principal,
+        output,
+        result_documents: documents,
+    })
 }
 
 /// `xsl:initial-template`.
 const XSLT_NS_INITIAL: (&str, &str) = (crate::names::XSLT_NS, "initial-template");
+
+/// `document { $value }`: the value as a result tree (sequence
+/// normalization, XSLT 3.0 section 25.1).
+///
+/// # Errors
+/// `SENR0001` for a map or function item in the value.
+fn document(value: Sequence) -> Result<Sequence> {
+    let text =
+        "declare variable $Q{urn:urdr:xslt}value external; document { $Q{urn:urdr:xslt}value }";
+    let mut module = urdr_xq_syntax::parse(text, urdr_xq_syntax::ParseOptions::default())
+        .map_err(|e| XsltError::new(e.code(), e.message().to_owned()))?;
+    let sc = StaticContext::new(Language::XQuery, Version::V3_1);
+    urdr_xq_analyze::analyze(&mut module, &sc, &NoModules)
+        .map_err(|e| XsltError::new(e.code(), e.message().to_owned()))?;
+    let plan = urdr_xq_plan::lower_with(
+        &module,
+        &LowerOptions {
+            namespaces: &[],
+            base_uri: None,
+            default_collation: None,
+            libraries: &[],
+            collations: &[],
+        },
+    )
+    .map_err(|e| XsltError::new(e.code, e.message.clone()))?;
+    let dc = DynamicContext {
+        variables: HashMap::from([(var_name(GEN_NS, "value"), value)]),
+        ..DynamicContext::default()
+    };
+    evaluate_to_sequence(&plan, &dc).map_err(|e| {
+        let (_, code) = e.code_name();
+        // A map or function item in a result tree is the serializer's
+        // sequence normalization error.
+        let code = if code == "XQTY0105" { "SENR0001" } else { code };
+        XsltError::new(code.to_owned(), e.message.clone())
+    })
+}

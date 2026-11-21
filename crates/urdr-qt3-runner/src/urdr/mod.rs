@@ -65,6 +65,12 @@ pub const FEATURES: &[&str] = &[
     "namespace-axis",
 ];
 
+/// The namespace of the functions, and of the XML form of JSON.
+const FN_NAMESPACE: &str = "http://www.w3.org/2005/xpath-functions";
+
+/// The suite's schema for the XML form of JSON, relative to the catalog.
+const JSON_SCHEMA: &str = "fn/json-to-xml/schema-for-json.xsd";
+
 /// The static typing feature, which tests may run with or without.
 const STATIC_TYPING: &str = "staticTyping";
 
@@ -203,7 +209,14 @@ impl QueryValue for UrdrValue {
 
     fn serialize(&self) -> Result<String, String> {
         let params = self.1.clone()?;
-        urdr_xml_serialize::serialize(&self.0, &params).map_err(|e| format!("err:{}", e.code()))
+        let text = urdr_xml_serialize::serialize(&self.0, &params)
+            .map_err(|e| format!("err:{}", e.code()))?;
+        // The byte order mark is part of the file the test reads back.
+        Ok(if params.byte_order_mark {
+            format!("\u{feff}{text}")
+        } else {
+            text
+        })
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -324,9 +337,13 @@ impl UrdrProcessor {
     ) -> Result<(Vec<PathBuf>, Arc<xsd::Schema>), Failure> {
         let mut files = Vec::new();
         for s in schemas {
-            match &s.file {
-                Some(f) => files.push(f.clone()),
-                None => return Err(Failure::Unsupported("a schema without a file".into())),
+            match (&s.file, s.uri.as_deref()) {
+                (Some(f), _) => files.push(f.clone()),
+                // The schema for the XML that fn:json-to-xml makes, which
+                // the catalog names by its namespace only and expects the
+                // driver or the processor to know. The suite ships it.
+                (None, Some(FN_NAMESPACE)) => files.push(root.join(JSON_SCHEMA)),
+                (None, _) => return Err(Failure::Unsupported("a schema without a file".into())),
             }
         }
         let schema = self
