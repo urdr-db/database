@@ -2786,6 +2786,7 @@ dependencies = [
  "urdr-xq-syntax",
  "urdr-xsd-regex",
  "urdr-xsd-types",
+ "urdr-xslt",
 ]
 
 [[package]]
@@ -3045,6 +3046,16 @@ dependencies = [
 [[package]]
 name = "urdr-xslt"
 version = "0.1.0"
+dependencies = [
+ "urdr-xdm",
+ "urdr-xml-parse",
+ "urdr-xq-analyze",
+ "urdr-xq-exec",
+ "urdr-xq-functions",
+ "urdr-xq-plan",
+ "urdr-xq-syntax",
+ "urdr-xsd-types",
+]
 
 [[package]]
 name = "url"

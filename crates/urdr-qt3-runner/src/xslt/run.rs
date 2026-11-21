@@ -233,11 +233,14 @@ fn grade_execution(
             Err(_) => Ok(()),
         }),
         XsltAssertion::Error(code) => Ok(match execution {
-            Execution::Error { code: actual, .. } => {
+            Execution::Error {
+                code: actual,
+                message,
+            } => {
                 if error_matches(code, actual) {
                     Ok(())
                 } else {
-                    Err(format!("expected error {code}, got {actual}"))
+                    Err(format!("expected error {code}, got {message}"))
                 }
             }
             Execution::Value(_) => Err(format!("expected error {code}, got a result")),
