@@ -8,8 +8,8 @@
 //! [`Client::connect`] opens a TLS 1.3 connection, negotiates the protocol
 //! and logs in with SCRAM-SHA-256-PLUS, checking the server's signature
 //! before anything else is sent. After that the client runs one request at
-//! a time: queries, databases, collections, documents, and users, roles and
-//! grants. New passwords are turned into SCRAM credentials here and never
+//! a time: queries, databases, collections, full-text indexes, documents,
+//! and users, roles and grants. New passwords are turned into SCRAM credentials here and never
 //! sent (decision 50).
 //!
 //! ```no_run
@@ -544,6 +544,32 @@ impl Client {
         self.resource(Message::DropCollection(v1::DropCollection {
             database: database.into(),
             path: path.into(),
+        }))
+        .await
+    }
+
+    /// Creates a full-text index on a collection, as `index` describes
+    /// it: unit paths, inline and skipped elements, and the language.
+    /// Fails with `urdr:INDX0001` if the definition is invalid, and with
+    /// `urdr:RES0002` if the name is taken.
+    pub async fn create_fulltext_index(
+        &mut self,
+        index: v1::CreateFullTextIndex,
+    ) -> Result<(), ClientError> {
+        self.resource(Message::CreateFullTextIndex(index)).await
+    }
+
+    /// Drops a full-text index.
+    pub async fn drop_fulltext_index(
+        &mut self,
+        database: &str,
+        collection: &str,
+        name: &str,
+    ) -> Result<(), ClientError> {
+        self.resource(Message::DropFullTextIndex(v1::DropFullTextIndex {
+            database: database.into(),
+            collection: collection.into(),
+            name: name.into(),
         }))
         .await
     }

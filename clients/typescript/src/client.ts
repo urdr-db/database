@@ -148,6 +148,26 @@ export interface QueryResult {
 }
 
 /**
+ * A full-text index definition. `units` are the paths whose nodes are
+ * search results, such as `//entry` or `//sense/example`. Element names
+ * are written `local` (no namespace), `Q{uri}local`, `*:local`,
+ * `Q{uri}*` or `*`.
+ */
+export interface FullTextIndex {
+  units: string[];
+  /** Elements whose text joins the words around it; added to the TEI defaults. */
+  inline?: string[];
+  /** Use `inline` instead of the TEI defaults rather than adding to them. */
+  replaceInline?: boolean;
+  /** Elements whose text is left out. */
+  skip?: string[];
+  /** The language of text without `xml:lang`. */
+  language?: "cs" | "la" | "en" | "";
+  /** Turn off the medieval Latin spelling rules. */
+  noLatinRules?: boolean;
+}
+
+/**
  * A permission: `read`, `write` or `manage` on a database, or on one
  * collection of it and everything under it; or `create-database`,
  * `manage-users`, `files`, `network` or `processes` on the whole server.
@@ -493,6 +513,35 @@ export class Client {
 
   dropCollection(database: string, path: string): Promise<void> {
     return this.resource(v1.FrameType.DROP_COLLECTION, { database, path });
+  }
+
+  /**
+   * Creates a full-text index on a collection and builds it for the
+   * stored documents. `ft:search` over the index's unit paths then uses
+   * it. Needs `manage` on the collection. Rejects with `urdr:INDX0001` if
+   * the definition is invalid, and `urdr:RES0002` if the name is taken.
+   */
+  createFullTextIndex(
+    database: string,
+    collection: string,
+    name: string,
+    index: FullTextIndex,
+  ): Promise<void> {
+    return this.resource(v1.FrameType.CREATE_FULL_TEXT_INDEX, {
+      database,
+      collection,
+      name,
+      units: index.units,
+      inline: index.inline ?? [],
+      replaceInline: index.replaceInline ?? false,
+      skip: index.skip ?? [],
+      language: index.language ?? "",
+      noLatinRules: index.noLatinRules ?? false,
+    });
+  }
+
+  dropFullTextIndex(database: string, collection: string, name: string): Promise<void> {
+    return this.resource(v1.FrameType.DROP_FULL_TEXT_INDEX, { database, collection, name });
   }
 
   deleteDocument(database: string, path: string): Promise<void> {

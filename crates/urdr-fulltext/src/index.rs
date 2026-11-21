@@ -417,14 +417,16 @@ pub struct Snippet {
 
 /// A snippet of about `width` bytes of `unit`, around its first word that
 /// `terms` match (the start of the text when none does), with every
-/// matching word in it highlighted.
+/// matching word in it highlighted. Runs of whitespace in the text, such
+/// as the indentation of the source, become one space.
 pub fn snippet(unit: &UnitText, terms: &HighlightTerms, width: usize) -> Snippet {
-    let text = &unit.text;
+    let (text, at) = collapse_whitespace(&unit.text);
+    let text = text.as_str();
     let hits: Vec<Range<usize>> = unit
         .tokens
         .iter()
         .filter(|t| terms.matches(&t.term))
-        .map(|t| t.start..t.end)
+        .map(|t| at[t.start]..at[t.end])
         .collect();
     let mut start = hits
         .first()
@@ -462,6 +464,29 @@ pub fn snippet(unit: &UnitText, terms: &HighlightTerms, width: usize) -> Snippet
         cut_before: start > 0,
         cut_after: end < text.len(),
     }
+}
+
+/// `text` with every run of whitespace made one space, and leading and
+/// trailing whitespace removed; and for each byte offset of `text` (and
+/// its end), the offset of the same place in the result.
+fn collapse_whitespace(text: &str) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(text.len());
+    let mut at = Vec::with_capacity(text.len() + 1);
+    let mut space = false;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            space = !out.is_empty();
+        } else if space {
+            out.push(' ');
+            space = false;
+        }
+        at.extend(std::iter::repeat_n(out.len(), c.len_utf8()));
+        if !c.is_whitespace() {
+            out.push(c);
+        }
+    }
+    at.push(out.len());
+    (out, at)
 }
 
 /// A unit: document and the unit's number in it (its place in document
@@ -1357,6 +1382,23 @@ mod tests {
         assert!(!s.text.starts_with(' '));
     }
 
+    #[test]
+    fn snippets_collapse_whitespace() {
+        let a = crate::Analyzer::new(Language::Czech);
+        let text = "\n\t\t (měsíc,\n\t\t\t hvězda) \n\t vychází\n";
+        let unit = UnitText {
+            text: text.into(),
+            tokens: a.analyze(text),
+        };
+        let mut terms = HighlightTerms::default();
+        terms.exact.insert("hvezda".into());
+        let s = snippet(&unit, &terms, 100);
+        assert_eq!(s.text, "(měsíc, hvězda) vychází");
+        assert_eq!(&s.text[s.highlights[0].clone()], "hvězda");
+        assert_eq!(s.highlights.len(), 1);
+        assert!(!s.cut_before && !s.cut_after);
+    }
+
     proptest::proptest! {
         #[test]
         fn snippets_never_split_a_character(
@@ -1372,9 +1414,11 @@ mod tests {
                 terms.exact.insert(t.term.clone());
             }
             let s = snippet(&unit, &terms, width);
-            proptest::prop_assert!(unit.text.contains(&s.text));
+            let collapsed = unit.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            proptest::prop_assert!(collapsed.contains(&s.text));
             for h in &s.highlights {
-                proptest::prop_assert!(s.text.get(h.clone()).is_some());
+                let word = s.text.get(h.clone());
+                proptest::prop_assert!(word.is_some_and(|w| !w.is_empty() && !w.contains(char::is_whitespace)));
             }
         }
     }

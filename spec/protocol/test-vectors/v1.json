@@ -773,6 +773,38 @@
         "id": "20261120T181900Z"
       },
       "frame": "000000265200000000170a0c64696374696f6e617269657312103230323631313230543138313930305a"
+    },
+    {
+      "name": "create-full-text-index",
+      "requestId": 24,
+      "type": "FRAME_TYPE_CREATE_FULL_TEXT_INDEX",
+      "message": {
+        "database": "dictionaries",
+        "collection": "haller",
+        "name": "entries",
+        "units": [
+          "//entry"
+        ],
+        "inline": [
+          "hi"
+        ],
+        "skip": [
+          "note"
+        ],
+        "language": "cs"
+      },
+      "frame": "0000003c3b00000000180a0c64696374696f6e6172696573120668616c6c65721a07656e747269657322072f2f656e7472792a0268693a046e6f746542026373"
+    },
+    {
+      "name": "drop-full-text-index",
+      "requestId": 25,
+      "type": "FRAME_TYPE_DROP_FULL_TEXT_INDEX",
+      "message": {
+        "database": "dictionaries",
+        "collection": "haller",
+        "name": "entries"
+      },
+      "frame": "000000253c00000000190a0c64696374696f6e6172696573120668616c6c65721a07656e7472696573"
     }
   ]
 }

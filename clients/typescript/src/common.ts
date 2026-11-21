@@ -18,6 +18,7 @@ export {
   ResultItem,
   type Credentials,
   type DocumentRef,
+  type FullTextIndex,
   type Grant,
   type GrantHolder,
   type ItemKind,

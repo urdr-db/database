@@ -52,7 +52,9 @@ enum FrameType {
   FRAME_TYPE_RESOURCE_DONE = 56;      // server -> client
   FRAME_TYPE_COMPACT_DATABASE = 57;   // client -> server
   FRAME_TYPE_DATABASE_COMPACTED = 58; // server -> client
-  // 59-63 reserved for listing, binary resources and metadata.
+  FRAME_TYPE_CREATE_FULL_TEXT_INDEX = 59;  // client -> server
+  FRAME_TYPE_DROP_FULL_TEXT_INDEX = 60;    // client -> server
+  // 61-63 reserved for listing, binary resources and metadata.
 
   // Users, roles and grants (request id chosen by the client).
   FRAME_TYPE_CREATE_USER = 64;     // client -> server
@@ -438,6 +440,45 @@ message DatabaseCompacted {
   uint64 bytes_after = 3;
   // Server-side execution time in microseconds.
   uint64 elapsed_micros = 4;
+}
+
+// Declares a full-text index on a collection and builds it for the
+// documents already there; later stores, replaces and deletes keep it up to
+// date. `ft:search` over its unit paths uses it. Needs `manage` on the
+// collection. Answered with ResourceDone, or Error: urdr:INDX0001 for an
+// invalid definition, urdr:RES0002 if the collection has an index of that
+// name, urdr:RES0001 if the collection does not exist.
+//
+// Element names are written `local` (no namespace), `Q{uri}local`, `*:local`
+// (any namespace), `Q{uri}*` or `*`.
+message CreateFullTextIndex {
+  string database = 1;
+  string collection = 2;
+  string name = 3;
+  // The units: paths from the document node of child and `//` element steps
+  // with name tests, such as "//entry" or "//sense/example". At least one.
+  repeated string units = 4;
+  // Elements whose text joins the words around it. Added to the default
+  // list of TEI elements that sit inside words, or replacing it when
+  // replace_inline is true.
+  repeated string inline = 5;
+  bool replace_inline = 6;
+  // Elements whose text is left out, such as "note".
+  repeated string skip = 7;
+  // The language of text without xml:lang: "cs", "la", "en", or empty for
+  // none (words and folding only).
+  string language = 8;
+  // True to turn off the medieval Latin spelling rules for Latin text.
+  bool no_latin_rules = 9;
+}
+
+// Drops a full-text index of a collection. Needs `manage` on the
+// collection. Answered with ResourceDone, or Error (urdr:RES0001 if there is
+// no such index).
+message DropFullTextIndex {
+  string database = 1;
+  string collection = 2;
+  string name = 3;
 }
 
 // ---------------------------------------------------------------------------

@@ -45,6 +45,8 @@ pub fn message_from_json(type_name: &str, json: &Value) -> Message {
         v1::FrameType::ResourceDone => Message::ResourceDone(de(json)),
         v1::FrameType::CompactDatabase => Message::CompactDatabase(de(json)),
         v1::FrameType::DatabaseCompacted => Message::DatabaseCompacted(de(json)),
+        v1::FrameType::CreateFullTextIndex => Message::CreateFullTextIndex(de(json)),
+        v1::FrameType::DropFullTextIndex => Message::DropFullTextIndex(de(json)),
         v1::FrameType::CreateUser => Message::CreateUser(de(json)),
         v1::FrameType::DropUser => Message::DropUser(de(json)),
         v1::FrameType::SetCredential => Message::SetCredential(de(json)),
