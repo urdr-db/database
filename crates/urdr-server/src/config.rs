@@ -29,6 +29,9 @@
 //!
 //! [websocket]
 //! origins = ["https://studio.example.org"]
+//!
+//! [log]
+//! file = "/var/log/urdr/requests.jsonl"
 //! ```
 //!
 //! Unknown keys are refused, so a misspelled setting is not silently
@@ -69,6 +72,14 @@ struct File {
     studio: FileStudio,
     #[serde(default)]
     websocket: FileWebSocket,
+    #[serde(default)]
+    log: FileLog,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileLog {
+    file: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -148,6 +159,8 @@ pub struct Overrides {
     pub studio: Option<PathBuf>,
     /// `--allow-origin`.
     pub origins: Vec<String>,
+    /// `--log-file`.
+    pub log_file: Option<PathBuf>,
 }
 
 /// The settings `urdr serve` runs with.
@@ -180,6 +193,9 @@ pub struct Config {
     /// Origins besides the server's own whose pages may open a WebSocket,
     /// normalised by [`crate::web::parse_origin`].
     pub origins: Vec<String>,
+    /// The file the server log is also appended to (decision
+    /// `server-log`); `None` keeps it in memory only.
+    pub log_file: Option<PathBuf>,
     /// The file the settings came from, if any.
     pub file: Option<PathBuf>,
 }
@@ -283,6 +299,7 @@ pub fn load(
         overrides.hosts
     };
     let studio = overrides.studio.or_else(|| file.studio.dir.map(relative));
+    let log_file = overrides.log_file.or_else(|| file.log.file.map(relative));
     let origins = if overrides.origins.is_empty() {
         file.websocket.origins.unwrap_or_default()
     } else {
@@ -306,6 +323,7 @@ pub fn load(
         programs,
         studio,
         origins,
+        log_file,
         file: path,
     })
 }
@@ -364,6 +382,7 @@ mod tests {
         assert_eq!(c.timezone, 0);
         assert!(c.folders.is_empty() && c.hosts.is_empty() && c.file.is_none());
         assert!(c.studio.is_none() && c.origins.is_empty());
+        assert!(c.log_file.is_none());
     }
 
     #[test]
@@ -397,6 +416,9 @@ dir = "studio"
 
 [websocket]
 origins = ["https://Studio.Example.org"]
+
+[log]
+file = "logs/requests.jsonl"
 "#,
                 key.display()
             ),
@@ -413,6 +435,7 @@ origins = ["https://Studio.Example.org"]
         assert_eq!(c.hosts, ["*.example.org"]);
         assert_eq!(c.studio, Some(dir.path().join("studio")));
         assert_eq!(c.origins, ["https://studio.example.org"]);
+        assert_eq!(c.log_file, Some(dir.path().join("logs/requests.jsonl")));
         assert_eq!(c.file, Some(dir.path().join(FILE_NAME)));
 
         let c = load(
@@ -425,6 +448,7 @@ origins = ["https://Studio.Example.org"]
                 timezone: Some(-300),
                 hosts: vec!["api.test".into()],
                 origins: vec!["http://localhost:5173".into()],
+                log_file: Some("/tmp/requests.jsonl".into()),
                 ..Overrides::default()
             },
         )
@@ -435,6 +459,7 @@ origins = ["https://Studio.Example.org"]
         assert_eq!(c.timezone, -300);
         assert_eq!(c.hosts, ["api.test"]);
         assert_eq!(c.origins, ["http://localhost:5173"]);
+        assert_eq!(c.log_file, Some("/tmp/requests.jsonl".into()));
         // Not overridden: still the file's.
         assert_eq!(c.folders, [dir.path().join("import")]);
         assert_eq!(c.studio, Some(dir.path().join("studio")));

@@ -2107,6 +2107,10 @@ body[data-resizing="y"] {
   font-size: var(--sm);
 }
 
+.table.logs td.user {
+  white-space: nowrap;
+}
+
 .table.logs td.result {
   white-space: nowrap;
   max-width: 360px;

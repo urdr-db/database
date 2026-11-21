@@ -968,6 +968,57 @@
         ]
       },
       "frame": "0000005b58000000001a0a3e0a0668616c6c6572100122320a07656e747269657312072f2f656e747279120f2f2f73656e73652f6578616d706c651a037365672a046e6f7465320263730a130a0d68616c6c65722f696d706f727410011801"
+    },
+    {
+      "name": "read-server-log",
+      "requestId": 27,
+      "type": "FRAME_TYPE_READ_SERVER_LOG",
+      "message": {
+        "after": "41",
+        "limit": 500
+      },
+      "frame": "0000000b59000000001b082910f403"
+    },
+    {
+      "name": "server-log",
+      "requestId": 27,
+      "type": "FRAME_TYPE_SERVER_LOG",
+      "message": {
+        "entries": [
+          {
+            "id": "42",
+            "startedUnixMillis": "1795000000000",
+            "session": "9f2c4a1b7e3d5c60",
+            "user": "editor",
+            "address": "192.0.2.7",
+            "request": "FRAME_TYPE_EXECUTE",
+            "database": "library",
+            "path": "books/catalog.xml",
+            "query": "count(//book)",
+            "outcome": "SERVER_LOG_OUTCOME_OK",
+            "elapsedMicros": "1830",
+            "items": "1"
+          },
+          {
+            "id": "43",
+            "startedUnixMillis": "1795000000250",
+            "user": "guest",
+            "address": "192.0.2.9",
+            "request": "FRAME_TYPE_AUTH_START",
+            "detail": "SCRAM-SHA-256",
+            "outcome": "SERVER_LOG_OUTCOME_ERROR",
+            "elapsedMicros": "5120",
+            "error": {
+              "namespaceUri": "urn:urdr:errors",
+              "prefix": "urdr",
+              "localName": "AUTH0001",
+              "message": "authentication failed"
+            }
+          }
+        ],
+        "lastId": "43"
+      },
+      "frame": "000000d95a000000001b0a62082a1080bcd9f29e341a10396632633461316237653364356336302206656469746f722a093139322e302e322e3730103a076c6962726172794211626f6f6b732f636174616c6f672e786d6c520d636f756e74282f2f626f6f6b29600168a60e70010a6b082b10fabdd9f29e34220567756573742a093139322e302e322e3930034a0d534352414d2d5348412d32353660026880287a380a0f75726e3a757264723a6572726f72731204757264721a084155544830303031221561757468656e7469636174696f6e206661696c6564102b"
     }
   ]
 }
