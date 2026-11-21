@@ -1,0 +1,12 @@
+# QT3 pass rates of BaseX and eXist-db as reference lines
+
+Taken on 21 Nov 2026 by the maintainer, next to decision `database-comparison`.
+
+BaseX 13.0 and eXist-db 6.4.1 run the W3C QT3 suite every week, and their pass rates are charted next to Urdr's, per area of the suite.
+
+- **Urdr's runner tests all three engines.** `urdr-compare-qt3` sends each test to the server through Urdr's QT3 runner: the same pinned catalog, the same selection (the visible set when the holdout seed is available) and the same dependency filter, Urdr's feature list, so every engine sits the same tests. Results come back typed and are graded by the same Rust code as Urdr's; expected values and the free-form `assert` and `assert-type` checks run on the engine under test, as Urdr's run on Urdr's engine. Chosen over each engine's own QT3 driver (three graders that judge differently, and BaseX's driver is not published) and over published results (the newest, from 2014, are BaseX 7.7 on XQuery 3.0, with no split by area and no eXist-db).
+- **Harness gaps are counted, not hidden.** What the harness cannot set up on a server (collections, schemas, environment decimal formats, documents or text resources known only by a URI that is not their file's location, and in eXist-db a context item together with variables) fails the test as "not supported", with a reason starting `harness:`. Each report has a `gaps.json` with these tests per test set, and the job summary shows the totals, so a gap in the harness is never read as a gap in the engine.
+- **One chart per area, all engines.** `qt3-area-language`, `qt3-area-functions`, `qt3-area-operators`, `qt3-area-serialization` and `qt3-area-applications` each have a line per engine and spec (such as "BaseX 13.0 XQ31" and "Urdr XQ31"), and `qt3-engines-pass-rate` has the overall rates. Urdr's lines come from CI's QT3 job after each merge, the references from the weekly run. Chosen over adding about 30 lines to the existing `qt3-area-pass-rate` chart, which stays as it is, and over XQ31 only.
+- **Weekly, and on demand.** A job of the `Comparison` workflow, with the speed comparison.
+
+Known limits: BaseX 13 implements XQuery 4.0, so some tests of XQuery 3.1 behaviour that 4.0 changed fail on it; both servers evaluate XPath tests as XQuery; and eXist-db reports some static errors as Java exceptions without a W3C code, which fail tests that expect the code.
