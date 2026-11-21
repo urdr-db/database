@@ -1,0 +1,3 @@
+- `urdr-xq-functions`: add `fn:analyze-string`, `fn:parse-xml` and `fn:parse-xml-fragment`; the parser never loads external entities (P1-05).
+- `urdr-xq-exec`: add `fn:random-number-generator`, deterministic for a seed (P1-05).
+- `urdr-xsd-regex`: `Regex::parent_group` tells which group a capturing group sits in.
