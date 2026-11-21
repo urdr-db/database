@@ -6,6 +6,8 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   base: "./",
   plugins: [react()],
+  // The Guides page reads the user guide from docs/guide.
+  server: { fs: { allow: [".", "../typescript", "../../docs/guide"] } },
   // One bundle of about 700 kB (230 kB compressed): served locally, so
   // splitting it buys little.
   build: { outDir: "dist", sourcemap: true, chunkSizeWarningLimit: 1000 },
