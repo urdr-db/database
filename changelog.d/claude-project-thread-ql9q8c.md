@@ -1,0 +1,1 @@
+- `urdr-xq-functions`: add `fn:innermost`, `fn:outermost`, `fn:path`, `fn:generate-id`, `fn:lang`, `fn:contains-token`, `fn:trace`, `fn:default-collation`, `fn:default-language`, `fn:static-base-uri`, `fn:environment-variable` and `fn:available-environment-variables` (P1-05). Queries see no environment variables unless the host exposes them.

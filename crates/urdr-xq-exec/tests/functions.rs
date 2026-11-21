@@ -1,0 +1,138 @@
+//! Built-in functions on nodes, tokens and the dynamic context:
+//! `fn:innermost`, `fn:outermost`, `fn:path`, `fn:generate-id`,
+//! `fn:lang`, `fn:contains-token`, `fn:trace` and the context accessors.
+#![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+use urdr_xdm::{Item, NodeHandle};
+use urdr_xml_parse::{ParseOptions, parse_tree};
+use urdr_xq_analyze::{NoModules, StaticContext, analyze_query};
+use urdr_xq_exec::{DynamicContext, DynamicError, evaluate_to_sequence};
+use urdr_xq_plan::lower;
+use urdr_xq_syntax::{Language, Version};
+
+fn eval_in(q: &str, context: Option<Item>) -> Result<String, DynamicError> {
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    let plan = lower(&analyze_query(q, &ctx, &NoModules).unwrap()).map_err(DynamicError::from)?;
+    let dc = DynamicContext {
+        context_item: context,
+        ..DynamicContext::default()
+    };
+    let seq = evaluate_to_sequence(&plan, &dc)?;
+    Ok(seq
+        .iter()
+        .map(|i| match i {
+            Item::Atomic(a) => urdr_xsd_types::to_string(a),
+            Item::Node(n) => format!(
+                "<{}>",
+                n.name()
+                    .map(|n| n.local_name().to_owned())
+                    .unwrap_or_default()
+            ),
+            _ => "?".into(),
+        })
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+/// The result's items as strings, joined by spaces.
+fn eval(q: &str) -> String {
+    eval_in(q, None).unwrap_or_else(|e| panic!("{q}: {e}"))
+}
+
+/// The error code a query raises.
+fn error(q: &str) -> String {
+    match eval_in(q, None) {
+        Ok(v) => panic!("{q} returned {v}"),
+        Err(e) => e.prefixed_code(),
+    }
+}
+
+fn doc(xml: &str) -> Item {
+    let root: NodeHandle = parse_tree(xml.as_bytes(), ParseOptions::default())
+        .unwrap()
+        .root_handle();
+    Item::Node(root)
+}
+
+const XML: &str = r#"<a xml:lang="en-GB"><b><c/></b><b x="1"/><!--n-->t</a>"#;
+
+#[test]
+fn innermost_and_outermost() {
+    let d = doc(XML);
+    assert_eq!(
+        eval_in("innermost(//node())", Some(d.clone())).unwrap(),
+        "<c> <b> <> <>"
+    );
+    assert_eq!(
+        eval_in("outermost((//b, //c))", Some(d)).unwrap(),
+        "<b> <b>"
+    );
+}
+
+#[test]
+fn path_names_each_step() {
+    let d = doc(XML);
+    assert_eq!(
+        eval_in("path(//b[2]/@x)", Some(d.clone())).unwrap(),
+        "/Q{}a[1]/Q{}b[2]/@x"
+    );
+    assert_eq!(
+        eval_in("path(/a/text())", Some(d.clone())).unwrap(),
+        "/Q{}a[1]/text()[1]"
+    );
+    assert_eq!(eval_in("path(/)", Some(d)).unwrap(), "/");
+    assert_eq!(
+        eval("path(<e><f/></e>/f)"),
+        "Q{http://www.w3.org/2005/xpath-functions}root()/Q{}f[1]"
+    );
+}
+
+#[test]
+fn generate_id_is_stable_per_node() {
+    let d = doc(XML);
+    assert_eq!(
+        eval_in("generate-id(//b[1]) eq generate-id(/a/b[1]), generate-id(//b[1]) eq generate-id(//b[2]), generate-id(())", Some(d)).unwrap(),
+        "true false "
+    );
+}
+
+#[test]
+fn lang_matches_sublanguages() {
+    let d = doc(XML);
+    assert_eq!(
+        eval_in(
+            "lang('en', //c), lang('EN-gb', //c), lang('fr', //c), lang('en-GB-x', //c)",
+            Some(d)
+        )
+        .unwrap(),
+        "true true false false"
+    );
+}
+
+#[test]
+fn contains_token() {
+    assert_eq!(
+        eval(
+            "contains-token(('a b', ' c d '), ' c'), contains-token('ab', 'a'), contains-token('a', ' ')"
+        ),
+        "true false false"
+    );
+    assert_eq!(
+        eval(
+            "contains-token('Red Green', 'green', 'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive')"
+        ),
+        "true"
+    );
+}
+
+#[test]
+fn trace_and_context_accessors() {
+    assert_eq!(eval("trace((1, 2), 'label')"), "1 2");
+    assert_eq!(
+        eval(
+            "default-collation(), default-language(), empty(available-environment-variables()), empty(environment-variable('PATH'))"
+        ),
+        "http://www.w3.org/2005/xpath-functions/collation/codepoint en true true"
+    );
+    assert_eq!(error("environment-variable(())"), "err:XPTY0004");
+}
