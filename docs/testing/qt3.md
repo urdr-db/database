@@ -30,6 +30,8 @@ Tests run on the Urdr query engine (`UrdrProcessor`, P1-03): the same parse, ana
 
 The processor offers the optional features `moduleImport`, `higherOrderFunctions`, `serialization` and `fn-load-xquery-module`, the same list static analysis is tested with; tests that need another feature (schema awareness, static typing, XSLT, the namespace axis, XML 1.1) do not apply. A test whose query uses something the engine cannot run yet (`urdr:NIMP0001`), or whose environment needs a schema or a collection built by queries, fails as "not supported": it never counts as raising an error, so it cannot pass a test that expects any error.
 
+An environment's collations are added to the static context, and the one marked `default` becomes the query's default collation (`StaticContext::default_collation`), which matters most for XPath, where a query has no prolog to declare one.
+
 Environment documents, collections and text resources are served to `fn:doc`, `fn:collection`, `fn:unparsed-text` and `fn:json-doc` by the runner's `AvailableDocuments` (`urdr/available.rs`). The static base URI is the test set file's `file:` URI unless the environment sets one, so relative URIs reach files next to the test set; files outside the suite directory are never read.
 
 Each test case gets one outcome:

@@ -77,9 +77,8 @@ fn the_fold_collation_equals_the_fold() {
     assert!(!c.equals("vesmír", "všemír"));
     assert!(c.compare("Ábel", "abeceda").is_gt());
     assert_eq!(c.sort_key("Čas"), c.sort_key("cas"));
-    assert!(c.has_substrings());
-    assert_eq!(c.match_form("Všemír").as_deref(), Some("vsemir"));
-    let uca = Collation::from_uri("http://www.w3.org/2013/collation/UCA?lang=cs").unwrap();
-    assert!(!uca.has_substrings());
-    assert!(uca.match_form("x").is_none());
+    assert!(c.contains("Všemír a hvězdy", "VSEMIR"));
+    assert!(c.starts_with("Všemír", "vse"));
+    assert!(c.ends_with("Všemír", "MÍR"));
+    assert_eq!(c.find("To je Všemír", "vsemir"), Some(6..14));
 }

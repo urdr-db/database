@@ -122,6 +122,9 @@ const DEFERRED_COUNT: u32 = 1000;
 pub struct Regex {
     compiled: Compiled,
     groups: usize,
+    /// For each capturing group `1..=groups`, the group it sits in (`0`
+    /// for none), at index `group - 1`.
+    parents: std::sync::Arc<[usize]>,
     /// The `q` flag: replacement strings are literal too.
     literal: bool,
 }
@@ -166,6 +169,7 @@ impl Regex {
             return Ok(Regex {
                 compiled: Compiled::Linear(build_linear(&source)?),
                 groups: 0,
+                parents: std::sync::Arc::from([]),
                 literal,
             });
         }
@@ -177,6 +181,8 @@ impl Regex {
             pattern
         };
         let parsed = Parser::parse(pattern)?;
+        let mut parents = Vec::with_capacity(parsed.groups);
+        group_parents(&parsed.node, 0, &mut parents);
         // The linear engine has no lookaround, which back-references and
         // the multi-line `^` need.
         let engine = if parsed.has_backrefs || (multi_line && contains_start(&parsed.node)) {
@@ -200,8 +206,20 @@ impl Regex {
         Ok(Regex {
             compiled,
             groups: parsed.groups,
+            parents: parents.into(),
             literal,
         })
+    }
+
+    /// The capturing group that group `group` sits in: `Some(0)` for a
+    /// group at the top level, `None` for a number that is not a group.
+    /// `fn:analyze-string` nests its `fn:group` elements this way.
+    #[must_use]
+    pub fn parent_group(&self, group: usize) -> Option<usize> {
+        group
+            .checked_sub(1)
+            .and_then(|i| self.parents.get(i))
+            .copied()
     }
 
     /// Number of capturing groups.
@@ -333,8 +351,36 @@ fn deferred(d: &(Node, Settings), input: &str) -> Result<Regex, RegexError> {
     Ok(Regex {
         compiled: d.1.compile(&clamp(&d.0, limit))?,
         groups: 0,
+        parents: std::sync::Arc::from([]),
         literal: false,
     })
+}
+
+/// Records, in the order their parentheses open, the parent of every
+/// capturing group in `node`.
+fn group_parents(node: &Node, parent: usize, out: &mut Vec<usize>) {
+    match node {
+        Node::Alt(nodes) | Node::Concat(nodes) => {
+            for n in nodes {
+                group_parents(n, parent, out);
+            }
+        }
+        Node::Repeat { node, .. } => group_parents(node, parent, out),
+        Node::Group {
+            capture: true,
+            node,
+        } => {
+            out.push(parent);
+            let me = out.len();
+            group_parents(node, me, out);
+        }
+        Node::Group {
+            capture: false,
+            node,
+        } => group_parents(node, parent, out),
+        Node::Backref(_) | Node::Class(_) | Node::Dot | Node::Start | Node::End | Node::Char(_) => {
+        }
+    }
 }
 
 fn build_linear(source: &str) -> Result<regex::Regex, RegexError> {
