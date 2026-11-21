@@ -9,7 +9,8 @@
 //! [`SchemaType`]; this crate knows nothing else about schemas.
 
 use std::fmt;
-use std::sync::Arc;
+use std::num::NonZeroU32;
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use crate::atomic::{AtomicType, XS_NAMESPACE};
 use crate::qname::QName;
@@ -107,6 +108,54 @@ impl TypeAnnotation {
     }
 }
 
+/// A schema-defined atomic type an [`AtomicValue`](crate::AtomicValue)
+/// belongs to (decision `user-type-values`): a small number into a
+/// process-wide list of such types, so values stay as small as values of
+/// built-in types.
+///
+/// Types are listed once, when a schema is compiled, and stay listed until
+/// the process ends; schemas are compiled once and cached, so the list
+/// grows with the number of distinct schemas, not with queries or values.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SchemaTypeId(NonZeroU32);
+
+fn registry() -> &'static RwLock<Vec<Arc<dyn SchemaType>>> {
+    static TYPES: OnceLock<RwLock<Vec<Arc<dyn SchemaType>>>> = OnceLock::new();
+    TYPES.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+impl SchemaTypeId {
+    /// Lists a schema-defined atomic type and gives its number.
+    ///
+    /// # Panics
+    /// Never in practice: only when more than four billion types have been
+    /// listed.
+    pub fn register(t: Arc<dyn SchemaType>) -> SchemaTypeId {
+        let mut types = registry().write().unwrap_or_else(PoisonError::into_inner);
+        types.push(t);
+        let n = u32::try_from(types.len()).ok().and_then(NonZeroU32::new);
+        #[allow(clippy::expect_used)] // Four billion schema types.
+        SchemaTypeId(n.expect("too many schema types"))
+    }
+
+    /// The type.
+    pub fn get(self) -> Arc<dyn SchemaType> {
+        let types = registry().read().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(&types[self.0.get() as usize - 1])
+    }
+
+    /// The type as an annotation.
+    pub fn annotation(self) -> TypeAnnotation {
+        TypeAnnotation::Schema(self.get())
+    }
+}
+
+impl fmt::Debug for SchemaTypeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.annotation())
+    }
+}
+
 impl PartialEq for TypeAnnotation {
     fn eq(&self, other: &Self) -> bool {
         self.same(other)
@@ -167,5 +216,26 @@ mod tests {
         let other = TypeAnnotation::Schema(Arc::new(Price));
         assert!(!price.derives_from(&other));
         assert_eq!(format!("{price:?}"), "Q{urn:shop}price");
+    }
+
+    #[test]
+    fn values_link_to_schema_types() {
+        let id = SchemaTypeId::register(Arc::new(Price));
+        let plain = crate::AtomicValue::decimal(crate::Decimal::from(5));
+        let priced = plain.clone().with_schema_type(id);
+        assert_eq!(priced.type_annotation(), AtomicType::Decimal);
+        assert_eq!(priced.schema_type(), Some(id));
+        assert_eq!(priced.annotation(), id.annotation());
+        assert!(
+            priced
+                .annotation()
+                .derives_from(&TypeAnnotation::Atomic(AtomicType::Decimal))
+        );
+        assert_eq!(
+            plain.annotation(),
+            TypeAnnotation::Atomic(AtomicType::Decimal)
+        );
+        assert_ne!(priced, plain, "the link is part of the representation");
+        assert_eq!(priced.without_schema_type(), plain);
     }
 }

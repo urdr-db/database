@@ -73,7 +73,10 @@ fn normalized_value(
                 Variety::Atomic(a) => {
                     let ws = st.facets.white_space.unwrap_or_else(|| WhiteSpace::of(*a));
                     let lexical = ws.apply(text).into_owned();
-                    let v = atomic(*a, &lexical, prefixes)?;
+                    let mut v = atomic(*a, &lexical, prefixes)?;
+                    if let Some(t) = st.value_type {
+                        v = v.with_schema_type(t);
+                    }
                     (lexical, vec![v])
                 }
                 Variety::List(item) => {
