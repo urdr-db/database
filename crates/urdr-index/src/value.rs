@@ -223,7 +223,7 @@ fn nodes_of<'a>(first: &[u8], v: &'a [u8], marker: bool) -> Result<Vec<Node<'a>>
 /// Splits an entry key after the path: (folded value, document, first
 /// label's bytes).
 fn split_key(k: &[u8]) -> Result<(Vec<u8>, u64, &[u8])> {
-    let mut value = Vec::new();
+    let mut value = Vec::with_capacity(k.len());
     let mut i = 5;
     while i + 1 < k.len() {
         if k[i] == 0 {
@@ -617,12 +617,17 @@ impl<F: Fs + Clone> ValueIndex<F> {
         doc: Option<u64>,
     ) -> Result<Vec<ValueHit>> {
         let hits = self.eq_valued(snapshot, paths, value, form, doc).await?;
-        Ok(hits.into_iter().map(|(h, _)| h).collect())
+        let mut hits: Vec<ValueHit> = hits.into_iter().map(|(h, _)| h).collect();
+        hits.sort();
+        Ok(hits)
     }
 
     /// [`eq`](Self::eq), with each hit's whole exact string value where
     /// the index holds all of it (`None` for a value longer than
-    /// [`MAX_KEY_VALUE`] bytes and for wrapper markers).
+    /// [`MAX_KEY_VALUE`] bytes and for wrapper markers). The hits are not
+    /// sorted: for each of `paths`, they come in the order of their
+    /// folded values, then document and document order, and the wrapper
+    /// markers last.
     pub async fn eq_valued(
         &self,
         snapshot: &Snapshot,
@@ -643,7 +648,6 @@ impl<F: Fs + Clone> ValueIndex<F> {
             // a longer one only cut keys, which the test sorts out.
             out.extend(self.lookup(snapshot, p, key, true, test, doc).await?);
         }
-        out.sort();
         Ok(out)
     }
 
@@ -662,11 +666,13 @@ impl<F: Fs + Clone> ValueIndex<F> {
         let hits = self
             .starts_with_valued(snapshot, paths, prefix, form, doc)
             .await?;
-        Ok(hits.into_iter().map(|(h, _)| h).collect())
+        let mut hits: Vec<ValueHit> = hits.into_iter().map(|(h, _)| h).collect();
+        hits.sort();
+        Ok(hits)
     }
 
     /// [`starts_with`](Self::starts_with), with each hit's whole exact
-    /// string value where the index holds all of it, as
+    /// string value where the index holds all of it, unsorted, as
     /// [`eq_valued`](Self::eq_valued).
     pub async fn starts_with_valued(
         &self,
@@ -689,7 +695,6 @@ impl<F: Fs + Clone> ValueIndex<F> {
         for &p in paths {
             out.extend(self.lookup(snapshot, p, key, false, test, doc).await?);
         }
-        out.sort();
         Ok(out)
     }
 

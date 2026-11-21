@@ -429,7 +429,7 @@ pub(crate) fn join(db: &str, path: &str) -> String {
 /// query's order, ties in document order (by document path, then
 /// label, the order the evaluator gets them in); otherwise all of them.
 fn keep_top(
-    mut found: Vec<(urdr_index::ValueHit, Option<String>)>,
+    found: Vec<(urdr_index::ValueHit, Option<String>)>,
     top: &crate::topn::TopN,
     by_id: &HashMap<u64, &String>,
 ) -> Vec<(urdr_index::ValueHit, Option<String>)> {
@@ -454,13 +454,30 @@ fn keep_top(
             .then_with(|| by_id.get(&a.posting.doc).cmp(&by_id.get(&b.posting.doc)))
             .then_with(|| a.posting.label.cmp(&b.posting.label))
     };
-    if top.n == 0 {
-        found.clear();
-        return found;
+    // The first `n` so far, in order. The hits come in the order of their
+    // folded values, which is close to the query's order, so taken in
+    // that direction (backwards for a descending order) most of them are
+    // out after one comparison with the last of these.
+    let mut best: Vec<(urdr_index::ValueHit, Option<String>)> = Vec::with_capacity(top.n + 1);
+    let mut offer = |hit: (urdr_index::ValueHit, Option<String>)| {
+        let full = best.len() >= top.n;
+        if full
+            && best
+                .last()
+                .is_none_or(|last| order(&hit, last) != std::cmp::Ordering::Less)
+        {
+            return;
+        }
+        let at = best.partition_point(|b| order(b, &hit) == std::cmp::Ordering::Less);
+        best.insert(at, hit);
+        best.truncate(top.n);
+    };
+    if top.descending {
+        found.into_iter().rev().for_each(&mut offer);
+    } else {
+        found.into_iter().for_each(&mut offer);
     }
-    found.select_nth_unstable_by(top.n - 1, order);
-    found.truncate(top.n);
-    found
+    best
 }
 
 /// A document of a collection, as the catalog lists it.
@@ -1212,5 +1229,80 @@ impl IndexResults for Prefetched {
                 urdr_xq_plan::Span::default(),
             )),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+    use super::*;
+    use urdr_index::{Posting, ValueHit};
+
+    type Hit = (ValueHit, Option<String>);
+
+    /// `keep_top` gives the first `n` of sorting every hit, whichever order
+    /// the hits come in: the index's folded order, its reverse, or none.
+    #[test]
+    fn keep_top_gives_the_first_of_the_whole_order() {
+        let words = [
+            "cedr", "Cesta", "cesta", "čáp", "čočka", "chata", "cibule", "hrad", "ceník", "Čech",
+            "cín", "chléb", "řeka", "reka", "Řím", "rak", "zebra", "žába", "Žába",
+        ];
+        let paths: Vec<String> = (0..4).map(|i| format!("dict/w{i}.xml")).collect();
+        let by_id: HashMap<u64, &String> =
+            paths.iter().zip(10u64..).map(|(p, id)| (id, p)).collect();
+        let collations = [
+            None,
+            Some("http://www.w3.org/2013/collation/UCA?lang=cs".to_owned()),
+            Some("urn:urdr:collation:fold".to_owned()),
+        ];
+        let mut seed = 7u64;
+        let mut next = |m: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(seed >> 33).unwrap() % m
+        };
+        for round in 0..600 {
+            let len = next(60);
+            let mut found: Vec<Hit> = (0..len)
+                .map(|i| {
+                    let label = OrdPath::from_ordinals(&[1, 2 * i64::try_from(i).unwrap() + 1]);
+                    let doc = 10 + u64::try_from(next(4)).unwrap();
+                    let hit = ValueHit {
+                        posting: Posting { doc, label },
+                        certain: true,
+                    };
+                    (hit, Some(words[next(words.len())].to_owned()))
+                })
+                .collect();
+            match round % 3 {
+                0 => found.sort_by_key(|(_, v)| urdr_collation::fold(v.as_deref().unwrap())),
+                1 => found.sort_by_key(|(_, v)| {
+                    std::cmp::Reverse(urdr_collation::fold(v.as_deref().unwrap()))
+                }),
+                _ => {}
+            }
+            let top = crate::topn::TopN {
+                n: next(15),
+                collation: collations[next(collations.len())].clone(),
+                descending: next(2) == 1,
+            };
+            let collation = top.collation().unwrap();
+            let mut want = found.clone();
+            if want.len() > top.n {
+                want.sort_by(|(a, va), (b, vb)| {
+                    top.compare(&collation, va.as_deref().unwrap(), vb.as_deref().unwrap())
+                        .then_with(|| by_id[&a.posting.doc].cmp(by_id[&b.posting.doc]))
+                        .then_with(|| a.posting.label.cmp(&b.posting.label))
+                });
+                want.truncate(top.n);
+            }
+            assert_eq!(
+                keep_top(found, &top, &by_id),
+                want,
+                "round {round}: {top:?}"
+            );
+        }
     }
 }
