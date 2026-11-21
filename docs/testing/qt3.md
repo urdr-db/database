@@ -83,6 +83,8 @@ After each merge to `main`, the QT3 job sends its totals to the maintainer's cha
 | `qt3-passed` | Number of tests passed |
 | `qt3-area-pass-rate` | Pass rate per area of the suite, one line per spec and area: Language (`prod-*`), Functions (`fn-*`, `math-*`, `map-*`, `array-*`, `xs-*`), Operators (`op-*`), Serialization (`method-*`) and Applications (`app-*`, `misc-*`). Visible set only. |
 
+The visible lines are also sent to the charts that put engines side by side, `qt3-engines-pass-rate` and one chart per area (`qt3-area-language`, `qt3-area-functions`, `qt3-area-operators`, `qt3-area-serialization`, `qt3-area-applications`), as "Urdr XQ31" and "Urdr XP31". BaseX and eXist-db add their lines there every week ([comparison](comparison.md#qt3-on-basex-and-exist-db), decision `qt3-references`).
+
 Only totals are sent, and for the holdout only its overall totals, so nothing about which tests are in the holdout leaves CI. Until the runner used the query engine (P1-03) every value was 0, because the stub processor failed every test. Nothing is sent without the `CHARTBOOK_TOKEN` repository secret, and a failed send never fails CI.
 
 ## Updating the pinned commit

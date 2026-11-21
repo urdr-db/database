@@ -20,6 +20,13 @@ tokio = { version = "1", features = ["rt", "net", "time"] }
 urdr-bench = { path = "../urdr-bench" }
 urdr-client = { path = "../urdr-client" }
 urdr-collation = { path = "../urdr-collation" }
+urdr-qt3-runner = { path = "../urdr-qt3-runner" }
+urdr-xdm = { path = "../urdr-xdm" }
+urdr-xml-parse = { path = "../urdr-xml-parse" }
+urdr-xml-serialize = { path = "../urdr-xml-serialize" }
+urdr-xsd-types = { path = "../urdr-xsd-types" }
+urdr-xsd-regex = { path = "../urdr-xsd-regex" }
+urdr-xq-syntax = { path = "../urdr-xq-syntax" }
 
 [dev-dependencies]
 tempfile = "3"

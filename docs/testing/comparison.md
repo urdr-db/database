@@ -43,6 +43,36 @@ MySQL is a different kind of database with a different aim: it stores rows in ta
 - **Set-up.** MySQL 8.4 in Docker, with 2 GB of memory, a 1 GB buffer pool and no binary log (only replication needs it; the redo log stays on). Size on disk is its tablespace files, indexes included, as the server reports them.
 
 The order of `prefix` results follows MySQL's `utf8mb4_cs_0900_ai_ci` collation, which can order a few lemmas differently from the Czech UCA collation the XML databases use; the counts, which the run checks, are the same.
+## QT3 on BaseX and eXist-db
+
+The weekly run also measures how much of the W3C QT3 suite BaseX 13.0 and eXist-db 6.4.1 pass, so their pass rates can be charted next to Urdr's, per area of the suite (decision `qt3-references`).
+
+**One runner and one grader for every engine.** `urdr-compare-qt3` runs Urdr's QT3 runner ([qt3.md](qt3.md)) against a server instead of Urdr's engine. Every engine gets the same pinned catalog, the same selection (the visible set when the holdout seed is available, as for Urdr's lines) and the same dependency filter, Urdr's feature list, so they all sit the same tests. Each test goes to the server as one harness query (`crates/urdr-compare/src/qt3.rs`) that:
+
+1. evaluates the test query with the engine's own dynamic evaluation (`xquery:eval` in BaseX, `util:eval` in eXist-db), with the environment's documents, parameters, decimal formats and static base URI set, and location hints added for the library modules the catalog maps;
+2. sends the result back with each item's type, which is turned back into an XDM value, so `assert-eq`, `assert-deep-eq`, `assert-permutation` and `assert-xml` are graded by the same Rust code as Urdr's results;
+3. evaluates the expected values and the free-form `assert` and `assert-type` checks on the engine under test, as Urdr's runner evaluates them on Urdr's engine.
+
+Tests with serialization assertions also run the query directly, so the engine applies the query's own output declarations.
+
+**Harness gaps.** Some environments cannot be set up on a server from outside: collections, schemas, documents or text resources known only by a URI that is not their file's location, and, in eXist-db, a context item together with variables (its `util:eval` takes one or the other) or a variable holding more than one item. Such a test fails as "not supported" with a reason starting `harness:`, like an unsupported test in Urdr's run. Each report has a `gaps.json` that counts them per test set, and the job summary shows the totals, so a gap in the harness is not read as a gap in the engine.
+
+**Known differences.** BaseX 13 implements XQuery 4.0, so tests of XQuery 3.1 behaviour that 4.0 changed can fail on it. Both servers evaluate XPath tests as XQuery. eXist-db reports some static errors as Java exceptions without a W3C error code; where the message names the code, the harness uses it, otherwise a test expecting that code fails.
+
+```sh
+scripts/fetch-testdata.sh
+cargo build --release -p urdr-compare --bin urdr-compare-qt3
+scripts/qt3-references.sh target/qt3-work target/qt3-reference --select all
+```
+
+The script starts BaseX and eXist-db (Java and Docker, as for the speed comparison; the suite is mounted into eXist-db's container at the same path) and writes a report per engine and spec to `target/qt3-reference/<engine>-<spec>`, in the same form as `urdr-qt3`'s. In CI it is the `QT3 on BaseX and eXist-db` job of `compare.yml`, which uploads the reports as the `qt3-reference` artifact and on `main` sends them to the chart notebook (`scripts/chartbook.sh qt3-reference`):
+
+| Identifier | Value |
+| --- | --- |
+| `qt3-engines-pass-rate` | Pass rate over applicable tests, one line per engine and spec, such as "BaseX 13.0 XQ31" |
+| `qt3-area-language`, `qt3-area-functions`, `qt3-area-operators`, `qt3-area-serialization`, `qt3-area-applications` | The same per area of the suite |
+
+Urdr's lines on these charts come from CI's QT3 job after each merge ("Urdr XQ31", "Urdr XP31"). An area with no applicable tests sends no point.
 
 ## Running it
 

@@ -48,6 +48,7 @@ pub struct Exist {
     port: u16,
     auth: String,
     collection: String,
+    timeout: Duration,
 }
 
 /// Percent-encodes one path segment.
@@ -114,7 +115,15 @@ impl Exist {
             port,
             auth: base64(format!("{user}:{password}").as_bytes()),
             collection: collection.to_owned(),
+            timeout: Duration::from_secs(3600),
         })
+    }
+
+    /// How long to wait for an answer (an hour by default).
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 
     /// Sends one HTTP/1.0 request and returns the status and body.
@@ -129,8 +138,7 @@ impl Exist {
             |e: std::io::Error| Error(format!("eXist-db at {}:{}: {e}", self.host, self.port));
         let mut s = TcpStream::connect((self.host.as_str(), self.port)).map_err(err)?;
         s.set_nodelay(true).map_err(err)?;
-        s.set_read_timeout(Some(Duration::from_secs(3600)))
-            .map_err(err)?;
+        s.set_read_timeout(Some(self.timeout)).map_err(err)?;
         let head = format!(
             "{method} {path} HTTP/1.0\r\nHost: {}:{}\r\nAuthorization: Basic {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
             self.host,
@@ -172,6 +180,29 @@ impl Exist {
 
     fn base(&self) -> String {
         format!("/db/{}", self.collection)
+    }
+}
+
+impl Exist {
+    /// Runs `query` through the REST API and returns its result, not
+    /// indented, or the error eXist-db reported.
+    ///
+    /// # Errors
+    /// If the query fails or the server cannot be reached.
+    pub fn xquery(&mut self, query: &str) -> Result<String, Error> {
+        let body = format!(
+            "<query xmlns=\"http://exist.sourceforge.net/NS/exist\" wrap=\"no\" start=\"1\" max=\"1000000\">\
+             <text>{}</text><properties><property name=\"indent\" value=\"no\"/></properties></query>",
+            xml_text(query)
+        );
+        let (status, result) =
+            self.request("POST", "/exist/rest/db", "application/xml", body.as_bytes())?;
+        let text = String::from_utf8_lossy(&result).into_owned();
+        if status == 200 {
+            Ok(text)
+        } else {
+            Err(Error(format!("eXist-db ({status}): {text}")))
+        }
     }
 }
 

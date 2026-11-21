@@ -6,6 +6,7 @@
 #   scripts/chartbook.sh bench <results.json>       # from urdr-bench-collect
 #   scripts/chartbook.sh dictionary <dictionary.json>  # from urdr-dictbench --out
 #   scripts/chartbook.sh qt3 <report-dir> [<holdout-dir>]
+#   scripts/chartbook.sh qt3-reference <report-dir>...  # from urdr-compare-qt3
 #   scripts/chartbook.sh compare <compare.json>        # from urdr-compare --out
 #
 # Environment:
@@ -222,6 +223,68 @@ qt3() {
         printf '%s\n' "$row" > "$tmp/body"
         send qt3-area-pass-rate "$tmp/body"
       done < "$tmp/areas"
+      engine_areas "$index"
+    done
+  done
+}
+
+# QT3 lines that put engines side by side (decision qt3-references): the
+# overall pass rate on qt3-engines-pass-rate and one chart per area of the
+# suite (qt3-area-language, qt3-area-functions, ...), each with one line per
+# engine and spec, such as "BaseX XQ31". Urdr's lines come from the CI QT3
+# job, BaseX's and eXist-db's from the weekly reference run. An area with
+# no applicable tests sends no point.
+engine_areas() {
+  local index="$1" engine spec
+  engine="$(jq -r '.run.processor | if . == "urdr" then "Urdr" else . end' "$index")"
+  spec="$(jq -r '.run.spec' "$index")"
+  jq --arg x "$x" --arg run "$engine $spec" '
+        .totals as $t
+        | ($t.pass + $t.fail + $t.error) as $applicable
+        | select($applicable > 0)
+        | {
+            run: $run,
+            meta: { label: $run },
+            points: [{ x: $x, values: { "pass rate": (100 * $t.pass / $applicable * 100 | round / 100) } }],
+            chart: { title: "QT3 pass rate over applicable tests, by engine", yLabel: "%" }
+          }' "$index" > "$tmp/body" && send qt3-engines-pass-rate "$tmp/body"
+  jq --arg x "$x" --arg run "$engine $spec" -c '
+        def area: split("-")[0] as $p
+          | if $p == "prod" then "Language"
+            elif ($p == "fn" or $p == "math" or $p == "map" or $p == "array" or $p == "xs") then "Functions"
+            elif $p == "op" then "Operators"
+            elif $p == "method" then "Serialization"
+            else "Applications" end;
+        .test_sets
+        | group_by(.test_set | area)[]
+        | (.[0].test_set | area) as $a
+        | (map(.counts.pass) | add) as $pass
+        | (map(.counts.pass + .counts.fail + .counts.error) | add) as $applicable
+        | select($applicable > 0)
+        | {
+            id: "qt3-area-\($a | ascii_downcase)",
+            body: {
+              run: $run,
+              meta: { label: $run },
+              points: [{ x: $x, values: { "pass rate": (100 * $pass / $applicable * 100 | round / 100) } }],
+              chart: { title: "QT3 pass rate: \($a), Urdr next to BaseX and eXist-db", yLabel: "%" }
+            }
+          }' "$index" > "$tmp/engine-areas" || { warn "cannot read $index"; return 0; }
+  while IFS= read -r row; do
+    jq -c '.body' <<<"$row" > "$tmp/body"
+    send "$(jq -r '.id' <<<"$row")" "$tmp/body"
+  done < "$tmp/engine-areas"
+}
+
+qt3_reference() {
+  local dir index
+  for dir in "$@"; do
+    [ -d "$dir" ] || continue
+    for index in "$dir"/*/index.json "$dir"/index.json; do
+      [ -f "$index" ] || continue
+      # Like Urdr's area lines, only the visible set (or the whole suite).
+      [ "$(jq -r '.run.selection' "$index")" = holdout ] && continue
+      engine_areas "$index"
     done
   done
 }
@@ -262,7 +325,8 @@ case "${1:-}" in
   bench) [ $# -eq 2 ] && bench "$2" || warn "usage: chartbook.sh bench <results.json>" ;;
   dictionary) [ $# -eq 2 ] && dictionary "$2" || warn "usage: chartbook.sh dictionary <dictionary.json>" ;;
   qt3) shift; [ $# -ge 1 ] && qt3 "$@" || warn "usage: chartbook.sh qt3 <report-dir> [<holdout-dir>]" ;;
+  qt3-reference) shift; [ $# -ge 1 ] && qt3_reference "$@" || warn "usage: chartbook.sh qt3-reference <report-dir>..." ;;
   compare) [ $# -eq 2 ] && compare "$2" || warn "usage: chartbook.sh compare <compare.json>" ;;
-  *) warn "usage: chartbook.sh bench|dictionary|qt3|compare ..." ;;
+  *) warn "usage: chartbook.sh bench|dictionary|qt3|qt3-reference|compare ..." ;;
 esac
 exit 0

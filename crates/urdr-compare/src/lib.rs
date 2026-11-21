@@ -16,11 +16,14 @@
 //! - [`mysql`] drives MySQL, a relational reference with its own table
 //!   shape (decision `mysql-baseline`).
 //! - [`stats`] turns timings into percentiles.
+//! - [`qt3`] runs the W3C QT3 suite on BaseX and eXist-db through Urdr's
+//!   QT3 runner, for reference lines next to Urdr's pass rates.
 #![forbid(unsafe_code)]
 
 pub mod basex;
 pub mod exist;
 pub mod mysql;
+pub mod qt3;
 pub mod stats;
 pub mod urdr;
 pub mod workload;
