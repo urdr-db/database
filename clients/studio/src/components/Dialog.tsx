@@ -26,6 +26,7 @@ export function NameDialog({
   label,
   action,
   prefix,
+  initial = "",
   onSubmit,
   onClose,
 }: {
@@ -33,10 +34,11 @@ export function NameDialog({
   label: string;
   action: string;
   prefix?: string;
+  initial?: string;
   onSubmit: (name: string) => Promise<void>;
   onClose: () => void;
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(initial);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   return (
@@ -87,12 +89,15 @@ export function ConfirmDialog({
   title,
   children,
   action,
+  danger = true,
   onConfirm,
   onClose,
 }: {
   title: string;
   children: ReactNode;
   action: string;
+  /** A red button, for what cannot be undone. */
+  danger?: boolean;
   onConfirm: () => Promise<void>;
   onClose: () => void;
 }) {
@@ -113,7 +118,7 @@ export function ConfirmDialog({
           </button>
           <button
             type="button"
-            className="btn danger"
+            className={danger ? "btn danger" : "btn primary"}
             disabled={busy}
             onClick={async () => {
               setBusy(true);
@@ -131,6 +136,66 @@ export function ConfirmDialog({
           </button>
         </div>
       </div>
+    </Dialog>
+  );
+}
+
+/**
+ * A dialog around a form of the caller's fields: submitting runs
+ * `onSubmit`, shows its error if it fails, and closes the dialog if not.
+ */
+export function FormDialog({
+  title,
+  action,
+  valid = true,
+  danger = false,
+  children,
+  onSubmit,
+  onClose,
+}: {
+  title: string;
+  action: string;
+  valid?: boolean;
+  danger?: boolean;
+  children: ReactNode;
+  onSubmit: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  return (
+    <Dialog title={title} onClose={onClose}>
+      <form
+        className="dialog-form"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          setError(undefined);
+          try {
+            await onSubmit();
+            onClose();
+          } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {children}
+        {error && (
+          <div className="notice error" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="buttons">
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className={danger ? "btn danger" : "btn primary"} disabled={busy || !valid}>
+            {action}
+          </button>
+        </div>
+      </form>
     </Dialog>
   );
 }

@@ -35,7 +35,7 @@ After the upgrade:
 - `Goodbye` ends the session as on TCP. Closing the WebSocket ends it too, and cancels requests still in flight.
 - WebSocket ping and pong are answered by the transport and are not part of the protocol.
 
-The server does not check the `Origin` header. Logging in needs the password on every connection and no cookie or other ambient credential is used, so another site's page cannot act as a logged-in user.
+A browser sends an `Origin` header with every upgrade request. The server MUST refuse an upgrade whose `Origin` is neither its own origin (`https://` followed by the request's `Host`) nor one the administrator listed, answering `403 Forbidden`, and MUST refuse one with more than one `Origin` header. An upgrade without `Origin` comes from a client that is not a browser page and is accepted. Logging in needs the password on every connection and no cookie or other ambient credential is used, so another site's page could not act as a logged-in user anyway; the check keeps other sites' pages from trying passwords from a visitor's browser or reaching a server only that browser can reach (decision `websocket-origin`).
 
 ## 2. Frames
 

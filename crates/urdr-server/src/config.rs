@@ -23,6 +23,12 @@
 //! folders = ["/srv/urdr/import"]
 //! hosts = ["*.example.org"]
 //! programs = []
+//!
+//! [studio]
+//! dir = "/usr/share/urdr/studio"
+//!
+//! [websocket]
+//! origins = ["https://studio.example.org"]
 //! ```
 //!
 //! Unknown keys are refused, so a misspelled setting is not silently
@@ -59,6 +65,22 @@ struct File {
     storage: FileStorage,
     #[serde(default)]
     sandbox: FileSandbox,
+    #[serde(default)]
+    studio: FileStudio,
+    #[serde(default)]
+    websocket: FileWebSocket,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileStudio {
+    dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileWebSocket {
+    origins: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -122,6 +144,10 @@ pub struct Overrides {
     pub hosts: Vec<String>,
     /// `--allow-program`.
     pub programs: Vec<PathBuf>,
+    /// `--studio`.
+    pub studio: Option<PathBuf>,
+    /// `--allow-origin`.
+    pub origins: Vec<String>,
 }
 
 /// The settings `urdr serve` runs with.
@@ -148,6 +174,12 @@ pub struct Config {
     pub hosts: Vec<String>,
     /// Programs open to queries.
     pub programs: Vec<PathBuf>,
+    /// The folder of a built Urðr Studio, served under `/studio/`; `None`
+    /// serves no Studio.
+    pub studio: Option<PathBuf>,
+    /// Origins besides the server's own whose pages may open a WebSocket,
+    /// normalised by [`crate::web::parse_origin`].
+    pub origins: Vec<String>,
     /// The file the settings came from, if any.
     pub file: Option<PathBuf>,
 }
@@ -250,6 +282,17 @@ pub fn load(
     } else {
         overrides.hosts
     };
+    let studio = overrides.studio.or_else(|| file.studio.dir.map(relative));
+    let origins = if overrides.origins.is_empty() {
+        file.websocket.origins.unwrap_or_default()
+    } else {
+        overrides.origins
+    };
+    let origins = origins
+        .iter()
+        .map(|o| crate::web::parse_origin(o))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| bad("websocket.origins", e))?;
     Ok(Config {
         listen,
         cert,
@@ -261,6 +304,8 @@ pub fn load(
         folders,
         hosts,
         programs,
+        studio,
+        origins,
         file: path,
     })
 }
@@ -318,6 +363,7 @@ mod tests {
         assert_eq!(c.cache, urdr_engine::DEFAULT_CACHE_BYTES);
         assert_eq!(c.timezone, 0);
         assert!(c.folders.is_empty() && c.hosts.is_empty() && c.file.is_none());
+        assert!(c.studio.is_none() && c.origins.is_empty());
     }
 
     #[test]
@@ -345,6 +391,12 @@ cache = "256MiB"
 [sandbox]
 folders = ["import"]
 hosts = ["*.example.org"]
+
+[studio]
+dir = "studio"
+
+[websocket]
+origins = ["https://Studio.Example.org"]
 "#,
                 key.display()
             ),
@@ -359,6 +411,8 @@ hosts = ["*.example.org"]
         assert_eq!(c.cache, 256 << 20);
         assert_eq!(c.folders, [dir.path().join("import")]);
         assert_eq!(c.hosts, ["*.example.org"]);
+        assert_eq!(c.studio, Some(dir.path().join("studio")));
+        assert_eq!(c.origins, ["https://studio.example.org"]);
         assert_eq!(c.file, Some(dir.path().join(FILE_NAME)));
 
         let c = load(
@@ -370,6 +424,7 @@ hosts = ["*.example.org"]
                 cache: Some(1 << 20),
                 timezone: Some(-300),
                 hosts: vec!["api.test".into()],
+                origins: vec!["http://localhost:5173".into()],
                 ..Overrides::default()
             },
         )
@@ -379,8 +434,10 @@ hosts = ["*.example.org"]
         assert_eq!(c.cache, 1 << 20);
         assert_eq!(c.timezone, -300);
         assert_eq!(c.hosts, ["api.test"]);
+        assert_eq!(c.origins, ["http://localhost:5173"]);
         // Not overridden: still the file's.
         assert_eq!(c.folders, [dir.path().join("import")]);
+        assert_eq!(c.studio, Some(dir.path().join("studio")));
     }
 
     #[test]
@@ -394,6 +451,11 @@ hosts = ["*.example.org"]
             ("[storage]\ncache = \"lots\"", "storage.cache"),
             ("listen = ", "c.toml"),
             ("timezone = \"Europe/Prague\"", "timezone"),
+            (
+                "[websocket]\norigins = [\"https://example.org/studio\"]",
+                "websocket.origins",
+            ),
+            ("[studio]\nfolder = \"x\"", "unknown field"),
         ] {
             std::fs::write(&path, text).unwrap();
             let e = load(dir.path(), Some(&path), Overrides::default())

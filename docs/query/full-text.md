@@ -17,7 +17,10 @@ form. The analyzers live in `urdr-fulltext`, module `analysis`.
 1. **Words.** Text is cut at Unicode word boundaries (UAX #29, the
    `unicode-segmentation` crate). Pieces with a letter or digit are words;
    spaces and punctuation are dropped. `Rakousko-Uhersko` gives two words;
-   `1850`, `25,41` and `don't` give one each.
+   `1850`, `25,41` and `don't` give one each. Text made only of Latin
+   letters, digits, spaces and common punctuation takes a faster path that
+   applies the few rules such text needs; its tests check it cuts every
+   such character as the crate does, so both give the same words.
 2. **Folding** with `urdr_collation::fold` (decision 43): accents removed,
    case folded. `Země` becomes `zeme`. Without spelling rules a word's
    search form is exactly its folded key, the same key the value index

@@ -70,6 +70,7 @@ async fn a_big_document_stores_in_time() {
             ..Limits::default()
         },
         http: None,
+        web: Default::default(),
     };
     let config = tls::server_config(&cert_path, &key_path).unwrap();
     let server = Server::bind("127.0.0.1:0".parse().unwrap(), config, shared)

@@ -522,6 +522,9 @@ pub enum OpKind {
         /// The static base URI, which relative URIs given to
         /// `fn:unparsed-text`, `fn:json-doc` and `fn:doc` resolve against.
         base_uri: Option<Arc<str>>,
+        /// Collations the host defines under its own URIs, as `(uri,
+        /// known)` (`LowerOptions::collations`).
+        collations: Arc<[(Arc<str>, Arc<str>)]>,
         /// `declare context item`, if any module of the query has one.
         context_item: Option<ContextItemDecl>,
         /// The query body.
@@ -579,6 +582,12 @@ pub enum OpKind {
         /// Namespace declaration attributes of a direct constructor, as
         /// `(prefix, uri)`; the prefix is empty for the default namespace.
         namespaces: Vec<(Arc<str>, Arc<str>)>,
+        /// The namespace declaration attributes of the direct constructors
+        /// that enclose this one, innermost last. They are in scope for an
+        /// element built as the root of a new tree (an element nested
+        /// directly inside another is built into its parent and inherits
+        /// them from there).
+        inherited: Arc<[(Arc<str>, Arc<str>)]>,
         /// The content: each operand is one enclosed expression or one run
         /// of literal text. Atomic values are joined with spaces only
         /// within one operand.

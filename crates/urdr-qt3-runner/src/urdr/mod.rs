@@ -395,6 +395,7 @@ impl UrdrProcessor {
                     base_uri,
                     default_collation: static_context.default_collation.as_deref(),
                     libraries: &program.libraries,
+                    collations: &host_collations(&static_context.collations),
                 },
             )
             .map_err(plan_error)?,
@@ -706,6 +707,25 @@ fn parse_fragment(text: &str) -> Result<NodeHandle, String> {
         .children()
         .next()
         .ok_or_else(|| "empty fragment".to_owned())
+}
+
+/// The suite's case-blind collation, which a driver must supply.
+const CASEBLIND: &str = "http://www.w3.org/2010/09/qt-fots-catalog/collation/caseblind";
+
+/// The collations an environment names that the runner defines: the
+/// case-blind one compares strings like the UCA at secondary strength,
+/// which ignores case (as Saxon's driver does with its own case-blind
+/// collation).
+fn host_collations(uris: &[String]) -> Vec<(String, String)> {
+    uris.iter()
+        .filter(|u| *u == CASEBLIND)
+        .map(|u| {
+            (
+                u.clone(),
+                "http://www.w3.org/2013/collation/UCA?strength=secondary".to_owned(),
+            )
+        })
+        .collect()
 }
 
 fn expected_text(e: &Expected) -> Result<String, String> {

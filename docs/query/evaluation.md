@@ -650,8 +650,21 @@ URI is collapsed as it is in a literal EQName. Namespace fixup declares the pref
 element's name and attributes use, inventing `ns0`, `ns1`, … for an
 attribute in a namespace without a usable prefix. Copied elements keep
 their in-scope namespaces, or only those their names use under `declare
-copy-namespaces no-preserve`. `no-inherit` is not honoured yet:
-constructed elements always inherit their parent's namespaces. Building
+copy-namespaces no-preserve`. Under `no-inherit` a copied element does
+not inherit its new parent's namespaces: the copy undeclares them (the
+tree keeps an empty URI for the prefix, which XML 1.0 output leaves out).
+
+An element's in-scope namespaces are those declared by its own and its
+enclosing direct constructors' namespace declaration attributes, plus
+namespace fixup for its own names. An element built in an enclosed
+expression (`<a xmlns:p="u">{element b {}}</a>`) therefore has `p` in
+scope too, while a binding fixup made for the parent's names (`<e
+a:x="1"><n/></e>`) is not inherited by a nested element. A namespace
+node that binds the prefix fixup chose for the element's name renames
+the element to an `ns0`-style prefix; one that conflicts with a declared
+prefix, or puts a default namespace on an element in no namespace,
+raises `XQDY0102`. An attribute in a namespace constructed on its own
+gets a prefix too, and `xml:id` values are whitespace-collapsed. Building
 counts against the query's memory limit and checks the interrupt.
 
 ### String constructors

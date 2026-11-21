@@ -176,3 +176,76 @@ fn in_scope_namespaces() {
         "p"
     );
 }
+
+/// The sorted in-scope prefixes of each element, joined with `|`.
+const PREFIXES: &str = "declare function local:p($e) { \
+    string-join(for $p in in-scope-prefixes($e) order by $p return $p, ' ') };";
+
+#[test]
+fn copy_namespaces_no_inherit() {
+    // The copy keeps its own namespaces and undeclares its new parent's.
+    assert_eq!(
+        xml(&format!(
+            "declare copy-namespaces preserve, no-inherit; {PREFIXES} \
+             let $b := <b xmlns:q='v'/> \
+             return (local:p(<a xmlns:p='u'>{{$b}}</a>/b), '|', \
+                     local:p(<a xmlns:p='u'><b xmlns:q='v'/></a>/b))"
+        )),
+        "q xml | p q xml"
+    );
+    assert_eq!(
+        xml(&format!(
+            "declare copy-namespaces no-preserve, no-inherit; {PREFIXES} \
+             let $b := <b xmlns:q='v'/> return local:p(<a xmlns:p='u'>{{$b}}</a>/b)"
+        )),
+        "xml"
+    );
+}
+
+#[test]
+fn enclosing_declarations_and_fixup() {
+    // Declarations of enclosing direct constructors are in scope for an
+    // element built in an enclosed expression.
+    assert_eq!(
+        xml(&format!(
+            "{PREFIXES} <a xmlns:p='u'>{{local:p(<b/>), '|', local:p(element c {{}})}}</a>/string()"
+        )),
+        "p xml | p xml"
+    );
+    // A binding namespace fixup made for the parent's attribute is not
+    // inherited by a nested element.
+    assert_eq!(
+        xml(&format!(
+            "declare namespace a = 'u1'; declare namespace b = 'u2'; {PREFIXES} \
+             <e a:x='1' b:x='2'><a:n/></e>/(local:p(.), '|', local:p(a:n))"
+        )),
+        "a b xml | a xml"
+    );
+}
+
+#[test]
+fn namespace_nodes_and_element_names() {
+    // A namespace node may take the prefix fixup chose for the name: the
+    // name gets another prefix.
+    assert_eq!(
+        xml(
+            "let $r := element { QName('u2', 'p:e') } { namespace p { 'u1' } } \
+             return (prefix-from-QName(node-name($r)) != 'p', namespace-uri-for-prefix('p', $r))"
+        ),
+        "true u1"
+    );
+    // A default namespace on an element in no namespace is an error.
+    assert_eq!(
+        error("element e { namespace { '' } { 'u' } }"),
+        "err:XQDY0102"
+    );
+    // A namespaced attribute with no element still gets a prefix.
+    assert_eq!(
+        xml(
+            "string-length(prefix-from-QName(node-name(attribute { QName('u', 'a') } { () }))) > 0"
+        ),
+        "true"
+    );
+    // xml:id values are whitespace-collapsed.
+    assert_eq!(xml("<e xml:id=' a  b '/>"), "<e xml:id=\"a b\"/>");
+}

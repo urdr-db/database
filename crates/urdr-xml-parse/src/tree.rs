@@ -420,6 +420,26 @@ impl TreeBuilder {
         self.leaf_attribute(a)
     }
 
+    /// Gives the element just opened another name, before its children:
+    /// namespace fixup may have to choose another prefix for it.
+    ///
+    /// # Errors
+    /// [`ErrorKind::WellFormedness`] with no open element or after a
+    /// child of the element.
+    pub fn rename_open(&mut self, name: QName) -> Result<(), XmlError> {
+        let Some(&element) = self.open.last() else {
+            return Err(XmlError::new(
+                ErrorKind::WellFormedness,
+                "no element is open",
+            ));
+        };
+        self.check_no_children(element)?;
+        if let Some(e) = self.nodes.get_mut(element as usize) {
+            e.name = Some(name);
+        }
+        Ok(())
+    }
+
     /// Adds a namespace node: to the element just opened as a declaration,
     /// or as the root.
     ///
@@ -854,6 +874,22 @@ mod tests {
         b.text("x");
         b.end().unwrap();
         assert_eq!(b.finish().unwrap().root_handle().string_value(), "x");
+    }
+
+    #[test]
+    fn rename_open_element() {
+        let mut b = TreeBuilder::fragment();
+        assert!(b.rename_open(QName::local("x")).is_err());
+        b.start_element(QName::new(Some("u"), Some("p"), "e"), Vec::new())
+            .unwrap();
+        b.rename_open(QName::new(Some("u"), Some("q"), "e"))
+            .unwrap();
+        b.text("t");
+        assert!(b.rename_open(QName::local("x")).is_err());
+        b.end().unwrap();
+        let t = b.finish().unwrap();
+        let root = t.root_handle();
+        assert_eq!(root.name().unwrap().prefix(), Some("q"));
     }
 
     #[test]

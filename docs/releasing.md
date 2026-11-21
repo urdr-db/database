@@ -11,8 +11,9 @@
 | `urdr-VERSION-x86_64-apple-darwin.tar.gz` | macOS | Intel, macOS 11 or later; cross-built, so not run in CI |
 | `urdr-VERSION-x86_64-pc-windows-msvc.zip` | Windows | C runtime linked in; no redistributable needed |
 | `urdr-client-VERSION.tgz` | Linux | The npm package of the TypeScript client, as `npm pack` makes it |
+| `urdr-studio-VERSION.zip` | Linux | The built Urðr Studio, for `urdr serve --studio DIR` (`docs/studio/running.md`) |
 | `SHA256SUMS` | | Checksums of the files above |
-| `ghcr.io/silencesys/urdr:VERSION` | Linux | Docker image of the Linux binary (see "Docker" in `docs/server.md`) |
+| `ghcr.io/silencesys/urdr:VERSION` | Linux | Docker image of the Linux binary and Studio (see "Docker" in `docs/server.md`) |
 
 Each archive holds `urdr` (or `urdr.exe`), `LICENSE` and `README.md`. macOS has no fully static binaries; the macOS build links only the system libraries every Mac has.
 

@@ -1,6 +1,5 @@
 import { defineConfig } from "@playwright/test";
-
-const PORT = 4174;
+import { PREVIEW_PORT as PORT } from "./e2e/server";
 
 // End-to-end tests: the built app in a headless browser against a live
 // server (work package ST-03). Run `npm run build` first.

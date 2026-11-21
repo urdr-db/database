@@ -66,6 +66,9 @@ pub struct Shared<B> {
     /// The HTTP API, answered on every path but the WebSocket one
     /// (decision 75); `None` answers those with `404`.
     pub http: Option<urdr_http_api::HttpService>,
+    /// What browsers may do: the origins that may open a WebSocket, and
+    /// Studio's files if the server serves them.
+    pub web: crate::web::Web,
 }
 
 impl<B> std::fmt::Debug for Shared<B> {

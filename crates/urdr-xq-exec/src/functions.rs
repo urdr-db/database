@@ -995,8 +995,10 @@ fn sort_collation(
         None => Vec::new(),
     };
     match uri.first().and_then(AtomicValue::as_str) {
-        Some(u) => urdr_collation::Collation::from_uri(u)
-            .map_err(|e| DynamicError::w3c("FOCH0002", e.to_string(), span)),
+        Some(u) => {
+            cx.q.find_collation(u)
+                .map_err(|e| DynamicError::w3c("FOCH0002", e.to_string(), span))
+        }
         None => Ok(cx.q.collation.clone()),
     }
 }
