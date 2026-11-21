@@ -29,7 +29,8 @@ pub(super) fn analyze_string(args: &[Sequence]) -> XdmResult<Sequence> {
         Some(f) => required_string(f)?,
         None => Arc::from(""),
     };
-    let re = Regex::new(&pattern, &flags).map_err(|e| XdmError::new(e.code(), e.message()))?;
+    let re = super::strings::compiled(&pattern, &flags)
+        .map_err(|e| XdmError::new(e.code(), e.message()))?;
     if re
         .is_match("")
         .map_err(|e| XdmError::new(e.code(), e.message()))?

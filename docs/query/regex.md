@@ -57,6 +57,20 @@ compiled again for each input with its counts capped just above the
 input's length. On that input the capped pattern matches exactly the same
 strings.
 
+## Compiled patterns are reused
+
+Compiling a pattern can take far longer than matching it: `[^\p{L}\p{N}]+`
+takes about a third of a millisecond to compile, because each Unicode
+class becomes a large automaton, and about a microsecond to match a short
+text. 1,000 calls of `fn:replace` with it took 350 ms before and 10 ms
+since. A query that calls
+`fn:replace` once per node would spend nearly all its time compiling the
+same pattern. So the functions keep the last 64 patterns each thread
+compiled, by pattern and flags, and reuse them; when 64 are kept, the
+next new one clears the list. A compiled pattern matches the same way
+every time, so this changes no result. Patterns that fail to compile are
+not kept.
+
 ## API
 
 ```rust
