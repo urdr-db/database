@@ -174,14 +174,15 @@ fn decode(bytes: &[u8], encoding: Option<&str>) -> Option<String> {
 }
 
 fn utf16(bytes: &[u8], big_endian: bool) -> Option<String> {
-    if bytes.len() % 2 != 0 {
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
         return None;
     }
-    let units = bytes.chunks_exact(2).map(|c| {
+    let units = pairs.iter().map(|&c| {
         if big_endian {
-            u16::from_be_bytes([c[0], c[1]])
+            u16::from_be_bytes(c)
         } else {
-            u16::from_le_bytes([c[0], c[1]])
+            u16::from_le_bytes(c)
         }
     });
     char::decode_utf16(units)
