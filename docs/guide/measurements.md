@@ -10,7 +10,7 @@ date and commit; the daily guide refresh updates them.
 **Measure:** size of the database on disk ÷ size of the XML loaded into
 it, after compaction, with all indexes. The XML is the
 [dictionary benchmark corpus](../testing/benchmarks.md#dictionary-and-tei-corpora),
-generated to match a real Czech dictionary.
+a generated, synthetic dictionary.
 
 **Target: 3×** (Martin's decision). Indexes are what make a database
 bigger than its files: they are extra copies of your data, sorted for fast
