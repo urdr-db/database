@@ -1,1 +1,0 @@
-- `urdr-client`: a load test holds 1,000 idle logged-in connections while 50 others stream query results, and checks that every connection is still served (P1-22).

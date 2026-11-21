@@ -1,3 +1,0 @@
-- `urdr-collation`: find one string in another under any collation, including UCA (`Collation::contains`, `starts_with`, `ends_with`, `find`), and normalize text to NFC, NFD, NFKC, NFKD or FULLY-NORMALIZED (P1-05).
-- `urdr-xq-functions`: add `fn:normalize-unicode` and `fn:collation-key`; `fn:contains`, `fn:starts-with`, `fn:ends-with`, `fn:substring-before`, `fn:substring-after` and `fn:deep-equal` take every collation; relative collation URIs resolve against the static base URI (P1-05).
-- `urdr-xq-plan`: `lower_with` and `LowerOptions`, so a host can set the default collation of an XPath expression (P1-05).

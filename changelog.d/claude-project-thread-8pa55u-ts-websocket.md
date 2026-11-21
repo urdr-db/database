@@ -1,1 +1,0 @@
-- TypeScript client: `connectWebSocket` connects over WebSocket, and a browser entry point (the `browser` export condition, or `@urdr/client/browser`) loads no Node.js module (P1-24).

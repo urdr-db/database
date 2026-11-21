@@ -1,1 +1,0 @@
-- `urdr-qt3-runner`: an `assert` passes on the effective boolean value of its expression, as the QT3 catalog defines it, in Urdr's runner and in the BaseX and eXist-db grader; `unicode-version` dependencies are met only by the Unicode version of Urdr's character data (P1-05).

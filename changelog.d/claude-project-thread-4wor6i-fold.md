@@ -1,3 +1,0 @@
-- `urdr-collation`: the `fold` collation, `urn:urdr:collation:fold`, matches text ignoring accents and case, exactly as the value index's folded keys do (P1-34 b, decision `fold-collation`).
-- `urdr-xq-exec`: comparisons, `order by`, `group by`, `declare default collation` and the collation-aware built-ins (`compare`, `sort`, `distinct-values`, `index-of`, `min`, `max`, `contains`, `starts-with`, `ends-with`) use the query's collations instead of only the codepoint collation (P1-34 b).
-- `urdr-xq-plan`: `=` and `starts-with` lookups under the fold collation use the value index's folded keys; `EXPLAIN` shows `folded equal to` and `folded starting with` (P1-34 b).

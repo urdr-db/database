@@ -1,1 +1,0 @@
-- `urdr-client`: flush each frame after writing it, so a large request no longer stalls when TLS keeps its end buffered. Windows, with its small socket buffers, waited 30 s for an answer to storing a 260 KB document.

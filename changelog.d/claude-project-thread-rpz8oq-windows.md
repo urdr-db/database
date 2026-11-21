@@ -1,1 +1,0 @@
-- `urdr-xq-plan`, `urdr-xq-exec`: tumbling and sliding window clauses in FLWOR expressions (P1-03).

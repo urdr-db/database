@@ -1,1 +1,0 @@
-- `urdr-qt3-runner`: secret-seeded 10% holdout split with `--select all|visible|holdout`; holdout reports carry counts only, and CI publishes visible results and holdout totals separately (P0-03).

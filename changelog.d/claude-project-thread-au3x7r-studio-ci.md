@@ -1,1 +1,0 @@
-- `ci`: build Urðr Studio and run its end-to-end tests in the TypeScript client job, which now also runs when `clients/studio/` changes (ST-03).

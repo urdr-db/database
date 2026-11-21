@@ -1,1 +1,0 @@
-- CI: run pull requests, `main` and nightly jobs on Linux only; macOS and Windows tests move to a new release workflow (`v*` tags or manual). Clippy cross-checks the Windows and macOS targets on Linux, fuzzing moves from every pull request to a nightly workflow, superseded pull request runs are cancelled, and documentation-only changes skip build and test jobs.
