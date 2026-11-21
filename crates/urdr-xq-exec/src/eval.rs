@@ -64,6 +64,8 @@ pub(crate) struct Query<'a> {
     pub(crate) functions: Arc<[urdr_xq_plan::UserFunction]>,
     /// The decimal formats the query declares.
     pub(crate) decimal_formats: Arc<[urdr_xq_plan::DecimalFormatDecl]>,
+    /// The static base URI.
+    pub(crate) base_uri: Option<Arc<str>>,
     /// How deeply function calls are nested right now.
     depth: std::cell::Cell<usize>,
     /// The current date and time, fixed for the whole query.
@@ -146,7 +148,13 @@ impl Focus {
 
 /// Whether evaluating `op` against a focus may read the context size.
 fn reads_size(op: &Op) -> bool {
-    urdr_xq_plan::any_operator(op, &|o| matches!(o.kind, OpKind::Last))
+    urdr_xq_plan::any_operator(op, &|o| match &o.kind {
+        OpKind::Last => true,
+        OpKind::FunctionRef(urdr_xq_plan::FunctionRef::Focused(f, 0)) => f.local == "last",
+        // `function-lookup(xs:QName('fn:last'), 0)` cannot be seen statically.
+        OpKind::Call { function, .. } => function.local == "function-lookup",
+        _ => false,
+    })
 }
 
 /// Items paired with the focus each gives the expression `inner`: the
@@ -264,11 +272,12 @@ impl<'a> Cx<'a> {
 }
 
 pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
-    let (functions, collation, decimal_formats, op) = match &op.kind {
+    let (functions, collation, decimal_formats, base_uri, op) = match &op.kind {
         OpKind::Program {
             functions,
             default_collation,
             decimal_formats,
+            base_uri,
             body,
         } => (
             Arc::clone(functions),
@@ -277,15 +286,17 @@ pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
                 .as_deref()
                 .and_then(|u| Collation::from_uri(u).ok()),
             Arc::clone(decimal_formats),
+            base_uri.clone(),
             &**body,
         ),
-        _ => (Arc::from(Vec::new()), None, Arc::from(Vec::new()), op),
+        _ => (Arc::from(Vec::new()), None, Arc::from(Vec::new()), None, op),
     };
     let q = Rc::new(Query {
         ctx,
         globals: RefCell::new(HashMap::new()),
         functions,
         decimal_formats,
+        base_uri,
         depth: std::cell::Cell::new(0),
         now: query_now(ctx),
         collation: collation.unwrap_or_else(Collation::codepoint),

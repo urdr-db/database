@@ -17,9 +17,11 @@ mod analyze;
 mod context;
 mod error;
 mod names;
+mod output;
 mod types;
 
 pub use analyze::{analyze, analyze_query};
 pub use context::{ModuleResolver, NoModules, StaticContext};
 pub use error::StaticError;
 pub use names::{ExpandedName, ns};
+pub use output::{OutputDeclarations, output_declarations};

@@ -75,7 +75,7 @@ fn indexed_queries_match_in_memory_walks() {
         for q in QUERIES {
             let request = QueryRequest {
                 query: (*q).into(),
-                output_method: OutputMethod::Json,
+                output_method: Some(OutputMethod::Json),
                 context: Some(DocumentRef {
                     database: "d".into(),
                     path: format!("c/{name}"),

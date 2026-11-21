@@ -16,7 +16,7 @@ fn engine(dir: &tempfile::TempDir) -> Engine {
 fn run(engine: &Engine, timezone: Option<i16>) -> Result<String, String> {
     let request = QueryRequest {
         query: "string(implicit-timezone())".into(),
-        output_method: OutputMethod::Json,
+        output_method: Some(OutputMethod::Json),
         implicit_timezone: timezone,
         ..QueryRequest::default()
     };

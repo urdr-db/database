@@ -68,7 +68,7 @@ impl Processor for Urdr {
             .map(|job| {
                 let request = QueryRequest {
                     query: job.query.text.clone(),
-                    output_method: OutputMethod::Xml,
+                    output_method: Some(OutputMethod::Xml),
                     timeout_ms: self.timeout_ms,
                     context: Some(DocumentRef {
                         database: DATABASE.to_owned(),

@@ -36,9 +36,13 @@ fn doc(xml: &str) -> NodeHandle {
 }
 
 /// Each item serialized on its own with the JSON method, as the protocol
-/// sends results, then joined into a JSON array as the client shows them.
+/// sends results (attributes as their values), then joined into a JSON
+/// array as the client shows them.
 fn json_items(seq: &Sequence) -> String {
-    let params = Params::for_method(Method::Json);
+    let params = Params {
+        json_attribute_values: true,
+        ..Params::for_method(Method::Json)
+    };
     let items: Vec<String> = seq
         .iter()
         .map(|i| serialize(&Sequence::one(i.clone()), &params).unwrap())

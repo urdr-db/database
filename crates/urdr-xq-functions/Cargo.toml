@@ -18,5 +18,6 @@ urdr-collation = { path = "../urdr-collation" }
 urdr-xdm = { path = "../urdr-xdm" }
 urdr-xml-parse = { path = "../urdr-xml-parse" }
 urdr-xsd-regex = { path = "../urdr-xsd-regex" }
+urdr-xml-serialize = { path = "../urdr-xml-serialize" }
 urdr-xsd-types = { path = "../urdr-xsd-types" }
 urdr-xq-syntax = { path = "../urdr-xq-syntax" }

@@ -15,6 +15,7 @@
 //! (`urdr:NIMP0001`) is reported as unsupported, never as an error, so it
 //! cannot pass a test that expects "any error".
 
+mod available;
 pub mod compare;
 
 use std::collections::HashMap;
@@ -25,10 +26,13 @@ use std::time::{Duration, Instant};
 use urdr_xdm::{Item, NodeHandle, Sequence};
 use urdr_xml_parse::ParseOptions;
 use urdr_xml_parse::tree::{Tree, parse_tree};
-use urdr_xml_serialize::{Method, Params};
-use urdr_xq_analyze::{ExpandedName, ModuleResolver, StaticContext, analyze_query};
+use urdr_xml_serialize::Params;
+use urdr_xq_analyze::{
+    ExpandedName, ModuleResolver, OutputDeclarations, StaticContext, analyze_query,
+    output_declarations,
+};
 use urdr_xq_exec::{DynamicContext, DynamicError, Interrupt, VarName, evaluate_to_sequence};
-use urdr_xq_plan::{Op, lower_in};
+use urdr_xq_plan::{Op, lower_with_base};
 use urdr_xq_syntax::{Language, Version};
 
 use crate::catalog::{Assertion, Environment, Expected};
@@ -65,9 +69,11 @@ pub struct UrdrProcessor {
     namespaces: Vec<(String, String)>,
 }
 
-/// A query result.
+/// A query result, with the serialization parameters its query declares
+/// (or the error setting them raised, reported when the result is
+/// serialized).
 #[derive(Debug)]
-pub struct UrdrValue(pub Sequence);
+pub struct UrdrValue(pub Sequence, pub Result<Params, String>);
 
 impl QueryValue for UrdrValue {
     fn count(&self) -> usize {
@@ -102,10 +108,7 @@ impl QueryValue for UrdrValue {
     }
 
     fn serialize(&self) -> Result<String, String> {
-        let params = Params {
-            omit_xml_declaration: true,
-            ..Params::for_method(Method::Xml)
-        };
+        let params = self.1.clone()?;
         urdr_xml_serialize::serialize(&self.0, &params).map_err(|e| format!("err:{}", e.code()))
     }
 
@@ -189,7 +192,7 @@ impl UrdrProcessor {
             .or_insert_with(|| {
                 let bytes = std::fs::read(file)
                     .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-                let uri = format!("file://{}", file.display());
+                let uri = available::file_uri(file);
                 parse_tree(
                     &bytes,
                     ParseOptions {
@@ -208,9 +211,11 @@ impl UrdrProcessor {
         query: &str,
         static_context: &StaticContext,
         modules: &Modules,
-    ) -> Result<Op, Failure> {
+    ) -> Result<(Op, OutputDeclarations), Failure> {
+        let base_uri = static_context.base_uri.as_deref();
         let module = analyze_query(query, static_context, modules)
             .map_err(|e| Failure::Error(format!("err:{}", e.code()), e.message().to_owned()))?;
+        let outputs = output_declarations(&module, static_context);
         let mut namespaces = static_context.namespaces.clone();
         if !static_context.default_element_namespace.is_empty() {
             namespaces.push((
@@ -218,7 +223,10 @@ impl UrdrProcessor {
                 static_context.default_element_namespace.clone(),
             ));
         }
-        lower_in(&module, &namespaces).map_err(plan_error)
+        Ok((
+            lower_with_base(&module, &namespaces, base_uri).map_err(plan_error)?,
+            outputs,
+        ))
     }
 
     /// Evaluates an XPath expression of the catalog (a parameter value or
@@ -234,7 +242,7 @@ impl UrdrProcessor {
         for (name, _) in variables {
             sc.variables.push(ExpandedName::new("", *name));
         }
-        let plan = Self::compile(expr, &sc, &Modules(Vec::new()))?;
+        let (plan, _) = Self::compile(expr, &sc, &Modules(Vec::new()))?;
         let mut dc = DynamicContext {
             context_item,
             interrupt: Interrupt::with_memory_limit(
@@ -257,7 +265,10 @@ impl UrdrProcessor {
         Ok(evaluate_to_sequence(&plan, &dc)?)
     }
 
-    fn run(&mut self, request: &TestRequest<'_>) -> Result<Sequence, Failure> {
+    fn run(
+        &mut self,
+        request: &TestRequest<'_>,
+    ) -> Result<(Sequence, Result<Params, String>), Failure> {
         let language = if request.spec.code().starts_with("XP") {
             Language::XPath
         } else {
@@ -286,9 +297,17 @@ impl UrdrProcessor {
             max_call_depth: Some(CALL_DEPTH),
             ..DynamicContext::default()
         };
+        // The static base URI is the test set's location unless the
+        // environment says otherwise.
+        sc.base_uri = Some(available::file_uri(&request.test_set.file));
+        let mut available = available::Available {
+            root: request.catalog.root.clone(),
+            ..available::Available::default()
+        };
         if let Some(env) = env {
-            self.environment(env, &mut sc, &mut dc)?;
+            self.environment(env, &mut sc, &mut dc, &mut available)?;
         }
+        dc.documents = Some(Arc::new(available));
         let modules = Modules(
             request
                 .test_case
@@ -297,8 +316,37 @@ impl UrdrProcessor {
                 .map(|m| (m.uri.clone(), m.file.clone()))
                 .collect(),
         );
-        let plan = Self::compile(&request.query, &sc, &modules)?;
-        Ok(evaluate_to_sequence(&plan, &dc)?)
+        let (plan, outputs) = Self::compile(&request.query, &sc, &modules)?;
+        let dir = request.test_set.file.parent().unwrap_or(Path::new("."));
+        let params = self.output_params(&outputs, dir);
+        Ok((evaluate_to_sequence(&plan, &dc)?, params))
+    }
+
+    /// The serialization parameters a query declares: a parameter
+    /// document first (relative to the test set's file), then the other
+    /// declarations, which take precedence over it.
+    fn output_params(
+        &mut self,
+        outputs: &OutputDeclarations,
+        dir: &Path,
+    ) -> Result<Params, String> {
+        let mut params = Params::default();
+        let code = |e: urdr_xml_serialize::XdmError| format!("err:{}", e.code());
+        for (name, value) in &outputs.options {
+            if name == "parameter-document" {
+                let doc = self
+                    .document(&dir.join(value.trim()))
+                    .map_err(|_| "err:SEPM0017".to_owned())?;
+                params.apply_document(&doc).map_err(code)?;
+            }
+        }
+        let resolve = |p: &str| outputs.resolve(p);
+        for (name, value) in &outputs.options {
+            if name != "parameter-document" {
+                params.set(name, value, &resolve).map_err(code)?;
+            }
+        }
+        Ok(params)
     }
 
     /// Applies an environment: namespaces, base URI, source documents,
@@ -308,8 +356,13 @@ impl UrdrProcessor {
         env: &Environment,
         sc: &mut StaticContext,
         dc: &mut DynamicContext,
+        available: &mut available::Available,
     ) -> Result<(), Failure> {
-        sc.base_uri.clone_from(&env.static_base_uri);
+        match env.static_base_uri.as_deref() {
+            Some("#UNDEFINED") => sc.base_uri = None,
+            Some(u) => sc.base_uri = Some(u.to_owned()),
+            None => {}
+        }
         sc.collations
             .extend(env.collations.iter().map(|c| c.uri.clone()));
         for f in &env.decimal_formats {
@@ -333,28 +386,63 @@ impl UrdrProcessor {
                     .collect(),
             });
         }
-        if !env.collections.is_empty() || !env.resources.is_empty() {
-            return Err(Failure::Unsupported(
-                "collections and unparsed resources".into(),
-            ));
+        for r in &env.resources {
+            let resource = available::TextResource {
+                file: r.file.clone(),
+                encoding: r.encoding.clone(),
+            };
+            // Known by its URI as written and as resolved.
+            if let Some(base) = &sc.base_uri
+                && let Ok(u) = urdr_xq_functions::builtins::resolve_uri(&r.uri, base)
+            {
+                available.resources.insert(u, resource.clone());
+            }
+            available.resources.insert(r.uri.clone(), resource);
+        }
+        for c in &env.collections {
+            if !c.queries.is_empty() {
+                return Err(Failure::Unsupported("collections built by queries".into()));
+            }
+            let mut nodes = Vec::new();
+            for s in &c.sources {
+                let Some(file) = &s.file else {
+                    return Err(Failure::Unsupported("a source without a file".into()));
+                };
+                nodes.push(
+                    self.document(file)
+                        .map_err(|e| Failure::Error("err:FODC0002".into(), e))?,
+                );
+            }
+            available.collections.insert(c.uri.clone(), nodes);
         }
         for s in &env.sources {
-            let Some(role) = s.role.as_deref() else {
-                // Reachable only through fn:doc.
-                return Err(Failure::Unsupported("fn:doc sources".into()));
-            };
             let Some(file) = &s.file else {
                 return Err(Failure::Unsupported("a source without a file".into()));
             };
             let doc = self
                 .document(file)
                 .map_err(|e| Failure::Error("err:FODC0002".into(), e))?;
-            if role == "." {
-                dc.context_item = Some(Item::Node(doc));
-            } else if let Some(var) = role.strip_prefix('$') {
-                let name = qname(var, &self.namespaces);
-                sc.variables.push(name.clone());
-                dc.variables.insert(var_name(&name), Sequence::one(doc));
+            if let Some(uri) = &s.uri {
+                if let Some(base) = &sc.base_uri
+                    && let Ok(u) = urdr_xq_functions::builtins::resolve_uri(uri, base)
+                {
+                    available.documents.insert(u, doc.clone());
+                }
+                available.documents.insert(uri.clone(), doc.clone());
+            }
+            available
+                .documents
+                .insert(available::file_uri(file), doc.clone());
+            match s.role.as_deref() {
+                Some(".") => dc.context_item = Some(Item::Node(doc)),
+                Some(role) => {
+                    if let Some(var) = role.strip_prefix('$') {
+                        let name = qname(var, &self.namespaces);
+                        sc.variables.push(name.clone());
+                        dc.variables.insert(var_name(&name), Sequence::one(doc));
+                    }
+                }
+                None => {}
             }
         }
         for p in &env.params {
@@ -392,7 +480,7 @@ impl UrdrProcessor {
                 Failure::Unsupported(why) => format!("cannot evaluate check: {why}"),
                 Failure::Error(code, message) => format!("check raised {code}: {message}"),
             })?;
-        UrdrValue(value)
+        UrdrValue(value, Ok(Params::default()))
             .as_boolean()
             .ok_or_else(|| "the check did not return one boolean".into())
     }
@@ -444,7 +532,7 @@ impl Processor for UrdrProcessor {
 
     fn execute(&mut self, request: &TestRequest<'_>) -> Execution {
         match self.run(request) {
-            Ok(v) => Execution::Value(Box::new(UrdrValue(v))),
+            Ok((v, params)) => Execution::Value(Box::new(UrdrValue(v, params))),
             Err(Failure::Unsupported(why)) => Execution::Unsupported(why),
             Err(Failure::Error(code, message)) => Execution::Error { code, message },
         }
@@ -471,8 +559,15 @@ impl Processor for UrdrProcessor {
                 Ok(compare::permutation(result, &self.expected(expr)?))
             }
             Assertion::AssertXml { expected, .. } => {
-                // Prefixes are never compared: deep equality uses expanded names.
-                let actual = value.serialize()?;
+                // Prefixes are never compared: deep equality uses expanded
+                // names. The result is compared as XML whatever output
+                // method the query declares.
+                let params = Params {
+                    omit_xml_declaration: true,
+                    ..Params::default()
+                };
+                let actual = urdr_xml_serialize::serialize(result, &params)
+                    .map_err(|e| format!("err:{}", e.code()))?;
                 let expected = parse_fragment(&expected_text(expected)?)?;
                 let actual = parse_fragment(&actual)?;
                 Ok(compare::xml_equal(&actual, &expected))

@@ -49,7 +49,7 @@ fn limited(limits: QueryLimits) -> (tempfile::TempDir, Session) {
 fn request(query: &str, timeout_ms: u32) -> QueryRequest {
     QueryRequest {
         query: query.into(),
-        output_method: OutputMethod::Xml,
+        output_method: Some(OutputMethod::Xml),
         timeout_ms,
         context: Some(DocumentRef {
             database: "dict".into(),
