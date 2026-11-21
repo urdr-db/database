@@ -383,6 +383,9 @@ impl<F: Fs + Clone> PathIndex<F> {
         let mut out = Vec::new();
         // Open elements: (label, path ID). The document node is path 0.
         let mut stack: Vec<(OrdPath, PathId)> = Vec::new();
+        // The path of each name under each parent path met so far, so
+        // most nodes need no name lookup and no summary lookup.
+        let mut seen: HashMap<(PathId, NodeTest, u32), PathId> = HashMap::new();
         for r in doc.records() {
             let Some(label) = &r.label else { continue };
             let (kind, name) = match &r.body {
@@ -403,15 +406,22 @@ impl<F: Fs + Clone> PathIndex<F> {
                 .filter(|(l, _)| l.is_parent_of(label))
                 .map(|&(_, p)| p)
                 .ok_or_else(|| corrupt(format!("node {label} has no parent element")))?;
-            let n = doc
-                .name_by_id(name)
-                .ok_or_else(|| corrupt(format!("name {name} is missing from the document")))?;
-            let step = PathStep {
-                kind,
-                uri: n.uri.clone().unwrap_or_default(),
-                local: n.local.clone(),
+            let id = match seen.get(&(parent, kind, name)) {
+                Some(&id) => id,
+                None => {
+                    let n = doc.name_by_id(name).ok_or_else(|| {
+                        corrupt(format!("name {name} is missing from the document"))
+                    })?;
+                    let step = PathStep {
+                        kind,
+                        uri: n.uri.clone().unwrap_or_default(),
+                        local: n.local.clone(),
+                    };
+                    let id = self.intern(parent, &step).await?;
+                    seen.insert((parent, kind, name), id);
+                    id
+                }
             };
-            let id = self.intern(parent, &step).await?;
             out.push((id, label.clone()));
             if kind == NodeTest::Element {
                 stack.push((label.clone(), id));

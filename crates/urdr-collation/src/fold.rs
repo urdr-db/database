@@ -88,6 +88,25 @@ pub fn fold_into(s: &str, out: &mut String) {
         out.extend(s.chars().map(|c| c.to_ascii_lowercase()));
         return;
     }
+    // Second path: text in Latin script, whose characters fold one by one
+    // (see `Quick`). Anything else takes the full rules.
+    let start = out.len();
+    let quick = Quick::get();
+    for c in s.chars() {
+        if c.is_ascii() {
+            out.push(c.to_ascii_lowercase());
+        } else if let Some(key) = quick.key(c) {
+            out.push_str(key);
+        } else {
+            out.truncate(start);
+            fold_slowly(s, out);
+            return;
+        }
+    }
+}
+
+/// The folding rules, step by step, for any text.
+fn fold_slowly(s: &str, out: &mut String) {
     // Decompose before case folding, because compatibility characters such
     // as `𝕊` decompose to uppercase letters, and again after it, because
     // case folding can add marks (`İ` folds to `i` plus a combining dot).
@@ -107,6 +126,72 @@ pub fn fold_into(s: &str, out: &mut String) {
         }
     }
     out.push_str(&ComposingNormalizerBorrowed::new_nfc().normalize(&stripped));
+}
+
+/// Folded keys of single characters from the blocks that text in Latin
+/// script uses besides ASCII, made once by [`fold_slowly`].
+///
+/// A character has a key here only when its folded key is ASCII, or is
+/// the character itself and it is punctuation or a symbol. Then the full
+/// rules give a string of such characters the keys of its characters one
+/// after another: decomposition and case folding work character by
+/// character, the marks that canonical ordering could move are all
+/// removed, and no canonical composition starts or ends with ASCII,
+/// punctuation or a symbol from these blocks. A unit test checks every
+/// key and pairs of keys against [`fold_slowly`].
+struct Quick {
+    keys: Vec<Option<Box<str>>>,
+}
+
+/// The blocks `Quick` covers: Latin-1 Supplement to Combining Diacritical
+/// Marks, Latin Extended Additional, and General Punctuation.
+const QUICK_BLOCKS: [(u32, u32); 3] = [(0x80, 0x370), (0x1E00, 0x1F00), (0x2000, 0x2070)];
+
+impl Quick {
+    fn get() -> &'static Quick {
+        static QUICK: std::sync::OnceLock<Quick> = std::sync::OnceLock::new();
+        QUICK.get_or_init(Quick::new)
+    }
+
+    fn new() -> Quick {
+        let gc = CodePointMapData::<GeneralCategory>::new();
+        let mut keys = Vec::new();
+        for (from, to) in QUICK_BLOCKS {
+            for c in (from..to).filter_map(char::from_u32) {
+                let mut key = String::new();
+                fold_slowly(c.encode_utf8(&mut [0; 4]), &mut key);
+                let inert = key.chars().eq([c])
+                    && matches!(
+                        gc.get(c),
+                        GeneralCategory::ConnectorPunctuation
+                            | GeneralCategory::DashPunctuation
+                            | GeneralCategory::OpenPunctuation
+                            | GeneralCategory::ClosePunctuation
+                            | GeneralCategory::InitialPunctuation
+                            | GeneralCategory::FinalPunctuation
+                            | GeneralCategory::OtherPunctuation
+                            | GeneralCategory::MathSymbol
+                            | GeneralCategory::CurrencySymbol
+                            | GeneralCategory::ModifierSymbol
+                            | GeneralCategory::OtherSymbol
+                    );
+                keys.push((key.is_ascii() || inert).then(|| key.into_boxed_str()));
+            }
+        }
+        Quick { keys }
+    }
+
+    fn key(&self, c: char) -> Option<&str> {
+        let mut base = 0;
+        let c = u32::from(c);
+        for (from, to) in QUICK_BLOCKS {
+            if (from..to).contains(&c) {
+                return self.keys.get(base + (c - from) as usize)?.as_deref();
+            }
+            base += (to - from) as usize;
+        }
+        None
+    }
 }
 
 /// Latin letters whose diacritic is part of the letter's shape, so Unicode
@@ -161,6 +246,58 @@ mod tests {
         assert_eq!(fold("e-mail"), "e-mail");
         assert_eq!(fold("한국어"), "한국어");
         assert_eq!(fold("ΣΟΦΊΑ"), "σοφια");
+    }
+
+    /// Marks and letters that combine with what is next to them.
+    const COMBINING: &str = "aZ0 -.\u{300}\u{301}\u{308}\u{327}\u{345}\u{338}\u{1161}\u{B3E}ÅİΣ가";
+
+    fn quick_chars() -> Vec<char> {
+        QUICK_BLOCKS
+            .iter()
+            .flat_map(|&(from, to)| (from..to).filter_map(char::from_u32))
+            .filter(|&c| Quick::get().key(c).is_some())
+            .collect()
+    }
+
+    fn slowly(s: &str) -> String {
+        let mut out = String::new();
+        fold_slowly(s, &mut out);
+        out
+    }
+
+    #[test]
+    fn quick_keys_agree_with_the_full_rules() {
+        let quick = quick_chars();
+        // Most of Latin-1 and Latin Extended-A, all of Czech.
+        assert!(quick.len() > 700, "{}", quick.len());
+        for c in "áčďéěíňóřšťúůýžÁČĎÉĚÍŇÓŘŠŤÚŮÝŽßłæ„“–…\u{a0}".chars()
+        {
+            assert!(quick.contains(&c), "{c:?}");
+        }
+        // Each quick character before every other one, and between the
+        // marks and letters that combine.
+        for &c in &quick {
+            for &n in &quick {
+                let s = format!("{c}{n}");
+                assert_eq!(fold(&s), slowly(&s), "{s:?}");
+            }
+            for n in COMBINING.chars() {
+                for s in [format!("{c}{n}"), format!("{n}{c}"), format!("{n}{c}{n}")] {
+                    assert_eq!(fold(&s), slowly(&s), "{s:?}");
+                }
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(2000))]
+
+        #[test]
+        fn quick_and_full_rules_agree_on_latin_text(
+            s in "[a-zA-Z .\u{80}-\u{36f}\u{1e00}-\u{1eff}\u{2000}-\u{206f}\u{370}-\u{3ff}]{0,16}"
+        ) {
+            proptest::prop_assert_eq!(fold(&s), slowly(&s), "{:?}", s);
+        }
     }
 
     #[test]

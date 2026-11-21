@@ -2,26 +2,35 @@
 //!
 //! The corpus is loaded with [`Client::import_with`], the path `urdr
 //! import` takes, compacting at the end as a big import does. Urdr indexes
-//! every path and value by itself, so nothing is declared.
+//! every path and value by itself; the one index declared is a full-text
+//! index on `lemma` and `example` for [`Kind::Phrase`] (FT-03), built after
+//! the import.
 //!
 //! Lookups name their documents with `fn:collection("<db>/dict")` and
 //! `fn:doc("<db>/dict/<file>")` (P1-34), so no context document is set.
-//! [`Kind::Exact`] and [`Kind::Prefix`] ignore accents and case, which needs
-//! the fold collation (P1-34 b), and [`Kind::Phrase`] needs full-text search
-//! from XQuery (FT-03); until those land they are reported as not
-//! supported.
+//! [`Kind::Exact`] and [`Kind::Prefix`] ignore accents and case with the
+//! fold collation (P1-34 b); [`Kind::Phrase`] uses `ft:search`.
 
 use std::path::Path;
 use std::time::Duration;
 
 use tokio::runtime::Runtime;
-use urdr_client::{Client, Compaction, ConnectOptions, Query};
+use urdr_client::{Client, Compaction, ConnectOptions, Query, v1};
 
 use crate::workload::{Kind, Lookup};
 use crate::{Answer, Database, Error, string_literal};
 
 /// Urdr's accent- and case-insensitive collation (decision `fold-collation`).
 const FOLD: &str = "\"urn:urdr:collation:fold\"";
+
+/// The words of a text separated by single spaces, for the phrase
+/// lookup's own-text check; the fold collation then ignores accents and
+/// case, so the check matches as eXist-db's `local:fold` does.
+pub const WORDS: &str = "declare function local:words($s as xs:string?) as xs:string { \
+normalize-space(replace($s, '[^\\p{L}\\p{N}]+', ' ')) };";
+
+/// The full-text index the phrase lookup uses.
+const PHRASE_INDEX: &str = "phrases";
 
 /// The Czech collation for ordering prefix results.
 const CZECH: &str = "\"http://www.w3.org/2013/collation/UCA?lang=cs\"";
@@ -71,6 +80,18 @@ impl Urdr {
     }
 }
 
+impl Urdr {
+    /// The plan Urdr would run `query` with, as `EXPLAIN` prints it.
+    ///
+    /// # Errors
+    /// If the query does not compile or the server cannot be reached.
+    pub fn explain(&mut self, query: &str) -> Result<String, Error> {
+        self.runtime
+            .block_on(self.client.explain(&Query::new(query)))
+            .map_err(err)
+    }
+}
+
 impl Database for Urdr {
     fn name(&self) -> &'static str {
         "Urdr"
@@ -98,6 +119,19 @@ impl Database for Urdr {
                     report.failed.len()
                 )));
             }
+            // The full-text index the phrase lookup uses, on the elements
+            // eXist-db's Lucene index covers, built over the loaded data.
+            client
+                .create_fulltext_index(v1::CreateFullTextIndex {
+                    database: database.clone(),
+                    collection: collection.clone(),
+                    name: PHRASE_INDEX.into(),
+                    units: vec!["//lemma".into(), "//example".into()],
+                    language: "cs".into(),
+                    ..v1::CreateFullTextIndex::default()
+                })
+                .await
+                .map_err(err)?;
             Ok(())
         })
     }
@@ -128,8 +162,20 @@ impl Database for Urdr {
                 "(for $l in collection({coll})//lemma[starts-with(., {v}, {FOLD})] \
                  order by string($l) collation {CZECH} return $l)[position() le 50]"
             ),
-            // Full-text search from XQuery comes with FT-03.
-            Kind::Phrase => return None,
+            // The full-text index on lemmas and examples answers the
+            // phrase (FT-03). BaseX matches an element's own text nodes,
+            // so a filter like eXist-db's keeps Urdr to those matches; the
+            // snippet marks the words in the element's whole text.
+            Kind::Phrase => {
+                let q = string_literal(&format!("\"{}\"", lookup.value));
+                prolog = WORDS.to_owned();
+                format!(
+                    "(ft:search(collection({coll})//lemma | collection({coll})//example, {q})\
+                     [some $t in text() satisfies contains(concat(' ', local:words($t), ' '), \
+                     concat(' ', local:words({v}), ' '), {FOLD})])\
+                     [position() le 20] ! ft:snippet(., {q}, map {{ 'width': 100000 }})"
+                )
+            }
         };
         Some(if count {
             format!("{prolog} count({body})")

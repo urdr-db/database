@@ -24,13 +24,14 @@
 //! The fold version and the entry layout are stored with the index, and
 //! the catalog rebuilds the index when either changes.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use urdr_collation::{FOLD_VERSION, fold, fold_prefix};
 use urdr_io::Fs;
+use urdr_nodestore::record::Body;
 use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_txn::{Database, Rebuild, Snapshot, Txn, VTree, prefix_end};
-use urdr_xdm::{NodeKey, NodeKind, TreeSource};
 
 use crate::path::{
     IndexError, LIST_BYTES, PathId, PathIndex, Posting, Result, Step, corrupt, put_label,
@@ -175,30 +176,45 @@ fn label(b: &[u8]) -> Result<OrdPath> {
 
 /// One node of an entry: its label, flags and stored exact value (empty
 /// unless the flags have [`HAS_EXACT`]).
+#[cfg(test)]
 type Node<'a> = (OrdPath, u8, &'a [u8]);
 
-/// The nodes of an entry whose key ends in `first`: the first node, then
-/// those of the list in the value. Each node is its label (after the
-/// first, as shared prefix and rest), its flags and, with [`HAS_EXACT`],
-/// the length and bytes of its exact value. A marker entry (`marker`)
-/// holds labels only.
-fn nodes_of<'a>(first: &[u8], v: &'a [u8], marker: bool) -> Result<Vec<Node<'a>>> {
+/// Hands each node of an entry whose key ends in `first` to `f`: the
+/// first node, then those of the list in the value. Each node is its label
+/// (after the first, as shared prefix and rest), its flags and, with
+/// [`HAS_EXACT`], the length and bytes of its exact value. A marker entry
+/// (`marker`) holds labels only. Nodes before a damaged one have been
+/// handed over when the error comes.
+fn each_node<'a>(
+    first: &[u8],
+    v: &'a [u8],
+    marker: bool,
+    mut f: impl FnMut(OrdPath, u8, &'a [u8]),
+) -> Result<()> {
     let short = || corrupt("value index entry is cut short");
-    let mut out = Vec::new();
-    let mut prev = first.to_vec();
+    // The label of the node before, from the second node on; the first
+    // node's is `first` itself, so a single node copies nothing.
+    let mut prev = Vec::new();
+    let mut later = false;
     let mut at = 0;
     loop {
-        if !out.is_empty() {
+        let bytes: &[u8] = if later {
             let shared = varint(v, &mut at)?;
             let len = varint(v, &mut at)?;
             let rest = v.get(at..at + len).ok_or_else(short)?;
+            if prev.is_empty() {
+                prev.extend_from_slice(first);
+            }
             if shared > prev.len() {
                 return Err(corrupt("value index entry shares more than its label"));
             }
             prev.truncate(shared);
             prev.extend_from_slice(rest);
             at += len;
-        }
+            &prev
+        } else {
+            first
+        };
         let (flags, exact) = if marker {
             (0, &v[..0])
         } else {
@@ -213,65 +229,62 @@ fn nodes_of<'a>(first: &[u8], v: &'a [u8], marker: bool) -> Result<Vec<Node<'a>>
                 (flags, &v[..0])
             }
         };
-        out.push((label(&prev)?, flags, exact));
+        f(label(bytes)?, flags, exact);
+        later = true;
         if at >= v.len() {
-            return Ok(out);
+            return Ok(());
         }
     }
 }
 
+/// The nodes of an entry, as [`each_node`] hands them over.
+#[cfg(test)]
+fn nodes_of<'a>(first: &[u8], v: &'a [u8], marker: bool) -> Result<Vec<Node<'a>>> {
+    let mut out = Vec::new();
+    each_node(first, v, marker, |label, flags, exact| {
+        out.push((label, flags, exact));
+    })?;
+    Ok(out)
+}
+
+/// An entry key after the path: folded value, document, first label's
+/// bytes.
+type KeyParts<'a> = (Cow<'a, [u8]>, u64, &'a [u8]);
+
 /// Splits an entry key after the path: (folded value, document, first
-/// label's bytes).
-fn split_key(k: &[u8]) -> Result<(Vec<u8>, u64, &[u8])> {
-    let mut value = Vec::new();
+/// label's bytes). The value is borrowed from the key unless it holds a
+/// `0x00` byte, which the key escapes.
+fn split_key(k: &[u8]) -> Result<KeyParts<'_>> {
+    let mut value: Option<Vec<u8>> = None;
     let mut i = 5;
     while i + 1 < k.len() {
         if k[i] == 0 {
             if k[i + 1] == 0 {
                 let (doc, label) = take_doc(&k[i + 2..])?;
+                let value = match value {
+                    Some(v) => Cow::Owned(v),
+                    None => Cow::Borrowed(k.get(5..i).unwrap_or_default()),
+                };
                 return Ok((value, doc, label));
             }
-            value.push(0);
+            value
+                .get_or_insert_with(|| k.get(5..i).unwrap_or_default().to_vec())
+                .push(0);
             i += 2;
         } else {
-            value.push(k[i]);
+            if let Some(v) = value.as_mut() {
+                v.push(k[i]);
+            }
             i += 1;
         }
     }
     Err(corrupt("value index key has no terminator"))
 }
 
-/// Whether `node` only wraps other elements: it has an element child, and
-/// every text child is whitespace.
-fn is_wrapper(doc: &StoredDocument, node: NodeKey) -> bool {
-    if doc.kind(node) != NodeKind::Element {
-        return false;
-    }
-    let mut has_element = false;
-    let mut child = doc.first_child(node);
-    while let Some(c) = child {
-        match doc.kind(c) {
-            NodeKind::Element => has_element = true,
-            NodeKind::Text => {
-                let text = doc.string_value(c);
-                if !text
-                    .bytes()
-                    .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-                {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-        child = doc.next_sibling(c);
-    }
-    has_element
-}
-
 /// A node's whole exact string value, from its entry: the stored exact
 /// value, or the folded key when the two are the same; `None` when the
 /// entry holds only the first [`MAX_KEY_VALUE`] bytes.
-fn whole_value(folded_key: &[u8], flags: u8, exact: &[u8]) -> Option<String> {
+fn whole_value<'a>(folded_key: &'a [u8], flags: u8, exact: &'a [u8]) -> Option<&'a str> {
     let (bytes, cut) = if flags & HAS_EXACT != 0 {
         (exact, flags & EXACT_TRUNCATED != 0)
     } else {
@@ -280,7 +293,7 @@ fn whole_value(folded_key: &[u8], flags: u8, exact: &[u8]) -> Option<String> {
     if cut {
         return None;
     }
-    String::from_utf8(bytes.to_vec()).ok()
+    std::str::from_utf8(bytes).ok()
 }
 
 /// How a lookup compares a node's value.
@@ -294,6 +307,17 @@ enum Test<'a> {
     ExactEq(&'a str),
     /// Exact value starts with this.
     ExactPrefix(&'a str),
+}
+
+/// What a lookup reads of one path: the entries whose folded key starts
+/// with `key` (and ends there, when `whole`), tested with `test`, of
+/// document `doc` if given.
+#[derive(Clone, Copy)]
+struct Lookup<'a> {
+    key: &'a str,
+    whole: bool,
+    test: Test<'a>,
+    doc: Option<u64>,
 }
 
 /// What one entry says about a test: no match, a certain match, or a
@@ -342,28 +366,57 @@ async fn entries_of<F: Fs + Clone>(
     // (head, label, the node's bytes after its label)
     let mut nodes: Vec<(Vec<u8>, OrdPath, Vec<u8>)> = Vec::new();
     let id = doc.doc_id();
-    for (path, label) in paths.postings_of(doc).await? {
-        let node = doc
-            .find(&label)
-            .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
-        if is_wrapper(doc, node) {
-            nodes.push((marker_head(path, id), label, Vec::new()));
-            continue;
-        }
-        let value = doc.string_value(node);
-        let folded = fold(&value);
-        let (f, truncated) = cut(&folded);
-        let mut entry = vec![if truncated { TRUNCATED } else { 0 }];
-        if value != folded {
-            let (v, exact_cut) = cut(&value);
-            entry[0] |= HAS_EXACT;
-            if exact_cut {
-                entry[0] |= EXACT_TRUNCATED;
+    // One pass over the records, in document order. The text of the
+    // document goes into `text` as it comes, so an element's string value
+    // is the text added between its start and its end.
+    let mut postings = paths.postings_of(doc).await?.into_iter();
+    let mut text = String::new();
+    let mut open: Vec<OpenElement> = Vec::new();
+    for r in doc.records() {
+        let Some(label) = &r.label else { continue };
+        while open.last().is_some_and(|e| !e.label.is_ancestor_of(label)) {
+            if let Some(e) = open.pop() {
+                nodes.push(e.close(id, &text));
             }
-            put_varint(v.len(), &mut entry);
-            entry.extend_from_slice(v.as_bytes());
         }
-        nodes.push((entry_head(path, f.as_bytes(), id), label, entry));
+        match &r.body {
+            Body::Element { .. } | Body::Attribute { .. } => {
+                let (path, l) = postings
+                    .next()
+                    .filter(|(_, l)| l == label)
+                    .ok_or_else(|| corrupt(format!("node {label} has no path")))?;
+                if let Body::Attribute { value, .. } = &r.body {
+                    nodes.push(value_entry(path, id, l, value));
+                } else {
+                    if let Some(parent) = open.last_mut() {
+                        parent.has_element = true;
+                    }
+                    open.push(OpenElement {
+                        label: l,
+                        path,
+                        start: text.len(),
+                        has_element: false,
+                        has_text: false,
+                    });
+                }
+            }
+            Body::Text(segments) => {
+                let start = text.len();
+                for s in segments {
+                    text.push_str(s.chars());
+                }
+                let blank = text[start..]
+                    .bytes()
+                    .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
+                if let Some(parent) = open.last_mut() {
+                    parent.has_text |= !blank;
+                }
+            }
+            _ => {}
+        }
+    }
+    while let Some(e) = open.pop() {
+        nodes.push(e.close(id, &text));
     }
     // No head is a prefix of another (values end in `0x00 0x00`, which
     // escaping never writes inside; document IDs carry their length),
@@ -389,6 +442,48 @@ async fn entries_of<F: Fs + Clone>(
         prev = l;
     }
     Ok(out)
+}
+
+/// An element [`entries_of`] has seen the start of but not the end.
+struct OpenElement {
+    label: OrdPath,
+    path: PathId,
+    /// Where its text starts in the document's text.
+    start: usize,
+    /// Whether it has a child element.
+    has_element: bool,
+    /// Whether it has a child text node with more than whitespace.
+    has_text: bool,
+}
+
+impl OpenElement {
+    /// Its entry: a wrapper marker if it holds only elements and
+    /// whitespace, else its string value, the document's text from its
+    /// start on.
+    fn close(self, doc: u64, text: &str) -> (Vec<u8>, OrdPath, Vec<u8>) {
+        if self.has_element && !self.has_text {
+            return (marker_head(self.path, doc), self.label, Vec::new());
+        }
+        value_entry(self.path, doc, self.label, &text[self.start..])
+    }
+}
+
+/// The entry of a node with string value `value`: its head, its label and
+/// the bytes after the label.
+fn value_entry(path: PathId, doc: u64, label: OrdPath, value: &str) -> (Vec<u8>, OrdPath, Vec<u8>) {
+    let folded = fold(value);
+    let (f, truncated) = cut(&folded);
+    let mut entry = vec![if truncated { TRUNCATED } else { 0 }];
+    if value != folded {
+        let (v, exact_cut) = cut(value);
+        entry[0] |= HAS_EXACT;
+        if exact_cut {
+            entry[0] |= EXACT_TRUNCATED;
+        }
+        put_varint(v.len(), &mut entry);
+        entry.extend_from_slice(v.as_bytes());
+    }
+    (entry_head(path, f.as_bytes(), doc), label, entry)
 }
 
 /// The path-value index of one database.
@@ -497,19 +592,25 @@ impl<F: Fs + Clone> ValueIndex<F> {
 
     /// Reads the entries of `path` whose folded key starts with `key`
     /// (followed by the terminator when `whole`), keeps those `test`
-    /// accepts, and adds every wrapper marker on `path` as a candidate.
-    /// Each hit comes with the node's whole exact string value when the
-    /// entry holds all of it, or `None` (a cut value, or a marker).
-    async fn lookup(
+    /// accepts, and adds every wrapper marker on `path` as a candidate,
+    /// all of document `doc` if given.
+    /// Each hit goes to `f` with the node's whole exact string value when
+    /// the entry holds all of it, or `None` (a cut value, or a marker).
+    /// The value is borrowed from the entry, so a caller that keeps few
+    /// hits copies few values.
+    async fn lookup<G: FnMut(ValueHit, Option<&str>)>(
         &self,
         snapshot: &Snapshot,
         path: PathId,
-        key: &str,
-        whole: bool,
-        test: Test<'_>,
-        doc: Option<u64>,
-    ) -> Result<Vec<(ValueHit, Option<String>)>> {
-        let mut out = Vec::new();
+        q: Lookup<'_>,
+        f: &mut G,
+    ) -> Result<()> {
+        let Lookup {
+            key,
+            whole,
+            test,
+            doc,
+        } = q;
         let mut from = value_prefix(path, key.as_bytes());
         if whole {
             from.extend_from_slice(&[0, 0]);
@@ -524,17 +625,17 @@ impl<F: Fs + Clone> ValueIndex<F> {
             if doc.is_some_and(|x| x != d) {
                 continue;
             }
-            for (label, flags, exact) in nodes_of(first, &v, false)? {
+            each_node(first, &v, false, |label, flags, exact| {
                 if let Some(certain) = decide(test, &folded, flags, exact) {
-                    out.push((
+                    f(
                         ValueHit {
                             posting: Posting { doc: d, label },
                             certain,
                         },
                         whole_value(&folded, flags, exact),
-                    ));
+                    );
                 }
-            }
+            })?;
         }
         let from = match doc {
             Some(d) => marker_head(path, d),
@@ -547,17 +648,17 @@ impl<F: Fs + Clone> ValueIndex<F> {
             .await?
         {
             let (d, first) = take_doc(k.get(5..).unwrap_or_default())?;
-            for (label, ..) in nodes_of(first, &v, true)? {
-                out.push((
+            each_node(first, &v, true, |label, _, _| {
+                f(
                     ValueHit {
                         posting: Posting { doc: d, label },
                         certain: false,
                     },
                     None,
-                ));
-            }
+                );
+            })?;
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Nodes on `paths` whose string value equals `value`, sorted by
@@ -572,13 +673,19 @@ impl<F: Fs + Clone> ValueIndex<F> {
         form: KeyForm,
         doc: Option<u64>,
     ) -> Result<Vec<ValueHit>> {
-        let hits = self.eq_valued(snapshot, paths, value, form, doc).await?;
-        Ok(hits.into_iter().map(|(h, _)| h).collect())
+        let mut hits = Vec::new();
+        self.eq_each(snapshot, paths, value, form, doc, |h, _| hits.push(h))
+            .await?;
+        hits.sort();
+        Ok(hits)
     }
 
     /// [`eq`](Self::eq), with each hit's whole exact string value where
     /// the index holds all of it (`None` for a value longer than
-    /// [`MAX_KEY_VALUE`] bytes and for wrapper markers).
+    /// [`MAX_KEY_VALUE`] bytes and for wrapper markers). The hits are not
+    /// sorted: for each of `paths`, they come in the order of their
+    /// folded values, then document and document order, and the wrapper
+    /// markers last.
     pub async fn eq_valued(
         &self,
         snapshot: &Snapshot,
@@ -587,20 +694,45 @@ impl<F: Fs + Clone> ValueIndex<F> {
         form: KeyForm,
         doc: Option<u64>,
     ) -> Result<Vec<(ValueHit, Option<String>)>> {
+        let mut out = Vec::new();
+        self.eq_each(snapshot, paths, value, form, doc, |h, v| {
+            out.push((h, v.map(str::to_owned)));
+        })
+        .await?;
+        Ok(out)
+    }
+
+    /// [`eq_valued`](Self::eq_valued), handing each hit and its value to
+    /// `f`, in the same order, instead of collecting them. The value is
+    /// borrowed for the call, so a caller that keeps only some of the
+    /// hits copies only their values.
+    pub async fn eq_each(
+        &self,
+        snapshot: &Snapshot,
+        paths: &[PathId],
+        value: &str,
+        form: KeyForm,
+        doc: Option<u64>,
+        mut f: impl FnMut(ValueHit, Option<&str>),
+    ) -> Result<()> {
         let folded = fold(value);
         let (key, long) = cut(&folded);
         let test = match form {
             KeyForm::Exact => Test::ExactEq(value),
             KeyForm::Folded => Test::FoldedEq { long },
         };
-        let mut out = Vec::new();
         for &p in paths {
             // A folded value of 200 bytes or less only matches whole keys;
             // a longer one only cut keys, which the test sorts out.
-            out.extend(self.lookup(snapshot, p, key, true, test, doc).await?);
+            let q = Lookup {
+                key,
+                whole: true,
+                test,
+                doc,
+            };
+            self.lookup(snapshot, p, q, &mut f).await?;
         }
-        out.sort();
-        Ok(out)
+        Ok(())
     }
 
     /// Nodes on `paths` whose string value starts with `prefix`. With
@@ -615,14 +747,15 @@ impl<F: Fs + Clone> ValueIndex<F> {
         form: KeyForm,
         doc: Option<u64>,
     ) -> Result<Vec<ValueHit>> {
-        let hits = self
-            .starts_with_valued(snapshot, paths, prefix, form, doc)
+        let mut hits = Vec::new();
+        self.starts_with_each(snapshot, paths, prefix, form, doc, |h, _| hits.push(h))
             .await?;
-        Ok(hits.into_iter().map(|(h, _)| h).collect())
+        hits.sort();
+        Ok(hits)
     }
 
     /// [`starts_with`](Self::starts_with), with each hit's whole exact
-    /// string value where the index holds all of it, as
+    /// string value where the index holds all of it, unsorted, as
     /// [`eq_valued`](Self::eq_valued).
     pub async fn starts_with_valued(
         &self,
@@ -632,6 +765,26 @@ impl<F: Fs + Clone> ValueIndex<F> {
         form: KeyForm,
         doc: Option<u64>,
     ) -> Result<Vec<(ValueHit, Option<String>)>> {
+        let mut out = Vec::new();
+        self.starts_with_each(snapshot, paths, prefix, form, doc, |h, v| {
+            out.push((h, v.map(str::to_owned)));
+        })
+        .await?;
+        Ok(out)
+    }
+
+    /// [`starts_with_valued`](Self::starts_with_valued), handing each hit
+    /// and its borrowed value to `f` instead of collecting them, as
+    /// [`eq_each`](Self::eq_each).
+    pub async fn starts_with_each(
+        &self,
+        snapshot: &Snapshot,
+        paths: &[PathId],
+        prefix: &str,
+        form: KeyForm,
+        doc: Option<u64>,
+        mut f: impl FnMut(ValueHit, Option<&str>),
+    ) -> Result<()> {
         let folded = match form {
             KeyForm::Exact => fold_prefix(prefix),
             KeyForm::Folded => fold(prefix),
@@ -641,12 +794,16 @@ impl<F: Fs + Clone> ValueIndex<F> {
             KeyForm::Exact => Test::ExactPrefix(prefix),
             KeyForm::Folded => Test::FoldedPrefix { long },
         };
-        let mut out = Vec::new();
         for &p in paths {
-            out.extend(self.lookup(snapshot, p, key, false, test, doc).await?);
+            let q = Lookup {
+                key,
+                whole: false,
+                test,
+                doc,
+            };
+            self.lookup(snapshot, p, q, &mut f).await?;
         }
-        out.sort();
-        Ok(out)
+        Ok(())
     }
 
     /// Nodes matching the path `steps` whose value equals `value` in
@@ -831,15 +988,17 @@ impl<F: Fs + Clone> OldEntries<'_, F> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    use urdr_xdm::{NodeKey, NodeKind, TreeSource};
+
     use super::*;
 
     #[test]
     fn whole_values_only_when_nothing_was_cut() {
         assert_eq!(
-            whole_value(b"vsemir", HAS_EXACT, "všemír".as_bytes()).as_deref(),
+            whole_value(b"vsemir", HAS_EXACT, "všemír".as_bytes()),
             Some("všemír")
         );
-        assert_eq!(whole_value(b"auto", 0, b"").as_deref(), Some("auto"));
+        assert_eq!(whole_value(b"auto", 0, b""), Some("auto"));
         assert_eq!(whole_value(b"long", TRUNCATED, b""), None);
         assert_eq!(
             whole_value(b"long", HAS_EXACT | EXACT_TRUNCATED, b"Long"),
@@ -860,8 +1019,17 @@ mod tests {
         let b = key(b"ab\0c", 7);
         let c = key(b"abc", 7);
         assert!(a < b && b < c);
-        assert_eq!(split_key(&b).unwrap(), (b"ab\0c".to_vec(), 7, l.as_bytes()));
-        assert_eq!(split_key(&a).unwrap(), (b"ab".to_vec(), 7, l.as_bytes()));
+        let split = |k: &[u8]| {
+            let (v, d, rest) = split_key(k).unwrap();
+            (v.into_owned(), d, rest.to_vec())
+        };
+        assert_eq!(split(&b), (b"ab\0c".to_vec(), 7, l.as_bytes().to_vec()));
+        assert_eq!(split(&a), (b"ab".to_vec(), 7, l.as_bytes().to_vec()));
+        for v in [&b"\0ab"[..], b"ab\0", b"\0", b"\0\0x\0", b""] {
+            assert_eq!(split(&key(v, 7)), (v.to_vec(), 7, l.as_bytes().to_vec()));
+        }
+        // A value without a zero byte is not copied.
+        assert!(matches!(split_key(&a).unwrap().0, Cow::Borrowed(b"ab")));
         // Document IDs sort like numbers.
         let docs = [0, 1, 255, 256, 70_000, u64::MAX];
         let keys: Vec<_> = docs.iter().map(|&d| key(b"ab", d)).collect();
@@ -940,6 +1108,169 @@ mod tests {
         assert_eq!(d(Test::ExactEq(&long), l, TRUNCATED, b""), None);
         assert_eq!(d(Test::ExactPrefix("aaa"), l, TRUNCATED, b""), Some(true));
         assert_eq!(d(Test::ExactPrefix(&query), l, TRUNCATED, b""), Some(false));
+    }
+
+    fn is_wrapper(doc: &StoredDocument, node: NodeKey) -> bool {
+        if doc.kind(node) != NodeKind::Element {
+            return false;
+        }
+        let mut has_element = false;
+        let mut child = doc.first_child(node);
+        while let Some(c) = child {
+            match doc.kind(c) {
+                NodeKind::Element => has_element = true,
+                NodeKind::Text => {
+                    let text = doc.string_value(c);
+                    if !text
+                        .bytes()
+                        .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+                    {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+            child = doc.next_sibling(c);
+        }
+        has_element
+    }
+
+    /// [`entries_of`] node by node, through the document's navigation:
+    /// what the one pass must give.
+    async fn entries_node_by_node(
+        paths: &PathIndex<urdr_sim::SimFs>,
+        doc: &StoredDocument,
+    ) -> Vec<(Vec<u8>, OrdPath, Vec<u8>)> {
+        let mut nodes = Vec::new();
+        for (path, label) in paths.postings_of(doc).await.unwrap() {
+            let node = doc.find(&label).unwrap();
+            if is_wrapper(doc, node) {
+                nodes.push((marker_head(path, doc.doc_id()), label, Vec::new()));
+            } else {
+                let value = doc.string_value(node);
+                nodes.push(value_entry(path, doc.doc_id(), label, &value));
+            }
+        }
+        nodes.sort();
+        nodes
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../testdata/fixtures")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    /// Stores `docs` and checks that [`entries_of`] gives each the
+    /// entries [`entries_node_by_node`] does, grouped the same way.
+    fn check_entries(docs: &[Vec<u8>]) {
+        let sim = urdr_sim::Sim::new(3);
+        let fs = sim.fs();
+        let config = urdr_txn::DbConfig {
+            buffer: urdr_bufmgr::BufferConfig {
+                capacity: 256,
+                max_pages: 1 << 16,
+            },
+            wal: urdr_wal::WalConfig {
+                segment_size: 4 * 1024 * 1024,
+            },
+        };
+        sim.handle()
+            .block_on(async {
+                let path = std::path::Path::new("/db");
+                let db = Database::create(&fs, path, *b"value-one-pass!!", config)
+                    .await
+                    .unwrap();
+                let store = urdr_nodestore::NodeStore::open(&db).await.unwrap();
+                let paths = PathIndex::open(&db).await.unwrap();
+                let txn = db.begin().await.unwrap();
+                for (i, x) in docs.iter().enumerate() {
+                    store.store_xml(&txn, i as u64 + 1, x).await.unwrap();
+                }
+                txn.commit().await.unwrap();
+                let snap = db.snapshot();
+                for i in 1..=docs.len() as u64 {
+                    let doc = store.read(&snap, i).await.unwrap().unwrap();
+                    let want = entries_node_by_node(&paths, &doc).await;
+                    assert!(!want.is_empty());
+                    // The same nodes, grouped into lists: compare the
+                    // labels and bytes each key's list holds.
+                    let got = entries_of(&paths, &doc).await.unwrap();
+                    let mut flat = Vec::new();
+                    for (key, list) in &got {
+                        let marker = key[4] == WRAPPER_MARKER;
+                        let (head, first) = if marker {
+                            let (_, rest) = take_doc(&key[5..]).unwrap();
+                            (key[..key.len() - rest.len()].to_vec(), rest)
+                        } else {
+                            let (_, _, rest) = split_key(key).unwrap();
+                            (key[..key.len() - rest.len()].to_vec(), rest)
+                        };
+                        for (label, flags, exact) in nodes_of(first, list, marker).unwrap() {
+                            let mut entry = Vec::new();
+                            if !marker {
+                                entry.push(flags);
+                                if flags & HAS_EXACT != 0 {
+                                    put_varint(exact.len(), &mut entry);
+                                    entry.extend_from_slice(exact);
+                                }
+                            }
+                            flat.push((head.clone(), label, entry));
+                        }
+                    }
+                    assert_eq!(flat, want, "document {i}");
+                }
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn one_pass_gives_the_entries_of_each_node() {
+        let mixed = "<r a='Á' b=''>  <w>\n <x>Vše</x> <!-- c --> <y z='1'/>\n</w>\
+            <m>a<i>b</i>c<![CDATA[ d ]]></m><e/><t> </t><n><o>x</o>y</n>\
+            <deep><d1><d2><d3>Hluboko</d3></d2> </d1></deep></r>";
+        check_entries(&[
+            fixture("haller1_0001-0017.xml"),
+            fixture("Sermo_de_die_iudicii.xml"),
+            mixed.as_bytes().to_vec(),
+        ]);
+    }
+
+    /// Small documents of nested elements, text and attributes.
+    fn xml() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        let leaf = prop_oneof![
+            "[a-zé \n]{0,4}".prop_map(|t| t),
+            Just("<e/>".to_owned()),
+            "[a-zÁ ]{0,3}".prop_map(|v| format!("<a v='{v}'/>")),
+        ];
+        leaf.prop_recursive(4, 40, 4, |inner| {
+            (
+                prop::sample::select(vec!["a", "b", "c"]),
+                proptest::option::of("[a-z ]{0,3}"),
+                prop::collection::vec(inner, 0..4),
+            )
+                .prop_map(|(name, attr, kids)| {
+                    let attr = attr.map_or(String::new(), |v| format!(" k='{v}'"));
+                    format!("<{name}{attr}>{}</{name}>", kids.concat())
+                })
+        })
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(16))]
+
+        #[test]
+        fn one_pass_agrees_on_any_tree(
+            docs in proptest::collection::vec(xml(), 1..24)
+        ) {
+            let docs: Vec<Vec<u8>> =
+                docs.iter().map(|d| format!("<r>{d}</r>").into_bytes()).collect();
+            check_entries(&docs);
+        }
     }
 
     #[test]

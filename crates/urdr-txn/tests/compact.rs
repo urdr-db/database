@@ -107,7 +107,11 @@ fn compaction_keeps_newest_records_in_fewer_pages() {
         let db = Database::create(&fs, Path::new(DIR), ID, config())
             .await
             .unwrap();
-        fill(&db, &h, 120).await;
+        // `raw` gets one of 300 keys a round: 120 rounds leave about 99
+        // distinct ones, so whether there were more than 100 depended on
+        // how the simulated disk drew its random numbers. 160 leave about
+        // 123.
+        fill(&db, &h, 160).await;
         let want = contents(&db).await;
         assert!(want["a"].len() > 100 && want["raw"].len() > 100);
         let old = db.snapshot();

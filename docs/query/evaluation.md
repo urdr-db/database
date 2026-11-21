@@ -184,8 +184,22 @@ hits by those values itself, in the `order by` collation, and reads only
 the first `N` (`crates/urdr-engine/src/topn.rs`). Ties are broken by
 document path and document order, which is the order the evaluator
 receives the hits in; its sort is stable, so it then gives the same
-first `N` it would have given from all of them. Only this exact shape
-counts: one `for` over a scan filtered by exactly the comparison the
+first `N` it would have given from all of them. The engine keeps the
+first `N` so far as it goes through the hits. They come from the index
+in the order of their folded values, which is close to the query's
+order, so taken in that direction (backwards for `descending`) most
+hits are out after one comparison with the last of those `N`: about one
+collation comparison per hit, where selecting from all of them took two
+or three. A prefix with 26,000 hits spent a fifth of its time there. In
+an ascending order the hits are kept as the index hands them over
+(`ValueIndex::eq_each`, `starts_with_each`), with their values borrowed
+from the index entries, so only the values of hits that go in are
+copied: making and freeing one string per hit took a quarter of that
+prefix's time. In a `descending` order most hits would go in and be
+pushed out again, so those are collected and taken backwards. When a
+hit turns out to be one the index cannot order (a long value, a wrapper
+element), the engine reads every hit again and reads them all. Only this
+exact shape counts: one `for` over a scan filtered by exactly the comparison the
 value key came from, one `order by` on `string($x)` or `$x`, `return
 $x`, and `[position() le N]` or `[position() lt N]` with an integer
 literal. Anything else reads every hit as before.

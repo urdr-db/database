@@ -37,5 +37,5 @@ the code, it says so in the pull request instead of guessing.
 
 Last synced with `main` at commit:
 
-<!-- guide-sync: 7a119b9 -->
-`7a119b9` (20 Nov 2026)
+<!-- guide-sync: 4a4cd5f -->
+`4a4cd5f` (21 Nov 2026)

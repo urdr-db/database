@@ -424,43 +424,152 @@ pub(crate) fn join(db: &str, path: &str) -> String {
     }
 }
 
-/// The hits a top-N query can use ([`crate::topn`]): when every
-/// hit is certain and its whole value is known, the first `top.n` in the
-/// query's order, ties in document order (by document path, then
-/// label, the order the evaluator gets them in); otherwise all of them.
+/// The first `top.n` hits of a top-N query ([`crate::topn`]) in its
+/// order, ties in document order (by document path, then label, the order
+/// the evaluator gets them in), kept as the hits are offered: each new hit
+/// is compared with the last of those kept, and its value is copied only
+/// if it goes in. The order is total, so the hits kept are the same
+/// whatever order they come in.
+struct Top<'a> {
+    top: &'a crate::topn::TopN,
+    collation: urdr_collation::Collation,
+    by_id: &'a HashMap<u64, &'a String>,
+    best: Vec<(urdr_index::ValueHit, String)>,
+    /// A hit was not certain, had no whole value or no known document:
+    /// the query must get every hit, so none are kept.
+    every: bool,
+}
+
+impl<'a> Top<'a> {
+    /// `None` when the query's collation is not one Urdr knows.
+    fn new(top: &'a crate::topn::TopN, by_id: &'a HashMap<u64, &'a String>) -> Option<Self> {
+        Some(Self {
+            collation: top.collation()?,
+            top,
+            by_id,
+            best: Vec::with_capacity(top.n.saturating_add(1).min(1024)),
+            every: false,
+        })
+    }
+
+    fn order(
+        &self,
+        (a, va): (&urdr_index::ValueHit, &str),
+        (b, vb): (&urdr_index::ValueHit, &str),
+    ) -> std::cmp::Ordering {
+        self.top
+            .compare(&self.collation, va, vb)
+            .then_with(|| {
+                self.by_id
+                    .get(&a.posting.doc)
+                    .cmp(&self.by_id.get(&b.posting.doc))
+            })
+            .then_with(|| a.posting.label.cmp(&b.posting.label))
+    }
+
+    /// Whether a hit can be ordered here: it is certain, with its whole
+    /// value, in a known document.
+    fn takes(&self, hit: &urdr_index::ValueHit, value: Option<&str>) -> bool {
+        hit.certain && value.is_some() && self.by_id.contains_key(&hit.posting.doc)
+    }
+
+    fn offer(&mut self, hit: urdr_index::ValueHit, value: Option<&str>) {
+        if self.every {
+            return;
+        }
+        let Some(value) = value.filter(|_| self.takes(&hit, value)) else {
+            self.every = true;
+            self.best = Vec::new();
+            return;
+        };
+        let less = std::cmp::Ordering::Less;
+        if self.best.len() >= self.top.n
+            && self
+                .best
+                .last()
+                .is_none_or(|(l, lv)| self.order((&hit, value), (l, lv)) != less)
+        {
+            return;
+        }
+        let at = self
+            .best
+            .partition_point(|(b, bv)| self.order((b, bv), (&hit, value)) == less);
+        self.best.insert(at, (hit, value.to_owned()));
+        self.best.truncate(self.top.n);
+    }
+
+    /// The hits kept, in the query's order, or `None` when the query must
+    /// get every hit instead.
+    fn finish(self) -> Option<Vec<(urdr_index::ValueHit, String)>> {
+        (!self.every).then_some(self.best)
+    }
+}
+
+/// The hits a top-N query can use, from all of them: when every hit is
+/// certain and its whole value is known, the first `top.n` in the query's
+/// order ([`Top`]); otherwise all of them.
 fn keep_top(
-    mut found: Vec<(urdr_index::ValueHit, Option<String>)>,
+    found: Vec<(urdr_index::ValueHit, Option<String>)>,
     top: &crate::topn::TopN,
     by_id: &HashMap<u64, &String>,
 ) -> Vec<(urdr_index::ValueHit, Option<String>)> {
     if found.len() <= top.n {
         return found;
     }
-    let Some(collation) = top.collation() else {
+    let Some(mut keep) = Top::new(top, by_id) else {
         return found;
     };
-    if !found
-        .iter()
-        .all(|(h, v)| h.certain && v.is_some() && by_id.contains_key(&h.posting.doc))
-    {
+    if !found.iter().all(|(h, v)| keep.takes(h, v.as_deref())) {
         return found;
     }
-    // A total order (ties broken by document path and label), so the
-    // first `n` are the same however they are found.
-    let order = |(a, va): &(urdr_index::ValueHit, Option<String>),
-                 (b, vb): &(urdr_index::ValueHit, Option<String>)| {
-        let (va, vb) = (va.as_deref().unwrap_or(""), vb.as_deref().unwrap_or(""));
-        top.compare(&collation, va, vb)
-            .then_with(|| by_id.get(&a.posting.doc).cmp(&by_id.get(&b.posting.doc)))
-            .then_with(|| a.posting.label.cmp(&b.posting.label))
+    // The hits come in the order of their folded values, which is close
+    // to the query's order, so taken in that direction (backwards for a
+    // descending order) most of them are out after one comparison.
+    if top.descending {
+        for (h, v) in found.into_iter().rev() {
+            keep.offer(h, v.as_deref());
+        }
+    } else {
+        for (h, v) in found {
+            keep.offer(h, v.as_deref());
+        }
+    }
+    keep.finish()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(h, v)| (h, Some(v)))
+        .collect()
+}
+
+/// Hands the hits of value lookup `v` to `f`, with their values borrowed
+/// ([`urdr_index::ValueIndex::eq_each`]).
+async fn value_hits(
+    catalog: &urdr_catalog::Catalog<urdr_io::PoolFs>,
+    snapshot: &urdr_txn::Snapshot,
+    paths: &[urdr_index::PathId],
+    v: &ValueLookup,
+    only: Option<u64>,
+    f: impl FnMut(urdr_index::ValueHit, Option<&str>),
+) -> Result<(), EngineError> {
+    let form = if v.folded {
+        KeyForm::Folded
+    } else {
+        KeyForm::Exact
     };
-    if top.n == 0 {
-        found.clear();
-        return found;
+    let index = catalog.values();
+    match v.test {
+        ValueTest::Equal => {
+            index
+                .eq_each(snapshot, paths, &v.value, form, only, f)
+                .await
+        }
+        ValueTest::StartsWith => {
+            index
+                .starts_with_each(snapshot, paths, &v.value, form, only, f)
+                .await
+        }
     }
-    found.select_nth_unstable_by(top.n - 1, order);
-    found.truncate(top.n);
-    found
+    .map_err(|e| crate::resources::storage_error(format!("value index: {e}")))
 }
 
 /// A document of a collection, as the catalog lists it.
@@ -661,36 +770,49 @@ pub(crate) async fn read(
         let mut hits: BTreeMap<u64, BTreeSet<OrdPath>> = BTreeMap::new();
         match scan.value.as_ref().filter(|_| value_ok) {
             Some(v) => {
-                let form = if v.folded {
-                    KeyForm::Folded
-                } else {
-                    KeyForm::Exact
-                };
                 let paths = catalog.paths().match_paths(&v.steps);
-                let found = match v.test {
-                    ValueTest::Equal => {
-                        catalog
-                            .values()
-                            .eq_valued(&snapshot, &paths, &v.value, form, only)
-                            .await
-                    }
-                    ValueTest::StartsWith => {
-                        catalog
-                            .values()
-                            .starts_with_valued(&snapshot, &paths, &v.value, form, only)
-                            .await
-                    }
+                let top = scan.top.as_ref().filter(|_| !v.up);
+                // In an ascending order, the first hits are kept as the
+                // index hands them over, and only their values copied. The
+                // hits come in ascending folded order, close to the
+                // query's, so most are out after one comparison. In a
+                // descending order most would go in and be pushed out
+                // again, so those hits are collected and taken backwards.
+                let mut kept = None;
+                if let Some(mut keep) = top
+                    .filter(|t| !t.descending)
+                    .and_then(|t| Top::new(t, &by_id))
+                {
+                    value_hits(catalog, &snapshot, &paths, v, only, |h, value| {
+                        if ids.contains(&h.posting.doc) {
+                            keep.offer(h, value);
+                        }
+                    })
+                    .await?;
+                    kept = keep.finish();
                 }
-                .map_err(|e| storage_error(format!("value index: {e}")))?;
-                let found: Vec<_> = found
-                    .into_iter()
-                    .filter(|(h, _)| ids.contains(&h.posting.doc))
-                    .collect();
-                let found = match scan.top.as_ref().filter(|_| !v.up) {
-                    Some(top) => keep_top(found, top, &by_id),
-                    None => found,
+                let found: Vec<urdr_index::ValueHit> = match kept {
+                    Some(best) => best.into_iter().map(|(h, _)| h).collect(),
+                    // No top N, or a hit it cannot order (a long value,
+                    // a wrapper element): every hit, read again.
+                    None => {
+                        let mut found = Vec::new();
+                        value_hits(catalog, &snapshot, &paths, v, only, |h, value| {
+                            if ids.contains(&h.posting.doc) {
+                                found.push((h, value.filter(|_| top.is_some()).map(str::to_owned)));
+                            }
+                        })
+                        .await?;
+                        match top {
+                            Some(top) => keep_top(found, top, &by_id),
+                            None => found,
+                        }
+                        .into_iter()
+                        .map(|(h, _)| h)
+                        .collect()
+                    }
                 };
-                for (h, _) in found {
+                for h in found {
                     let label = if v.up {
                         match h.posting.label.parent() {
                             Some(p) => p,
@@ -1212,5 +1334,80 @@ impl IndexResults for Prefetched {
                 urdr_xq_plan::Span::default(),
             )),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+    use super::*;
+    use urdr_index::{Posting, ValueHit};
+
+    type Hit = (ValueHit, Option<String>);
+
+    /// `keep_top` gives the first `n` of sorting every hit, whichever order
+    /// the hits come in: the index's folded order, its reverse, or none.
+    #[test]
+    fn keep_top_gives_the_first_of_the_whole_order() {
+        let words = [
+            "cedr", "Cesta", "cesta", "čáp", "čočka", "chata", "cibule", "hrad", "ceník", "Čech",
+            "cín", "chléb", "řeka", "reka", "Řím", "rak", "zebra", "žába", "Žába",
+        ];
+        let paths: Vec<String> = (0..4).map(|i| format!("dict/w{i}.xml")).collect();
+        let by_id: HashMap<u64, &String> =
+            paths.iter().zip(10u64..).map(|(p, id)| (id, p)).collect();
+        let collations = [
+            None,
+            Some("http://www.w3.org/2013/collation/UCA?lang=cs".to_owned()),
+            Some("urn:urdr:collation:fold".to_owned()),
+        ];
+        let mut seed = 7u64;
+        let mut next = |m: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(seed >> 33).unwrap() % m
+        };
+        for round in 0..600 {
+            let len = next(60);
+            let mut found: Vec<Hit> = (0..len)
+                .map(|i| {
+                    let label = OrdPath::from_ordinals(&[1, 2 * i64::try_from(i).unwrap() + 1]);
+                    let doc = 10 + u64::try_from(next(4)).unwrap();
+                    let hit = ValueHit {
+                        posting: Posting { doc, label },
+                        certain: true,
+                    };
+                    (hit, Some(words[next(words.len())].to_owned()))
+                })
+                .collect();
+            match round % 3 {
+                0 => found.sort_by_key(|(_, v)| urdr_collation::fold(v.as_deref().unwrap())),
+                1 => found.sort_by_key(|(_, v)| {
+                    std::cmp::Reverse(urdr_collation::fold(v.as_deref().unwrap()))
+                }),
+                _ => {}
+            }
+            let top = crate::topn::TopN {
+                n: next(15),
+                collation: collations[next(collations.len())].clone(),
+                descending: next(2) == 1,
+            };
+            let collation = top.collation().unwrap();
+            let mut want = found.clone();
+            if want.len() > top.n {
+                want.sort_by(|(a, va), (b, vb)| {
+                    top.compare(&collation, va.as_deref().unwrap(), vb.as_deref().unwrap())
+                        .then_with(|| by_id[&a.posting.doc].cmp(by_id[&b.posting.doc]))
+                        .then_with(|| a.posting.label.cmp(&b.posting.label))
+                });
+                want.truncate(top.n);
+            }
+            assert_eq!(
+                keep_top(found, &top, &by_id),
+                want,
+                "round {round}: {top:?}"
+            );
+        }
     }
 }

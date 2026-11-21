@@ -103,7 +103,16 @@ two writes of different versions could reach the disk in either order.
 
 `flush_all` writes every dirty page and then syncs the backend. A
 checkpoint calls it between noting the redo LSN and logging the checkpoint
-record.
+record. It writes neighbouring dirty pages together, as many in one write
+as the backend takes (`StorageBackend::max_pages_per_write`: 32 for the
+page store, 1 by default), and keeps up to 8 such writes in flight at
+once. Writing one page at a time waited out the disk's latency, and the
+thread's wake-up after it, for every page: compacting the 100 MB
+dictionary spent 2.6 of its 4 seconds writing the copy's 25,000 pages
+back, at 80 MB/s, where this disk takes 600 MB/s in 256 KiB writes. Each
+run is checked right before its write starts, so a page changed, evicted
+or freed since it was copied is left out (it stays dirty) and splits the
+run. The log is flushed once per run, to the highest LSN in it.
 
 ## Tests
 
@@ -114,6 +123,9 @@ record.
     freeing, latch counting, and a full pool of latched pages;
   - the write-ahead rule, with a backend that fails if a page is written
     before its LSN was flushed, and with the real WAL and page store;
+  - runs: with a backend that takes four pages a write, a flush of 20
+    neighbouring pages with one freed in the middle writes the other 19 in
+    six writes, after the log, and a second flush writes nothing;
   - a simulation suite: three tasks allocate, change, read and free pages
     and read shared pages, over a page store on the simulated disk, with
     caches of 8, 16 and 64 pages and one that holds every page. Each read

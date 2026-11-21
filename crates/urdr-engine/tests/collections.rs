@@ -579,3 +579,91 @@ fn top_n_lookups_give_the_first_hits_of_the_whole_order() {
         "2"
     );
 }
+
+#[test]
+fn top_n_lookups_over_hits_the_index_cannot_order() {
+    // A value longer than the index keeps has no whole value there, and a
+    // wrapper element's hits are candidates to re-check: a top-N lookup
+    // that meets either must still give the first N of the whole order.
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    let long = format!("ce{}", "x".repeat(300));
+    let words = [
+        vec!["čočka", "cedr", long.as_str(), "chata", "cibule"],
+        vec!["cesta", "čáp", "celek", "cedr", "hrad"],
+    ];
+    for (i, ws) in words.iter().enumerate() {
+        let lemmas: String = ws
+            .iter()
+            .map(|w| format!("<entry><lemma>{w}</lemma></entry>"))
+            .collect();
+        a.store_document(
+            "dict",
+            &format!("dict/w{i}.xml"),
+            StoreMode::Create,
+            format!("<dict>{lemmas}</dict>").into_bytes(),
+        )
+        .unwrap();
+    }
+    let fold = "'urn:urdr:collation:fold'";
+    let cs = "'http://www.w3.org/2013/collation/UCA?lang=cs'";
+    let show = "concat(substring(string($l), 1, 8), '@', string((root($l)//lemma)[1]), '#', \
+                count($l/preceding::lemma))";
+    for (step, prefix, order, n) in [
+        ("lemma", "ce", format!("collation {cs}"), 2),
+        ("lemma", "ce", format!("collation {cs}"), 3),
+        ("lemma", "c", format!("collation {cs}"), 4),
+        ("lemma", "ce", "descending".to_owned(), 2),
+        ("entry", "ce", format!("collation {cs}"), 2),
+        ("entry", "c", String::new(), 3),
+    ] {
+        let hits = format!("collection('dict/dict')//{step}[starts-with(., '{prefix}', {fold})]");
+        let top = format!(
+            "for $l in (for $l in {hits} order by string($l) {order} return $l)[position() le {n}] \
+             return {show}"
+        );
+        let all = format!(
+            "for $l in subsequence((for $l in {hits} order by string($l) {order} return $l), 1, {n}) \
+             return {show}"
+        );
+        let got = run(&a, &top).unwrap();
+        assert_eq!(got, run(&a, &all).unwrap(), "{step} {prefix} {order} {n}");
+        assert_eq!(got.len(), n, "{step} {prefix} {order} {n}: {got:?}");
+    }
+    // The long lemma is among the first in Czech order.
+    let q = format!(
+        "(for $l in collection('dict/dict')//lemma[starts-with(., 'ce', {fold})] \
+         order by string($l) collation {cs} return string-length($l))[position() le 3]"
+    );
+    assert_eq!(run(&a, &q).unwrap(), ["4", "4", "5"].map(String::from));
+}
+
+#[test]
+fn top_n_exact_matches_keep_ties_in_document_order() {
+    // Every `cesta` is equal under the fold, in the setup's documents and
+    // these: the first N are the first in document order, across
+    // documents, as sorting them all gives.
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    for (i, ws) in [["CESTA", "cesta"], ["Cesta", "cesta"]].iter().enumerate() {
+        let lemmas: String = ws
+            .iter()
+            .map(|w| format!("<entry><lemma>{w}</lemma></entry>"))
+            .collect();
+        a.store_document(
+            "dict",
+            &format!("dict/w{i}.xml"),
+            StoreMode::Create,
+            format!("<dict>{lemmas}</dict>").into_bytes(),
+        )
+        .unwrap();
+    }
+    let sorted = "for $l in collection('dict/dict')//lemma[. = 'cesta'] order by $l return $l";
+    let fold = "declare default collation 'urn:urdr:collation:fold';";
+    let all = run(&a, &format!("{fold} ({sorted}) ! string(.)")).unwrap();
+    assert_eq!(all.len(), 5, "{all:?}");
+    for n in 1..=6 {
+        let top = format!("{fold} ({sorted})[position() le {n}] ! string(.)");
+        assert_eq!(run(&a, &top).unwrap(), all[..n.min(5)], "{n}");
+    }
+}

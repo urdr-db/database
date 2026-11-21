@@ -34,6 +34,17 @@ still covers the key (its fences) and sits at the expected level. If not,
 it starts again from the root. A walk that restarts 10,000 times reports
 an error rather than spin forever.
 
+A scan (`BTree::scan`, `scan_range` with an end key, `scan_owned`) copies
+entries out of a leaf before handing them on, since an optimistic read may
+run again. It copies at most up to the end key, and in batches: 16 entries
+at first, twice as many each time the same scan needs more. A leaf of
+small entries holds hundreds, and a lookup such as a document's chunk
+directory needs about ten, so copying the whole rest of the leaf cost more
+than the lookup itself. After a batch the scan reads the same leaf again
+from the next key, or walks down from the root if the leaf changed.
+`scan_owned` hands on the copies themselves, so `VTree::range` keeps them
+without copying each key and value twice more.
+
 ## Changing the tree without waiting under a latch
 
 The async rule says no latch may be held across an `.await`. A put walks
@@ -168,9 +179,12 @@ still allocated. Nothing may use either tree meanwhile: `urdr-txn`'s
 
 - **Simulation:** three tasks put, delete, get and scan keys that
   interleave in the same leaves, with caches of 8 and 64 pages and one that
-  holds the whole tree. Each task's keys must match its own sorted map at
+  holds the whole tree. Half the scans stop at an end key. Each task's keys must match its own sorted map at
   every step; the tree must survive a checkpoint and a reopen. The
   simulator fails a run if a task awaits while it holds a latch.
+- **Scans:** over leaves of hundreds of small entries, scans from six
+  starts to five ends, stopped after 1 to 10,000 entries (around every
+  batch boundary), give exactly the entries of a sorted map.
 - **Depth:** 20,000 keys build a three-level tree; deleting 90% of them
   frees leaves and keeps the rest.
 - **Fill:** keys arriving in order in 16 places at once take less than 1.3

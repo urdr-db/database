@@ -58,6 +58,11 @@ use crate::manager::{BufferManager, PageWrite};
 /// damaged, or a task changes it faster than another can read it.
 const MAX_RESTARTS: u32 = 10_000;
 
+/// Entries a scan copies out of a leaf at first; each further batch of
+/// the same scan is twice as big. A leaf of small entries holds hundreds,
+/// and a lookup often needs only a few of them.
+pub const FIRST_BATCH: usize = 16;
+
 /// Marks a page that was unlinked from its tree; no walk accepts it.
 const DEAD_LEVEL: u8 = 0xff;
 
@@ -607,60 +612,133 @@ impl BTree {
         &self,
         t: &Trees<B, F>,
         from: &[u8],
+        f: impl FnMut(&[u8], &[u8]) -> bool,
+    ) -> Result<()> {
+        self.scan_range(t, from, None, f).await
+    }
+
+    /// Calls `f` on every entry with a key at or after `from` and before
+    /// `to` (to the end when `to` is `None`), in key order, until it
+    /// returns `false`.
+    ///
+    /// Entries are copied out of a leaf before `f` sees them, since a leaf
+    /// is read optimistically and may be read again. They are copied in
+    /// batches that start at [`FIRST_BATCH`] entries and double, and never
+    /// past `to`, so a scan that stops early copies little beyond where it
+    /// stopped.
+    pub async fn scan_range<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        from: &[u8],
+        to: Option<&[u8]>,
         mut f: impl FnMut(&[u8], &[u8]) -> bool,
     ) -> Result<()> {
-        // Entries of one leaf, its upper fence and its right sibling.
-        type Batch = (Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>, Option<PageId>);
-        let collect = |n: &NodeRef<'_>, cursor: &[u8]| -> Batch {
-            let start = match n.search(cursor) {
+        self.scan_owned(t, from, to, |k, v| f(&k, &v)).await
+    }
+
+    /// [`scan_range`](Self::scan_range), handing `f` each key and value
+    /// as its own copy, for a caller that keeps them.
+    pub async fn scan_owned<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        from: &[u8],
+        to: Option<&[u8]>,
+        mut f: impl FnMut(Vec<u8>, Vec<u8>) -> bool,
+    ) -> Result<()> {
+        // Where a batch of one leaf's entries ends.
+        enum End {
+            /// At `to`: the scan is over.
+            To,
+            /// At `max` entries: the leaf has more.
+            Batch,
+            /// At the end of the leaf, with its upper fence and its right
+            /// sibling.
+            Leaf(Vec<u8>, Option<PageId>),
+        }
+        let collect = |n: &NodeRef<'_>, cursor: &[u8], max: usize| {
+            let mut i = match n.search(cursor) {
                 Ok(i) | Err(i) => i,
             };
-            let entries = (start..n.len())
-                .map(|i| (n.key(i), n.value(i).to_vec()))
-                .collect();
-            (entries, n.upper().to_vec(), n.link())
+            let mut entries: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+            loop {
+                if i >= n.len() {
+                    return (entries, End::Leaf(n.upper().to_vec(), n.link()));
+                }
+                if entries.len() >= max {
+                    return (entries, End::Batch);
+                }
+                let key = n.key(i);
+                if to.is_some_and(|to| key.as_slice() >= to) {
+                    return (entries, End::To);
+                }
+                entries.push((key, n.value(i).to_vec()));
+                i += 1;
+            }
         };
         let mut cursor = from.to_vec();
         let mut next: Option<PageId> = None;
+        let mut max = FIRST_BATCH;
         loop {
-            // Follow the right sibling if it still continues where the last
-            // leaf ended; otherwise walk down from the root.
-            let mut batch: Option<Batch> = None;
+            // Follow the right sibling (or read the same leaf again) if it
+            // still continues where the last batch ended; otherwise walk
+            // down from the root.
+            let mut batch = None;
+            let mut leaf = None;
             if let Some(id) = next {
                 let r =
                     t.bm.read(id, |b| {
                         NodeRef::from_bytes(b)
                             .ok()
                             .filter(|n| n.level() == 0 && n.covers(&cursor))
-                            .map(|n| collect(&n, &cursor))
+                            .map(|n| collect(&n, &cursor, max))
                     })
                     .await;
                 match r {
-                    Ok(b) => batch = b,
+                    Ok(b) => {
+                        batch = b;
+                        leaf = Some(id);
+                    }
                     Err(e) if is_stale(&e) => {}
                     Err(e) => return Err(e),
                 }
             }
-            let (entries, upper, link) = match batch {
+            let (entries, end) = match batch {
                 Some(b) => b,
                 None => {
-                    self.walk(t, &cursor, 0, |n| collect(n, &cursor))
-                        .await?
-                        .value
+                    let found = self
+                        .walk(t, &cursor, 0, |n| collect(n, &cursor, max))
+                        .await?;
+                    leaf = found.path.last().copied();
+                    found.value
                 }
             };
-            for (k, v) in &entries {
+            if let (End::Batch, Some((last, _))) = (&end, entries.last()) {
+                // The smallest key after the last one copied, in the same
+                // leaf unless it changes meanwhile.
+                cursor.clone_from(last);
+                cursor.push(0);
+            }
+            for (k, v) in entries {
                 if !f(k, v) {
                     return Ok(());
                 }
             }
-            if upper.is_empty() {
-                return Ok(());
+            match end {
+                End::To => return Ok(()),
+                End::Batch => {
+                    next = leaf;
+                    max = max.saturating_mul(2);
+                }
+                End::Leaf(upper, link) => {
+                    if upper.is_empty() {
+                        return Ok(());
+                    }
+                    // The smallest key above the upper fence.
+                    cursor = upper;
+                    cursor.push(0);
+                    next = link;
+                }
             }
-            // The smallest key above the upper fence.
-            cursor = upper;
-            cursor.push(0);
-            next = link;
         }
     }
 

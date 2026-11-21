@@ -261,6 +261,121 @@ impl StorageBackend for Checked {
     }
 }
 
+/// A backend that writes runs of up to four pages, recording each write.
+struct Runs {
+    inner: MemBackend,
+    flushed: Rc<Cell<u64>>,
+    writes: RefCell<Vec<(u64, usize)>>,
+}
+
+impl Runs {
+    fn check(&self, id: u64, buf: &PageBuf) {
+        assert!(
+            buf.raw_lsn().0 <= self.flushed.get(),
+            "page {id} written with LSN {} before the log was flushed past {}",
+            buf.raw_lsn().0,
+            self.flushed.get()
+        );
+    }
+}
+
+impl StorageBackend for Runs {
+    async fn read_page(&self, id: PageId, buf: &mut PageBuf) -> Result<PageHeader> {
+        self.inner.read_page(id, buf).await
+    }
+    async fn write_page(&self, id: PageId, buf: &mut PageBuf) -> Result<()> {
+        self.check(id.0, buf);
+        self.writes.borrow_mut().push((id.0, 1));
+        self.inner.write_page(id, buf).await
+    }
+    fn max_pages_per_write(&self) -> usize {
+        4
+    }
+    async fn write_pages(&self, first: PageId, bufs: &mut [PageBuf]) -> Result<()> {
+        assert!(bufs.len() <= 4, "{} pages in one write", bufs.len());
+        self.writes.borrow_mut().push((first.0, bufs.len()));
+        for (id, buf) in (first.0..).zip(bufs.iter_mut()) {
+            self.check(id, buf);
+            self.inner.write_page(PageId(id), buf).await?;
+        }
+        Ok(())
+    }
+    async fn allocate_page(&self) -> Result<PageId> {
+        self.inner.allocate_page().await
+    }
+    async fn free_page(&self, id: PageId) -> Result<()> {
+        self.inner.free_page(id).await
+    }
+    async fn sync(&self) -> Result<()> {
+        self.inner.sync().await
+    }
+    fn page_count(&self) -> u64 {
+        self.inner.page_count()
+    }
+}
+
+/// A flush writes neighbouring dirty pages together, as many at once as
+/// the backend takes, after flushing the log past them; a freed page
+/// splits a run, and clean pages are not written.
+#[test]
+fn flush_writes_runs_of_neighbouring_pages() {
+    block_on(async {
+        let flushed = Rc::new(Cell::new(0));
+        let bm = BufferManager::new(
+            Runs {
+                inner: MemBackend::new(),
+                flushed: Rc::clone(&flushed),
+                writes: RefCell::new(Vec::new()),
+            },
+            CountingLog {
+                flushed: Rc::clone(&flushed),
+                calls: Cell::new(0),
+            },
+            BufferConfig {
+                capacity: 64,
+                max_pages: 1024,
+            },
+        )
+        .unwrap();
+        let mut ids = Vec::new();
+        for v in 0..20u64 {
+            let mut p = bm.allocate().await.unwrap();
+            let id = p.id();
+            fill(p.bytes_mut(), id, v);
+            p.set_lsn(Lsn(100 + v));
+            ids.push(id);
+        }
+        assert!(ids.windows(2).all(|w| w[1].0 == w[0].0 + 1), "{ids:?}");
+        bm.free(ids[9]).await.unwrap();
+        bm.flush_all().await.unwrap();
+        let writes = bm.backend().writes.borrow().clone();
+        // Pages 0-8 and 10-19 in runs of at most four: three writes each.
+        let mut written: Vec<u64> = writes
+            .iter()
+            .flat_map(|&(first, n)| first..first + n as u64)
+            .collect();
+        written.sort_unstable();
+        let want: Vec<u64> = ids
+            .iter()
+            .map(|id| id.0)
+            .filter(|&id| id != ids[9].0)
+            .collect();
+        assert_eq!(written, want);
+        assert_eq!(writes.len(), 6, "{writes:?}");
+        for (v, &id) in (0u64..).zip(&ids) {
+            if id == ids[9] {
+                continue;
+            }
+            let mut buf = PageBuf::zeroed();
+            bm.backend().inner.read_page(id, &mut buf).await.unwrap();
+            assert!(holds(buf.as_bytes(), id, v), "{id}");
+        }
+        // Everything is clean now: a second flush writes nothing.
+        bm.flush_all().await.unwrap();
+        assert_eq!(bm.backend().writes.borrow().len(), 6);
+    });
+}
+
 struct CountingLog {
     flushed: Rc<Cell<u64>>,
     calls: Cell<u32>,

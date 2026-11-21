@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, poll_fn};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Poll, Waker};
@@ -26,6 +27,9 @@ const LOADING: u64 = 252;
 const LOCKED: u64 = 253;
 /// Unlocked, and not used since the clock hand last passed.
 const MARKED: u64 = 254;
+
+/// Writes a [`BufferManager::flush_all`] keeps in flight at once.
+pub const FLUSH_DEPTH: usize = 8;
 
 const VERSION_BITS: u32 = 56;
 const VERSION_MASK: u64 = (1 << VERSION_BITS) - 1;
@@ -383,19 +387,91 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
     /// copied it before its latest change. Does nothing if the page is
     /// latched.
     async fn write_back(&self, id: PageId) -> Result<()> {
-        let state = self.state(id)?;
-        self.wait_while(id, || self.inner.borrow().writing.contains(&id.0))
-            .await;
-        let before = state.load(Ordering::Acquire);
-        if !matches!(state_of(before), UNLOCKED | MARKED | 2..=MAX_SHARED)
-            || !self.inner.borrow_mut().writing.insert(id.0)
-        {
+        self.write_run(id.0, 1).await
+    }
+
+    /// [`write_back`](Self::write_back) for the `len` pages from `first`
+    /// on, with one log flush, and one write for each run of them left once
+    /// latched and changed pages are taken out.
+    async fn write_run(&self, first: u64, len: u64) -> Result<()> {
+        let mut taken: Vec<(u64, &AtomicU64, u64)> = Vec::new();
+        let mut result = Ok(());
+        for id in first..first.saturating_add(len) {
+            let state = match self.state(PageId(id)) {
+                Ok(s) => s,
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            };
+            self.wait_while(PageId(id), || self.inner.borrow().writing.contains(&id))
+                .await;
+            let before = state.load(Ordering::Acquire);
+            if matches!(state_of(before), UNLOCKED | MARKED | 2..=MAX_SHARED)
+                && self.inner.borrow_mut().writing.insert(id)
+            {
+                taken.push((id, state, before));
+            }
+        }
+        if result.is_ok() {
+            result = self.write_copies(taken.clone()).await;
+        }
+        for &(id, ..) in &taken {
+            self.inner.borrow_mut().writing.remove(&id);
+            self.wake(PageId(id));
+        }
+        result
+    }
+
+    /// Copies the `taken` pages, flushes the log to their LSNs and writes
+    /// the copies of those that did not change meanwhile.
+    async fn write_copies(&self, taken: Vec<(u64, &AtomicU64, u64)>) -> Result<()> {
+        if taken.is_empty() {
             return Ok(());
         }
-        let result = self.write_copy(id, state, before).await;
-        self.inner.borrow_mut().writing.remove(&id.0);
-        self.wake(id);
-        result
+        let mut copies: Vec<PageBuf> = Vec::with_capacity(taken.len());
+        let mut lsn = Lsn(0);
+        for &(id, ..) in &taken {
+            let mut copy = PageBuf::zeroed();
+            copy.as_bytes_mut().copy_from_slice(self.bytes(PageId(id)));
+            lsn = lsn.max(copy.raw_lsn());
+            copies.push(copy);
+        }
+        self.log.flush_to(lsn).await?;
+        let unchanged = |(_, state, before): &(u64, &AtomicU64, u64)| {
+            version_of(state.load(Ordering::Acquire)) == version_of(*before)
+        };
+        let max = self.backend.max_pages_per_write().max(1);
+        let mut at = 0;
+        while at < taken.len() {
+            // A page changed, evicted or freed since it was copied is left
+            // out: the copy may belong to a page that no longer exists, and
+            // the caller looks at the page again. This is checked right
+            // before each write starts, so nothing frees a page between.
+            if !unchanged(&taken[at]) {
+                at += 1;
+                continue;
+            }
+            let mut end = at + 1;
+            while end < taken.len()
+                && end - at < max
+                && taken[end].0 == taken[end - 1].0 + 1
+                && unchanged(&taken[end])
+            {
+                end += 1;
+            }
+            self.backend
+                .write_pages(PageId(taken[at].0), &mut copies[at..end])
+                .await?;
+            self.bump(|s| s.writes += (end - at) as u64);
+            for t in &taken[at..end] {
+                if unchanged(t) {
+                    self.inner.borrow_mut().dirty.remove(&t.0);
+                }
+            }
+            at = end;
+        }
+        Ok(())
     }
 
     /// Waits until `busy` returns false. Whoever ends the busy condition
@@ -423,26 +499,6 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
         for waker in waiters.unwrap_or_default() {
             waker.wake();
         }
-    }
-
-    async fn write_copy(&self, id: PageId, state: &AtomicU64, before: u64) -> Result<()> {
-        let mut copy = PageBuf::zeroed();
-        copy.as_bytes_mut().copy_from_slice(self.bytes(id));
-        let lsn = copy.raw_lsn();
-        self.log.flush_to(lsn).await?;
-        if version_of(state.load(Ordering::Acquire)) != version_of(before) {
-            // Changed, evicted or freed while the log was flushed: the copy
-            // may belong to a page that no longer exists. The caller looks
-            // at the page again.
-            return Ok(());
-        }
-        self.backend.write_page(id, &mut copy).await?;
-        self.bump(|s| s.writes += 1);
-        let after = state.load(Ordering::Acquire);
-        if version_of(after) == version_of(before) {
-            self.inner.borrow_mut().dirty.remove(&id.0);
-        }
-        Ok(())
     }
 
     /// Clears the clock mark: the page was just used.
@@ -614,10 +670,61 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
     /// Writes every dirty page back (after flushing the log to its LSN) and
     /// syncs the backend. With a checkpoint, call this before logging the
     /// checkpoint record.
+    ///
+    /// Neighbouring pages are written together, as many in one write as
+    /// the backend takes ([`StorageBackend::max_pages_per_write`]), and up
+    /// to [`FLUSH_DEPTH`] such writes are in flight at once:
+    /// writing pages one at a time waits out the disk's latency, and the
+    /// wake-up after it, for every page. Once a write fails no more are
+    /// started, the ones in flight finish, and the first error is
+    /// returned.
     pub async fn flush_all(&self) -> Result<()> {
-        let dirty: Vec<u64> = self.inner.borrow().dirty.iter().copied().collect();
-        for id in dirty {
-            self.write_back(PageId(id)).await?;
+        // Runs of neighbouring dirty pages, each written at once.
+        let max = u64::try_from(self.backend.max_pages_per_write().max(1)).unwrap_or(1);
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        for &id in &self.inner.borrow().dirty {
+            match runs.last_mut() {
+                Some((first, len)) if *first + *len == id && *len < max => *len += 1,
+                _ => runs.push((id, 1)),
+            }
+        }
+        let mut next = runs.into_iter();
+        let mut in_flight: Vec<Pin<Box<dyn Future<Output = Result<()>> + '_>>> = Vec::new();
+        let mut failed = None;
+        poll_fn(|cx| {
+            loop {
+                while failed.is_none() && in_flight.len() < FLUSH_DEPTH {
+                    let Some((first, len)) = next.next() else {
+                        break;
+                    };
+                    in_flight.push(Box::pin(self.write_run(first, len)));
+                }
+                if in_flight.is_empty() {
+                    return Poll::Ready(());
+                }
+                let before = in_flight.len();
+                let mut i = 0;
+                while i < in_flight.len() {
+                    match in_flight[i].as_mut().poll(cx) {
+                        Poll::Pending => i += 1,
+                        Poll::Ready(r) => {
+                            // A write is never dropped half done: its page
+                            // would stay marked as being written.
+                            drop(in_flight.swap_remove(i));
+                            if let Err(e) = r {
+                                failed.get_or_insert(e);
+                            }
+                        }
+                    }
+                }
+                if in_flight.len() == before {
+                    return Poll::Pending;
+                }
+            }
+        })
+        .await;
+        if let Some(e) = failed {
+            return Err(e);
         }
         self.backend.sync().await
     }

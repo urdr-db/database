@@ -245,6 +245,10 @@ impl Client {
         let tcp = within(timeout, TcpStream::connect(&address))
             .await?
             .map_err(|e| ClientError::Io(format!("cannot connect to {address}: {e}")))?;
+        // Requests are written in pieces and then answered: without this,
+        // the last piece of each can wait for the server's delayed
+        // acknowledgement (Nagle's algorithm).
+        let _ = tcp.set_nodelay(true);
         let stream = within(
             timeout,
             TlsConnector::from(config).connect(server_name, tcp),

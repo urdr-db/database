@@ -78,6 +78,16 @@ after its label, and the subtree ends in the chunk holding the label
 attributes follow it and may run on into the next chunk; reading goes on
 while a chunk ends inside them.
 
+Inside a chunk, a record no target needs is stepped over without being
+built, and decoding stops once nothing after it in the chunk is needed.
+Labels are in document order and an element's attributes come before its
+children, so after a skipped record the next needed one can only be the
+next target's first ancestor (or the target itself) that comes after the
+skipped record, or something later. When that label is past the chunk's
+last label, the rest of the chunk is not decoded. Prefix lookups at
+100 MB, which read about 50 hits from about 45 documents, spend about a
+fifth less time.
+
 The result is a `StoredDocument` with `is_partial()` set. Navigating from
 a target down, or up its ancestors, gives the same nodes, names, values
 and namespaces as the full document; ancestors' siblings and everything
