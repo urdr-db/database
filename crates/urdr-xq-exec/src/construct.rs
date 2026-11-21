@@ -10,9 +10,10 @@
 //! declaration attributes, plus what *namespace fixup* adds so that the
 //! prefixes of its name and attributes are bound. Copied elements keep
 //! their in-scope namespaces under `copy-namespaces preserve` (the
-//! default) and only the ones their names use under `no-preserve`.
-//! Constructed elements always inherit their parent's namespaces, so
-//! `no-inherit` is not honoured yet.
+//! default) and only the ones their names use under `no-preserve`. Under
+//! `copy-namespaces no-inherit` a copied element does not inherit the
+//! namespaces of its new parent: the copy undeclares them (an empty URI),
+//! so its in-scope namespaces are only its own.
 
 use std::sync::Arc;
 
@@ -46,8 +47,13 @@ pub(crate) fn construct(op: &Op, cx: &Cx<'_>) -> R<Option<Item>> {
             b.end(span)?;
         }
         OpKind::AttributeConstructor { name, value } => {
-            let name = attribute_name(name, cx, span)?;
+            let mut name = attribute_name(name, cx, span)?;
+            // A namespaced attribute needs a prefix even with no element.
+            if let Some(uri) = name.namespace().filter(|_| name.prefix().is_none_or(str::is_empty)) {
+                name = QName::new(Some(uri), Some("ns0"), name.local_name());
+            }
             let value = parts(value, cx)?;
+            let value = xml_id_value(&name, &value);
             b.tree
                 .attribute(name, &value)
                 .map_err(|e| xml_error(&e, span))?;
@@ -90,11 +96,16 @@ struct Frame {
     scope: Vec<Binding>,
     /// The declarations on this element itself.
     own: Vec<Binding>,
+    /// Prefixes that namespace fixup bound on this element (for its name
+    /// or an attribute's), rather than a declaration.
+    fixup: Vec<Arc<str>>,
     /// The attributes added so far, for duplicate checks.
     attributes: Vec<QName>,
     /// Whether a child other than an attribute or namespace was added.
     content: bool,
     document: bool,
+    /// The element's name; `None` for a document node.
+    name: Option<QName>,
 }
 
 impl Frame {
@@ -102,9 +113,11 @@ impl Frame {
         Self {
             scope: Vec::new(),
             own: Vec::new(),
+            fixup: Vec::new(),
             attributes: Vec::new(),
             content: false,
             document: true,
+            name: None,
         }
     }
 }
@@ -188,6 +201,7 @@ impl<'c> Builder<'c> {
         }
         let prefix = name.prefix().unwrap_or("");
         let uri = name.namespace().unwrap_or("");
+        let mut fixup = Vec::new();
         if prefix != "xml" && lookup(&scope, prefix).unwrap_or("") != uri {
             if own.iter().any(|(p, _)| &**p == prefix) {
                 return Err(DynamicError::w3c(
@@ -200,16 +214,19 @@ impl<'c> Builder<'c> {
             }
             own.push((Arc::from(prefix), Arc::from(uri)));
             bind(&mut scope, prefix, uri);
+            fixup.push(Arc::from(prefix));
         }
         self.tree
-            .start_element(name, own.clone())
+            .start_element(name.clone(), own.clone())
             .map_err(|e| xml_error(&e, span))?;
         self.frames.push(Frame {
             scope,
             own,
+            fixup,
             attributes: Vec::new(),
             content: false,
             document: false,
+            name: Some(name),
         });
         Ok(())
     }
@@ -260,7 +277,13 @@ impl<'c> Builder<'c> {
                 } else {
                     // Keep the prefix if this element can declare it, else
                     // use one already bound to the URI, else make one.
-                    let usable = prefix.filter(|p| !frame.own.iter().any(|(q, _)| &**q == *p));
+                    // (A prefix this element undeclares may be bound again.)
+                    let usable = prefix.filter(|p| {
+                        !frame
+                            .own
+                            .iter()
+                            .any(|(q, u)| &**q == *p && !u.is_empty())
+                    });
                     let existing = frame
                         .scope
                         .iter()
@@ -280,6 +303,7 @@ impl<'c> Builder<'c> {
                     if lookup(&frame.scope, &chosen) != Some(uri) {
                         bind(&mut frame.scope, &chosen, uri);
                         bind(&mut frame.own, &chosen, uri);
+                        frame.fixup.push(Arc::from(chosen.as_str()));
                         self.tree
                             .namespace(&chosen, uri)
                             .map_err(|e| xml_error(&e, span))?;
@@ -289,8 +313,9 @@ impl<'c> Builder<'c> {
             }
         };
         frame.attributes.push(name.clone());
+        let value = xml_id_value(&name, value);
         self.tree
-            .attribute(name, value)
+            .attribute(name, &value)
             .map_err(|e| xml_error(&e, span))
     }
 
@@ -316,8 +341,45 @@ impl<'c> Builder<'c> {
         if prefix == "xml" {
             return Ok(());
         }
+        // A binding that conflicts with the element's own name: a prefix
+        // fixup chose is renamed, anything else is an error.
+        if let Some(name) = frame.name.clone()
+            && name.prefix().unwrap_or("") == prefix
+            && name.namespace().unwrap_or("") != uri
+        {
+            let from_fixup = frame.fixup.iter().any(|p| &**p == prefix);
+            if prefix.is_empty() || !from_fixup {
+                return Err(DynamicError::w3c(
+                    "XQDY0102",
+                    format!(
+                        "the namespace node binds '{prefix}', which the element's name binds to another namespace"
+                    ),
+                    span,
+                ));
+            }
+            let name_uri = name.namespace().unwrap_or("");
+            let chosen = (0..)
+                .map(|i| format!("ns{i}"))
+                .find(|p| lookup(&frame.scope, p).is_none())
+                .unwrap_or_default();
+            let renamed = QName::new(Some(name_uri), Some(&chosen), name.local_name());
+            self.tree
+                .rename_open(renamed.clone())
+                .map_err(|e| xml_error(&e, span))?;
+            frame.own.retain(|(p, _)| &**p != prefix);
+            frame.fixup.retain(|p| &**p != prefix);
+            bind(&mut frame.scope, &chosen, name_uri);
+            bind(&mut frame.own, &chosen, name_uri);
+            frame.fixup.push(Arc::from(chosen.as_str()));
+            frame.name = Some(renamed);
+            self.tree
+                .namespace(&chosen, name_uri)
+                .map_err(|e| xml_error(&e, span))?;
+        }
         match frame.own.iter().find(|(p, _)| &**p == prefix) {
             Some((_, u)) if &**u == uri => return Ok(()),
+            // A prefix this element undeclares may be bound again.
+            Some((_, u)) if u.is_empty() && !prefix.is_empty() => {}
             Some(_) => {
                 return Err(DynamicError::w3c(
                     "XQDY0102",
@@ -339,6 +401,7 @@ impl<'c> Builder<'c> {
         let OpKind::ElementConstructor {
             name,
             namespaces,
+            inherited,
             content,
             copy,
         } = &op.kind
@@ -346,7 +409,37 @@ impl<'c> Builder<'c> {
             return Ok(());
         };
         let name = element_name(name, cx, op.span)?;
-        self.start_element(name, namespaces.clone(), op.span)?;
+        let mut own = namespaces.clone();
+        let prefix = name.prefix().unwrap_or("");
+        match self.frames.last() {
+            // The root of a new tree: the namespace declaration attributes
+            // of enclosing direct constructors are in scope, unless the
+            // element's own name binds the prefix otherwise.
+            None => {
+                for (p, u) in inherited.iter().rev() {
+                    let taken = own.iter().any(|(q, _)| q == p)
+                        || (&**p == prefix && name.namespace().unwrap_or("") != &**u);
+                    if !taken {
+                        own.push((Arc::clone(p), Arc::clone(u)));
+                    }
+                }
+            }
+            // Built into its parent: it inherits the parent's declarations,
+            // but not the bindings namespace fixup made for the parent's
+            // names, which are not in its static scope.
+            Some(parent) => {
+                for p in &parent.fixup {
+                    let declared = own.iter().any(|(q, _)| q == p);
+                    if !declared
+                        && &**p != prefix
+                        && lookup(&parent.scope, p).is_some_and(|u| !u.is_empty())
+                    {
+                        own.push((Arc::clone(p), Arc::from("")));
+                    }
+                }
+            }
+        }
+        self.start_element(name, own, op.span)?;
         for c in content {
             self.content(c, cx, *copy)?;
         }
@@ -529,11 +622,36 @@ impl<'c> Builder<'c> {
             return Ok(());
         };
         let mut own = Vec::new();
-        if copy.preserve {
-            let scope = self.scope();
-            for (p, u) in tree.in_scope_namespaces(node) {
-                if &*p != "xml" && lookup(scope, &p).unwrap_or("") != &*u {
-                    own.push((p, u));
+        let source = if copy.preserve {
+            tree.in_scope_namespaces(node)
+        } else {
+            Vec::new()
+        };
+        let scope = self.scope();
+        for (p, u) in &source {
+            if &**p != "xml" && lookup(scope, p).unwrap_or("") != &**u {
+                own.push((Arc::clone(p), Arc::clone(u)));
+            }
+        }
+        if !copy.inherit {
+            // The copy keeps only its own namespaces: every other binding
+            // of the new parent is undeclared, except prefixes its names
+            // use, which namespace fixup binds.
+            let mut used = vec![name.prefix().unwrap_or("").to_owned()];
+            let mut a = tree.first_attribute(node);
+            while let Some(k) = a {
+                if let Some(p) = tree.name(k).as_ref().and_then(QName::prefix) {
+                    used.push(p.to_owned());
+                }
+                a = tree.next_attribute(k);
+            }
+            for (p, u) in scope {
+                if &**p != "xml"
+                    && !u.is_empty()
+                    && !source.iter().any(|(q, _)| q == p)
+                    && !used.iter().any(|q| q == &**p)
+                {
+                    own.push((Arc::clone(p), Arc::from("")));
                 }
             }
         }
@@ -546,6 +664,16 @@ impl<'c> Builder<'c> {
             a = tree.next_attribute(k);
         }
         Ok(())
+    }
+}
+
+/// The value of an attribute named `name`: an `xml:id` value has its
+/// whitespace collapsed (xml:id 1.0, section 4).
+fn xml_id_value<'v>(name: &QName, value: &'v str) -> std::borrow::Cow<'v, str> {
+    if name.namespace() == Some(XML_NS) && name.local_name() == "id" {
+        value.split_ascii_whitespace().collect::<Vec<_>>().join(" ").into()
+    } else {
+        value.into()
     }
 }
 
