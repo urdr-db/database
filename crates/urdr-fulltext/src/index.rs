@@ -965,24 +965,41 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         Ok((units, words))
     }
 
-    /// The units of `doc` in document order, which is their numbering,
-    /// each with its label and number of words.
-    async fn units_of(
+    /// The label and word count of units `wanted` of `doc`, numbers in
+    /// increasing order, in that order. Only their labels are built, and
+    /// the records after the last one are not decoded: a document with a
+    /// hit in a few of its thousands of units pays for those few.
+    async fn some_units_of(
         &self,
         snapshot: &Snapshot,
         index: &FullTextHandle,
         doc: u64,
+        wanted: &[u32],
     ) -> Result<Vec<(OrdPath, u32)>> {
         let prefix = doc_key(index.id, doc);
-        let mut out = Vec::new();
-        for (_, v) in self.units.prefix(&self.db, snapshot, &prefix).await? {
+        let mut out = Vec::with_capacity(wanted.len());
+        let mut next = wanted.iter().copied().peekable();
+        let mut unit = 0u32;
+        'records: for (_, v) in self.units.prefix(&self.db, snapshot, &prefix).await? {
             let mut prev = Vec::new();
             let mut at = 0;
             while at < v.len() {
+                let Some(&want) = next.peek() else {
+                    break 'records;
+                };
                 read_label(&v, &mut at, &mut prev)?;
                 let len = varint(&v, &mut at)?;
-                out.push((label_of(&prev)?, len as u32));
+                if unit == want {
+                    out.push((label_of(&prev)?, len as u32));
+                    next.next();
+                }
+                unit = unit
+                    .checked_add(1)
+                    .ok_or_else(|| corrupt("too many units"))?;
             }
+        }
+        if let Some(missing) = next.peek() {
+            return Err(corrupt(format!("document {doc} has no unit {missing}")));
         }
         Ok(out)
     }
@@ -1216,18 +1233,20 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             return Ok(Vec::new());
         }
         let (n, words) = self.totals(snapshot, index).await?;
-        // Units come grouped by document: read each document's units once.
-        let mut units: HashMap<u64, Vec<(OrdPath, u32)>> = HashMap::new();
-        for &(doc, _) in found.keys() {
-            if let std::collections::hash_map::Entry::Vacant(e) = units.entry(doc) {
-                e.insert(self.units_of(snapshot, index, doc).await?);
-            }
+        // Units come grouped by document, in order: read each document's
+        // matched units once, and only those.
+        let mut units: HashMap<UnitKey, (OrdPath, u32)> = HashMap::with_capacity(found.len());
+        let keys: Vec<UnitKey> = found.keys().copied().collect();
+        for group in keys.chunk_by(|a, b| a.0 == b.0) {
+            let doc = group[0].0;
+            let wanted: Vec<u32> = group.iter().map(|k| k.1).collect();
+            let got = self.some_units_of(snapshot, index, doc, &wanted).await?;
+            units.extend(group.iter().copied().zip(got));
         }
-        let unit = |&(doc, unit): &UnitKey| {
+        let unit = |k: &UnitKey| {
             units
-                .get(&doc)
-                .and_then(|us| us.get(unit as usize))
-                .ok_or_else(|| corrupt(format!("document {doc} has no unit {unit}")))
+                .get(k)
+                .ok_or_else(|| corrupt(format!("document {} has no unit {}", k.0, k.1)))
         };
         let ranked = rank(found, &leaves, n, words, |k| Ok(unit(k)?.1))?;
         let mut hits = Vec::with_capacity(ranked.len().min(limit));

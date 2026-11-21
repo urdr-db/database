@@ -577,6 +577,14 @@ fn long_postings_span_many_records() {
                 last = n;
             }
             assert_eq!(&hits[0].label, doc.label(last).unwrap());
+            // A hit in the last unit only: its label is read past the
+            // records of the 300 units before it.
+            let hits = cat
+                .fulltext()
+                .search(&s, &h, &w("pes pes"), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(&hits[0].label, doc.label(last).unwrap());
             let t = db.begin().await.unwrap();
             cat.delete_document(&t, "c", "d").await.unwrap();
             t.commit().await.unwrap();
