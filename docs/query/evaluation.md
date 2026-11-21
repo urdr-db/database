@@ -431,6 +431,13 @@ and matches sublanguages case-insensitively (`lang('en')` is true for
 `en-GB`). `contains-token` compares whitespace-separated tokens under the
 collation.
 
+`id` and `element-with-id` find the elements whose ID (an attribute the
+DTD declares as `ID`, or `xml:id`) is one of the given names; `idref`
+finds the `IDREF` and `IDREFS` attributes that refer to one. Without
+schema types an ID is always an attribute, so `id` and `element-with-id`
+give the same elements. The node must be in a tree with a document node
+at its root (`FODC0001` otherwise).
+
 `analyze-string` splits a string into `fn:match` and `fn:non-match`
 elements, with `fn:group nr="N"` elements nested as the pattern's
 parentheses are (`urdr_xsd_regex::Regex::parent_group`). `parse-xml` and

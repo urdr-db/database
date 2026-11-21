@@ -21,7 +21,13 @@ nodes.
 - **DTD**: the internal subset is read for entity declarations and for
   attribute types and defaults. Element declarations are only checked for
   syntax: the parser does not validate (validation comes in Phase 2,
-  decision 20 in `docs/decisions.md`).
+  decision 20 in `docs/decisions.md`). Each attribute event says which
+  identifier type the DTD declares for it (`Attribute::declared`: `ID`,
+  `IDREF`, `IDREFS`, another type, or `CDATA`); `xml:id` is always `ID`.
+  In-memory trees keep the type, so `fn:id` and `fn:idref` can find
+  elements by their IDs (`NodeHandle::is_id`, `is_idrefs`). Stored
+  documents do not keep attribute types yet, so in the database only
+  `xml:id` counts as an ID.
 - **Entities**: references are expanded, and the parser reports where each
   expansion starts and ends.
 
