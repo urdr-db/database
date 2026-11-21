@@ -358,8 +358,15 @@ fn user_defined_simple_types_check_their_facets() {
     let annotation = code.type_annotation().unwrap();
     assert_eq!(annotation.name().unwrap().local_name(), "code");
     let values = code.typed_value().unwrap();
-    // Values carry the nearest built-in type for now.
+    // Values link to their schema-defined type, and keep their nearest
+    // built-in type.
     assert_eq!(values[0].type_annotation(), AtomicType::Token);
+    assert_eq!(values[0].annotation(), annotation);
+    assert!(
+        values[0]
+            .annotation()
+            .derives_from(&TypeAnnotation::Atomic(AtomicType::Token))
+    );
     assert_eq!(urdr_xsd_types::to_string(&values[0]), "AB1");
     let sizes = element(&item, "sizes").typed_value().unwrap();
     assert_eq!(sizes.len(), 2);
@@ -370,6 +377,10 @@ fn user_defined_simple_types_check_their_facets() {
         AtomicType::String,
         "the union's second member"
     );
+    let colour = pick[0].schema_type().unwrap().get();
+    assert_eq!(colour.name().unwrap().local_name(), "colour");
+    // A list gives values of its item type.
+    assert_eq!(sizes[0].annotation().name().unwrap().local_name(), "size");
 
     let cases = [
         (

@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use urdr_xdm::{AtomicType, QName, SchemaType, TypeAnnotation};
+use urdr_xdm::{AtomicType, QName, SchemaType, SchemaTypeId, TypeAnnotation};
 use urdr_xsd_types::restriction::Facets;
 
 /// An expanded name: namespace URI (empty for none) and local name.
@@ -73,6 +73,9 @@ pub struct SimpleType {
     /// The derivations `final` forbids: any of `restriction`, `list`,
     /// `union` and `extension`.
     pub final_derivations: Vec<&'static str>,
+    /// For an atomic type, the number its values link to (decision
+    /// `user-type-values`).
+    pub value_type: Option<SchemaTypeId>,
 }
 
 /// The variety of a simple type.

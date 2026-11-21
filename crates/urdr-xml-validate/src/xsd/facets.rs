@@ -450,6 +450,7 @@ pub(super) fn restrict(
         facets: Box::new(facets),
         fixed,
         final_derivations,
+        value_type: None,
     })
 }
 
