@@ -1,1 +1,0 @@
-- `clients/studio`: Studio opens on a Home screen, which the logo leads back to: a greeting with the server's version and address, New query and Browse data, the databases you can read with Browse and Query for each, recent queries with Clear history, and a hint on querying a whole collection (ST-03).

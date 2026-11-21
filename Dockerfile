@@ -15,6 +15,8 @@ FROM node:22-bookworm-slim AS studio
 WORKDIR /src
 COPY clients/typescript clients/typescript
 COPY clients/studio clients/studio
+# Studio's Guides page is built from the user guide.
+COPY docs/guide docs/guide
 RUN cd clients/typescript && npm ci && npm run build \
  && cd ../studio && npm ci && npm run build
 

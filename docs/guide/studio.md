@@ -1,0 +1,131 @@
+# Using Studio
+
+Urðr Studio is the web app for trying queries and looking after a server.
+The server serves it at `https://HOST:7878/studio/` when it is started
+with `--studio` (the Docker image does this by default); see
+[`docs/studio/running.md`](../studio/running.md) for how.
+
+The examples below use the made-up `library` database of
+[Your first database](first-database.md).
+
+## Connecting
+
+Give the server's address (`localhost:7878`), a user and its password.
+The server label and the colour are for you: the colour marks the title
+bar, so you can tell your servers apart. Studio remembers the servers you
+used, but never a password; your browser's password manager can.
+
+If the server uses a self-signed certificate, the browser refuses the
+connection without saying why. Studio then links to the server's own
+page: open it once, accept the certificate, and connect again.
+
+## Home
+
+Studio opens on Home, and the logo at the top of the left rail always
+leads back to it. It lists the databases you can read, each with
+**Browse** and **Query**, your recent queries, what Studio last asked
+the server, and pages of this guide.
+
+## The query workbench
+
+The **Query** page has one tab per query. Studio names a tab from its
+query, such as "count book in books", until you rename it: double-click
+the name, or right-click the tab and pick **Rename**. The tabs and their
+text stay in your browser between visits.
+
+- **Run** (Ctrl+Enter, or ⌘+Enter on a Mac) streams the results. The
+  first 100 items show; **Load all** shows the rest. **Cancel** (Esc)
+  stops a long query.
+- **Explain** (Shift+Ctrl+Enter) shows the plan the query would run with,
+  without running it.
+- **Context** sets a stored document that the query starts from, so
+  that `//book` searches that document. Queries that name their documents
+  with `collection()` or `doc()` need no context.
+- **Output** picks how results are written (XML, JSON, text and so on),
+  and **Timeout** how long a query may run.
+
+Below the editor, **Results** lists the items, numbered. **Copy** and
+**Download** take all of them; several JSON items become one JSON array.
+**Plan** shows the plan as a tree, coloured by what each step does:
+
+| Colour | The step |
+|--------|----------|
+| Green | reads documents |
+| Blue | uses an index, so it does not read every document |
+| Copper | filters |
+| Purple | builds the result |
+
+A step with steps under it folds when you click it. **Show as text**
+shows the plan as the server writes it. **Messages** shows errors; an
+error with a position is also marked in the editor.
+
+**History**, on the left, keeps the last 50 queries you ran. Click one to
+open it in a new tab.
+
+## Opening the guide's examples
+
+Under **Guides**, an example query has a small button at its top right,
+a prompt with an arrow pointing out. It opens the example in a new query
+tab, ready to run against your server. For an example from a shell
+session, the tab also gets the context document the session set with
+`\context`.
+
+The examples use the made-up `library` database, so build it first by
+following [Your first database](first-database.md), or change the names
+to your own data.
+
+## Browsing data
+
+The **Browse** page shows your databases and their collections as a
+tree, the documents of the collection you pick, and a preview of the
+document you pick. Studio shows only the actions you may take; the
+server checks each one again.
+
+Right-click a database, a collection or a document for everything you can
+do with it. For a document:
+
+- **Query this document** opens a new tab with the document as the
+  context (a double-click does the same);
+- **Use as query context** makes it the context of the tab you have open;
+- **Bind to `$doc` in a new query** opens a tab that starts with
+  `let $doc := doc("library/books/catalog.xml")`;
+- **Copy path**, **Download** and **Delete**. Delete asks first, and
+  cannot be undone.
+
+## Logs
+
+The **Logs** page lists every request Studio sent to the server since
+you opened the page: when, what it asked for, how long it took, and how
+it ended. A query shows how many items it returned; a failure shows its
+error code and message. **Failed** shows only the failures, **Download**
+saves the list as text, and **Clear** empties it. Right-click a logged
+query, or double-click it, to open it again in a new tab.
+
+The list lives only in the page: Studio keeps the last 500 requests and
+forgets them when you reload.
+
+## Right-click and the browser's menu
+
+Studio's right-click menus replace the browser's own. To reach the
+browser's menu, for example to inspect the page, hold Shift while you
+right-click, or pick **Open browser menu**, the last item of every
+Studio menu: the next right-click then opens the browser's menu.
+
+## Panels
+
+Drag the gap between two panels to resize them: the list on the left,
+the editor above the results, the preview beside a listing. A
+double-click on the gap puts the panel back to its first size. Studio
+keeps the sizes between visits, and the list on the left has the same
+width on every page.
+
+## Keyboard shortcuts
+
+| Keys | Does |
+|------|------|
+| Ctrl+Enter | Run the query |
+| Shift+Ctrl+Enter | Explain the query |
+| Esc | Cancel a running query, or close a menu |
+| Shift+right-click | Open the browser's own menu |
+
+On a Mac, use ⌘ for Ctrl.

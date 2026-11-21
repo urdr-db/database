@@ -4,6 +4,91 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.1.1
+
+- `urdr-engine`: a lookup in a collection no longer lists every document
+  of the collection first. Each database keeps its collection lists from
+  query to query until the next commit, so exact lemma lookups in the
+  1 GB dictionary take 0.9 ms at p99 instead of 9.4 ms (performance lane
+  after P1-33).
+- `urdr-xq-exec`: `DynamicContext::xpath1_compatibility` runs a query in XPath 1.0 compatibility mode: built-in function arguments, arithmetic and general comparisons follow the XPath 1.0 conversions (P1-05).
+- `urdr-qt3-runner`: tests that need the `xpath-1.0-compatibility` feature run in that mode (P1-05).
+- CI: pull requests that change only the TypeScript client, Urðr Studio or the Docker files skip the Rust build, lint and test jobs (decision `ci-split`).
+- `clients/studio`: Studio draws its own controls: drop-downs, menus and popovers on frosted glass that close on a click outside or Escape, and thin scrollbars. A right-click on a database, collection, document, query tab or history entry lists what can be done with it (Delete asks in Studio's own dialog), with "Open browser menu" last; Shift+right-click opens the browser's menu. The explorer, the editor and the preview resize by dragging, and keep their size (ST-03, ST-04).
+- `clients/studio`: Guides, the last item of the rail, shows the user guide inside Studio: the pages in the order and groups of the guide's README, search, an outline of the page, and an "Open in a new query" button on example queries (shell examples keep the context their session set). Home links to the guides. The Docker image's Studio stage now copies `docs/guide` (ST-03).
+- `docs/guide`: a new page, "Using Studio", and the page list grouped into Querying and Running a server.
+- `clients/studio`: Studio opens on a Home screen, which the logo leads back to: a greeting with the server's version and address, New query and Browse data, the databases you can read with Browse and Query for each, recent queries with Clear history, and a hint on querying a whole collection (ST-03).
+- `clients/studio`: Logs, a new page in the rail, lists every request Studio sent to the server since the page opened: when, what, on what, how long it took, and how it ended (items returned, or the error code and message). Show only failed requests, download the log as text, clear it, or open a logged query again. Home's Activity card shows the latest requests (ST-03).
+- `clients/studio`: Explain shows the plan as a tree of steps coloured by what they do (read documents, use an index, filter, build the result), each folding what is under it, with the legend pinned under the plan; "Show as text" shows the server's text (ST-03).
+- `urdr-fulltext`: a full-text build decodes documents and finds their units on
+  its helper threads too, through the shared build pipeline
+  (`urdr_index::pipeline`), so the database's thread only reads each
+  document as stored and merges the results (decision `parallel-builds`).
+  `FullTextBuild::add` takes a `BuildDoc` (performance lane after P1-33).
+- `urdr-collation`: `alternate=blanked` ignores spaces and punctuation at every level, and numeric UCA collations report that they cannot match parts of strings, so `fn:contains` and its relatives raise `FOCH0004` with them (P1-05).
+- `urdr-qt3-runner`: offers the `infoset-dtd`, `simple-uca-fallback`, `advanced-uca-fallback`, `non_unicode_codepoint_collation` and `non_empty_sequence_collection` features; an environment collection with `uri=""` is the default collection (P1-05).
+- `urdr-xq-syntax`: queries can be parsed as XQuery 1.0 and 3.0 or XPath 2.0 and 3.0 (`Version::V1_0`, `Version::V3_0`): later syntax is a syntax error and reserved function names follow the version (P1-05).
+- `urdr-xq-analyze`: built-in functions and arities follow the language version, and XQuery 1.0's prolog rules apply in 1.0 (variables in scope only after their declaration, `XQST0054` for circular variables, `XQST0093` for circular modules, `XPST0051` for casts to non-atomic types) (P1-05).
+- `urdr-xq-exec`: `DynamicContext::version` applies the pre-3.1 argument rules of `fn:error`, `fn:string-join` and `fn:format-number`, and XQuery 1.0's `xs:QName` cast rules (P1-05).
+- `urdr-qt3-runner`: tests written only for earlier language versions run in that version within the XQuery and XPath 3.1 reports; `--exact-spec` restores the old counting (P1-05).
+- `clients/studio`: query tabs are named from their query (for example "count book in books") until renamed by double-click; each tab keeps its last results and its last plan until it is closed; the history and the messages can be cleared; several JSON items are copied and downloaded as one JSON array, so the file is valid JSON (ST-03).
+- `clients/studio`: Studio no longer saves passwords in the browser's local storage, where they were plain text, and deletes any that 0.1.0 saved. The browser's password manager can remember them instead (ST-03).
+- `clients/studio`: the login shows the name instead of the logo, a new tagline and the languages it speaks; "Server label" says what the optional name is; every saved server has one of six colours, shown in the saved list, the title bar and the status line; the saved list shows the three most recent with "Show more". The title bar puts Urðr and the address on the left and the user on the right, the logo no longer disconnects, selected text, rows and tree nodes are clearly visible, and the document table's header sits flush (ST-03).
+- `urdr-xml-serialize`: the direct XML-to-JSON mapping of decision `xml-to-json`. With the new `json-nodes` parameter set to `direct`, the JSON method writes elements and documents as plain JSON objects (`{"entry": {"@num": "1", "lemma": "dům"}}`), with repeated elements as arrays and mixed content as `#text` and `#content`, instead of a string of their XML. `json-arrays` names elements that are always arrays (P1-07).
+- `urdr-engine`, `urdr-server`, `urdr-http-api`: JSON results, in Studio, the shell, the clients and `POST /v1/query`, now give elements and documents as plain JSON. Ask for the old string of XML with `?json=w3c`, the request parameter `Q{urn:urdr:serialization}json-nodes` set to `w3c`, or by setting `json-node-output-method`; `?arrays=` and `json-arrays` make chosen elements always arrays (P1-07).
+- `docs`: decision `entry-size-limit`: one B+tree entry stays limited to
+  about 1 KB, and every index cuts its entries to fit, instead of storage
+  taking larger entries on overflow pages.
+- `urdr-index`: rebuild the value index on several threads (decision
+  `parallel-builds`). Helper threads decode each document, find its nodes'
+  paths in a copy of the path summary (`PathIndex::table`, `PathTable`) and
+  compute its entries, which go to the sort in document order a fixed number
+  of documents later; the sort sorts each buffer on several threads. The disk
+  sees the same operations whatever the number of threads.
+  `ValueRebuild::add` takes a `BuildDoc` (a decoded document, or one as
+  stored with its name table), and `urdr_index::pipeline::Pipeline` offers
+  the scheme to other builds (performance lane after P1-33).
+- CI: the release button asks which parts to build and publish (Docker image with Studio, Studio zip, binaries, npm package) instead of offering fixed `image` and `full` modes; macOS and Windows run only when the binaries are asked for (`docs/releasing.md`).
+- `docs`: the user guide's examples use a made-up `library` database instead of real dictionary data, and `maintaining.md` makes that a rule for every page.
+- `urdr-xslt`: read XSLT 3.0 stylesheets: modules with `use-when`, static
+  parameters and variables, shadow attributes, includes and imports with
+  precedence, forwards- and backwards-compatible modes, and static errors
+  with W3C codes for every element, attribute, expression, pattern and
+  attribute value template (X-01, decision `xslt-shared-engine`).
+- `urdr-qt3-runner`: the `urdr-xslt30` runner compiles each test's
+  stylesheet with `urdr-xslt` and passes tests that expect static errors
+  (X-01).
+- `urdr-xq-syntax`: `parse_expr_in` and `parse_sequence_type_in` parse a
+  range of a larger text, so spans point into it (X-01).
+- `urdr-xml-parse`: `Parser::position` gives the byte offset reached (X-01).
+- `urdr-xslt`: check stylesheets across declarations: duplicate variables,
+  templates, functions and character maps; calls to undeclared templates
+  and parameters; undeclared or circular attribute sets and character
+  maps; conflicting `xsl:mode`, `xsl:output` and `xsl:decimal-format`
+  declarations; declared modes in packages; `xsl:break` and
+  `xsl:next-iteration` placement; reserved namespaces; and the lexical
+  form of names, modes and fixed attribute values (X-01).
+- `urdr-qt3-runner`: run the W3C XSLT 3.0 test suite: `scripts/fetch-xslt30.sh`, a
+  catalog reader, grading and reports, and the `urdr-xslt30` binary (X-00). See
+  `docs/testing/xslt30.md`.
+- `urdr-nodestore`: read a document's chunks as stored with
+  `NodeStore::read_encoded`, and decompress and decode them on any thread
+  with `EncodedDocument::decode`, given the names from
+  `NodeStore::name_table`, so index builds can decode documents on several
+  threads (decision `parallel-builds`; performance lane after P1-33).
+- `urdr-index`: storing a document no longer fails with "record of … bytes
+  exceeds the limit of 987" (`urdr:STOR0001`) when it holds several long
+  values that start the same, or very deep nodes: value and path index
+  lists now close before an entry would pass the B+tree's limit.
+  Performance lane after P1-33.
+- `urdr-xq-plan`: `check_static_types` applies the optional static typing feature to a plan: it infers static types and raises `XPTY0004` and `XPST0005` pessimistically. (P1-05)
+- `urdr-qt3-runner`: tests that need the `staticTyping` feature run with it, and tests that need it absent run without it. (P1-05)
+- `urdr-xml-parse`: `ParseOptions::xml11` reads documents that declare XML 1.1 by the 1.1 rules: NEL and LS line ends, character references to C0 controls, restricted characters, namespace undeclarations. All 266 XML 1.1 tests of the W3C XML conformance suite pass. (P1-05)
+- `urdr-xq-syntax`, `urdr-xq-analyze`: `ParseOptions::xml11` and `StaticContext::xml11` apply the XML 1.1 rules to query text (line ends, C0 character references) and allow namespace undeclarations in direct constructors. (P1-05)
+- `urdr-xq-exec`, `urdr-xq-functions`: `DynamicContext::xml11` lets `fn:codepoints-to-string` produce C0 controls and `fn:parse-xml` read XML 1.1 documents. (P1-05)
+- `urdr-qt3-runner`: tests that need XML 1.1 run with it. (P1-05)
+
+
 ## 0.1.0
 
 - `urdr-xml-validate`: wildcards (`xs:any`, `xs:anyAttribute`) with

@@ -25,6 +25,10 @@
 //! Documents are read in path order, so nodes of different documents come
 //! out in path order too. Each document is read once per query: the same
 //! URI gives the same document node, also when it is the context document.
+//!
+//! The documents of each collection are listed in the catalog once per
+//! commit, not once per query: [`Listings`] keeps the lists of the newest
+//! snapshot.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -407,7 +411,7 @@ pub(crate) struct Got {
     /// The documents `fn:doc` asked for: their paths, or why not.
     pub(crate) doc_results: BTreeMap<String, Result<(), DynamicError>>,
     /// The document paths of each collection asked for, or why not.
-    pub(crate) collections: BTreeMap<String, Result<Vec<String>, DynamicError>>,
+    pub(crate) collections: BTreeMap<String, Result<Arc<Vec<String>>, DynamicError>>,
     /// The hits of each scan that starts at a document function:
     /// document path and node labels.
     pub(crate) scans: Vec<(usize, Hits)>,
@@ -471,7 +475,7 @@ pub(crate) fn join(db: &str, path: &str) -> String {
 struct Top<'a> {
     top: &'a crate::topn::TopN,
     collation: urdr_collation::Collation,
-    by_id: &'a HashMap<u64, &'a String>,
+    known: &'a Known,
     best: Vec<(urdr_index::ValueHit, String)>,
     /// A hit was not certain, had no whole value or no known document:
     /// the query must get every hit, so none are kept.
@@ -480,11 +484,11 @@ struct Top<'a> {
 
 impl<'a> Top<'a> {
     /// `None` when the query's collation is not one Urdr knows.
-    fn new(top: &'a crate::topn::TopN, by_id: &'a HashMap<u64, &'a String>) -> Option<Self> {
+    fn new(top: &'a crate::topn::TopN, known: &'a Known) -> Option<Self> {
         Some(Self {
             collation: top.collation()?,
             top,
-            by_id,
+            known,
             best: Vec::with_capacity(top.n.saturating_add(1).min(1024)),
             every: false,
         })
@@ -498,9 +502,9 @@ impl<'a> Top<'a> {
         self.top
             .compare(&self.collation, va, vb)
             .then_with(|| {
-                self.by_id
-                    .get(&a.posting.doc)
-                    .cmp(&self.by_id.get(&b.posting.doc))
+                self.known
+                    .path(a.posting.doc)
+                    .cmp(&self.known.path(b.posting.doc))
             })
             .then_with(|| a.posting.label.cmp(&b.posting.label))
     }
@@ -508,7 +512,7 @@ impl<'a> Top<'a> {
     /// Whether a hit can be ordered here: it is certain, with its whole
     /// value, in a known document.
     fn takes(&self, hit: &urdr_index::ValueHit, value: Option<&str>) -> bool {
-        hit.certain && value.is_some() && self.by_id.contains_key(&hit.posting.doc)
+        hit.certain && value.is_some() && self.known.path(hit.posting.doc).is_some()
     }
 
     fn offer(&mut self, hit: urdr_index::ValueHit, value: Option<&str>) {
@@ -549,12 +553,12 @@ impl<'a> Top<'a> {
 fn keep_top(
     found: Vec<(urdr_index::ValueHit, Option<String>)>,
     top: &crate::topn::TopN,
-    by_id: &HashMap<u64, &String>,
+    known: &Known,
 ) -> Vec<(urdr_index::ValueHit, Option<String>)> {
     if found.len() <= top.n {
         return found;
     }
-    let Some(mut keep) = Top::new(top, by_id) else {
+    let Some(mut keep) = Top::new(top, known) else {
         return found;
     };
     if !found.iter().all(|(h, v)| keep.takes(h, v.as_deref())) {
@@ -617,6 +621,194 @@ struct Entry {
     size: u64,
 }
 
+/// The XML documents of a collection and of the sub-collections the
+/// query may read (its members), as one snapshot shows them.
+#[derive(Debug)]
+pub(crate) struct Listing {
+    /// Each document's path, `collection/name`, sorted.
+    paths: Arc<Vec<String>>,
+    /// Each document's ID and size, in the order of `paths`.
+    entries: Vec<Entry>,
+    /// Where each document ID is in `paths`.
+    by_id: HashMap<u64, usize>,
+    /// The members that hold any of the documents.
+    holding: Vec<String>,
+}
+
+impl Listing {
+    /// Lists the XML documents of `members`.
+    async fn read(
+        catalog: &urdr_catalog::Catalog<urdr_io::PoolFs>,
+        snapshot: &urdr_txn::Snapshot,
+        members: &[String],
+    ) -> Result<Self, EngineError> {
+        let mut docs: Vec<(String, Entry)> = Vec::new();
+        let mut holding = Vec::new();
+        for m in members {
+            let before = docs.len();
+            for d in catalog
+                .documents(snapshot, m)
+                .await
+                .map_err(crate::resources::catalog_error)?
+            {
+                if d.kind == DocumentKind::Xml {
+                    let entry = Entry {
+                        id: d.id,
+                        size: d.size,
+                    };
+                    docs.push((format!("{m}/{}", d.name), entry));
+                }
+            }
+            if docs.len() > before {
+                holding.push(m.clone());
+            }
+        }
+        docs.sort_by(|a, b| a.0.cmp(&b.0));
+        let by_id = docs
+            .iter()
+            .enumerate()
+            .map(|(at, (_, e))| (e.id, at))
+            .collect();
+        let (paths, entries) = docs.into_iter().unzip();
+        Ok(Self {
+            paths: Arc::new(paths),
+            entries,
+            by_id,
+            holding,
+        })
+    }
+
+    fn entry(&self, path: &str) -> Option<Entry> {
+        let at = self.paths.binary_search_by(|p| p.as_str().cmp(path)).ok()?;
+        self.entries.get(at).copied()
+    }
+
+    fn path(&self, id: u64) -> Option<&str> {
+        let at = *self.by_id.get(&id)?;
+        self.paths.get(at).map(String::as_str)
+    }
+
+    /// The ID of the only document, if there is just one.
+    fn only(&self) -> Option<u64> {
+        match self.entries.as_slice() {
+            [e] => Some(e.id),
+            _ => None,
+        }
+    }
+}
+
+/// The most documents [`Listings`] keeps, about 30 MB of paths.
+const LISTED_DOCS: usize = 1 << 18;
+
+/// The most listings [`Listings`] keeps.
+const LISTINGS: usize = 256;
+
+/// The collection listings of one database, kept from query to query
+/// until the next commit, so a lookup does not list every document of a
+/// big collection each time (thousands of catalog entries).
+///
+/// A listing is kept with the commit timestamp of the snapshot it was
+/// read in. Snapshots with the same timestamp see the same documents: the
+/// visible timestamp moves only past commits that are all done, and the
+/// catalog's documents change only in commits. Whether a collection's
+/// value index may be used can change without a commit (a deferred index
+/// is built in place), so that is read with each query.
+#[derive(Debug, Default)]
+pub(crate) struct Listings {
+    /// The commit timestamp of the listings.
+    ts: u64,
+    /// By the member collections listed, in name order.
+    lists: HashMap<Vec<String>, Arc<Listing>>,
+    /// How many documents they hold.
+    docs: usize,
+}
+
+impl Listings {
+    /// The listing of `members` read at `ts`, if kept. Listings of another
+    /// timestamp are dropped.
+    fn get(&mut self, ts: u64, members: &[String]) -> Option<Arc<Listing>> {
+        if self.ts != ts {
+            self.clear(ts);
+        }
+        self.lists.get(members).cloned()
+    }
+
+    /// Keeps `listing` of `members`, read at `ts`, unless it is too big
+    /// to keep. Makes room by dropping all others.
+    fn put(&mut self, ts: u64, members: Vec<String>, listing: &Arc<Listing>) {
+        let docs = listing.entries.len();
+        if docs > LISTED_DOCS {
+            return;
+        }
+        if self.ts != ts || self.docs + docs > LISTED_DOCS || self.lists.len() >= LISTINGS {
+            self.clear(ts);
+        }
+        self.docs += docs;
+        self.lists.insert(members, Arc::clone(listing));
+    }
+
+    fn clear(&mut self, ts: u64) {
+        self.ts = ts;
+        self.lists.clear();
+        self.docs = 0;
+    }
+}
+
+/// The documents one read knows, by path and by ID: those of the
+/// collections it lists and the single documents it names.
+#[derive(Debug, Default)]
+struct Known {
+    lists: Vec<Arc<Listing>>,
+    singles: BTreeMap<String, Entry>,
+    single_paths: HashMap<u64, String>,
+}
+
+impl Known {
+    fn add(&mut self, path: &str, entry: Entry) {
+        self.singles.insert(path.to_owned(), entry);
+        self.single_paths.insert(entry.id, path.to_owned());
+    }
+
+    fn entry(&self, path: &str) -> Option<Entry> {
+        self.singles
+            .get(path)
+            .copied()
+            .or_else(|| self.lists.iter().find_map(|l| l.entry(path)))
+    }
+
+    fn path(&self, id: u64) -> Option<&str> {
+        self.single_paths
+            .get(&id)
+            .map(String::as_str)
+            .or_else(|| self.lists.iter().find_map(|l| l.path(id)))
+    }
+}
+
+/// The documents an index scan looks at.
+enum Scope<'a> {
+    /// A collection's, with its sub-collections'.
+    Listed(&'a Listing),
+    /// One document's: its path and ID.
+    One(&'a str, u64),
+}
+
+impl Scope<'_> {
+    fn contains(&self, id: u64) -> bool {
+        match self {
+            Self::Listed(l) => l.by_id.contains_key(&id),
+            Self::One(_, d) => *d == id,
+        }
+    }
+
+    /// The only document, if there is just one.
+    fn only(&self) -> Option<u64> {
+        match self {
+            Self::Listed(l) => l.only(),
+            Self::One(_, d) => Some(*d),
+        }
+    }
+}
+
 /// Reads what `wanted` asks of database `db`. `memory` is the query's
 /// memory limit, which the documents read must fit in. Runs on the
 /// database's thread.
@@ -634,6 +826,7 @@ pub(crate) async fn read(
 ) -> Result<(Got, Option<Op>), EngineError> {
     use crate::resources::{bound_values, catalog_error, std_bound, storage_error};
     let snapshot = ctx.db.snapshot();
+    let ts = snapshot.ts();
     let catalog = &ctx.catalog;
     let mut got = Got::default();
 
@@ -645,8 +838,8 @@ pub(crate) async fn read(
         .into_iter()
         .map(|c| (c.name.clone(), c))
         .collect();
-    let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
-    let mut listed: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut known = Known::default();
+    let mut listed: BTreeMap<String, Arc<Listing>> = BTreeMap::new();
     let mut collection_names: BTreeSet<&String> =
         wanted.collections.iter().chain(&wanted.listings).collect();
     for s in &wanted.scans {
@@ -660,41 +853,34 @@ pub(crate) async fn read(
         }
     }
     for c in collection_names {
-        let members: Vec<&String> = all
+        let sub = format!("{c}/");
+        let members: Vec<String> = all
             .keys()
             .filter(|n| {
-                (c.is_empty() || *n == c || n.starts_with(&format!("{c}/")))
-                    && wanted.readable.contains(*n)
+                (c.is_empty() || *n == c || n.starts_with(&sub)) && wanted.readable.contains(*n)
             })
+            .cloned()
             .collect();
-        if !c.is_empty() && !members.contains(&c) {
+        if !c.is_empty() && !members.contains(c) {
             got.collections
                 .insert(c.clone(), Err(collection_error(db, c)));
             continue;
         }
-        let mut paths = Vec::new();
-        for m in members {
-            for d in catalog
-                .documents(&snapshot, m)
-                .await
-                .map_err(catalog_error)?
-            {
-                if d.kind == DocumentKind::Xml {
-                    let path = format!("{m}/{}", d.name);
-                    entries.insert(
-                        path.clone(),
-                        Entry {
-                            id: d.id,
-                            size: d.size,
-                        },
-                    );
-                    paths.push(path);
-                }
+        // Kept from an earlier query in a snapshot that sees the same
+        // documents, or listed now (no borrow is held while reading).
+        let kept = ctx.listings.borrow_mut().get(ts, &members);
+        let listing = match kept {
+            Some(l) => l,
+            None => {
+                let l = Arc::new(Listing::read(catalog, &snapshot, &members).await?);
+                ctx.listings.borrow_mut().put(ts, members, &l);
+                l
             }
-        }
-        paths.sort();
-        listed.insert(c.clone(), paths.clone());
-        got.collections.insert(c.clone(), Ok(paths));
+        };
+        got.collections
+            .insert(c.clone(), Ok(Arc::clone(&listing.paths)));
+        known.lists.push(Arc::clone(&listing));
+        listed.insert(c.clone(), listing);
     }
 
     // Single documents.
@@ -727,8 +913,8 @@ pub(crate) async fn read(
         };
         match found {
             Some(d) => {
-                entries.insert(
-                    path.clone(),
+                known.add(
+                    path,
                     Entry {
                         id: d.id,
                         size: d.size,
@@ -754,8 +940,8 @@ pub(crate) async fn read(
             .map_err(catalog_error)?
             .filter(|d| d.kind == DocumentKind::Xml)
             .ok_or_else(|| crate::resources::not_found("document", path))?;
-        entries.insert(
-            path.clone(),
+        known.add(
+            path,
             Entry {
                 id: d.id,
                 size: d.size,
@@ -769,42 +955,29 @@ pub(crate) async fn read(
         .is_current(&snapshot)
         .await
         .map_err(|e| storage_error(format!("value index: {e}")))?;
-    let by_id: HashMap<u64, &String> = entries.iter().map(|(p, e)| (e.id, p)).collect();
+    let indexed = |c: &str| all.get(c).is_some_and(CollectionInfo::has_value_index);
     for scan in &wanted.scans {
-        let docs: Vec<&String> = match &scan.over {
-            Over::Context => wanted.context.iter().collect(),
-            Over::Doc(d) => entries
-                .get_key_value(d)
-                .map(|(p, _)| p)
-                .into_iter()
-                .collect(),
-            Over::Collection(c) => match listed.get(c) {
-                Some(paths) => paths.iter().collect(),
-                None => Vec::new(),
-            },
+        let one = |path: &String| {
+            let (path, entry) = known.singles.get_key_value(path)?;
+            Some(Scope::One(path, entry.id))
         };
-        let in_scope =
-            matches!(&scan.over, Over::Collection(c) if listed.contains_key(c)) || !docs.is_empty();
-        if !in_scope {
+        let scope = match &scan.over {
+            Over::Context => wanted.context.as_ref().and_then(one),
+            Over::Doc(d) => one(d),
+            Over::Collection(c) => listed.get(c).map(|l| Scope::Listed(l)),
+        };
+        let Some(scope) = scope else {
             continue;
-        }
-        let ids: BTreeSet<u64> = docs
-            .iter()
-            .filter_map(|p| entries.get(*p))
-            .map(|e| e.id)
-            .collect();
+        };
         // One document: ask the index for it alone.
-        let only = (ids.len() == 1)
-            .then(|| ids.iter().next().copied())
-            .flatten();
+        let only = scope.only();
         // The value index holds values only of collections that keep it,
         // and not while a bulk import defers it.
         let value_ok = value_index_current
-            && docs.iter().all(|p| {
-                p.rsplit_once('/')
-                    .and_then(|(c, _)| all.get(c))
-                    .is_some_and(|c| c.has_value_index())
-            });
+            && match &scope {
+                Scope::Listed(l) => l.holding.iter().all(|c| indexed(c)),
+                Scope::One(path, _) => path.rsplit_once('/').is_some_and(|(c, _)| indexed(c)),
+            };
         let mut hits: BTreeMap<u64, BTreeSet<OrdPath>> = BTreeMap::new();
         match scan.value.as_ref().filter(|_| value_ok) {
             Some(v) => {
@@ -819,10 +992,10 @@ pub(crate) async fn read(
                 let mut kept = None;
                 if let Some(mut keep) = top
                     .filter(|t| !t.descending)
-                    .and_then(|t| Top::new(t, &by_id))
+                    .and_then(|t| Top::new(t, &known))
                 {
                     value_hits(catalog, &snapshot, &paths, v, only, |h, value| {
-                        if ids.contains(&h.posting.doc) {
+                        if scope.contains(h.posting.doc) {
                             keep.offer(h, value);
                         }
                     })
@@ -836,13 +1009,13 @@ pub(crate) async fn read(
                     None => {
                         let mut found = Vec::new();
                         value_hits(catalog, &snapshot, &paths, v, only, |h, value| {
-                            if ids.contains(&h.posting.doc) {
+                            if scope.contains(h.posting.doc) {
                                 found.push((h, value.filter(|_| top.is_some()).map(str::to_owned)));
                             }
                         })
                         .await?;
                         match top {
-                            Some(top) => keep_top(found, top, &by_id),
+                            Some(top) => keep_top(found, top, &known),
                             None => found,
                         }
                         .into_iter()
@@ -869,7 +1042,7 @@ pub(crate) async fn read(
                     .await
                     .map_err(|e| storage_error(format!("path index: {e}")))?;
                 for p in found {
-                    if ids.contains(&p.doc) {
+                    if scope.contains(p.doc) {
                         hits.entry(p.doc).or_default().insert(p.label);
                     }
                 }
@@ -878,9 +1051,9 @@ pub(crate) async fn read(
         let mut out: Vec<(String, Vec<OrdPath>)> = hits
             .into_iter()
             .filter_map(|(doc, labels)| {
-                by_id
-                    .get(&doc)
-                    .map(|p| ((*p).clone(), labels.into_iter().collect()))
+                known
+                    .path(doc)
+                    .map(|p| (p.to_owned(), labels.into_iter().collect()))
             })
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -893,7 +1066,7 @@ pub(crate) async fn read(
     }
 
     for s in &wanted.searches {
-        if let Some(h) = search(catalog, &snapshot, s, &entries, &by_id).await? {
+        if let Some(h) = search(catalog, &snapshot, s, &known).await? {
             got.searches.push(h);
         }
     }
@@ -901,7 +1074,7 @@ pub(crate) async fn read(
     // Declared range indexes of the context document's collection.
     let mut rewritten = None;
     if let (Some((plan, values)), Some(path)) = (plan, &wanted.context)
-        && let (Some((coll, _)), Some(entry)) = (path.rsplit_once('/'), entries.get(path))
+        && let (Some((coll, _)), Some(entry)) = (path.rsplit_once('/'), known.entry(path))
     {
         let indexes = catalog
             .indexes(&snapshot, coll)
@@ -991,7 +1164,7 @@ pub(crate) async fn read(
     let total: u64 = needed
         .iter()
         .filter(|p| wanted.context.as_ref() != Some(*p))
-        .filter_map(|p| entries.get(p))
+        .filter_map(|p| known.entry(p))
         .map(|e| e.size)
         .sum();
     if let Some(max) = memory
@@ -1007,7 +1180,7 @@ pub(crate) async fn read(
         ));
     }
     for path in needed {
-        let Some(e) = entries.get(&path) else {
+        let Some(e) = known.entry(&path) else {
             continue;
         };
         let read = match parts.get(&path) {
@@ -1068,8 +1241,7 @@ async fn search(
     catalog: &urdr_catalog::Catalog<urdr_io::PoolFs>,
     snapshot: &urdr_txn::Snapshot,
     s: &Search,
-    entries: &BTreeMap<String, Entry>,
-    by_id: &HashMap<u64, &String>,
+    known: &Known,
 ) -> Result<Option<SearchHits>, EngineError> {
     use crate::resources::{catalog_error, storage_error};
     let coll = match &s.over {
@@ -1094,7 +1266,7 @@ async fn search(
     let all_units = info.def.units.iter().all(|u| steps.contains(u));
     let filter = (!all_units).then(|| s.paths.clone());
     let only = match &s.over {
-        Over::Doc(d) => match entries.get(d) {
+        Over::Doc(d) => match known.entry(d) {
             Some(e) => Some(e.id),
             // No such document: no hits.
             None => {
@@ -1145,7 +1317,7 @@ async fn search(
     let mut hits: Vec<(String, OrdPath, f64)> = found
         .into_iter()
         .filter(|h| only.is_none_or(|d| d == h.doc))
-        .filter_map(|h| Some(((*by_id.get(&h.doc)?).clone(), h.label, h.score)))
+        .filter_map(|h| Some((known.path(h.doc)?.to_owned(), h.label, h.score)))
         .collect();
     // Ties in document order, as the evaluator gets the documents.
     hits.sort_by(|a, b| {
@@ -1212,7 +1384,7 @@ impl Available {
         Some(NodeHandle::new(tree, root))
     }
 
-    fn collection_paths(&self, uri: Option<&str>) -> Result<(String, &Vec<String>), DynamicError> {
+    fn collection_paths(&self, uri: Option<&str>) -> Result<(String, &[String]), DynamicError> {
         let (db, path) = match uri {
             Some(u) => parse_uri(u).ok_or_else(|| bad_uri("FODC0004", u))?,
             None => self.default.clone().ok_or_else(|| {
@@ -1228,7 +1400,7 @@ impl Available {
             .get(&db)
             .and_then(|g| g.collections.get(&path))
         {
-            Some(Ok(paths)) => Ok((db, paths)),
+            Some(Ok(paths)) => Ok((db, paths.as_slice())),
             Some(Err(e)) => Err(e.clone()),
             None => Err(not_read(&shown)),
         }
@@ -1476,8 +1648,10 @@ mod tests {
             "cín", "chléb", "řeka", "reka", "Řím", "rak", "zebra", "žába", "Žába",
         ];
         let paths: Vec<String> = (0..4).map(|i| format!("dict/w{i}.xml")).collect();
-        let by_id: HashMap<u64, &String> =
-            paths.iter().zip(10u64..).map(|(p, id)| (id, p)).collect();
+        let mut known = Known::default();
+        for (p, id) in paths.iter().zip(10u64..) {
+            known.add(p, Entry { id, size: 1 });
+        }
         let collations = [
             None,
             Some("http://www.w3.org/2013/collation/UCA?lang=cs".to_owned()),
@@ -1520,13 +1694,13 @@ mod tests {
             if want.len() > top.n {
                 want.sort_by(|(a, va), (b, vb)| {
                     top.compare(&collation, va.as_deref().unwrap(), vb.as_deref().unwrap())
-                        .then_with(|| by_id[&a.posting.doc].cmp(by_id[&b.posting.doc]))
+                        .then_with(|| known.path(a.posting.doc).cmp(&known.path(b.posting.doc)))
                         .then_with(|| a.posting.label.cmp(&b.posting.label))
                 });
                 want.truncate(top.n);
             }
             assert_eq!(
-                keep_top(found, &top, &by_id),
+                keep_top(found, &top, &known),
                 want,
                 "round {round}: {top:?}"
             );

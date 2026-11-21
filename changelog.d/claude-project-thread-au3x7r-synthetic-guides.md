@@ -1,1 +1,0 @@
-- `docs`: the user guide's examples use a made-up `library` database instead of real dictionary data, and `maintaining.md` makes that a rule for every page.

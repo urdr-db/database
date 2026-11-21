@@ -877,7 +877,10 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             Ok(None) => empty(),
             Err(e) => fail(e),
         },
-        OpKind::Unary { negate, operand } => match single_atom(eval(operand, cx), operand.span) {
+        OpKind::Unary { negate, operand } => match unary_operand(operand, &cx) {
+            Ok(None) if cx.ctx().xpath1_compatibility => {
+                one(Item::Atomic(AtomicValue::double(f64::NAN)))
+            }
             Ok(None) => empty(),
             Ok(Some(v)) => match ops::unary(*negate, &v) {
                 Ok(v) => one(Item::Atomic(v)),
@@ -1432,7 +1435,7 @@ pub(crate) fn ebv(mut items: Items<'_>, span: Span) -> R<bool> {
 
 /// Atomizes one item. A node gives its typed value: `xs:untypedAtomic`
 /// in an untyped tree, the values of its type in a validated one.
-fn atomize(item: Item, out: &mut Vec<AtomicValue>, span: Span) -> R<()> {
+pub(crate) fn atomize(item: Item, out: &mut Vec<AtomicValue>, span: Span) -> R<()> {
     match item {
         Item::Atomic(a) => out.push(a),
         Item::Node(n) => match n.typed_value() {
@@ -1508,6 +1511,12 @@ fn compare(a: &AtomicValue, b: &AtomicValue, c: Comparison, cx: &Cx<'_>, span: S
 
 fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span) -> R<bool> {
     let ctx = cx.ctx();
+    if ctx.xpath1_compatibility {
+        let (left, right) = (values(lhs, cx)?, values(rhs, cx)?);
+        return crate::compat::general_comparison(c, left, right, span, |a, b| {
+            compare(a, b, c, cx, span)
+        });
+    }
     let (right, _held) = collect(eval(rhs, cx.clone()), ctx, rhs.span)?;
     let right = atomize_all(Box::new(right.into_iter().map(Ok)), rhs.span)?;
     if right.is_empty() {
@@ -1626,15 +1635,38 @@ fn arithmetic(
     cx: &Cx<'_>,
     span: Span,
 ) -> R<Option<AtomicValue>> {
-    let Some(a) = single_atom(eval(lhs, cx.clone()), lhs.span)? else {
-        return Ok(None);
-    };
-    let Some(b) = single_atom(eval(rhs, cx.clone()), rhs.span)? else {
-        return Ok(None);
+    let (a, b) = if cx.ctx().xpath1_compatibility {
+        let nan = || Ok(Some(AtomicValue::double(f64::NAN)));
+        let Some(a) = crate::compat::arithmetic_operand(eval(lhs, cx.clone()), lhs.span)? else {
+            return nan();
+        };
+        let Some(b) = crate::compat::arithmetic_operand(eval(rhs, cx.clone()), rhs.span)? else {
+            return nan();
+        };
+        (a, b)
+    } else {
+        let Some(a) = single_atom(eval(lhs, cx.clone()), lhs.span)? else {
+            return Ok(None);
+        };
+        let Some(b) = single_atom(eval(rhs, cx.clone()), rhs.span)? else {
+            return Ok(None);
+        };
+        (a, b)
     };
     ops::arithmetic_with_timezone(o, &a, &b, cx.ctx().implicit_timezone)
         .map(Some)
         .map_err(|e| xdm_error(&e, span))
+}
+
+/// The operand of a unary `+` or `-`: one atomic value, or none. In XPath
+/// 1.0 compatibility mode, the first value, converted to a number.
+fn unary_operand(operand: &Op, cx: &Cx<'_>) -> R<Option<AtomicValue>> {
+    let items = eval(operand, cx.clone());
+    if cx.ctx().xpath1_compatibility {
+        crate::compat::arithmetic_operand(items, operand.span)
+    } else {
+        single_atom(items, operand.span)
+    }
 }
 
 /// An operand of `to`: an integer, or the empty sequence.

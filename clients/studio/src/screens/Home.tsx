@@ -5,6 +5,8 @@
 import { useEffect, useState } from "react";
 import type { Client } from "@urdr/client";
 import { Icon } from "../components/Icon";
+import { PAGES } from "../guides/content";
+import { onRequests, requests } from "../lib/requests";
 import { clearHistory, loadHistory, onHistory } from "../lib/storage";
 
 export interface HomeProps {
@@ -15,10 +17,18 @@ export interface HomeProps {
   onQuery(text: string): void;
   onBrowse(database?: string): void;
   onNewQuery(): void;
+  onLogs(): void;
+  /** Opens the guides, at a page if one is given. */
+  onGuide(file?: string): void;
 }
 
 /** Recent queries shown on Home; the workbench lists all of them. */
 const RECENT = 5;
+/** Requests shown under Activity; Logs lists all of them. */
+const ACTIVITY = 4;
+
+/** Guide pages Home suggests, where they exist. */
+const SUGGESTED = ["getting-started.md", "first-database.md", "studio.md", "full-text.md"];
 
 function greeting(hour: number): string {
   if (hour < 5) return "Good evening";
@@ -30,7 +40,11 @@ function greeting(hour: number): string {
 /** A query that returns every document of a database. */
 export const databaseQuery = (database: string) => `collection("${database}")\n`;
 
-export function Home({ client, user, address, canCreateDatabase, onQuery, onBrowse, onNewQuery }: HomeProps) {
+export function Home({ client, user, address, canCreateDatabase, onQuery, onBrowse, onNewQuery, onGuide, onLogs }: HomeProps) {
+  const [log, setLog] = useState(requests);
+  useEffect(() => onRequests(setLog), []);
+  // Reading Home's own lists is not activity worth showing.
+  const activity = log.filter((e) => e.outcome !== "running" && !e.action.startsWith("List") && e.action !== "Show privileges").slice(0, ACTIVITY);
   const [databases, setDatabases] = useState<string[]>();
   const [error, setError] = useState<string>();
   const [history, setHistory] = useState(loadHistory);
@@ -65,6 +79,9 @@ export function Home({ client, user, address, canCreateDatabase, onQuery, onBrow
           </button>
           <button type="button" className="btn" onClick={() => onBrowse()}>
             Browse data
+          </button>
+          <button type="button" className="btn" onClick={() => onGuide()}>
+            Read the guides
           </button>
         </span>
       </div>
@@ -114,6 +131,28 @@ export function Home({ client, user, address, canCreateDatabase, onQuery, onBrow
           </section>
         </div>
         <div className="home-col narrow">
+          <section className="card" aria-label="Activity">
+            <div className="card-head">
+              <span className="label">Activity</span>
+              <button type="button" className="btn ghost link" onClick={onLogs}>
+                Open logs
+              </button>
+            </div>
+            {activity.length === 0 && <div className="empty">What Studio asks the server appears here.</div>}
+            {activity.map((e) => (
+              <div key={e.id} className={`activity-row ${e.outcome}`}>
+                <span className="mark" aria-hidden="true">
+                  {e.outcome === "ok" ? "✓" : e.outcome === "error" ? "✕" : "–"}
+                </span>
+                <span className="text" title={e.error ?? e.query ?? e.detail}>
+                  {e.outcome === "error" && e.code ? `${e.code} · ` : ""}
+                  {e.action}
+                  {e.items !== undefined ? ` · ${e.items} ${e.items === 1 ? "item" : "items"}` : e.detail ? ` · ${e.detail}` : ""}
+                </span>
+                <span className="when">{e.at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</span>
+              </div>
+            ))}
+          </section>
           <section className="card" aria-label="Try this">
             <span className="label">Try this</span>
             <span>Query a whole collection, sub-collections included:</span>
@@ -121,6 +160,22 @@ export function Home({ client, user, address, canCreateDatabase, onQuery, onBrow
               {example}
             </button>
             <span className="sub">One document is <span className="mono">doc("database/path/file.xml")</span>. In Browse, a document's Query button opens it as the context.</span>
+          </section>
+          <section className="card" aria-label="Guides">
+            <div className="card-head">
+              <span className="label">Guides</span>
+            </div>
+            {SUGGESTED.flatMap((f) => {
+              const p = PAGES.get(f);
+              return p
+                ? [
+                    <button key={f} type="button" className="home-row guide" onClick={() => onGuide(f)}>
+                      <span className="name">{p.title}</span>
+                      <Icon name="chev" size={14} />
+                    </button>,
+                  ]
+                : [];
+            })}
           </section>
         </div>
       </div>

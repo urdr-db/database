@@ -631,6 +631,11 @@ pub(crate) fn builtin(
     if cx.q.ctx.version < urdr_xq_syntax::Version::V3_1 {
         older_signature(f, &args, cx.q.ctx.version, span)?;
     }
+    let args = if cx.q.ctx.xpath1_compatibility {
+        crate::compat::arguments(f, args, span)?
+    } else {
+        args
+    };
     if f.namespace == Namespace::Fn && f.local == "error" {
         return Err(raise(args, span));
     }
