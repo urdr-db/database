@@ -22,7 +22,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use urdr_xdm::{NodeHandle, NodeKey, NodeKind, QName, TreeId, TreeSource};
+use urdr_xdm::{NodeHandle, NodeKey, NodeKind, QName, TreeId, TreeSource, XML_NAMESPACE};
 
 use crate::error::{ErrorKind, XmlError};
 use crate::{AttributeType, Event, ParseOptions, Parser};
@@ -275,9 +275,6 @@ impl TreeSource for Tree {
         })
     }
 }
-
-/// The namespace of the `xml` prefix.
-const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// Builds a [`Tree`] from parser [`Event`]s.
 ///

@@ -239,13 +239,21 @@ impl StoredDocument {
                         ..
                     }) = self.records.get(i)
                     {
+                        let name = self.parse_qname(*name);
+                        // Stored records keep no DTD attribute types, so
+                        // only `xml:id` is known to be an ID.
+                        let declared =
+                            if name.prefix.as_deref() == Some("xml") && name.local == "id" {
+                                AttributeType::Id
+                            } else {
+                                AttributeType::default()
+                            };
                         attributes.push(Attribute {
-                            name: self.parse_qname(*name),
+                            name,
                             value: value.clone(),
                             raw: raw.clone(),
                             specified: *specified,
-                            // Stored records keep no attribute types.
-                            declared: AttributeType::default(),
+                            declared,
                         });
                         i += 1;
                     }

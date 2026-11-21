@@ -11,12 +11,9 @@
 
 use std::collections::HashSet;
 
-use urdr_xdm::{Item, NodeHandle, NodeKind, Sequence, XdmResult};
+use urdr_xdm::{Item, NodeHandle, NodeKind, Sequence, XML_NAMESPACE, XdmResult};
 
 use super::{string, type_error};
-
-/// The namespace of `xml:lang`.
-const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
 pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>> {
     Some(match (local, args.len()) {
@@ -248,12 +245,6 @@ fn elements(root: &NodeHandle) -> Vec<NodeHandle> {
     out
 }
 
-fn is_id_attribute(a: &NodeHandle) -> bool {
-    a.is_id()
-        || a.name()
-            .is_some_and(|q| q.local_name() == "id" && q.namespace() == Some(XML_NAMESPACE))
-}
-
 /// `fn:id` and `fn:element-with-id`: the elements whose ID is one of the
 /// tokens; for an ID that several elements carry, the first. Without
 /// schema types an ID is always an attribute, so the two functions agree.
@@ -267,7 +258,7 @@ fn ids(arg: &Sequence, node: &Sequence, f: &str) -> XdmResult<Sequence> {
     let mut out = Vec::new();
     for e in elements(&root) {
         let found = e.attributes().any(|a| {
-            is_id_attribute(&a) && {
+            a.is_id() && {
                 let v = a.string_value();
                 let v = v.trim_matches([' ', '\t', '\n', '\r']);
                 wanted.contains(v) && seen.insert(v.to_owned())

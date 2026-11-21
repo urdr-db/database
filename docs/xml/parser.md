@@ -106,6 +106,12 @@ Each limit can be changed in `ParseOptions::limits`.
 used for `fn:doc`, `fn:parse-xml`, constructed nodes and test documents;
 stored documents use the node store instead.
 
+A parsed tree is not validated, so its nodes are untyped: elements are
+`xs:untyped`, attributes and text `xs:untypedAtomic`, and only `xml:id`
+attributes are IDs. These are the `TreeSource` defaults
+(`type_annotation`, `typed_value`, `nilled`, `is_id`, `is_idrefs`); a tree
+built by schema validation overrides them (decision `type-annotations`).
+
 Think of the tree as one long list of nodes in the order they appear in
 the file: the document node, then each element followed by its attributes
 and then its children. A node's key is its place in that list, so

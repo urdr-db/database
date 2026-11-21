@@ -25,6 +25,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod annotation;
 pub mod array;
 pub mod atomic;
 pub mod datetime;
@@ -37,6 +38,7 @@ pub mod numeric;
 pub mod qname;
 pub mod sequence;
 
+pub use annotation::{SchemaType, TypeAnnotation};
 pub use array::XdmArray;
 pub use atomic::{AtomicType, AtomicValue, Payload, PayloadKind, XS_NAMESPACE};
 pub use datetime::{DateTime, Duration};
@@ -44,7 +46,7 @@ pub use error::{XdmError, XdmResult};
 pub use function::FunctionItem;
 pub use item::Item;
 pub use map::{MapKey, XdmMap};
-pub use node::{NodeHandle, NodeKey, NodeKind, TreeId, TreeSource};
+pub use node::{NodeHandle, NodeKey, NodeKind, TreeId, TreeSource, XML_NAMESPACE};
 pub use numeric::{Decimal, Integer};
 pub use qname::QName;
 pub use sequence::{Sequence, SequenceBuilder};
