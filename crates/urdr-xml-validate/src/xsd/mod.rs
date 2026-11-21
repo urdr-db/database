@@ -17,7 +17,7 @@ mod validate;
 pub use components::{
     AttributeDecl, AttributeId, AttributeUse, ComplexType, Content, ElementDecl, ElementId, Name,
     Namespaces, Particle, Process, Schema, SimpleType, Term, TypeDef, TypeId, TypeKind, TypeRef,
-    Variety, Wildcard, WildcardId,
+    ValueConstraint, Variety, Wildcard, WildcardId,
 };
 pub use error::{SchemaError, SchemaErrorKind, ValidationError, ValidationErrorKind};
 pub use read::{NoDocuments, SchemaResolver, load, load_with};

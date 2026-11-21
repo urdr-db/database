@@ -25,11 +25,12 @@ use urdr_xdm::{
 
 use super::components::{
     AttributeUse, ComplexType, Content, ElementId, Name, Particle, Process, Schema, SimpleType,
-    Term, TypeKind, TypeRef, Variety, Wildcard, WildcardId,
+    Term, TypeKind, TypeRef, ValueConstraint, Variety, Wildcard, WildcardId,
 };
 use super::content::{Matched, Nfa, all_group};
 use super::error::{ValidationError, ValidationErrorKind};
 use super::read::XSI_NAMESPACE;
+use super::read::same_values;
 use super::simple::{self, Scope};
 
 /// Validates a document or element node against `schema`, strictly, from
@@ -51,6 +52,7 @@ pub fn validate(schema: &Schema, node: &NodeHandle) -> Result<NodeHandle, Vec<Va
         ids: HashMap::new(),
         idrefs: Vec::new(),
         hints: has_hints_below(node),
+        defaulted: Vec::new(),
     };
     let element = match node.kind() {
         NodeKind::Document => {
@@ -102,10 +104,13 @@ pub fn validate(schema: &Schema, node: &NodeHandle) -> Result<NodeHandle, Vec<Va
     if !v.errors.is_empty() {
         return Err(v.errors);
     }
+    let inner = Arc::clone(node.tree());
+    let added = Added::new(&inner, v.defaulted);
     let tree = Arc::new(ValidatedTree {
         id: TreeId::fresh(),
-        inner: Arc::clone(node.tree()),
+        inner,
         info: v.info,
+        added,
     });
     Ok(NodeHandle::new(tree, node.key()))
 }
@@ -132,6 +137,17 @@ struct Validator<'s> {
     /// Whether the document has schema location hints, which could
     /// declare what a wildcard matches.
     hints: bool,
+    /// Attributes validation adds from defaults: for each, its element.
+    defaulted: Vec<(NodeKey, Defaulted)>,
+}
+
+/// An attribute that validation adds to an element from a default or
+/// fixed value.
+#[derive(Debug, Clone)]
+struct Defaulted {
+    name: QName,
+    value: String,
+    info: NodeInfo,
 }
 
 /// Whether an element at or below `node` has schema location hints.
@@ -245,6 +261,22 @@ impl Validator<'_> {
             nil = false;
         }
 
+        let constraint = decl.value.as_ref();
+        if nil && constraint.is_some_and(|c| c.fixed) {
+            self.error(
+                node,
+                "cvc-elt.3.2.2",
+                "an element with a fixed value cannot be nilled",
+            );
+        }
+        let empty = !node
+            .children()
+            .any(|c| matches!(c.kind(), NodeKind::Element | NodeKind::Text));
+        // An empty element takes its declaration's default or fixed value.
+        let default = constraint.filter(|_| empty && !nil);
+
+        let errors = self.errors.len();
+
         let annotation = self.schema.annotation(t);
         let typed = match t {
             TypeRef::AnyType if nil => {
@@ -254,16 +286,19 @@ impl Validator<'_> {
             }
             TypeRef::AnyType => {
                 self.any_content(node);
-                Some(vec![AtomicValue::untyped(node.string_value())])
+                Some(match default {
+                    Some(d) => d.values.clone(),
+                    None => vec![AtomicValue::untyped(node.string_value())],
+                })
             }
             TypeRef::AnySimpleType | TypeRef::Builtin(_) => {
                 self.attributes(node, None, None);
-                self.simple_element(node, t, nil, &scope)
+                self.simple_element(node, t, nil, &scope, default)
             }
             TypeRef::Defined(id) => match &self.schema.type_def(id).kind {
                 TypeKind::Simple(_) => {
                     self.attributes(node, None, None);
-                    self.simple_element(node, t, nil, &scope)
+                    self.simple_element(node, t, nil, &scope, default)
                 }
                 TypeKind::Complex(ct) if ct.is_abstract => {
                     self.error(
@@ -273,11 +308,17 @@ impl Validator<'_> {
                     );
                     None
                 }
-                TypeKind::Complex(ct) => self.complex_element(node, ct, nil, &scope),
+                TypeKind::Complex(ct) => self.complex_element(node, ct, nil, &scope, default),
             },
         };
+        if let Some(c) = constraint.filter(|c| c.fixed && !empty && !nil)
+            && self.errors.len() == errors
+        {
+            self.fixed_content(node, t, c, typed.as_deref());
+        }
         let (is_id, is_idrefs) = id_kinds(self.schema, t, &typed);
         if !nil && let Some(values) = &typed {
+            self.entities(node, values);
             self.ids_and_refs(node, values);
         }
         self.info.insert(
@@ -307,6 +348,22 @@ impl Validator<'_> {
         }
     }
 
+    /// Reports values of types derived from `xs:ENTITY` unsupported: each
+    /// must name an unparsed entity of the document, which the tree does
+    /// not give yet. Whether there were any.
+    fn entities(&mut self, node: &NodeHandle, values: &[AtomicValue]) -> bool {
+        let any = values
+            .iter()
+            .any(|v| v.type_annotation().is_subtype_of(AtomicType::Entity));
+        if any {
+            self.unsupported(
+                node,
+                "checking ENTITY values against the document's unparsed entities is not supported yet",
+            );
+        }
+        any
+    }
+
     /// Records an ID. In XSD 1.1 an ID belongs to the element whose
     /// attributes or children hold it, the parent of `node`; an element
     /// may have the same ID more than once, two elements may not
@@ -318,7 +375,12 @@ impl Validator<'_> {
         let Some(owner) = node.parent().filter(|p| p.kind() == NodeKind::Element) else {
             return;
         };
-        let owner = Some(owner.key());
+        self.register_id(Some(owner.key()), node, id);
+    }
+
+    /// Records the ID `id` of the element `owner`; `node` is where it
+    /// occurs, for errors.
+    fn register_id(&mut self, owner: Option<NodeKey>, node: &NodeHandle, id: String) {
         if let Some(previous) = self.ids.insert(id.clone(), owner)
             && previous != owner
         {
@@ -330,6 +392,51 @@ impl Validator<'_> {
         }
     }
 
+    /// Checks a non-empty element against its declaration's fixed value:
+    /// equal values for simple content (cvc-elt.5.2.2.2.2), the same
+    /// string and no child elements for mixed content (cvc-elt.5.2.2.1,
+    /// cvc-elt.5.2.2.2.1).
+    fn fixed_content(
+        &mut self,
+        node: &NodeHandle,
+        t: TypeRef,
+        fixed: &ValueConstraint,
+        typed: Option<&[AtomicValue]>,
+    ) {
+        if simple_content(self.schema, t) {
+            if !typed.is_some_and(|v| same_values(v, &fixed.values)) {
+                self.error(
+                    node,
+                    "cvc-elt.5.2.2.2.2",
+                    format!(
+                        "{} must have the fixed value '{}'",
+                        show(node),
+                        fixed.lexical
+                    ),
+                );
+            }
+        } else if node.children().any(|c| c.kind() == NodeKind::Element) {
+            self.error(
+                node,
+                "cvc-elt.5.2.2.1",
+                format!(
+                    "{} has a fixed value, so it cannot contain elements",
+                    show(node)
+                ),
+            );
+        } else if node.string_value() != fixed.lexical {
+            self.error(
+                node,
+                "cvc-elt.5.2.2.2.1",
+                format!(
+                    "{} must have the fixed value '{}'",
+                    show(node),
+                    fixed.lexical
+                ),
+            );
+        }
+    }
+
     /// An element of a simple type: text only, no attributes but `xsi:`.
     fn simple_element(
         &mut self,
@@ -337,6 +444,7 @@ impl Validator<'_> {
         t: TypeRef,
         nil: bool,
         scope: &Scope,
+        default: Option<&ValueConstraint>,
     ) -> Option<Vec<AtomicValue>> {
         if !self.no_child_elements(node, "cvc-type.3.1.2") {
             return Some(Vec::new());
@@ -344,6 +452,9 @@ impl Validator<'_> {
         if nil {
             self.nil_content(node);
             return Some(Vec::new());
+        }
+        if let Some(d) = default {
+            return Some(d.values.clone());
         }
         Some(self.simple_value(node, t, &node.string_value(), scope))
     }
@@ -398,6 +509,7 @@ impl Validator<'_> {
         ct: &ComplexType,
         nil: bool,
         scope: &Scope,
+        default: Option<&ValueConstraint>,
     ) -> Option<Vec<AtomicValue>> {
         self.attributes(node, Some(&ct.attributes), ct.attribute_wildcard.as_ref());
         if nil {
@@ -422,6 +534,9 @@ impl Validator<'_> {
                 if !self.no_child_elements(node, "cvc-complex-type.2.2") {
                     return Some(Vec::new());
                 }
+                if let Some(d) = default {
+                    return Some(d.values.clone());
+                }
                 Some(self.simple_value(node, *t, &node.string_value(), scope))
             }
             Content::Elements { particle, mixed } => {
@@ -441,11 +556,17 @@ impl Validator<'_> {
                     );
                 }
                 self.children(node, particle);
-                mixed.then(|| vec![AtomicValue::untyped(node.string_value())])
+                match default {
+                    Some(d) if *mixed => Some(d.values.clone()),
+                    _ => mixed.then(|| vec![AtomicValue::untyped(node.string_value())]),
+                }
             }
             Content::Any => {
                 self.any_content(node);
-                Some(vec![AtomicValue::untyped(node.string_value())])
+                Some(match default {
+                    Some(d) => d.values.clone(),
+                    None => vec![AtomicValue::untyped(node.string_value())],
+                })
             }
         }
     }
@@ -617,8 +738,8 @@ impl Validator<'_> {
     fn lax_attribute(&mut self, a: &NodeHandle) {
         let name = expanded(a);
         if let Some(id) = self.schema.global_attributes.get(&name).copied() {
-            let t = self.schema.attribute_decl(id).type_def;
-            self.attribute(a, t);
+            let decl = self.schema.attribute_decl(id);
+            self.attribute(a, decl.type_def, decl.value.as_ref());
         }
     }
 
@@ -640,12 +761,12 @@ impl Validator<'_> {
             if let Some(u) = declared {
                 seen.insert(u.declaration);
                 let t = self.schema.attribute_decl(u.declaration).type_def;
-                self.attribute(&a, t);
+                self.attribute(&a, t, u.value.as_ref());
             } else if &*name.0 == XSI_NAMESPACE
                 && let Some(id) = self.schema.global_attributes.get(&name).copied()
             {
                 let t = self.schema.attribute_decl(id).type_def;
-                self.attribute(&a, t);
+                self.attribute(&a, t, None);
             } else if let Some(w) = wildcard
                 && self.schema.wildcard_allows(w, &name, false)
             {
@@ -653,8 +774,8 @@ impl Validator<'_> {
                 match (w.process, decl) {
                     (Process::Skip, _) => {}
                     (_, Some(id)) => {
-                        let t = self.schema.attribute_decl(id).type_def;
-                        self.attribute(&a, t);
+                        let decl = self.schema.attribute_decl(id);
+                        self.attribute(&a, decl.type_def, decl.value.as_ref());
                     }
                     (Process::Lax | Process::Strict, None) if self.hints => {
                         self.unsupported(&a, "schema location hints are not followed yet")
@@ -678,6 +799,12 @@ impl Validator<'_> {
             }
         }
         for u in uses {
+            if !u.required
+                && !seen.contains(&u.declaration)
+                && let Some(c) = &u.value
+            {
+                self.default_attribute(node, u, c);
+            }
             if u.required && !seen.contains(&u.declaration) {
                 let decl = self.schema.attribute_decl(u.declaration);
                 let n = if decl.name.0.is_empty() {
@@ -694,13 +821,84 @@ impl Validator<'_> {
         }
     }
 
-    fn attribute(&mut self, a: &NodeHandle, t: TypeRef) {
+    /// Adds an absent attribute from its use's default or fixed value
+    /// (cvc-complex-type.3, the attribute's [schema default]).
+    fn default_attribute(&mut self, element: &NodeHandle, u: &AttributeUse, c: &ValueConstraint) {
+        let decl = self.schema.attribute_decl(u.declaration);
+        let (ns, local) = &decl.name;
+        let prefix = if ns.is_empty() {
+            None
+        } else {
+            let scope = Scope::of(element);
+            let found = scope
+                .0
+                .iter()
+                .find(|(p, uri)| !p.is_empty() && **uri == **ns)
+                .map(|(p, _)| Arc::clone(p));
+            if found.is_none() {
+                self.unsupported(
+                    element,
+                    format!(
+                        "a default for an attribute in '{ns}', a namespace with no prefix on {}, is not supported yet",
+                        show(element)
+                    ),
+                );
+                return;
+            }
+            found
+        };
+        if self.entities(element, &c.values) {
+            return;
+        }
+        let name = QName::new((!ns.is_empty()).then_some(&**ns), prefix.as_deref(), local);
+        let t = decl.type_def;
+        let (is_id, is_idrefs) = id_kinds(self.schema, t, &Some(Vec::new()));
+        for value in &c.values {
+            let vt = value.type_annotation();
+            let text = urdr_xsd_types::to_string(value);
+            if vt.is_subtype_of(AtomicType::Id) {
+                self.register_id(Some(element.key()), element, text);
+            } else if vt.is_subtype_of(AtomicType::IdRef) {
+                self.idrefs.push((element.clone(), text));
+            }
+        }
+        self.defaulted.push((
+            element.key(),
+            Defaulted {
+                name,
+                value: c.lexical.clone(),
+                info: NodeInfo {
+                    annotation: self.schema.annotation(t),
+                    typed: Some(c.values.clone()),
+                    nilled: false,
+                    is_id,
+                    is_idrefs,
+                },
+            },
+        ));
+    }
+
+    /// Validates an attribute against its type, and its fixed value if it
+    /// has one (cvc-au.1).
+    fn attribute(&mut self, a: &NodeHandle, t: TypeRef, constraint: Option<&ValueConstraint>) {
         let scope = match a.parent() {
             Some(p) => Scope::of(&p),
             None => Scope(Vec::new()),
         };
+        let errors = self.errors.len();
         let typed = self.simple_value(a, t, &a.string_value(), &scope);
+        if let Some(c) = constraint.filter(|c| c.fixed)
+            && self.errors.len() == errors
+            && !same_values(&typed, &c.values)
+        {
+            self.error(
+                a,
+                "cvc-au.1",
+                format!("{} must have the fixed value '{}'", show(a), c.lexical),
+            );
+        }
         let (is_id, is_idrefs) = id_kinds(self.schema, t, &Some(Vec::new()));
+        self.entities(a, &typed);
         self.ids_and_refs(a, &typed);
         self.info.insert(
             a.key(),
@@ -756,6 +954,91 @@ struct ValidatedTree {
     id: TreeId,
     inner: Arc<dyn TreeSource>,
     info: HashMap<NodeKey, NodeInfo>,
+    added: Added,
+}
+
+/// The attribute nodes validation adds from defaults. They come after an
+/// element's own attributes. Their keys are ones no node of the input
+/// tree has, counted down from the largest.
+#[derive(Debug, Default)]
+struct Added {
+    /// Each added attribute, by key: its element and what it holds.
+    nodes: HashMap<NodeKey, (NodeKey, Defaulted)>,
+    /// The keys of each element's added attributes, in order.
+    by_element: HashMap<NodeKey, Vec<NodeKey>>,
+}
+
+impl Added {
+    fn new(inner: &Arc<dyn TreeSource>, defaulted: Vec<(NodeKey, Defaulted)>) -> Added {
+        let mut added = Added::default();
+        if defaulted.is_empty() {
+            return added;
+        }
+        // Every key the input tree uses, so that no added key repeats one.
+        let mut used = HashSet::new();
+        let mut stack = vec![inner.root()];
+        while let Some(k) = stack.pop() {
+            used.insert(k);
+            let mut a = inner.first_attribute(k);
+            while let Some(ak) = a {
+                used.insert(ak);
+                a = inner.next_attribute(ak);
+            }
+            let mut c = inner.first_child(k);
+            while let Some(ck) = c {
+                stack.push(ck);
+                c = inner.next_sibling(ck);
+            }
+        }
+        let mut next = u64::MAX;
+        for (element, d) in defaulted {
+            while used.contains(&NodeKey(next)) {
+                next -= 1;
+            }
+            let key = NodeKey(next);
+            next -= 1;
+            added.nodes.insert(key, (element, d));
+            added.by_element.entry(element).or_default().push(key);
+        }
+        added
+    }
+
+    fn first_of(&self, element: NodeKey) -> Option<NodeKey> {
+        self.by_element
+            .get(&element)
+            .and_then(|v| v.first().copied())
+    }
+
+    /// The added attribute after `key`, of the same element.
+    fn after(&self, key: NodeKey) -> Option<NodeKey> {
+        let (element, _) = self.nodes.get(&key)?;
+        let list = &self.by_element[element];
+        let i = list.iter().position(|k| *k == key)?;
+        list.get(i + 1).copied()
+    }
+}
+
+impl ValidatedTree {
+    /// Document order between an added attribute (`element`'s, at
+    /// `index`) and a node of the input tree: after the element and its
+    /// own attributes, before its children.
+    fn compare_added(&self, element: NodeKey, node: NodeKey) -> Ordering {
+        if node == element {
+            return Ordering::Greater;
+        }
+        if self.inner.kind(node) == NodeKind::Attribute && self.inner.parent(node) == Some(element)
+        {
+            return Ordering::Greater;
+        }
+        let mut up = self.inner.parent(node);
+        while let Some(p) = up {
+            if p == element {
+                return Ordering::Less;
+            }
+            up = self.inner.parent(p);
+        }
+        self.inner.compare(element, node)
+    }
 }
 
 impl fmt::Debug for ValidatedTree {
@@ -777,54 +1060,106 @@ impl TreeSource for ValidatedTree {
     }
 
     fn kind(&self, node: NodeKey) -> NodeKind {
+        if self.added.nodes.contains_key(&node) {
+            return NodeKind::Attribute;
+        }
         self.inner.kind(node)
     }
 
     fn name(&self, node: NodeKey) -> Option<QName> {
+        if let Some((_, d)) = self.added.nodes.get(&node) {
+            return Some(d.name.clone());
+        }
         self.inner.name(node)
     }
 
     fn parent(&self, node: NodeKey) -> Option<NodeKey> {
+        if let Some((element, _)) = self.added.nodes.get(&node) {
+            return Some(*element);
+        }
         self.inner.parent(node)
     }
 
     fn first_child(&self, node: NodeKey) -> Option<NodeKey> {
+        if self.added.nodes.contains_key(&node) {
+            return None;
+        }
         self.inner.first_child(node)
     }
 
     fn next_sibling(&self, node: NodeKey) -> Option<NodeKey> {
+        if self.added.nodes.contains_key(&node) {
+            return None;
+        }
         self.inner.next_sibling(node)
     }
 
     fn first_attribute(&self, node: NodeKey) -> Option<NodeKey> {
-        self.inner.first_attribute(node)
+        if self.added.nodes.contains_key(&node) {
+            return None;
+        }
+        self.inner
+            .first_attribute(node)
+            .or_else(|| self.added.first_of(node))
     }
 
     fn next_attribute(&self, node: NodeKey) -> Option<NodeKey> {
-        self.inner.next_attribute(node)
+        if self.added.nodes.contains_key(&node) {
+            return self.added.after(node);
+        }
+        self.inner.next_attribute(node).or_else(|| {
+            self.inner
+                .parent(node)
+                .and_then(|element| self.added.first_of(element))
+        })
     }
 
     fn in_scope_namespaces(&self, node: NodeKey) -> Vec<(Arc<str>, Arc<str>)> {
+        if self.added.nodes.contains_key(&node) {
+            return Vec::new();
+        }
         self.inner.in_scope_namespaces(node)
     }
 
     fn string_value(&self, node: NodeKey) -> String {
+        if let Some((_, d)) = self.added.nodes.get(&node) {
+            return d.value.clone();
+        }
         self.inner.string_value(node)
     }
 
     fn base_uri(&self, node: NodeKey) -> Option<Arc<str>> {
+        if let Some((element, _)) = self.added.nodes.get(&node) {
+            return self.inner.base_uri(*element);
+        }
         self.inner.base_uri(node)
     }
 
     fn document_uri(&self, node: NodeKey) -> Option<Arc<str>> {
+        if self.added.nodes.contains_key(&node) {
+            return None;
+        }
         self.inner.document_uri(node)
     }
 
     fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
-        self.inner.compare(a, b)
+        match (self.added.nodes.get(&a), self.added.nodes.get(&b)) {
+            (None, None) => self.inner.compare(a, b),
+            (Some((ea, _)), Some((eb, _))) if ea == eb => {
+                let list = &self.added.by_element[ea];
+                let pos = |k| list.iter().position(|x| *x == k);
+                pos(a).cmp(&pos(b))
+            }
+            (Some((ea, _)), Some((eb, _))) => self.inner.compare(*ea, *eb),
+            (Some((ea, _)), None) => self.compare_added(*ea, b),
+            (None, Some((eb, _))) => self.compare_added(*eb, a).reverse(),
+        }
     }
 
     fn type_annotation(&self, node: NodeKey) -> Option<TypeAnnotation> {
+        if let Some((_, d)) = self.added.nodes.get(&node) {
+            return Some(d.info.annotation.clone());
+        }
         match self.info.get(&node) {
             Some(i) => Some(i.annotation.clone()),
             None => self.inner.type_annotation(node),
@@ -832,6 +1167,9 @@ impl TreeSource for ValidatedTree {
     }
 
     fn typed_value(&self, node: NodeKey) -> Option<Vec<AtomicValue>> {
+        if let Some((_, d)) = self.added.nodes.get(&node) {
+            return d.info.typed.clone();
+        }
         match self.info.get(&node) {
             Some(i) => i.typed.clone(),
             None => self.inner.typed_value(node),
@@ -839,6 +1177,9 @@ impl TreeSource for ValidatedTree {
     }
 
     fn nilled(&self, node: NodeKey) -> Option<bool> {
+        if self.added.nodes.contains_key(&node) {
+            return None;
+        }
         match self.info.get(&node) {
             Some(i) if self.kind(node) == NodeKind::Element => Some(i.nilled),
             _ => self.inner.nilled(node),
@@ -846,12 +1187,18 @@ impl TreeSource for ValidatedTree {
     }
 
     fn is_id(&self, node: NodeKey) -> bool {
+        if let Some((_, d)) = self.added.nodes.get(&node) {
+            return d.info.is_id;
+        }
         self.info
             .get(&node)
             .map_or_else(|| self.inner.is_id(node), |i| i.is_id)
     }
 
     fn is_idrefs(&self, node: NodeKey) -> bool {
+        if let Some((_, d)) = self.added.nodes.get(&node) {
+            return d.info.is_idrefs;
+        }
         self.info
             .get(&node)
             .map_or_else(|| self.inner.is_idrefs(node), |i| i.is_idrefs)
@@ -890,5 +1237,18 @@ fn derived(schema: &Schema, t: TypeRef, base: TypeRef) -> bool {
             _ => false,
         },
         _ => false,
+    }
+}
+
+/// Whether values of type `t` are simple: a simple type, or a complex
+/// type with simple content.
+fn simple_content(schema: &Schema, t: TypeRef) -> bool {
+    match t {
+        TypeRef::AnyType => false,
+        TypeRef::Defined(id) => match &schema.type_def(id).kind {
+            TypeKind::Simple(_) => true,
+            TypeKind::Complex(ct) => matches!(ct.content, Content::Simple(_)),
+        },
+        _ => true,
     }
 }
