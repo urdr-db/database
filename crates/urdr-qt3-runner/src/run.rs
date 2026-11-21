@@ -78,6 +78,14 @@ pub trait Processor {
     /// `satisfied="false"`.
     fn supports(&self, kind: &str, value: &str) -> bool;
 
+    /// Whether the processor can run a test both with and without this
+    /// feature, choosing per test (as the static typing feature is): a
+    /// dependency on it is then met whether or not it is `satisfied`.
+    fn switchable(&self, kind: &str, value: &str) -> bool {
+        let _ = (kind, value);
+        false
+    }
+
     /// Runs one query.
     fn execute(&mut self, request: &TestRequest<'_>) -> Execution;
 
@@ -172,6 +180,12 @@ fn not_applicable(deps: &[&Dependency], spec: Spec, processor: &dyn Processor) -
     for d in deps {
         let met = if d.kind == "spec" {
             spec_matches(&d.value, spec)
+        } else if d
+            .value
+            .split_whitespace()
+            .any(|v| processor.switchable(&d.kind, v))
+        {
+            d.satisfied
         } else {
             d.value
                 .split_whitespace()
