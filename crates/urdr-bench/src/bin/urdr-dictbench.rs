@@ -251,9 +251,20 @@ async fn part_bytes(db: &Database<PoolFs>, names: &[&str]) -> Result<u64, String
     Ok(total)
 }
 
+/// Resident memory now, in MB (Linux only).
 fn rss_mb() -> Option<f64> {
+    status_mb("VmRSS:")
+}
+
+/// The most resident memory the process has held so far, in MB (Linux
+/// only). The load reaches it, not the lookups.
+fn peak_rss_mb() -> Option<f64> {
+    status_mb("VmHWM:")
+}
+
+fn status_mb(field: &str) -> Option<f64> {
     let s = std::fs::read_to_string("/proc/self/status").ok()?;
-    let line = s.lines().find(|l| l.starts_with("VmRSS:"))?;
+    let line = s.lines().find(|l| l.starts_with(field))?;
     let kb: f64 = line.split_whitespace().nth(1)?.parse().ok()?;
     Some(kb / 1024.0)
 }
@@ -579,11 +590,15 @@ fn run(a: &Args) -> Result<(), String> {
             );
         }
         let rss = rss_mb().unwrap_or(0.0);
+        let peak = peak_rss_mb();
         println!(
             "| database on disk | | {:.1} MB | | | | |",
             disk as f64 / 1e6
         );
         println!("| resident memory | 2 GB at 1 GB | {rss:.0} MB | | | | |");
+        if let Some(peak) = peak {
+            println!("| peak resident memory | | {peak:.0} MB | | | | |");
+        }
 
         if let Some(out) = &a.out {
             let json = serde_json::json!({
@@ -605,6 +620,7 @@ fn run(a: &Args) -> Result<(), String> {
                     "bytes": bytes,
                 })).collect::<Vec<_>>(),
                 "resident_mb": rss,
+                "peak_resident_mb": peak,
                 "queries": results.iter().map(|r| serde_json::json!({
                     "name": r.name,
                     "target_ms": r.target_ms,
