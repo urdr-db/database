@@ -92,6 +92,12 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
         | OpKind::TextConstructor(e)
         | OpKind::CommentConstructor(e) => vec![e],
         OpKind::RangeScan { fallback, .. } => vec![fallback],
+        // Not the fallback: its paths are the host's to answer.
+        OpKind::FullTextScan { query, options, .. } => {
+            let mut out = vec![query.as_ref()];
+            out.extend(options.as_deref());
+            out
+        }
         OpKind::Sequence(ops) | OpKind::Concat(ops) | OpKind::Call { args: ops, .. } => {
             ops.iter().collect()
         }

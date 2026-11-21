@@ -33,6 +33,29 @@ pub struct IndexPath {
 }
 
 impl IndexPath {
+    /// Whether `node` is one of the nodes this path finds from its
+    /// document node: its chain of ancestors, from the document's element
+    /// down, matches the steps.
+    #[must_use]
+    pub fn matches(&self, node: &urdr_xdm::NodeHandle) -> bool {
+        let mut chain = Vec::new();
+        let mut at = node.clone();
+        loop {
+            match at.kind() {
+                NodeKind::Document => break,
+                NodeKind::Element | NodeKind::Attribute => chain.push(at.clone()),
+                _ => return false,
+            }
+            // A path found from a document node starts at one.
+            match at.parent() {
+                Some(p) => at = p,
+                None => return false,
+            }
+        }
+        chain.reverse();
+        steps_match(&self.steps, &chain)
+    }
+
     /// The path as XPath text, such as `//lemma/@num`.
     #[must_use]
     pub fn text(&self) -> String {
@@ -51,6 +74,34 @@ impl IndexPath {
             }
         }
         s
+    }
+}
+
+fn step_matches(step: &IndexStep, node: &urdr_xdm::NodeHandle) -> bool {
+    if node.kind() != step.kind {
+        return false;
+    }
+    let Some(name) = node.name() else {
+        return false;
+    };
+    step.local.as_deref().is_none_or(|l| l == name.local_name())
+        && step
+            .namespace
+            .as_deref()
+            .is_none_or(|ns| ns == name.namespace().unwrap_or(""))
+}
+
+fn steps_match(steps: &[IndexStep], chain: &[urdr_xdm::NodeHandle]) -> bool {
+    let Some((step, rest)) = steps.split_first() else {
+        return chain.is_empty();
+    };
+    if step.descendant {
+        (0..chain.len())
+            .any(|k| step_matches(step, &chain[k]) && steps_match(rest, &chain[k + 1..]))
+    } else {
+        chain
+            .split_first()
+            .is_some_and(|(n, more)| step_matches(step, n) && steps_match(rest, more))
     }
 }
 

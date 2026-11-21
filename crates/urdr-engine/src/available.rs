@@ -35,8 +35,8 @@ use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_xdm::{AtomicValue, NodeHandle, NodeKey, TreeId, TreeSource};
 use urdr_xq_exec::{AvailableDocuments, DynamicError, IndexResults};
 use urdr_xq_plan::{
-    Axis, DocumentCall, KeyKind, Op, OpKind, ScanRef, ValueTest, VarName, any_operator,
-    document_calls, index_scans, operand_fits, range_scans, use_range_indexes,
+    Axis, DocumentCall, IndexPath, KeyKind, Op, OpKind, ScanRef, ValueTest, VarName, any_operator,
+    document_calls, fulltext_scans, index_scans, operand_fits, range_scans, use_range_indexes,
 };
 
 use crate::error::{EngineError, ErrorCode};
@@ -74,6 +74,8 @@ pub(crate) struct Wanted {
     pub(crate) listings: BTreeSet<String>,
     /// Index scans over this database's documents.
     pub(crate) scans: Vec<Scan>,
+    /// Full-text searches its full-text indexes answer.
+    pub(crate) searches: Vec<Search>,
     /// The collections the user may read, from [`crate::resources::Resources::collections`].
     pub(crate) readable: BTreeSet<String>,
     /// Whether documents read only for scan hits may be read in part:
@@ -156,6 +158,22 @@ pub(crate) struct Scan {
     pub(crate) top: Option<crate::topn::TopN>,
 }
 
+/// One `ft:search` a full-text index answers (FT-03).
+#[derive(Debug, Clone)]
+pub(crate) struct Search {
+    pub(crate) id: usize,
+    /// A collection or one document; never the context document.
+    pub(crate) over: Over,
+    /// The index's name, in the collection of `over`.
+    pub(crate) index: String,
+    /// The searched paths.
+    pub(crate) paths: Vec<IndexPath>,
+    /// The query, if the host could evaluate it to a string.
+    pub(crate) query: Option<String>,
+    /// How many hits the query uses, if the plan says.
+    pub(crate) limit: Option<usize>,
+}
+
 /// A value index lookup for a scan.
 #[derive(Debug, Clone)]
 pub(crate) struct ValueLookup {
@@ -193,6 +211,28 @@ fn call_uri(
         None => Ok(None),
         Some(op) => string_value(op, values).map(Some).ok_or(()),
     }
+}
+
+/// The database and documents a call of `fn:doc` or `fn:collection` that
+/// starts an index scan names, if the host can evaluate its argument.
+/// `default` is the default collection.
+pub(crate) fn source_over(
+    source: &Op,
+    default: Option<&Name>,
+    values: &HashMap<VarName, AtomicValue>,
+) -> Option<(String, Over)> {
+    let OpKind::Call { function, args } = &source.kind else {
+        return None;
+    };
+    let uri = call_uri(args.first(), values).ok()?;
+    let (db, path) = match &uri {
+        Some(u) => parse_uri(u)?,
+        None => default?.clone(),
+    };
+    Some(match function.local {
+        "doc" => (db, Over::Doc(path)),
+        _ => (db, Over::Collection(path)),
+    })
 }
 
 /// Everything a query needs, by database.
@@ -254,6 +294,19 @@ impl Plan {
         for scan in index_scans(plan) {
             out.add_scan(&scan, values, tops.get(&scan.id).cloned());
         }
+        for s in fulltext_scans(plan) {
+            let Some((db, over)) = source_over(s.source, out.default.as_ref(), values) else {
+                continue;
+            };
+            out.wanted(&db).searches.push(Search {
+                id: s.id,
+                over,
+                index: s.index.to_owned(),
+                paths: s.paths.to_vec(),
+                query: string_value(s.query, values),
+                limit: s.limit,
+            });
+        }
         let partial = stays_inside_hits(plan);
         for w in out.databases.values_mut() {
             w.partial = partial;
@@ -289,24 +342,10 @@ impl Plan {
                 Some((db, _)) => (db.clone(), Over::Context),
                 None => return,
             },
-            Some(Op {
-                kind: OpKind::Call { function, args },
-                ..
-            }) => {
-                let Ok(uri) = call_uri(args.first(), values) else {
-                    return;
-                };
-                let name = match &uri {
-                    Some(u) => parse_uri(u),
-                    None => self.default.clone(),
-                };
-                let Some((db, path)) = name else { return };
-                match function.local {
-                    "doc" => (db, Over::Doc(path)),
-                    _ => (db, Over::Collection(path)),
-                }
-            }
-            Some(_) => return,
+            Some(source) => match source_over(source, self.default.as_ref(), values) {
+                Some(found) => found,
+                None => return,
+            },
         };
         self.wanted(&db).scans.push(Scan {
             id: scan.id,
@@ -339,6 +378,22 @@ pub(crate) struct Got {
     pub(crate) scans: Vec<(usize, Hits)>,
     /// The hits of each path and range scan of the context document.
     pub(crate) context_scans: Vec<(usize, Vec<OrdPath>)>,
+    /// The hits of each full-text search.
+    pub(crate) searches: Vec<SearchHits>,
+}
+
+/// The hits of one full-text search, best first: document path, label and
+/// score; or why the index refused the query.
+#[derive(Debug)]
+pub(crate) struct SearchHits {
+    pub(crate) id: usize,
+    pub(crate) hits: Result<Vec<(String, OrdPath, f64)>, String>,
+    /// The searched paths, when only some of the index's units were
+    /// searched: hits elsewhere are dropped.
+    pub(crate) filter: Option<Vec<IndexPath>>,
+    /// How many hits the query uses, when the hits were not cut to it
+    /// already.
+    pub(crate) limit: Option<usize>,
 }
 
 /// `FODC0002` with a message.
@@ -452,6 +507,11 @@ pub(crate) async fn read(
             collection_names.insert(c);
         }
     }
+    for s in &wanted.searches {
+        if let Over::Collection(c) = &s.over {
+            collection_names.insert(c);
+        }
+    }
     for c in collection_names {
         let members: Vec<&String> = all
             .keys()
@@ -500,6 +560,11 @@ pub(crate) async fn read(
     };
     let mut doc_paths: BTreeSet<&String> = wanted.docs.iter().collect();
     for s in &wanted.scans {
+        if let Over::Doc(d) = &s.over {
+            doc_paths.insert(d);
+        }
+    }
+    for s in &wanted.searches {
         if let Over::Doc(d) = &s.over {
             doc_paths.insert(d);
         }
@@ -666,6 +731,12 @@ pub(crate) async fn read(
         }
     }
 
+    for s in &wanted.searches {
+        if let Some(h) = search(catalog, &snapshot, s, &entries, &by_id).await? {
+            got.searches.push(h);
+        }
+    }
+
     // Declared range indexes of the context document's collection.
     let mut rewritten = None;
     if let (Some((plan, values)), Some(path)) = (plan, &wanted.context)
@@ -729,16 +800,25 @@ pub(crate) async fn read(
         }
     }
     let mut parts: BTreeMap<String, BTreeSet<OrdPath>> = BTreeMap::new();
-    for (_, hits) in &got.scans {
-        for (path, labels) in hits {
-            if wanted.partial && !whole.contains(path) {
-                parts
-                    .entry(path.clone())
-                    .or_default()
-                    .extend(labels.iter().cloned());
-            } else {
-                whole.insert(path.clone());
-            }
+    let search_hits = got
+        .searches
+        .iter()
+        .filter_map(|s| s.hits.as_ref().ok())
+        .flatten()
+        .map(|(path, label, _)| (path, std::slice::from_ref(label)));
+    let scan_hits = got
+        .scans
+        .iter()
+        .flat_map(|(_, hits)| hits)
+        .map(|(path, labels)| (path, labels.as_slice()));
+    for (path, labels) in scan_hits.chain(search_hits) {
+        if wanted.partial && !whole.contains(path) {
+            parts
+                .entry(path.clone())
+                .or_default()
+                .extend(labels.iter().cloned());
+        } else {
+            whole.insert(path.clone());
         }
     }
     let mut needed: BTreeSet<String> = whole.clone();
@@ -785,6 +865,144 @@ pub(crate) async fn read(
         );
     }
     Ok((got, rewritten))
+}
+
+/// The collection whose full-text indexes a search over `over` uses: the
+/// collection itself, which must have no sub-collection the user may read
+/// (each has indexes of its own), or a document's collection.
+pub(crate) fn search_collection(over: &Over, readable: &BTreeSet<String>) -> Option<String> {
+    let coll = match over {
+        Over::Collection(c) => c.clone(),
+        Over::Doc(d) => d.rsplit_once('/')?.0.to_owned(),
+        Over::Context => return None,
+    };
+    if coll.is_empty() || !readable.contains(&coll) {
+        return None;
+    }
+    if matches!(over, Over::Collection(_))
+        && readable.iter().any(|n| n.starts_with(&format!("{coll}/")))
+    {
+        return None;
+    }
+    Some(coll)
+}
+
+/// Which index of `indexes` answers a search of `paths`: one whose units
+/// include them all, preferring one whose units are exactly them.
+pub(crate) fn choose_index<'i>(
+    indexes: &'i [urdr_catalog::FullTextInfo],
+    paths: &[IndexPath],
+) -> Option<&'i urdr_catalog::FullTextInfo> {
+    let steps: Vec<Vec<Step>> = paths.iter().map(keys::index_steps).collect();
+    let covers = |i: &&urdr_catalog::FullTextInfo| steps.iter().all(|s| i.def.units.contains(s));
+    let exact = |i: &&urdr_catalog::FullTextInfo| i.def.units.iter().all(|u| steps.contains(u));
+    let mut fitting: Vec<&urdr_catalog::FullTextInfo> = indexes.iter().filter(covers).collect();
+    fitting.sort_by_key(|i| (!exact(i), i.name.clone()));
+    fitting.into_iter().next()
+}
+
+/// Answers one full-text search from its index, or `None` when the index
+/// is gone, so the query searches the nodes directly.
+async fn search(
+    catalog: &urdr_catalog::Catalog<urdr_io::PoolFs>,
+    snapshot: &urdr_txn::Snapshot,
+    s: &Search,
+    entries: &BTreeMap<String, Entry>,
+    by_id: &HashMap<u64, &String>,
+) -> Result<Option<SearchHits>, EngineError> {
+    use crate::resources::{catalog_error, storage_error};
+    let coll = match &s.over {
+        Over::Collection(c) => c.clone(),
+        Over::Doc(d) => match d.rsplit_once('/') {
+            Some((c, _)) => c.to_owned(),
+            None => return Ok(None),
+        },
+        Over::Context => return Ok(None),
+    };
+    let Some(info) = catalog
+        .fulltext_index(snapshot, &coll, &s.index)
+        .await
+        .map_err(catalog_error)?
+    else {
+        return Ok(None);
+    };
+    let steps: Vec<Vec<Step>> = s.paths.iter().map(keys::index_steps).collect();
+    if !steps.iter().all(|p| info.def.units.contains(p)) {
+        return Ok(None);
+    }
+    let all_units = info.def.units.iter().all(|u| steps.contains(u));
+    let filter = (!all_units).then(|| s.paths.clone());
+    let only = match &s.over {
+        Over::Doc(d) => match entries.get(d) {
+            Some(e) => Some(e.id),
+            // No such document: no hits.
+            None => {
+                return Ok(Some(SearchHits {
+                    id: s.id,
+                    hits: Ok(Vec::new()),
+                    filter,
+                    limit: None,
+                }));
+            }
+        },
+        _ => None,
+    };
+    // An invalid query finds nothing here: the evaluator reads it again
+    // and raises its error.
+    let query = s
+        .query
+        .as_deref()
+        .and_then(|q| urdr_xq_functions::ft::parse_query(q).ok());
+    let Some(query) = query else {
+        return Ok(Some(SearchHits {
+            id: s.id,
+            hits: Ok(Vec::new()),
+            filter,
+            limit: None,
+        }));
+    };
+    let handle = catalog.fulltext_handle(&info).map_err(catalog_error)?;
+    let found = match catalog
+        .fulltext()
+        .search(snapshot, &handle, &query, usize::MAX)
+        .await
+    {
+        Ok(found) => found,
+        Err(urdr_index::IndexError::Definition(why)) => {
+            return Ok(Some(SearchHits {
+                id: s.id,
+                hits: Err(why),
+                filter,
+                limit: None,
+            }));
+        }
+        Err(e) => return Err(storage_error(format!("full-text index: {e}"))),
+    };
+    let mut hits: Vec<(String, OrdPath, f64)> = found
+        .into_iter()
+        .filter(|h| only.is_none_or(|d| d == h.doc))
+        .filter_map(|h| Some(((*by_id.get(&h.doc)?).clone(), h.label, h.score)))
+        .collect();
+    // Ties in document order, as the evaluator gets the documents.
+    hits.sort_by(|a, b| {
+        b.2.total_cmp(&a.2)
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    // The limit can cut the hits only when none is filtered out later.
+    let limit = match (s.limit, &filter) {
+        (Some(n), None) => {
+            hits.truncate(n);
+            None
+        }
+        (limit, _) => limit,
+    };
+    Ok(Some(SearchHits {
+        id: s.id,
+        hits: Ok(hits),
+        filter,
+        limit,
+    }))
 }
 
 /// What the query sees: the documents read, by database and path.
@@ -839,6 +1057,45 @@ impl Available {
             Some(Err(e)) => Err(e.clone()),
             None => Err(not_read(&shown)),
         }
+    }
+
+    /// The full-text search results, by scan.
+    pub(crate) fn fulltext_results(
+        &self,
+    ) -> HashMap<usize, Result<Vec<(NodeHandle, f64)>, String>> {
+        let mut out = HashMap::new();
+        for got in self.databases.values() {
+            for s in &got.searches {
+                let hits = match &s.hits {
+                    Ok(hits) => hits,
+                    Err(why) => {
+                        out.insert(s.id, Err(why.clone()));
+                        continue;
+                    }
+                };
+                let mut nodes: Vec<(NodeHandle, f64)> = Vec::with_capacity(hits.len());
+                for (path, label, score) in hits {
+                    let Some(doc) = got.docs.get(path) else {
+                        continue;
+                    };
+                    let Some(k) = doc.find(label) else { continue };
+                    let tree: Arc<dyn TreeSource> = Arc::clone(doc) as Arc<dyn TreeSource>;
+                    let n = NodeHandle::new(tree, k);
+                    if s.filter
+                        .as_ref()
+                        .is_some_and(|paths| !paths.iter().any(|p| p.matches(&n)))
+                    {
+                        continue;
+                    }
+                    nodes.push((n, *score));
+                    if s.limit.is_some_and(|l| nodes.len() >= l) {
+                        break;
+                    }
+                }
+                out.insert(s.id, Ok(nodes));
+            }
+        }
+        out
     }
 
     /// The index results for the scans of the plan, if any.
@@ -922,6 +1179,7 @@ pub(crate) fn database_error(db: &str, e: &EngineError) -> DynamicError {
 pub(crate) struct Prefetched {
     pub(crate) context: Option<ContextScans>,
     pub(crate) sources: HashMap<usize, Vec<NodeHandle>>,
+    pub(crate) fulltext: HashMap<usize, Result<Vec<(NodeHandle, f64)>, String>>,
 }
 
 impl IndexResults for Prefetched {
@@ -942,5 +1200,16 @@ impl IndexResults for Prefetched {
 
     fn scan_source(&self, id: usize) -> Option<Box<dyn Iterator<Item = NodeHandle> + '_>> {
         Some(Box::new(self.sources.get(&id)?.iter().cloned()))
+    }
+
+    fn fulltext(&self, id: usize) -> Option<Result<Vec<(NodeHandle, f64)>, DynamicError>> {
+        Some(match self.fulltext.get(&id)? {
+            Ok(hits) => Ok(hits.clone()),
+            Err(why) => Err(DynamicError::urdr(
+                "FTQY0001",
+                format!("invalid full-text query: {why}"),
+                urdr_xq_plan::Span::default(),
+            )),
+        })
     }
 }

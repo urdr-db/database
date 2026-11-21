@@ -153,6 +153,37 @@ fn search(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
         .collect())
 }
 
+/// An `ft:search` the host's index answered with `hits`: the query is
+/// still read, so an invalid one fails as it would without the index, and
+/// the options' `limit` applies.
+pub(crate) fn indexed(
+    hits: R<Vec<(NodeHandle, f64)>>,
+    query_op: &urdr_xq_plan::Op,
+    options_op: Option<&urdr_xq_plan::Op>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Vec<Item>> {
+    let q = crate::eval::values(query_op, cx)?;
+    query(&q, span)?;
+    let mut args = Vec::new();
+    if let Some(o) = options_op {
+        args.push(crate::eval::values(o, cx)?);
+    }
+    let options = options(&args, 0, span)?;
+    let limit = count_option(options.as_ref(), "limit", span)?;
+    let hits = hits?;
+    let mut scores = cx.q.scores.borrow_mut();
+    Ok(hits
+        .into_iter()
+        .take(limit.unwrap_or(usize::MAX))
+        .map(|(n, score)| {
+            let best = scores.entry(n.clone()).or_insert(score);
+            *best = best.max(score);
+            Item::Node(n)
+        })
+        .collect())
+}
+
 /// `ft:score($node)`: the best score an `ft:search` of this query gave
 /// the node, 0 if none found it; empty for an empty argument.
 fn score(arg: &[Item], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {

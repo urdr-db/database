@@ -5,7 +5,7 @@ use std::fmt::Write;
 use urdr_xdm::NodeKind;
 use urdr_xsd_types::Comparison;
 
-use crate::{Clause, NodeOrder, NodeTest, Op, OpKind, RangeBound, VarSource};
+use crate::{Clause, IndexPath, NodeOrder, NodeTest, Op, OpKind, RangeBound, VarSource};
 
 /// Writes a plan as indented text, one operator per line.
 ///
@@ -162,6 +162,33 @@ fn write(op: &Op, depth: usize, out: &mut String) {
                 );
                 let _ = writeln!(out, "{pad}  Value-index {on} {test}");
                 write(&v.value, depth + 2, out);
+            }
+        }
+        OpKind::FullTextScan {
+            id,
+            index,
+            source,
+            paths,
+            query,
+            options,
+            limit,
+            ..
+        } => {
+            let paths: Vec<String> = paths.iter().map(IndexPath::text).collect();
+            line(&format!(
+                "FullTextScan #{id} fulltext-index {index} {}",
+                paths.join(" | ")
+            ));
+            let _ = writeln!(out, "{pad}  From");
+            write(source, depth + 2, out);
+            let _ = writeln!(out, "{pad}  Query");
+            write(query, depth + 2, out);
+            if let Some(limit) = limit {
+                let _ = writeln!(out, "{pad}  Limit {limit}");
+            }
+            if let Some(o) = options {
+                let _ = writeln!(out, "{pad}  Options");
+                write(o, depth + 2, out);
             }
         }
         OpKind::RangeScan {

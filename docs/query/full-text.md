@@ -152,9 +152,8 @@ units held in memory, read with `read_unit`, as `search` searches an index
 holding exactly those units: same matches, same BM25 scores, same order.
 `ft:search` uses it for nodes no index covers.
 
-**Not yet.** The planner does not answer `ft:search` from the index yet
-(FT-03, next part); lemmas (FT-07) are not indexed yet; `lb`, `pb` and
-`cb` with `break="no"` do not join words yet (FT-05).
+**Not yet.** Lemmas (FT-07) are not indexed yet; `lb`, `pb` and `cb`
+with `break="no"` do not join words yet (FT-05).
 
 **Tests.** `crates/urdr-fulltext/tests/units.rs` covers how a unit's text
 is read. `crates/urdr-catalog/tests/fulltext.rs` checks under a property
@@ -217,13 +216,39 @@ string, raise `err:XPTY0004`; so does an option of the wrong type.
 A negative `limit` or `width` raises `err:FORG0001`. Other option keys are
 ignored, as Functions and Operators does for its options maps.
 
+**With an index.** In the server, `ft:search` over paths that are unit
+paths of a full-text index of the collection, from
+`collection("db/c")` or `doc("db/c/d")`, with the query a literal or an
+external variable, is answered by the index: only the documents with hits
+are read, and `EXPLAIN` shows `FullTextScan #n fulltext-index <name>`
+with the searched paths (see
+[`evaluation.md`](evaluation.md#full-text-indexes)). Several paths are
+written as a union from the same call:
+`collection("db/c")//lemma | collection("db/c")//example`. When the paths
+are exactly the index's units, the hits and scores are those of searching
+the same nodes directly, which a test checks. When they are some of its
+units, only those units are found, but they are ranked among all the
+index's units, and the same holds for `doc(...)` among the collection's
+units. Units are read by the index's definition (its language, skipped
+and inline elements), and `ft:snippet` reads the node with the default
+definition. A collection with sub-collections the user may read is
+searched directly, as is a path with a filter.
+
 **Without an index.** The nodes are searched directly
 (`FullTextHandle::search_units`), so the answer is the same with or without
-an index, only slower: each node's text is read and analyzed. The next part
-of FT-03 lets the planner answer `ft:search` from a declared index, shown
-in `EXPLAIN`.
+an index whose definition reads text as the default one does, only slower:
+each node's text is read and analyzed, and a collection's documents are
+read whole.
 
-**Tests.** `crates/urdr-xq-exec/tests/fulltext.rs` covers words, phrases,
+**Declaring an index.** `Session::create_fulltext_index` (Rust) declares
+one; there is no protocol message for it yet.
+
+**Tests.** `crates/urdr-engine/tests/fulltext.rs` checks that the index
+gives the hits and scores of a direct search, reads only the documents
+with hits under a tight memory limit, answers part of the units, one
+document and external variables, and shows in `EXPLAIN`;
+`crates/urdr-xq-plan/tests/fulltext.rs` covers which calls are
+candidates. `crates/urdr-xq-exec/tests/fulltext.rs` covers words, phrases,
 prefixes, operators, Latin rules, ranking, limits, scores, snippets,
 function items and errors; the query syntax has unit tests in
 `urdr-xq-functions`; `crates/urdr-catalog/tests/fulltext.rs` checks under

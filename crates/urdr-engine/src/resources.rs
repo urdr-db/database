@@ -21,7 +21,8 @@ use urdr_storage_api::PAGE_SIZE;
 use urdr_txn::{Txn, TxnError};
 use urdr_xdm::AtomicValue;
 use urdr_xq_plan::{
-    Op, OpKind, RangeBound, RangeIndexSpec, VarName, operand_fits, use_range_indexes,
+    Op, OpKind, RangeBound, RangeIndexSpec, VarName, fulltext_candidates, operand_fits,
+    use_fulltext_indexes, use_range_indexes,
 };
 
 use crate::available::{self, Available};
@@ -823,6 +824,88 @@ impl Resources {
         })
     }
 
+    /// Rewrites each `ft:search` a declared full-text index answers into a
+    /// full-text scan of it (FT-03): a search of paths from
+    /// `collection("db/c")` or `doc("db/c/d")` that are all unit paths of
+    /// one of the collection's full-text indexes, when the collection has
+    /// no sub-collection the user may read. Other searches stay, and
+    /// search the nodes directly. `context` is the context document,
+    /// whose collection is the default one.
+    pub(crate) fn use_fulltext(
+        &self,
+        user: &str,
+        context: Option<&crate::DocumentRef>,
+        plan: Op,
+        values: &HashMap<VarName, AtomicValue>,
+    ) -> Result<Op, EngineError> {
+        let default = context.map(|doc| {
+            let coll = doc.path.rsplit_once('/').map_or("", |(c, _)| c);
+            (doc.database.clone(), coll.to_owned())
+        });
+        // Each candidate's database, collection and paths.
+        let mut by_db: BTreeMap<String, Vec<(usize, String, Vec<urdr_xq_plan::IndexPath>)>> =
+            BTreeMap::new();
+        let candidates = fulltext_candidates(&plan);
+        if candidates.is_empty() {
+            return Ok(plan);
+        }
+        let mut readable: HashMap<String, std::collections::BTreeSet<String>> = HashMap::new();
+        for (i, c) in candidates.iter().enumerate() {
+            let Some((db, over)) = available::source_over(c.source, default.as_ref(), values)
+            else {
+                continue;
+            };
+            if !readable.contains_key(&db) {
+                // A database the user may not read answers nothing.
+                let r = self.collections(user, &db).unwrap_or_default();
+                readable.insert(db.clone(), r.into_iter().collect());
+            }
+            let Some(coll) = available::search_collection(&over, &readable[&db]) else {
+                continue;
+            };
+            by_db
+                .entry(db)
+                .or_default()
+                .push((i, coll, c.paths.clone()));
+        }
+        let mut chosen: HashMap<usize, String> = HashMap::new();
+        for (db, wants) in by_db {
+            let found = self.call(&db, move |ctx| {
+                Box::pin(async move {
+                    let snapshot = ctx.db.snapshot();
+                    let mut out = Vec::new();
+                    let mut indexes: HashMap<String, Vec<urdr_catalog::FullTextInfo>> =
+                        HashMap::new();
+                    for (i, coll, paths) in wants {
+                        if !indexes.contains_key(&coll) {
+                            let found = match ctx.catalog.fulltext_indexes(&snapshot, &coll).await {
+                                Ok(f) => f,
+                                Err(CatalogError::NotFound(_)) => Vec::new(),
+                                Err(e) => return Err(catalog_error(e)),
+                            };
+                            indexes.insert(coll.clone(), found);
+                        }
+                        if let Some(info) = available::choose_index(&indexes[&coll], &paths) {
+                            out.push((i, info.name.clone()));
+                        }
+                    }
+                    Ok(out)
+                })
+            });
+            // A database that cannot be read answers nothing here; the
+            // query reports it when it reads the documents.
+            if let Ok(found) = found {
+                chosen.extend(found);
+            }
+        }
+        let mut i = 0;
+        Ok(use_fulltext_indexes(plan, &mut |_| {
+            let name = chosen.remove(&i);
+            i += 1;
+            name
+        }))
+    }
+
     /// Reads the documents a query needs and prepares its plan, before the
     /// query runs (the maintainer's choice: the evaluator never waits for
     /// storage): the context document, if any, and those that `fn:doc`,
@@ -930,6 +1013,64 @@ impl Resources {
                     .create_index(txn, &collection, &name, def)
                     .await
                     .map(|_| ())
+                    .map_err(catalog_error)
+            }))
+        })
+    }
+
+    /// Declares full-text index `name` on `collection` and builds it.
+    pub(crate) fn create_fulltext_index(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+        name: &str,
+        def: urdr_fulltext::FullTextDef,
+    ) -> Result<(), EngineError> {
+        names::database(database)?;
+        self.check(
+            user,
+            &Action::ManageCollection {
+                database,
+                path: collection,
+            },
+        )?;
+        let collection = collection.to_owned();
+        let name = name.to_owned();
+        self.call(database, move |ctx| {
+            Box::pin(in_txn(ctx, async move |txn| {
+                ctx.catalog
+                    .create_fulltext_index(txn, &collection, &name, def)
+                    .await
+                    .map(|_| ())
+                    .map_err(catalog_error)
+            }))
+        })
+    }
+
+    /// Drops full-text index `name` of `collection`.
+    pub(crate) fn drop_fulltext_index(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+        name: &str,
+    ) -> Result<(), EngineError> {
+        names::database(database)?;
+        self.check(
+            user,
+            &Action::ManageCollection {
+                database,
+                path: collection,
+            },
+        )?;
+        let collection = collection.to_owned();
+        let name = name.to_owned();
+        self.call(database, move |ctx| {
+            Box::pin(in_txn(ctx, async move |txn| {
+                ctx.catalog
+                    .drop_fulltext_index(txn, &collection, &name)
+                    .await
                     .map_err(catalog_error)
             }))
         })
