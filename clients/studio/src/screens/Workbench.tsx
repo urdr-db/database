@@ -9,6 +9,7 @@ import type { EditorView } from "@codemirror/view";
 import { UrdrError, type OutputMethod, type QueryOptions, type ResultItem, type SourceSpan } from "@urdr/client";
 import { Icon } from "../components/Icon";
 import { useContextMenu } from "../components/Menu";
+import { PlanLegend, PlanTree } from "../components/PlanTree";
 import { Select } from "../components/Select";
 import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
@@ -133,6 +134,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
   useEffect(() => onHistory(setHistory), []);
   const [contextOpen, setContextOpen] = useState(false);
   const [renaming, setRenaming] = useState<number>();
+  const [planAsText, setPlanAsText] = useState(false);
   const [explorerWidth, setExplorerWidth] = useStoredSize("explorer", EXPLORER);
   const [editorHeight, setEditorHeight] = useStoredSize("editor", EDITOR);
   const contextMenu = useContextMenu();
@@ -524,9 +526,12 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
                 </button>
               </span>
             )}
-            {active.view === "plan" && explained.status === "done" && explained.elapsedMs !== undefined && (
+            {active.view === "plan" && explained.status === "done" && explained.plan !== undefined && (
               <span className="info">
-                <span>Planned in {formatMs(explained.elapsedMs)}</span>
+                {explained.elapsedMs !== undefined && <span>Planned in {formatMs(explained.elapsedMs)}</span>}
+                <button type="button" className="btn ghost" aria-pressed={planAsText} onClick={() => setPlanAsText((t) => !t)}>
+                  {planAsText ? "Show as tree" : "Show as text"}
+                </button>
               </span>
             )}
             {active.view === "results" && run.items.length > 0 && (
@@ -569,7 +574,11 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
               (explained.status === "running" ? (
                 <div className="placeholder">Explaining…</div>
               ) : explained.plan !== undefined ? (
-                <pre className="plan">{explained.plan}</pre>
+                planAsText ? (
+                  <pre className="plan">{explained.plan}</pre>
+                ) : (
+                  <PlanTree key={explained.plan} text={explained.plan} />
+                )
               ) : (
                 <div className="placeholder">{explained.status === "failed" ? "The plan failed; see Messages." : "Explain a query to see the plan it would run with."}</div>
               ))}
@@ -595,6 +604,7 @@ export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: 
                 ))
               ))}
           </div>
+          {active.view === "plan" && explained.status === "done" && explained.plan !== undefined && !planAsText && <PlanLegend />}
         </section>
       </main>
       {contextMenu.menu}

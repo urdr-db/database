@@ -5,6 +5,7 @@
 !dist/urdr
 !clients/typescript
 !clients/studio
+!docs/guide
 clients/*/node_modules
 clients/*/dist
 clients/*/build-test

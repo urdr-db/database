@@ -204,14 +204,31 @@ fn with_collation(
     cx: &dyn Context,
     f: impl Fn(&urdr_collation::Collation, &str, &str) -> bool,
 ) -> XdmResult<Sequence> {
-    let c = collation(args.get(2), cx)?;
+    let c = units_collation(args.get(2), cx)?;
     let a = string_or_empty(&args[0])?;
     let b = string_or_empty(&args[1])?;
     Ok(boolean(f(&c, &a, &b)))
 }
 
+/// The collation argument of a function that matches parts of strings,
+/// which must support collation units (`FOCH0004`).
+fn units_collation(
+    arg: Option<&Sequence>,
+    cx: &dyn Context,
+) -> XdmResult<urdr_collation::Collation> {
+    let c = collation(arg, cx)?;
+    if c.supports_collation_units() {
+        Ok(c)
+    } else {
+        Err(XdmError::new(
+            "FOCH0004",
+            format!("the collation {} cannot match parts of strings", c.uri()),
+        ))
+    }
+}
+
 fn substring_around(args: &[Sequence], cx: &dyn Context, before: bool) -> XdmResult<Sequence> {
-    let c = collation(args.get(2), cx)?;
+    let c = units_collation(args.get(2), cx)?;
     let a = string_or_empty(&args[0])?;
     let b = string_or_empty(&args[1])?;
     let out = match c.find(&a, &b) {

@@ -44,13 +44,23 @@ use crate::run::{Execution, Processor, QueryValue, TestRequest};
 use crate::spec::Spec;
 
 /// Optional features the engine offers, named as in QT3 (invariant 12).
-/// The same list static analysis is tested with. Schema awareness, static
-/// typing, XSLT and the namespace axis are not offered.
+/// Static analysis is tested with the first four, the language features.
+/// Schema awareness, XSLT, the namespace axis and XPath 1.0 compatibility
+/// mode are not offered; static typing is chosen per test.
 pub const FEATURES: &[&str] = &[
     "moduleImport",
     "higherOrderFunctions",
     "serialization",
     "fn-load-xquery-module",
+    // Source documents keep DTD attribute defaults and ID/IDREF types.
+    "infoset-dtd",
+    // UCA collations with their options, and other collation URIs than
+    // the codepoint collation.
+    "simple-uca-fallback",
+    "advanced-uca-fallback",
+    "non_unicode_codepoint_collation",
+    // The environment's default collection.
+    "non_empty_sequence_collection",
 ];
 
 /// The static typing feature, which tests may run with or without.
@@ -637,7 +647,11 @@ impl UrdrProcessor {
                 let Some(file) = &s.file else {
                     return Err(Failure::Unsupported("a source without a file".into()));
                 };
-                nodes.push(self.source(file, s.validation.as_deref(), schema.as_ref())?);
+                let doc = self.source(file, s.validation.as_deref(), schema.as_ref())?;
+                if s.role.as_deref() == Some(".") {
+                    dc.context_item = Some(Item::Node(doc.clone()));
+                }
+                nodes.push(doc);
             }
             available.collections.insert(c.uri.clone(), nodes);
         }
