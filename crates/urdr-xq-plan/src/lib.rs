@@ -468,6 +468,17 @@ pub enum OpKind {
         /// `castable as` rather than `cast as`.
         castable: bool,
     },
+    /// `cast as xs:error` and `castable as xs:error`: `xs:error` is the
+    /// XSD 1.1 union type with no members, so no value can be cast to it;
+    /// only the empty sequence, with `?`, gives a result.
+    CastError {
+        /// The operand.
+        input: Box<Op>,
+        /// `xs:error?`: the empty sequence is allowed.
+        optional: bool,
+        /// `castable as` rather than `cast as`.
+        castable: bool,
+    },
     /// `switch (operand) case ... return ... default return ...`.
     Switch {
         /// The operand, atomized to at most one value.
@@ -726,6 +737,8 @@ pub enum FunctionRef {
     Focused(&'static urdr_xq_functions::BuiltinFunction, usize),
     /// The constructor function `xs:T#1`.
     Constructor(AtomicType),
+    /// `xs:error#1`, which accepts only the empty sequence.
+    ErrorConstructor,
     /// The constructor function of a built-in list type, by its item
     /// type: `xs:NMTOKENS#1` is `ListConstructor(NmToken)`.
     ListConstructor(AtomicType),
@@ -990,6 +1003,9 @@ pub enum ItemTest {
     AnyArray,
     /// `function(*)`
     AnyFunction,
+    /// `xs:error`, the XSD 1.1 union type with no members: no item has
+    /// it, so `xs:error?` holds only the empty sequence.
+    Error,
     /// `function(T1, ..., Tn) as R`: a function of that arity whose
     /// parameter types accept `T1` to `Tn` and whose result type is
     /// within `R` (XPath 3.1, section 2.5.6.2).

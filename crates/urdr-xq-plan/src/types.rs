@@ -93,6 +93,9 @@ impl Parser<'_> {
             if local == "numeric" {
                 return Some(ItemTest::Numeric);
             }
+            if local == "error" {
+                return Some(ItemTest::Error);
+            }
             return AtomicType::from_local_name(local).map(ItemTest::Atomic);
         }
         if !self.eat("(") {
@@ -175,6 +178,14 @@ impl Parser<'_> {
 /// is `false`.
 #[must_use]
 pub fn is_subtype(a: &SeqType, b: &SeqType) -> bool {
+    // xs:error has no values: `xs:error?` and `xs:error*` hold only the
+    // empty sequence, `xs:error` and `xs:error+` nothing at all.
+    if a.item == Some(ItemTest::Error) {
+        return !a.occurrence.allows(0) || is_subtype(&empty_sequence(), b);
+    }
+    if b.item == Some(ItemTest::Error) {
+        return b.occurrence.allows(0) && is_subtype(a, &empty_sequence());
+    }
     let Some(ai) = &a.item else {
         // empty-sequence() is a subtype of every type that allows no items.
         return b.item.is_none() || b.occurrence.allows(0);
@@ -207,7 +218,7 @@ fn is_numeric_type(t: AtomicType) -> bool {
 pub fn is_item_subtype(a: &ItemTest, b: &ItemTest) -> bool {
     use ItemTest as T;
     match (a, b) {
-        (_, T::Any) => true,
+        (_, T::Any) | (T::Error, _) => true,
         (T::Atomic(x), T::Atomic(y)) => x.is_subtype_of(*y),
         (T::Atomic(x), T::Numeric) => is_numeric_type(*x),
         (T::Numeric, T::Numeric) => true,

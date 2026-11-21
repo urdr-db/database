@@ -685,6 +685,9 @@ impl<'m> Lower<'m> {
             return Ok(OpKind::FunctionRef(FunctionRef::User(i)));
         }
         let uri = name.uri.as_deref().unwrap_or_default();
+        if uri == XS && name.local == "error" && arity == 1 {
+            return Ok(OpKind::FunctionRef(FunctionRef::ErrorConstructor));
+        }
         if uri == XS {
             return match AtomicType::from_local_name(&name.local) {
                 Some(t)
@@ -771,6 +774,13 @@ impl<'m> Lower<'m> {
             return Ok(OpKind::UserCall { function, args });
         }
         let uri = name.uri.as_deref().unwrap_or_default();
+        if uri == XS && args.len() == 1 && name.local == "error" {
+            return Ok(OpKind::CastError {
+                input: Box::new(args.remove(0)),
+                optional: true,
+                castable: false,
+            });
+        }
         if uri == XS && args.len() == 1 && name.local == "numeric" {
             return Ok(OpKind::CastNumeric {
                 input: Box::new(args.remove(0)),
@@ -1019,6 +1029,15 @@ impl<'m> Lower<'m> {
                 input: self.boxed(input)?,
                 ty: seq_type(ty, e.span)?,
             },
+            ExprKind::CastAs(input, ty) | ExprKind::CastableAs(input, ty)
+                if ty.name.uri.as_deref() == Some(XS) && ty.name.local == "error" =>
+            {
+                OpKind::CastError {
+                    input: self.boxed(input)?,
+                    optional: ty.optional,
+                    castable: matches!(e.kind, ExprKind::CastableAs(..)),
+                }
+            }
             ExprKind::CastAs(input, ty) | ExprKind::CastableAs(input, ty)
                 if ty.name.uri.as_deref() == Some(XS) && ty.name.local == "numeric" =>
             {
@@ -1925,6 +1944,9 @@ fn item_test(t: &ast::ItemType, span: Span) -> R<ItemTest> {
         ast::ItemType::Kind(k) => ItemTest::Node(kind_test(k, span)?),
         ast::ItemType::Atomic(n) if n.uri.as_deref() == Some(XS) && n.local == "numeric" => {
             ItemTest::Numeric
+        }
+        ast::ItemType::Atomic(n) if n.uri.as_deref() == Some(XS) && n.local == "error" => {
+            ItemTest::Error
         }
         ast::ItemType::Atomic(n) if n.uri.as_deref() == Some(XS) => {
             match AtomicType::from_local_name(&n.local) {

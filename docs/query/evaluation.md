@@ -664,6 +664,16 @@ used in `instance of`, in function signatures, where an
 `cast as xs:numeric` and the `xs:numeric()` constructor, which keep a
 number as it is and cast anything else to `xs:double`.
 
+`xs:error` (XSD 1.1) is the union type with no members, so no value has
+it: `instance of xs:error` is always false, `xs:error?` holds only the
+empty sequence, and `cast as xs:error` fails with `FORG0001` for any
+value (`XPTY0004` for the empty sequence without `?`). `xs:error#1` is a
+function that accepts only the empty sequence.
+
+`castable as` answers `false` when the value cannot be cast or the
+operand cannot be atomized, but an error raised while evaluating the
+operand itself, such as `error() castable as xs:integer`, is raised.
+
 ### Variables
 
 A query can take values from the client instead of having them pasted
