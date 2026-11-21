@@ -29,6 +29,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`fulltext-shared-records`](fulltext-shared-records.md) | 2026-11-20 | Full-text postings are packed into records shared by many documents before compaction, and at once when an index is built over stored documents |
 | [`fulltext-stop-words`](fulltext-stop-words.md) | 2026-11-20 | The full-text index keeps stop words; searches ignore them when ranking |
 | [`implicit-timezone`](implicit-timezone.md) | 2026-11-20 | Queries take UTC as the implicit timezone, configurable per server and query |
+| [`list-indexes`](list-indexes.md) | 2026-11-21 | Clients list each collection's value index state and full-text indexes with `ListIndexes` |
 | [`listing-requests`](listing-requests.md) | 2026-11-21 | Clients list databases and collections with `ListDatabases` and `ListCollection` protocol requests |
 | [`medieval-latin-rules`](medieval-latin-rules.md) | 2026-11-20 | Medieval Latin spelling rules are on for Latin text by default, switchable per collection |
 | [`memory-allocator`](memory-allocator.md) | 2026-11-21 | The `urdr` server binary uses mimalloc instead of the system allocator |

@@ -130,6 +130,10 @@ pub enum Message {
     ShowPrivileges(v1::ShowPrivileges),
     /// `FRAME_TYPE_PRIVILEGES`
     Privileges(v1::Privileges),
+    /// `FRAME_TYPE_LIST_INDEXES`
+    ListIndexes(v1::ListIndexes),
+    /// `FRAME_TYPE_INDEX_LIST`
+    IndexList(v1::IndexList),
     /// `FRAME_TYPE_BACKUP_DATABASE`
     BackupDatabase(v1::BackupDatabase),
     /// `FRAME_TYPE_DATABASE_BACKED_UP`
@@ -196,6 +200,8 @@ impl Message {
             Message::RoleList(_) => FrameType::RoleList,
             Message::ShowPrivileges(_) => FrameType::ShowPrivileges,
             Message::Privileges(_) => FrameType::Privileges,
+            Message::ListIndexes(_) => FrameType::ListIndexes,
+            Message::IndexList(_) => FrameType::IndexList,
             Message::BackupDatabase(_) => FrameType::BackupDatabase,
             Message::DatabaseBackedUp(_) => FrameType::DatabaseBackedUp,
             Message::ListBackups(_) => FrameType::ListBackups,
@@ -255,6 +261,8 @@ impl Message {
             Message::RoleList(m) => m.encode_raw(buf),
             Message::ShowPrivileges(m) => m.encode_raw(buf),
             Message::Privileges(m) => m.encode_raw(buf),
+            Message::ListIndexes(m) => m.encode_raw(buf),
+            Message::IndexList(m) => m.encode_raw(buf),
             Message::BackupDatabase(m) => m.encode_raw(buf),
             Message::DatabaseBackedUp(m) => m.encode_raw(buf),
             Message::ListBackups(m) => m.encode_raw(buf),
@@ -312,6 +320,8 @@ impl Message {
             Message::RoleList(m) => m.encoded_len(),
             Message::ShowPrivileges(m) => m.encoded_len(),
             Message::Privileges(m) => m.encoded_len(),
+            Message::ListIndexes(m) => m.encoded_len(),
+            Message::IndexList(m) => m.encoded_len(),
             Message::BackupDatabase(m) => m.encoded_len(),
             Message::DatabaseBackedUp(m) => m.encoded_len(),
             Message::ListBackups(m) => m.encoded_len(),
@@ -433,6 +443,12 @@ impl Message {
             }
             FrameType::Privileges => {
                 Message::Privileges(v1::Privileges::decode(payload).map_err(bad)?)
+            }
+            FrameType::ListIndexes => {
+                Message::ListIndexes(v1::ListIndexes::decode(payload).map_err(bad)?)
+            }
+            FrameType::IndexList => {
+                Message::IndexList(v1::IndexList::decode(payload).map_err(bad)?)
             }
             FrameType::BackupDatabase => {
                 Message::BackupDatabase(v1::BackupDatabase::decode(payload).map_err(bad)?)
