@@ -1378,7 +1378,7 @@ async fn search(
         let found = match wanted {
             Some(n) => {
                 index
-                    .search_best(snapshot, &handle, &query, n, |doc| known.path(doc))
+                    .search_best_by(snapshot, &handle, &query, n, |doc| known.path(doc))
                     .await
             }
             None => index.search(snapshot, &handle, &query, usize::MAX).await,

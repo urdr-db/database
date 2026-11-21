@@ -1019,9 +1019,14 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             let (_, rest) = read_doc(k)?;
             let (_, rest) = split_term(rest)?;
             let (doc, _) = read_doc(rest)?;
-            decode_own(v, &mut ps, |_| true, |unit, words, ps| {
-                out.push((doc, unit), words, ps);
-            })?;
+            decode_own(
+                v,
+                &mut ps,
+                |_| true,
+                |unit, words, ps| {
+                    out.push((doc, unit), words, ps);
+                },
+            )?;
         }
         Ok(())
     }
@@ -1222,11 +1227,40 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         .await
     }
 
+    /// As [`search`](Self::search), the best `n` units, and after them
+    /// every unit that scores the same as the last of them: a caller that
+    /// breaks ties in another order, such as by document path, can still
+    /// pick its own best `n`. [`search_best_by`](Self::search_best_by)
+    /// does that picking itself, and reads fewer labels.
+    pub async fn search_best(
+        &self,
+        snapshot: &Snapshot,
+        index: &FullTextHandle,
+        query: &FtQuery,
+        n: usize,
+    ) -> Result<Vec<FtHit>> {
+        self.search_with(snapshot, index, query, |mut ranked| {
+            let kept = match n.checked_sub(1).and_then(|i| ranked.get(i)) {
+                Some(&(_, last)) => {
+                    n + ranked[n..]
+                        .iter()
+                        .take_while(|(_, s)| s.total_cmp(&last).is_eq())
+                        .count()
+                }
+                None => n.min(ranked.len()),
+            };
+            ranked.truncate(kept);
+            ranked
+        })
+        .await
+    }
+
     /// As [`search`](Self::search), the best `n` units for a caller that
     /// puts documents in an order of its own, such as by path: only units
     /// of the documents `rank` gives a place, ties in that order (then in
-    /// document order). Only the labels of those `n` are read.
-    pub async fn search_best<K: Ord>(
+    /// document order). Only the labels of those `n` are read, however
+    /// many units tie with the last of them.
+    pub async fn search_best_by<K: Ord>(
         &self,
         snapshot: &Snapshot,
         index: &FullTextHandle,
@@ -1564,10 +1598,12 @@ fn combine(
                         }
                         let lists: Vec<&Postings> = place
                             .iter()
-                            .map(|&i| match i.checked_sub(1).and_then(|i| narrowed[i].as_ref()) {
-                                Some(p) => p,
-                                None => smallest,
-                            })
+                            .map(
+                                |&i| match i.checked_sub(1).and_then(|i| narrowed[i].as_ref()) {
+                                    Some(p) => p,
+                                    None => smallest,
+                                },
+                            )
                             .collect();
                         phrases(&lists, add);
                     }
@@ -1696,7 +1732,9 @@ fn best_by<K: Ord>(
             .then_with(|| a.1.cmp(&b.1))
     });
     out.truncate(n);
-    out.into_iter().map(|(_, unit, score)| (unit, score)).collect()
+    out.into_iter()
+        .map(|(_, unit, score)| (unit, score))
+        .collect()
 }
 
 fn not_alone() -> IndexError {

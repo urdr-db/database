@@ -149,11 +149,12 @@ word search score 0 (decision `fulltext-stop-words`), and a phrase scores
 like a single rarer word. Ties keep document order. Each posting carries
 its unit's number of words (decision `fulltext-unit-lengths`), so the
 hits are ranked from the postings alone, and only the labels of the hits
-returned are read: `search` takes at most `limit`, and `search_best(n,
-rank)` the best `n` for a caller that puts documents in its own order,
-ties broken in that order: only hits of the documents `rank` places
-count, and only the labels of those `n` are read, however many hits
-tie with the last of them. The engine asks for the hits the query can
+returned are read: `search` takes at most `limit`, `search_best(n)` the
+best `n` with every hit that ties with the last of them, and
+`search_best_by(n, rank)` the best `n` for a caller that puts documents
+in its own order, ties broken in that order: only hits of the documents
+`rank` places count, and only the labels of those `n` are read, however
+many hits tie with the last of them. The engine asks for the hits the query can
 use (its `limit`, or one more than the best few of decision
 `best-hits-first`), ranking documents by path as the evaluator gets
 them, and for all of them otherwise. A unit's label is found by reading
