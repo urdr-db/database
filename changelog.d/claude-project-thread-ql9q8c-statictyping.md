@@ -1,2 +1,0 @@
-- `urdr-xq-plan`: `check_static_types` applies the optional static typing feature to a plan: it infers static types and raises `XPTY0004` and `XPST0005` pessimistically. (P1-05)
-- `urdr-qt3-runner`: tests that need the `staticTyping` feature run with it, and tests that need it absent run without it. (P1-05)

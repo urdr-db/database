@@ -1,1 +1,0 @@
-- `clients/studio`: query tabs are named from their query (for example "count book in books") until renamed by double-click; each tab keeps its last results and its last plan until it is closed; the history and the messages can be cleared; several JSON items are copied and downloaded as one JSON array, so the file is valid JSON (ST-03).
