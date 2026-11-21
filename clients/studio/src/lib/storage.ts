@@ -4,6 +4,8 @@ import type { DocumentRef, OutputMethod } from "@urdr/client";
 export interface StoredTab {
   id: number;
   title: string;
+  /** The user named the tab; otherwise it is named from its query. */
+  named?: boolean;
   text: string;
   context: DocumentRef | null;
   output: OutputMethod | "auto";
@@ -42,6 +44,12 @@ export function saveTabs(tabs: StoredTab[]): void {
 export function loadHistory(): string[] {
   const h = read<string[]>(HISTORY);
   return Array.isArray(h) ? h : [];
+}
+
+/** Forgets every query in the history. */
+export function clearHistory(): string[] {
+  localStorage.removeItem(HISTORY);
+  return [];
 }
 
 /** Adds a query to the front of the history and returns the new history. */
