@@ -6,6 +6,7 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 ## 0.1.0
 
+- CI: start a release from the Actions tab: run **Release** on `main` with `release` set to `image` or `full` and a version, and it tags the tested commit (`image-vVERSION` or `vVERSION`) once every check has passed, then publishes (`docs/releasing.md`).
 - `clients/studio`: Admin › Indexes lists each collection's value index state
   and full-text indexes, declares and drops full-text indexes, and defers and
   builds value indexes, showing each action only to users who may take it;
