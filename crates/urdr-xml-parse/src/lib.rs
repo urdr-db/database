@@ -75,6 +75,26 @@ pub struct Attribute {
     pub raw: Option<String>,
     /// `false` for a default value taken from the DTD.
     pub specified: bool,
+    /// The type the DTD declares for the attribute; `xml:id` is always
+    /// [`AttributeType::Id`]. `fn:id` and `fn:idref` read it.
+    pub declared: AttributeType,
+}
+
+/// The type of an attribute, as far as identifiers are concerned: what an
+/// attribute-list declaration says, or [`AttributeType::Id`] for `xml:id`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum AttributeType {
+    /// `CDATA`, or not declared.
+    #[default]
+    Cdata,
+    /// `ID`: the value identifies its element.
+    Id,
+    /// `IDREF`: the value refers to one `ID`.
+    Idref,
+    /// `IDREFS`: the value refers to several, separated by spaces.
+    Idrefs,
+    /// Any other type (`NMTOKEN`, `ENTITY`, an enumeration, ...).
+    Other,
 }
 
 /// A namespace declaration (`xmlns` or `xmlns:p` attribute).

@@ -22,10 +22,10 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use urdr_xdm::{NodeHandle, NodeKey, NodeKind, QName, TreeId, TreeSource};
+use urdr_xdm::{NodeHandle, NodeKey, NodeKind, QName, TreeId, TreeSource, XML_NAMESPACE};
 
 use crate::error::{ErrorKind, XmlError};
-use crate::{Event, ParseOptions, Parser};
+use crate::{AttributeType, Event, ParseOptions, Parser};
 
 /// The XML namespace, bound to the `xml` prefix in every element.
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
@@ -51,6 +51,8 @@ struct Node {
     value: Option<Arc<str>>,
     /// Namespace declarations on an element, as `(prefix, uri)`.
     namespaces: Option<Box<[Binding]>>,
+    /// For attributes: the declared type, for `fn:id` and `fn:idref`.
+    declared: AttributeType,
 }
 
 impl Node {
@@ -65,6 +67,7 @@ impl Node {
             name: None,
             value: None,
             namespaces: None,
+            declared: AttributeType::Cdata,
         }
     }
 }
@@ -259,6 +262,18 @@ impl TreeSource for Tree {
     fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
         a.0.cmp(&b.0)
     }
+
+    fn is_id(&self, node: NodeKey) -> bool {
+        self.get(node)
+            .is_some_and(|n| n.kind == NodeKind::Attribute && n.declared == AttributeType::Id)
+    }
+
+    fn is_idrefs(&self, node: NodeKey) -> bool {
+        self.get(node).is_some_and(|n| {
+            n.kind == NodeKind::Attribute
+                && matches!(n.declared, AttributeType::Idref | AttributeType::Idrefs)
+        })
+    }
 }
 
 /// Builds a [`Tree`] from parser [`Event`]s.
@@ -379,9 +394,29 @@ impl TreeBuilder {
     /// [`ErrorKind::WellFormedness`] after a child of the element, or
     /// [`ErrorKind::Limit`] for too many nodes.
     pub fn attribute(&mut self, name: QName, value: &str) -> Result<(), XmlError> {
+        let declared = if name.local_name() == "id" && name.namespace() == Some(XML_NAMESPACE) {
+            AttributeType::Id
+        } else {
+            AttributeType::Cdata
+        };
+        self.typed_attribute(name, value, declared)
+    }
+
+    /// Adds an attribute as [`TreeBuilder::attribute`] does, with a
+    /// declared type: a copy keeps the type of the attribute it copies.
+    ///
+    /// # Errors
+    /// As [`TreeBuilder::attribute`].
+    pub fn typed_attribute(
+        &mut self,
+        name: QName,
+        value: &str,
+        declared: AttributeType,
+    ) -> Result<(), XmlError> {
         let mut a = Node::new(NodeKind::Attribute, NONE);
         a.name = Some(name);
         a.value = Some(Arc::from(value));
+        a.declared = declared;
         self.leaf_attribute(a)
     }
 
@@ -629,6 +664,7 @@ impl TreeBuilder {
                     let mut a = Node::new(NodeKind::Attribute, element);
                     a.name = Some(self.qname(&attr.name));
                     a.value = Some(Arc::from(attr.value.as_str()));
+                    a.declared = attr.declared;
                     let index = self.push(a)?;
                     if let Some(n) = self.nodes.get_mut(index as usize) {
                         n.last_descendant = index;
