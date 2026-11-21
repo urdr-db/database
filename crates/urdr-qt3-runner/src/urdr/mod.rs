@@ -44,17 +44,30 @@ use crate::run::{Execution, Processor, QueryValue, TestRequest};
 use crate::spec::Spec;
 
 /// Optional features the engine offers, named as in QT3 (invariant 12).
-/// The same list static analysis is tested with. Schema awareness, static
-/// typing, XSLT and the namespace axis are not offered.
+/// Static analysis is tested with the first four, the language features.
+/// Schema awareness, XSLT, the namespace axis and XPath 1.0 compatibility
+/// mode are not offered; static typing is chosen per test.
 pub const FEATURES: &[&str] = &[
     "moduleImport",
     "higherOrderFunctions",
     "serialization",
     "fn-load-xquery-module",
+    // Source documents keep DTD attribute defaults and ID/IDREF types.
+    "infoset-dtd",
+    // UCA collations with their options, and other collation URIs than
+    // the codepoint collation.
+    "simple-uca-fallback",
+    "advanced-uca-fallback",
+    "non_unicode_codepoint_collation",
+    // The environment's default collection.
+    "non_empty_sequence_collection",
 ];
 
 /// The static typing feature, which tests may run with or without.
 const STATIC_TYPING: &str = "staticTyping";
+
+/// XPath 1.0 compatibility mode, which tests may run with or without.
+const XPATH1_COMPATIBILITY: &str = "xpath-1.0-compatibility";
 
 /// How long one test query may run.
 const TIME_LIMIT: Duration = Duration::from_secs(10);
@@ -455,7 +468,7 @@ impl UrdrProcessor {
             Language::XQuery
         };
         let env = request.environment;
-        let mut sc = StaticContext::new(language, Version::V3_1);
+        let mut sc = StaticContext::new(language, language_version(request.spec));
         // A test that needs XML 1.1, and cannot run with 1.0, runs with it.
         let xml11 = request
             .test_set
@@ -500,6 +513,20 @@ impl UrdrProcessor {
                 .find(|d| d.kind == "default-language" && d.satisfied)
                 .map(|d| d.value.trim().to_owned()),
             xml11,
+            version: sc.version,
+            // A test that needs XPath 1.0 compatibility mode runs in it.
+            xpath1_compatibility: request
+                .test_set
+                .dependencies
+                .iter()
+                .chain(&request.test_case.dependencies)
+                .any(|d| {
+                    d.kind == "feature"
+                        && d.satisfied
+                        && d.value
+                            .split_whitespace()
+                            .any(|v| v == XPATH1_COMPATIBILITY)
+                }),
             ..DynamicContext::default()
         };
         // The static base URI is the test set's location unless the
@@ -636,7 +663,11 @@ impl UrdrProcessor {
                 let Some(file) = &s.file else {
                     return Err(Failure::Unsupported("a source without a file".into()));
                 };
-                nodes.push(self.source(file, s.validation.as_deref(), schema.as_ref())?);
+                let doc = self.source(file, s.validation.as_deref(), schema.as_ref())?;
+                if s.role.as_deref() == Some(".") {
+                    dc.context_item = Some(Item::Node(doc.clone()));
+                }
+                nodes.push(doc);
             }
             available.collections.insert(c.uri.clone(), nodes);
         }
@@ -796,7 +827,7 @@ impl Processor for UrdrProcessor {
     }
 
     fn switchable(&self, kind: &str, value: &str) -> bool {
-        kind == "feature" && value == STATIC_TYPING
+        kind == "feature" && (value == STATIC_TYPING || value == XPATH1_COMPATIBILITY)
     }
 
     fn execute(&mut self, request: &TestRequest<'_>) -> Execution {
@@ -872,4 +903,14 @@ impl Processor for UrdrProcessor {
 #[must_use]
 pub fn is_xquery(spec: Spec) -> bool {
     spec.code().starts_with("XQ")
+}
+
+/// The language version a spec's tests run in: XPath 2.0 is the XQuery 1.0
+/// edition.
+fn language_version(spec: Spec) -> Version {
+    match spec {
+        Spec::XP20 | Spec::XQ10 => Version::V1_0,
+        Spec::XP30 | Spec::XQ30 => Version::V3_0,
+        Spec::XP31 | Spec::XQ31 | Spec::XT30 => Version::V3_1,
+    }
 }

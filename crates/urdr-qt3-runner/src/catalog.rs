@@ -211,7 +211,8 @@ pub struct Namespace {
 /// A collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Collection {
-    /// Collection URI; absent for the default collection.
+    /// Collection URI; absent (or empty in the catalog) for the default
+    /// collection.
     pub uri: Option<String>,
     /// Documents in the collection.
     pub sources: Vec<Source>,
@@ -561,7 +562,8 @@ impl Cx<'_> {
                 }),
                 "collection" => {
                     let mut col = Collection {
-                        uri: c.attr("uri").map(str::to_owned),
+                        // `uri=""` also names the default collection.
+                        uri: c.attr("uri").filter(|u| !u.is_empty()).map(str::to_owned),
                         sources: Vec::new(),
                         queries: Vec::new(),
                     };

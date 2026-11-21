@@ -70,6 +70,86 @@ Functions and Operators 3.1 function catalog and tagged with the language
 version each function first appears in. Constructor functions (`xs:integer`)
 and the built-in types come from the table in `urdr-xq-analyze`.
 
+## Language versions
+
+A query is compiled for one language version, the `version` of the static
+context (`urdr_xq_syntax::Version`): 3.1 by default, or 1.0 (XQuery 1.0 and
+XPath 2.0) or 3.0. A host that runs queries written for an older version
+sets it, and sets the same version in the dynamic context
+(`DynamicContext::version`), because a few run-time rules changed too. A
+version declaration may name the query's version or an older one
+(`xquery version "1.0"` runs as 3.1 in a 3.1 context); a newer one is
+`XQST0031`.
+
+In an older version:
+
+- Syntax added later is `XPST0003`: arrays, maps, lookups, `=>`, string
+  constructors and empty enclosed expressions (`text {}`, a function body
+  `{ }`) need 3.1; `||`, `!`, inline functions and function references,
+  `switch`, `try`/`catch`, `group by`, `count`, window clauses,
+  `allowing empty`, annotations, `Q{uri}local` names, function tests,
+  `declare context item`, `declare decimal-format`, default values of
+  external variables, unions of types in a `case` clause and computed
+  namespace constructors need 3.0. In XPath 2.0 there is no `let`. In
+  XQuery 1.0 a FLWOR expression has its `for` and `let` clauses first, then
+  at most one `where` and one `order by`, and a version declaration must
+  name a version. The `exponent-separator` decimal-format property needs
+  3.1, and before 3.1 a pragma name needs a namespace prefix (`XPST0081`).
+- Reserved function names follow the version: `switch`, `function` and
+  `namespace-node` are reserved from 3.0, `map` and `array` from 3.1, so
+  XQuery 1.0 can call a function named `switch()`. XQuery 1.0 did not
+  restrict the names of declared functions, and `namespace-node()` is a
+  kind test only from 3.0.
+- Functions added later are `XPST0017`, and so are arities added later
+  (`fn:round#2`, `fn:string-join#1` and `fn:data#0` came in 3.0,
+  `fn:tokenize#1` in 3.1).
+- Before 3.1, `fn:error#1` takes an `xs:QName` (so `error(())` is
+  `XPTY0004`), `fn:string-join` joins strings only, and a
+  `fn:format-number` picture has no exponent (`9.9e9` is `FODF1310`).
+- XQuery 1.0 and XPath 2.0 cast only to atomic types (a list type,
+  `xs:anySimpleType` or an unknown type is `XPST0051`), cast a string to
+  `xs:QName` or `xs:NOTATION` only when it is a literal (otherwise
+  `XPTY0004`, and `castable as` is false), and cannot convert an untyped
+  argument to `xs:QName` (`XPTY0004` rather than 3.0's `XPTY0117`).
+- In XQuery 1.0 a prolog variable is in scope only after its declaration,
+  in later declarations and the query body (`XPST0008` before it). A
+  variable whose initializer depends on the variable itself, through
+  functions or other variables, is a static error (`XQST0054`) even if
+  nothing uses it; from 3.0 on the cycle is reported only when the variable
+  is evaluated (`XQDY0054`). A library module that depends on itself
+  through other modules (a declaration in one refers to a declaration in
+  another, and so on back) is `XQST0093`.
+
+XPath 1.0 compatibility mode is a separate feature and is not affected by
+the version.
+
+## XPath 1.0 compatibility mode
+
+A host that runs XPath written for XPath 1.0, as an XSLT 1.0 stylesheet
+does, sets `DynamicContext::xpath1_compatibility` (XPath 3.1, sections
+3.1.5.2, 3.5 and 3.7.2). It is off by default, and it changes only how a
+query runs, not how it compiles:
+
+- A built-in function given several items where it expects at most one
+  takes the first. An argument where a string is expected becomes
+  `fn:string` of it, and an argument where a number is expected becomes
+  `fn:number` of it (a number keeps its type). The empty sequence stays
+  empty where the parameter allows it, so `upper-case(())` is still `""`
+  but `substring('abc', ())` is `""` too, because the start is `NaN`.
+- Each operand of an arithmetic or unary expression is its first atomic
+  value; a string, boolean, decimal, float or untyped value is converted
+  with `fn:number`. An empty operand makes the result `NaN`, so `() + 1` is
+  `NaN` rather than the empty sequence.
+- In a general comparison, a single boolean operand turns the other
+  operand into its effective boolean value. `<`, `<=`, `>` and `>=` compare
+  numbers (`'10' > '9'` is true). With `=` and `!=`, a number compared with
+  anything compares as a number, a string or two untyped values compare as
+  strings, and an untyped value compared with another type is cast to it.
+
+Value comparisons, `to`, and user-declared functions are not affected.
+Index rewrites of general comparisons assume the 3.1 rules, so a host
+should not combine the mode with database indexes.
+
 ## The static typing feature
 
 `urdr_xq_plan::check_static_types(&plan)` applies the optional static

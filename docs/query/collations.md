@@ -21,7 +21,7 @@ UCA parameters (Functions and Operators 3.1, section 5.3.3), separated by
 | --- | --- | --- |
 | `lang` | BCP 47 tag | `cs` gives the Czech tailoring. Unknown languages use the root order. |
 | `strength` | `primary`/`1` … `identical`/`5` | `primary` ignores accents and case, `secondary` ignores case. |
-| `alternate` | `non-ignorable`, `shifted`, `blanked` | `shifted` ignores spaces and punctuation; `blanked` falls back to `shifted`. |
+| `alternate` | `non-ignorable`, `shifted`, `blanked` | `shifted` ignores spaces and punctuation at the first three levels; `blanked` ignores them at every level (it is `shifted` with a quaternary strength lowered to tertiary). |
 | `maxVariable` | `space`, `punct`, `symbol`, `currency` | What `shifted` ignores. |
 | `caseLevel`, `caseFirst`, `numeric` | as in the spec | `numeric=yes` sorts `a2` before `a10`. |
 | `normalization` | `yes`, `no` | Input is always normalized, which is correct for both. |
@@ -29,6 +29,12 @@ UCA parameters (Functions and Operators 3.1, section 5.3.3), separated by
 | `fallback` | `yes` (default), `no` | With `yes`, unsupported parameters are ignored; with `no`, they raise `err:FOCH0002`. |
 
 Unknown URIs raise `err:FOCH0002`.
+
+A numeric UCA collation (`numeric=yes`) compares a run of digits as one
+number, so it cannot match parts of strings: `fn:contains`,
+`fn:starts-with`, `fn:ends-with`, `fn:substring-before` and
+`fn:substring-after` raise `err:FOCH0004` with it
+(`Collation::supports_collation_units`).
 
 ## Sort keys
 
