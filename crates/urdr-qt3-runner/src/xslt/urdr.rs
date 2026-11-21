@@ -1,9 +1,9 @@
 //! The Urdr XSLT processor under test.
 //!
-//! Until the template engine exists (X-02), the processor only compiles:
-//! a stylesheet with a static error fails with its code, and one that
-//! compiles is "not supported" yet. That measures X-01: every stylesheet
-//! in the suite either compiles or fails with its expected static error.
+//! It compiles the principal stylesheet, runs it on the environment's
+//! source document with the test's entry point and parameters, and wraps
+//! the principal result in a document node. Assertions are XPath checks
+//! on that document, or comparisons of its serialization.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -14,9 +14,20 @@ use urdr_xslt::static_eval::{self, StaticScope};
 use urdr_xslt::tree::Pos;
 use urdr_xslt::xpath::{NameContext, XPathText, resolve_names, resolve_qname};
 
-use crate::run::{Execution, QueryValue};
+use urdr_xdm::{Item, Sequence};
+use urdr_xml_parse::ParseOptions;
+use urdr_xml_serialize::Params;
+use urdr_xq_analyze::{ExpandedName, NoModules, StaticContext, analyze_program};
+use urdr_xq_exec::{DynamicContext, VarName, evaluate_to_sequence};
+use urdr_xq_plan::{LowerOptions, lower_with};
+use urdr_xq_syntax::{Language, Version};
+use urdr_xslt::{Entry, TransformOptions};
 
-use super::catalog::{XsltAssertion, XsltParam};
+use crate::run::{Execution, QueryValue};
+use crate::urdr::UrdrValue;
+use crate::urdr::available::Available;
+
+use super::catalog::{Initial, XPathCheck, XsltAssertion, XsltParam};
 use super::run::{TARGET_FEATURES, XsltProcessor, XsltRequest, XsltRun};
 
 /// Runs test cases on `urdr-xslt`.
@@ -113,20 +124,381 @@ impl XsltProcessor for UrdrXsltProcessor {
             static_params,
             loader: Some(&FileLoader),
         };
-        match urdr_xslt::read_stylesheet(&text, &file_uri(&principal.file), &options) {
-            Ok(_) => unsupported("the stylesheet compiles; running it needs X-02"),
-            Err(e) => XsltRun::of(Execution::Error {
-                code: format!("err:{}", e.code()),
-                message: e.to_string(),
-            }),
+        let stylesheet =
+            match urdr_xslt::read_stylesheet(&text, &file_uri(&principal.file), &options) {
+                Ok(s) => s,
+                Err(e) => {
+                    return XsltRun::of(Execution::Error {
+                        code: format!("err:{}", e.code()),
+                        message: e.to_string(),
+                    });
+                }
+            };
+        let value = |v: Sequence| Execution::Value(Box::new(UrdrValue(v, Ok(Params::default()))));
+        match self.run(&stylesheet, request) {
+            Ok((principal, secondary)) => {
+                let mut run = XsltRun::of(value(principal));
+                run.result_documents = secondary.into_iter().map(|(h, d)| (h, value(d))).collect();
+                run
+            }
+            Err(Failure::Unsupported(why)) => unsupported(&why),
+            Err(Failure::Error(code, message)) => {
+                if code.ends_with("NIMP0001") {
+                    unsupported(&message)
+                } else {
+                    XsltRun::of(Execution::Error { code, message })
+                }
+            }
         }
     }
 
-    fn check(
+    fn check(&mut self, value: &dyn QueryValue, assertion: &XsltAssertion) -> Result<bool, String> {
+        let result = &value
+            .as_any()
+            .downcast_ref::<UrdrValue>()
+            .ok_or("not a value of this processor")?
+            .0;
+        match assertion {
+            XsltAssertion::Assert(c) => {
+                let v = xpath(
+                    c,
+                    &[("result", result.clone())],
+                    result.iter().next().cloned(),
+                )?;
+                urdr_xq_functions::builtins::ebv(&v).map_err(|e| {
+                    format!("the check has no effective boolean value: {}", e.message())
+                })
+            }
+            XsltAssertion::AssertType(c) => {
+                let check = XPathCheck {
+                    xpath: format!("$result instance of {}", c.xpath),
+                    namespaces: c.namespaces.clone(),
+                };
+                let v = xpath(&check, &[("result", raw(result))], None)?;
+                urdr_xq_functions::builtins::ebv(&v).map_err(|e| e.message().to_owned())
+            }
+            XsltAssertion::AssertCount(c) => {
+                let v = xpath(c, &[], None)?;
+                let n = v
+                    .iter()
+                    .next()
+                    .map(|i| match i {
+                        Item::Atomic(a) => urdr_xsd_types::to_string(a),
+                        Item::Node(n) => n.string_value(),
+                        _ => String::new(),
+                    })
+                    .unwrap_or_default();
+                Ok(n.trim().parse::<usize>().ok() == Some(raw(result).len()))
+            }
+            XsltAssertion::AssertEq(c) => {
+                let check = XPathCheck {
+                    xpath: format!("$result eq ({})", c.xpath),
+                    namespaces: c.namespaces.clone(),
+                };
+                let v = xpath(&check, &[("result", raw(result))], None)?;
+                urdr_xq_functions::builtins::ebv(&v).map_err(|e| e.message().to_owned())
+            }
+            XsltAssertion::AssertDeepEq(c) => {
+                let expected = xpath(c, &[], None)?;
+                Ok(crate::urdr::compare::deep_equal(&raw(result), &expected))
+            }
+            XsltAssertion::AssertXml { expected, file, .. } => {
+                let params = Params {
+                    omit_xml_declaration: true,
+                    ..Params::default()
+                };
+                let actual = urdr_xml_serialize::serialize(result, &params)
+                    .map_err(|e| format!("err:{}", e.code()))?;
+                let text = match (expected, file) {
+                    (Some(t), _) => t.clone(),
+                    (None, Some(f)) => std::fs::read_to_string(f)
+                        .map_err(|e| format!("cannot read {}: {e}", f.display()))?,
+                    (None, None) => return Err("assert-xml without a value".into()),
+                };
+                if std::env::var_os("URDR_XSLT_SHOW").is_some() {
+                    eprintln!("expected: {text}\nactual:   {actual}");
+                }
+                let expected = crate::urdr::parse_fragment(&text)?;
+                let actual = crate::urdr::parse_fragment(&actual)?;
+                Ok(crate::urdr::compare::xml_equal(&actual, &expected))
+            }
+            XsltAssertion::SerializationMatches { regex, flags } => {
+                let actual = value.serialize()?;
+                let regex = urdr_xsd_regex::Regex::new(regex, flags.as_deref().unwrap_or(""))
+                    .map_err(|e| format!("bad regex in catalog: {}", e.message()))?;
+                regex
+                    .is_match(&actual)
+                    .map_err(|e| format!("regex failed: {}", e.message()))
+            }
+            other => Err(format!("the runner does not check {other:?} yet")),
+        }
+    }
+}
+
+/// Why a test could not run.
+enum Failure {
+    Unsupported(String),
+    Error(String, String),
+}
+
+impl From<urdr_xslt::XsltError> for Failure {
+    fn from(e: urdr_xslt::XsltError) -> Self {
+        Failure::Error(format!("err:{}", e.code()), e.message().to_owned())
+    }
+}
+
+/// The items of a result wrapped in a document node: its children.
+fn raw(result: &Sequence) -> Sequence {
+    match result.as_singleton() {
+        Some(Item::Node(n)) if n.kind() == urdr_xdm::NodeKind::Document => {
+            n.children().map(Item::Node).collect()
+        }
+        _ => result.clone(),
+    }
+}
+
+/// Evaluates a catalog XPath expression with `variables` bound (no
+/// namespace) and `context_item` as the context item.
+fn xpath(
+    check: &XPathCheck,
+    variables: &[(&str, Sequence)],
+    context_item: Option<Item>,
+) -> Result<Sequence, String> {
+    xpath_text(
+        &check.xpath,
+        &check.namespaces,
+        variables,
+        context_item,
+        Language::XPath,
+    )
+}
+
+fn xpath_text(
+    text: &str,
+    namespaces: &[(String, String)],
+    variables: &[(&str, Sequence)],
+    context_item: Option<Item>,
+    language: Language,
+) -> Result<Sequence, String> {
+    let mut sc = StaticContext::new(language, Version::V3_1);
+    sc.namespaces
+        .extend(namespaces.iter().filter(|(p, _)| !p.is_empty()).cloned());
+    for (name, _) in variables {
+        sc.variables.push(ExpandedName::new("", *name));
+    }
+    let program = analyze_program(text, &sc, &NoModules)
+        .map_err(|e| format!("err:{}: {}", e.code(), e.message()))?;
+    let plan = lower_with(
+        &program.main,
+        &LowerOptions {
+            namespaces: &sc.namespaces,
+            base_uri: None,
+            default_collation: None,
+            libraries: &program.libraries,
+            collations: &[],
+        },
+    )
+    .map_err(|e| format!("err:{}: {}", e.code, e.message))?;
+    let mut dc = DynamicContext {
+        context_item,
+        ..DynamicContext::default()
+    };
+    for (name, value) in variables {
+        dc.variables.insert(
+            VarName {
+                namespace: Arc::from(""),
+                local: Arc::from(*name),
+            },
+            value.clone(),
+        );
+    }
+    evaluate_to_sequence(&plan, &dc).map_err(|e| format!("{}: {}", e.prefixed_code(), e.message))
+}
+
+/// How long one transformation may run.
+const CASE_SECONDS: u64 = 30;
+
+/// The source documents of a test.
+struct Sources {
+    context_item: Option<Item>,
+    params: Vec<(String, urdr_xdm::NodeHandle)>,
+    available: Available,
+}
+
+impl UrdrXsltProcessor {
+    /// Reads the environment's source documents with the stylesheet's
+    /// whitespace rules: the global context item (role `.`), documents
+    /// for parameters (role `$name`), and documents `fn:doc` finds by
+    /// URI. Other suite files are read on demand.
+    fn sources(
         &mut self,
-        _value: &dyn QueryValue,
-        _assertion: &XsltAssertion,
-    ) -> Result<bool, String> {
-        Err("results are not produced yet".into())
+        request: &XsltRequest<'_>,
+        space: &Arc<urdr_xslt::SpaceRules>,
+    ) -> Result<Sources, Failure> {
+        let mut out = Sources {
+            context_item: None,
+            params: Vec::new(),
+            available: Available {
+                root: request.catalog.root.clone(),
+                space: Some(Arc::clone(space)),
+                ..Available::default()
+            },
+        };
+        let Some(env) = request.environment else {
+            return Ok(out);
+        };
+        for src in &env.sources {
+            if src.defines_stylesheet {
+                continue;
+            }
+            if src.select.is_some() || src.streaming || src.validation.is_some() {
+                return Err(Failure::Unsupported("this source document setup".into()));
+            }
+            let (bytes, file) = match (&src.file, &src.content) {
+                (Some(f), _) => (
+                    std::fs::read(f).map_err(|e| {
+                        Failure::Unsupported(format!("cannot read {}: {e}", f.display()))
+                    })?,
+                    Some(file_uri(f)),
+                ),
+                (None, Some(c)) => (c.clone().into_bytes(), None),
+                (None, None) => continue,
+            };
+            let uri = src.uri.clone().or_else(|| file.clone());
+            let tree = urdr_xslt::parse_source(
+                &bytes,
+                ParseOptions {
+                    base_uri: uri.as_deref(),
+                    xml11: true,
+                    ..ParseOptions::default()
+                },
+                space,
+            )
+            .map_err(|e| Failure::Unsupported(format!("cannot parse the source: {e}")))?;
+            let node = tree.root_handle();
+            for u in [&src.uri, &file].into_iter().flatten() {
+                out.available.documents.insert(u.clone(), node.clone());
+            }
+            match src.role.as_deref() {
+                Some(".") => out.context_item = Some(Item::Node(node)),
+                Some(r) if r.starts_with('$') => out.params.push((r[1..].to_owned(), node)),
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    fn run(
+        &mut self,
+        stylesheet: &urdr_xslt::compile::Stylesheet,
+        request: &XsltRequest<'_>,
+    ) -> Result<(Sequence, Vec<(String, Sequence)>), Failure> {
+        let test = &request.test_case.test;
+        let space = Arc::new(urdr_xslt::SpaceRules::of(stylesheet));
+        let sources = self.sources(request, &space)?;
+        let context_item = sources.context_item;
+        let mut params = HashMap::new();
+        for (name, node) in sources.params {
+            let ctx = NameContext {
+                namespaces: Arc::new(test.namespaces.clone()),
+                default_element_namespace: String::new(),
+            };
+            let q = resolve_qname(&name, &ctx, None)
+                .map_err(|e| Failure::Unsupported(e.to_string()))?;
+            params.insert((q.uri, q.local), Sequence::one(Item::Node(node)));
+        }
+        let env_params = request.environment.iter().flat_map(|e| &e.params);
+        for p in env_params.chain(&test.params).filter(|p| !p.is_static) {
+            let name = p
+                .name
+                .as_deref()
+                .ok_or(Failure::Unsupported("a parameter without a name".into()))?;
+            let ctx = NameContext {
+                namespaces: Arc::new(p.namespaces.clone()),
+                default_element_namespace: String::new(),
+            };
+            let q =
+                resolve_qname(name, &ctx, None).map_err(|e| Failure::Unsupported(e.to_string()))?;
+            let check = XPathCheck {
+                xpath: p.select.clone(),
+                namespaces: p.namespaces.clone(),
+            };
+            let v = xpath(&check, &[], context_item.clone()).map_err(Failure::Unsupported)?;
+            params.insert((q.uri, q.local), v);
+        }
+        let ns_ctx = NameContext {
+            namespaces: Arc::new(test.namespaces.clone()),
+            default_element_namespace: String::new(),
+        };
+        let resolve = |n: &str| {
+            resolve_qname(n, &ns_ctx, None)
+                .map(|q| (q.uri, q.local))
+                .map_err(|e| Failure::Unsupported(e.to_string()))
+        };
+        let mut select = None;
+        let entry = match &test.initial {
+            None => None,
+            Some(Initial::Mode {
+                name,
+                select: sel,
+                params: ps,
+            }) => {
+                if !ps.is_empty() {
+                    return Err(Failure::Unsupported("initial mode parameters".into()));
+                }
+                if let Some(sel) = sel {
+                    let check = XPathCheck {
+                        xpath: sel.clone(),
+                        namespaces: test.namespaces.clone(),
+                    };
+                    select = Some(
+                        xpath(&check, &[], context_item.clone()).map_err(Failure::Unsupported)?,
+                    );
+                }
+                Some(match name.as_str() {
+                    "#default" | "#unnamed" | "" => Entry::Mode(None),
+                    n => Entry::Mode(Some(resolve(n)?)),
+                })
+            }
+            Some(Initial::Template { name, params: ps }) => {
+                if !ps.is_empty() {
+                    return Err(Failure::Unsupported("initial template parameters".into()));
+                }
+                Some(Entry::Template(resolve(name)?))
+            }
+            Some(Initial::Function { .. }) => {
+                return Err(Failure::Unsupported("an initial function".into()));
+            }
+        };
+        let result = urdr_xslt::transform(
+            stylesheet,
+            TransformOptions {
+                entry,
+                context_item,
+                select,
+                params,
+                documents: Some(Arc::new(sources.available)),
+                max_call_depth: Some(crate::urdr::CALL_DEPTH),
+                // A runaway test stops instead of holding up the run.
+                interrupt: urdr_xq_exec::Interrupt::with(
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(CASE_SECONDS)),
+                    None,
+                ),
+            },
+        )?;
+        // The principal result becomes a document node (sequence
+        // normalization).
+        let principal = xpath_text(
+            "document { $r }",
+            &[],
+            &[("r", result.principal)],
+            None,
+            Language::XQuery,
+        )
+        .map_err(|e| {
+            let code = e.split(':').take(2).collect::<Vec<_>>().join(":");
+            Failure::Error(code, e)
+        })?;
+        Ok((principal, result.result_documents))
     }
 }

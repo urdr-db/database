@@ -111,8 +111,9 @@ fn boolean(b: bool, span: Span) -> Expr {
 /// Replaces calls to the XSLT functions a static expression may use
 /// (`system-property`, `element-available`, `function-available`,
 /// `type-available`, `available-system-properties`) by their values.
-/// Their arguments must be string literals here.
-fn substitute_xslt_functions(e: &mut Expr, ctx: &NameContext) -> R {
+/// Their arguments must be string literals here when `strict`; otherwise
+/// a call with another argument is left as it is.
+pub(crate) fn substitute_xslt_functions(e: &mut Expr, ctx: &NameContext, strict: bool) -> R {
     walk_exprs(e, &mut |e: &mut Expr| {
         let span = e.span;
         let ExprKind::FunctionCall { name, args } = &e.kind else {
@@ -177,7 +178,9 @@ fn substitute_xslt_functions(e: &mut Expr, ctx: &NameContext) -> R {
                 literal(ExprKind::Sequence(items), span)
             }
             local => {
-                let arg = string_arg(args).ok_or_else(not_literal)?;
+                let Some(arg) = string_arg(args) else {
+                    return if strict { Err(not_literal()) } else { Ok(()) };
+                };
                 // Unprefixed function names are in the default function
                 // namespace.
                 let default = (local == "function-available").then_some(FN_NS);
@@ -248,7 +251,7 @@ pub fn evaluate(
     scope: &StaticScope,
     base_uri: Option<&str>,
 ) -> Result<Sequence, (XsltError, Span)> {
-    substitute_xslt_functions(&mut expr, ctx)?;
+    substitute_xslt_functions(&mut expr, ctx, true)?;
     let span = expr.span;
     let mut module = Module {
         version: None,

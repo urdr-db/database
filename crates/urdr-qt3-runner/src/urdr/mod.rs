@@ -15,7 +15,7 @@
 //! (`urdr:NIMP0001`) is reported as unsupported, never as an error, so it
 //! cannot pass a test that expects "any error".
 
-mod available;
+pub(crate) mod available;
 pub mod compare;
 
 use std::cell::RefCell;
@@ -80,7 +80,7 @@ const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 
 /// How deeply function calls may nest: the runner's thread has a 512 MB
 /// stack, room for far more than the engine's default.
-const CALL_DEPTH: usize = 20_000;
+pub(crate) const CALL_DEPTH: usize = 20_000;
 
 /// The engine's processor.
 #[derive(Debug, Default)]
@@ -757,7 +757,7 @@ impl UrdrProcessor {
 }
 
 /// Parses an XML fragment wrapped in an element, for `assert-xml`.
-fn parse_fragment(text: &str) -> Result<NodeHandle, String> {
+pub(crate) fn parse_fragment(text: &str) -> Result<NodeHandle, String> {
     let text = text.trim_start_matches('\u{feff}');
     let text = match text.strip_prefix("<?xml") {
         Some(rest) => rest.split_once("?>").map_or("", |(_, r)| r),
