@@ -21,13 +21,22 @@ Before anything is published, the Docker image must pass the slice 1 scenario (`
 
 ## Dry run
 
-Start **Release** by hand from the Actions tab with **release** left at `dry-run`. Every job runs, and the archives, the npm package and the image (`docker-image`, a `docker save` file) are kept as workflow artifacts for 90 days. Nothing is released or pushed. The version is the crate version with `-dev.` and the commit, such as `0.1.0-dev.1a2b3c4`.
+Start **Release** by hand from the Actions tab with **publish** left unticked. The parts that are ticked are built and tested, and the archives, the npm package and the image (`docker-image`, a `docker save` file) are kept as workflow artifacts for 90 days. Nothing is released or pushed. The version is the crate version with `-dev.` and the commit, such as `0.1.0-dev.1a2b3c4`.
 
 ## Making a release
 
 1. Set the same version in `Cargo.toml` (`[workspace.package] version`), `clients/typescript/package.json` (with `CLIENT_VERSION` in `clients/typescript/src/client.ts`, which the client reports to the server) and `clients/studio/package.json`, update both `package-lock.json` files and `Cargo.lock`, and run `cargo xtask changelog-release VERSION`. Merge that.
 2. Start the release, either way:
-   - **From the Actions tab:** open **Release**, choose **Run workflow** on `main`, set **release** to `full` and **version** to `0.1.0`. The workflow tests and builds the latest `main`, and only when everything has passed does it create the tag `v0.1.0` on that commit and publish. A failed run leaves no tag, so it can simply be run again.
+   - **From the Actions tab:** open **Release**, choose **Run workflow** on `main`, tick the parts to release, tick **publish** and set **version** to `0.1.0`. The parts are:
+
+     | Part | What it makes |
+     | --- | --- |
+     | **docker** (ticked by default) | The Docker image, with Urðr Studio inside, pushed to GHCR. Enough for `docker compose up` (`docs/studio/running.md`) |
+     | **studio** | `urdr-studio-VERSION.zip`, for running Studio from `urdr serve --studio DIR` without Docker |
+     | **binaries** | The four `urdr` archives. Also runs the tests on macOS and Windows, which cost more runner minutes |
+     | **npm** | `urdr-client-VERSION.tgz`, to publish to npm by hand |
+
+     The workflow tests and builds the latest `main`, and only when everything has passed does it create the tag `v0.1.0` on that commit and publish: the image to GHCR, and the other parts as a draft GitHub release. A failed run leaves no tag, so it can simply be run again. Each version is released once, so tick every part that version needs.
    - **By pushing a tag:** `git tag v0.1.0 && git push origin v0.1.0` on the merge commit.
 
    Either way the workflow refuses a version that does not match both files, and a tag that already exists.
@@ -45,6 +54,6 @@ Start **Release** by hand from the Actions tab with **release** left at `dry-run
 
 ## Image-only release
 
-To publish only the Docker image, after step 1 above run **Release** from the Actions tab with **release** set to `image`, or push an `image-v` tag instead of a `v` tag: `git tag image-v0.1.0 && git push origin image-v0.1.0`. The workflow then runs the Linux tests, builds only the Linux binary, tests the image with the slice 1 scenario and pushes it to GHCR as `VERSION` (and `latest`, unless the version has a hyphen). It uses no macOS or Windows runners and makes no GitHub release, so there are no archives, npm package or Studio zip to publish. The version must still match `Cargo.toml` and `package.json`. A later full release of the same version can be made by pushing `vVERSION` on the same commit; it pushes the same image tag again.
+To publish only the Docker image, after step 1 above run **Release** from the Actions tab with only **docker** ticked, or push an `image-v` tag instead of a `v` tag: `git tag image-v0.1.0 && git push origin image-v0.1.0`. The workflow then runs the Linux tests, builds only the Linux binary, tests the image with the slice 1 scenario and pushes it to GHCR as `VERSION` (and `latest`, unless the version has a hyphen). It uses no macOS or Windows runners and makes no GitHub release, so there are no archives, npm package or Studio zip to publish. The version must still match `Cargo.toml` and `package.json`. A later full release of the same version can be made by pushing `vVERSION` on the same commit; it pushes the same image tag again.
 
 The first GHCR push creates a private package. To let anyone pull the image, set its visibility to public once under the package's settings on GitHub.
