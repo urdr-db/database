@@ -14,7 +14,7 @@ use crate::{
     ArithOp, Axis, CATCH_VARIABLES, Catch, Clause, ContextItemDecl, CopyNamespaces,
     DecimalFormatDecl, ErrorTest, FunctionRef, InlineFunction, ItemTest, LocalVar, LookupKey,
     NodeName, NodeOrder, NodeTest, Occurrence, Op, OpKind, OrderSpec, Param, PlanError, SeqType,
-    SetOp, Span, TypeCase, UserFunction, VarName, VarSource, Window, WindowCondition,
+    SetOp, Span, StaticScope, TypeCase, UserFunction, VarName, VarSource, Window, WindowCondition,
 };
 
 type R<T = Op> = Result<T, PlanError>;
@@ -95,17 +95,20 @@ pub struct LowerOptions<'a> {
 /// As [`lower`], and `XQST0038` for a default collation Urdr does not know.
 pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
     let namespaces = options.namespaces;
-    let mut base_uri = options.base_uri.map(str::to_owned);
-    for d in &module.prolog {
-        if let PrologDecl::BaseUri { uri, .. } = d {
-            base_uri = Some(match &base_uri {
-                Some(b) => {
-                    urdr_xq_functions::builtins::resolve_uri(uri, b).unwrap_or_else(|_| uri.clone())
-                }
-                None => uri.clone(),
-            });
+    // `declare base-uri` resolves against the host's base URI.
+    let base_uri_of = |module: &Module| {
+        let mut base_uri = options.base_uri.map(str::to_owned);
+        for d in &module.prolog {
+            if let PrologDecl::BaseUri { uri, .. } = d {
+                base_uri = Some(match &base_uri {
+                    Some(b) => urdr_xq_functions::builtins::resolve_uri(uri, b)
+                        .unwrap_or_else(|_| uri.clone()),
+                    None => uri.clone(),
+                });
+            }
         }
-    }
+        base_uri.as_deref().map(Arc::from)
+    };
     let host_namespaces: Vec<(Arc<str>, Arc<str>)> = PREDECLARED
         .iter()
         .map(|(p, u)| (Arc::from(*p), Arc::from(*u)))
@@ -116,7 +119,6 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
         )
         .collect();
     let mut l = Lower {
-        base_uri: base_uri.as_deref().map(Arc::from),
         collations: options
             .collations
             .iter()
@@ -161,6 +163,7 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
     // First the settings of every module, which variables need.
     for (m, module) in modules.iter().enumerate() {
         l.namespaces.clone_from(&host_namespaces);
+        l.base_uri = base_uri_of(module);
         l.boundary_preserve = false;
         l.copy = CopyNamespaces::default();
         l.empty_greatest = false;
@@ -176,6 +179,29 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
         }
         l.settings.push(l.save());
     }
+    // What the evaluator needs of each module's static context. A query
+    // with libraries wraps each module's code in its own.
+    for (settings, module) in l.settings.iter().zip(&modules) {
+        let decimal_formats: Vec<DecimalFormatDecl> = module
+            .prolog
+            .iter()
+            .filter_map(|d| match d {
+                PrologDecl::DecimalFormat {
+                    name, properties, ..
+                } => Some(DecimalFormatDecl {
+                    name: name.as_ref().map(var_name),
+                    properties: properties.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+        l.scopes.push(Arc::new(StaticScope {
+            namespaces: settings.namespaces.as_slice().into(),
+            decimal_formats: decimal_formats.into(),
+            base_uri: settings.base_uri.clone(),
+        }));
+    }
+    l.scoped = modules.len() > 1;
     l.restore(l.settings[0].clone());
     l.module = 0;
     for (m, module) in modules.iter().enumerate() {
@@ -199,23 +225,9 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
             ));
         }
     };
-    // The libraries' decimal formats come after the main module's, which
-    // win when two share a name.
-    let decimal_formats: Vec<DecimalFormatDecl> = modules
-        .iter()
-        .flat_map(|m| &m.prolog)
-        .filter_map(|d| match d {
-            PrologDecl::DecimalFormat {
-                name, properties, ..
-            } => Some(DecimalFormatDecl {
-                name: name.as_ref().map(var_name),
-                properties: properties.clone(),
-            }),
-            _ => None,
-        })
-        .collect();
+    let scope = Arc::clone(&l.scopes[0]);
     if functions.is_empty()
-        && decimal_formats.is_empty()
+        && *scope == StaticScope::predeclared()
         && l.default_collation.is_none()
         && l.base_uri.is_none()
         && l.collations.is_empty()
@@ -228,7 +240,7 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
         OpKind::Program {
             functions: functions.into(),
             default_collation: l.default_collation.clone(),
-            decimal_formats: decimal_formats.into(),
+            scope,
             base_uri: l.base_uri.clone(),
             collations: Arc::clone(&l.collations),
             context_item,
@@ -280,19 +292,26 @@ struct Lower<'m> {
     direct_namespaces: Vec<Binding>,
     /// Collations the host defines ([`LowerOptions::collations`]).
     collations: Arc<[(Arc<str>, Arc<str>)]>,
+    /// The static context of each module, for the evaluator.
+    scopes: Vec<Arc<StaticScope>>,
+    /// The query imports library modules: function bodies, inline
+    /// function bodies and variable initializers are wrapped in their
+    /// module's [`OpKind::Scope`].
+    scoped: bool,
 }
 
 /// The prolog settings that differ between modules.
 #[derive(Clone)]
 struct Settings {
     namespaces: Vec<(Arc<str>, Arc<str>)>,
+    base_uri: Option<Arc<str>>,
     boundary_preserve: bool,
     copy: CopyNamespaces,
     empty_greatest: bool,
 }
 
 /// Prefixes every query knows (XQuery 3.1, section C.2), and Urdr's `ft`.
-const PREDECLARED: [(&str, &str); 10] = [
+pub(crate) const PREDECLARED: [(&str, &str); 10] = [
     ("xml", "http://www.w3.org/XML/1998/namespace"),
     ("xs", XS),
     ("xsi", "http://www.w3.org/2001/XMLSchema-instance"),
@@ -487,8 +506,16 @@ impl<'m> Lower<'m> {
                 // Initializers see only global names.
                 let scope = std::mem::take(&mut self.scope);
                 let ty = ty.as_ref().map(|t| seq_type(t, *span)).transpose();
-                let value =
-                    ty.and_then(|ty| Ok((ty, value.as_ref().map(|v| self.boxed(v)).transpose()?)));
+                let value = ty.and_then(|ty| {
+                    let value = match value {
+                        Some(v) => Some(Box::new({
+                            let v = self.expr(v)?;
+                            self.scoped(v)
+                        })),
+                        None => None,
+                    };
+                    Ok((ty, value))
+                });
                 self.scope = scope;
                 self.in_progress.pop();
                 let (ty, value) = value?;
@@ -511,6 +538,7 @@ impl<'m> Lower<'m> {
     fn save(&self) -> Settings {
         Settings {
             namespaces: self.namespaces.clone(),
+            base_uri: self.base_uri.clone(),
             boundary_preserve: self.boundary_preserve,
             copy: self.copy,
             empty_greatest: self.empty_greatest,
@@ -519,9 +547,26 @@ impl<'m> Lower<'m> {
 
     fn restore(&mut self, s: Settings) {
         self.namespaces = s.namespaces;
+        self.base_uri = s.base_uri;
         self.boundary_preserve = s.boundary_preserve;
         self.copy = s.copy;
         self.empty_greatest = s.empty_greatest;
+    }
+
+    /// `body` in the static context of the module being lowered, when the
+    /// query has more than one module.
+    fn scoped(&self, body: Op) -> Op {
+        if !self.scoped {
+            return body;
+        }
+        let span = body.span;
+        Op::new(
+            OpKind::Scope {
+                scope: Arc::clone(&self.scopes[self.module]),
+                body: Box::new(body),
+            },
+            span,
+        )
     }
 
     /// Runs `f` with the prolog settings of module `m`.
@@ -630,7 +675,10 @@ impl<'m> Lower<'m> {
         let result = self.params(params, *span).and_then(|params| {
             let ret = ret.as_ref().map(|t| seq_type(t, *span)).transpose()?;
             let body = match body {
-                Some(b) => Some(Arc::new(self.expr(b)?)),
+                Some(b) => Some(Arc::new({
+                    let body = self.expr(b)?;
+                    self.scoped(body)
+                })),
                 // `{}` is the empty sequence; `external` has no body.
                 None if matches!(
                     decl,
@@ -686,7 +734,7 @@ impl<'m> Lower<'m> {
             Ok(OpKind::InlineFunction(Arc::new(InlineFunction {
                 params,
                 ret,
-                body: Arc::new(body),
+                body: Arc::new(self.scoped(body)),
             })))
         });
         self.scope.truncate(depth);
@@ -738,10 +786,7 @@ impl<'m> Lower<'m> {
         match urdr_xq_functions::lookup(uri, &name.local, Version::V4_0)
             .filter(|f| f.accepts(arity))
         {
-            Some(f)
-                if urdr_xq_functions::builtins::takes_context_item(f, arity)
-                    || (arity == 0 && matches!(f.local, "position" | "last")) =>
-            {
+            Some(f) if urdr_xq_functions::builtins::keeps_context(f, arity) => {
                 Ok(OpKind::FunctionRef(FunctionRef::Focused(f, arity)))
             }
             Some(f) => Ok(OpKind::FunctionRef(FunctionRef::Builtin(f, arity))),

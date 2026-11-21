@@ -98,15 +98,18 @@ fn variables() {
     assert_eq!(
         plan("declare namespace t = 'urn:t'; declare variable $t:x external := 1; declare variable $y := $t:x; ($t:x, $y)")
             .unwrap(),
+        // The declared namespace makes a program, for names the
+        // evaluator resolves at run time.
         "\
-Sequence
-  Variable $Q{urn:t}x external
-    Default
-      Literal xs:integer \"1\"
-  Variable $y
+Program (0 functions)
+  Sequence
     Variable $Q{urn:t}x external
       Default
         Literal xs:integer \"1\"
+    Variable $y
+      Variable $Q{urn:t}x external
+        Default
+          Literal xs:integer \"1\"
 "
     );
     let mut ctx = StaticContext::new(Language::XPath, Version::V3_1);

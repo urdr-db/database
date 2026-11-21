@@ -18,7 +18,7 @@ use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, NodeKind, Payload, QNa
 use urdr_xq_functions::ops;
 use urdr_xq_plan::{
     Axis, Catch, Comparison, ContextItemDecl, ItemTest, NodeOrder, NodeTest, Op, OpKind, SeqType,
-    SetOp, Span, TypeCase, VarName, VarSource,
+    SetOp, Span, StaticScope, TypeCase, VarName, VarSource,
 };
 use urdr_xsd_types::NoPrefixes;
 
@@ -63,8 +63,8 @@ pub(crate) struct Query<'a> {
     globals: Rc<RefCell<HashMap<VarName, Sequence>>>,
     /// The functions the program declares.
     pub(crate) functions: Arc<[urdr_xq_plan::UserFunction]>,
-    /// The decimal formats the program declares.
-    pub(crate) decimal_formats: Arc<[urdr_xq_plan::DecimalFormatDecl]>,
+    /// The main module's namespaces and decimal formats.
+    pub(crate) scope: Arc<StaticScope>,
     /// The static base URI.
     pub(crate) base_uri: Option<Arc<str>>,
     /// How deeply function calls are nested right now, counted across
@@ -106,7 +106,7 @@ pub(crate) struct Query<'a> {
 pub(crate) struct Program {
     globals: Rc<RefCell<HashMap<VarName, Sequence>>>,
     functions: Arc<[urdr_xq_plan::UserFunction]>,
-    decimal_formats: Arc<[urdr_xq_plan::DecimalFormatDecl]>,
+    scope: Arc<StaticScope>,
     base_uri: Option<Arc<str>>,
     collation: Collation,
     collations: Collations,
@@ -125,7 +125,7 @@ impl Program {
         Program {
             globals: Rc::default(),
             functions: Arc::clone(&parts.functions),
-            decimal_formats: Arc::clone(&parts.decimal_formats),
+            scope: Arc::clone(&parts.scope),
             base_uri: parts.base_uri.clone(),
             collation: parts.collation.clone().unwrap_or_else(Collation::codepoint),
             collations: Arc::clone(&parts.collations),
@@ -144,7 +144,7 @@ impl<'a> Query<'a> {
             ctx: self.ctx,
             globals: program.globals,
             functions: program.functions,
-            decimal_formats: program.decimal_formats,
+            scope: program.scope,
             base_uri: program.base_uri,
             depth: Rc::clone(&self.depth),
             now: self.now,
@@ -191,7 +191,7 @@ struct Parts<'o> {
     functions: Arc<[urdr_xq_plan::UserFunction]>,
     collation: Option<Collation>,
     collations: Collations,
-    decimal_formats: Arc<[urdr_xq_plan::DecimalFormatDecl]>,
+    scope: Arc<StaticScope>,
     base_uri: Option<Arc<str>>,
     context_item: Option<&'o ContextItemDecl>,
     body: &'o Op,
@@ -203,7 +203,7 @@ impl<'o> Parts<'o> {
             OpKind::Program {
                 functions,
                 default_collation,
-                decimal_formats,
+                scope,
                 base_uri,
                 collations,
                 context_item,
@@ -215,7 +215,7 @@ impl<'o> Parts<'o> {
                     .as_deref()
                     .and_then(|u| find_collation(collations, u).ok()),
                 collations: Arc::clone(collations),
-                decimal_formats: Arc::clone(decimal_formats),
+                scope: Arc::clone(scope),
                 base_uri: base_uri.clone(),
                 context_item: context_item.as_ref(),
                 body,
@@ -224,7 +224,7 @@ impl<'o> Parts<'o> {
                 functions: Arc::from(Vec::new()),
                 collation: None,
                 collations: Arc::from(Vec::new()),
-                decimal_formats: Arc::from(Vec::new()),
+                scope: Arc::new(StaticScope::predeclared()),
                 base_uri: None,
                 context_item: None,
                 body: op,
@@ -338,7 +338,8 @@ fn focuses<'a>(items: Items<'a>, inner: &Op, cx: &Cx<'a>, span: Span) -> R<Focus
 type FocusIter<'a> = Box<dyn Iterator<Item = R<Focus>> + 'a>;
 
 /// The dynamic context as built-in functions see it.
-pub(crate) struct FunctionContext<'a>(pub(crate) &'a Query<'a>);
+/// The base URI is the static base URI of the module whose code runs.
+pub(crate) struct FunctionContext<'a>(pub(crate) &'a Query<'a>, pub(crate) Option<Arc<str>>);
 
 impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     fn implicit_timezone(&self) -> i16 {
@@ -354,7 +355,7 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     }
 
     fn static_base_uri(&self) -> Option<Arc<str>> {
-        self.0.base_uri.clone()
+        self.1.clone()
     }
 
     fn collation(&self, uri: &str) -> Result<Collation, urdr_collation::CollationError> {
@@ -408,6 +409,9 @@ pub(crate) struct Cx<'a> {
     pub(crate) q: Rc<Query<'a>>,
     pub(crate) focus: Option<Focus>,
     pub(crate) env: Env,
+    /// The static context of the library module whose code runs, inside
+    /// an [`OpKind::Scope`]; `None` in the main module's.
+    pub(crate) scope: Option<Arc<StaticScope>>,
 }
 
 impl<'a> Cx<'a> {
@@ -415,11 +419,31 @@ impl<'a> Cx<'a> {
         self.q.ctx
     }
 
+    /// The static context of the module whose code runs.
+    pub(crate) fn scope(&self) -> &StaticScope {
+        self.scope.as_deref().unwrap_or(&self.q.scope)
+    }
+
+    /// The static base URI of the module whose code runs.
+    pub(crate) fn base_uri(&self) -> Option<&Arc<str>> {
+        match &self.scope {
+            Some(s) => s.base_uri.as_ref(),
+            None => self.q.base_uri.as_ref(),
+        }
+    }
+
+    /// The prefixes of the module whose code runs, for a value cast to
+    /// `xs:QName` at run time.
+    pub(crate) fn prefixes(&self) -> Prefixes<'_> {
+        Prefixes(&self.scope().namespaces)
+    }
+
     fn with_focus(&self, focus: Focus) -> Cx<'a> {
         Cx {
             q: Rc::clone(&self.q),
             focus: Some(focus),
             env: self.env.clone(),
+            scope: self.scope.clone(),
         }
     }
 
@@ -428,6 +452,7 @@ impl<'a> Cx<'a> {
             q: Rc::clone(&self.q),
             focus: self.focus.clone(),
             env,
+            scope: self.scope.clone(),
         }
     }
 
@@ -443,6 +468,7 @@ impl<'a> Cx<'a> {
                 .clone()
                 .map(|i| Focus::sized(i, 1, 1)),
             env: Env::default(),
+            scope: None,
         }
     }
 }
@@ -454,7 +480,7 @@ pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
         ctx,
         globals: Rc::default(),
         functions: Arc::from(Vec::new()),
-        decimal_formats: Arc::from(Vec::new()),
+        scope: Arc::new(StaticScope::predeclared()),
         base_uri: None,
         depth: Rc::default(),
         now: query_now(ctx),
@@ -472,6 +498,7 @@ pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
         q: Rc::new(q.view(0, program)),
         focus: None,
         env: Env::default(),
+        scope: None,
     };
     if let Err(e) = set_context_item(parts.context_item, &cx, parts.body.span) {
         return fail(e);
@@ -512,6 +539,7 @@ pub(crate) fn start_program<'a>(
         q: Rc::new(cx.q.view(p, program)),
         focus: None,
         env: Env::default(),
+        scope: None,
     };
     set_context_item(parts.context_item, &inner, span)?;
     Ok(inner.initial())
@@ -533,6 +561,7 @@ pub(crate) fn in_program<'a>(p: usize, cx: &Cx<'a>, span: Span) -> R<Cx<'a>> {
         q: Rc::new(cx.q.view(p, program)),
         focus: None,
         env: Env::default(),
+        scope: None,
     })
 }
 
@@ -682,6 +711,13 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             None => result(call(function, args, &cx, span)),
         },
         OpKind::Program { body, .. } => eval(body, cx),
+        OpKind::Scope { scope, body } => eval(
+            body,
+            Cx {
+                scope: Some(Arc::clone(scope)),
+                ..cx
+            },
+        ),
         OpKind::UserCall { function, args } => result(
             args.iter()
                 .map(|a| values(a, &cx))
@@ -1496,8 +1532,14 @@ fn is_stringish(a: &AtomicValue) -> bool {
 }
 
 /// Converts an `xs:untypedAtomic` operand of a general comparison to the
-/// type it is compared with (XPath 3.1, section 3.7.2).
-fn convert_untyped(a: &AtomicValue, other: &AtomicValue, span: Span) -> R<AtomicValue> {
+/// type it is compared with (XPath 3.1, section 3.7.2). A prefix, for a
+/// comparison with an `xs:QName`, resolves with the module's namespaces.
+fn convert_untyped(
+    a: &AtomicValue,
+    other: &AtomicValue,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<AtomicValue> {
     if !is_untyped(a) || is_stringish(other) {
         return Ok(a.clone());
     }
@@ -1506,7 +1548,7 @@ fn convert_untyped(a: &AtomicValue, other: &AtomicValue, span: Span) -> R<Atomic
     } else {
         other.type_annotation().primitive()
     };
-    urdr_xsd_types::cast(a, target, &NoPrefixes).map_err(|e| DynamicError::from_xdm(&e, span))
+    urdr_xsd_types::cast(a, target, &cx.prefixes()).map_err(|e| DynamicError::from_xdm(&e, span))
 }
 
 /// A value comparison of two atomic values, with strings compared under
@@ -1540,8 +1582,8 @@ fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span
         atomize(item?, &mut left, lhs.span)?;
         for l in &left {
             for r in &right {
-                let l2 = convert_untyped(l, r, span)?;
-                let r2 = convert_untyped(r, l, span)?;
+                let l2 = convert_untyped(l, r, cx, span)?;
+                let r2 = convert_untyped(r, l, cx, span)?;
                 if compare(&l2, &r2, c, cx, span)? {
                     return Ok(true);
                 }
@@ -1823,8 +1865,8 @@ fn compare_with_range(
         let Item::Atomic(i) = i? else { continue };
         for a in atoms {
             let (l, r) = if range_on_left { (&i, a) } else { (a, &i) };
-            let l2 = convert_untyped(l, r, span)?;
-            let r2 = convert_untyped(r, l, span)?;
+            let l2 = convert_untyped(l, r, cx, span)?;
+            let r2 = convert_untyped(r, l, cx, span)?;
             if compare(&l2, &r2, c, cx, span)? {
                 return Ok(true);
             }
@@ -1977,7 +2019,7 @@ fn node_comparison(o: NodeOrder, lhs: &Op, rhs: &Op, cx: &Cx<'_>, _span: Span) -
 
 /// The statically known namespaces a cast to `xs:QName` resolves its
 /// prefix with, innermost last.
-struct Prefixes<'n>(&'n [(Arc<str>, Arc<str>)]);
+pub(crate) struct Prefixes<'n>(&'n [(Arc<str>, Arc<str>)]);
 
 impl urdr_xsd_types::PrefixResolver for Prefixes<'_> {
     fn resolve(&self, prefix: &str) -> Option<String> {

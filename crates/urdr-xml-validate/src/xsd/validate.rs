@@ -24,8 +24,8 @@ use urdr_xdm::{
 };
 
 use super::components::{
-    AttributeUse, ComplexType, Content, ElementId, Name, Particle, Process, Schema, SimpleType,
-    Term, TypeKind, TypeRef, ValueConstraint, Variety, Wildcard, WildcardId,
+    AttributeUse, ComplexType, Content, Derivation, ElementId, Name, Particle, Process, Schema,
+    SimpleType, Term, TypeKind, TypeRef, ValueConstraint, Variety, Wildcard, WildcardId,
 };
 use super::content::{Matched, Nfa, all_group};
 use super::error::{ValidationError, ValidationErrorKind};
@@ -555,7 +555,7 @@ impl Validator<'_> {
                         format!("{} may not contain text", show(node)),
                     );
                 }
-                self.children(node, particle);
+                self.children(node, particle, ct);
                 match default {
                     Some(d) if *mixed => Some(d.values.clone()),
                     _ => mixed.then(|| vec![AtomicValue::untyped(node.string_value())]),
@@ -573,7 +573,7 @@ impl Validator<'_> {
 
     /// The children of an element against its content model
     /// (cvc-complex-type.2.4).
-    fn children(&mut self, node: &NodeHandle, particle: &Particle) {
+    fn children(&mut self, node: &NodeHandle, particle: &Particle, ct: &ComplexType) {
         let kids: Vec<NodeHandle> = node
             .children()
             .filter(|c| c.kind() == NodeKind::Element)
@@ -600,11 +600,22 @@ impl Validator<'_> {
                 return;
             }
         };
-        // The types of the model's element particles, by name, for the
-        // dynamic Element Declarations Consistent check.
+        // The types of the element particles of the model and of the
+        // models it restricts, by name, for the dynamic Element
+        // Declarations Consistent check.
         let mut local_types: HashMap<Name, TypeRef> = HashMap::new();
         if matched.iter().any(|m| matches!(m, Matched::Any(_))) {
             element_types(self.schema, particle, &mut local_types);
+            let mut t = ct;
+            while t.derivation == Derivation::Restriction
+                && let TypeRef::Defined(b) = t.base
+                && let TypeKind::Complex(base) = &self.schema.type_def(b).kind
+            {
+                if let Content::Elements { particle, .. } = &base.content {
+                    element_types(self.schema, particle, &mut local_types);
+                }
+                t = base;
+            }
         }
         for ((kid, name), m) in kids.iter().zip(&names).zip(matched) {
             match m {
@@ -1225,19 +1236,7 @@ fn element_types(schema: &Schema, p: &Particle, out: &mut HashMap<Name, TypeRef>
 /// derived from a member of a union as derived from the union (Type
 /// Derivation OK, §3.16.6.3).
 fn derived(schema: &Schema, t: TypeRef, base: TypeRef) -> bool {
-    if schema.annotation(t).derives_from(&schema.annotation(base)) {
-        return true;
-    }
-    match base {
-        TypeRef::Defined(id) => match &schema.type_def(id).kind {
-            TypeKind::Simple(SimpleType {
-                variety: Variety::Union(members),
-                ..
-            }) => members.iter().any(|m| derived(schema, t, *m)),
-            _ => false,
-        },
-        _ => false,
-    }
+    schema.derives(t, base, true)
 }
 
 /// Whether values of type `t` are simple: a simple type, or a complex

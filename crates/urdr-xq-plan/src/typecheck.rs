@@ -618,6 +618,7 @@ impl Checker {
                 };
                 SType::one(ItemTest::Node(test))
             }
+            OpKind::Scope { body, .. } => self.infer(body, focus)?,
             OpKind::Program {
                 functions, body, ..
             } => {

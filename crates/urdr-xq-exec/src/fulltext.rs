@@ -218,7 +218,7 @@ fn snippet_of(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     let failed = |e: urdr_xml_parse::XmlError| {
         DynamicError::w3c("FOER0000", format!("cannot build a snippet: {e}"), span)
     };
-    let mut tree = TreeBuilder::fragment().with_base_uri(cx.q.base_uri.as_deref());
+    let mut tree = TreeBuilder::fragment().with_base_uri(cx.base_uri().map(|b| &**b));
     tree.start_element(QName::local("snippet"), Vec::new())
         .map_err(failed)?;
     if s.cut_before {

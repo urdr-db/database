@@ -71,7 +71,7 @@ pub(crate) fn signature(f: &FunctionItem) -> Signature {
         occurrence,
     };
     match f.body().downcast_ref::<Callable>() {
-        Some(Callable::Builtin(b) | Callable::Focused(b, _)) => builtin(b),
+        Some(Callable::Builtin(b) | Callable::Focused(b, ..)) => builtin(b),
         Some(Callable::User(_, _, sig) | Callable::Coerced(_, sig)) => (**sig).clone(),
         Some(Callable::Closure(inline, ..)) => {
             declared_signature(&inline.params, inline.ret.as_ref())
@@ -137,9 +137,15 @@ pub(crate) enum Callable {
     /// A partial application: the function and its fixed arguments,
     /// `None` where a placeholder takes the next call argument.
     Partial(Item, Vec<Option<Vec<Item>>>),
-    /// A built-in function that reads the focus, with the focus where the
-    /// function item was made (`None`: absent).
-    Focused(&'static BuiltinFunction, Option<Focus>),
+    /// A built-in function that reads the focus or the static context
+    /// (`urdr_xq_functions::builtins::keeps_context`), with the focus
+    /// (`None`: absent) and the module scope where the function item was
+    /// made.
+    Focused(
+        &'static BuiltinFunction,
+        Option<Focus>,
+        Option<Arc<urdr_xq_plan::StaticScope>>,
+    ),
     /// The constructor function of an atomic type.
     Constructor(AtomicType),
     /// `xs:error#1`, which accepts only the empty sequence.
@@ -173,7 +179,7 @@ pub(crate) fn reference(r: FunctionRef, cx: &Cx<'_>) -> Item {
             arity,
         ),
         FunctionRef::Focused(f, arity) => (
-            Callable::Focused(f, cx.focus.clone()),
+            Callable::Focused(f, cx.focus.clone(), cx.scope.clone()),
             QName::new(Some(namespace_uri(f.namespace)), None, f.local),
             arity,
         ),
@@ -364,6 +370,7 @@ fn invoke_body(
         q: Rc::clone(&cx.q),
         focus: None,
         env,
+        scope: None,
     };
     let out = values(body, &inner)?;
     convert(out, ret, "the function result", span)
@@ -422,8 +429,15 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
                 Some(Callable::User(p, i, _)) => {
                     call_user(*i, args, &crate::eval::in_program(*p, cx, span)?, span)
                 }
-                Some(Callable::Focused(f, focus)) => focused(f, focus.as_ref(), args, cx, span),
-                Some(Callable::Constructor(t)) => construct_atomic(*t, args, span),
+                Some(Callable::Focused(f, focus, scope)) => {
+                    let made = Cx {
+                        focus: focus.clone(),
+                        scope: scope.clone(),
+                        ..cx.clone()
+                    };
+                    focused(f, args, &made, span)
+                }
+                Some(Callable::Constructor(t)) => construct_atomic(*t, args, cx, span),
                 Some(Callable::ErrorConstructor) => {
                     let arg = args.into_iter().next().unwrap_or_default();
                     match atomize_all(Box::new(arg.into_iter().map(Ok)), span)?.len() {
@@ -504,11 +518,15 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
 /// Calls a focus function with the focus its function item keeps.
 fn focused(
     f: &'static BuiltinFunction,
-    focus: Option<&Focus>,
     mut args: Vec<Vec<Item>>,
     cx: &Cx<'_>,
     span: Span,
 ) -> R<Vec<Item>> {
+    let reads_focus = urdr_xq_functions::builtins::takes_context_item(f, args.len())
+        || matches!((f.local, args.len()), ("position" | "last", 0));
+    if !reads_focus {
+        return builtin(f, args, cx, span);
+    }
     let absent = || {
         DynamicError::w3c(
             "XPDY0002",
@@ -516,7 +534,7 @@ fn focused(
             span,
         )
     };
-    let focus = focus.ok_or_else(absent)?;
+    let focus = cx.focus.as_ref().ok_or_else(absent)?;
     match (f.local, args.len()) {
         ("position", 0) => Ok(vec![Item::Atomic(AtomicValue::integer(
             i64::try_from(focus.position).unwrap_or(i64::MAX),
@@ -538,13 +556,20 @@ fn focused(
     }
 }
 
-/// `xs:T($v)` called through a function item: `$v cast as T?`.
-fn construct_atomic(target: AtomicType, args: Vec<Vec<Item>>, span: Span) -> R<Vec<Item>> {
+/// `xs:T($v)` called through a function item: `$v cast as T?`. A prefix,
+/// for `xs:QName#1`, resolves with the namespaces of the module that calls
+/// the function item.
+fn construct_atomic(
+    target: AtomicType,
+    args: Vec<Vec<Item>>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Vec<Item>> {
     let arg = args.into_iter().next().unwrap_or_default();
     let atoms = atomize_all(Box::new(arg.into_iter().map(Ok)), span)?;
     match atoms.as_slice() {
         [] => Ok(Vec::new()),
-        [v] => urdr_xsd_types::cast(v, target, &NoPrefixes)
+        [v] => urdr_xsd_types::cast(v, target, &cx.prefixes())
             .map(|v| vec![Item::Atomic(v)])
             .map_err(|e| DynamicError::from_xdm(&e, span)),
         _ => Err(type_error(
@@ -645,7 +670,15 @@ pub(crate) fn builtin(
     } else {
         args
     };
-    let args = untyped_arguments(f, args, span)?;
+    let mut args = untyped_arguments(f, args, span)?;
+    // A static call of `resolve-uri#1` gets the base URI while lowering;
+    // one through a function item gets it here.
+    if f.namespace == Namespace::Fn && f.local == "resolve-uri" && args.len() == 1 {
+        let base = cx
+            .base_uri()
+            .map(|b| Item::Atomic(AtomicValue::any_uri(Arc::clone(b))));
+        args.push(base.into_iter().collect());
+    }
     if f.namespace == Namespace::Fn && f.local == "error" {
         return Err(raise(args, span));
     }
@@ -684,8 +717,12 @@ pub(crate) fn builtin(
         return r;
     }
     let args: Vec<Sequence> = args.into_iter().map(Sequence::from).collect();
-    let out = urdr_xq_functions::builtins::call(f, &args, &FunctionContext(&cx.q))
-        .map_err(|e| xdm_error(&e, span))?;
+    let out = urdr_xq_functions::builtins::call(
+        f,
+        &args,
+        &FunctionContext(&cx.q, cx.base_uri().cloned()),
+    )
+    .map_err(|e| xdm_error(&e, span))?;
     Ok(out.iter().cloned().collect())
 }
 
@@ -858,9 +895,19 @@ fn format_number(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
         None | Some([]) => None,
         Some([n]) => {
             let n = n.as_str().unwrap_or_default().trim().to_owned();
+            // A prefix only known now resolves with the module's
+            // namespaces; a name without one is in no namespace.
+            let prefixed = n.split_once(':').and_then(|(p, local)| {
+                use urdr_xsd_types::PrefixResolver as _;
+                let uri = (!p.is_empty())
+                    .then(|| cx.prefixes().resolve(p))
+                    .flatten()?;
+                Some((uri, local.to_owned()))
+            });
             let (ns, local) = match n.strip_prefix("Q{").and_then(|r| r.split_once('}')) {
                 Some((ns, local)) => (ns.to_owned(), local.to_owned()),
                 None if !n.contains(':') => (String::new(), n.clone()),
+                None if prefixed.is_some() => prefixed.unwrap_or_default(),
                 None => {
                     return Err(DynamicError::w3c(
                         "FODF1280",
@@ -873,15 +920,16 @@ fn format_number(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
         }
         Some(_) => return Err(type_error("the format name must be one string", span)),
     };
-    let decl =
-        cx.q.decimal_formats
-            .iter()
-            .chain(&cx.q.ctx.decimal_formats)
-            .find(|d| match (&d.name, &name) {
-                (None, None) => true,
-                (Some(v), Some((ns, local, _))) => *v.namespace == **ns && *v.local == **local,
-                _ => false,
-            });
+    let decl = cx
+        .scope()
+        .decimal_formats
+        .iter()
+        .chain(&cx.q.ctx.decimal_formats)
+        .find(|d| match (&d.name, &name) {
+            (None, None) => true,
+            (Some(v), Some((ns, local, _))) => *v.namespace == **ns && *v.local == **local,
+            _ => false,
+        });
     let format = match (decl, &name) {
         (Some(d), _) => DecimalFormat::with_properties(
             d.properties.iter().map(|(k, v)| (k.as_str(), v.as_str())),
@@ -1253,9 +1301,7 @@ fn function_lookup(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> 
         .filter(|f| f.accepts(arity));
     Ok(found
         .map(|f| {
-            let focus = urdr_xq_functions::builtins::takes_context_item(f, arity)
-                || (arity == 0 && matches!(f.local, "position" | "last"));
-            let r = if focus {
+            let r = if urdr_xq_functions::builtins::keeps_context(f, arity) {
                 FunctionRef::Focused(f, arity)
             } else {
                 FunctionRef::Builtin(f, arity)

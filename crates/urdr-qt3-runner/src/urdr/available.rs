@@ -38,6 +38,9 @@ pub struct Available {
     /// Suite files parsed through `fn:doc`, so the same URI gives the
     /// same node.
     pub parsed: Mutex<HashMap<PathBuf, Arc<Tree>>>,
+    /// For XSLT: the stylesheet's whitespace stripping rules, applied to
+    /// every document read through `fn:doc`.
+    pub space: Option<Arc<urdr_xslt::SpaceRules>>,
 }
 
 fn error(code: &'static str, message: String) -> DynamicError {
@@ -94,15 +97,16 @@ impl AvailableDocuments for Available {
             return Ok(t.root_handle());
         }
         let bytes = std::fs::read(&file).map_err(|_| not_found())?;
-        let tree = parse_tree(
-            &bytes,
-            ParseOptions {
-                base_uri: Some(uri),
-                // Documents that declare XML 1.1 are read as 1.1.
-                xml11: true,
-                ..ParseOptions::default()
-            },
-        )
+        let options = ParseOptions {
+            base_uri: Some(uri),
+            // Documents that declare XML 1.1 are read as 1.1.
+            xml11: true,
+            ..ParseOptions::default()
+        };
+        let tree = match &self.space {
+            Some(space) => urdr_xslt::parse_source(&bytes, options, space),
+            None => parse_tree(&bytes, options),
+        }
         .map_err(|e| error("FODC0002", format!("cannot parse '{uri}': {e}")))?;
         parsed.insert(file, Arc::clone(&tree));
         Ok(tree.root_handle())
