@@ -855,3 +855,74 @@ fn a_deferred_value_index_is_skipped_until_it_is_built() {
     })
     .unwrap();
 }
+
+/// Every index entry fits in a B+tree entry, also for long values that
+/// start the same and come back in one document, and for nodes deep in
+/// it. Storing `Aenigma--Floribus_et_lignis.xml` failed with "record of
+/// 1048 bytes exceeds the limit of 987" (`urdr:STOR0001`): a value index
+/// list only watched its own length, so a few long values with capitals,
+/// each kept in full, passed the limit together with the key.
+#[test]
+fn long_repeated_values_and_deep_nodes_fit_in_index_entries() {
+    let sim = Sim::new(16);
+    let fs = sim.fs();
+    let h = sim.handle();
+    let long = "Floribus et lignis ".repeat(15);
+    let mut xml = String::from("<r>");
+    // Values the keys cut to the same first bytes: one shared list.
+    for i in 0..20 {
+        xml.push_str(&format!("<e>{long}{i}</e>"));
+    }
+    // A long label: 300 levels deep, then siblings with one long value.
+    xml.push_str(&"<d>".repeat(300));
+    for _ in 0..300 {
+        xml.push_str(&format!("<x n='{long}'>{long}</x>"));
+    }
+    xml.push_str(&"</d>".repeat(300));
+    xml.push_str("</r>");
+    h.block_on(async {
+        let (db, cat) = open(&fs, true).await;
+        let t = db.begin().await.unwrap();
+        cat.create_collection(&t, "c", CollectionSettings::default())
+            .await
+            .unwrap();
+        cat.store_xml(&t, "c", "aenigma.xml", xml.as_bytes())
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        let find = |s: Snapshot, name: &'static str, value: String| {
+            let cat = &cat;
+            async move {
+                let steps = [Step {
+                    axis: StepAxis::Descendant,
+                    kind: NodeTest::Element,
+                    name: NameTest::local(name),
+                }];
+                let all = cat.paths().find(&s, &steps, None).await.unwrap().len();
+                let hits = cat
+                    .values()
+                    .find_eq(&s, cat.paths(), &steps, &value, KeyForm::Exact, None)
+                    .await
+                    .unwrap();
+                (all, hits.len())
+            }
+        };
+        let s = db.snapshot();
+        assert_eq!(find(s.clone(), "e", format!("{long}7")).await, (20, 20));
+        assert_eq!(find(s.clone(), "x", long.clone()).await, (300, 300));
+        // Removing the document finds and deletes every entry it made.
+        let t = db.begin().await.unwrap();
+        cat.delete_document(&t, "c", "aenigma.xml").await.unwrap();
+        t.commit().await.unwrap();
+        let s = db.snapshot();
+        assert_eq!(find(s.clone(), "x", long.clone()).await, (0, 0));
+        for tree in ["idx.path", "idx.value"] {
+            let entries = VTree::named(&db, tree).await.unwrap();
+            assert!(
+                entries.range(&db, &s, b"", None).await.unwrap().is_empty(),
+                "{tree}"
+            );
+        }
+    })
+    .unwrap();
+}

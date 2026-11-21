@@ -175,6 +175,17 @@ pub(crate) fn varint(b: &[u8], at: &mut usize) -> Result<usize> {
     Err(corrupt("index list has a bad length"))
 }
 
+/// Whether `more` may be appended to `list`, the value of the entry
+/// keyed `key`: the entry must still fit in a B+tree entry. Lists are
+/// also closed at [`LIST_BYTES`], but that alone let a long key, or a
+/// long last node (a value index node keeps up to 200 bytes of its
+/// value), pass the limit. Every document stored before this check kept
+/// within it, so its lists are cut as before, and removing it finds
+/// their keys.
+pub(crate) fn fits(key: &[u8], list: &[u8], more: &[u8]) -> bool {
+    list.len() + more.len() <= VTree::max_value(key.len())
+}
+
 /// Appends `label` as its shared prefix with `prev` and the rest.
 pub(crate) fn put_label(prev: &[u8], label: &[u8], out: &mut Vec<u8>) {
     let shared = prev.iter().zip(label).take_while(|(a, b)| a == b).count();
@@ -188,10 +199,15 @@ pub(crate) fn put_label(prev: &[u8], label: &[u8], out: &mut Vec<u8>) {
 fn lists(path: PathId, doc: u64, labels: &[OrdPath]) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     let mut prev: &[u8] = &[];
+    let mut more = Vec::new();
     for label in labels {
         let l = label.as_bytes();
+        more.clear();
+        put_label(prev, l, &mut more);
         match out.last_mut() {
-            Some((_, list)) if list.len() < LIST_BYTES => put_label(prev, l, list),
+            Some((k, list)) if list.len() < LIST_BYTES && fits(k, list, &more) => {
+                list.extend_from_slice(&more);
+            }
             _ => {
                 let mut k = Vec::with_capacity(12 + l.len());
                 k.extend_from_slice(&path.to_be_bytes());
@@ -650,6 +666,30 @@ mod tests {
         let (k, v) = &entries[0];
         assert!(labels_of(&k[12..], &v[..v.len() - 1]).is_err());
         assert!(labels_of(&k[12..], &[0xFF; 12]).is_err());
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+    fn lists_of_long_labels_fit_in_an_entry() {
+        // Siblings 80 levels down, with big ordinals: each label takes
+        // about 300 bytes, so a list of 768 bytes would not fit beside
+        // its key.
+        let deep: Vec<i64> = (0..80).map(|i| 100_001 + 2 * i).collect();
+        let labels: Vec<OrdPath> = (0..1000i64)
+            .map(|i| {
+                let mut o = deep.clone();
+                o.push(2 * i + 1);
+                OrdPath::from_ordinals(&o)
+            })
+            .collect();
+        let entries = lists(7, 42, &labels);
+        let mut back = Vec::new();
+        for (k, v) in &entries {
+            assert!(k.len() > 300);
+            assert!(v.len() <= VTree::max_value(k.len()));
+            back.extend(labels_of(&k[12..], v).unwrap());
+        }
+        assert_eq!(back, labels);
     }
 
     fn el(l: &str) -> PathStep {

@@ -28,8 +28,10 @@ Names match on namespace URI and local name, never on the prefix
 stored together: each entry's key holds the first node's label, and its
 value the labels of the nodes after it, in document order, each written
 as the length of the prefix it shares with the label before it and the
-rest. A list holds at most 768 bytes of labels; a longer one continues
-in the next entry, keyed by its own first label. Removing a document
+rest. A list holds at most 768 bytes of labels, and never more than fits
+in a B+tree entry beside its key (a deep node's label makes the key
+long); a longer one continues in the next entry, keyed by its own first
+label. Removing a document
 cuts its lists the same way again, so their keys are found without a
 search. Sibling labels share most of their bytes, so a node costs about
 three bytes instead of a key of its own: in the 10 MB dictionary the
@@ -90,7 +92,12 @@ bytes. Bit 0 of the flags says the folded value was cut, bit 1 says the
 exact value differs from the folded one and follows, and bit 2 says that
 stored exact value was cut too. A node whose value is already its own fold
 (`vsemir`, `12`) takes only the flag byte. An entry whose list passes 768
-bytes is closed, and the next node starts a new one.
+bytes is closed, and the next node starts a new one; so does a node that
+would not fit in the entry with it. A key holds up to 200 bytes of the
+value and a node up to 200 more of its exact value, so a list just under
+768 bytes, its next node and its key could together pass the B+tree's
+limit of 987 bytes for key and value; a document with a few long values
+that started the same and had capitals failed to store that way.
 
 Sharing entries matters in a dictionary, where the same short values come
 back thousands of times in one document: a comma in its own element, or a

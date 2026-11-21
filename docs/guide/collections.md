@@ -15,16 +15,16 @@ Names start with the database, then the path in it, separated by `/`
 
 | You write | You get |
 |-----------|---------|
-| `collection("dictdb/dict")` | every document in collection `dict` of database `dictdb`, **and in its sub-collections** |
-| `collection("dictdb")` | every document in the database |
+| `collection("library/glossary")` | every document in collection `glossary` of database `library`, **and in its sub-collections** |
+| `collection("library")` | every document in the database |
 | `collection()` | the context document's collection (an error without a context document) |
-| `doc("dictdb/dict/a.xml")` | one document |
-| `uri-collection("dictdb/dict")` | the names of the documents, without reading them |
-| `doc-available("dictdb/dict/a.xml")` | whether `doc()` would find it |
+| `doc("library/glossary/a.xml")` | one document |
+| `uri-collection("library/glossary")` | the names of the documents, without reading them |
+| `doc-available("library/glossary/a.xml")` | whether `doc()` would find it |
 
-A leading or trailing `/` is allowed: `"/dictdb/dict/"` is the same
-collection. Documents come in path order: `dict/a.xml`, `dict/b.xml`,
-`dict/extra/x.xml`. A document's `document-uri` and the names
+A leading or trailing `/` is allowed: `"/library/glossary/"` is the same
+collection. Documents come in path order: `glossary/a.xml`, `glossary/b.xml`,
+`glossary/extra/x.xml`. A document's `document-uri` and the names
 `uri-collection` gives are in the same form, with a leading `/`, so
 `doc()` accepts them back. Only XML documents are included; binary
 resources are not.
@@ -38,11 +38,11 @@ cannot discover names it should not see.
 literal, or pass it as an external variable:
 
 ```xquery
-declare variable $dict external;
-collection($dict)//entry[@search = "vesmir"]
+declare variable $shelf external;
+collection($shelf)//entry[@key = "cafe"]
 ```
 
-A name built inside the query, such as `collection(concat("dict", "db"))`,
+A name built inside the query, such as `collection(concat("lib", "rary"))`,
 raises `FODC0002`, because Urdr reads the documents before the query
 starts (it never pauses a running query to wait for the disk).
 
@@ -56,36 +56,36 @@ opening it, and then reads only the documents with hits (decision
 and the last step's first condition compares a value:
 
 ```xquery
-collection("dictdb/dict")//entry[@search = "vesmir"]
-collection("dictdb/dict")//subEntry[@search = $word]/..
-collection("dictdb/dict")//entry[starts-with(lemma, "vše")]
-collection("dictdb/dict")//lemma[. = "všemír"]
+collection("library/glossary")//entry[@key = "cafe"]
+collection("library/glossary")//sense[@key = $word]/..
+collection("library/glossary")//entry[starts-with(term, "caf")]
+collection("library/glossary")//term[. = "café"]
 ```
 
 Comparisons are exact and case-sensitive by default. For accent- and
 case-insensitive matching, use the `fold` collation,
 `urn:urdr:collation:fold` (decision `fold-collation`). It treats
-`VESMÍR`, `vesmír` and `vesmir` as equal, and the value index still
+`CAFÉ`, `café` and `cafe` as equal, and the value index still
 answers:
 
 ```xquery
 declare default collation "urn:urdr:collation:fold";
-collection("dictdb/dict")//lemma[. = "vsemir"]
+collection("library/glossary")//term[. = "cafe"]
 ```
 
 ```xquery
-collection("dictdb/dict")//entry[starts-with(lemma, "vse", "urn:urdr:collation:fold")]
+collection("library/glossary")//entry[starts-with(term, "caf", "urn:urdr:collation:fold")]
 ```
 
-The fold ignores language rules, so `š` equals `s`. To sort results the
-Czech way, order them with the Czech collation:
-`order by $e/lemma collation "http://www.w3.org/2013/collation/UCA?lang=cs"`.
+The fold ignores language rules, so `é` equals `e`. To sort results the
+French way, order them with the French collation:
+`order by $e/term collation "http://www.w3.org/2013/collation/UCA?lang=fr"`.
 
 When the query only looks down from the nodes it finds (child,
 attribute and `//` steps, values, counts, sorting), Urdr goes one step
 further and reads only the found nodes with what they contain, plus the
 elements around them, instead of their whole documents (decision
-`partial-reads`). It is like copying just the dictionary entry you
+`partial-reads`). It is like copying just the glossary entry you
 looked up instead of photocopying the whole volume. Functions the query
 declares itself count too: Urdr checks their bodies the same way. A
 query that steps sideways or up from a found node (`..`,
@@ -95,15 +95,15 @@ change.
 
 Sorting the hits and keeping the first few is fast too, as long as it
 is written as one `for` over the lookup, ordered by the found node's own
-value: `(for $l in collection("dictdb/dict")//lemma[starts-with(., "pro",
-"urn:urdr:collation:fold")] order by string($l) collation
-"http://www.w3.org/2013/collation/UCA?lang=cs" return
-$l)[position() le 50]`. The index already knows every lemma's text, so
+value: `(for $t in collection("library/glossary")//term[starts-with(., "co",
+"urn:urdr:collation:fold")] order by string($t) collation
+"http://www.w3.org/2013/collation/UCA?lang=fr" return
+$t)[position() le 50]`. The index already knows every term's text, so
 Urdr picks the first 50 from it and reads only those.
 
 Other queries still work, but read every document of the collection:
-`count(collection("dictdb/dict"))`, or a condition the indexes cannot
-answer such as `contains(@search, "r")`. If those documents would not fit
+`count(collection("library/glossary"))`, or a condition the indexes cannot
+answer such as `contains(@key, "r")`. If those documents would not fit
 in the query memory limit (`--max-query-memory`, 1 GiB by default), the
 query stops before reading with `urdr:LIMT0001`, and the message says so.
 `EXPLAIN` shows which kind you have: a fast lookup shows an `IndexScan`
