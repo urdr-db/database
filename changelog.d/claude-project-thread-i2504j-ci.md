@@ -1,0 +1,1 @@
+- CI: after each merge to `main`, the test job sends the XSD test suite totals to the maintainer's chart notebook (`xsd-pass-rate`, `xsd-passed`). Skipped without the `CHARTBOOK_TOKEN` secret and never fails CI (SA-00).

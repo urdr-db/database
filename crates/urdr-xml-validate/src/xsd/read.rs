@@ -13,9 +13,10 @@ use urdr_xdm::{AtomicType, NodeHandle, NodeKind, QName, TypeAnnotation, XS_NAMES
 
 use super::components::{
     AttributeDecl, AttributeId, AttributeUse, ComplexType, Content, ElementDecl, ElementId, Name,
-    Particle, Schema, SimpleType, Term, TypeId, TypeInfo, TypeKind, TypeRef, builtin,
+    Particle, Schema, SimpleType, Term, TypeId, TypeInfo, TypeKind, TypeRef, Variety, builtin,
 };
 use super::error::{SchemaError, SchemaErrorKind};
+use urdr_xsd_types::restriction::{Facets, WhiteSpace};
 
 /// The namespace of `xsi:type`, `xsi:nil` and the location hints.
 pub(crate) const XSI_NAMESPACE: &str = "http://www.w3.org/2001/XMLSchema-instance";
@@ -51,6 +52,9 @@ struct DocContext {
     target: Arc<str>,
     elements_qualified: bool,
     attributes_qualified: bool,
+    /// `finalDefault`: the derivations simple types forbid unless they say
+    /// otherwise.
+    final_default: Vec<&'static str>,
 }
 
 #[derive(Default)]
@@ -254,6 +258,20 @@ fn occurs(node: &NodeHandle) -> R<(u32, Option<u32>)> {
     Ok((min, max))
 }
 
+/// The derivation methods a `final` or `finalDefault` value names.
+fn derivations(value: Option<&str>) -> Vec<&'static str> {
+    const ALL: [&str; 4] = ["restriction", "extension", "list", "union"];
+    let Some(v) = value else {
+        return Vec::new();
+    };
+    if v.trim() == "#all" {
+        return ALL.to_vec();
+    }
+    ALL.into_iter()
+        .filter(|d| v.split_ascii_whitespace().any(|t| t == *d))
+        .collect()
+}
+
 fn display(name: &Name) -> String {
     if name.0.is_empty() {
         name.1.to_string()
@@ -299,8 +317,14 @@ impl Reader {
                 base: TypeAnnotation::AnySimpleType,
                 simple: true,
             },
-            TypeKind::Simple(SimpleType::List {
-                item: TypeRef::Builtin(AtomicType::AnyUri),
+            TypeKind::Simple(SimpleType {
+                variety: Variety::List(TypeRef::Builtin(AtomicType::AnyUri)),
+                facets: Box::new(Facets {
+                    white_space: Some(WhiteSpace::Collapse),
+                    ..Facets::default()
+                }),
+                fixed: vec!["whiteSpace"],
+                final_derivations: Vec::new(),
             }),
         );
         let attributes = [
@@ -351,6 +375,7 @@ impl Reader {
             target: Arc::from(attr(&root, "targetNamespace").unwrap_or_default().as_str()),
             elements_qualified: form("elementFormDefault")?,
             attributes_qualified: form("attributeFormDefault")?,
+            final_default: derivations(attr(&root, "finalDefault").as_deref()),
         };
         for child in content(&root) {
             if child.name().and_then(|n| n.namespace().map(str::to_owned))
@@ -505,8 +530,15 @@ impl Reader {
         };
         let id = self.schema.add_type(
             info,
-            TypeKind::Simple(SimpleType::List {
-                item: TypeRef::Builtin(item),
+            TypeKind::Simple(SimpleType {
+                variety: Variety::List(TypeRef::Builtin(item)),
+                facets: Box::new(Facets {
+                    min_length: Some(1),
+                    white_space: Some(WhiteSpace::Collapse),
+                    ..Facets::default()
+                }),
+                fixed: vec!["whiteSpace"],
+                final_derivations: Vec::new(),
             }),
         );
         self.lists.insert(item, id);
@@ -521,8 +553,13 @@ impl Reader {
             return Ok(*t);
         }
         if !self.building.insert(name.clone()) {
+            let constraint = if is_xs(&self.types[name].0, "simpleType") {
+                "st-props-correct.2"
+            } else {
+                "ct-props-correct.3"
+            };
             return Err(invalid(
-                "ct-props-correct.3",
+                constraint,
                 format!("{} is derived from itself", display(name)),
             ));
         }
@@ -530,7 +567,7 @@ impl Reader {
         let t = if is_xs(&node, "complexType") {
             self.complex_type(&node, &ctx, Some(name))?
         } else {
-            return Err(unsupported("xs:simpleType is not supported yet"));
+            self.simple_type(&node, &ctx, Some(name))?
         };
         self.building.remove(name);
         Ok(t)
@@ -557,7 +594,7 @@ impl Reader {
             )),
             (Some(t), []) => self.resolve_type(node, &t),
             (None, [t]) if is_xs(t, "complexType") => self.complex_type(t, ctx, None),
-            (None, [_]) => Err(unsupported("xs:simpleType is not supported yet")),
+            (None, [t]) => self.simple_type(t, ctx, None),
             (None, [_, _, ..]) => Err(invalid(
                 "s4s-elt-invalid",
                 "an element declaration has more than one inline type",
@@ -595,6 +632,15 @@ impl Reader {
                     return Err(invalid("s4s-att-must-appear", "xs:extension needs @base"));
                 };
                 let base = self.resolve_type(derivation, &b)?;
+                if let TypeRef::Defined(id) = base
+                    && let TypeKind::Simple(st) = &self.schema.types[id.0].kind
+                    && st.final_derivations.contains(&"extension")
+                {
+                    return Err(invalid(
+                        "cos-ct-extends.1.1",
+                        "the base type's @final forbids derivation by extension",
+                    ));
+                }
                 if !self.is_simple(base) {
                     return Err(unsupported(
                         "simple content extending a complex type is not supported yet",
@@ -703,6 +749,171 @@ impl Reader {
         Ok(TypeRef::Defined(id))
     }
 
+    /// A simple type definition (`xs:simpleType`), named or anonymous.
+    fn simple_type(
+        &mut self,
+        node: &NodeHandle,
+        ctx: &DocContext,
+        name: Option<&Name>,
+    ) -> R<TypeRef> {
+        let final_derivations = match attr(node, "final") {
+            Some(v) => derivations(Some(&v)),
+            None => ctx.final_default.clone(),
+        };
+        let Some(derivation) = content(node).next() else {
+            return Err(invalid(
+                "s4s-elt-must-match",
+                "xs:simpleType needs xs:restriction, xs:list or xs:union",
+            ));
+        };
+        let inline: Vec<NodeHandle> = content(&derivation)
+            .filter(|c| is_xs(c, "simpleType"))
+            .collect();
+        let kind = local_name(&derivation);
+        let (st, base) = match kind.as_str() {
+            "restriction" => {
+                let base = match (attr(&derivation, "base"), inline.as_slice()) {
+                    (Some(b), []) => self.resolve_type(&derivation, &b)?,
+                    (None, [t]) => self.simple_type(t, ctx, None)?,
+                    _ => {
+                        return Err(invalid(
+                            "src-simple-type.2",
+                            "xs:restriction needs either @base or an inline xs:simpleType",
+                        ));
+                    }
+                };
+                self.simple_base(base, "restriction")?;
+                let facets: Vec<NodeHandle> = content(&derivation)
+                    .filter(|c| !is_xs(c, "simpleType"))
+                    .collect();
+                let st = super::facets::restrict(&self.schema, base, &facets, final_derivations)?;
+                (st, self.schema.annotation(base))
+            }
+            "list" => {
+                let item = match (attr(&derivation, "itemType"), inline.as_slice()) {
+                    (Some(t), []) => self.resolve_type(&derivation, &t)?,
+                    (None, [t]) => self.simple_type(t, ctx, None)?,
+                    _ => {
+                        return Err(invalid(
+                            "src-simple-type.3",
+                            "xs:list needs either @itemType or an inline xs:simpleType",
+                        ));
+                    }
+                };
+                self.simple_base(item, "list")?;
+                if self.has_list(item) {
+                    return Err(invalid(
+                        "cos-st-restricts.2.1",
+                        "the item type of a list must not be or contain a list type",
+                    ));
+                }
+                let st = SimpleType {
+                    variety: Variety::List(item),
+                    facets: Box::new(Facets {
+                        white_space: Some(WhiteSpace::Collapse),
+                        ..Facets::default()
+                    }),
+                    fixed: vec!["whiteSpace"],
+                    final_derivations,
+                };
+                (st, TypeAnnotation::AnySimpleType)
+            }
+            "union" => {
+                let mut members = Vec::new();
+                if let Some(list) = attr(&derivation, "memberTypes") {
+                    for m in list.split_ascii_whitespace() {
+                        members.push(self.resolve_type(&derivation, m)?);
+                    }
+                }
+                for t in &inline {
+                    members.push(self.simple_type(t, ctx, None)?);
+                }
+                if members.is_empty() {
+                    return Err(invalid(
+                        "src-simple-type.4",
+                        "xs:union needs @memberTypes or an inline xs:simpleType",
+                    ));
+                }
+                for m in &members {
+                    self.simple_base(*m, "union")?;
+                }
+                let st = SimpleType {
+                    variety: Variety::Union(members),
+                    facets: Box::default(),
+                    fixed: Vec::new(),
+                    final_derivations,
+                };
+                (st, TypeAnnotation::AnySimpleType)
+            }
+            other => {
+                return Err(invalid(
+                    "s4s-elt-invalid-content",
+                    format!("xs:{other} is not allowed in xs:simpleType"),
+                ));
+            }
+        };
+        let info = TypeInfo {
+            name: name.map(to_qname),
+            base,
+            simple: true,
+        };
+        let id = self.schema.add_type(info, TypeKind::Simple(st));
+        if let Some(n) = name {
+            self.schema
+                .global_types
+                .insert(n.clone(), TypeRef::Defined(id));
+        }
+        Ok(TypeRef::Defined(id))
+    }
+
+    /// Checks that `t` may be the base, item or member type of a
+    /// user-defined simple type made by `derivation`.
+    fn simple_base(&self, t: TypeRef, derivation: &'static str) -> R<()> {
+        match t {
+            TypeRef::AnyType => Err(invalid(
+                "st-props-correct.1",
+                "a simple type must be derived from a simple type",
+            )),
+            TypeRef::AnySimpleType | TypeRef::Builtin(AtomicType::AnyAtomicType) => Err(invalid(
+                "st-props-correct.1",
+                format!(
+                    "a user-defined type cannot use {} in xs:{derivation}",
+                    match t {
+                        TypeRef::AnySimpleType => "xs:anySimpleType",
+                        _ => "xs:anyAtomicType",
+                    }
+                ),
+            )),
+            TypeRef::Builtin(_) => Ok(()),
+            TypeRef::Defined(id) => match &self.schema.types[id.0].kind {
+                TypeKind::Complex(_) => Err(invalid(
+                    "st-props-correct.1",
+                    "a simple type must be derived from a simple type",
+                )),
+                TypeKind::Simple(st) if st.final_derivations.contains(&derivation) => Err(invalid(
+                    "st-props-correct.3",
+                    format!("the type's @final forbids derivation by {derivation}"),
+                )),
+                TypeKind::Simple(_) => Ok(()),
+            },
+        }
+    }
+
+    /// Whether `t` is a list type or a union with a list among its members.
+    fn has_list(&self, t: TypeRef) -> bool {
+        let TypeRef::Defined(id) = t else {
+            return false;
+        };
+        match &self.schema.types[id.0].kind {
+            TypeKind::Simple(st) => match &st.variety {
+                Variety::List(_) => true,
+                Variety::Union(members) => members.iter().any(|m| self.has_list(*m)),
+                Variety::Atomic(_) => false,
+            },
+            TypeKind::Complex(_) => false,
+        }
+    }
+
     fn is_simple(&self, t: TypeRef) -> bool {
         match t {
             TypeRef::AnyType => false,
@@ -809,9 +1020,9 @@ impl Reader {
         if let Some(id) = self.schema.global_attributes.get(name) {
             return Ok(*id);
         }
-        let (node, _) = self.attributes[name].clone();
+        let (node, ctx) = self.attributes[name].clone();
         check_supported_attributes(&node)?;
-        let type_def = self.attribute_type(&node)?;
+        let type_def = self.attribute_type(&node, &ctx)?;
         let id = AttributeId(self.schema.attributes.len());
         self.schema.attributes.push(AttributeDecl {
             name: name.clone(),
@@ -821,15 +1032,24 @@ impl Reader {
         Ok(id)
     }
 
-    fn attribute_type(&mut self, node: &NodeHandle) -> R<TypeRef> {
-        if content(node).next().is_some() {
-            return Err(unsupported(
-                "xs:simpleType in xs:attribute is not supported yet",
-            ));
-        }
-        let t = match attr(node, "type") {
-            Some(t) => self.resolve_type(node, &t)?,
-            None => TypeRef::AnySimpleType,
+    fn attribute_type(&mut self, node: &NodeHandle, ctx: &DocContext) -> R<TypeRef> {
+        let inline: Vec<NodeHandle> = content(node).collect();
+        let t = match (attr(node, "type"), inline.as_slice()) {
+            (Some(_), [_, ..]) => {
+                return Err(invalid(
+                    "src-attribute.4",
+                    "an attribute declaration has both @type and an inline type",
+                ));
+            }
+            (Some(t), []) => self.resolve_type(node, &t)?,
+            (None, [t]) if is_xs(t, "simpleType") => self.simple_type(t, ctx, None)?,
+            (None, [t, ..]) => {
+                return Err(invalid(
+                    "s4s-elt-invalid-content",
+                    format!("xs:{} is not allowed in xs:attribute", local_name(t)),
+                ));
+            }
+            (None, []) => TypeRef::AnySimpleType,
         };
         if !self.is_simple(t) {
             return Err(invalid(
@@ -888,7 +1108,7 @@ impl Reader {
             } else {
                 Arc::from("")
             };
-            let type_def = self.attribute_type(node)?;
+            let type_def = self.attribute_type(node, ctx)?;
             self.schema.attributes.push(AttributeDecl {
                 name: (ns, Arc::from(collapse(&local).as_str())),
                 type_def,

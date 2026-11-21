@@ -8,13 +8,15 @@
 mod components;
 mod content;
 mod error;
+mod facets;
 mod read;
 mod s4s;
+mod simple;
 mod validate;
 
 pub use components::{
     AttributeDecl, AttributeId, AttributeUse, ComplexType, Content, ElementDecl, ElementId, Name,
-    Particle, Schema, SimpleType, Term, TypeDef, TypeId, TypeKind, TypeRef,
+    Particle, Schema, SimpleType, Term, TypeDef, TypeId, TypeKind, TypeRef, Variety,
 };
 pub use error::{SchemaError, SchemaErrorKind, ValidationError, ValidationErrorKind};
 pub use read::load;

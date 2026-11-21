@@ -22,15 +22,15 @@ use urdr_xdm::{
     AtomicType, AtomicValue, NodeHandle, NodeKey, NodeKind, QName, TreeId, TreeSource,
     TypeAnnotation,
 };
-use urdr_xsd_types::PrefixResolver;
 
 use super::components::{
     AttributeUse, ComplexType, Content, ElementId, Name, Particle, Schema, SimpleType, Term,
-    TypeKind, TypeRef,
+    TypeKind, TypeRef, Variety,
 };
 use super::content::{Nfa, all_group};
 use super::error::{ValidationError, ValidationErrorKind};
 use super::read::XSI_NAMESPACE;
+use super::simple::{self, Scope};
 
 /// Validates a document or element node against `schema`, strictly, from
 /// the global declaration of its (document) element.
@@ -169,25 +169,6 @@ fn path(node: &NodeHandle) -> String {
     format!("/{}", steps.join("/"))
 }
 
-/// Resolves prefixes in QName values with an element's in-scope namespaces.
-struct Scope(Vec<(Arc<str>, Arc<str>)>);
-
-impl Scope {
-    fn of(element: &NodeHandle) -> Self {
-        Self(element.tree().in_scope_namespaces(element.key()))
-    }
-}
-
-impl PrefixResolver for Scope {
-    fn resolve(&self, prefix: &str) -> Option<String> {
-        match self.0.iter().find(|(p, _)| &**p == prefix) {
-            Some((_, uri)) => Some(uri.to_string()),
-            None if prefix.is_empty() => Some(String::new()),
-            None => None,
-        }
-    }
-}
-
 impl Validator<'_> {
     fn error(&mut self, node: &NodeHandle, constraint: &'static str, message: impl Into<String>) {
         self.errors.push(ValidationError {
@@ -277,16 +258,8 @@ impl Validator<'_> {
             },
         };
         let (is_id, is_idrefs) = id_kinds(self.schema, t, &typed);
-        if is_id && let Some(values) = &typed {
-            for value in values {
-                self.id(node, value);
-            }
-        }
-        if is_idrefs && let Some(values) = &typed {
-            for value in values {
-                self.idrefs
-                    .push((node.clone(), urdr_xsd_types::to_string(value)));
-            }
+        if !nil && let Some(values) = &typed {
+            self.ids_and_refs(node, values);
         }
         self.info.insert(
             node.key(),
@@ -300,13 +273,33 @@ impl Validator<'_> {
         );
     }
 
+    /// Records the IDs and IDREFs among a node's typed value: values of
+    /// types derived from `xs:ID` or `xs:IDREF`, alone or in lists and
+    /// unions.
+    fn ids_and_refs(&mut self, node: &NodeHandle, values: &[AtomicValue]) {
+        for value in values {
+            let t = value.type_annotation();
+            if t.is_subtype_of(AtomicType::Id) {
+                self.id(node, value);
+            } else if t.is_subtype_of(AtomicType::IdRef) {
+                self.idrefs
+                    .push((node.clone(), urdr_xsd_types::to_string(value)));
+            }
+        }
+    }
+
     /// Records an ID. In XSD 1.1 an ID belongs to the element whose
     /// attributes or children hold it, the parent of `node`; an element
     /// may have the same ID more than once, two elements may not
     /// (cvc-id.2).
     fn id(&mut self, node: &NodeHandle, value: &AtomicValue) {
         let id = urdr_xsd_types::to_string(value);
-        let owner = node.parent().map(|p| p.key());
+        // An ID in the content of the document element belongs to no
+        // element.
+        let Some(owner) = node.parent().filter(|p| p.kind() == NodeKind::Element) else {
+            return;
+        };
+        let owner = Some(owner.key());
         if let Some(previous) = self.ids.insert(id.clone(), owner)
             && previous != owner
         {
@@ -370,36 +363,11 @@ impl Validator<'_> {
         text: &str,
         scope: &Scope,
     ) -> Vec<AtomicValue> {
-        match t {
-            TypeRef::AnySimpleType | TypeRef::AnyType => vec![AtomicValue::untyped(text)],
-            // Any string is in the lexical space of xs:anyAtomicType, the
-            // union of the primitive types' lexical spaces.
-            TypeRef::Builtin(AtomicType::AnyAtomicType) => vec![AtomicValue::untyped(text)],
-            TypeRef::Builtin(a) => self.atomic(node, a, text, scope).into_iter().collect(),
-            TypeRef::Defined(id) => match &self.schema.type_def(id).kind {
-                TypeKind::Simple(SimpleType::List { item }) => {
-                    let item = *item;
-                    text.split_ascii_whitespace()
-                        .flat_map(|part| self.simple_value(node, item, part, scope))
-                        .collect()
-                }
-                TypeKind::Complex(_) => Vec::new(),
-            },
-        }
-    }
-
-    fn atomic(
-        &mut self,
-        node: &NodeHandle,
-        a: AtomicType,
-        text: &str,
-        scope: &Scope,
-    ) -> Option<AtomicValue> {
-        match urdr_xsd_types::parse(a, text, scope) {
-            Ok(v) => Some(v),
-            Err(e) => {
-                self.error(node, "cvc-datatype-valid.1", e.to_string());
-                None
+        match simple::value(self.schema, t, text, scope) {
+            Ok(values) => values,
+            Err((rule, message)) => {
+                self.error(node, rule, message);
+                Vec::new()
             }
         }
     }
@@ -614,17 +582,7 @@ impl Validator<'_> {
         };
         let typed = self.simple_value(a, t, &a.string_value(), &scope);
         let (is_id, is_idrefs) = id_kinds(self.schema, t, &Some(Vec::new()));
-        if is_id {
-            for value in &typed {
-                self.id(a, value);
-            }
-        }
-        if is_idrefs {
-            for value in &typed {
-                self.idrefs
-                    .push((a.clone(), urdr_xsd_types::to_string(value)));
-            }
-        }
+        self.ids_and_refs(a, &typed);
         self.info.insert(
             a.key(),
             NodeInfo {
@@ -654,17 +612,23 @@ fn id_kinds(schema: &Schema, t: TypeRef, typed: &Option<Vec<AtomicValue>>) -> (b
         },
         other => other,
     };
-    match simple {
-        TypeRef::Builtin(AtomicType::Id) => (true, false),
-        TypeRef::Builtin(AtomicType::IdRef) => (false, true),
-        TypeRef::Defined(id) => match &schema.type_def(id).kind {
-            TypeKind::Simple(SimpleType::List {
-                item: TypeRef::Builtin(AtomicType::IdRef),
-            }) => (false, true),
-            _ => (false, false),
-        },
-        _ => (false, false),
+    let is =
+        |t: TypeRef, a: AtomicType| simple::builtin(schema, t).is_some_and(|b| b.is_subtype_of(a));
+    if is(simple, AtomicType::Id) {
+        return (true, false);
     }
+    if is(simple, AtomicType::IdRef) {
+        return (false, true);
+    }
+    if let TypeRef::Defined(id) = simple
+        && let TypeKind::Simple(SimpleType {
+            variety: Variety::List(item),
+            ..
+        }) = &schema.type_def(id).kind
+    {
+        return (false, is(*item, AtomicType::IdRef));
+    }
+    (false, false)
 }
 
 /// The element declarations of a content model, by name.
