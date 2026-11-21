@@ -753,3 +753,53 @@ fn xs_numeric() {
         "true false true true false true"
     );
 }
+
+#[test]
+fn list_types() {
+    assert_eq!(eval("xs:NMTOKENS(' a  b\tc ')"), "a b c");
+    assert_eq!(eval("count(' x y ' cast as xs:IDREFS)"), "2");
+    assert_eq!(eval("xs:ENTITIES(())"), "");
+    assert_eq!(eval("'a b' castable as xs:NMTOKENS"), "true");
+    assert_eq!(eval("'  ' castable as xs:NMTOKENS"), "false");
+    assert_eq!(eval("1 castable as xs:NMTOKENS"), "false");
+    assert_eq!(error("'  ' cast as xs:NMTOKENS"), "err:FORG0001");
+    assert_eq!(error("'a :b' cast as xs:IDREFS"), "err:FORG0001");
+    assert_eq!(error("1 cast as xs:NMTOKENS"), "err:XPTY0004");
+    assert_eq!(eval("xs:IDREFS#1('p q')"), "p q");
+    assert_eq!(eval("function-name(xs:NMTOKENS#1)"), "xs:NMTOKENS");
+    assert_eq!(
+        eval("function-lookup(xs:QName('xs:ENTITIES'), 1)('e f') instance of xs:ENTITY+"),
+        "true"
+    );
+}
+
+#[test]
+fn untyped_values_are_not_qnames() {
+    assert_eq!(
+        error(
+            "declare function local:f($q as xs:QName) { $q }; \
+             local:f(xs:untypedAtomic('xs:integer'))"
+        ),
+        "err:XPTY0117"
+    );
+    assert_eq!(
+        error("local-name-from-QName(xs:untypedAtomic('a'))"),
+        "err:XPTY0117"
+    );
+}
+
+#[test]
+fn aggregates_need_ordered_and_summable_types() {
+    assert_eq!(error("max(xs:duration('P1D'))"), "err:FORG0006");
+    assert_eq!(error("min(QName('urn:x', 'a'))"), "err:FORG0006");
+    assert_eq!(error("sum(xs:duration('P1D'))"), "err:FORG0006");
+    assert_eq!(eval("sum(xs:dayTimeDuration('P1D'))"), "P1D");
+    assert_eq!(
+        eval("max((xs:anyURI('http://a'), xs:anyURI('http://b'))) instance of xs:anyURI"),
+        "true"
+    );
+    assert_eq!(
+        eval("max((xs:anyURI('http://a'), 'http://b')) instance of xs:string"),
+        "true"
+    );
+}
