@@ -41,6 +41,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`static-typing`](static-typing.md) | 2026-11-21 | Urdr offers the optional XQuery static typing feature |
 | [`unlogged-copies`](unlogged-copies.md) | 2026-11-21 | Compaction and backup copies are built page by page, unlogged, and checkpointed before use |
 | [`user-guide`](user-guide.md) | 2026-11-20 | User docs live in `docs/guide/` as plain Markdown, refreshed daily |
+| [`validation-functions`](validation-functions.md) | 2026-11-21 | Queries run RELAX NG, Schematron and DTD validation with Urdr functions in `urn:urdr:validate` |
 | [`value-index-lists`](value-index-lists.md) | 2026-11-20 | Value index entries are shared per path, folded value and document |
 | [`xml-to-json`](xml-to-json.md) | 2026-11-20 | A direct XML-to-JSON mapping with no XML strings |
 | [`xsd-version`](xsd-version.md) | 2026-11-21 | The validator follows XSD 1.1 in full from the start, with XPath in schemas run through a trait the engine implements |

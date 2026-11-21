@@ -56,7 +56,7 @@ Real schemas are measured too. `testdata/fixtures/Sermo_de_die_iudicii.xml` name
 | SA-D4 | Which schema languages this track covers | Decided (decision `schema-languages`): all four, XSD, RELAX NG, Schematron and DTD validation, as decision 20 lists them |
 | SA-D5 | Whether static typing is in scope | Decided (decision `static-typing`): yes, the optional `staticTyping` feature (SA-14) |
 | SA-D6 | When static typing applies to a query | Proposed: only when the query or request asks for it; otherwise queries compile as today |
-| SA-D7 | How queries run RELAX NG, Schematron and DTD validation | Proposed: Urdr functions in `urn:urdr:validate`, giving a yes or no answer or a report; XSD keeps the standard `validate` expression |
+| SA-D7 | How queries run RELAX NG, Schematron and DTD validation | Decided (decision `validation-functions`): Urdr functions in `urn:urdr:validate`, giving a yes or no answer or a report; XSD keeps the standard `validate` expression |
 | SA-D8 | How Schematron's XSLT parts run | Proposed: rules written in XPath run now on every query binding; the XSLT-only parts (`xsl:key`, `xsl:function`, `xsl:copy-of` in properties) come with the XSLT track |
 
 Each is put to the maintainer with its options and pitfalls; a decided one gets a file in `docs/decisions/` and its row here is updated.
@@ -172,7 +172,7 @@ Following decision 28, the first goal is a thin end-to-end slice before any pack
 
 ### SA-13 Validation in queries for RELAX NG, Schematron and DTD
 - **Crates:** `urdr-xq-functions`, `urdr-engine`. **Depends on:** SA-08, SA-10 to SA-12, SA-D7.
-- **Do:** the query functions SA-D7 decides, with schemas given by name, URI or as nodes; reports as XML that can be returned as JSON (decision `xml-to-json`); documentation in `docs/query/`.
+- **Do:** `validate:rng`, `validate:schematron` and `validate:dtd` and their `-report` forms in `urn:urdr:validate` (decision `validation-functions`), with schemas given by name, URI or as nodes, and Schematron phases as an option; SVRL reports for Schematron and one Urdr report format for the others; reports as XML that can be returned as JSON (decision `xml-to-json`); documentation in `docs/query/`.
 - **Done when:** golden tests for each function and language pass; the TEI scenario of SA-08 also runs from a query.
 
 ### SA-14 Static typing
