@@ -22,6 +22,7 @@ mod db;
 mod error;
 mod gc;
 pub mod pages;
+mod rebuild;
 mod txn;
 mod undo;
 mod vtree;
@@ -30,6 +31,7 @@ pub use compact::{COMPACT_MOVING, COMPACT_READY, CompactStats};
 pub use db::{DATA_FILE, Database, DbConfig, META_ROOT, Store, yield_now};
 pub use error::{Result, TxnError};
 pub use gc::GcStats;
+pub use rebuild::Rebuild;
 pub use txn::{Snapshot, Txn};
 pub use vtree::{VERSION_HEADER, VTree, prefix_end};
 

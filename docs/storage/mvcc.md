@@ -205,6 +205,29 @@ so its writers wait instead. `target` then holds an ordinary database
 directory that `Database::open` opens as the database was when the copy
 began. A crash during a backup leaves the database as it was.
 
+## Rebuilding a tree
+
+An index whose entries can all be computed again from the data is
+cheaper to build in one go than entry by entry (decision `bulk-import`).
+`VTree::rebuild(db)` returns a `Rebuild`: records pushed into it in key
+order go page by page, unlogged, into a fresh tree (`btree::BulkLoad`),
+and `Rebuild::finish` checkpoints, so every one of those pages is on
+disk, then makes the tree's root a copy of the fresh tree's root in one
+logged record (`BTree::replace_with`) and frees the old tree's other
+pages. The tree keeps its root page and so its name.
+
+The new records are settled: every snapshot sees them. So a rebuild
+starts only when no transaction runs and no registered snapshot is older
+than the newest commit, and until it ends or is dropped, new
+transactions fail with `TxnError::Busy`. The caller reads the data it
+computes the records from through `Rebuild::snapshot`, which therefore
+stays the newest.
+
+A crash before the swap's record is durable leaves the tree as it was,
+and the fresh pages allocated but unused until the next compaction; a
+crash after it leaves the new records, and possibly some old pages not
+yet freed. `finish` returns once the record is durable.
+
 ## Not yet (when P1-10 widens)
 
 - Serializable isolation (SSI).
@@ -248,3 +271,14 @@ running transactions, backups may follow each other, and a compacted
 handle refuses one. A crash suite crashes at a random moment of a backup,
 three times per seed, and requires the same contents and a working
 database after each.
+
+`crates/urdr-txn/tests/rebuild.rs`: a rebuilt tree holds exactly the
+pushed records, read from the rebuild's snapshot, while the other trees
+keep theirs; transactions fail with `Busy` meanwhile, and afterwards
+change and roll back rebuilt records like any others. Rebuilds reuse the
+pages the previous one freed and survive a reopen. A rebuild waits for
+running transactions and for snapshots older than the newest commit;
+dropped unfinished, it changes nothing. A crash suite crashes at a random
+moment of a rebuild, three times per seed, and requires the old or the
+new records (the new ones once `finish` returned), the other trees
+unchanged and a working database after each.

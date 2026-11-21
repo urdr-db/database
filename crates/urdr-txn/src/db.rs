@@ -137,6 +137,9 @@ pub(crate) struct State {
     /// A backup is copying the database: new transactions wait for it by
     /// failing with `TxnError::Busy`.
     pub(crate) copying: bool,
+    /// A `Rebuild` is filling a tree: new transactions fail with
+    /// `TxnError::Busy` until it ends.
+    pub(crate) rebuilding: bool,
 }
 
 /// A future that is pending once, letting other tasks run.

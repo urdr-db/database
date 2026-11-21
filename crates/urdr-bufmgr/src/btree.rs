@@ -664,6 +664,73 @@ impl BTree {
         }
     }
 
+    /// Every page of the tree, the root first. The tree must not change
+    /// meanwhile.
+    pub async fn pages<B: StorageBackend, F: Fs>(&self, t: &Trees<B, F>) -> Result<Vec<PageId>> {
+        let mut out = Vec::new();
+        let mut todo = vec![self.root];
+        while let Some(id) = todo.pop() {
+            out.push(id);
+            let children =
+                t.bm.read(id, |b| -> Result<Vec<PageId>> {
+                    let n = NodeRef::from_bytes(b).map_err(node_error)?;
+                    if n.level() == 0 {
+                        // A leaf's link is its right sibling, not a child.
+                        return Ok(Vec::new());
+                    }
+                    let mut c = Vec::with_capacity(n.len() + 1);
+                    for i in 0..n.len() {
+                        let v: [u8; 8] = n
+                            .value(i)
+                            .try_into()
+                            .map_err(|_| corrupt("inner value is not a page ID"))?;
+                        c.push(PageId(u64::from_le_bytes(v)));
+                    }
+                    c.extend(n.link());
+                    Ok(c)
+                })
+                .await??;
+            todo.extend(children.into_iter().rev());
+        }
+        Ok(out)
+    }
+
+    /// Replaces everything in this tree by the contents of `built`, a tree
+    /// that a [`BulkLoad`] filled. The root keeps its page ID: one
+    /// [`RecordKind::BTREE_PAGES`] record makes it a copy of `built`'s
+    /// root, then `built`'s root page and every other page of the old tree
+    /// are freed.
+    ///
+    /// `built`'s pages were not logged, so a checkpoint must have written
+    /// them back since the load finished: the record makes them part of the
+    /// tree, and recovery replays it on top of what is on disk. Nothing may
+    /// use either tree meanwhile. A crash before the record leaves this
+    /// tree as it was and `built`'s pages allocated but unused; a crash
+    /// after it, some of the old pages.
+    pub async fn replace_with<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        built: BTree,
+    ) -> Result<()> {
+        if built.root == self.root {
+            return Err(corrupt("a tree cannot replace itself"));
+        }
+        let old = self.pages(t).await?;
+        let bytes = t.bm.read(built.root, copy_of).await?;
+        if !is_tree_page(&bytes[..]) {
+            return Err(corrupt(format!("{} is not a tree page", built.root)));
+        }
+        {
+            let mut root = t.bm.fix_exclusive(self.root).await?;
+            t.install(&mut [(&mut root, &*bytes)])?;
+        }
+        t.bm.free(built.root).await?;
+        for id in old.into_iter().skip(1) {
+            t.bm.free(id).await?;
+        }
+        Ok(())
+    }
+
     /// Splits the page at `level` that covers `key`, splitting its parent
     /// first if the parent has no room for the separator.
     async fn split<B: StorageBackend, F: Fs>(

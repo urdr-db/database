@@ -113,6 +113,9 @@ impl<F: Fs + Clone> Database<F> {
             if s.copying {
                 return Err(TxnError::Busy("a backup is copying the database".into()));
             }
+            if s.rebuilding {
+                return Err(TxnError::Busy("a tree is being rebuilt".into()));
+            }
         }
         self.reap().await?;
         let id = self.tick().await?;
