@@ -109,11 +109,15 @@ What it checks so far:
   global declaration are validated against it, the rest is `xs:anyType`
   and `xs:untypedAtomic`.
 
-Atomic values in a typed value carry the nearest built-in type of the
-type that accepted them (`xs:token` for a restriction of `xs:token`); the
-node's type annotation links to the user-defined type itself. Values
-linking to their user-defined type too (decision `user-type-values`) come
-in the next part of SA-02.
+Atomic values in a typed value keep the nearest built-in type of the
+type that accepted them as `type_annotation()` (`xs:token` for a
+restriction of `xs:token`), which decides how they compare, sort and
+cast, and link to the user-defined atomic type itself through
+`schema_type()` and `annotation()` (decision `user-type-values`): for a
+list, the item type; for a union, the member type that accepted the
+value. The link is a small number into a process-wide list of
+schema-defined atomic types (`urdr_xdm::SchemaTypeId`), filled when a
+schema is loaded, so values stay as small as values of built-in types.
 
 Typed values follow the data model: element-only content has none
 (`typed_value` gives `None`, and atomizing it is `FOTY0012`), mixed and

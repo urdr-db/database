@@ -9,7 +9,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use urdr_xdm::{AtomicType, NodeHandle, NodeKind, QName, TypeAnnotation, XS_NAMESPACE};
+use urdr_xdm::{
+    AtomicType, NodeHandle, NodeKind, QName, SchemaTypeId, TypeAnnotation, XS_NAMESPACE,
+};
 
 use super::components::{
     AttributeDecl, AttributeId, AttributeUse, ComplexType, Content, ElementDecl, ElementId, Name,
@@ -325,6 +327,7 @@ impl Reader {
                 }),
                 fixed: vec!["whiteSpace"],
                 final_derivations: Vec::new(),
+                value_type: None,
             }),
         );
         let attributes = [
@@ -539,6 +542,7 @@ impl Reader {
                 }),
                 fixed: vec!["whiteSpace"],
                 final_derivations: Vec::new(),
+                value_type: None,
             }),
         );
         self.lists.insert(item, id);
@@ -815,6 +819,7 @@ impl Reader {
                     }),
                     fixed: vec!["whiteSpace"],
                     final_derivations,
+                    value_type: None,
                 };
                 (st, TypeAnnotation::AnySimpleType)
             }
@@ -842,6 +847,7 @@ impl Reader {
                     facets: Box::default(),
                     fixed: Vec::new(),
                     final_derivations,
+                    value_type: None,
                 };
                 (st, TypeAnnotation::AnySimpleType)
             }
@@ -858,6 +864,12 @@ impl Reader {
             simple: true,
         };
         let id = self.schema.add_type(info, TypeKind::Simple(st));
+        let def = &mut self.schema.types[id.0];
+        if let (TypeKind::Simple(st), TypeAnnotation::Schema(t)) = (&mut def.kind, &def.annotation)
+            && matches!(st.variety, Variety::Atomic(_))
+        {
+            st.value_type = Some(SchemaTypeId::register(Arc::clone(t)));
+        }
         if let Some(n) = name {
             self.schema
                 .global_types
