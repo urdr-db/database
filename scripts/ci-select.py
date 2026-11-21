@@ -8,7 +8,7 @@ Prints `key=true|false` lines for GitHub Actions outputs:
               test, MSRV and cross-check jobs
   qt3         a crate the QT3 runner uses changed: the QT3 report
   typescript  the TypeScript client, Studio, the user guide Studio shows, the
-              protocol spec or a crate the client sees on the wire changed
+              protocol spec, the server or a crate it depends on changed
   deny        a Cargo manifest, Cargo.lock or deny.toml changed: cargo deny
 
 Usage: scripts/ci-select.py <event> <base> <head>
@@ -50,19 +50,6 @@ DENY = re.compile(r"(^|/)Cargo\.(toml|lock)$|^deny\.toml$")
 # Studio builds the user guide (docs/guide) into its Guides page, so a guide
 # change runs the TypeScript job even though it is Markdown.
 TYPESCRIPT_PATHS = re.compile(r"^(clients/typescript/|clients/studio/|spec/protocol/|tests/slice1/|docs/guide/)")
-# Crates whose changes the TypeScript client and Studio see directly: the
-# wire protocol, the server and HTTP API, sessions and login, and how
-# results are written. A change deeper in the engine (a parser, an index)
-# reaches the client only through these, and the push to main runs the
-# TypeScript job anyway.
-TYPESCRIPT_CRATES = {
-    "urdr-protocol",
-    "urdr-server",
-    "urdr-http-api",
-    "urdr-engine",
-    "urdr-security",
-    "urdr-xml-serialize",
-}
 
 JOBS = ("rust", "qt3", "typescript", "deny")
 
@@ -134,7 +121,7 @@ def select(event, files, labels, dirs, deps):
     crates = {c for c in (crate_of(f, dirs) for f in code) if c}
     result["rust"] = any(not NOT_RUST.search(f) for f in code)
     result["qt3"] = bool(crates & closure("urdr-qt3-runner", deps))
-    result["typescript"] = bool(crates & TYPESCRIPT_CRATES) or any(
+    result["typescript"] = bool(crates & closure("urdr-server", deps)) or any(
         TYPESCRIPT_PATHS.search(f) for f in files
     )
     result["deny"] = any(DENY.search(f) for f in code)

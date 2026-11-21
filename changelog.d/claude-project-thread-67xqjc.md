@@ -1,1 +1,1 @@
-- CI: pull requests that change only the TypeScript client, Urðr Studio or the Docker files skip the Rust build, lint and test jobs, and Rust changes run the TypeScript client job only when a crate the client sees directly changes (decision `ci-split`).
+- CI: pull requests that change only the TypeScript client, Urðr Studio or the Docker files skip the Rust build, lint and test jobs (decision `ci-split`).
