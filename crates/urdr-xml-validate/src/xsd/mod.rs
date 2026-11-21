@@ -9,16 +9,19 @@ mod components;
 mod content;
 mod error;
 mod facets;
+mod identity;
 mod read;
 mod s4s;
 mod simple;
 mod validate;
 
 pub use components::{
-    AttributeDecl, AttributeId, AttributeUse, ComplexType, Content, Derivation, ElementDecl,
-    ElementId, Name, Namespaces, Particle, Process, Schema, SimpleType, Term, TypeDef, TypeId,
-    TypeKind, TypeRef, ValueConstraint, Variety, Wildcard, WildcardId,
+    AttributeDecl, AttributeId, AttributeUse, Category, ComplexType, ConstraintId, Content,
+    Derivation, ElementDecl, ElementId, IdentityConstraint, Name, Namespaces, Particle, Process,
+    Schema, SimpleType, Term, TypeDef, TypeId, TypeKind, TypeRef, ValueConstraint, Variety,
+    Wildcard, WildcardId,
 };
 pub use error::{SchemaError, SchemaErrorKind, ValidationError, ValidationErrorKind};
+pub use identity::{NameTest, Path, Paths, Step};
 pub use read::{NoDocuments, SchemaResolver, load, load_with};
 pub use validate::validate;

@@ -134,11 +134,18 @@ impl XsltProcessor for UrdrXsltProcessor {
                     });
                 }
             };
-        let value = |v: Sequence| Execution::Value(Box::new(UrdrValue(v, Ok(Params::default()))));
+        let value = |v: Sequence, p: Result<Params, urdr_xslt::XsltError>| {
+            let p = p.map_err(|e| format!("err:{}", e.code()));
+            Execution::Value(Box::new(UrdrValue(v, p)))
+        };
         match self.run(&stylesheet, request) {
-            Ok((principal, secondary)) => {
-                let mut run = XsltRun::of(value(principal));
-                run.result_documents = secondary.into_iter().map(|(h, d)| (h, value(d))).collect();
+            Ok((principal, result)) => {
+                let mut run = XsltRun::of(value(principal, result.output));
+                run.result_documents = result
+                    .result_documents
+                    .into_iter()
+                    .map(|d| (d.href, value(d.value, d.output)))
+                    .collect();
                 run
             }
             Err(Failure::Unsupported(why)) => unsupported(&why),
@@ -229,6 +236,37 @@ impl XsltProcessor for UrdrXsltProcessor {
                 regex
                     .is_match(&actual)
                     .map_err(|e| format!("regex failed: {}", e.message()))
+            }
+            XsltAssertion::AssertSerialization { expected, file, .. } => {
+                let actual = value.serialize()?;
+                let expected = match (expected, file) {
+                    (Some(t), _) => t.clone(),
+                    (None, Some(f)) => std::fs::read_to_string(f)
+                        .map_err(|e| format!("cannot read {}: {e}", f.display()))?,
+                    (None, None) => return Err("assert-serialization without a value".into()),
+                };
+                if actual == expected || actual.trim() == expected.trim() {
+                    return Ok(true);
+                }
+                // Markup compares as XML, without the XML declaration.
+                let strip = |s: &str| -> String {
+                    let s = s.trim_start_matches('\u{feff}').trim();
+                    match s.strip_prefix("<?xml") {
+                        Some(rest) => rest
+                            .split_once("?>")
+                            .map_or(s, |(_, r)| r)
+                            .trim()
+                            .to_owned(),
+                        None => s.to_owned(),
+                    }
+                };
+                match (
+                    crate::urdr::parse_fragment(&strip(&expected)),
+                    crate::urdr::parse_fragment(&strip(&actual)),
+                ) {
+                    (Ok(e), Ok(a)) => Ok(crate::urdr::compare::xml_equal(&a, &e)),
+                    _ => Ok(false),
+                }
             }
             other => Err(format!("the runner does not check {other:?} yet")),
         }
@@ -392,7 +430,7 @@ impl UrdrXsltProcessor {
         &mut self,
         stylesheet: &urdr_xslt::compile::Stylesheet,
         request: &XsltRequest<'_>,
-    ) -> Result<(Sequence, Vec<(String, Sequence)>), Failure> {
+    ) -> Result<(Sequence, urdr_xslt::TransformResult), Failure> {
         let test = &request.test_case.test;
         let space = Arc::new(urdr_xslt::SpaceRules::of(stylesheet));
         let sources = self.sources(request, &space)?;
@@ -486,19 +524,9 @@ impl UrdrXsltProcessor {
                 ),
             },
         )?;
-        // The principal result becomes a document node (sequence
-        // normalization).
-        let principal = xpath_text(
-            "document { $r }",
-            &[],
-            &[("r", result.principal)],
-            None,
-            Language::XQuery,
-        )
-        .map_err(|e| {
-            let code = e.split(':').take(2).collect::<Vec<_>>().join(":");
-            Failure::Error(code, e)
-        })?;
-        Ok((principal, result.result_documents))
+        // The principal is already a result tree unless `build-tree`
+        // says otherwise.
+        let principal = result.principal.clone();
+        Ok((principal, result))
     }
 }

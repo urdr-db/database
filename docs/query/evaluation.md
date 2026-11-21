@@ -225,7 +225,31 @@ copied: making and freeing one string per hit took a quarter of that
 prefix's time. In a `descending` order most hits would go in and be
 pushed out again, so those are collected and taken backwards. Before,
 one long value among a prefix's hits made the engine read every hit's
-document, which a query memory limit could refuse. Only this
+document, which a query memory limit could refuse.
+
+**Stopping early (decision `prefix-early-stop`).** In an ascending order
+in the root UCA collation or in Czech, Slovak or English (with spaces,
+punctuation and digits handled by default), a prefix lookup does not
+read every hit. The index files values by their folded keys, and for
+the characters space, `-`, `.`, the digits and `a`–`z` that byte order
+is their order in those collations; every character that folds to them
+sorts where they do or after them (`č` after `c`, Czech `ch` after `h`).
+So a folded key, its characters each taken alone, sorts at or before
+every value filed under it or after it, as long as the later keys only
+add to it or leave it for one of those characters
+(`urdr_collation::FoldedBound`). The index reads its entries in key
+order in batches (`ValueIndex::starts_with_until`) and asks after each
+batch: once the first `N` are kept and the last key read sorts after the
+last of them, nothing still to come can be among them, and it stops. It
+still reads the keys that leave the last one for another character (`,`,
+`ą`, Cyrillic), and the values filed apart because they break the rule
+(see "Values filed apart" in `docs/storage/indexes.md`). Inside the
+lookup's own prefix, which every key shares, `ch` is the Czech letter,
+since the values that do not read it so are filed apart. In the 1 GB
+dictionary, prefix lookups went from 68 ms to 9 ms at p99; "str"
+matches 117,000 lemmas. A test checks the
+rule for every character, and that the characters that break it are
+exactly the ones filed apart. Only this
 exact shape counts: one `for` over a scan filtered by exactly the comparison the
 value key came from, one `order by` on `string($x)` or `$x`, `return
 $x`, and `[position() le N]` or `[position() lt N]` with an integer
@@ -601,7 +625,7 @@ item. Option values are atomized, so `<d>use-last</d>` is accepted.
 (`builtins::json_to_xml`, `builtins::xml_to_json`) and use the same
 parser. `json-to-xml` builds a document in the
 `http://www.w3.org/2005/xpath-functions` namespace, keeping numbers as
-written; `validate: true()` raises `FOJS0004`, since Urdr is not
+written, whose base URI is the static base URI of the call; `validate: true()` raises `FOJS0004`, since Urdr is not
 schema-aware. `xml-to-json` checks the representation (`FOJS0006`) and
 the escapes of `escaped` strings and keys (`FOJS0007`); with
 `indent: true()` it starts each member on a new line, indented by two
@@ -822,6 +846,10 @@ copy-namespaces and the empty order. A library's own default collation
 is not kept apart from the main module's yet. Its decimal formats, its
 namespaces for names resolved at run time, and its base URI are (see
 `StaticScope` above).
+
+A library module given as the query itself cannot run: lowering raises
+`XPST0003`, since a query needs a main module and the specification names
+no other code for this.
 
 The host decides where libraries come from through the `ModuleResolver`
 it passes to the analyzer. The engine passes none yet, so `import module`

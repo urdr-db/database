@@ -86,6 +86,15 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   (`src-attribute.1`, `src-element.1`); a default needs an optional
   attribute, and a prohibited one takes neither (`src-attribute.2`); a
   reference keeps a declaration's fixed value (`au-props-correct.2`);
+- identity constraints (`xs:unique`, `xs:key`, `xs:keyref`, and
+  references to them with `ref`), with selectors and fields in XSD 1.1's
+  subset of XPath: paths of child steps, `.`, `*` and `prefix:*`, an
+  optional leading `.//`, the `child::` and `attribute::` axes, a final
+  attribute step in fields, and `|`. Unprefixed element names take
+  `xpathDefaultNamespace` (on the selector or field, else on
+  `xs:schema`). A keyref must refer to a key or unique constraint with as
+  many fields (`c-props-correct`); an expression outside the subset is
+  `c-selector-xpath` or `c-fields-xpaths`;
 - conditional inclusion (`vc:minVersion`, `vc:maxVersion`,
   `vc:typeAvailable`, `vc:typeUnavailable`, `vc:facetAvailable`,
   `vc:facetUnavailable`), as an XSD 1.1 processor.
@@ -94,7 +103,7 @@ Abstract complex types and the `block` of element declarations are read
 too. Everything else (`xs:assertion`, restrictions of `xs:NOTATION`,
 `xs:redefine` and `xs:override`, open content, substitution groups,
 abstract elements, `targetNamespace` on local declarations, assertions,
-identity constraints and the rest) gives `SchemaErrorKind::Unsupported`,
+type alternatives and the rest) gives `SchemaErrorKind::Unsupported`,
 never a schema that silently leaves it out. A schema that breaks a rule the reader checks gives
 `SchemaErrorKind::Invalid` with the name of the constraint, as the
 specification writes it (for example `src-resolve` or
@@ -204,6 +213,17 @@ What it checks so far:
   to the element that holds it as an attribute or child (an ID in the
   document element's own content belongs to none), so one element may
   repeat an ID, two may not; every IDREF must name an ID;
+- identity constraints, once an element and everything in it is
+  validated: the selector's elements must have distinct values of the
+  fields for a unique constraint (`cvc-identity-constraint.4.1`), and for
+  a key a value for every field too (`4.2.1`, `4.2.2`), none of them from
+  a nillable element (`4.2.3`). Values compare in their value space, as
+  lists item by item, and defaulted attributes count. A field may select
+  at most one node, with a simple type (`cvc-identity-constraint.3`).
+  Elements and attributes a `skip` wildcard matched are left out. Each
+  value of a keyref must be one of the key or unique constraint it refers
+  to, on the same element or on elements below it; a value two elements
+  below have does not count (`4.3`);
 - content of `xs:anyType`, validated laxly: elements and attributes with a
   global declaration are validated against it, the rest is `xs:anyType`
   and `xs:untypedAtomic`.

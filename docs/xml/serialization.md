@@ -70,6 +70,14 @@ A few behaviours the specification leaves to the implementation:
 - **Character maps** replace characters in text, attribute values and JSON
   strings with their string, written without escaping, and are not
   normalized.
+- **`doctype-system` and `standalone`** need a well-formed document with
+  the `xml` and `xhtml` methods: a result with more or fewer than one
+  element at the top, or with text there, is `SEPM0004`. Urdr raises the
+  error instead of leaving the declaration out.
+- **Element names in a parameter document** (`cdata-section-elements`,
+  `suppress-indentation`) without a prefix are in the default namespace
+  declared on the parameter's element, as names in the prolog are in the
+  default element namespace.
 
 ## Where the parameters come from
 

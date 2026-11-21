@@ -31,6 +31,7 @@ pub fn json_to_xml<'f>(
     text: &str,
     options: Option<&urdr_xdm::XdmMap>,
     fallback: Option<&'f mut Fallback<'f>>,
+    base_uri: Option<&str>,
 ) -> XdmResult<Sequence> {
     let o = json::options(options, true)?;
     if o.validate {
@@ -44,7 +45,8 @@ pub fn json_to_xml<'f>(
         escape: o.escape,
         fallback,
     };
-    let mut tree = TreeBuilder::fragment();
+    // The document's base URI is the static base URI of the call.
+    let mut tree = TreeBuilder::fragment().with_base_uri(base_uri);
     tree.start_document().map_err(|e| build_error(&e))?;
     let mut w = Writer {
         tree,
@@ -450,14 +452,18 @@ fn check_escaped(s: &str) -> XdmResult<String> {
 }
 
 /// `fn:json-to-xml` without a fallback function, and `fn:xml-to-json`.
-pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>> {
+pub(super) fn call(
+    local: &str,
+    args: &[Sequence],
+    cx: &dyn super::Context,
+) -> Option<XdmResult<Sequence>> {
     match local {
         "json-to-xml" => Some((|| {
             let Some(text) = super::opt_string(&args[0])? else {
                 return Ok(Sequence::empty());
             };
             let map = args.get(1).map(json::one_map).transpose()?;
-            json_to_xml(&text, map.as_ref(), None)
+            json_to_xml(&text, map.as_ref(), None, cx.static_base_uri().as_deref())
         })()),
         "xml-to-json" => Some((|| {
             let node = match (args[0].get(0), args[0].len()) {

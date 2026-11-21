@@ -60,3 +60,15 @@ fn tree_nodes_answer_is_id_and_is_idrefs() {
     // Elements are never IDs without a schema.
     assert!(!e.is_id());
 }
+
+#[test]
+fn xml_id_values_are_collapsed() {
+    let tree = parse_tree(
+        "<r xml:id=\"  a\n\t b  \"/>".as_bytes(),
+        ParseOptions::default(),
+    )
+    .unwrap();
+    let root = tree.root_handle().children().next().unwrap();
+    let id = root.attributes().next().unwrap();
+    assert_eq!(id.string_value(), "a b");
+}

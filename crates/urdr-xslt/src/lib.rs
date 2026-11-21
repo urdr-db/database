@@ -25,6 +25,7 @@ pub mod compile;
 pub mod error;
 pub mod generate;
 pub mod names;
+pub mod output;
 pub mod pattern;
 pub mod space;
 pub mod static_eval;
@@ -39,4 +40,4 @@ pub use compile::{
 pub use error::{Location, XsltError};
 pub use generate::Entry;
 pub use space::{SpaceRules, parse_source};
-pub use transform::{TransformOptions, TransformResult, transform};
+pub use transform::{ResultDocument, TransformOptions, TransformResult, transform};

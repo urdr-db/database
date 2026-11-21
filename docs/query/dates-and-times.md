@@ -100,8 +100,21 @@ Names come in English, Czech and German (decision `format-date-languages`);
 another language falls back to English and the result starts with
 `[Language: en]`. Only the Gregorian calendar is offered: `AD` and `ISO`
 are accepted, the other calendars the specification names fall back to it
-with `[Calendar: AD]`, and an unknown name is `FOFD1340`. The `$place`
-argument is accepted and not used yet. Errors: `FOFD1340` for a picture
+with `[Calendar: AD]`, and an unknown name is `FOFD1340`.
+
+The `$place` argument (`builtins/time_zones.rs`) takes an IANA timezone
+name or a country code. A timezone name such as `America/New_York` moves
+a value with a timezone to the local time there, so `[H00]:[m00] [ZN]`
+of `12:00:00-10:00` in winter gives `17:00 EST`. A country code such as
+`us` only names the timezone: `[ZN]` gives the name of that country's
+zone with the value's offset at that moment (`EST` in January, `CDT` in
+July for `-05:00`), or of any zone Urdr knows with it (`IST` for
+`+05:30`), or the offset when none fits. Urdr knows a short table of zones,
+not the whole IANA database: those of the United States, the United
+Kingdom, the larger countries of the European Union, India, China and
+Japan, with the daylight-saving rules in use since 2007 (United States)
+and 1996 (European Union). A time of day without a date is in standard
+time. A place Urdr does not know changes nothing. Errors: `FOFD1340` for a picture
 that is not valid, `FOFD1350` for a component the value does not have
 (`[H]` on a date), `FODF1310` for a bad `fn:format-integer` picture.
 
