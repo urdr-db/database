@@ -1,10 +1,11 @@
 //! The analysis walk: builds the static context from the prolog and imports,
 //! resolves names in place and raises static errors.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use urdr_xq_syntax::ast::*;
-use urdr_xq_syntax::{Language, ParseOptions, Span, parse};
+use urdr_xq_syntax::{Language, ParseOptions, Span, Version, parse};
 
 use crate::context::{BUILTIN_COLLATIONS, ModuleResolver, StaticContext, UCA_COLLATION};
 use crate::error::StaticError;
@@ -94,8 +95,13 @@ pub fn analyze_with_libraries(
         modules: HashMap::new(),
         files: 0,
         libraries: Vec::new(),
+        declarations: Vec::new(),
     };
     ModuleAnalyzer::new(&mut global, None, 0).run(module)?;
+    if ctx.language == Language::XQuery && ctx.version < Version::V3_0 {
+        circular_declarations(&global.declarations)?;
+        circular_modules(&global.declarations)?;
+    }
     Ok(global.libraries)
 }
 
@@ -120,7 +126,14 @@ struct Global<'c> {
     files: usize,
     /// The library modules analyzed so far.
     libraries: Vec<Module>,
+    /// XQuery 1.0 only: each variable and function declaration with the
+    /// file it is in, what it refers to and where it is.
+    declarations: Vec<DeclRefs>,
 }
+
+/// A declaration, the file it is in, the declarations it refers to and its
+/// span.
+type DeclRefs = (Decl, usize, Vec<Decl>, Span);
 
 /// The namespace prefixes no declaration may bind.
 fn reserved_prefix(prefix: &str) -> bool {
@@ -204,6 +217,16 @@ struct ModuleAnalyzer<'g, 'c> {
     flwor_vars: Vec<Vec<ExpandedName>>,
     /// Variable being initialized, which is not in scope in its own initializer.
     initializing: Option<ExpandedName>,
+    /// XQuery 1.0 only: this module's prolog variables not declared yet,
+    /// which are not in scope (XQuery 3.0 put every prolog variable in
+    /// scope everywhere).
+    undeclared: HashSet<ExpandedName>,
+    /// XQuery 1.0 only: the global variables and functions referred to by
+    /// the declaration being analyzed, for finding circular declarations
+    /// statically.
+    refs: RefCell<Vec<Decl>>,
+    /// The module is XQuery 1.0.
+    xquery10: bool,
     decimal_formats: HashSet<Option<ExpandedName>>,
     /// Which module file this is (see [`Global::files`]).
     file: usize,
@@ -231,6 +254,9 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             locals: Vec::new(),
             flwor_vars: Vec::new(),
             initializing: None,
+            undeclared: HashSet::new(),
+            refs: RefCell::new(Vec::new()),
+            xquery10: ctx.language == Language::XQuery && ctx.version < Version::V3_0,
             decimal_formats,
             file,
         }
@@ -798,27 +824,53 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
     }
 
     fn bodies(&mut self, module: &mut Module) -> R {
+        let xquery10 = self.xquery10;
+        if xquery10 {
+            self.undeclared = module
+                .prolog
+                .iter()
+                .filter_map(|d| match d {
+                    PrologDecl::Variable { name, .. } => Some(name_of(name)),
+                    _ => None,
+                })
+                .collect();
+        }
         for d in &mut module.prolog {
+            self.refs.take();
             match d {
                 PrologDecl::Variable {
-                    name, ty, value, ..
+                    name,
+                    ty,
+                    value,
+                    span,
+                    ..
                 } => {
                     if let Some(t) = ty {
                         self.sequence_type(t)?;
                     }
+                    let n = name_of(name);
                     if let Some(v) = value {
-                        self.initializing = Some(ExpandedName::new(
-                            name.uri.clone().unwrap_or_default(),
-                            name.local.clone(),
-                        ));
+                        self.initializing = Some(n.clone());
                         let r = self.expr(v);
                         self.initializing = None;
                         r?;
                     }
+                    self.undeclared.remove(&n);
+                    if xquery10 {
+                        let refs = self.refs.take();
+                        self.g
+                            .declarations
+                            .push((Decl::Variable(n), self.file, refs, *span));
+                    }
                 }
                 PrologDecl::ContextItem { value: Some(v), .. } => self.expr(v)?,
                 PrologDecl::Function {
-                    params, ret, body, ..
+                    name,
+                    params,
+                    ret,
+                    body,
+                    span,
+                    ..
                 } => {
                     if let Some(t) = ret {
                         self.sequence_type(t)?;
@@ -831,6 +883,11 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                         let r = self.expr(b);
                         self.locals.truncate(mark);
                         r?;
+                    }
+                    if xquery10 {
+                        let decl = Decl::Function(name_of(name), params.len());
+                        let refs = self.refs.take();
+                        self.g.declarations.push((decl, self.file, refs, *span));
                     }
                 }
                 _ => {}
@@ -978,15 +1035,28 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
         } else {
             None
         };
+        // Version 1.0 cast only to atomic types, and reported every other
+        // simple type as unknown.
+        let v10 = self.ctx().version < Version::V3_0;
         match kind {
-            Some(TypeKind::Atomic | TypeKind::List) => Ok(()),
+            Some(TypeKind::Atomic) => Ok(()),
+            Some(TypeKind::List) if !v10 => Ok(()),
+            Some(TypeKind::List | TypeKind::AnySimple) if v10 => err(
+                "XPST0051",
+                t.name.span,
+                format!("{n} is not an atomic type"),
+            ),
             Some(TypeKind::AbstractAtomic | TypeKind::AnySimple) => err(
                 "XPST0080",
                 t.name.span,
                 format!("cannot cast to the abstract type {n}"),
             ),
-            Some(TypeKind::Complex) | None => err(
-                if self.xquery { "XQST0052" } else { "XPST0051" },
+            Some(TypeKind::Complex | TypeKind::List) | None => err(
+                if self.xquery && !v10 {
+                    "XQST0052"
+                } else {
+                    "XPST0051"
+                },
                 t.name.span,
                 format!("{n} is not a known simple type"),
             ),
@@ -1003,10 +1073,15 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             }
         } else if let Some(arities) = self.functions.get(n) {
             if arities.contains(&arity) {
+                if self.xquery10 {
+                    self.refs
+                        .borrow_mut()
+                        .push(Decl::Function(n.clone(), arity));
+                }
                 return Ok(());
             }
         } else if urdr_xq_functions::lookup(&n.ns, &n.local, self.ctx().version)
-            .is_some_and(|f| f.accepts(arity))
+            .is_some_and(|f| f.accepts_in(arity, self.ctx().version))
         {
             return Ok(());
         }
@@ -1019,9 +1094,15 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
 
     fn check_variable(&self, name: &mut Name) -> R {
         let n = self.plain_name(name)?;
-        let ok = self.locals.iter().rev().any(|v| *v == n)
-            || (self.globals.contains(&n) && self.initializing.as_ref() != Some(&n));
+        let local = self.locals.iter().rev().any(|v| *v == n);
+        let ok = local
+            || (self.globals.contains(&n)
+                && self.initializing.as_ref() != Some(&n)
+                && !self.undeclared.contains(&n));
         if ok {
+            if !local && self.xquery10 {
+                self.refs.borrow_mut().push(Decl::Variable(n));
+            }
             Ok(())
         } else {
             err(
@@ -1662,6 +1743,74 @@ fn is_private(annotations: &[Annotation]) -> bool {
 }
 
 /// The expanded name of an already resolved name.
+/// A prolog variable or function, for finding circular declarations.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Decl {
+    Variable(ExpandedName),
+    Function(ExpandedName, usize),
+}
+
+/// XQuery 1.0: a variable whose initializer depends on the variable itself,
+/// through functions or other variables, is a static error (`XQST0054`).
+/// Later versions report the cycle only if the variable is evaluated
+/// (`XQDY0054`).
+fn circular_declarations(graph: &[DeclRefs]) -> R {
+    let edges: HashMap<&Decl, &Vec<Decl>> = graph.iter().map(|(d, _, r, _)| (d, r)).collect();
+    for (decl, _, _, span) in graph {
+        let Decl::Variable(n) = decl else { continue };
+        let mut seen: HashSet<&Decl> = HashSet::new();
+        let mut stack: Vec<&Decl> = edges
+            .get(decl)
+            .map(|r| r.iter().collect())
+            .unwrap_or_default();
+        while let Some(d) = stack.pop() {
+            if d == decl {
+                return err(
+                    "XQST0054",
+                    *span,
+                    format!("the variable ${} depends on itself", n.local),
+                );
+            }
+            if seen.insert(d) {
+                stack.extend(edges.get(d).into_iter().flat_map(|r| r.iter()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// XQuery 1.0: a module that depends on itself through other modules is a
+/// static error (`XQST0093`). A module file depends on another when one of
+/// its declarations refers to a declaration in the other.
+fn circular_modules(graph: &[DeclRefs]) -> R {
+    let file_of: HashMap<&Decl, usize> = graph.iter().map(|(d, f, _, _)| (d, *f)).collect();
+    let mut edges: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for (_, from, refs, _) in graph {
+        for to in refs.iter().filter_map(|r| file_of.get(r)) {
+            if to != from {
+                edges.entry(*from).or_default().insert(*to);
+            }
+        }
+    }
+    for (_, file, _, span) in graph {
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut stack: Vec<usize> = edges.get(file).into_iter().flatten().copied().collect();
+        while let Some(f) = stack.pop() {
+            if f == *file {
+                return err(
+                    "XQST0093",
+                    *span,
+                    "the module depends on itself through the modules it imports",
+                );
+            }
+            if seen.insert(f) {
+                stack.extend(edges.get(&f).into_iter().flatten().copied());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn name_of(name: &Name) -> ExpandedName {
     ExpandedName::new(name.uri.clone().unwrap_or_default(), name.local.clone())
 }

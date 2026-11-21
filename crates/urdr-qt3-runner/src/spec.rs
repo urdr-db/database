@@ -35,6 +35,22 @@ impl Spec {
         }
     }
 
+    /// The earlier versions of the same language, newest first: `XQ30`
+    /// and `XQ10` for `XQ31`.
+    #[must_use]
+    pub fn earlier(self) -> Vec<Spec> {
+        let (family, rank) = self.family_and_rank();
+        let mut out: Vec<Spec> = ALL
+            .into_iter()
+            .filter(|s| {
+                let (f, r) = s.family_and_rank();
+                f == family && r < rank
+            })
+            .collect();
+        out.reverse();
+        out
+    }
+
     /// Code as used in the catalog, for example `XQ31`.
     #[must_use]
     pub fn code(self) -> &'static str {
@@ -47,6 +63,23 @@ impl Spec {
             Spec::XQ31 => "XQ31",
             Spec::XT30 => "XT30",
         }
+    }
+}
+
+/// Every spec, oldest first within each language.
+const ALL: [Spec; 7] = [
+    Spec::XP20,
+    Spec::XP30,
+    Spec::XP31,
+    Spec::XQ10,
+    Spec::XQ30,
+    Spec::XQ31,
+    Spec::XT30,
+];
+
+impl serde::Serialize for Spec {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.code())
     }
 }
 
@@ -106,5 +139,13 @@ mod tests {
         assert!(spec_matches("XP20 XP30 XP31", Spec::XP31));
         assert!(!spec_matches("XQ40+", Spec::XQ31));
         assert!(!spec_matches("XP31+", Spec::XQ31));
+    }
+
+    #[test]
+    fn earlier_versions() {
+        assert_eq!(Spec::XQ31.earlier(), [Spec::XQ30, Spec::XQ10]);
+        assert_eq!(Spec::XP30.earlier(), [Spec::XP20]);
+        assert!(Spec::XQ10.earlier().is_empty());
+        assert!(Spec::XT30.earlier().is_empty());
     }
 }

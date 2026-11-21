@@ -70,6 +70,59 @@ Functions and Operators 3.1 function catalog and tagged with the language
 version each function first appears in. Constructor functions (`xs:integer`)
 and the built-in types come from the table in `urdr-xq-analyze`.
 
+## Language versions
+
+A query is compiled for one language version, the `version` of the static
+context (`urdr_xq_syntax::Version`): 3.1 by default, or 1.0 (XQuery 1.0 and
+XPath 2.0) or 3.0. A host that runs queries written for an older version
+sets it, and sets the same version in the dynamic context
+(`DynamicContext::version`), because a few run-time rules changed too. A
+version declaration may name the query's version or an older one
+(`xquery version "1.0"` runs as 3.1 in a 3.1 context); a newer one is
+`XQST0031`.
+
+In an older version:
+
+- Syntax added later is `XPST0003`: arrays, maps, lookups, `=>`, string
+  constructors and empty enclosed expressions (`text {}`, a function body
+  `{ }`) need 3.1; `||`, `!`, inline functions and function references,
+  `switch`, `try`/`catch`, `group by`, `count`, window clauses,
+  `allowing empty`, annotations, `Q{uri}local` names, function tests,
+  `declare context item`, `declare decimal-format`, default values of
+  external variables, unions of types in a `case` clause and computed
+  namespace constructors need 3.0. In XPath 2.0 there is no `let`. In
+  XQuery 1.0 a FLWOR expression has its `for` and `let` clauses first, then
+  at most one `where` and one `order by`, and a version declaration must
+  name a version. The `exponent-separator` decimal-format property needs
+  3.1, and before 3.1 a pragma name needs a namespace prefix (`XPST0081`).
+- Reserved function names follow the version: `switch`, `function` and
+  `namespace-node` are reserved from 3.0, `map` and `array` from 3.1, so
+  XQuery 1.0 can call a function named `switch()`. XQuery 1.0 did not
+  restrict the names of declared functions, and `namespace-node()` is a
+  kind test only from 3.0.
+- Functions added later are `XPST0017`, and so are arities added later
+  (`fn:round#2`, `fn:string-join#1` and `fn:data#0` came in 3.0,
+  `fn:tokenize#1` in 3.1).
+- Before 3.1, `fn:error#1` takes an `xs:QName` (so `error(())` is
+  `XPTY0004`), `fn:string-join` joins strings only, and a
+  `fn:format-number` picture has no exponent (`9.9e9` is `FODF1310`).
+- XQuery 1.0 and XPath 2.0 cast only to atomic types (a list type,
+  `xs:anySimpleType` or an unknown type is `XPST0051`), cast a string to
+  `xs:QName` or `xs:NOTATION` only when it is a literal (otherwise
+  `XPTY0004`, and `castable as` is false), and cannot convert an untyped
+  argument to `xs:QName` (`XPTY0004` rather than 3.0's `XPTY0117`).
+- In XQuery 1.0 a prolog variable is in scope only after its declaration,
+  in later declarations and the query body (`XPST0008` before it). A
+  variable whose initializer depends on the variable itself, through
+  functions or other variables, is a static error (`XQST0054`) even if
+  nothing uses it; from 3.0 on the cycle is reported only when the variable
+  is evaluated (`XQDY0054`). A library module that depends on itself
+  through other modules (a declaration in one refers to a declaration in
+  another, and so on back) is `XQST0093`.
+
+XPath 1.0 compatibility mode is a separate feature and is not affected by
+the version.
+
 ## The static typing feature
 
 `urdr_xq_plan::check_static_types(&plan)` applies the optional static
