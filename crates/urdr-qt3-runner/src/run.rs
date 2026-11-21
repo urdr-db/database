@@ -318,12 +318,17 @@ fn grade_value(
             };
             ok(a == e, format!("expected string value {e:?}, got {a:?}"))
         }
-        Assertion::SerializationMatches { .. } => {
-            // XSD regex matching arrives with urdr-xsd-regex (P0-11); until
-            // then the processor evaluates this check.
-            let held = processor.check(value, assertion)?;
-            ok(held, "serialization does not match".into())
-        }
+        Assertion::SerializationMatches { .. } => match value.serialize() {
+            // A result that cannot be serialized does not match; inside
+            // `any-of`, another alternative may still expect the error.
+            Err(actual) => Err(format!("serialization failed with {actual}")),
+            Ok(_) => {
+                // XSD regex matching arrives with urdr-xsd-regex (P0-11);
+                // until then the processor evaluates this check.
+                let held = processor.check(value, assertion)?;
+                ok(held, "serialization does not match".into())
+            }
+        },
         Assertion::AssertSerializationError(code) => match value.serialize() {
             Ok(_) => Err(format!("expected serialization error {code}")),
             Err(actual) => ok(
