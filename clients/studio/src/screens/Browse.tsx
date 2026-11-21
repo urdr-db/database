@@ -1,0 +1,529 @@
+// The database browser (work package ST-04): the tree of databases and
+// collections, opened lazily with ListCollection; the collection listing;
+// the document preview with highlighting; creating and dropping databases
+// and collections, uploading and deleting documents, and "query this".
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Client, DocumentRef, Listing, ResourceEntry } from "@urdr/client";
+import { ConfirmDialog, NameDialog } from "../components/Dialog";
+import { Icon } from "../components/Icon";
+import { highlighted } from "../editor/highlight";
+import type { Permissions } from "../lib/perms";
+
+/** Previews show at most this many bytes of a document. */
+export const PREVIEW_BYTES = 512 * 1024;
+
+interface Place {
+  database: string;
+  /** Collection path; empty for the database's top level. */
+  path: string;
+}
+
+type Modal =
+  | { kind: "new-database" }
+  | { kind: "new-collection" }
+  | { kind: "drop"; place: Place }
+  | { kind: "delete"; ref: DocumentRef }
+  | undefined;
+
+const key = (p: Place) => `${p.database}\u0000${p.path}`;
+const last = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+const join = (path: string, name: string) => (path ? `${path}/${name}` : name);
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+const formatDate = (d: Date) =>
+  d.toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
+export interface BrowseProps {
+  client: Client;
+  perms: Permissions;
+  onQuery(text: string, context: DocumentRef | null): void;
+}
+
+export function Browse({ client, perms, onQuery }: BrowseProps) {
+  const [databases, setDatabases] = useState<string[]>();
+  const [treeError, setTreeError] = useState<string>();
+  const [children, setChildren] = useState<Map<string, string[]>>(new Map());
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [at, setAt] = useState<Place>();
+  const [listing, setListing] = useState<Listing>();
+  const [listingError, setListingError] = useState<string>();
+  const [doc, setDoc] = useState<ResourceEntry>();
+  const [modal, setModal] = useState<Modal>();
+  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string }>();
+  const upload = useRef<HTMLInputElement>(null);
+
+  const loadDatabases = useCallback(async () => {
+    try {
+      setDatabases(await client.listDatabases());
+      setTreeError(undefined);
+    } catch (e) {
+      setTreeError(message(e));
+    }
+  }, [client]);
+
+  /** Lists a place, remembers its sub-collections for the tree, returns it. */
+  const list = useCallback(
+    async (p: Place) => {
+      const l = await client.listCollection(p.database, p.path);
+      setChildren((m) => new Map(m).set(key(p), l.collections));
+      return l;
+    },
+    [client],
+  );
+
+  useEffect(() => {
+    void loadDatabases();
+  }, [loadDatabases]);
+
+  const show = useCallback(
+    async (p: Place) => {
+      setAt(p);
+      setDoc(undefined);
+      setListing(undefined);
+      setListingError(undefined);
+      setNotice(undefined);
+      try {
+        setListing(await list(p));
+        setOpen((o) => new Set(o).add(key(p)));
+      } catch (e) {
+        setListingError(message(e));
+      }
+    },
+    [list],
+  );
+
+  const toggle = async (p: Place) => {
+    const k = key(p);
+    if (open.has(k)) {
+      setOpen((o) => {
+        const n = new Set(o);
+        n.delete(k);
+        return n;
+      });
+      return;
+    }
+    setOpen((o) => new Set(o).add(k));
+    if (!children.has(k)) {
+      try {
+        await list(p);
+      } catch (e) {
+        setChildren((m) => new Map(m).set(k, []));
+        setTreeError(message(e));
+      }
+    }
+  };
+
+  const refresh = async (p: Place | undefined = at) => {
+    if (!p) return;
+    try {
+      const l = await list(p);
+      if (at && key(at) === key(p)) setListing(l);
+    } catch (e) {
+      setListingError(message(e));
+    }
+  };
+
+  const onUpload = async (files: FileList | null) => {
+    if (!files || !at || !at.path) return;
+    const place = at;
+    let stored = 0;
+    const failed: string[] = [];
+    for (const f of Array.from(files)) {
+      if (!/\.xml$/i.test(f.name)) {
+        failed.push(`${f.name}: only XML documents can be uploaded`);
+        continue;
+      }
+      try {
+        await client.storeDocument(place.database, join(place.path, f.name), new Uint8Array(await f.arrayBuffer()), { mode: "upsert" });
+        stored++;
+      } catch (e) {
+        failed.push(`${f.name}: ${message(e)}`);
+      }
+    }
+    if (upload.current) upload.current.value = "";
+    await refresh(place);
+    setNotice(
+      failed.length
+        ? { kind: "error", text: `Stored ${stored}; ${failed.length} failed. ${failed.join("; ")}` }
+        : { kind: "ok", text: `Stored ${stored} ${stored === 1 ? "document" : "documents"}.` },
+    );
+  };
+
+  const tree = (p: Place, depth: number) => {
+    const k = key(p);
+    const isOpen = open.has(k);
+    const selected = at && key(at) === k;
+    const kids = children.get(k);
+    return (
+      <div key={k} role="treeitem" aria-expanded={isOpen} aria-selected={!!selected}>
+        <button
+          type="button"
+          className="row"
+          aria-current={selected ? "true" : undefined}
+          style={{ paddingLeft: 8 + depth * 14 }}
+          onClick={() => void show(p)}
+        >
+          <span
+            className="chev"
+            aria-label={isOpen ? "Collapse" : "Expand"}
+            onClick={(e) => {
+              e.stopPropagation();
+              void toggle(p);
+            }}
+          >
+            <Icon name={isOpen ? "chevd" : "chev"} size={12} />
+          </span>
+          <Icon name={p.path ? "folder" : "db"} size={15} />
+          <span className="name">{p.path ? last(p.path) : p.database}</span>
+        </button>
+        {isOpen && kids && kids.length > 0 && (
+          <div role="group">{kids.map((c) => tree({ database: p.database, path: c }, depth + 1))}</div>
+        )}
+      </div>
+    );
+  };
+
+  const crumbs = at ? [at.database, ...(at.path ? at.path.split("/") : [])] : [];
+  const resources = listing?.resources ?? [];
+  const total = resources.reduce((n, r) => n + r.size, 0);
+  const collectionQuery = (p: Place) =>
+    `for $doc in collection("${[p.database, p.path].filter(Boolean).join("/")}")\nreturn base-uri($doc)\n`;
+
+  return (
+    <>
+      <aside className="panel explorer" aria-label="Databases">
+        <div className="head label">
+          <span>Databases</span>
+          <span className="head-tools">
+            <button type="button" className="btn ghost icon tiny" aria-label="Refresh databases" title="Refresh" onClick={() => void loadDatabases()}>
+              <Icon name="refresh" size={14} />
+            </button>
+            {perms.canCreateDatabase() && (
+              <button type="button" className="btn ghost icon tiny" aria-label="New database" title="New database" onClick={() => setModal({ kind: "new-database" })}>
+                <Icon name="plus" size={14} />
+              </button>
+            )}
+          </span>
+        </div>
+        {treeError && <div className="empty error">{treeError}</div>}
+        {databases && databases.length === 0 && <div className="empty">No databases you may read.</div>}
+        <div role="tree" aria-label="Databases" style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+          {databases?.map((d) => tree({ database: d, path: "" }, 0))}
+        </div>
+      </aside>
+      <main className="browse">
+        <section className="panel listing" aria-label="Collection">
+          {!at ? (
+            <div className="placeholder">Pick a database or collection.</div>
+          ) : (
+            <>
+              <div className="listing-head">
+                <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                  <nav className="crumbs" aria-label="Path">
+                    {crumbs.map((c, i) => {
+                      const p = { database: at.database, path: crumbs.slice(1, i + 1).join("/") };
+                      return (
+                        <span key={i} style={{ display: "contents" }}>
+                          {i > 0 && <span>/</span>}
+                          {i === crumbs.length - 1 ? (
+                            <span className="here">{c}</span>
+                          ) : (
+                            <button type="button" className="crumb" onClick={() => void show(p)}>
+                              {c}
+                            </button>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </nav>
+                  {listing && (
+                    <span className="meta">
+                      {resources.length} {resources.length === 1 ? "document" : "documents"} · {listing.collections.length}{" "}
+                      {listing.collections.length === 1 ? "sub-collection" : "sub-collections"}
+                      {resources.length > 0 && ` · ${formatSize(total)}`}
+                    </span>
+                  )}
+                </div>
+                <span className="actions">
+                  <button type="button" className="btn" onClick={() => onQuery(collectionQuery(at), null)}>
+                    <Icon name="query" size={14} />
+                    Query this {at.path ? "collection" : "database"}
+                  </button>
+                  {(at.path ? perms.canWrite(at.database, at.path) : perms.canManage(at.database)) && (
+                    <button type="button" className="btn" onClick={() => setModal({ kind: "new-collection" })}>
+                      <Icon name="plus" size={14} />
+                      New collection
+                    </button>
+                  )}
+                  {at.path && perms.canWrite(at.database, at.path) && (
+                    <>
+                      <input
+                        ref={upload}
+                        type="file"
+                        accept=".xml,application/xml,text/xml"
+                        multiple
+                        hidden
+                        aria-label="Upload documents"
+                        onChange={(e) => void onUpload(e.target.files)}
+                      />
+                      <button type="button" className="btn primary" onClick={() => upload.current?.click()}>
+                        <Icon name="upload" size={14} />
+                        Upload
+                      </button>
+                    </>
+                  )}
+                  {perms.canManage(at.database) && (
+                    <button
+                      type="button"
+                      className="btn danger icon"
+                      aria-label={at.path ? "Drop collection" : "Drop database"}
+                      title={at.path ? "Drop collection" : "Drop database"}
+                      onClick={() => setModal({ kind: "drop", place: at })}
+                    >
+                      <Icon name="trash" size={15} />
+                    </button>
+                  )}
+                </span>
+              </div>
+              {notice && (
+                <div className={`notice ${notice.kind} inline`} role={notice.kind === "error" ? "alert" : "status"}>
+                  {notice.text}
+                </div>
+              )}
+              {listingError && (
+                <div className="notice error inline" role="alert">
+                  {listingError}
+                </div>
+              )}
+              {listing && (
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>Kind</th>
+                        <th className="num">Size</th>
+                        <th>Changed</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {listing.collections.map((c) => (
+                        <tr key={c} className="clickable" onClick={() => void show({ database: at.database, path: c })}>
+                          <td>
+                            <button type="button" className="cell-name">
+                              <Icon name="folder" size={15} />
+                              <span>{last(c)}</span>
+                            </button>
+                          </td>
+                          <td>Collection</td>
+                          <td className="num">—</td>
+                          <td>—</td>
+                        </tr>
+                      ))}
+                      {resources.map((r) => (
+                        <tr key={r.name} className="clickable" aria-selected={doc?.name === r.name} onClick={() => setDoc(r)}>
+                          <td>
+                            <button type="button" className="cell-name">
+                              <Icon name="file" size={15} />
+                              <span>{r.name}</span>
+                            </button>
+                          </td>
+                          <td>{r.kind === "xml" ? "XML" : "Binary"}</td>
+                          <td className="num">{formatSize(r.size)}</td>
+                          <td>{formatDate(r.changed)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {listing.collections.length === 0 && resources.length === 0 && (
+                    <div className="placeholder">{at.path ? "This collection is empty." : "This database has no collections yet."}</div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+        {at && doc && (
+          <Preview
+            key={`${key(at)}/${doc.name}`}
+            client={client}
+            place={at}
+            entry={doc}
+            canDelete={perms.canWrite(at.database, at.path)}
+            onQuery={onQuery}
+            onDelete={(ref) => setModal({ kind: "delete", ref })}
+          />
+        )}
+      </main>
+      {modal?.kind === "new-database" && (
+        <NameDialog
+          title="New database"
+          label="Name"
+          action="Create"
+          onClose={() => setModal(undefined)}
+          onSubmit={async (name) => {
+            await client.createDatabase(name);
+            await loadDatabases();
+            await show({ database: name, path: "" });
+          }}
+        />
+      )}
+      {modal?.kind === "new-collection" && at && (
+        <NameDialog
+          title="New collection"
+          label="Name"
+          action="Create"
+          prefix={`${[at.database, at.path].filter(Boolean).join("/")}/`}
+          onClose={() => setModal(undefined)}
+          onSubmit={async (name) => {
+            await client.createCollection(at.database, join(at.path, name));
+            await refresh();
+          }}
+        />
+      )}
+      {modal?.kind === "drop" && (
+        <ConfirmDialog
+          title={modal.place.path ? "Drop collection" : "Drop database"}
+          action="Drop"
+          onClose={() => setModal(undefined)}
+          onConfirm={async () => {
+            const p = modal.place;
+            if (p.path) {
+              await client.dropCollection(p.database, p.path);
+              const parent = { database: p.database, path: p.path.includes("/") ? p.path.slice(0, p.path.lastIndexOf("/")) : "" };
+              await show(parent);
+            } else {
+              await client.dropDatabase(p.database);
+              setAt(undefined);
+              setListing(undefined);
+              await loadDatabases();
+            }
+          }}
+        >
+          <span className="mono" style={{ color: "var(--text)" }}>
+            {[modal.place.database, modal.place.path].filter(Boolean).join("/")}
+          </span>{" "}
+          and everything in it will be deleted. This cannot be undone.
+        </ConfirmDialog>
+      )}
+      {modal?.kind === "delete" && (
+        <ConfirmDialog
+          title="Delete document"
+          action="Delete"
+          onClose={() => setModal(undefined)}
+          onConfirm={async () => {
+            await client.deleteDocument(modal.ref.database, modal.ref.path);
+            setDoc(undefined);
+            await refresh();
+          }}
+        >
+          <span className="mono" style={{ color: "var(--text)" }}>
+            {modal.ref.database}/{modal.ref.path}
+          </span>{" "}
+          will be deleted. This cannot be undone.
+        </ConfirmDialog>
+      )}
+    </>
+  );
+}
+
+function Preview({
+  client,
+  place,
+  entry,
+  canDelete,
+  onQuery,
+  onDelete,
+}: {
+  client: Client;
+  place: Place;
+  entry: ResourceEntry;
+  canDelete: boolean;
+  onQuery: BrowseProps["onQuery"];
+  onDelete: (ref: DocumentRef) => void;
+}) {
+  const ref: DocumentRef = { database: place.database, path: join(place.path, entry.name) };
+  const [text, setText] = useState<string>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    if (entry.kind !== "xml") return;
+    let live = true;
+    client.retrieveDocument(ref.database, ref.path).then(
+      (bytes) => live && setText(new TextDecoder().decode(bytes.subarray(0, PREVIEW_BYTES))),
+      (e) => live && setError(message(e)),
+    );
+    return () => {
+      live = false;
+    };
+    // The key on <Preview> remounts it for another document.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const download = async () => {
+    const bytes = await client.retrieveDocument(ref.database, ref.path);
+    const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: entry.kind === "xml" ? "application/xml" : "application/octet-stream" }));
+    Object.assign(document.createElement("a"), { href: url, download: entry.name }).click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <section className="panel preview" aria-label="Preview">
+      <div className="preview-head">
+        <Icon name="file" size={16} />
+        <span className="title">{entry.name}</span>
+        <span className="tools">
+          {entry.kind === "xml" && (
+            <button type="button" className="btn ghost icon" aria-label="Query this document" title="Query this document" onClick={() => onQuery("/*\n", ref)}>
+              <Icon name="query" />
+            </button>
+          )}
+          <button type="button" className="btn ghost icon" aria-label="Download" title="Download" onClick={() => void download()}>
+            <Icon name="download" />
+          </button>
+          {canDelete && (
+            <button type="button" className="btn ghost icon" aria-label="Delete document" title="Delete" onClick={() => onDelete(ref)}>
+              <Icon name="trash" />
+            </button>
+          )}
+        </span>
+      </div>
+      <dl className="facts">
+        <dt>Path</dt>
+        <dd className="mono">
+          /{ref.database}/{ref.path}
+        </dd>
+        <dt>Size</dt>
+        <dd>{formatSize(entry.size)}</dd>
+        <dt>Created</dt>
+        <dd>{formatDate(entry.created)}</dd>
+        <dt>Changed</dt>
+        <dd>{formatDate(entry.changed)}</dd>
+      </dl>
+      <div className="preview-body">
+        {entry.kind !== "xml" ? (
+          <div className="placeholder">A binary resource has no preview. Download it to open it.</div>
+        ) : error ? (
+          <div className="notice error inline" role="alert">
+            {error}
+          </div>
+        ) : text === undefined ? (
+          <div className="placeholder">Loading…</div>
+        ) : (
+          <>
+            <pre className="source" aria-label="Source">
+              {highlighted(text, "xml")}
+            </pre>
+            {entry.size > PREVIEW_BYTES && <div className="placeholder">Showing the first {formatSize(PREVIEW_BYTES)}. Download it to see all of it.</div>}
+          </>
+        )}
+      </div>
+    </section>
+  );
+}

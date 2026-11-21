@@ -80,14 +80,23 @@ function spanText(s: SourceSpan): string {
   return `line ${s.startLine}, column ${s.startColumn}`;
 }
 
+/** A query to open in a new tab, such as "Query this collection" asks for. */
+export interface OpenRequest {
+  text: string;
+  context: StoredTab["context"];
+  /** Changes with every request. */
+  n: number;
+}
+
 export interface WorkbenchProps {
   client: import("@urdr/client").Client;
+  open?: OpenRequest;
   onStatus(text: string): void;
   onCursor(text: string): void;
   onDisconnected(): void;
 }
 
-export function Workbench({ client, onStatus, onCursor, onDisconnected }: WorkbenchProps) {
+export function Workbench({ client, open, onStatus, onCursor, onDisconnected }: WorkbenchProps) {
   const view = useRef<EditorView | null>(null);
   const handlers = useRef<EditorHandlers>({ onRun() {}, onExplain() {}, onChange() {}, onCursor() {} });
   const extensions = useMemo(() => editorExtensions(handlers), []);
@@ -136,7 +145,7 @@ export function Workbench({ client, onStatus, onCursor, onDisconnected }: Workbe
     setContextOpen(false);
   };
 
-  const addTab = (text = "") => {
+  const addTab = (text = "", context?: StoredTab["context"]) => {
     if (view.current) states.current.set(activeId, view.current.state);
     const id = Math.max(0, ...tabs.map((t) => t.id)) + 1;
     states.current.set(id, newState(text, extensions));
@@ -145,11 +154,30 @@ export function Workbench({ client, onStatus, onCursor, onDisconnected }: Workbe
     while (used.has(`Query ${n}`)) n++;
     setTabs((all) => [
       ...all,
-      { id, title: `Query ${n}`, context: active.context, output: active.output, timeoutMs: active.timeoutMs, run: IDLE, view: "results", messages: [] },
+      {
+        id,
+        title: `Query ${n}`,
+        context: context === undefined ? active.context : context,
+        output: active.output,
+        timeoutMs: active.timeoutMs,
+        run: IDLE,
+        view: "results",
+        messages: [],
+      },
     ]);
     setActiveId(id);
     setEditorState(states.current.get(id)!);
   };
+
+  const opened = useRef(0);
+  useEffect(() => {
+    if (open && open.n !== opened.current) {
+      opened.current = open.n;
+      addTab(open.text, open.context);
+    }
+    // addTab reads the current tabs; only a new request should run this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   const closeTab = (id: number) => {
     aborts.current.get(id)?.abort();
