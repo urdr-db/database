@@ -354,7 +354,8 @@ impl OrdPath {
     #[must_use]
     pub fn is_parent_of(&self, other: &Self) -> bool {
         self.is_ancestor_of(other)
-            && ordinal_len(&other.0[self.0.len()..]).is_ok_and(|l| self.0.len() + l == other.0.len())
+            && ordinal_len(&other.0[self.0.len()..])
+                .is_ok_and(|l| self.0.len() + l == other.0.len())
     }
 
     /// Compares in document order (the same as [`Ord`]).
