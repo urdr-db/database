@@ -30,6 +30,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`fulltext-inline-elements`](fulltext-inline-elements.md) | 2026-11-20 | Words break at every element in full-text units, except listed inline elements |
 | [`fulltext-shared-records`](fulltext-shared-records.md) | 2026-11-20 | Full-text postings are packed into records shared by many documents before compaction, and at once when an index is built over stored documents |
 | [`fulltext-stop-words`](fulltext-stop-words.md) | 2026-11-20 | The full-text index keeps stop words; searches ignore them when ranking |
+| [`fulltext-unit-lengths`](fulltext-unit-lengths.md) | 2026-11-21 | Every full-text posting carries its unit's number of words, so hits are ranked without reading the unit list, instead of keeping unit lengths in memory |
 | [`implicit-timezone`](implicit-timezone.md) | 2026-11-20 | Queries take UTC as the implicit timezone, configurable per server and query |
 | [`list-indexes`](list-indexes.md) | 2026-11-21 | Clients list each collection's value index state and full-text indexes with `ListIndexes` |
 | [`listing-requests`](listing-requests.md) | 2026-11-21 | Clients list databases and collections with `ListDatabases` and `ListCollection` protocol requests |

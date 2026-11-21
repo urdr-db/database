@@ -12,11 +12,12 @@
 //! - `ft.post`, the postings of each document: key = index ID, term,
 //!   document (and for a further record, its first unit and position);
 //!   value = the units of that document with that term, by number, each
-//!   with its word positions, until the record is about 640 bytes.
+//!   with its number of words (for ranking) and the term's positions,
+//!   until the record is about 640 bytes.
 //! - `ft.shared`, postings of many documents per record, made by
 //!   [`FullTextIndex::pack`] before compaction and by
 //!   [`FullTextIndex::build`] (see `shared`).
-//! - `ft.units`: the number of words of every unit, for ranking.
+//! - `ft.units`: the label and number of words of every unit.
 //! - `ft.stats`: per document, its number of units and words. The totals
 //!   over all documents give the averages ranking needs; keeping them per
 //!   document means two transactions loading different documents never
@@ -61,7 +62,7 @@ pub(crate) const RECORD_BYTES: usize = 640;
 /// Most positions written in one piece of a postings record.
 const PIECE_POSITIONS: usize = 64;
 /// Version of the entry layout.
-const LAYOUT_VERSION: u32 = 2;
+const LAYOUT_VERSION: u32 = 3;
 const VERSION_KEY: &[u8] = b"version";
 
 /// BM25 term-frequency saturation.
@@ -532,9 +533,16 @@ fn collapse_whitespace(text: &str) -> (String, Vec<usize>) {
     (out, at)
 }
 
-/// The units one part of a query matches, each with how often each leaf
-/// (word, phrase or prefix) occurs in it.
-type Matches = BTreeMap<UnitKey, Vec<(usize, u32)>>;
+/// The units one part of a query matches.
+type Matches = BTreeMap<UnitKey, Matched>;
+
+/// A unit one part of a query matches: its number of words, and how often
+/// each leaf (word, phrase or prefix) occurs in it.
+#[derive(Debug, Clone, Default)]
+struct Matched {
+    words: u32,
+    leaves: Vec<(usize, u32)>,
+}
 
 /// A leaf of a query: how many units it occurs in, and whether it is a
 /// stop word, which does not count when ranking.
@@ -556,23 +564,38 @@ pub(crate) trait Terms {
     /// Word `term` (already cut to [`MAX_TERM`]) at `position` of the
     /// document's unit number `unit`.
     fn add(&mut self, unit: usize, term: &str, position: u32);
+
+    /// Unit number `unit`, whose words came before, has ended with
+    /// `words` words.
+    fn unit_done(&mut self, unit: usize, words: usize);
 }
 
 /// Each term of one document with the units it is in, by number, each
-/// with its word positions, units in document order.
+/// with its word positions, units in document order; and each unit's
+/// number of words.
 #[derive(Default)]
-struct DocTerms(HashMap<String, Vec<(usize, Vec<u32>)>, foldhash::fast::RandomState>);
+struct DocTerms {
+    terms: HashMap<String, Vec<(usize, Vec<u32>)>, foldhash::fast::RandomState>,
+    words: Vec<u32>,
+}
 
 impl Terms for DocTerms {
     fn add(&mut self, unit: usize, term: &str, position: u32) {
-        let list = match self.0.get_mut(term) {
+        let list = match self.terms.get_mut(term) {
             Some(list) => list,
-            None => self.0.entry(term.to_owned()).or_default(),
+            None => self.terms.entry(term.to_owned()).or_default(),
         };
         match list.last_mut() {
             Some((u, ps)) if *u == unit => ps.push(position),
             _ => list.push((unit, vec![position])),
         }
+    }
+
+    fn unit_done(&mut self, unit: usize, words: usize) {
+        if self.words.len() <= unit {
+            self.words.resize(unit + 1, 0);
+        }
+        self.words[unit] = u32::try_from(words).unwrap_or(u32::MAX);
     }
 }
 
@@ -624,6 +647,7 @@ pub(crate) fn read_units(
         out.words.count = 0;
         index.read_into(doc, node, &mut langs, &mut out);
         let count = out.words.count;
+        out.words.terms.unit_done(i, count);
         total += count as u64;
         body.clear();
         put_varint(count, &mut body);
@@ -715,8 +739,9 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         let mut terms = DocTerms::default();
         let DocRecords { units, stats } = self.text_of(index, paths, doc, &mut terms).await?;
         let mut post = Vec::new();
+        let words = std::mem::take(&mut terms.words);
         // In term order, so the records are written in key order.
-        let mut terms: Vec<_> = terms.0.into_iter().collect();
+        let mut terms: Vec<_> = terms.terms.into_iter().collect();
         terms.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         for (term, list) in terms {
             let mut prefix = term_key(id, &term);
@@ -724,8 +749,10 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             let mut recs: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
             let mut prev_unit = 0usize;
             for (i, positions) in list {
+                let unit_words = words.get(i).copied().unwrap_or(0) as usize;
                 for piece in positions.chunks(PIECE_POSITIONS) {
                     let mut body = Vec::new();
+                    put_varint(unit_words, &mut body);
                     put_varint(piece.len(), &mut body);
                     let mut prev = 0u32;
                     for &p in piece {
@@ -872,17 +899,16 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         Ok((units, words))
     }
 
-    /// The label and word count of units `wanted` of `doc`, numbers in
-    /// increasing order, in that order. Only their labels are built, and
-    /// the records after the last one are not decoded: a document with a
-    /// hit in a few of its thousands of units pays for those few.
-    async fn some_units_of(
+    /// The labels of units `wanted` of `doc`, numbers in increasing order,
+    /// in that order. Only their labels are built, and the records after
+    /// the last one are not decoded.
+    async fn labels_of(
         &self,
         snapshot: &Snapshot,
         index: &FullTextHandle,
         doc: u64,
         wanted: &[u32],
-    ) -> Result<Vec<(OrdPath, u32)>> {
+    ) -> Result<Vec<OrdPath>> {
         let prefix = doc_key(index.id, doc);
         let mut out = Vec::with_capacity(wanted.len());
         let mut next = wanted.iter().copied().peekable();
@@ -895,9 +921,9 @@ impl<F: Fs + Clone> FullTextIndex<F> {
                     break 'records;
                 };
                 read_label(&v, &mut at, &mut prev)?;
-                let len = varint(&v, &mut at)?;
+                varint(&v, &mut at)?;
                 if unit == want {
-                    out.push((label_of(&prev)?, len as u32));
+                    out.push(label_of(&prev)?);
                     next.next();
                 }
                 unit = unit
@@ -923,6 +949,8 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             while at < v.len() {
                 // The first piece has the unit number, later ones the gap.
                 unit += varint(v, &mut at)?;
+                let words = u32::try_from(varint(v, &mut at)?)
+                    .map_err(|_| corrupt("bad full-text unit length"))?;
                 let n = varint(v, &mut at)?;
                 let unit32 = u32::try_from(unit).map_err(|_| corrupt("bad unit number"))?;
                 ps.clear();
@@ -933,7 +961,7 @@ impl<F: Fs + Clone> FullTextIndex<F> {
                         .ok_or_else(|| corrupt("full-text position overflows"))?;
                     ps.push(p);
                 }
-                out.push((doc, unit32), &ps);
+                out.push((doc, unit32), words, &ps);
             }
         }
         Ok(())
@@ -942,7 +970,7 @@ impl<F: Fs + Clone> FullTextIndex<F> {
     /// Decodes shared records into `out`.
     fn decode_shared(records: &[(Vec<u8>, Vec<u8>)], out: &mut Postings) -> Result<()> {
         for (_, v) in records {
-            shared::decode_each(v, |d, u, ps| out.push((d, u), ps))?;
+            shared::decode_each(v, |d, u, w, ps| out.push((d, u), w, ps))?;
         }
         Ok(())
     }
@@ -966,9 +994,9 @@ impl<F: Fs + Clone> FullTextIndex<F> {
                     return Ok(());
                 }
                 let mut kept: Vec<shared::Posting> = Vec::new();
-                shared::decode(v, |d, u, ps| {
+                shared::decode(v, |d, u, w, ps| {
                     if d != doc {
-                        kept.push((d, u, ps));
+                        kept.push((d, u, w, ps));
                     }
                 })?;
                 self.shared.delete(txn, k).await?;
@@ -1028,10 +1056,11 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             for (k, _) in &old {
                 self.shared.delete(txn, k).await?;
             }
+            let all = all.finish();
             let postings: Vec<shared::Posting> = all
-                .finish()
                 .iter()
-                .map(|((d, u), ps)| (d, u, ps.to_vec()))
+                .enumerate()
+                .map(|(i, ((d, u), ps))| (d, u, all.words(i), ps.to_vec()))
                 .collect();
             for (k, v) in shared::encode(&term, &postings) {
                 self.shared.put(txn, &k, &v).await?;
@@ -1130,6 +1159,44 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         query: &FtQuery,
         limit: usize,
     ) -> Result<Vec<FtHit>> {
+        self.search_with(snapshot, index, query, |ranked| limit.min(ranked.len()))
+            .await
+    }
+
+    /// As [`search`](Self::search), the best `n` units, and after them
+    /// every unit that scores the same as the last of them: a caller that
+    /// breaks ties in another order, such as by document path, can still
+    /// pick its own best `n`.
+    pub async fn search_best(
+        &self,
+        snapshot: &Snapshot,
+        index: &FullTextHandle,
+        query: &FtQuery,
+        n: usize,
+    ) -> Result<Vec<FtHit>> {
+        self.search_with(snapshot, index, query, |ranked| {
+            match n.checked_sub(1).and_then(|i| ranked.get(i)) {
+                Some(&(_, last)) => {
+                    n + ranked[n..]
+                        .iter()
+                        .take_while(|(_, s)| s.total_cmp(&last).is_eq())
+                        .count()
+                }
+                None => n.min(ranked.len()),
+            }
+        })
+        .await
+    }
+
+    /// Ranks the units matching `query`, keeps as many of the best as
+    /// `keep` says, and reads only their labels.
+    async fn search_with(
+        &self,
+        snapshot: &Snapshot,
+        index: &FullTextHandle,
+        query: &FtQuery,
+        keep: impl FnOnce(&[(UnitKey, f64)]) -> usize,
+    ) -> Result<Vec<FtHit>> {
         let lookups = self.lookups(snapshot, index, query).await?;
         let mut leaves = Vec::new();
         let found = combine(index, query, &lookups, &mut leaves)?;
@@ -1137,27 +1204,29 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             return Ok(Vec::new());
         }
         let (n, words) = self.totals(snapshot, index).await?;
-        // Units come grouped by document, in order: read each document's
-        // matched units once, and only those.
-        let mut units: HashMap<UnitKey, (OrdPath, u32)> = HashMap::with_capacity(found.len());
-        let keys: Vec<UnitKey> = found.keys().copied().collect();
+        // The postings hold each unit's number of words, so only the
+        // units kept need their labels.
+        let mut ranked = rank(found, &leaves, n, words);
+        let kept = keep(&ranked);
+        ranked.truncate(kept);
+        // Read each document's kept units once, in order.
+        let mut keys: Vec<UnitKey> = ranked.iter().map(|(k, _)| *k).collect();
+        keys.sort_unstable();
+        let mut labels: HashMap<UnitKey, OrdPath> = HashMap::with_capacity(keys.len());
         for group in keys.chunk_by(|a, b| a.0 == b.0) {
             let doc = group[0].0;
             let wanted: Vec<u32> = group.iter().map(|k| k.1).collect();
-            let got = self.some_units_of(snapshot, index, doc, &wanted).await?;
-            units.extend(group.iter().copied().zip(got));
+            let got = self.labels_of(snapshot, index, doc, &wanted).await?;
+            labels.extend(group.iter().copied().zip(got));
         }
-        let unit = |k: &UnitKey| {
-            units
-                .get(k)
-                .ok_or_else(|| corrupt(format!("document {} has no unit {}", k.0, k.1)))
-        };
-        let ranked = rank(found, &leaves, n, words, |k| Ok(unit(k)?.1))?;
-        let mut hits = Vec::with_capacity(ranked.len().min(limit));
-        for (k, score) in ranked.into_iter().take(limit) {
+        let mut hits = Vec::with_capacity(ranked.len());
+        for (k, score) in ranked {
+            let label = labels
+                .remove(&k)
+                .ok_or_else(|| corrupt(format!("document {} has no unit {}", k.0, k.1)))?;
             hits.push(FtHit {
                 doc: k.0,
-                label: unit(&k)?.0.clone(),
+                label,
                 score,
             });
         }
@@ -1202,13 +1271,18 @@ impl FullTextHandle {
                     .push(t.position);
             }
         }
+        let unit_words = |u: &UnitKey| {
+            units
+                .get(u.1 as usize)
+                .map_or(0, |u| u32::try_from(u.tokens.len()).unwrap_or(u32::MAX))
+        };
         let mut needed = Needed::default();
         needed.collect(self, query);
         let mut lookups = Lookups::default();
         for t in needed.terms {
             let mut p = Postings::new();
             for (u, ps) in all.get(&t).into_iter().flatten() {
-                p.push(*u, ps);
+                p.push(*u, unit_words(u), ps);
             }
             lookups.terms.insert(t, p);
         }
@@ -1225,7 +1299,7 @@ impl FullTextHandle {
                         return Err(too_many(&p));
                     }
                     for (u, positions) in ps {
-                        found.push(*u, positions);
+                        found.push(*u, unit_words(u), positions);
                     }
                 }
             }
@@ -1233,9 +1307,7 @@ impl FullTextHandle {
         }
         let mut leaves = Vec::new();
         let found = combine(self, query, &lookups, &mut leaves)?;
-        let ranked = rank(found, &leaves, units.len() as u64, words, |&(_, i)| {
-            Ok(units.get(i as usize).map_or(0, |u| u.tokens.len() as u32))
-        })?;
+        let ranked = rank(found, &leaves, units.len() as u64, words);
         Ok(ranked
             .into_iter()
             .map(|((_, i), s)| (i as usize, s))
@@ -1300,7 +1372,8 @@ fn combine(
     let none = Postings::new();
     match query {
         FtQuery::Words(text) => {
-            let mut units: BTreeMap<UnitKey, u32> = BTreeMap::new();
+            // Per unit: how often the words occur, and its number of words.
+            let mut units: BTreeMap<UnitKey, (u32, u32)> = BTreeMap::new();
             let mut stop = true;
             for seq in index.forms(text) {
                 stop &= seq.len() == 1 && seq[0].1;
@@ -1308,12 +1381,12 @@ fn combine(
                     .iter()
                     .map(|(t, _)| lookups.terms.get(t).unwrap_or(&none))
                     .collect();
-                let mut add = |unit, tf| *units.entry(unit).or_default() += tf;
+                let mut add = |unit, words, tf| units.entry(unit).or_insert((0, words)).0 += tf;
                 match lists.as_slice() {
                     [word] => {
-                        for (unit, ps) in word.iter() {
+                        for (i, (unit, ps)) in word.iter().enumerate() {
                             if !ps.is_empty() {
-                                add(unit, ps.len() as u32);
+                                add(unit, word.words(i), ps.len() as u32);
                             }
                         }
                     }
@@ -1323,12 +1396,11 @@ fn combine(
             Ok(leaf(leaves, units, stop))
         }
         FtQuery::Prefix(text) => {
-            let units = lookups
-                .prefixes
-                .get(text)
-                .unwrap_or(&none)
+            let found = lookups.prefixes.get(text).unwrap_or(&none);
+            let units = found
                 .iter()
-                .map(|(u, ps)| (u, ps.len() as u32))
+                .enumerate()
+                .map(|(i, (u, ps))| (u, (ps.len() as u32, found.words(i))))
                 .collect();
             Ok(leaf(leaves, units, false))
         }
@@ -1338,8 +1410,15 @@ fn combine(
                 if matches!(p, FtQuery::Not(_)) {
                     return Err(not_alone());
                 }
-                for (u, ls) in combine(index, p, lookups, leaves)? {
-                    out.entry(u).or_default().extend(ls);
+                for (u, m) in combine(index, p, lookups, leaves)? {
+                    let words = m.words;
+                    out.entry(u)
+                        .or_insert_with(|| Matched {
+                            words,
+                            leaves: Vec::new(),
+                        })
+                        .leaves
+                        .extend(m.leaves);
                 }
             }
             Ok(out)
@@ -1358,9 +1437,9 @@ fn combine(
                     None => m,
                     Some(mut acc) => {
                         acc.retain(|u, _| m.contains_key(u));
-                        for (u, ls) in m {
+                        for (u, m) in m {
                             if let Some(a) = acc.get_mut(&u) {
-                                a.extend(ls);
+                                a.leaves.extend(m.leaves);
                             }
                         }
                         acc
@@ -1376,15 +1455,8 @@ fn combine(
 }
 
 /// Scores the units `found` by BM25 among `n` units of `words` words in
-/// all, `len` giving each unit's number of words: best first, ties in
-/// unit order.
-fn rank(
-    found: Matches,
-    leaves: &[Leaf],
-    n: u64,
-    words: u64,
-    mut len: impl FnMut(&UnitKey) -> Result<u32>,
-) -> Result<Vec<(UnitKey, f64)>> {
+/// all: best first, ties in unit order.
+fn rank(found: Matches, leaves: &[Leaf], n: u64, words: u64) -> Vec<(UnitKey, f64)> {
     let n = n.max(1) as f64;
     let avgdl = (words as f64 / n).max(1.0);
     let idf: Vec<f64> = leaves
@@ -1395,10 +1467,10 @@ fn rank(
         })
         .collect();
     let mut out = Vec::with_capacity(found.len());
-    for (unit, ls) in found {
-        let dl = f64::from(len(&unit)?);
+    for (unit, m) in found {
+        let dl = f64::from(m.words);
         let mut score = 0.0;
-        for (leaf, tf) in ls {
+        for (leaf, tf) in m.leaves {
             if leaves[leaf].stop {
                 continue;
             }
@@ -1408,15 +1480,16 @@ fn rank(
         out.push((unit, score));
     }
     out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    Ok(out)
+    out
 }
 
 fn not_alone() -> IndexError {
     IndexError::Definition("NOT needs a part to subtract from, joined with AND".into())
 }
 
-/// Registers a leaf matching `units` and returns its matches.
-fn leaf(leaves: &mut Vec<Leaf>, units: BTreeMap<UnitKey, u32>, stop: bool) -> Matches {
+/// Registers a leaf matching `units` (each with how often the leaf occurs
+/// in it and its number of words) and returns its matches.
+fn leaf(leaves: &mut Vec<Leaf>, units: BTreeMap<UnitKey, (u32, u32)>, stop: bool) -> Matches {
     let i = leaves.len();
     leaves.push(Leaf {
         df: units.len(),
@@ -1424,7 +1497,13 @@ fn leaf(leaves: &mut Vec<Leaf>, units: BTreeMap<UnitKey, u32>, stop: bool) -> Ma
     });
     units
         .into_iter()
-        .map(|(u, tf)| (u, vec![(i, tf)]))
+        .map(|(u, (tf, words))| {
+            let m = Matched {
+                words,
+                leaves: vec![(i, tf)],
+            };
+            (u, m)
+        })
         .collect()
 }
 
