@@ -157,7 +157,7 @@ fn scripts_queries_errors_and_users() {
              \\context d c/a.xml\n\
              (: a comment; :)\n/r\n;\n\
              \\create-user ada\n\\create-role readers\n\\add-role ada readers\n\
-             \\grant read d to role readers\n\\users\n\\roles\n",
+             \\grant read d to role readers\n\\users\n\\roles\n\\whoami\n",
             doc.display()
         ),
     )
@@ -173,7 +173,8 @@ fn scripts_queries_errors_and_users() {
         "<r>\n  <a>1</a>\n  <a>2</a>\n</r>\n\
          admin: roles admin\n\
          ada: roles readers\n\
-         readers: read on database d\n"
+         readers: read on database d\n\
+         admin: roles admin; grants none\n"
     );
 
     // A failing statement stops the script with exit code 1 and a coded

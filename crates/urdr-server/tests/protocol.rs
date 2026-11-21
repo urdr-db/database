@@ -121,6 +121,9 @@ impl Backend for TestBackend {
     fn list_roles(&self, u: &str) -> Result<Vec<(String, Vec<Grant>)>, EngineError> {
         self.0.list_roles(u)
     }
+    fn privileges(&self, u: &str) -> Result<(Vec<String>, Vec<Grant>), EngineError> {
+        self.0.privileges(u)
+    }
     fn backup_database(&self, u: &str, n: &str) -> Result<BackupInfo, EngineError> {
         self.0.backup_database(u, n)
     }
@@ -854,6 +857,29 @@ async fn users_roles_and_grants_over_the_wire() {
         )
         .await,
     );
+
+    // Any user may ask for their own privileges: roles, and every grant
+    // that applies, through roles too.
+    c.send(4, Message::ShowPrivileges(v1::ShowPrivileges {}))
+        .await;
+    let Message::Privileges(mine) = c.recv().await.unwrap().message else {
+        panic!("expected Privileges");
+    };
+    assert_eq!(mine.user, "ada");
+    assert_eq!(mine.roles, ["readers"]);
+    assert_eq!(mine.grants, [read_on("d")]);
+    done(c.recv().await.unwrap().message);
+    admin
+        .send(11, Message::ShowPrivileges(v1::ShowPrivileges {}))
+        .await;
+    let Message::Privileges(theirs) = admin.recv().await.unwrap().message else {
+        panic!("expected Privileges");
+    };
+    assert_eq!(
+        (theirs.user.as_str(), theirs.roles.as_slice()),
+        ("admin", ["admin".to_string()].as_slice())
+    );
+    done(admin.recv().await.unwrap().message);
 
     // Lists come as list frames, then ResourceDone.
     admin.send(6, Message::ListUsers(v1::ListUsers {})).await;

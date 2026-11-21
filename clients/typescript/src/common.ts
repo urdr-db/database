@@ -23,6 +23,7 @@ export {
   type GrantHolder,
   type ItemKind,
   type OutputMethod,
+  type Privileges,
   type QueryOptions,
   type QueryResult,
   type RoleInfo,

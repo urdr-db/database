@@ -48,7 +48,7 @@ use urdr_security::scram::{
 };
 
 pub use error::{ClientError, ServerError};
-pub use grant::{Grant, Holder, Privilege, RoleInfo, UserInfo};
+pub use grant::{Grant, Holder, Privilege, Privileges, RoleInfo, UserInfo};
 pub use import::{
     BULK_IMPORT_BYTES, Bulk, COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportOptions, ImportReport,
 };
@@ -819,6 +819,32 @@ impl Client {
                 Ok(())
             }
             m => Err(unexpected("UserList", &m)),
+        })
+        .await?;
+        Ok(out)
+    }
+
+    /// The logged-in user's roles and every grant that applies to them, so a
+    /// program can offer only what the user may do. Any user may ask.
+    pub async fn privileges(&mut self) -> Result<Privileges, ClientError> {
+        let mut out = Privileges {
+            user: String::new(),
+            roles: Vec::new(),
+            grants: Vec::new(),
+        };
+        let msg = Message::ShowPrivileges(v1::ShowPrivileges {});
+        self.request(msg, |m| match m {
+            Message::Privileges(p) => {
+                if out.user.is_empty() {
+                    out.user = p.user;
+                    out.roles = p.roles;
+                }
+                for g in p.grants {
+                    out.grants.push(Grant::from_wire(g)?);
+                }
+                Ok(())
+            }
+            m => Err(unexpected("Privileges", &m)),
         })
         .await?;
         Ok(out)

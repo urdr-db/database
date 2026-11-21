@@ -211,3 +211,16 @@ impl RoleInfo {
         })
     }
 }
+
+/// The logged-in user's own privileges, as [`crate::Client::privileges`]
+/// returns them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Privileges {
+    /// The user.
+    pub user: String,
+    /// The user's roles, `admin` included. The `admin` role allows
+    /// everything and lists no grants.
+    pub roles: Vec<String>,
+    /// Every grant that applies to the user: their own and their roles'.
+    pub grants: Vec<Grant>,
+}

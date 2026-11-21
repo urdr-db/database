@@ -84,7 +84,11 @@ enum FrameType {
   // Bulk imports (request id chosen by the client).
   FRAME_TYPE_DEFER_VALUE_INDEX = 83;    // client -> server
   FRAME_TYPE_BUILD_VALUE_INDEXES = 84;  // client -> server
-  // 85-95 reserved for other admin commands.
+
+  // The caller's own privileges (request id chosen by the client).
+  FRAME_TYPE_SHOW_PRIVILEGES = 85;  // client -> server
+  FRAME_TYPE_PRIVILEGES = 86;       // server -> client
+  // 87-95 reserved for other admin commands.
   // 96-111 reserved for change streams (Subscribe, Event).
 
   FRAME_TYPE_ERROR = 127;         // server -> client
@@ -795,6 +799,26 @@ message RoleInfo {
 // split over several frames; the client concatenates them.
 message RoleList {
   repeated RoleInfo roles = 1;
+}
+
+// Asks for the caller's own roles and grants, so a client can offer only
+// what the user may do. Any logged-in user may send it. The server answers
+// with one or more Privileges frames, then ResourceDone.
+message ShowPrivileges {
+}
+
+// The caller's privileges. A long grant list may be split over several
+// frames: `user` and `roles` are set in the first frame only, and the client
+// concatenates `grants`.
+message Privileges {
+  // The logged-in user.
+  string user = 1;
+  // The user's roles in name order, "admin" included. The built-in admin
+  // role allows everything and lists no grants.
+  repeated string roles = 2;
+  // Every grant that applies to the user, each once: their own and their
+  // roles'.
+  repeated PermissionGrant grants = 3;
 }
 
 // ---------------------------------------------------------------------------

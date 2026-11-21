@@ -124,6 +124,8 @@ pub trait Backend: Send + Sync + 'static {
     fn manage_users(&self, user: &str, command: UserCommand) -> Result<(), EngineError>;
     fn list_users(&self, user: &str) -> Result<Vec<UserInfo>, EngineError>;
     fn list_roles(&self, user: &str) -> Result<Vec<(String, Vec<Grant>)>, EngineError>;
+    /// The user's roles and every grant that applies to them.
+    fn privileges(&self, user: &str) -> Result<(Vec<String>, Vec<Grant>), EngineError>;
     /// Backs up a database (decision `database-backup`).
     fn backup_database(&self, user: &str, name: &str) -> Result<BackupInfo, EngineError>;
     /// The backups `user` may see, of `database` or of all.
@@ -292,6 +294,10 @@ impl Backend for Engine {
 
     fn list_roles(&self, user: &str) -> Result<Vec<(String, Vec<Grant>)>, EngineError> {
         self.session(user).roles()
+    }
+
+    fn privileges(&self, user: &str) -> Result<(Vec<String>, Vec<Grant>), EngineError> {
+        Ok(self.session(user).privileges())
     }
 
     fn backup_database(&self, user: &str, name: &str) -> Result<BackupInfo, EngineError> {
