@@ -1,8 +1,12 @@
 //! Runs the QT3 suite and writes reports.
 //!
 //! ```text
-//! urdr-qt3 [--spec XQ31] [--out DIR] [--suite DIR] [--set PREFIX]... [--select WHICH] [--budget SECS] [--stub]
+//! urdr-qt3 [--spec XQ31] [--out DIR] [--suite DIR] [--set PREFIX]... [--select WHICH] [--budget SECS] [--exact-spec] [--stub]
 //! ```
+//!
+//! A test written only for earlier versions of the language (`XQ10` or
+//! `XQ30` in an `XQ31` run) runs in the newest of them it applies to;
+//! `--exact-spec` counts such tests as not applicable instead.
 //!
 //! Tests run on the Urdr query engine ([`UrdrProcessor`]); `--stub` uses
 //! the stub processor instead, which fails every applicable test.
@@ -22,7 +26,7 @@ use urdr_qt3_runner::{
     UrdrProcessor, qt3_dir, run_catalog, select, write_reports,
 };
 
-const USAGE: &str = "usage: urdr-qt3 [--spec XQ31|XP31|...] [--out DIR] [--suite DIR] [--set PREFIX]... [--select all|visible|holdout] [--budget SECS] [--stub]";
+const USAGE: &str = "usage: urdr-qt3 [--spec XQ31|XP31|...] [--out DIR] [--suite DIR] [--set PREFIX]... [--select all|visible|holdout] [--budget SECS] [--exact-spec] [--stub]";
 
 struct Args {
     spec: Spec,
@@ -31,6 +35,7 @@ struct Args {
     sets: Vec<String>,
     selection: Selection,
     budget: Duration,
+    exact_spec: bool,
     stub: bool,
 }
 
@@ -42,6 +47,7 @@ fn parse_args() -> Result<Args, String> {
         sets: Vec::new(),
         selection: Selection::All,
         budget: Duration::from_secs(15 * 60),
+        exact_spec: false,
         stub: false,
     };
     let mut it = std::env::args().skip(1);
@@ -62,6 +68,7 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|_| "--budget takes a number of seconds".to_owned())?;
                 args.budget = Duration::from_secs(secs);
             }
+            "--exact-spec" => args.exact_spec = true,
             "--stub" => args.stub = true,
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -111,6 +118,7 @@ fn run() -> ExitCode {
     let mut options = RunOptions::new(args.spec);
     options.set_prefixes = args.sets;
     options.budget = Some(args.budget);
+    options.older = !args.exact_spec;
     if args.selection != Selection::Holdout {
         options.report_slow = Some(Duration::from_secs(2));
     }
@@ -136,13 +144,14 @@ fn run() -> ExitCode {
     match write_reports(&args.out, &info, &results, detail) {
         Ok(t) => {
             println!(
-                "{} test cases: {} pass, {} fail, {} error, {} n/a ({:.1}% of applicable). Report: {}",
+                "{} test cases: {} pass, {} fail, {} error, {} n/a ({:.1}% of applicable; {} run in an earlier version). Report: {}",
                 t.total(),
                 t.pass,
                 t.fail,
                 t.error,
                 t.not_applicable,
                 t.pass_rate(),
+                t.older,
                 args.out.join("index.html").display()
             );
             ExitCode::SUCCESS
