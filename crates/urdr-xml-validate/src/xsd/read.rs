@@ -10,7 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use urdr_xdm::{
-    AtomicType, NodeHandle, NodeKind, QName, SchemaTypeId, TypeAnnotation, XS_NAMESPACE,
+    AtomicType, AtomicValue, NodeHandle, NodeKind, Payload, QName, SchemaTypeId, TreeId,
+    TypeAnnotation, XML_NAMESPACE, XS_NAMESPACE,
 };
 
 use super::components::{
@@ -40,12 +41,75 @@ fn unsupported(what: impl Into<String>) -> SchemaError {
 /// schema, naming the constraint broken; [`SchemaErrorKind::Unsupported`]
 /// for constructs this version does not read yet.
 pub fn load(documents: &[NodeHandle]) -> R<Schema> {
+    load_with(documents, &NoDocuments)
+}
+
+/// Finds the schema documents that `xs:include` and `xs:import` name. The
+/// crate opens no files and no URLs itself: the caller decides where
+/// schemas may come from (decision `schema-sources`).
+pub trait SchemaResolver {
+    /// The schema document (a document node) at `location`, a URI
+    /// reference written in the document whose base URI is `base`; for an
+    /// `xs:import` without `schemaLocation`, `location` is `None` and the
+    /// resolver may find a schema by `namespace`. `Ok(None)` when there is
+    /// no such document or it may not be read, which is not an error by
+    /// itself.
+    ///
+    /// # Errors
+    /// A message when the location names a resource that is not a
+    /// well-formed XML document; the schema is then invalid.
+    fn resolve(
+        &self,
+        base: Option<&str>,
+        location: Option<&str>,
+        namespace: Option<&str>,
+    ) -> Result<Option<NodeHandle>, String>;
+}
+
+/// A resolver that finds nothing: includes and imports add no documents.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoDocuments;
+
+impl SchemaResolver for NoDocuments {
+    fn resolve(
+        &self,
+        _: Option<&str>,
+        _: Option<&str>,
+        _: Option<&str>,
+    ) -> Result<Option<NodeHandle>, String> {
+        Ok(None)
+    }
+}
+
+/// [`load`], with the documents that `xs:include` and `xs:import` name
+/// found through `resolver`.
+///
+/// An include or import whose document the resolver does not find is not
+/// an error by itself, as the specification allows; references to
+/// components it would have declared are (`src-resolve`).
+///
+/// # Errors
+/// As [`load`].
+pub fn load_with(documents: &[NodeHandle], resolver: &dyn SchemaResolver) -> R<Schema> {
     let mut reader = Reader::default();
     reader.declare_xsi_attributes();
     for doc in documents {
-        reader.collect(doc)?;
+        reader.collect(doc, resolver, None)?;
     }
     reader.build()
+}
+
+/// What the reader knows about each schema document, for resolving the
+/// QNames it contains.
+#[derive(Debug)]
+struct DocInfo {
+    /// The namespace its components go into.
+    target: Arc<str>,
+    /// Whether it was included without a target namespace of its own, so
+    /// its unqualified references go to the including document's.
+    chameleon: bool,
+    /// The namespaces it imports.
+    imports: HashSet<Arc<str>>,
 }
 
 /// What a schema document says about the names it declares.
@@ -71,6 +135,8 @@ struct Reader {
     building: HashSet<Name>,
     /// Built-in list types, made on first use.
     lists: HashMap<AtomicType, TypeId>,
+    /// The schema documents read, by tree.
+    docs: HashMap<TreeId, DocInfo>,
 }
 
 fn is_xs(node: &NodeHandle, local: &str) -> bool {
@@ -214,20 +280,6 @@ fn qname(node: &NodeHandle, value: &str) -> R<Name> {
             ));
         }
     };
-    // A name in another namespace needs an xs:import of it (none is
-    // read yet), except the XSD and XSI namespaces.
-    let target = node
-        .root()
-        .children()
-        .find(|c| c.kind() == NodeKind::Element)
-        .and_then(|r| attr(&r, "targetNamespace"))
-        .unwrap_or_default();
-    if *name.0 != *target && &*name.0 != XS_NAMESPACE && &*name.0 != XSI_NAMESPACE {
-        return Err(invalid(
-            "src-resolve.4.2",
-            format!("'{value}' is in a namespace this document does not import"),
-        ));
-    }
     Ok(name)
 }
 
@@ -350,8 +402,104 @@ impl Reader {
         }
     }
 
+    /// The attributes of the XML namespace, as the schema document the
+    /// W3C publishes for it declares them, for an import of that namespace
+    /// whose document the resolver does not find.
+    fn declare_xml_attributes(&mut self) {
+        let lang: Name = (Arc::from(XML_NAMESPACE), Arc::from("lang"));
+        if self.schema.global_attributes.contains_key(&lang) || self.attributes.contains_key(&lang)
+        {
+            return;
+        }
+        let enumeration = |values: &[&str], ty: AtomicType| SimpleType {
+            variety: Variety::Atomic(ty),
+            facets: Box::new(Facets {
+                enumeration: Some(
+                    values
+                        .iter()
+                        .map(|v| {
+                            vec![
+                                AtomicValue::new(ty, Payload::String(Arc::from(*v)))
+                                    .unwrap_or_else(|_| AtomicValue::string(*v)),
+                            ]
+                        })
+                        .collect(),
+                ),
+                ..Facets::default()
+            }),
+            fixed: Vec::new(),
+            final_derivations: Vec::new(),
+            value_type: None,
+        };
+        let anonymous = |base: AtomicType| TypeInfo {
+            name: None,
+            base: TypeAnnotation::Atomic(base),
+            simple: true,
+        };
+        let empty = self.schema.add_type(
+            anonymous(AtomicType::String),
+            TypeKind::Simple(enumeration(&[""], AtomicType::String)),
+        );
+        let lang_type = self.schema.add_type(
+            TypeInfo {
+                name: None,
+                base: TypeAnnotation::AnySimpleType,
+                simple: true,
+            },
+            TypeKind::Simple(SimpleType {
+                variety: Variety::Union(vec![
+                    TypeRef::Builtin(AtomicType::Language),
+                    TypeRef::Defined(empty),
+                ]),
+                facets: Box::default(),
+                fixed: Vec::new(),
+                final_derivations: Vec::new(),
+                value_type: None,
+            }),
+        );
+        let space_type = self.schema.add_type(
+            anonymous(AtomicType::NcName),
+            TypeKind::Simple(enumeration(&["default", "preserve"], AtomicType::NcName)),
+        );
+        let attributes = [
+            ("lang", TypeRef::Defined(lang_type)),
+            ("space", TypeRef::Defined(space_type)),
+            ("base", TypeRef::Builtin(AtomicType::AnyUri)),
+            ("id", TypeRef::Builtin(AtomicType::Id)),
+        ];
+        for (local, type_def) in attributes {
+            let name: Name = (Arc::from(XML_NAMESPACE), Arc::from(local));
+            let id = AttributeId(self.schema.attributes.len());
+            self.schema.attributes.push(AttributeDecl {
+                name: name.clone(),
+                type_def,
+            });
+            self.schema.global_attributes.insert(name, id);
+        }
+    }
+
     /// First pass: registers a document's global components by name.
-    fn collect(&mut self, doc: &NodeHandle) -> R<()> {
+    fn collect(
+        &mut self,
+        doc: &NodeHandle,
+        resolver: &dyn SchemaResolver,
+        including: Option<Arc<str>>,
+    ) -> R<()> {
+        let tree = doc.tree().tree_id();
+        if let Some(seen) = self.docs.get(&tree) {
+            // Read already: an include or import cycle, or a document
+            // named twice. A document without a target namespace included
+            // into two namespaces would need reading twice.
+            if let Some(t) = &including
+                && seen.chameleon
+                && *seen.target != **t
+            {
+                return Err(unsupported(
+                    "a schema document included into two namespaces is not supported yet",
+                ));
+            }
+            return Ok(());
+        }
         let root = doc
             .children()
             .find(|c| c.kind() == NodeKind::Element)
@@ -374,8 +522,30 @@ impl Reader {
                 format!("'{v}' is not a valid @{name}"),
             )),
         };
+        let own = attr(&root, "targetNamespace");
+        let chameleon = own.is_none() && including.as_ref().is_some_and(|t| !t.is_empty());
+        let target: Arc<str> = match (own, &including) {
+            (Some(own), Some(t)) if *own != **t => {
+                return Err(invalid(
+                    "src-include.2.1",
+                    format!("an included document has the target namespace '{own}', not '{t}'"),
+                ));
+            }
+            (Some(own), _) => Arc::from(own.as_str()),
+            (None, Some(t)) => Arc::clone(t),
+            (None, None) => Arc::from(""),
+        };
+        self.docs.insert(
+            tree,
+            DocInfo {
+                target: Arc::clone(&target),
+                chameleon,
+                imports: HashSet::new(),
+            },
+        );
+        let base = doc.tree().base_uri(root.key());
         let ctx = DocContext {
-            target: Arc::from(attr(&root, "targetNamespace").unwrap_or_default().as_str()),
+            target,
             elements_qualified: form("elementFormDefault")?,
             attributes_qualified: form("attributeFormDefault")?,
             final_default: derivations(attr(&root, "finalDefault").as_deref()),
@@ -441,8 +611,72 @@ impl Reader {
                         ));
                     }
                 }
-                "include" | "import" | "redefine" | "override" | "group" | "attributeGroup"
-                | "notation" | "defaultOpenContent" => {
+                "include" => {
+                    let Some(location) = attr(&child, "schemaLocation") else {
+                        return Err(invalid(
+                            "s4s-att-must-appear",
+                            "xs:include needs @schemaLocation",
+                        ));
+                    };
+                    let location = collapse(&location);
+                    let found = resolver
+                        .resolve(base.as_deref(), Some(&location), Some(&ctx.target))
+                        .map_err(|e| {
+                            invalid(
+                                "src-include.1",
+                                format!("'{location}' is not a schema document: {e}"),
+                            )
+                        })?;
+                    if let Some(d) = found {
+                        self.collect(&d, resolver, Some(Arc::clone(&ctx.target)))?;
+                    }
+                }
+                "import" => {
+                    let namespace = attr(&child, "namespace");
+                    let ns: Arc<str> = Arc::from(namespace.as_deref().unwrap_or(""));
+                    if ns == ctx.target {
+                        return Err(invalid(
+                            "src-import.1.1",
+                            "a document cannot import its own target namespace",
+                        ));
+                    }
+                    if namespace.is_some() && ns.is_empty() {
+                        return Err(invalid(
+                            "src-import.1.1",
+                            "an imported namespace cannot be the empty string",
+                        ));
+                    }
+                    if let Some(info) = self.docs.get_mut(&tree) {
+                        info.imports.insert(Arc::clone(&ns));
+                    }
+                    let location = attr(&child, "schemaLocation").map(|l| collapse(&l));
+                    let found = resolver
+                        .resolve(base.as_deref(), location.as_deref(), namespace.as_deref())
+                        .map_err(|e| {
+                            invalid(
+                                "src-import.2",
+                                format!("the imported schema is not a schema document: {e}"),
+                            )
+                        })?;
+                    if found.is_none() && *ns == *XML_NAMESPACE {
+                        self.declare_xml_attributes();
+                    }
+                    if let Some(d) = found {
+                        let imported = d
+                            .children()
+                            .find(|c| c.kind() == NodeKind::Element)
+                            .map(|r| attr(&r, "targetNamespace").unwrap_or_default());
+                        if imported.as_deref().is_some_and(|t| *t != *ns) {
+                            return Err(invalid(
+                                "src-import.3.1",
+                                format!("the imported document's target namespace is not '{ns}'"),
+                            ));
+                        }
+                        self.collect(&d, resolver, None)?;
+                    }
+                }
+                "redefine" | "override" | "group" | "attributeGroup" | "notation"
+                | "defaultOpenContent" => {
                     return Err(unsupported(format!("xs:{kind} is not supported yet")));
                 }
                 other => {
@@ -490,9 +724,35 @@ impl Reader {
         Ok(self.schema)
     }
 
+    /// Resolves a QName in a schema document: against the element's
+    /// namespaces, then into the including document's namespace for a
+    /// chameleon include. A name in another namespace than the document's
+    /// target needs an `xs:import` of it, except the XSD and XSI
+    /// namespaces (`src-resolve.4.2`).
+    fn qname(&self, node: &NodeHandle, value: &str) -> R<Name> {
+        let mut name = qname(node, value)?;
+        let Some(doc) = self.docs.get(&node.tree().tree_id()) else {
+            return Ok(name);
+        };
+        if doc.chameleon && name.0.is_empty() {
+            name.0 = Arc::clone(&doc.target);
+        }
+        if *name.0 != *doc.target
+            && &*name.0 != XS_NAMESPACE
+            && &*name.0 != XSI_NAMESPACE
+            && !doc.imports.contains(&name.0)
+        {
+            return Err(invalid(
+                "src-resolve.4.2",
+                format!("'{value}' is in a namespace this document does not import"),
+            ));
+        }
+        Ok(name)
+    }
+
     /// The type a type-valued attribute names.
     fn resolve_type(&mut self, node: &NodeHandle, value: &str) -> R<TypeRef> {
-        let name = qname(node, value)?;
+        let name = self.qname(node, value)?;
         if let Some(t) = self.schema.global_types.get(&name) {
             return Ok(*t);
         }
@@ -972,7 +1232,7 @@ impl Reader {
                     "an element reference also has @name or @type",
                 ));
             }
-            let name = qname(node, &r)?;
+            let name = self.qname(node, &r)?;
             let id = self
                 .schema
                 .global_elements
@@ -1087,7 +1347,7 @@ impl Reader {
             }
         };
         let declaration = if let Some(r) = attr(node, "ref") {
-            let name = qname(node, &r)?;
+            let name = self.qname(node, &r)?;
             if !self.attributes.contains_key(&name)
                 && !self.schema.global_attributes.contains_key(&name)
             {

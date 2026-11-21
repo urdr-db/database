@@ -244,7 +244,7 @@ fn constructs_not_read_yet_are_reported_not_ignored() {
         format!(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">{body}</xs:schema>"#)
     };
     for body in [
-        r#"<xs:import namespace="urn:x"/>"#,
+        r#"<xs:redefine schemaLocation="x.xsd"/>"#,
         r#"<xs:simpleType name="s"><xs:restriction base="xs:int">
              <xs:assertion test="$value gt 0"/>
            </xs:restriction></xs:simpleType>"#,
@@ -438,4 +438,200 @@ fn simple_types_must_restrict_their_base() {
         error(&[final_list]),
         SchemaErrorKind::Invalid("st-props-correct.3")
     );
+}
+
+/// Schema documents by location, parsed on first use and kept, as a
+/// caller's resolver would.
+struct Documents {
+    texts: Vec<(&'static str, &'static str)>,
+    parsed: std::cell::RefCell<std::collections::HashMap<&'static str, urdr_xdm::NodeHandle>>,
+}
+
+impl Documents {
+    fn new(texts: Vec<(&'static str, &'static str)>) -> Self {
+        Self {
+            texts,
+            parsed: std::cell::RefCell::default(),
+        }
+    }
+
+    fn get(&self, location: &str) -> Option<urdr_xdm::NodeHandle> {
+        let (name, text) = self.texts.iter().find(|(n, _)| *n == location)?;
+        let mut parsed = self.parsed.borrow_mut();
+        Some(
+            parsed
+                .entry(name)
+                .or_insert_with(|| {
+                    parse_tree(text.as_bytes(), ParseOptions::default())
+                        .unwrap()
+                        .root_handle()
+                })
+                .clone(),
+        )
+    }
+
+    fn load(&self, first: &str) -> Result<Schema, SchemaError> {
+        xsd::load_with(&[self.get(first).unwrap()], self)
+    }
+}
+
+impl xsd::SchemaResolver for Documents {
+    fn resolve(
+        &self,
+        _base: Option<&str>,
+        location: Option<&str>,
+        _namespace: Option<&str>,
+    ) -> Result<Option<urdr_xdm::NodeHandle>, String> {
+        match location {
+            Some("broken.xsd") => Err("not well-formed".into()),
+            Some(l) => Ok(self.get(l)),
+            None => Ok(None),
+        }
+    }
+}
+
+#[test]
+fn includes_and_imports_bring_in_other_documents() {
+    let docs = Documents::new(vec![
+        (
+            "main.xsd",
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                 targetNamespace="urn:main" xmlns:m="urn:main" xmlns:o="urn:other">
+                 <xs:include schemaLocation="chameleon.xsd"/>
+                 <xs:include schemaLocation="main.xsd"/>
+                 <xs:import namespace="urn:other" schemaLocation="other.xsd"/>
+                 <xs:element name="root">
+                   <xs:complexType><xs:sequence>
+                     <xs:element ref="m:part"/>
+                     <xs:element ref="o:note"/>
+                   </xs:sequence></xs:complexType>
+                 </xs:element>
+               </xs:schema>"#,
+        ),
+        (
+            "chameleon.xsd",
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                 <xs:element name="part" type="code"/>
+                 <xs:simpleType name="code">
+                   <xs:restriction base="xs:token"><xs:maxLength value="4"/></xs:restriction>
+                 </xs:simpleType>
+               </xs:schema>"#,
+        ),
+        (
+            "other.xsd",
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                 targetNamespace="urn:other">
+                 <xs:import namespace="urn:main" schemaLocation="main.xsd"/>
+                 <xs:element name="note" type="xs:string"/>
+               </xs:schema>"#,
+        ),
+    ]);
+    let schema = docs.load("main.xsd").unwrap();
+    assert!(schema.element("urn:main", "root").is_some());
+    // A document without a target namespace takes the includer's, and so
+    // do the names it refers to.
+    let part = schema.element("urn:main", "part").unwrap();
+    let t = schema.element_decl(part).type_def;
+    assert_eq!(
+        schema.annotation(t).name().unwrap().namespace(),
+        Some("urn:main")
+    );
+    assert!(schema.type_named("urn:main", "code").is_some());
+    assert!(schema.element("urn:other", "note").is_some());
+
+    // Without the documents, references into them do not resolve.
+    let alone = xsd::load(&[docs.get("main.xsd").unwrap()]);
+    assert_eq!(
+        alone.unwrap_err().kind,
+        SchemaErrorKind::Invalid("src-resolve")
+    );
+}
+
+#[test]
+fn include_and_import_rules() {
+    let xs = |body: &'static str| -> &'static str { body };
+    let cases: [(Vec<(&'static str, &'static str)>, &str); 4] = [
+        (
+            vec![
+                (
+                    "a.xsd",
+                    xs(
+                        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:a">
+                         <xs:include schemaLocation="b.xsd"/></xs:schema>"#,
+                    ),
+                ),
+                (
+                    "b.xsd",
+                    xs(
+                        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:b"/>"#,
+                    ),
+                ),
+            ],
+            "src-include.2.1",
+        ),
+        (
+            vec![(
+                "a.xsd",
+                xs(
+                    r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:a">
+                     <xs:import namespace="urn:a"/></xs:schema>"#,
+                ),
+            )],
+            "src-import.1.1",
+        ),
+        (
+            vec![
+                (
+                    "a.xsd",
+                    xs(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                         <xs:import namespace="urn:x" schemaLocation="b.xsd"/></xs:schema>"#),
+                ),
+                (
+                    "b.xsd",
+                    xs(
+                        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:y"/>"#,
+                    ),
+                ),
+            ],
+            "src-import.3.1",
+        ),
+        (
+            vec![(
+                "a.xsd",
+                xs(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                     <xs:include schemaLocation="broken.xsd"/></xs:schema>"#),
+            )],
+            "src-include.1",
+        ),
+    ];
+    for (texts, constraint) in cases {
+        let docs = Documents::new(texts);
+        assert_eq!(
+            docs.load("a.xsd").unwrap_err().kind,
+            SchemaErrorKind::Invalid(constraint),
+            "{constraint}"
+        );
+    }
+    // The XML namespace's attributes are known without its document.
+    let docs = Documents::new(vec![(
+        "a.xsd",
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+             <xs:import namespace="http://www.w3.org/XML/1998/namespace"/>
+             <xs:element name="e"><xs:complexType>
+               <xs:attribute ref="xml:lang"/><xs:attribute ref="xml:space"/>
+             </xs:complexType></xs:element>
+           </xs:schema>"#,
+    )]);
+    let schema = docs.load("a.xsd").unwrap();
+    let ok = parse_tree(
+        br#"<e xml:lang="en" xml:space="preserve"/>"#,
+        ParseOptions::default(),
+    )
+    .unwrap()
+    .root_handle();
+    assert!(xsd::validate(&schema, &ok).is_ok());
+    let bad = parse_tree(br#"<e xml:space="keep"/>"#, ParseOptions::default())
+        .unwrap()
+        .root_handle();
+    assert!(xsd::validate(&schema, &bad).is_err());
 }

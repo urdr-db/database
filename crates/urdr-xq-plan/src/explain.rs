@@ -290,6 +290,12 @@ fn label(kind: &OpKind) -> String {
         OpKind::FunctionRef(crate::FunctionRef::Constructor(t)) => {
             format!("FunctionRef xs:{}#1", t.local_name())
         }
+        OpKind::FunctionRef(crate::FunctionRef::ListConstructor(t)) => {
+            format!(
+                "FunctionRef xs:{}#1",
+                crate::list_type_name(*t).unwrap_or_default()
+            )
+        }
         OpKind::InlineFunction(f) => format!("InlineFunction/{}", f.params.len()),
         OpKind::DynamicCall { args, .. } => format!("DynamicCall/{}", args.len()),
         OpKind::PartialApply { args, .. } => format!(
@@ -347,10 +353,12 @@ fn label(kind: &OpKind) -> String {
             target,
             castable,
             optional,
+            list,
             ..
         } => format!(
-            "{} {target}{}",
+            "{} {target}{}{}",
             if *castable { "Castable" } else { "Cast" },
+            if *list { "+" } else { "" },
             if *optional { "?" } else { "" }
         ),
         OpKind::CastNumeric {
