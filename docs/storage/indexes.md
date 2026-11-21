@@ -133,6 +133,24 @@ Like the path index, entries change in the same transaction as the
 document. Collections can turn the value index off with the existing
 `path_index` setting; the path index itself stays on.
 
+**Deferred for a bulk import** (decision `bulk-import`, the one exception
+to invariant 9). `Catalog::defer_value_index(collection)` marks the
+collection in the plain tree `catalog.values-deferred`. While the mark
+stands, `store_xml` writes no value entries for the collection's
+documents, removing a document leaves its old entries, and
+`CollectionInfo::has_value_index()` is false, so the engine answers the
+collection's value lookups from the path index and the documents, as for
+a collection with `path_index` off. Each document is still visible as
+soon as its transaction commits. `Catalog::build_value_indexes()` then
+rebuilds the entries of every marked collection from its documents,
+keeping the current entries of the other indexed collections and
+dropping those of documents that are gone, and clears the marks. The
+marks are cleared after the swap while transactions are still held off,
+so no document can be stored in between without entries, and the
+clearing is logged after the swap, so it is never durable without it.
+The mark is not transactional: an import's aborted transactions leave
+it, and so does a crash; `Catalog::open` builds what is still marked.
+
 **Rebuilding** (decision `bulk-import`). `ValueIndex::rebuild(memory)`
 starts building the whole index again and returns a `ValueRebuild`; no
 transaction can start until it ends. The caller reads each document from
@@ -171,8 +189,14 @@ checks the rebuild when the fold version is missing. `path_index.rs` then
 rebuilds the value index from half of the documents, keeping the entries
 of the others, and from all of them, sorting through run files, and checks
 it against the scan again. `catalog.rs` crashes at a random moment of the
-rebuild at open, twice per seed with injected faults, and checks that the next
-open finds the index current and complete. The sort's unit tests check
+build at open, twice per seed with injected faults, both for an index of an
+older version and for one a bulk import deferred and left with replaced
+documents, and checks that the next open finds the index current, used
+and complete. It also defers one of three collections, stores, replaces,
+deletes and aborts documents in it, checks that none of that writes value
+entries and that the build waits for a running transaction, then checks
+that the built index finds the documents a transaction would have
+indexed, with the other collections' entries kept. The sort's unit tests check
 key order from memory and from runs, the removal of runs an unfinished
 sort left, and the refusal of records over 64 KiB.
 

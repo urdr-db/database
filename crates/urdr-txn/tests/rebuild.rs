@@ -148,6 +148,11 @@ fn rebuild_replaces_one_tree_and_keeps_the_others() {
         }
         assert!(r.push(b"a", b"out of order").await.is_err());
         r.finish().await.unwrap();
+        // Transactions wait until the rebuild is dropped, and it finishes
+        // once.
+        assert!(matches!(db.begin().await, Err(TxnError::Busy(_))));
+        assert!(r.finish().await.is_err());
+        drop(r);
 
         assert_eq!(records(&db, "a").await, want);
         assert_eq!(records(&db, "b").await, b);

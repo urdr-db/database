@@ -39,7 +39,7 @@ These hold at all times. A change that would break one is out of scope for a wor
 
 ### Transactions
 8. Default isolation is snapshot isolation. Serializable (SSI) is opt-in per transaction.
-9. Indexes are updated in the same transaction as the data they index.
+9. Indexes are updated in the same transaction as the data they index. One exception: a bulk import may defer a collection's value index (decision `bulk-import`). A deferred index is never read for that collection, and is built in one step from the documents when the import ends or the database next opens.
 10. Readers never block writers and writers never block readers.
 
 ### Query languages

@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -10,7 +11,7 @@ use urdr_bufmgr::BufferConfig;
 use urdr_catalog::{Catalog, CatalogError, CollectionSettings, DocumentKind};
 use urdr_index::{KeyForm, NameTest, NodeTest, Step, StepAxis};
 use urdr_sim::{FaultConfig, Runner, Sim, SimFs};
-use urdr_txn::{Database, DbConfig, VTree, WallClock};
+use urdr_txn::{Database, DbConfig, Snapshot, TxnError, VTree, WallClock};
 use urdr_wal::WalConfig;
 use urdr_xdm::TreeSource;
 use urdr_xml_parse::{ParseOptions, parse_to_events};
@@ -584,24 +585,45 @@ fn value_lists_hold_many_nodes_with_one_value() {
     .unwrap();
 }
 
-/// Makes the value index look built by an older version: no entries and
-/// no recorded fold version.
-async fn make_stale(db: &Database<SimFs>, cat: &Catalog<SimFs>) {
-    let t = db.begin().await.unwrap();
-    cat.values().clear(&t).await.unwrap();
-    VTree::named(db, "idx.value.meta")
-        .await
-        .unwrap()
-        .delete(&t, b"fold-version")
-        .await
-        .unwrap();
-    t.commit().await.unwrap();
+/// A document of the crash tests: `v3` is the first `k` of 6 of the 40
+/// and the second of 8.
+fn crash_doc(n: usize) -> String {
+    format!("<r><k>v{}</k><k>v{}</k><e>{n}</e></r>", n % 7, n % 5)
+}
+
+/// Leaves the value index of collection `c` to be built at the next open.
+/// With `defer`, as a bulk import cut short does: deferred, with some
+/// documents replaced (new IDs, same content) and none of their entries
+/// written. Otherwise as built by an older version: no entries and no
+/// recorded fold version.
+async fn make_stale(db: &Database<SimFs>, cat: &Catalog<SimFs>, defer: bool) {
+    if defer {
+        assert!(cat.defer_value_index("c").await.unwrap());
+        for n in [3, 8, 10, 20, 38] {
+            let t = db.begin().await.unwrap();
+            cat.store_xml(&t, "c", &format!("d{n}"), crash_doc(n).as_bytes())
+                .await
+                .unwrap();
+            t.commit().await.unwrap();
+        }
+    } else {
+        let t = db.begin().await.unwrap();
+        cat.values().clear(&t).await.unwrap();
+        VTree::named(db, "idx.value.meta")
+            .await
+            .unwrap()
+            .delete(&t, b"fold-version")
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+    }
     db.checkpoint().await.unwrap();
 }
 
 /// Opens the database and its catalog after a crash; whether the value
-/// index is current and how many `k` elements it finds equal to `v3`.
-async fn reopen_and_count(fs: &SimFs) -> Result<(bool, usize), String> {
+/// index is current and used for `c`, and how many `k` elements it finds
+/// equal to `v3`. Then makes the index stale again.
+async fn reopen_and_count(fs: &SimFs, defer: bool) -> Result<(bool, usize), String> {
     let e = |e: &dyn std::fmt::Display| e.to_string();
     let db = Database::open(fs, Path::new(DIR), config())
         .await
@@ -610,7 +632,12 @@ async fn reopen_and_count(fs: &SimFs) -> Result<(bool, usize), String> {
         .await
         .map_err(|x| e(&x))?;
     let s = db.snapshot();
-    let current = cat.values().is_current(&s).await.map_err(|x| e(&x))?;
+    let current = cat.values().is_current(&s).await.map_err(|x| e(&x))?
+        && cat
+            .collection(&s, "c")
+            .await
+            .map_err(|x| e(&x))?
+            .is_some_and(|c| c.has_value_index());
     let k = [Step {
         axis: StepAxis::Descendant,
         kind: NodeTest::Element,
@@ -622,63 +649,209 @@ async fn reopen_and_count(fs: &SimFs) -> Result<(bool, usize), String> {
         .await
         .map_err(|x| e(&x))?;
     drop(s);
-    make_stale(&db, &cat).await;
+    make_stale(&db, &cat, defer).await;
     Ok((current, hits.len()))
 }
 
-/// A crash at any moment of the value index rebuild at open (decision
+/// A crash at any moment of a value index build at open (decision
 /// `bulk-import`), including its sort, checkpoint and swap, leaves an
-/// index that the next open finds complete or builds again.
-#[test]
-fn a_crash_while_the_value_index_is_rebuilt_loses_nothing() {
-    Runner::new("catalog-value-rebuild-crash")
-        .faults(FaultConfig::default())
-        .run(|sim| {
-            let fs = sim.fs();
-            let h = sim.handle();
-            h.block_on(async {
-                let (db, cat) = open(&fs, true).await;
-                let t = db.begin().await.unwrap();
-                cat.create_collection(&t, "c", CollectionSettings::default())
+/// index that the next open finds complete or builds again: the index of
+/// an older version (`defer` false) or one a bulk import deferred.
+fn crash_while_building_values(name: &str, defer: bool) {
+    Runner::new(name).faults(FaultConfig::default()).run(|sim| {
+        let fs = sim.fs();
+        let h = sim.handle();
+        h.block_on(async {
+            let (db, cat) = open(&fs, true).await;
+            let t = db.begin().await.unwrap();
+            cat.create_collection(&t, "c", CollectionSettings::default())
+                .await
+                .unwrap();
+            for n in 0..40 {
+                cat.store_xml(&t, "c", &format!("d{n}"), crash_doc(n).as_bytes())
                     .await
                     .unwrap();
-                for n in 0..40 {
-                    let xml = format!("<r><k>v{}</k><k>v{}</k><e>{n}</e></r>", n % 7, n % 5);
-                    cat.store_xml(&t, "c", &format!("d{n}"), xml.as_bytes())
-                        .await
-                        .unwrap();
-                }
-                t.commit().await.unwrap();
-                make_stale(&db, &cat).await;
-            })
-            .map_err(|e| e.to_string())?;
-            sim.crash();
-            for round in 0..2 {
-                // Each round opens the database, which rebuilds the stale
-                // index, and crashes at a random moment.
-                let fs2 = fs.clone();
-                let task = h.spawn(async move {
-                    let Ok(db) = Database::open(&fs2, Path::new(DIR), config()).await else {
-                        return;
-                    };
-                    let _ = Catalog::open(&db, Rc::new(TestClock::default())).await;
-                });
-                // About half the crashes land before the open is done.
-                let wait = h.random_below(10_000_000);
-                h.block_on(h.sleep(std::time::Duration::from_nanos(wait)))
-                    .map_err(|e| e.to_string())?;
-                drop(task);
-                sim.crash();
-                let (current, hits) = h
-                    .block_on(reopen_and_count(&fs))
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| format!("round {round}: {e}"))?;
-                // `v3` is the first `k` of 6 documents and the second of 8.
-                if !current || hits != 14 {
-                    return Err(format!("round {round}: current {current}, {hits} hits"));
-                }
-                sim.crash();
             }
-            Ok(())
-        });
+            t.commit().await.unwrap();
+            make_stale(&db, &cat, defer).await;
+        })
+        .map_err(|e| e.to_string())?;
+        sim.crash();
+        for round in 0..2 {
+            // Each round opens the database, which builds the stale
+            // index, and crashes at a random moment.
+            let fs2 = fs.clone();
+            let task = h.spawn(async move {
+                let Ok(db) = Database::open(&fs2, Path::new(DIR), config()).await else {
+                    return;
+                };
+                let _ = Catalog::open(&db, Rc::new(TestClock::default())).await;
+            });
+            // About half the crashes land before the open is done.
+            let wait = h.random_below(10_000_000);
+            h.block_on(h.sleep(std::time::Duration::from_nanos(wait)))
+                .map_err(|e| e.to_string())?;
+            drop(task);
+            sim.crash();
+            let (current, hits) = h
+                .block_on(reopen_and_count(&fs, defer))
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("round {round}: {e}"))?;
+            if !current || hits != 14 {
+                return Err(format!("round {round}: current {current}, {hits} hits"));
+            }
+            sim.crash();
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn a_crash_while_the_value_index_is_rebuilt_loses_nothing() {
+    crash_while_building_values("catalog-value-rebuild-crash", false);
+}
+
+#[test]
+fn a_bulk_import_cut_short_gets_its_value_index_at_open() {
+    crash_while_building_values("catalog-value-deferred-crash", true);
+}
+
+/// The value entries of documents equal to `value` on path `//k`, by
+/// document.
+async fn docs_with(cat: &Catalog<SimFs>, s: &Snapshot, value: &str) -> BTreeSet<u64> {
+    let k = [Step {
+        axis: StepAxis::Descendant,
+        kind: NodeTest::Element,
+        name: NameTest::local("k"),
+    }];
+    cat.values()
+        .find_eq(s, cat.paths(), &k, value, KeyForm::Exact, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|h| h.posting.doc)
+        .collect()
+}
+
+/// The IDs of documents `names` of `collection`.
+async fn ids(
+    cat: &Catalog<SimFs>,
+    s: &Snapshot,
+    collection: &str,
+    names: &[&str],
+) -> BTreeSet<u64> {
+    let mut out = BTreeSet::new();
+    for n in names {
+        out.insert(cat.document(s, collection, n).await.unwrap().unwrap().id);
+    }
+    out
+}
+
+/// A bulk import defers a collection's value index (decision
+/// `bulk-import`): documents stored, replaced and deleted meanwhile write
+/// no value entries, the collection reports it, and the build at the end
+/// gives the index a transaction would have, keeping the other
+/// collections' entries.
+#[test]
+fn a_deferred_value_index_is_skipped_until_it_is_built() {
+    let sim = Sim::new(14);
+    let fs = sim.fs();
+    let h = sim.handle();
+    h.block_on(async {
+        let (db, cat) = open(&fs, true).await;
+        let t = db.begin().await.unwrap();
+        for (c, path_index) in [("a", true), ("b", true), ("off", false)] {
+            let settings = CollectionSettings {
+                path_index,
+                ..CollectionSettings::default()
+            };
+            cat.create_collection(&t, c, settings).await.unwrap();
+            for d in ["d1", "d2", "d3"] {
+                cat.store_xml(&t, c, d, b"<r><k>x</k></r>").await.unwrap();
+            }
+        }
+        t.commit().await.unwrap();
+
+        assert!(cat.defer_value_index("b").await.unwrap());
+        assert!(!cat.defer_value_index("off").await.unwrap());
+        assert!(matches!(
+            cat.defer_value_index("none").await,
+            Err(CatalogError::NotFound(_))
+        ));
+        let s = db.snapshot();
+        let b = cat.collection(&s, "b").await.unwrap().unwrap();
+        assert!(b.values_deferred && !b.has_value_index());
+        let listed: Vec<bool> = cat
+            .collections(&s)
+            .await
+            .unwrap()
+            .iter()
+            .map(|c| c.has_value_index())
+            .collect();
+        assert_eq!(listed, [true, false, false]);
+        let old_b = ids(&cat, &s, "b", &["d1", "d2", "d3"]).await;
+        drop(s);
+
+        // Stored, replaced, deleted and aborted while deferred.
+        let t = db.begin().await.unwrap();
+        cat.store_xml(&t, "b", "d4", b"<r><k>x</k><k>y</k></r>")
+            .await
+            .unwrap();
+        cat.store_xml(&t, "b", "d1", b"<r><k>y</k></r>")
+            .await
+            .unwrap();
+        cat.delete_document(&t, "b", "d2").await.unwrap();
+        t.commit().await.unwrap();
+        let t = db.begin().await.unwrap();
+        cat.store_xml(&t, "b", "d5", b"<r><k>x</k></r>")
+            .await
+            .unwrap();
+        t.abort().await.unwrap();
+        // The index has no entries of the new documents and still those of
+        // the old ones.
+        let s = db.snapshot();
+        let a = ids(&cat, &s, "a", &["d1", "d2", "d3"]).await;
+        let x = docs_with(&cat, &s, "x").await;
+        assert_eq!(x, a.union(&old_b).copied().collect());
+        assert!(docs_with(&cat, &s, "y").await.is_empty());
+        drop(s);
+
+        // The build waits for running transactions.
+        let t = db.begin().await.unwrap();
+        assert!(matches!(
+            cat.build_value_indexes().await,
+            Err(CatalogError::Txn(TxnError::Busy(_)))
+        ));
+        t.abort().await.unwrap();
+        cat.build_value_indexes().await.unwrap();
+
+        let s = db.snapshot();
+        assert!(
+            cat.collection(&s, "b")
+                .await
+                .unwrap()
+                .unwrap()
+                .has_value_index()
+        );
+        let b_x = ids(&cat, &s, "b", &["d3", "d4"]).await;
+        assert_eq!(
+            docs_with(&cat, &s, "x").await,
+            a.union(&b_x).copied().collect()
+        );
+        let b_y = ids(&cat, &s, "b", &["d1", "d4"]).await;
+        assert_eq!(docs_with(&cat, &s, "y").await, b_y);
+        drop(s);
+        // Nothing left to build; changes are indexed in their transaction
+        // again.
+        cat.build_value_indexes().await.unwrap();
+        let t = db.begin().await.unwrap();
+        cat.store_xml(&t, "b", "d6", b"<r><k>y</k></r>")
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        let s = db.snapshot();
+        let b_y = ids(&cat, &s, "b", &["d1", "d4", "d6"]).await;
+        assert_eq!(docs_with(&cat, &s, "y").await, b_y);
+    })
+    .unwrap();
 }
