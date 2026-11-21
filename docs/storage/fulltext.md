@@ -63,6 +63,16 @@ batch holds later documents than the one before, the records still hold
 increasing documents, as packing leaves them. Documents stored later get
 records of their own again.
 
+The build uses several threads (decision `parallel-builds`). The
+database's thread reads each document and finds its units; helper
+threads read the units' text, cut it into words and group them by term;
+the database's thread then writes each document's unit and stats
+records and merges its terms into the kept postings, in ID order, 16
+documents after reading it, waiting for its helper if need be. It does
+so on one thread too, so the database sees the same reads and writes in
+the same order whatever the number of threads, and the index is the
+same.
+
 Searches read both trees for a term. Packing replaces a term's records
 in both trees by new shared records, in batches of terms per
 transaction. Removing a document deletes its own records; for a term

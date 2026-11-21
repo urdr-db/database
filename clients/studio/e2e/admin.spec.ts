@@ -1,6 +1,6 @@
-// The admin screens against a live server: users, roles and grants, and
-// backups and compaction, each through the UI, with the permission rules
-// of spec/protocol §4b and §4c (work package ST-06).
+// The admin screens against a live server: users, roles and grants,
+// backups and compaction, and indexes, each through the UI, with the
+// permission rules of spec/protocol §4a, §4b and §4c (work package ST-06).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Browser, type Page } from "@playwright/test";
@@ -93,7 +93,7 @@ test("manages users, roles and grants, which then apply", async ({ page, browser
   // user administration.
   const as = await loginAs(browser, "lena", "lena's password");
   await as.getByRole("button", { name: "Admin" }).click();
-  await expect(sections(as).getByRole("button")).toHaveText(["My account", "Backups"]);
+  await expect(sections(as).getByRole("button")).toHaveText(["My account", "Backups", "Indexes"]);
   const account = as.getByRole("region", { name: "My account" });
   await expect(account).toContainText("editors");
   await expect(account).toContainText("write on drafts");
@@ -181,4 +181,79 @@ test("backs up, compacts, restores and deletes backups", async ({ page, browser 
   await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "archive-restored" }).click();
   await page.getByRole("row", { name: /c Collection/ }).click();
   await expect(page.getByRole("row", { name: /a\.xml/ })).toBeVisible();
+});
+
+test("lists, creates and drops full-text indexes and defers and builds value indexes", async ({ page, browser }) => {
+  const setup = await admin();
+  await setup.createDatabase("lexicon");
+  for (const c of ["entries", "notes"]) await setup.createCollection("lexicon", c);
+  await setup.storeDocument("lexicon", "entries/a.xml", "<dict><entry><lemma>pes</lemma></entry></dict>");
+  await setup.createUser("ota", "ota's password");
+  await setup.grant({ user: "ota" }, { privilege: "write", database: "lexicon", collection: "entries" });
+  await setup.grant({ user: "ota" }, { privilege: "read", database: "lexicon" });
+  await setup.close();
+
+  await login(page);
+  await page.getByRole("button", { name: "Admin" }).click();
+  await sections(page).getByRole("button", { name: "Indexes" }).click();
+  await page.getByLabel("Database").selectOption("lexicon");
+  const table = page.getByRole("table");
+  await expect(table.getByRole("row")).toHaveCount(3);
+  await expect(table.getByRole("row", { name: /entries/ })).toContainText("On");
+
+  // A full-text index, declared through the dialog, is listed as declared.
+  await table.getByRole("row", { name: /entries/ }).click();
+  const detail = page.getByRole("region", { name: "Indexes of entries" });
+  await detail.getByRole("button", { name: "New full-text index" }).click();
+  await dialog(page).getByLabel("Name").fill("lemmas");
+  await dialog(page).getByLabel(/^Units/).fill("//entry, //lemma");
+  await dialog(page).getByLabel("Language of text without xml:lang").selectOption("cs");
+  await dialog(page).getByLabel(/^Skipped elements/).fill("note");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(page.getByText("Created full-text index lemmas on entries.")).toBeVisible();
+  const card = detail.getByRole("group", { name: "Full-text index lemmas" });
+  await expect(card).toContainText("//entry, //lemma");
+  await expect(card).toContainText("Czech");
+  await expect(card).toContainText("note");
+  await expect(table.getByRole("row", { name: /entries/ })).toContainText("lemmas");
+  // A bad definition is refused with the server's message.
+  await detail.getByRole("button", { name: "New full-text index" }).click();
+  await dialog(page).getByLabel("Name").fill("bad");
+  await dialog(page).getByLabel(/^Units/).fill("entry");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(dialog(page).getByRole("alert")).toContainText("INDX0001");
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+
+  // A writer of one collection may defer its value index, but neither
+  // build it (that needs manage on the database, §4a) nor declare or drop
+  // full-text indexes (manage on the collection).
+  const as = await loginAs(browser, "ota", "ota's password");
+  await as.getByRole("button", { name: "Admin" }).click();
+  await expect(sections(as).getByRole("button", { name: "Users" })).toHaveCount(0);
+  await sections(as).getByRole("button", { name: "Indexes" }).click();
+  await as.getByLabel("Database").selectOption("lexicon");
+  await as.getByRole("table").getByRole("row", { name: /notes/ }).click();
+  const notes = as.getByRole("region", { name: "Indexes of notes" });
+  await expect(notes.getByRole("button", { name: "Defer for an import" })).toHaveCount(0);
+  await as.getByRole("table").getByRole("row", { name: /entries/ }).click();
+  const entries = as.getByRole("region", { name: "Indexes of entries" });
+  await expect(entries.getByRole("button", { name: "New full-text index" })).toHaveCount(0);
+  await expect(entries.getByRole("button", { name: "Drop full-text index lemmas" })).toHaveCount(0);
+  await entries.getByRole("button", { name: "Defer for an import" }).click();
+  await dialog(as).getByRole("button", { name: "Defer" }).click();
+  await expect(as.getByRole("table").getByRole("row", { name: /entries/ })).toContainText("Deferred");
+  await expect(entries.getByRole("button", { name: "Build now" })).toHaveCount(0);
+  await as.context().close();
+
+  // The administrator builds it and drops the full-text index.
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(table.getByRole("row", { name: /entries/ })).toContainText("Deferred");
+  await detail.getByRole("button", { name: "Build now" }).click();
+  await dialog(page).getByRole("button", { name: "Build" }).click();
+  await expect(page.getByText("Built the deferred value indexes of lexicon.")).toBeVisible();
+  await expect(table.getByRole("row", { name: /entries/ })).not.toContainText("Deferred");
+  await detail.getByRole("button", { name: "Drop full-text index lemmas" }).click();
+  await dialog(page).getByRole("button", { name: "Drop" }).click();
+  await expect(detail.getByRole("group", { name: "Full-text index lemmas" })).toHaveCount(0);
+  await expect(detail).toContainText("None. ft:search reads the documents directly.");
 });
