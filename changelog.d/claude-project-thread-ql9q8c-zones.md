@@ -1,0 +1,2 @@
+- `urdr-xq-functions`: the `$place` argument of `fn:format-dateTime`, `fn:format-date` and `fn:format-time` names timezones for a country code and moves a value to the local time of an IANA timezone, from a short built-in table of zones (P1-05).
+- `urdr-xq-plan`: a library module given as the query raises `XPST0003` instead of `urdr:NIMP0001` (P1-05).

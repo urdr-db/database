@@ -33,6 +33,7 @@ mod picture;
 mod sequences;
 mod serialize;
 mod strings;
+mod time_zones;
 mod tree;
 mod uri;
 

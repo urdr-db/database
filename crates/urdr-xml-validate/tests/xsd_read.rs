@@ -1174,3 +1174,86 @@ fn restrictions_are_checked_by_what_they_allow() {
         invalid
     );
 }
+
+#[test]
+fn identity_constraints_are_read() {
+    let xs = |body: &str| {
+        format!(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:t" xmlns:t="urn:t" elementFormDefault="qualified">{body}</xs:schema>"#
+        )
+    };
+    let schema = load(&[&xs(r###"
+        <xs:element name="root">
+          <xs:complexType><xs:sequence><xs:element name="a" maxOccurs="unbounded"/></xs:sequence></xs:complexType>
+          <xs:key name="k">
+            <xs:selector xpath=".//t:a | t:b" />
+            <xs:field xpath="@id"/>
+            <xs:field xpath="child::t:c/attribute::x"/>
+          </xs:key>
+          <xs:keyref name="r" refer="t:k">
+            <xs:selector xpath="t:*"/>
+            <xs:field xpath="ref" xpathDefaultNamespace="##targetNamespace"/>
+            <xs:field xpath="."/>
+          </xs:keyref>
+        </xs:element>"###)])
+    .unwrap();
+    let root = schema.element_decl(schema.element("urn:t", "root").unwrap());
+    let [k, r] = root.identity_constraints[..] else {
+        panic!("two constraints expected")
+    };
+    let k = schema.identity_constraint(k);
+    assert_eq!(k.category, xsd::Category::Key);
+    assert_eq!(k.selector.len(), 2);
+    assert!(k.selector[0].descendants);
+    assert_eq!(k.fields.len(), 2);
+    assert_eq!(
+        k.fields[1][0].attribute,
+        Some(xsd::NameTest::Name(("".into(), "x".into())))
+    );
+    let r = schema.identity_constraint(r);
+    assert!(matches!(r.category, xsd::Category::KeyRef(_)));
+    // An unprefixed element name is in the xpathDefaultNamespace.
+    assert_eq!(
+        r.fields[0][0].steps,
+        [xsd::Step::Child(xsd::NameTest::Name((
+            "urn:t".into(),
+            "ref".into()
+        )))]
+    );
+
+    let cases = [
+        (
+            r#"<xs:element name="e"><xs:unique name="u"><xs:selector xpath="@a"/><xs:field xpath="."/></xs:unique></xs:element>"#,
+            "c-selector-xpath",
+        ),
+        (
+            r#"<xs:element name="e"><xs:unique name="u"><xs:selector xpath="a"/><xs:field xpath="../b"/></xs:unique></xs:element>"#,
+            "c-fields-xpaths",
+        ),
+        (
+            r#"<xs:element name="e"><xs:keyref name="r" refer="t:none"><xs:selector xpath="a"/><xs:field xpath="."/></xs:keyref></xs:element>"#,
+            "src-resolve",
+        ),
+        (
+            r#"<xs:element name="e">
+                 <xs:key name="k"><xs:selector xpath="a"/><xs:field xpath="."/><xs:field xpath="@b"/></xs:key>
+                 <xs:keyref name="r" refer="t:k"><xs:selector xpath="a"/><xs:field xpath="."/></xs:keyref>
+               </xs:element>"#,
+            "c-props-correct.2",
+        ),
+        (
+            r#"<xs:element name="e">
+                 <xs:unique name="u"><xs:selector xpath="a"/><xs:field xpath="."/></xs:unique>
+                 <xs:unique name="u"><xs:selector xpath="b"/><xs:field xpath="."/></xs:unique>
+               </xs:element>"#,
+            "sch-props-correct.2",
+        ),
+    ];
+    for (body, constraint) in cases {
+        assert_eq!(
+            load(&[&xs(body)]).unwrap_err().kind,
+            SchemaErrorKind::Invalid(constraint),
+            "{body}"
+        );
+    }
+}

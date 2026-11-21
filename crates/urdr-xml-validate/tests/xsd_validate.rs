@@ -609,3 +609,102 @@ fn derived_complex_types_validate_their_whole_content() {
     assert!(check(r#"<small currency="EUR">9.5</small>"#));
     assert!(!check(r#"<small>11</small>"#));
 }
+
+#[test]
+fn identity_constraints_check_keys_and_references() {
+    let schema = schema(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+             <xs:element name="library">
+               <xs:complexType>
+                 <xs:sequence>
+                   <xs:element name="book" minOccurs="0" maxOccurs="unbounded">
+                     <xs:complexType>
+                       <xs:sequence><xs:element name="isbn" type="xs:integer" minOccurs="0"/></xs:sequence>
+                       <xs:attribute name="shelf" type="xs:string" default="main"/>
+                     </xs:complexType>
+                   </xs:element>
+                   <xs:element name="loan" minOccurs="0" maxOccurs="unbounded">
+                     <xs:complexType><xs:attribute name="book" type="xs:decimal"/></xs:complexType>
+                   </xs:element>
+                 </xs:sequence>
+               </xs:complexType>
+               <xs:key name="isbn">
+                 <xs:selector xpath="book"/>
+                 <xs:field xpath="isbn"/>
+                 <xs:field xpath="@shelf"/>
+               </xs:key>
+               <xs:unique name="loaned">
+                 <xs:selector xpath="loan"/>
+                 <xs:field xpath="@book"/>
+               </xs:unique>
+             </xs:element>
+           </xs:schema>"#,
+    );
+    let kinds =
+        |body: &str| match xsd::validate(&schema, &doc(&format!("<library>{body}</library>"))) {
+            Ok(_) => Vec::new(),
+            Err(e) => e.into_iter().map(|e| e.kind).collect(),
+        };
+    // Values compare in their value space; a defaulted attribute counts.
+    assert_eq!(
+        kinds("<book><isbn>1</isbn></book><book><isbn>2</isbn></book>"),
+        []
+    );
+    assert_eq!(
+        kinds("<book><isbn>1</isbn></book><book><isbn>01</isbn></book>"),
+        [ValidationErrorKind::Invalid(
+            "cvc-identity-constraint.4.2.2"
+        )]
+    );
+    assert_eq!(
+        kinds(r#"<book><isbn>1</isbn></book><book shelf="other"><isbn>1</isbn></book>"#),
+        []
+    );
+    assert_eq!(
+        kinds("<book/>"),
+        [ValidationErrorKind::Invalid(
+            "cvc-identity-constraint.4.2.1"
+        )]
+    );
+    // A unique constraint ignores elements without the field.
+    assert_eq!(kinds(r#"<loan book="1.0"/><loan/><loan/>"#), []);
+    assert_eq!(
+        kinds(r#"<loan book="1.0"/><loan book="1"/>"#),
+        [ValidationErrorKind::Invalid("cvc-identity-constraint.4.1")]
+    );
+
+    let refs = schema_with_keyref();
+    let check = |body: &str| xsd::validate(&refs, &doc(&format!("<r>{body}</r>"))).is_ok();
+    // A keyref finds the keys of elements below it, of the constraint it
+    // refers to only.
+    assert!(check(
+        r#"<group><k id="b"/></group><ref to="b"/><group><k id="c"/></group>"#
+    ));
+    assert!(!check(r#"<k id="a"/><ref to="a"/>"#));
+    // A key-sequence two elements below have does not count.
+    assert!(!check(
+        r#"<group><k id="b"/></group><group><k id="b"/></group><ref to="b"/>"#
+    ));
+}
+
+fn schema_with_keyref() -> Schema {
+    schema(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+             <xs:complexType name="k"><xs:attribute name="id" type="xs:string"/></xs:complexType>
+             <xs:element name="r">
+               <xs:complexType>
+                 <xs:choice maxOccurs="unbounded">
+                   <xs:element name="k" type="k"/>
+                   <xs:element name="ref"><xs:complexType><xs:attribute name="to" type="xs:string"/></xs:complexType></xs:element>
+                   <xs:element name="group">
+                     <xs:complexType><xs:sequence><xs:element name="k" type="k"/></xs:sequence></xs:complexType>
+                     <xs:key name="inner"><xs:selector xpath="k"/><xs:field xpath="@id"/></xs:key>
+                   </xs:element>
+                 </xs:choice>
+               </xs:complexType>
+               <xs:unique name="ids"><xs:selector xpath="k"/><xs:field xpath="@id"/></xs:unique>
+               <xs:keyref name="refs" refer="inner"><xs:selector xpath="ref"/><xs:field xpath="@to"/></xs:keyref>
+             </xs:element>
+           </xs:schema>"#,
+    )
+}

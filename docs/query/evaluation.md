@@ -823,6 +823,10 @@ is not kept apart from the main module's yet. Its decimal formats, its
 namespaces for names resolved at run time, and its base URI are (see
 `StaticScope` above).
 
+A library module given as the query itself cannot run: lowering raises
+`XPST0003`, since a query needs a main module and the specification names
+no other code for this.
+
 The host decides where libraries come from through the `ModuleResolver`
 it passes to the analyzer. The engine passes none yet, so `import module`
 works in the QT3 runner and in tests, not over the protocol.
