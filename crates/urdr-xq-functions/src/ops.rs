@@ -218,6 +218,33 @@ pub(crate) fn decimal_div(a: &Decimal, b: &Decimal) -> XdmResult<Decimal> {
     Ok(Decimal::new(Integer::from_bigint(num / den), scale))
 }
 
+/// `a / b` as a decimal for `div`: like [`decimal_div`], but an inexact
+/// quotient is rounded half to even at its last digit rather than
+/// truncated, so that rounding it again to fewer digits gives the right
+/// answer (F&O 3.1, section 4.2: implementations may round or truncate).
+fn decimal_div_rounded(a: &Decimal, b: &Decimal) -> XdmResult<Decimal> {
+    use num_traits::Signed;
+    if b.signum() == 0 {
+        return Err(div_by_zero());
+    }
+    let scale = a.scale().max(b.scale()) + DIVISION_DIGITS;
+    let num = a.mantissa().to_bigint() * pow10(b.scale() + scale);
+    let den = b.mantissa().to_bigint() * pow10(a.scale());
+    let (mut q, r) = (&num / &den, &num % &den);
+    let twice = r.abs() * 2u8;
+    let den_abs = den.abs();
+    let up = twice > den_abs || (twice == den_abs && (&q % 2u8) != BigInt::from(0u8));
+    if up {
+        // Away from zero, in the quotient's direction.
+        if (num.sign() == num_bigint::Sign::Minus) != (den.sign() == num_bigint::Sign::Minus) {
+            q -= 1u8;
+        } else {
+            q += 1u8;
+        }
+    }
+    Ok(Decimal::new(Integer::from_bigint(q), scale))
+}
+
 fn pow10(n: u32) -> BigInt {
     num_traits::pow(BigInt::from(10u8), n as usize)
 }
@@ -232,7 +259,7 @@ fn decimal_op(op: ArithOp, a: &Decimal, b: &Decimal) -> XdmResult<AtomicValue> {
         ArithOp::Add => AtomicValue::decimal(a.add(b)),
         ArithOp::Sub => AtomicValue::decimal(a.sub(b)),
         ArithOp::Mul => AtomicValue::decimal(a.mul(b)),
-        ArithOp::Div => AtomicValue::decimal(decimal_div(a, b)?),
+        ArithOp::Div => AtomicValue::decimal(decimal_div_rounded(a, b)?),
         ArithOp::IDiv => AtomicValue::integer(truncate(&decimal_div(a, b)?)),
         ArithOp::Mod => {
             let q = Decimal::from(truncate(&decimal_div(a, b)?));

@@ -445,7 +445,10 @@ itself knows no prefixes.
 Arithmetic follows Functions and Operators 3.1 and lives in
 `urdr-xq-functions` (`ops`), which the evaluator calls. Integers have no
 size limit. A decimal division that does not end, such as `1 div 3`, keeps
-18 more digits than its operands (`0.333333333333333333`).
+18 more digits than its operands (`0.333333333333333333`), and its last
+digit is rounded half to even (`2 div 3` is `0.666666666666666667`), so
+rounding the result again to fewer digits gives the right answer. `idiv`
+and `mod` divide exactly.
 
 ### Function calls (P1-05)
 
