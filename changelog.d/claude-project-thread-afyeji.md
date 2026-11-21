@@ -1,0 +1,1 @@
+- CI: start a release from the Actions tab: run **Release** on `main` with `release` set to `image` or `full` and a version, and it tags the tested commit (`image-vVERSION` or `vVERSION`) once every check has passed, then publishes (`docs/releasing.md`).
