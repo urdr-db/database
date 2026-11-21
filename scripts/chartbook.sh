@@ -228,8 +228,10 @@ qt3() {
 
 # One line per database on each chart: load time, size ratio and the p99
 # of each lookup. A database that cannot answer a lookup sends no point.
+# MySQL, a different kind of database, is labelled as a relational
+# reference (decision mysql-baseline).
 compare() {
-  local results="$1" size n i name m j id title p99 load ratio
+  local results="$1" size n i name label m j id title p99 load ratio
   if ! jq -e '.corpus_bytes > 0 and (.servers | length > 0)' "$results" >/dev/null 2>&1; then
     warn "no comparison results in $results"
     return 0
@@ -238,19 +240,20 @@ compare() {
   n="$(jq '.servers | length' "$results")"
   for ((i = 0; i < n; i++)); do
     name="$(jq -r ".servers[$i].name" "$results")"
+    label="$(jq -r ".servers[$i] | if .kind == \"relational\" then \"\(.name) (relational reference)\" else .name end" "$results")"
     load="$(jq ".servers[$i].load_seconds * 10 | round / 10" "$results")"
     chart compare-load-time "Bulk load next to BaseX and eXist-db, $size (lower is better)" s \
-      "$name" "$name" s "$load"
+      "$name" "$label" s "$load"
     ratio="$(jq ".servers[$i].size_ratio | if . == null then null else . * 100 | round / 100 end" "$results")"
     chart compare-size-ratio "Size on disk ÷ XML size next to BaseX and eXist-db, $size (target 3×)" "× XML" \
-      "$name" "$name" "× XML" "$ratio"
+      "$name" "$label" "× XML" "$ratio"
     m="$(jq ".servers[$i].queries | length" "$results")"
     for ((j = 0; j < m; j++)); do
       id="$(jq -r ".servers[$i].queries[$j].id" "$results")"
       title="$(jq -r ".servers[$i].queries[$j].name" "$results")"
       p99="$(jq ".servers[$i].queries[$j] | if .supported and .p99_ms != null then .p99_ms * 1000 | round / 1000 else null end" "$results")"
       chart "compare-$id-p99" "p99 latency, $title, $size (lower is better)" ms \
-        "$name" "$name" p99 "$p99"
+        "$name" "$label" p99 "$p99"
     done
   done
 }

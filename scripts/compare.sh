@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Starts Urdr, BaseX and eXist-db side by side and runs urdr-compare on
-# them: load time, size on disk and lookup latency on the same generated
-# dictionary. See docs/testing/comparison.md.
+# Starts Urdr, BaseX and eXist-db side by side, with MySQL as a relational
+# reference, and runs urdr-compare on them: load time, size on disk and
+# lookup latency on the same generated dictionary. See
+# docs/testing/comparison.md.
 #
 #   scripts/compare.sh <size> <work-dir> [--out results.json] [--samples N]
 #
-# Needs Java 17 or later (BaseX), Docker (eXist-db), curl, and a release
+# Needs Java 17 or later (BaseX), Docker (eXist-db, MySQL), curl, and a release
 # build of urdr and urdr-compare:
 #
 #   cargo build --release -p urdr-server --bin urdr -p urdr-compare
@@ -13,7 +14,8 @@
 # Every server gets a fresh data folder under <work-dir>/servers, which is
 # removed first. The generated corpus is kept in <work-dir> and reused.
 # Each Java server is capped at about 1.5 GB of heap, so the three fit on a
-# shared CI runner together. The servers are stopped at the end.
+# shared CI runner together; MySQL gets a 2 GB container with a 1 GB
+# buffer pool. The servers are stopped at the end.
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
@@ -27,6 +29,9 @@ shift 2
 BASEX_VERSION=13.0
 EXIST_VERSION=6.4.1
 EXIST_CONTAINER=urdr-compare-exist
+MYSQL_VERSION=8.4
+MYSQL_CONTAINER=urdr-compare-mysql
+MYSQL_PORT=3306
 URDR_PORT=7878
 BASEX_PORT=1984
 EXIST_PORT=8080
@@ -49,12 +54,14 @@ cleanup() {
     kill "$pid" 2>/dev/null || true
   done
   docker stop "$EXIST_CONTAINER" >/dev/null 2>&1 || true
+  docker stop "$MYSQL_CONTAINER" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
 # One random password for all three servers, never written to a log.
 password="$(head -c 18 /dev/urandom | base64 | tr -d '/+=')"
-export URDR_PASSWORD="$password" BASEX_PASSWORD="$password" EXIST_PASSWORD="$password"
+export URDR_PASSWORD="$password" BASEX_PASSWORD="$password" EXIST_PASSWORD="$password" \
+  MYSQL_PASSWORD="$password"
 
 rm -rf "$servers"
 mkdir -p "$servers/basex" "$servers/exist"
@@ -92,12 +99,23 @@ docker rm -f "$EXIST_CONTAINER" >/dev/null 2>&1 || true
 docker run -d --rm --name "$EXIST_CONTAINER" --memory 2g -p "$EXIST_PORT:8080" \
   -v "$servers/exist:/exist/data" "existdb/existdb:$EXIST_VERSION" >/dev/null
 
+# MySQL in Docker, as a relational reference (decision mysql-baseline):
+# 2 GB of memory with a 1 GB buffer pool, LOAD DATA LOCAL allowed, and no
+# binary log, which only replication needs. The redo log stays on, so its
+# writes are durable like the others'.
+docker rm -f "$MYSQL_CONTAINER" >/dev/null 2>&1 || true
+docker run -d --rm --name "$MYSQL_CONTAINER" --memory 2g -p "$MYSQL_PORT:3306" \
+  -e MYSQL_ROOT_PASSWORD="$password" -e MYSQL_ROOT_HOST=% \
+  "mysql:$MYSQL_VERSION" --innodb-buffer-pool-size=1G --local-infile=1 \
+  --disable-log-bin >/dev/null
+
 echo "waiting for the servers..."
 ready=0
 for _ in $(seq 1 90); do
   if curl --noproxy '*' -fs -o /dev/null -u admin: "http://localhost:$EXIST_PORT/exist/rest/db" &&
     (exec 3<>"/dev/tcp/127.0.0.1/$BASEX_PORT") 2>/dev/null &&
-    (exec 3<>"/dev/tcp/127.0.0.1/$URDR_PORT") 2>/dev/null; then
+    (exec 3<>"/dev/tcp/127.0.0.1/$URDR_PORT") 2>/dev/null &&
+    docker exec "$MYSQL_CONTAINER" mysql -uroot -p"$password" -h127.0.0.1 -e 'SELECT 1' >/dev/null 2>&1; then
     ready=1
     break
   fi
@@ -118,5 +136,6 @@ status=0
   --urdr "localhost:$URDR_PORT" --urdr-ca "$servers/urdr/tls/server.crt" --urdr-data "$servers/urdr" \
   --basex "localhost:$BASEX_PORT" --basex-data "$servers/basex" \
   --exist "http://localhost:$EXIST_PORT" --exist-data "$servers/exist" \
+  --mysql "127.0.0.1:$MYSQL_PORT" \
   "$@" || status=$?
 exit "$status"

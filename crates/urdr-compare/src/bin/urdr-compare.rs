@@ -7,11 +7,14 @@
 //!     [--urdr host:port --urdr-ca server.crt --urdr-data DIR]
 //!     [--basex host:port --basex-data DIR]
 //!     [--exist http://host:port --exist-data DIR]
+//!     [--mysql host:port [--mysql-user USER]]
 //! ```
 //!
 //! Passwords come from `URDR_PASSWORD`, `BASEX_PASSWORD` and
 //! `EXIST_PASSWORD` (empty if unset); every server is logged in to as
-//! `admin`. The `--*-data` folders are the servers' data folders, read only
+//! `admin`. MySQL, the relational reference, is logged in to as
+//! `--mysql-user` (`root` by default) with `MYSQL_PASSWORD`; its size is
+//! the size of its tablespace files as the server reports it. The `--*-data` folders are the servers' data folders, read only
 //! to measure their size: for Urdr its data directory, for BaseX its
 //! `DBPATH`, for eXist-db its `data` folder (mounted from the container).
 //! eXist-db's size is the growth of that folder during the load, so start
@@ -27,6 +30,7 @@ use serde_json::json;
 use urdr_bench::{Corpus, corpus_dir};
 use urdr_compare::basex::BaseX;
 use urdr_compare::exist::Exist;
+use urdr_compare::mysql::MySql;
 use urdr_compare::stats::percentile_ms;
 use urdr_compare::urdr::Urdr;
 use urdr_compare::workload::{corpus_files, pick};
@@ -34,7 +38,7 @@ use urdr_compare::{Database, Error, Kind, Lookup, dir_size};
 
 const USAGE: &str = "usage: urdr-compare <size> <work-dir> [--out results.json] [--samples N] \
 [--urdr host:port --urdr-ca server.crt --urdr-data DIR] [--basex host:port --basex-data DIR] \
-[--exist http://host:port --exist-data DIR]";
+[--exist http://host:port --exist-data DIR] [--mysql host:port [--mysql-user USER]]";
 
 /// The database every server stores the corpus in.
 const DATABASE: &str = "dict";
@@ -53,6 +57,8 @@ struct Args {
     basex_data: Option<PathBuf>,
     exist: Option<String>,
     exist_data: Option<PathBuf>,
+    mysql: Option<String>,
+    mysql_user: Option<String>,
 }
 
 fn parse_size(s: &str) -> Option<u64> {
@@ -87,10 +93,12 @@ fn args() -> Result<Args, String> {
             "--basex-data" => a.basex_data = Some(v.into()),
             "--exist" => a.exist = Some(v),
             "--exist-data" => a.exist_data = Some(v.into()),
+            "--mysql" => a.mysql = Some(v),
+            "--mysql-user" => a.mysql_user = Some(v),
             _ => return Err(USAGE.into()),
         }
     }
-    if a.urdr.is_none() && a.basex.is_none() && a.exist.is_none() {
+    if a.urdr.is_none() && a.basex.is_none() && a.exist.is_none() && a.mysql.is_none() {
         return Err(format!("name at least one server\n{USAGE}"));
     }
     Ok(a)
@@ -121,7 +129,9 @@ struct KindResult {
 #[derive(Debug, Default)]
 struct ServerResult {
     name: &'static str,
+    relational: bool,
     load: Duration,
+    load_parts: Vec<(&'static str, Duration)>,
     bytes: Option<u64>,
     kinds: BTreeMap<Kind, KindResult>,
 }
@@ -140,7 +150,9 @@ fn measure(server: &mut Server, corpus: &Path, lookups: &[Lookup]) -> Result<Ser
     eprintln!("{name}: loaded in {:.1} s", load.as_secs_f64());
     let mut out = ServerResult {
         name,
+        relational: server.db.relational(),
         load,
+        load_parts: server.db.load_parts(),
         ..ServerResult::default()
     };
     for kind in Kind::ALL {
@@ -208,14 +220,17 @@ fn measure(server: &mut Server, corpus: &Path, lookups: &[Lookup]) -> Result<Ser
         );
         out.kinds.insert(kind, r);
     }
-    out.bytes = server.data.as_deref().map(|d| {
-        let after = dir_size(d);
-        if server.growth {
-            after.saturating_sub(before)
-        } else {
-            after
+    out.bytes = match server.data.as_deref() {
+        Some(d) => {
+            let after = dir_size(d);
+            Some(if server.growth {
+                after.saturating_sub(before)
+            } else {
+                after
+            })
         }
-    });
+        None => server.db.size_bytes().transpose()?,
+    };
     Ok(out)
 }
 
@@ -310,6 +325,22 @@ fn run(a: &Args) -> Result<bool, String> {
         });
     }
 
+    if let Some(addr) = &a.mysql {
+        let db = MySql::connect(
+            addr,
+            a.mysql_user.as_deref().unwrap_or("root"),
+            &env("MYSQL_PASSWORD"),
+            DATABASE,
+            &a.work,
+        )
+        .map_err(|e| e.0)?;
+        servers.push(Server {
+            db: Box::new(db),
+            data: None,
+            growth: false,
+        });
+    }
+
     let mut results = Vec::new();
     for s in &mut servers {
         results.push(measure(s, &corpus, &lookups).map_err(|e| format!("{}: {e}", s.db.name()))?);
@@ -319,7 +350,11 @@ fn run(a: &Args) -> Result<bool, String> {
     println!();
     print!("| Dictionary {:.0} MB |", corpus_bytes as f64 / 1e6);
     for r in &results {
-        print!(" {} |", r.name);
+        if r.relational {
+            print!(" {} (relational reference) |", r.name);
+        } else {
+            print!(" {} |", r.name);
+        }
     }
     println!();
     println!("|---{}", "|---".repeat(results.len()) + "|");
@@ -341,6 +376,7 @@ fn run(a: &Args) -> Result<bool, String> {
         for r in &results {
             match r.kinds.get(&kind) {
                 Some(k) if k.supported => print!(" {:.2} |", percentile_ms(&k.samples, 0.99)),
+                _ if r.relational => print!(" not compared |"),
                 _ => print!(" not supported yet |"),
             }
         }
@@ -381,7 +417,12 @@ fn run(a: &Args) -> Result<bool, String> {
             "samples": a.samples,
             "servers": results.iter().map(|r| json!({
                 "name": r.name,
+                "kind": if r.relational { "relational" } else { "xml" },
                 "load_seconds": r.load.as_secs_f64(),
+                "load_parts": r.load_parts.iter().map(|(part, d)| json!({
+                    "name": part,
+                    "seconds": d.as_secs_f64(),
+                })).collect::<Vec<_>>(),
                 "database_bytes": r.bytes,
                 "size_ratio": r.bytes.map(|b| b as f64 / corpus_bytes as f64),
                 "queries": Kind::ALL.iter().map(|kind| {

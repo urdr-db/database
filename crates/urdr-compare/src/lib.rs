@@ -1,4 +1,5 @@
-//! Speed and size comparison of Urdr with eXist-db and BaseX.
+//! Speed and size comparison of Urdr with eXist-db and BaseX, with MySQL
+//! as a relational reference.
 //!
 //! Layer: test. See `ARCHITECTURE.md` for what this crate may depend on.
 //!
@@ -12,11 +13,14 @@
 //! - [`workload`] picks the lookups from the corpus and writes each one as
 //!   a query for each database.
 //! - [`basex`], [`exist`] and [`urdr`] drive the servers.
+//! - [`mysql`] drives MySQL, a relational reference with its own table
+//!   shape (decision `mysql-baseline`).
 //! - [`stats`] turns timings into percentiles.
 #![forbid(unsafe_code)]
 
 pub mod basex;
 pub mod exist;
+pub mod mysql;
 pub mod stats;
 pub mod urdr;
 pub mod workload;
@@ -58,6 +62,12 @@ pub trait Database {
     /// The name in reports and charts, such as `BaseX`.
     fn name(&self) -> &'static str;
 
+    /// Whether this is a relational reference rather than an XML database:
+    /// a different kind of database, reported and charted as such.
+    fn relational(&self) -> bool {
+        false
+    }
+
     /// Drops the comparison's database, if there is one, and loads every
     /// `.xml` file of `corpus` into a fresh one with the comparison's
     /// indexes, through the database's own bulk-load path. Returns when
@@ -77,6 +87,19 @@ pub trait Database {
     /// # Errors
     /// If the query fails or the server cannot be reached.
     fn run(&mut self, lookup: &Lookup, query: &str) -> Result<(String, Answer), Error>;
+
+    /// How the last [`load`](Self::load) split its time, for databases
+    /// whose load has separate steps (MySQL: parsing the XML into rows,
+    /// then loading them). Empty by default.
+    fn load_parts(&self) -> Vec<(&'static str, Duration)> {
+        Vec::new()
+    }
+
+    /// The database's size as the server reports it, for servers whose
+    /// data folder is not measured. `None` by default.
+    fn size_bytes(&mut self) -> Option<Result<u64, Error>> {
+        None
+    }
 }
 
 /// Bytes in the files under `dir`, recursively. A missing directory is 0.

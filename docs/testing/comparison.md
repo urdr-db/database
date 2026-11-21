@@ -1,6 +1,6 @@
 # Speed and size against BaseX and eXist-db (`urdr-compare`)
 
-`urdr-compare` loads the same generated dictionary into Urdr, BaseX and eXist-db, measures how long each takes and how much disk space it uses, and times the same lookups in all three. It implements work package P1-33, with the choices of decision `database-comparison`.
+`urdr-compare` loads the same generated dictionary into Urdr, BaseX and eXist-db, measures how long each takes and how much disk space it uses, and times the same lookups in all three. It implements work package P1-33, with the choices of decision `database-comparison`. MySQL runs beside them as a relational reference ([below](#mysql-as-a-relational-reference), decision `mysql-baseline`).
 
 [`urdr-difftest`](difftest.md) checks that Urdr gives the *same answers* as BaseX and eXist-db. This tool checks how *fast* and how *big* it is next to them.
 
@@ -31,6 +31,17 @@ They follow the dictionary workload in [`docs/benchmarks.md`](../benchmarks.md).
 
 **Comparing whole values.** `exact` and `prefix` compare a lemma's whole string value, nested elements such as `usg` included, folded the way Urdr's `fold` collation folds it: lower case, accents removed, spaces and punctuation kept. BaseX and eXist-db find candidates in their full-text indexes and then check each one with the same folding written in XQuery (`VALUE_FOLD` in `crates/urdr-compare/src/lib.rs`), so all three return the same lemmas.
 
+## MySQL as a relational reference
+
+MySQL is a different kind of database with a different aim: it stores rows in tables and cannot query XML. It is in the run to show how fast a relational database handles the same amount of data, so it is labelled "relational reference" in the report and on the charts, and is not ranked as an XML database.
+
+- **Tables.** `entry` has one row per `entry` element: its file name, its `search` attribute and the element's XML as text, with an index on (file, search). `lemma` has one row per `lemma` element: its XML, its string value (with a Czech, accent-insensitive collation for ordering) and that value folded the way Urdr's `fold` collation folds it, with an index on the folded value (`crates/urdr-compare/src/mysql.rs`).
+- **Load.** It starts from the same XML files. `urdr-compare` parses them into rows and folds each lemma (`shred` in the JSON's `load_parts`), then MySQL bulk-loads the rows with `LOAD DATA LOCAL INFILE` and builds the indexes (`load`). The bulk load time is the sum of the two.
+- **Lookups.** `exact` matches the folded column, `prefix` takes the first 50 folded values starting with the prefix in Czech order, and `fetch` reads one entry's XML by file and `search`. Their result counts must agree with the XML databases', as for every database. `path` and `phrase` are not compared.
+- **Set-up.** MySQL 8.4 in Docker, with 2 GB of memory, a 1 GB buffer pool and no binary log (only replication needs it; the redo log stays on). Size on disk is its tablespace files, indexes included, as the server reports them.
+
+The order of `prefix` results follows MySQL's `utf8mb4_cs_0900_ai_ci` collation, which can order a few lemmas differently from the Czech UCA collation the XML databases use; the counts, which the run checks, are the same.
+
 ## Running it
 
 ```sh
@@ -38,7 +49,7 @@ cargo build --release -p urdr-server --bin urdr -p urdr-compare
 scripts/compare.sh 100MB target/compare --out target/compare/results.json
 ```
 
-The script needs Java 17 or later, Docker and curl. It downloads BaseX 13.0 from Maven Central (checked against its SHA-1), starts Urdr, BaseX and eXist-db 6.4.1 with fresh data folders under `<work-dir>/servers` and one random password, runs `urdr-compare`, and stops the servers. The corpus is generated in `<work-dir>` on first use and kept.
+The script needs Java 17 or later, Docker and curl. It downloads BaseX 13.0 from Maven Central (checked against its SHA-1), starts Urdr, BaseX, eXist-db 6.4.1 and MySQL 8.4 with fresh data folders under `<work-dir>/servers` and one random password, runs `urdr-compare`, and stops the servers. The corpus is generated in `<work-dir>` on first use and kept.
 
 `urdr-compare` can also be run on its own against servers that are already running; `urdr-compare` without arguments prints its options.
 
@@ -53,7 +64,7 @@ The script needs Java 17 or later, Docker and curl. It downloads BaseX 13.0 from
 | Measure | How |
 | --- | --- |
 | Bulk load, s | From the start of the load until the data is stored and indexed (and, for Urdr, compacted) |
-| Size on disk ÷ XML size | Urdr: its database folder, log included. BaseX: its database folder. eXist-db: how much its data folder grew during the load (it holds system collections, so start it fresh). Measured after the lookups, so background work has settled |
+| Size on disk ÷ XML size | Urdr: its database folder, log included. BaseX: its database folder. eXist-db: how much its data folder grew during the load (it holds system collections, so start it fresh). MySQL: its tablespace files, from `information_schema.INNODB_TABLESPACES`. Measured after the lookups, so background work has settled |
 | p50, p95, p99 per lookup | Over the measured pass, in milliseconds, as the client saw them |
 
 The report is a Markdown table on standard output; `--out` also writes JSON.
@@ -68,7 +79,7 @@ The report is a Markdown table on standard output; `--out` also writes JSON.
 | `compare-size-ratio` | Size on disk ÷ XML size |
 | `compare-exact-p99`, `compare-prefix-p99`, `compare-path-p99`, `compare-phrase-p99`, `compare-fetch-p99` | p99 latency in ms of each lookup |
 
-A database that cannot answer a lookup sends no point for it.
+A database that cannot answer a lookup sends no point for it. MySQL's lines are labelled "MySQL (relational reference)".
 
 ## First results
 
@@ -85,3 +96,15 @@ A database that cannot answer a lookup sends no point for it.
 | `phrase`, p99 | not yet | 33.5 ms | 1,771 ms |
 
 Urdr's lookup times are nearly all spent in the server (for example 3,204 of 3,204 ms for `prefix` and 7.1 of 7.4 ms for `exact`, at p99), so they come from the engine, not the protocol. Urdr's load includes the compaction at its end. `prefix` is Urdr's slow spot: the Czech-order sort of every matching lemma, or reading their documents, takes seconds where the target is 20 ms.
+
+### With MySQL
+
+100 MB dictionary (566 files), 21 Nov 2026, on the same development container, 200 samples per lookup. All four databases returned the same number of results for every lookup they answer. MySQL is a relational reference, not an XML database: it answers only the three lookups it was given tables for.
+
+| | Urdr | BaseX | eXist-db | MySQL (relational reference) |
+| --- | --- | --- | --- | --- |
+| Bulk load | 51.5 s | 12.2 s | 54.1 s | 7.2 s (1.7 s parsing the XML, 5.5 s loading and indexing) |
+| Size on disk ÷ XML size | 2.21× | 2.13× | 3.60× | 2.81× |
+| `exact`, p99 | 2.0 ms | 13.0 ms | 53.9 ms | 0.3 ms |
+| `prefix`, p99 | 29.6 ms | 256 ms | 1,172 ms | 33.1 ms |
+| `fetch`, p99 | 4.1 ms | 5.1 ms | 7.7 ms | 0.6 ms |

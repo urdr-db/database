@@ -12,8 +12,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+mysql_async = { version = "0.37.1", default-features = false, features = ["minimal-rust"] }
+quick-xml = "0.41.0"
 serde_json = "1.0.154"
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt", "net", "time"] }
 urdr-bench = { path = "../urdr-bench" }
 urdr-client = { path = "../urdr-client" }
+urdr-collation = { path = "../urdr-collation" }
