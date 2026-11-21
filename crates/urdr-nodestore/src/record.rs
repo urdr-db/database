@@ -14,7 +14,7 @@
 //! `Haéller` and whose segments remember the entity reference.
 
 use crate::error::{Result, corrupt};
-use crate::ordpath::OrdPath;
+use crate::ordpath::{self, OrdPath};
 
 /// One piece of character data or markup inside a text node or marker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,9 +282,10 @@ pub(crate) fn encode(rec: &Record, prev: Option<&OrdPath>, out: &mut Vec<u8>) {
 pub(crate) enum Decoded {
     /// A record that was wanted, or a marker.
     Kept(Record),
-    /// A labeled record that was not wanted: only its label and whether
-    /// it is an attribute.
-    Skipped { label: OrdPath, attribute: bool },
+    /// A labeled record that was not wanted: only whether it is an
+    /// attribute. Its label is [`Reader::last_label`] until the next
+    /// labeled record is read.
+    Skipped { attribute: bool },
 }
 
 /// Reads records from bytes.
@@ -402,11 +403,8 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
-    /// Reads the label of a record of `kind`; `None` for a marker.
-    fn label(&mut self, kind: u8) -> Result<Option<OrdPath>> {
-        if kind == K_MARKER {
-            return Ok(None);
-        }
+    /// Reads a labeled record's label into `prev` and checks it.
+    fn read_label(&mut self) -> Result<()> {
         let shared = self.len()?;
         let n = self.len()?;
         let rest = self.bytes(n)?;
@@ -420,9 +418,23 @@ impl<'a> Reader<'a> {
             None => return Err(corrupt("first label of a chunk shares a prefix")),
         };
         l.extend_from_slice(rest);
-        OrdPath::from_bytes(l)
-            .map(Some)
-            .map_err(|e| corrupt(format!("bad label: {e}")))
+        ordpath::check(l).map_err(|e| corrupt(format!("bad label: {e}")))
+    }
+
+    /// The label of the last labeled record read, checked; `None` before
+    /// the first.
+    pub(crate) fn last_label(&self) -> Option<&[u8]> {
+        self.prev.as_deref()
+    }
+
+    /// Reads and checks the label of a record of `kind`; `None` for a
+    /// marker.
+    fn label(&mut self, kind: u8) -> Result<Option<OrdPath>> {
+        if kind == K_MARKER {
+            return Ok(None);
+        }
+        self.read_label()?;
+        Ok(self.last_label().map(OrdPath::from_checked))
     }
 
     /// Reads the body of a record of `kind`.
@@ -538,31 +550,31 @@ impl<'a> Reader<'a> {
     }
 
     /// The next record, built only if `keep` wants it: `keep` gets each
-    /// labeled record's label and whether it is an attribute. Markers are
-    /// always built. A record left out is stepped over without
-    /// allocating.
+    /// labeled record's label bytes, checked, and whether it is an
+    /// attribute. Markers are always built. A record left out is stepped
+    /// over without allocating, and no label is made for it.
     pub(crate) fn next_filtered(
         &mut self,
-        keep: &mut impl FnMut(&OrdPath, bool) -> bool,
+        keep: &mut impl FnMut(&[u8], bool) -> bool,
     ) -> Result<Option<Decoded>> {
         if self.at >= self.b.len() {
             return Ok(None);
         }
         let kind = self.byte()?;
-        let Some(label) = self.label(kind)? else {
+        if kind == K_MARKER {
             let body = self.body(kind)?;
             return Ok(Some(Decoded::Kept(Record { label: None, body })));
-        };
+        }
+        self.read_label()?;
+        let label = self.last_label().unwrap_or_default();
         let attribute = kind == K_ATTRIBUTE;
-        if keep(&label, attribute) {
+        if keep(label, attribute) {
+            let label = Some(OrdPath::from_checked(label));
             let body = self.body(kind)?;
-            Ok(Some(Decoded::Kept(Record {
-                label: Some(label),
-                body,
-            })))
+            Ok(Some(Decoded::Kept(Record { label, body })))
         } else {
             self.skip_body(kind)?;
-            Ok(Some(Decoded::Skipped { label, attribute }))
+            Ok(Some(Decoded::Skipped { attribute }))
         }
     }
 }
@@ -655,26 +667,37 @@ mod tests {
         // Filtered: each labeled record either built as in full, or
         // stepped over to its label, and the rest still read right.
         for pick in 0..4u32 {
-            let mut n = 0u32;
-            let mut keep = |_: &OrdPath, _: bool| {
-                n += 1;
-                (n + pick) % 3 == 0
+            let mut asked = Vec::new();
+            let mut keep = |l: &[u8], attribute: bool| {
+                asked.push((OrdPath::from_bytes(l).unwrap(), attribute));
+                (asked.len() as u32 + pick) % 3 == 0
             };
             let mut reader = Reader::new(&out);
             let mut got = Vec::new();
             while let Some(d) = reader.next_filtered(&mut keep).unwrap() {
-                got.push(d);
+                // A skipped record's label is the last one read.
+                let skipped = reader.last_label().map(|l| OrdPath::from_bytes(l).unwrap());
+                got.push((d, skipped));
             }
             assert_eq!(got.len(), recs.len());
-            for (d, r) in got.iter().zip(&recs) {
+            for ((d, skipped), r) in got.iter().zip(&recs) {
                 match d {
                     Decoded::Kept(k) => assert_eq!(k, r),
-                    Decoded::Skipped { label, attribute } => {
-                        assert_eq!(Some(label), r.label.as_ref());
+                    Decoded::Skipped { attribute } => {
+                        assert_eq!(skipped.as_ref(), r.label.as_ref());
                         assert_eq!(*attribute, matches!(r.body, Body::Attribute { .. }));
                     }
                 }
             }
+            // `keep` was asked about each labeled record, with its label.
+            let labeled: Vec<_> = recs
+                .iter()
+                .filter_map(|r| {
+                    let attribute = matches!(r.body, Body::Attribute { .. });
+                    r.label.clone().map(|l| (l, attribute))
+                })
+                .collect();
+            assert_eq!(asked, labeled);
         }
         // Truncated input is an error, never a panic.
         for cut in 0..out.len() {

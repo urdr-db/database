@@ -134,6 +134,49 @@ pub fn decode_ordinal(bytes: &[u8]) -> Result<(i64, usize), OrdPathError> {
     Ok((v, len))
 }
 
+/// The length of the ordinal code at the start of `bytes`, checked as
+/// [`decode_ordinal`] checks it but without working out the value: the
+/// first byte alone gives the length, and only the longest codes can be
+/// out of range, so only those are decoded.
+fn ordinal_len(bytes: &[u8]) -> Result<usize, OrdPathError> {
+    let &tag = bytes.first().ok_or(OrdPathError::Truncated)?;
+    let len = match tag {
+        0x40..=0xBF => return Ok(1),
+        0xC0..=0xC6 => usize::from(tag - 0xC0) + 2,
+        0x39..=0x3F => usize::from(0x40 - tag) + 1,
+        // Eight following bytes: the only codes whose value can be
+        // outside i64.
+        0xC7 | 0x38 => return decode_ordinal(bytes).map(|(_, len)| len),
+        _ => return Err(OrdPathError::BadTag(tag)),
+    };
+    if bytes.len() < len {
+        return Err(OrdPathError::Truncated);
+    }
+    Ok(len)
+}
+
+/// Checks that `bytes` are a whole label.
+pub(crate) fn check(bytes: &[u8]) -> Result<(), OrdPathError> {
+    let mut at = 0;
+    while at < bytes.len() {
+        at += ordinal_len(&bytes[at..])?;
+    }
+    Ok(())
+}
+
+/// The length of the parent's part of the label `bytes`, or `None` for
+/// the document node's: see [`OrdPath::parent_len`]. `bytes` must be a
+/// checked label.
+pub(crate) fn parent_len(bytes: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    let mut last = None;
+    while let Ok(len) = ordinal_len(&bytes[at..]) {
+        last = Some(at);
+        at += len;
+    }
+    last
+}
+
 /// A node label: the ordinals from the document node down to the node,
 /// stored in the byte encoding described in the module documentation.
 ///
@@ -239,12 +282,13 @@ impl OrdPath {
 
     /// Checks and wraps encoded bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, OrdPathError> {
-        let mut at = 0;
-        while at < bytes.len() {
-            let (_, len) = decode_ordinal(&bytes[at..])?;
-            at += len;
-        }
-        Ok(Self(Bytes::new(bytes)))
+        check(bytes)?;
+        Ok(Self::from_checked(bytes))
+    }
+
+    /// Wraps bytes that [`check`] has passed.
+    pub(crate) fn from_checked(bytes: &[u8]) -> Self {
+        Self(Bytes::new(bytes))
     }
 
     /// The encoded bytes; their byte order is document order.
@@ -269,7 +313,13 @@ impl OrdPath {
     /// The number of ordinals: 0 for the document node.
     #[must_use]
     pub fn depth(&self) -> usize {
-        self.ordinals().len()
+        let mut at = 0;
+        let mut n = 0;
+        while let Ok(len) = ordinal_len(&self.0[at..]) {
+            at += len;
+            n += 1;
+        }
+        n
     }
 
     /// The label of the child with ordinal `ordinal`.
@@ -291,13 +341,7 @@ impl OrdPath {
     /// document node: the parent's label is `self.as_bytes()[..n]`.
     #[must_use]
     pub fn parent_len(&self) -> Option<usize> {
-        let mut at = 0;
-        let mut last = None;
-        while let Ok((_, len)) = decode_ordinal(&self.0[at..]) {
-            last = Some(at);
-            at += len;
-        }
-        last
+        parent_len(&self.0)
     }
 
     /// Whether `self` is a proper ancestor of `other`.
@@ -310,8 +354,7 @@ impl OrdPath {
     #[must_use]
     pub fn is_parent_of(&self, other: &Self) -> bool {
         self.is_ancestor_of(other)
-            && decode_ordinal(&other.0[self.0.len()..])
-                .is_ok_and(|(_, l)| self.0.len() + l == other.0.len())
+            && ordinal_len(&other.0[self.0.len()..]).is_ok_and(|l| self.0.len() + l == other.0.len())
     }
 
     /// Compares in document order (the same as [`Ord`]).
@@ -424,6 +467,21 @@ mod tests {
         assert!(OrdPath::from_bytes(&[0x81, 0x3F, 0xFF]).is_ok());
     }
 
+    #[test]
+    fn ordinal_lengths_agree_with_decoding_for_every_first_byte() {
+        for tag in 0..=255u8 {
+            for fill in [0x00, 0x7F, 0x80, 0xFF] {
+                let mut b = vec![tag];
+                b.extend([fill; 8]);
+                for cut in 0..=b.len() {
+                    let b = &b[..cut];
+                    let decoded = decode_ordinal(b).map(|(_, len)| len);
+                    assert_eq!(ordinal_len(b), decoded, "{b:02x?}");
+                }
+            }
+        }
+    }
+
     proptest! {
         #[test]
         fn ordinal_order_is_byte_order(a: i64, b: i64) {
@@ -443,9 +501,19 @@ mod tests {
         }
 
         #[test]
+        fn ordinal_lengths_agree_with_decoding(bytes in proptest::collection::vec(any::<u8>(), 0..12)) {
+            prop_assert_eq!(ordinal_len(&bytes), decode_ordinal(&bytes).map(|(_, len)| len));
+        }
+
+        #[test]
         fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..32)) {
             if let Ok(l) = OrdPath::from_bytes(&bytes) {
-                prop_assert_eq!(OrdPath::from_ordinals(&l.ordinals()), l);
+                let ords = l.ordinals();
+                prop_assert_eq!(&OrdPath::from_ordinals(&ords), &l);
+                prop_assert_eq!(l.depth(), ords.len());
+                let parent = ords.split_last().map(|(_, p)| OrdPath::from_ordinals(p));
+                prop_assert_eq!(l.parent(), parent.clone());
+                prop_assert_eq!(parent.is_some_and(|p| p.is_parent_of(&l)), !ords.is_empty());
             }
         }
     }

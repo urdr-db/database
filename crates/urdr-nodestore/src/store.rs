@@ -35,7 +35,7 @@ use crate::build::{build, names_in};
 use crate::doc::StoredDocument;
 use crate::error::{Result, corrupt};
 use crate::names::Names;
-use crate::ordpath::{AFTER_ALL, OrdPath};
+use crate::ordpath::{self, AFTER_ALL, OrdPath};
 use crate::record::{Body, Decoded, Reader, Record, encode};
 
 /// The size a chunk is cut at, in bytes.
@@ -304,39 +304,45 @@ impl<F: Fs + Clone> NodeStore<F> {
         snapshot: &Snapshot,
         doc: u64,
         e: &DirEntry,
-        keep: &mut impl FnMut(&OrdPath, bool) -> bool,
-        done: &impl Fn(&OrdPath, &[u8]) -> bool,
+        keep: &mut impl FnMut(&[u8], bool) -> bool,
+        done: &impl Fn(&[u8], &[u8]) -> bool,
     ) -> Result<LoadedChunk> {
         let bytes = self.chunk_bytes(snapshot, doc, e).await?;
         let mut reader = Reader::new(&bytes);
         let mut records: Vec<Decoded> = Vec::new();
         while let Some(d) = reader.next_filtered(keep)? {
-            let Decoded::Skipped { label, .. } = &d else {
+            if !matches!(d, Decoded::Skipped { .. }) {
                 records.push(d);
                 continue;
-            };
+            }
             // A skipped record matters only for where markers stop, and
-            // only when one follows: keep it then, drop runs of them.
-            let run_goes_on = matches!(records.last(), Some(Decoded::Skipped { .. }));
-            let stop = !run_goes_on && done(label, &e.end);
-            if run_goes_on {
-                records.pop();
+            // only when one follows: keep it then, and keep only the last
+            // of a run of them.
+            if let Some(run @ Decoded::Skipped { .. }) = records.last_mut() {
+                *run = d;
+                continue;
             }
             records.push(d);
-            if stop {
+            if done(reader.last_label().unwrap_or_default(), &e.end) {
                 break;
             }
         }
-        // The last labeled record read is the last labeled one kept here:
-        // a run of skipped records keeps its last.
-        let last = records.iter().rev().find_map(|d| match d {
-            Decoded::Kept(Record {
-                label: Some(l),
-                body,
-            }) => Some((l.clone(), matches!(body, Body::Attribute { .. }))),
-            Decoded::Skipped { label, attribute } => Some((label.clone(), *attribute)),
-            Decoded::Kept(_) => None,
-        });
+        // The last labeled record kept here is the last one read (a run
+        // of skipped records keeps its last), so its label is the
+        // reader's last.
+        let last = records
+            .iter()
+            .rev()
+            .find_map(|d| match d {
+                Decoded::Kept(Record {
+                    label: Some(_),
+                    body,
+                }) => Some(matches!(body, Body::Attribute { .. })),
+                Decoded::Skipped { attribute } => Some(*attribute),
+                Decoded::Kept(_) => None,
+            })
+            .zip(reader.last_label())
+            .map(|(attribute, l)| (OrdPath::from_checked(l), attribute));
         Ok(LoadedChunk { records, last })
     }
 
@@ -433,15 +439,21 @@ impl<F: Fs + Clone> NodeStore<F> {
             dir.partition_point(|e| e.end.as_slice() < label)
                 .min(dir.len() - 1)
         };
-        let wanted = |l: &OrdPath, attribute: bool| {
+        // Whether the record labeled `l` is wanted: the target, an
+        // ancestor of it, in its subtree, or an attribute of an ancestor.
+        // A label is an ancestor of another exactly when its bytes are a
+        // prefix of the other's.
+        let wanted = |l: &[u8], attribute: bool| {
             targets.iter().any(|t| {
-                l == t
-                    || l.is_ancestor_of(t)
-                    || t.is_ancestor_of(l)
-                    || (attribute && l.parent().is_some_and(|p| p.is_ancestor_of(t)))
+                let t = t.as_bytes();
+                t.starts_with(l)
+                    || l.starts_with(t)
+                    || (attribute
+                        && ordpath::parent_len(l)
+                            .is_some_and(|n| t.len() > n && t.starts_with(&l[..n])))
             })
         };
-        let mut keep = |l: &OrdPath, attribute: bool| wanted(l, attribute);
+        let mut keep = |l: &[u8], attribute: bool| wanted(l, attribute);
         let mut sorted: Vec<&OrdPath> = targets.iter().collect();
         sorted.sort();
         // Whether no record after the skipped label `l`, up to `end`, is
@@ -451,16 +463,16 @@ impl<F: Fs + Clone> NodeStore<F> {
         // its subtree, for a target after `l`; the first of them all is
         // the first ancestor-or-self after `l` of the first target after
         // `l`.
-        let done = |l: &OrdPath, end: &[u8]| {
-            let first = sorted.partition_point(|t| *t <= l);
+        let done = |l: &[u8], end: &[u8]| {
+            let first = sorted.partition_point(|t| t.as_bytes() <= l);
             let Some(&t) = sorted.get(first) else {
                 return true;
             };
-            let mut a = t.clone();
-            while let Some(p) = a.parent().filter(|p| p > l) {
-                a = p;
+            let mut a = t.as_bytes();
+            while let Some(n) = ordpath::parent_len(a).filter(|&n| &a[..n] > l) {
+                a = &a[..n];
             }
-            a.as_bytes() > end
+            a > end
         };
         let mut loaded: BTreeMap<usize, LoadedChunk> = BTreeMap::new();
         for t in targets {
