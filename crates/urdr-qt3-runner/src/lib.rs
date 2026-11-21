@@ -1,5 +1,7 @@
 //! Runner for the W3C QT3 conformance suite and other spec suites.
 //!
+//! The [`xslt`] module runs the W3C XSLT 3.0 test suite the same way.
+//!
 //! Layer: test. See `ARCHITECTURE.md` for what this crate may depend on.
 //!
 //! The suite is not committed. `scripts/fetch-testdata.sh` downloads it at
@@ -18,6 +20,7 @@ pub mod run;
 pub mod spec;
 pub mod urdr;
 mod xml;
+pub mod xslt;
 
 use std::path::PathBuf;
 
@@ -27,7 +30,7 @@ pub use catalog::{
     Source, TestCase, TestSet,
 };
 pub use holdout::{HOLDOUT_SEED_ENV, Selection, is_holdout, select};
-pub use report::{Counts, Detail, RunInfo, write_reports};
+pub use report::{Counts, Detail, RunInfo, write_reports, write_suite_reports};
 pub use run::{
     CaseResult, Execution, Outcome, Processor, QueryValue, RunOptions, SetResult, StubProcessor,
     TestRequest, run_case, run_catalog,

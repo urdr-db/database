@@ -78,7 +78,8 @@ pub struct RunInfo {
     pub processor: String,
     /// Spec under test.
     pub spec: String,
-    /// QT3 commit.
+    /// Commit of the test suite (QT3, or the suite named in
+    /// [`write_suite_reports`]).
     pub qt3_commit: String,
     /// Which tests: `all`, `visible` or `holdout`.
     pub selection: String,
@@ -124,11 +125,12 @@ const STYLE: &str = "body{font:14px system-ui,sans-serif;margin:2em;color:#222}\
 table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:3px 8px;text-align:left;vertical-align:top}\
 .pass{color:#16794a}.fail{color:#b3261e}.error{color:#8a5a00}.na{color:#777}";
 
-fn header(out: &mut String, title: &str, run: &RunInfo) {
+fn header(out: &mut String, suite: &str, title: &str, run: &RunInfo) {
     let _ = write!(
         out,
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{t}</title><style>{STYLE}</style></head><body>\
-<h1>{t}</h1><p>Processor: {p} · Spec: {s} · Tests: {sel} · QT3 commit <code>{c}</code></p>",
+<h1>{t}</h1><p>Processor: {p} · Spec: {s} · Tests: {sel} · {suite} commit <code>{c}</code></p>",
+        suite = esc(suite),
         t = esc(title),
         p = esc(&run.processor),
         s = esc(&run.spec),
@@ -152,9 +154,9 @@ fn counts_row(c: Counts) -> String {
 const COUNT_HEADS: &str =
     "<th>Pass</th><th>Fail</th><th>Error</th><th>N/A</th><th>Total</th><th>Pass rate</th>";
 
-fn set_html(run: &RunInfo, set: &SetResult, counts: Counts, detail: Detail) -> String {
+fn set_html(suite: &str, run: &RunInfo, set: &SetResult, counts: Counts, detail: Detail) -> String {
     let mut out = String::new();
-    header(&mut out, &format!("QT3 · {}", set.name), run);
+    header(&mut out, suite, &format!("{suite} · {}", set.name), run);
     let _ = write!(
         out,
         "<p><a href=\"index.html\">All test sets</a></p><table><tr>{COUNT_HEADS}</tr><tr>{}</tr></table><h2>Test cases</h2><table><tr><th>Test case</th><th>Outcome</th><th>Reason</th></tr>",
@@ -210,6 +212,21 @@ pub fn write_reports(
     sets: &[SetResult],
     detail: Detail,
 ) -> std::io::Result<Counts> {
+    write_suite_reports(dir, "QT3", run, sets, detail)
+}
+
+/// [`write_reports`] for another suite: `suite` names it in titles, for
+/// example `XSLT 3.0`. [`RunInfo::qt3_commit`] holds that suite's commit.
+///
+/// # Errors
+/// I/O or serialisation errors.
+pub fn write_suite_reports(
+    dir: &Path,
+    suite: &str,
+    run: &RunInfo,
+    sets: &[SetResult],
+    detail: Detail,
+) -> std::io::Result<Counts> {
     std::fs::create_dir_all(dir)?;
     let mut totals = Counts::default();
     let mut entries = Vec::new();
@@ -227,7 +244,7 @@ pub fn write_reports(
         std::fs::write(dir.join(format!("{stem}.json")), json)?;
         std::fs::write(
             dir.join(format!("{stem}.html")),
-            set_html(run, set, counts, detail),
+            set_html(suite, run, set, counts, detail),
         )?;
         entries.push(IndexEntry {
             test_set: &set.name,
@@ -236,7 +253,12 @@ pub fn write_reports(
     }
 
     let mut html = String::new();
-    header(&mut html, "QT3 conformance report", run);
+    header(
+        &mut html,
+        suite,
+        &format!("{suite} conformance report"),
+        run,
+    );
     let _ = write!(
         html,
         "<table><tr><th>Test set</th>{COUNT_HEADS}</tr><tr><th>All</th>{}</tr>",

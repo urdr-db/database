@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<test-set xmlns="http://www.w3.org/2012/10/xslt-test-catalog"
+          xmlns:my="http://example.com/my"
+          name="toy">
+   <description>A small test set for the runner's own tests.</description>
+   <environment name="doc">
+      <source role="." file="toy.xml"/>
+      <source uri="inline.xml">
+         <content><![CDATA[<in/>]]></content>
+      </source>
+      <param name="p" select="1" as="xs:integer"/>
+   </environment>
+   <dependencies>
+      <spec value="XSLT10+"/>
+   </dependencies>
+
+   <test-case name="toy-hello">
+      <description>Passes: the result has the expected string value.</description>
+      <created by="Urdr" on="2026-11-21"/>
+      <environment ref="doc"/>
+      <test>
+         <stylesheet file="hello.xsl"/>
+         <initial-template xmlns:t="http://example.com/t" name="t:main">
+            <param name="who" select="'world'" tunnel="yes"/>
+         </initial-template>
+      </test>
+      <result>
+         <assert-string-value>hello</assert-string-value>
+      </result>
+   </test-case>
+
+   <test-case name="toy-error">
+      <description>Passes: the expected static error is raised.</description>
+      <created by="Urdr" on="2026-11-21"/>
+      <test>
+         <stylesheet file="bad.xsl"/>
+      </test>
+      <result>
+         <any-of>
+            <error code="XTSE0010"/>
+            <error code="XTSE0090"/>
+         </any-of>
+      </result>
+   </test-case>
+
+   <test-case name="toy-wrong">
+      <description>Fails: the string value differs.</description>
+      <created by="Urdr" on="2026-11-21"/>
+      <test>
+         <stylesheet file="hello.xsl"/>
+      </test>
+      <result>
+         <assert-string-value>goodbye</assert-string-value>
+      </result>
+   </test-case>
+
+   <test-case name="toy-assert">
+      <description>Passes through the processor's own XPath check, with a catalog prefix.</description>
+      <created by="Urdr" on="2026-11-21"/>
+      <test>
+         <stylesheet file="hello.xsl"/>
+         <initial-function name="my:f">
+            <param select="1"/>
+         </initial-function>
+      </test>
+      <result>
+         <all-of>
+            <assert>my:ok()</assert>
+            <assert-result-document uri="out/a.xml">
+               <assert-string-value>A</assert-string-value>
+            </assert-result-document>
+            <assert-message>
+               <assert-string-value>note</assert-string-value>
+            </assert-message>
+         </all-of>
+      </result>
+   </test-case>
+
+   <test-case name="toy-unsupported">
+      <description>Fails although the assertion is negated: not supported never passes.</description>
+      <created by="Urdr" on="2026-11-21"/>
+      <test>
+         <stylesheet file="unsupported.xsl"/>
+      </test>
+      <result>
+         <not>
+            <error code="XTSE0010"/>
+         </not>
+      </result>
+   </test-case>
+
+   <test-case name="toy-xslt20-only">
+      <description>Does not apply: XSLT 2.0 behaviour only.</description>
+      <created by="Urdr" on="2026-11-21"/>
+      <dependencies>
+         <spec value="XSLT20"/>
+      </dependencies>
+      <test>
+         <stylesheet file="hello.xsl"/>
+      </test>
+      <result>
+         <assert-string-value>hello</assert-string-value>
+      </result>
+   </test-case>
+
+   <test-case name="toy-streaming">
+      <description>Does not apply: needs streaming.</description>
+      <created by="Urdr" on="2026-11-21"/>
+      <dependencies>
+         <feature value="streaming"/>
+      </dependencies>
+      <test>
+         <stylesheet file="hello.xsl"/>
+         <initial-mode name="#unnamed" select="/"/>
+      </test>
+      <result>
+         <assert-string-value>hello</assert-string-value>
+      </result>
+   </test-case>
+</test-set>

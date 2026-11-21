@@ -20,6 +20,11 @@ Settled earlier and binding here: XSLT is built natively in Rust from Phase 2 (d
 
 ## Packages
 
+### X-00 Test-suite runner
+- **Crate:** `urdr-qt3-runner` (test layer).
+- **Do:** a fetch script for `w3c/xslt30-test` at a pinned commit, a catalog reader, a runner that grades transformations and writes the same reports as QT3, with the QT3 holdout rule; see `docs/testing/xslt30.md`.
+- **Done when:** the whole catalog loads, and a stub run covers every test case without a harness error.
+
 ### X-01 Stylesheet parser and static analysis
 - **Crate:** `urdr-xslt`. **Phase 2.**
 - **Do:** read stylesheets with `urdr-xml-parse`; build a stylesheet tree with spans; parse every XPath expression and attribute value template with `urdr-xq-syntax`; static errors with W3C codes (`XTSE…`); `use-when`, shadow attributes, imports and includes with precedence; version handling per decision 69: `version="1.0"` stylesheets and `[xsl:]version` regions run with XSLT 1.0 backwards-compatible behaviour, 2.0 stylesheets run under 3.0 rules.
