@@ -33,6 +33,7 @@ use urdr_index::{
 use urdr_io::Fs;
 use urdr_nodestore::{NodeStore, NodeStoreError, StoredDocument};
 use urdr_txn::{Database, Snapshot, Txn, TxnError, VTree, WallClock};
+use urdr_xml_parse::Event;
 
 /// What went wrong in the catalog.
 #[derive(Debug)]
@@ -93,6 +94,12 @@ impl From<IndexError> for CatalogError {
             e => Self::Index(e),
         }
     }
+}
+
+/// An XML document to store: its text, or the parser's events for it.
+enum Xml<'a> {
+    Text(&'a [u8]),
+    Events(&'a [Event]),
 }
 
 impl From<NodeStoreError> for CatalogError {
@@ -1222,9 +1229,36 @@ impl<F: Fs + Clone> Catalog<F> {
         name: &str,
         xml: &[u8],
     ) -> Result<DocumentInfo> {
+        self.store_document(txn, collection, name, Xml::Text(xml))
+            .await
+    }
+
+    /// Like [`store_xml`](Self::store_xml), for a document the caller has
+    /// parsed already, so the parse can run on another thread.
+    pub async fn store_events(
+        &self,
+        txn: &Txn<F>,
+        collection: &str,
+        name: &str,
+        events: &[Event],
+    ) -> Result<DocumentInfo> {
+        self.store_document(txn, collection, name, Xml::Events(events))
+            .await
+    }
+
+    async fn store_document(
+        &self,
+        txn: &Txn<F>,
+        collection: &str,
+        name: &str,
+        xml: Xml<'_>,
+    ) -> Result<DocumentInfo> {
         let coll = self.need_collection(txn.snapshot(), collection).await?;
         let mut info = self.put_entry(txn, &coll, name, DocumentKind::Xml).await?;
-        let (stats, doc) = self.nodes.store_xml_doc(txn, info.id, xml).await?;
+        let (stats, doc) = match xml {
+            Xml::Text(text) => self.nodes.store_xml_doc(txn, info.id, text).await?,
+            Xml::Events(events) => self.nodes.store_events_doc(txn, info.id, events).await?,
+        };
         self.paths.add(txn, &doc).await?;
         if coll.has_value_index() {
             self.values.add(txn, &self.paths, &doc).await?;

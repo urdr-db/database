@@ -19,11 +19,11 @@ urdr-io = { path = "../urdr-io" }
 urdr-storage-api = { path = "../urdr-storage-api" }
 urdr-nodestore = { path = "../urdr-nodestore" }
 urdr-txn = { path = "../urdr-txn" }
+urdr-xml-parse = { path = "../urdr-xml-parse" }
 
 [dev-dependencies]
 urdr-sim = { path = "../urdr-sim" }
 urdr-wal = { path = "../urdr-wal" }
-urdr-xml-parse = { path = "../urdr-xml-parse" }
 proptest = "1.11.0"
 urdr-index = { path = "../urdr-index" }
 urdr-nodestore = { path = "../urdr-nodestore" }
