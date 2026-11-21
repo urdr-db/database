@@ -216,8 +216,10 @@ impl<'a> NodeRef<'a> {
 
     /// The full key of entry `i`.
     pub fn key(&self, i: usize) -> Vec<u8> {
-        let mut k = self.prefix().to_vec();
-        k.extend_from_slice(self.suffix(i));
+        let (prefix, suffix) = (self.prefix(), self.suffix(i));
+        let mut k = Vec::with_capacity(prefix.len() + suffix.len());
+        k.extend_from_slice(prefix);
+        k.extend_from_slice(suffix);
         k
     }
 

@@ -180,24 +180,30 @@ async fn worker(t: Rc<T>, tree: BTree, task: u8, h: SimHandle) -> Result<(), Str
             }
         } else {
             let from = key_of(h.random_below(space), task);
+            // Half the scans stop at a key, like a range read.
+            let to = (h.random_below(2) == 0).then(|| key_of(h.random_below(space), task));
             let mut mine = Vec::new();
             let limit = 1 + h.random_below(100) as usize;
-            tree.scan(&t, &from, |k, v| {
+            let mut keep = |k: &[u8], v: &[u8]| {
                 if k.last() == Some(&task) {
                     mine.push((k.to_vec(), v.to_vec()));
                 }
                 mine.len() < limit
-            })
-            .await
+            };
+            match &to {
+                None => tree.scan(&t, &from, &mut keep).await,
+                Some(to) => tree.scan_range(&t, &from, Some(to), &mut keep).await,
+            }
             .map_err(|e| format!("scan: {e}"))?;
             let want: Vec<_> = model
                 .range(from.clone()..)
+                .take_while(|(k, _)| to.as_ref().is_none_or(|to| *k < to))
                 .take(limit)
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             if mine != want {
                 return Err(format!(
-                    "scan from {from:?}: {} entries, want {}",
+                    "scan from {from:?} to {to:?}: {} entries, want {}",
                     mine.len(),
                     want.len()
                 ));
@@ -374,6 +380,75 @@ fn keys_arriving_in_order_in_many_places_fill_pages() {
                 (pages as usize) < full * 13 / 10,
                 "{pages} pages for {full} pages of entries"
             );
+        })
+        .unwrap();
+}
+
+/// A scan over leaves of hundreds of small entries gives the same entries
+/// wherever it starts, ends or is stopped, though it copies them out in
+/// growing batches: a stop just before, at or after a batch boundary, and
+/// a full scan that crosses many leaves.
+#[test]
+fn scans_stop_where_asked() {
+    use urdr_bufmgr::btree::FIRST_BATCH;
+    let sim = Sim::new(6);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let (t, tree) = create(&fs, ROOT, 64).await.unwrap();
+            let mut model = BTreeMap::new();
+            for n in 0..5_000u64 {
+                let k = key_of(n * 2, 0);
+                let v = value_of(n, 1, 4);
+                tree.put(&t, &k, &v).await.unwrap();
+                model.insert(k, v);
+            }
+            assert_eq!(contents(&t, &tree).await.unwrap(), model);
+            let b = FIRST_BATCH;
+            let limits = [
+                1,
+                b - 1,
+                b,
+                b + 1,
+                3 * b,
+                3 * b + 1,
+                7 * b,
+                7 * b + 1,
+                1_000,
+                10_000,
+            ];
+            for from in [0, 1, 37, 2_000, 9_998, 10_000] {
+                for to in [
+                    None,
+                    Some(from),
+                    Some(from + 1),
+                    Some(from + 64),
+                    Some(6_000),
+                ] {
+                    for limit in limits {
+                        let (from, to) = (key_of(from, 0), to.map(|n| key_of(n, 0)));
+                        let mut got = Vec::new();
+                        tree.scan_range(&t, &from, to.as_deref(), |k, v| {
+                            got.push((k.to_vec(), v.to_vec()));
+                            got.len() < limit
+                        })
+                        .await
+                        .unwrap();
+                        let want: Vec<_> = model
+                            .range(from.clone()..)
+                            .take_while(|(k, _)| to.as_ref().is_none_or(|to| *k < to))
+                            .take(limit)
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect();
+                        assert!(
+                            got == want,
+                            "{from:?}..{to:?}, {limit}: {} entries, want {}",
+                            got.len(),
+                            want.len()
+                        );
+                    }
+                }
+            }
         })
         .unwrap();
 }
