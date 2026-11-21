@@ -32,17 +32,17 @@ test("a document's right-click menu lists its actions, and Delete asks first", a
     username: "admin",
     password: PASSWORD,
   });
-  await setup.createDatabase("shelf");
-  await setup.createCollection("shelf", "poems");
-  await setup.storeDocument("shelf", "poems/one.xml", "<poem><line>first</line></poem>");
-  await setup.storeDocument("shelf", "poems/two.xml", "<poem><line>second</line></poem>");
+  await setup.createDatabase("pantry");
+  await setup.createCollection("pantry", "poems");
+  await setup.storeDocument("pantry", "poems/one.xml", "<poem><line>first</line></poem>");
+  await setup.storeDocument("pantry", "poems/two.xml", "<poem><line>second</line></poem>");
   await setup.close();
 
   await login(page);
   await rail(page, "Browse").click();
   const tree = page.getByRole("tree", { name: "Databases" });
-  await tree.getByRole("button", { name: "shelf" }).click({ button: "right" });
-  await expect(menu(page)).toHaveAccessibleName("shelf");
+  await tree.getByRole("button", { name: "pantry" }).click({ button: "right" });
+  await expect(menu(page)).toHaveAccessibleName("pantry");
   await expect(menu(page).getByRole("menuitem")).toHaveText([
     "Open",
     "Query this database",
@@ -56,7 +56,7 @@ test("a document's right-click menu lists its actions, and Delete asks first", a
   await page.keyboard.press("Escape");
   await expect(menu(page)).toHaveCount(0);
 
-  await tree.getByRole("button", { name: "shelf" }).click();
+  await tree.getByRole("button", { name: "pantry" }).click();
   await page.getByRole("row", { name: /poems Collection/ }).click();
   const two = page.getByRole("row", { name: /two\.xml/ });
   await two.click({ button: "right" });
@@ -73,7 +73,7 @@ test("a document's right-click menu lists its actions, and Delete asks first", a
   // Delete opens Studio's confirmation; Cancel keeps the document.
   await menu(page).getByRole("menuitem", { name: "Delete…" }).click();
   const dialog = page.getByRole("dialog", { name: "Delete document" });
-  await expect(dialog).toContainText("shelf/poems/two.xml");
+  await expect(dialog).toContainText("pantry/poems/two.xml");
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(two).toBeVisible();
   await two.click({ button: "right" });
@@ -84,7 +84,7 @@ test("a document's right-click menu lists its actions, and Delete asks first", a
   // "Use as query context" sets the current tab's context.
   await page.getByRole("row", { name: /one\.xml/ }).click({ button: "right" });
   await menu(page).getByRole("menuitem", { name: "Use as query context" }).click();
-  await expect(page.getByRole("button", { name: /^Context/ })).toContainText("shelf / poems/one.xml");
+  await expect(page.getByRole("button", { name: /^Context/ })).toContainText("pantry / poems/one.xml");
 
   // "Open browser menu" lets the next right-click through to the browser.
   await rail(page, "Browse").click();
