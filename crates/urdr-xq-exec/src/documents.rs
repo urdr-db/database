@@ -29,6 +29,25 @@ fn run(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>>
         Some(arg) => uri_argument(arg, span)?,
         None => None,
     };
+    // A relative URI resolves against the static base URI, if any.
+    let uri = match uri {
+        Some(u) if matches!(local, "doc" | "doc-available") => {
+            match crate::resources::resolve(&u, cx) {
+                Ok(r) => Some(r),
+                Err(_) if local == "doc-available" => {
+                    return Ok(vec![Item::Atomic(AtomicValue::boolean(false))]);
+                }
+                Err(why) => {
+                    return Err(DynamicError::w3c(
+                        "FODC0005",
+                        format!("'{u}' is not a valid document URI: {why}"),
+                        span,
+                    ));
+                }
+            }
+        }
+        u => u,
+    };
     let with_span = |mut e: DynamicError| {
         e.span = span;
         e

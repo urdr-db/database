@@ -2494,6 +2494,7 @@ dependencies = [
  "urdr-xml-serialize",
  "urdr-xq-analyze",
  "urdr-xq-exec",
+ "urdr-xq-functions",
  "urdr-xq-plan",
  "urdr-xq-syntax",
  "urdr-xsd-regex",
