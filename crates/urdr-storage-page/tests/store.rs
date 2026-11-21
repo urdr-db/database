@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use std::path::Path;
+use std::rc::Rc;
 
 use urdr_sim::{FaultConfig, Sim, SimFs};
 use urdr_storage_api::{PAGE_SIZE, PageBuf, PageId, PageType, StorageBackend, StorageError};
@@ -221,4 +222,67 @@ fn runs_of_pages_are_written_at_once() {
             assert!(buf.payload().iter().all(|&x| x == a.0 as u8));
         })
         .unwrap();
+}
+
+#[test]
+fn writes_that_grow_the_file_at_once_keep_each_other() {
+    // Writes past the end of the file grow it first. Two growths in
+    // flight could land in either order, and a shorter one landing last
+    // would cut off the pages the other write had put past it. The disk
+    // here takes 10 to 200 µs per operation, so writes started together
+    // finish in any order.
+    for seed in 0..40 {
+        let sim = Sim::with_faults(seed, FaultConfig::default());
+        let fs = sim.fs();
+        let h = sim.handle();
+        h.block_on(async {
+            let store = Rc::new(PageStore::create(&fs, Path::new(PATH), DB).await.unwrap());
+            let mut ids = Vec::new();
+            for _ in 0..3000 {
+                ids.push(store.allocate_page().await.unwrap());
+            }
+            // Pages and runs spread over 24 MiB, written all at once.
+            let mut firsts: Vec<usize> = (0..16)
+                .map(|_| usize::try_from(h.random_below(ids.len() as u64 - 4)).unwrap())
+                .collect();
+            firsts.sort_unstable();
+            firsts.dedup_by(|a, b| *a < *b + 4);
+            let tasks: Vec<_> = firsts
+                .iter()
+                .enumerate()
+                .map(|(i, &at)| {
+                    let store = Rc::clone(&store);
+                    // A run of up to 4 consecutive pages, or one page.
+                    let run: Vec<PageId> = ids[at..at + 4]
+                        .iter()
+                        .copied()
+                        .take_while(|id| id.0 < ids[at].0 + 4)
+                        .take(if i % 2 == 0 { 4 } else { 1 })
+                        .collect();
+                    h.spawn(async move {
+                        let mut bufs: Vec<PageBuf> =
+                            run.iter().map(|id| page(id.0 as u8)).collect();
+                        store.write_pages(run[0], &mut bufs).await.unwrap();
+                        run
+                    })
+                })
+                .collect();
+            let mut written = Vec::new();
+            for t in tasks {
+                written.extend(t.await);
+            }
+            for id in written {
+                let mut buf = PageBuf::zeroed();
+                store
+                    .read_page(id, &mut buf)
+                    .await
+                    .unwrap_or_else(|e| panic!("seed {seed}, {id}: {e}"));
+                assert!(
+                    buf.payload().iter().all(|&b| b == id.0 as u8),
+                    "seed {seed}, {id}"
+                );
+            }
+        })
+        .unwrap();
+    }
 }

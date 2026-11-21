@@ -64,6 +64,14 @@ The file grows when a page beyond its end is written, by at least 1 MiB
 and by one eighth of its size, up to 64 MiB at a time. Growing in steps
 keeps the file in few extents and makes `set_len` rare.
 
+Only one change of the file's length is in flight at a time; a write that
+needs the file longer waits for the change before it, and then grows the
+file only if that change did not already. Writes run concurrently (a
+checkpoint keeps several in flight), and two `set_len` calls in flight
+could land in either order: a shorter one landing last would cut off the
+pages the other write had just put past it, which then read back as
+zeros and fail their checksum.
+
 `PageStore::trim` gives that room back: it shortens the file to the pages
 below the high-water mark, which have never been written beyond. Compaction
 calls it on the finished copy, so a compacted database holds no room
@@ -152,7 +160,8 @@ an insert needs contiguous room.
 - `tests/conformance.rs` runs the shared backend conformance suite on the
   simulated disk and on the real file system.
 - `tests/store.rs` covers allocation across groups, map pages, file growth,
-  and opening damaged or foreign files.
+  writes that grow the file at once on a disk with random latency, runs of
+  pages, and opening damaged or foreign files.
 - `node.rs` unit and property tests: random inserts and removes, with and
   without a shared prefix, match a sorted map, survive compaction, and a
   split leaves every key on the correct side of the separator.
