@@ -175,7 +175,11 @@ fn clause<'a>(c: &'a Clause, tuples: Tuples<'a>, cx: &Cx<'a>) -> Tuples<'a> {
             let mut items = eval(input, with_env(&cx, env.clone())).peekable();
             if *allowing_empty && items.peek().is_none() {
                 // An empty input still gives one tuple, with the variable
-                // bound to the empty sequence and position 0.
+                // bound to the empty sequence and position 0. The
+                // declared type must allow the empty sequence.
+                if let Err(e) = check(&[], ty.as_ref(), var, input) {
+                    return Box::new(iter::once(Err(e)));
+                }
                 let mut env = env.bind(var.id, Sequence::empty());
                 if let Some(p) = position {
                     env = env.bind(p.id, integer(0));

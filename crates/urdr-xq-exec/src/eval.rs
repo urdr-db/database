@@ -359,6 +359,10 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     fn collation(&self, uri: &str) -> Result<Collation, urdr_collation::CollationError> {
         self.0.find_collation(uri)
     }
+
+    fn default_language(&self) -> &str {
+        self.0.ctx.default_language.as_deref().unwrap_or("en")
+    }
 }
 
 /// Local variable bindings: an immutable list, innermost first.

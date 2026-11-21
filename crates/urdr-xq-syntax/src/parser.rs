@@ -8,6 +8,7 @@
 //! are the analyzer's job.
 
 use crate::ast::*;
+use crate::chars::{is_name_char, is_name_start};
 use crate::error::SyntaxError;
 use crate::lexer::{Language, Lexer, Mode};
 use crate::span::Span;
@@ -542,9 +543,10 @@ impl<'s> Parser<'s> {
                 })
             }
             "base-uri" => {
+                // An xs:anyURI value: whitespace is collapsed.
                 let uri = self.string_literal()?;
                 Ok(PrologDecl::BaseUri {
-                    uri,
+                    uri: uri.split_whitespace().collect::<Vec<_>>().join(" "),
                     span: self.span_from(s),
                 })
             }
@@ -2604,7 +2606,23 @@ impl<'s> Parser<'s> {
                 let t = self.bump()?;
                 let target = match t.kind {
                     K::Name if !self.text(t).contains(':') => self.text(t).to_string(),
-                    K::StringLiteral => self.string_value(t)?,
+                    K::StringLiteral => {
+                        // The literal's spaces are normalized, and what is
+                        // left must be an NCName (XPTY0004).
+                        let value = self.string_value(t)?;
+                        let target = value.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let mut chars = target.chars();
+                        let ncname =
+                            chars.next().is_some_and(is_name_start) && chars.all(is_name_char);
+                        if !ncname {
+                            return Err(SyntaxError::new(
+                                "XPTY0004",
+                                format!("'{target}' is not a valid processing-instruction target"),
+                                t.span,
+                            ));
+                        }
+                        target
+                    }
                     _ => return Err(self.unexpected(t, "an NCName or string literal")),
                 };
                 close(self, KindTest::Pi(Some(target)))
