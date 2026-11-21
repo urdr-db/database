@@ -20,7 +20,9 @@ use crate::version::Version;
 pub struct ParseOptions {
     /// XPath or XQuery.
     pub language: Language,
-    /// The language version to accept when the query does not declare one.
+    /// The language version the query is parsed for. Syntax added in later
+    /// versions is a syntax error, and a version declaration may name this
+    /// version or an older one (`XQST0031` otherwise).
     pub version: Version,
     /// Follow XML 1.1 rather than XML 1.0 for end-of-line handling and
     /// character references (the XML version of the static context).
@@ -65,6 +67,7 @@ pub fn parse(src: &str, options: ParseOptions) -> Result<Module, SyntaxError> {
         src,
         xquery: options.language == Language::XQuery,
         xml11: options.xml11,
+        version: options.version,
         depth: 0,
     };
     p.module()
@@ -105,26 +108,27 @@ pub fn parse_sequence_type_in(
     Ok(t)
 }
 
-/// Names that cannot be used unprefixed as function names in a function call.
-const RESERVED_FUNCTION_NAMES: &[&str] = &[
-    "array",
-    "attribute",
-    "comment",
-    "document-node",
-    "element",
-    "empty-sequence",
-    "function",
-    "if",
-    "item",
-    "map",
-    "namespace-node",
-    "node",
-    "processing-instruction",
-    "schema-attribute",
-    "schema-element",
-    "switch",
-    "text",
-    "typeswitch",
+/// Names that cannot be used unprefixed as function names in a function
+/// call, with the version that reserved them.
+const RESERVED_FUNCTION_NAMES: &[(&str, Version)] = &[
+    ("array", Version::V3_1),
+    ("attribute", Version::V1_0),
+    ("comment", Version::V1_0),
+    ("document-node", Version::V1_0),
+    ("element", Version::V1_0),
+    ("empty-sequence", Version::V1_0),
+    ("function", Version::V3_0),
+    ("if", Version::V1_0),
+    ("item", Version::V1_0),
+    ("map", Version::V3_1),
+    ("namespace-node", Version::V3_0),
+    ("node", Version::V1_0),
+    ("processing-instruction", Version::V1_0),
+    ("schema-attribute", Version::V1_0),
+    ("schema-element", Version::V1_0),
+    ("switch", Version::V3_0),
+    ("text", Version::V1_0),
+    ("typeswitch", Version::V1_0),
 ];
 
 const KIND_TEST_NAMES: &[&str] = &[
@@ -147,6 +151,8 @@ struct Parser<'s> {
     src: &'s str,
     xquery: bool,
     xml11: bool,
+    /// The language version grammar rules are checked against.
+    version: Version,
     depth: u32,
 }
 
@@ -177,6 +183,7 @@ impl<'s> Parser<'s> {
             xquery: options.language == Language::XQuery,
             depth: 0,
             xml11: options.xml11,
+            version: options.version,
         })
     }
 
@@ -368,6 +375,7 @@ impl<'s> Parser<'s> {
                 },
             }),
             K::UriQualifiedName => {
+                self.require(Version::V3_0, t.span, "a URI-qualified name")?;
                 let close = text.find('}').unwrap_or(text.len());
                 let raw = text.get(2..close).unwrap_or("");
                 let uri = if self.xquery {
@@ -486,7 +494,7 @@ impl<'s> Parser<'s> {
         if self.eat_kw("version")? {
             let t = self.expect_in(K::StringLiteral, Mode::Operand, "a version string")?;
             let v = self.string_value(t)?;
-            if !matches!(v.as_str(), "1.0" | "3.0" | "3.1") {
+            if !Version::from_xquery(&v).is_some_and(|v| v <= self.version) {
                 return Err(SyntaxError::new(
                     "XQST0031",
                     format!("XQuery version \"{v}\" is not supported"),
@@ -498,6 +506,12 @@ impl<'s> Parser<'s> {
                 decl.encoding = Some(self.encoding()?);
             }
         } else {
+            let t = self.peek_op()?;
+            self.require(
+                Version::V3_0,
+                t.span,
+                "an encoding declaration without a version",
+            )?;
             self.expect_kw("encoding")?;
             decl.encoding = Some(self.encoding()?);
         }
@@ -579,11 +593,15 @@ impl<'s> Parser<'s> {
         // `declare`
         let t = self.peek_op()?;
         if t.kind == K::Percent {
+            self.require(Version::V3_0, t.span, "an annotation")?;
             let annotations = self.annotations()?;
             return self.annotated_decl(s, annotations);
         }
         let kw_tok = self.bump_in(Mode::Operator)?;
         let kw = self.text(kw_tok);
+        if matches!(kw, "decimal-format" | "context") {
+            self.require(Version::V3_0, kw_tok.span, "this declaration")?;
+        }
         match kw {
             "default" => {
                 let what = self.bump_in(Mode::Operator)?;
@@ -613,7 +631,10 @@ impl<'s> Parser<'s> {
                             span: self.span_from(s),
                         })
                     }
-                    "decimal-format" => self.decimal_format(s, None),
+                    "decimal-format" => {
+                        self.require(Version::V3_0, what.span, "a decimal-format declaration")?;
+                        self.decimal_format(s, None)
+                    }
                     _ => Err(self.unexpected(what, "a default declaration")),
                 }
             }
@@ -715,7 +736,12 @@ impl<'s> Parser<'s> {
     /// `:= value` or `external (:= default)?`.
     fn decl_value(&mut self) -> PResult<(bool, Option<Expr>)> {
         if self.eat_kw("external")? {
-            if self.eat(K::Assign)?.is_some() {
+            if let Some(t) = self.eat(K::Assign)? {
+                self.require(
+                    Version::V3_0,
+                    t.span,
+                    "a default value for an external variable",
+                )?;
                 return Ok((true, Some(self.expr_single()?)));
             }
             return Ok((true, None));
@@ -744,7 +770,9 @@ impl<'s> Parser<'s> {
                 "pattern-separator",
                 "exponent-separator",
             ];
-            if !PROPERTIES.contains(&self.text(t)) {
+            if !PROPERTIES.contains(&self.text(t))
+                || (self.text(t) == "exponent-separator" && self.version < Version::V3_1)
+            {
                 return Err(syntax(
                     t.span,
                     format!("'{}' is not a decimal-format property", self.text(t)),
@@ -850,7 +878,10 @@ impl<'s> Parser<'s> {
             });
         }
         let name = self.eqname()?;
-        check_function_name(&name)?;
+        // XQuery 1.0 restricted only function calls, not declarations.
+        if self.version >= Version::V3_0 {
+            self.check_function_name(&name)?;
+        }
         let params = self.param_list()?;
         let ret = self.type_declaration()?;
         let (external, body) = if self.eat_kw("external")? {
@@ -895,21 +926,78 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `{ Expr? }`
+    /// `{ Expr? }`, where the expression may be left out only from 3.1 on.
     fn enclosed(&mut self) -> PResult<Option<Box<Expr>>> {
         self.expect_in(K::LBrace, Mode::Operator, "'{'")?;
         self.enclosed_rest()
     }
 
+    /// `{ Expr? }` in a construct whose expression was optional in every
+    /// version (computed element, attribute and processing-instruction
+    /// constructors, extension expressions).
+    fn enclosed_opt(&mut self) -> PResult<Option<Box<Expr>>> {
+        self.expect_in(K::LBrace, Mode::Operator, "'{'")?;
+        self.enclosed_rest_in(Version::V1_0)
+    }
+
     /// The rest of an enclosed expression after `{`.
     fn enclosed_rest(&mut self) -> PResult<Option<Box<Expr>>> {
-        if self.peek()?.kind == K::RBrace {
+        self.enclosed_rest_in(Version::V3_1)
+    }
+
+    /// The rest of an enclosed expression after `{`, which may be empty from
+    /// version `empty_since` on.
+    fn enclosed_rest_in(&mut self, empty_since: Version) -> PResult<Option<Box<Expr>>> {
+        let t = self.peek()?;
+        if t.kind == K::RBrace {
+            if self.version < empty_since {
+                return Err(syntax(
+                    t.span,
+                    format!(
+                        "an enclosed expression cannot be empty in version {}",
+                        self.version
+                    ),
+                ));
+            }
             self.bump()?;
             return Ok(None);
         }
         let e = self.expr()?;
         self.expect_rbrace()?;
         Ok(Some(Box::new(e)))
+    }
+
+    /// Rejects unprefixed reserved names as function names.
+    fn check_function_name(&self, name: &Name) -> PResult<()> {
+        if name.prefix.is_none()
+            && name.uri.is_none()
+            && RESERVED_FUNCTION_NAMES
+                .iter()
+                .any(|(n, since)| *n == name.local && self.version >= *since)
+        {
+            return Err(syntax(
+                name.span,
+                format!("'{}' cannot be used as a function name", name.local),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether `text` followed by `(` starts a kind test.
+    fn is_kind_test_name(&self, text: &str) -> bool {
+        KIND_TEST_NAMES.contains(&text)
+            && (text != "namespace-node" || self.version >= Version::V3_0)
+    }
+
+    /// Rejects a construct that is newer than the version being parsed.
+    fn require(&self, since: Version, span: Span, what: &str) -> PResult<()> {
+        if self.version < since {
+            return Err(syntax(
+                span,
+                format!("{what} requires version {since}, not {}", self.version),
+            ));
+        }
+        Ok(())
     }
 
     // ---- expressions ----
@@ -941,15 +1029,21 @@ impl<'s> Parser<'s> {
             match (self.text(a), b.kind) {
                 ("for", K::Dollar) | ("let", K::Dollar) => return self.flwor(),
                 ("for", K::Name)
-                    if self.xquery && matches!(self.text(b), "tumbling" | "sliding") =>
+                    if self.xquery
+                        && self.version >= Version::V3_0
+                        && matches!(self.text(b), "tumbling" | "sliding") =>
                 {
                     return self.flwor();
                 }
                 ("some", K::Dollar) | ("every", K::Dollar) => return self.quantified(),
                 ("if", K::LParen) => return self.if_expr(),
-                ("switch", K::LParen) if self.xquery => return self.switch(),
+                ("switch", K::LParen) if self.xquery && self.version >= Version::V3_0 => {
+                    return self.switch();
+                }
                 ("typeswitch", K::LParen) if self.xquery => return self.typeswitch(),
-                ("try", K::LBrace) if self.xquery => return self.try_catch(),
+                ("try", K::LBrace) if self.xquery && self.version >= Version::V3_0 => {
+                    return self.try_catch();
+                }
                 _ => {}
             }
         }
@@ -963,45 +1057,74 @@ impl<'s> Parser<'s> {
     fn flwor(&mut self) -> PResult<Expr> {
         let start = self.peek()?.span;
         let mut clauses = Vec::new();
+        // XQuery 1.0 fixes the clause order: `for` and `let` clauses, then
+        // at most one `where`, then at most one `order by`. This counts the
+        // stages passed (0: for/let, 1: where, 2: order by).
+        let mut stage = 0;
+        let fixed_order = self.version < Version::V3_0;
+        let mut ordered = |p: &Self, t: Token, at: u8| -> PResult<()> {
+            if fixed_order && stage >= at.max(1) {
+                return Err(syntax(
+                    t.span,
+                    format!(
+                        "this clause cannot follow the clauses before it in version {}",
+                        p.version
+                    ),
+                ));
+            }
+            stage = stage.max(at);
+            Ok(())
+        };
         loop {
             let [a, b] = self.peek_n::<2>()?;
             let kw = if a.kind == K::Name { self.text(a) } else { "" };
             let first = clauses.is_empty();
             match kw {
                 "for" if b.kind == K::Dollar => {
+                    ordered(self, a, 0)?;
                     self.bump()?;
                     clauses.push(self.for_clause()?);
                 }
                 "for" if self.xquery => {
+                    self.require(Version::V3_0, a.span, "a window clause")?;
                     self.bump()?;
                     clauses.push(self.window_clause()?);
                 }
                 "let" if b.kind == K::Dollar => {
+                    if !self.xquery {
+                        self.require(Version::V3_0, a.span, "a let expression")?;
+                    }
+                    ordered(self, a, 0)?;
                     self.bump()?;
                     clauses.push(self.let_clause()?);
                 }
                 _ if first || !self.xquery => break,
                 "where" => {
+                    ordered(self, a, 1)?;
                     self.bump()?;
                     clauses.push(Clause::Where(self.expr_single()?));
                 }
                 "group" if self.is_kw(b, "by") => {
+                    self.require(Version::V3_0, a.span, "a group by clause")?;
                     self.bump()?;
                     self.bump_in(Mode::Operator)?;
                     clauses.push(self.group_by()?);
                 }
                 "order" if self.is_kw(b, "by") => {
+                    ordered(self, a, 2)?;
                     self.bump()?;
                     self.bump_in(Mode::Operator)?;
                     clauses.push(self.order_by(false)?);
                 }
                 "stable" if self.is_kw(b, "order") => {
+                    ordered(self, a, 2)?;
                     self.bump()?;
                     self.bump_in(Mode::Operator)?;
                     self.expect_kw("by")?;
                     clauses.push(self.order_by(true)?);
                 }
                 "count" if b.kind == K::Dollar => {
+                    self.require(Version::V3_0, a.span, "a count clause")?;
                     self.bump()?;
                     clauses.push(Clause::Count(self.var_name()?));
                 }
@@ -1030,7 +1153,8 @@ impl<'s> Parser<'s> {
             if self.xquery {
                 ty = self.type_declaration()?;
                 if self.at_kw("allowing")? {
-                    self.bump_in(Mode::Operator)?;
+                    let t = self.bump_in(Mode::Operator)?;
+                    self.require(Version::V3_0, t.span, "'allowing empty'")?;
                     self.expect_kw("empty")?;
                     allowing_empty = true;
                 }
@@ -1298,7 +1422,8 @@ impl<'s> Parser<'s> {
                 None
             };
             let mut types = vec![self.sequence_type()?];
-            while self.eat(K::Bar)?.is_some() {
+            while let Some(bar) = self.eat(K::Bar)? {
+                self.require(Version::V3_0, bar.span, "a union of types in a case clause")?;
                 types.push(self.sequence_type()?);
             }
             self.expect_kw("return")?;
@@ -1395,6 +1520,7 @@ impl<'s> Parser<'s> {
             let Some(op) = op_of(self, t) else {
                 return Ok(lhs);
             };
+            self.require(t.kind.since(), t.span, "this operator")?;
             self.enter(t.span)?;
             self.bump_in(Mode::Operator)?;
             let rhs = next(self)?;
@@ -1573,6 +1699,7 @@ impl<'s> Parser<'s> {
     fn arrow_inner(&mut self) -> PResult<Expr> {
         let mut e = self.unary()?;
         while let Some(arrow) = self.eat(K::Arrow)? {
+            self.require(Version::V3_1, arrow.span, "the arrow operator")?;
             self.enter(arrow.span)?;
             let t = self.peek()?;
             let target = match t.kind {
@@ -1666,6 +1793,14 @@ impl<'s> Parser<'s> {
         while self.peek()?.kind == K::PragmaOpen {
             self.bump()?;
             let name = self.eqname()?;
+            // Before 3.1 a pragma name had to have a namespace.
+            if name.prefix.is_none() && name.uri.is_none() && self.version < Version::V3_1 {
+                return Err(SyntaxError::new(
+                    "XPST0081",
+                    format!("the pragma name '{}' has no namespace prefix", name.local),
+                    name.span,
+                ));
+            }
             let contents = self.bump_in(Mode::PragmaContents)?;
             let text = self.text(contents);
             if !text.is_empty() && !text.starts_with([' ', '\t', '\r', '\n']) {
@@ -1680,7 +1815,7 @@ impl<'s> Parser<'s> {
             });
             self.expect_in(K::PragmaClose, Mode::Operand, "'#)'")?;
         }
-        let body = self.enclosed()?;
+        let body = self.enclosed_opt()?;
         Ok(Expr::new(
             ExprKind::Extension { pragmas, body },
             self.span_from(start),
@@ -1852,7 +1987,7 @@ impl<'s> Parser<'s> {
                     let test = self.node_test()?;
                     return axis_step(axis, test, self);
                 }
-                if b.kind == K::LParen && KIND_TEST_NAMES.contains(&text) {
+                if b.kind == K::LParen && self.is_kind_test_name(text) {
                     let kind = self.kind_test()?;
                     let axis = match kind {
                         KindTest::Attribute { .. } | KindTest::SchemaAttribute(_) => {
@@ -1935,7 +2070,7 @@ impl<'s> Parser<'s> {
 
     fn node_test(&mut self) -> PResult<NodeTest> {
         let [a, b] = self.peek_n::<2>()?;
-        if a.kind == K::Name && b.kind == K::LParen && KIND_TEST_NAMES.contains(&self.text(a)) {
+        if a.kind == K::Name && b.kind == K::LParen && self.is_kind_test_name(self.text(a)) {
             return Ok(NodeTest::Kind(self.kind_test()?));
         }
         Ok(NodeTest::Name(self.name_test()?))
@@ -1990,6 +2125,7 @@ impl<'s> Parser<'s> {
                     );
                 }
                 K::LParen => {
+                    self.require(Version::V3_0, t.span, "a dynamic function call")?;
                     let args = self.argument_list()?;
                     let span = self.span_from(e.span);
                     e = Expr::new(
@@ -2001,6 +2137,7 @@ impl<'s> Parser<'s> {
                     );
                 }
                 K::Question => {
+                    self.require(Version::V3_1, t.span, "a lookup")?;
                     self.bump_in(Mode::Operator)?;
                     let key = self.key_specifier()?;
                     let span = self.span_from(e.span);
@@ -2107,11 +2244,13 @@ impl<'s> Parser<'s> {
                 Ok(Expr::new(ExprKind::ContextItem, start))
             }
             K::Question => {
+                self.require(Version::V3_1, a.span, "a lookup")?;
                 self.bump()?;
                 let key = self.key_specifier()?;
                 Ok(Expr::new(ExprKind::UnaryLookup(key), self.span_from(start)))
             }
             K::LBracket => {
+                self.require(Version::V3_1, a.span, "an array constructor")?;
                 self.bump()?;
                 let mut members = Vec::new();
                 if self.eat(K::RBracket)?.is_none() {
@@ -2128,8 +2267,14 @@ impl<'s> Parser<'s> {
                     self.span_from(start),
                 ))
             }
-            K::Percent if self.xquery => self.inline_function(),
-            K::StringConstructorOpen => self.string_constructor(),
+            K::Percent if self.xquery => {
+                self.require(Version::V3_0, a.span, "an inline function")?;
+                self.inline_function()
+            }
+            K::StringConstructorOpen => {
+                self.require(Version::V3_1, a.span, "a string constructor")?;
+                self.string_constructor()
+            }
             K::StartTagOpen => {
                 self.bump()?;
                 self.enter(start)?;
@@ -2154,10 +2299,12 @@ impl<'s> Parser<'s> {
         let start = a.span;
         let text = self.text(a);
         if a.kind == K::Name {
+            let v30 = self.version >= Version::V3_0;
+            let v31 = self.version >= Version::V3_1;
             match (text, b.kind) {
-                ("function", K::LParen) => return self.inline_function(),
-                ("map", K::LBrace) => return self.map_constructor(),
-                ("array", K::LBrace) => {
+                ("function", K::LParen) if v30 => return self.inline_function(),
+                ("map", K::LBrace) if v31 => return self.map_constructor(),
+                ("array", K::LBrace) if v31 => {
                     self.bump()?;
                     let body = self.enclosed()?;
                     return Ok(Expr::new(ExprKind::CurlyArray(body), self.span_from(start)));
@@ -2179,11 +2326,10 @@ impl<'s> Parser<'s> {
                     let body = self.enclosed()?;
                     return Ok(Expr::new(make(body), self.span_from(start)));
                 }
-                if matches!(
-                    text,
-                    "element" | "attribute" | "namespace" | "processing-instruction"
-                ) && (b.kind == K::LBrace
-                    || (matches!(b.kind, K::Name | K::UriQualifiedName) && c.kind == K::LBrace))
+                if (matches!(text, "element" | "attribute" | "processing-instruction")
+                    || (text == "namespace" && v30))
+                    && (b.kind == K::LBrace
+                        || (matches!(b.kind, K::Name | K::UriQualifiedName) && c.kind == K::LBrace))
                 {
                     return self.computed_named(text);
                 }
@@ -2192,7 +2338,7 @@ impl<'s> Parser<'s> {
         match b.kind {
             K::LParen => {
                 let name = self.eqname()?;
-                check_function_name(&name)?;
+                self.check_function_name(&name)?;
                 let args = self.argument_list()?;
                 Ok(Expr::new(
                     ExprKind::FunctionCall { name, args },
@@ -2200,8 +2346,9 @@ impl<'s> Parser<'s> {
                 ))
             }
             K::Hash => {
+                self.require(Version::V3_0, b.span, "a named function reference")?;
                 let name = self.eqname()?;
-                check_function_name(&name)?;
+                self.check_function_name(&name)?;
                 self.bump_in(Mode::Operator)?;
                 let arity = self.expect_in(K::IntegerLiteral, Mode::Operand, "an arity")?;
                 Ok(Expr::new(
@@ -2234,7 +2381,11 @@ impl<'s> Parser<'s> {
         } else {
             CompName::Name(self.eqname()?)
         };
-        let body = self.enclosed()?;
+        let body = if kw == "namespace" {
+            self.enclosed()?
+        } else {
+            self.enclosed_opt()?
+        };
         let kind = match kw {
             "element" => ExprKind::CompElement(name, body),
             "attribute" => ExprKind::CompAttribute(name, body),
@@ -2533,19 +2684,26 @@ impl<'s> Parser<'s> {
 
     fn item_type_inner(&mut self, a: Token, b: Token, c: Token) -> PResult<ItemType> {
         if a.kind == K::LParen {
+            self.require(Version::V3_0, a.span, "a parenthesized item type")?;
             self.bump()?;
             let t = self.item_type()?;
             self.expect(K::RParen, "')'")?;
             return Ok(t);
         }
         if a.kind == K::Percent {
+            self.require(Version::V3_0, a.span, "a function test")?;
             let annotations = self.annotations()?;
             return self.function_test(annotations);
         }
         if a.kind == K::Name && b.kind == K::LParen {
             let text = self.text(a);
-            if KIND_TEST_NAMES.contains(&text) {
+            if self.is_kind_test_name(text) {
                 return Ok(ItemType::Kind(self.kind_test()?));
+            }
+            match text {
+                "function" => self.require(Version::V3_0, a.span, "a function test")?,
+                "map" | "array" => self.require(Version::V3_1, a.span, "a map or array test")?,
+                _ => {}
             }
             match text {
                 "item" => {
@@ -2724,20 +2882,6 @@ impl<'s> Parser<'s> {
             }
         }
     }
-}
-
-/// Rejects unprefixed reserved names as function names.
-fn check_function_name(name: &Name) -> PResult<()> {
-    if name.prefix.is_none()
-        && name.uri.is_none()
-        && RESERVED_FUNCTION_NAMES.contains(&name.local.as_str())
-    {
-        return Err(syntax(
-            name.span,
-            format!("'{}' cannot be used as a function name", name.local),
-        ));
-    }
-    Ok(())
 }
 
 /// Resolves predefined entity and character references in `text`.

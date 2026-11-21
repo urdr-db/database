@@ -12,6 +12,7 @@ use proptest::prelude::*;
 use urdr_bufmgr::BufferConfig;
 use urdr_fulltext::{FtQuery, FullTextDef, FullTextHandle, FullTextIndex};
 use urdr_index::PathIndex;
+use urdr_index::pipeline::BuildDoc;
 use urdr_nodestore::{NodeStore, StoredDocument};
 use urdr_sim::{Sim, SimFs};
 use urdr_txn::{Database, DbConfig};
@@ -137,10 +138,20 @@ fn run(docs: &[Doc], removed: &[bool], memory: usize) -> Result<(), TestCaseErro
             for doc in stored.iter().rev() {
                 ft.add(&t, &alone, &paths, doc).await.unwrap();
             }
+            // The threaded build gets the documents as stored, for its
+            // helpers to decode.
+            let names = nodes.name_table().await.unwrap();
             for (h, threads) in [(&built, 1), (&threaded, 4)] {
                 let mut build = ft.build(h, memory).threads(threads);
-                for doc in &stored {
-                    build.add(&t, &paths, Arc::clone(doc)).await.unwrap();
+                for (i, doc) in stored.iter().enumerate() {
+                    let doc = if threads == 1 {
+                        BuildDoc::from(Arc::clone(doc))
+                    } else {
+                        let id = i as u64 + 1;
+                        let encoded = nodes.read_encoded(t.snapshot(), id).await.unwrap();
+                        BuildDoc::Encoded(encoded.unwrap(), names.clone())
+                    };
+                    build.add(&t, &paths, doc).await.unwrap();
                 }
                 build.finish(&t).await.unwrap();
             }
@@ -264,10 +275,14 @@ fn build_trace(docs: u64, threads: usize) -> u64 {
             t.commit().await.unwrap();
             let t = db.begin().await.unwrap();
             let s = t.snapshot().clone();
+            let names = nodes.name_table().await.unwrap();
             let mut build = ft.build(&h, 4096).threads(threads);
             for id in 1..=docs {
-                let doc = nodes.read(&s, id).await.unwrap().unwrap();
-                build.add(&t, &paths, Arc::new(doc)).await.unwrap();
+                let doc = nodes.read_encoded(&s, id).await.unwrap().unwrap();
+                build
+                    .add(&t, &paths, BuildDoc::Encoded(doc, names.clone()))
+                    .await
+                    .unwrap();
             }
             build.finish(&t).await.unwrap();
             t.commit().await.unwrap();

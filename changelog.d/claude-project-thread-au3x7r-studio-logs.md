@@ -1,0 +1,1 @@
+- `clients/studio`: Logs, a new page in the rail, lists every request Studio sent to the server since the page opened: when, what, on what, how long it took, and how it ended (items returned, or the error code and message). Show only failed requests, download the log as text, clear it, or open a logged query again. Home's Activity card shows the latest requests (ST-03).

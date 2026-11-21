@@ -26,6 +26,10 @@ pub struct UcaOptions {
     pub case_first: Option<CollationCaseFirst>,
     /// `numeric`: digits sort by numeric value, so `a2` comes before `a10`.
     pub numeric: Option<CollationNumericOrdering>,
+    /// `alternate=blanked`: spaces and punctuation are ignored at every
+    /// level. `alternate` is then `shifted`, and a quaternary strength,
+    /// the level where `shifted` still sees them, is lowered to tertiary.
+    pub blanked: bool,
 }
 
 /// Parses the query part of a UCA collation URI (the text after `?`, or
@@ -104,11 +108,13 @@ fn apply(options: &mut UcaOptions, key: &str, value: &str) -> bool {
                 options.alternate = Some(AlternateHandling::Shifted);
                 true
             }
-            // ICU has no "blanked"; the fallback is "shifted", which also
-            // ignores spaces and punctuation at the first three levels.
+            // ICU has no "blanked": it is "shifted", which ignores spaces
+            // and punctuation at the first three levels, without the
+            // quaternary level (see `UcaOptions::blanked`).
             "blanked" => {
                 options.alternate = Some(AlternateHandling::Shifted);
-                false
+                options.blanked = true;
+                true
             }
             _ => false,
         },
@@ -198,5 +204,12 @@ mod tests {
     fn rejects_malformed_parameters() {
         assert!(parse_uca_params(URI, "lang").is_err());
         assert!(parse_uca_params(URI, "lang=cs;lang=de").is_err());
+    }
+
+    #[test]
+    fn blanked_is_shifted_without_the_quaternary_level() {
+        let o = parse_uca_params(URI, "alternate=blanked;fallback=no").unwrap();
+        assert_eq!(o.alternate, Some(AlternateHandling::Shifted));
+        assert!(o.blanked);
     }
 }

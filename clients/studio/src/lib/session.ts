@@ -1,4 +1,5 @@
 import { connectWebSocket, type Client } from "@urdr/client";
+import { begin, failure, logged } from "./requests";
 import { serverUrl } from "./servers";
 
 export interface Session {
@@ -12,8 +13,15 @@ export interface Session {
 
 /** Opens a connection and logs in; rejects with the server's error. */
 export async function openSession(name: string, address: string, user: string, password: string, color: string): Promise<Session> {
-  const client = await connectWebSocket({ url: serverUrl(address), username: user, password });
-  return { client, name, address, user, color };
+  const end = begin({ action: "Log in", detail: `${user} at ${address.trim()}` });
+  try {
+    const client = await connectWebSocket({ url: serverUrl(address), username: user, password });
+    end({ outcome: "ok" });
+    return { client: logged(client), name, address, user, color };
+  } catch (e) {
+    end({ ...failure(e), error: describeError(e) });
+    throw e;
+  }
 }
 
 /** A readable message for anything a connection attempt throws. */

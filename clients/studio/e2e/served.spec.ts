@@ -20,6 +20,8 @@ test("the server serves Studio, which connects to it", async ({ page }) => {
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
 
+  // It opens on Home; the rail leads to the workbench.
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Query", exact: true }).click();
   const editor = page.getByRole("textbox", { name: "Query" });
   await editor.click();
   await page.keyboard.press("ControlOrMeta+a");
