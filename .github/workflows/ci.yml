@@ -152,8 +152,22 @@ jobs:
         env:
           # Tests that need fetched test data fail instead of skipping.
           URDR_REQUIRE_TESTDATA: "1"
+          # The XSD test suite harness writes its report (with totals.json)
+          # here, for the chart notebook step below.
+          URDR_XSDTESTS_REPORT: ${{ github.workspace }}/target/xsdtests
       # nextest does not run documentation examples.
       - run: cargo test --workspace --doc
+      # XSD test suite totals, for the maintainer's chart notebook, after
+      # merges to main. Skipped without the CHARTBOOK_TOKEN secret; never
+      # fails CI.
+      - name: Send XSD totals to chart notebook
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CHARTBOOK_URL: https://workspaces.rocek.dev/api/data/6afe07a3daab77a0829f9d83
+          CHARTBOOK_TOKEN: ${{ secrets.CHARTBOOK_TOKEN }}
+        run: bash scripts/chartbook.sh xsd target/xsdtests
 
   qt3-report:
     name: QT3 report

@@ -19,7 +19,7 @@ cargo test -p urdr-xml-validate --test xsdtests -- --nocapture
 URDR_XSDTESTS_REPORT=target/xsdtests cargo test -p urdr-xml-validate --test xsdtests
 ```
 
-The harness (`crates/urdr-xml-validate/tests/xsdtests.rs`) prints a summary: totals for schema and instance tests, then one row per contributor and test set. With `URDR_XSDTESTS_REPORT` set to a directory, it also writes `summary.md` and `results.tsv` there, one line per case with its result and reason, so two runs can be compared with `diff`, and `totals.json` with the passed, failed, not supported and skipped counts of schema and instance tests. `scripts/chartbook.sh xsd <dir>` sends those totals to the maintainer's chart notebook: `xsd-pass-rate` (pass rate in %) and `xsd-passed` (count), each with one line for schema tests and one for instance tests. It runs in the regular test job in CI.
+The harness (`crates/urdr-xml-validate/tests/xsdtests.rs`) prints a summary: totals for schema and instance tests, then one row per contributor and test set. With `URDR_XSDTESTS_REPORT` set to a directory, it also writes `summary.md` and `results.tsv` there, one line per case with its result and reason, so two runs can be compared with `diff`, and `totals.json` with the passed, failed, not supported and skipped counts of schema and instance tests. `scripts/chartbook.sh xsd <dir>` sends those totals to the maintainer's chart notebook: `xsd-pass-rate` (pass rate in %) and `xsd-passed` (count), each with one line for schema tests and one for instance tests. CI does this after each merge to `main`, from the test job. It runs in the regular test job in CI.
 
 ## Which cases count
 
