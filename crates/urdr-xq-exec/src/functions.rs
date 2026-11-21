@@ -1004,7 +1004,12 @@ fn json_with_fallback(
     let r = if local == "parse-json" {
         urdr_xq_functions::builtins::parse_json(&text, Some(options), Some(&mut call))
     } else {
-        urdr_xq_functions::builtins::json_to_xml(&text, Some(options), Some(&mut call))
+        urdr_xq_functions::builtins::json_to_xml(
+            &text,
+            Some(options),
+            Some(&mut call),
+            cx.base_uri().map(|b| &**b),
+        )
     };
     Some(match (r, failure) {
         (_, Some(e)) => Err(e),

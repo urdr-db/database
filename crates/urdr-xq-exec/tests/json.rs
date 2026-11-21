@@ -117,3 +117,12 @@ fn xml_to_json() {
         "err:FOJS0006"
     );
 }
+
+#[test]
+fn json_to_xml_documents_have_the_static_base_uri() {
+    assert_eq!(
+        xml("declare base-uri 'http://example.org/q/';
+             string(base-uri(json-to-xml('true'))), string(base-uri(json-to-xml('1', map { 'fallback': function($s) { $s } })))"),
+        "http://example.org/q/ http://example.org/q/"
+    );
+}
