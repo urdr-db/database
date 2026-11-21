@@ -325,7 +325,8 @@ export type OutputOptions = Message<"urdr.ratatoskr.v1.OutputOptions"> & {
 
   /**
    * Applied in order; a later parameter overrides an earlier one with the
-   * same name. Parameters set in the query prolog take precedence.
+   * same name. Parameters set here take precedence over the query prolog's
+   * output declarations.
    *
    * @generated from field: repeated urdr.ratatoskr.v1.SerializationParameter parameters = 2;
    */
@@ -2095,7 +2096,7 @@ export const QueryLanguageSchema: GenEnum<QueryLanguage> = /*@__PURE__*/
  */
 export enum OutputMethod {
   /**
-   * Treated as OUTPUT_METHOD_XML.
+   * The query's own output:method declaration, or XML when it has none.
    *
    * @generated from enum value: OUTPUT_METHOD_UNSPECIFIED = 0;
    */

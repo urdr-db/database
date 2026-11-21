@@ -190,7 +190,7 @@ enum QueryLanguage {
 }
 
 enum OutputMethod {
-  // Treated as OUTPUT_METHOD_XML.
+  // The query's own output:method declaration, or XML when it has none.
   OUTPUT_METHOD_UNSPECIFIED = 0;
   OUTPUT_METHOD_XML = 1;
   OUTPUT_METHOD_JSON = 2;
@@ -210,7 +210,8 @@ message SerializationParameter {
 message OutputOptions {
   OutputMethod method = 1;
   // Applied in order; a later parameter overrides an earlier one with the
-  // same name. Parameters set in the query prolog take precedence.
+  // same name. Parameters set here take precedence over the query prolog's
+  // output declarations.
   repeated SerializationParameter parameters = 2;
 }
 
