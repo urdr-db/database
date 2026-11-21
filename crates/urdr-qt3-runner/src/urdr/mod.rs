@@ -28,7 +28,7 @@ use urdr_xml_parse::ParseOptions;
 use urdr_xml_parse::tree::{Tree, parse_tree};
 use urdr_xml_serialize::Params;
 use urdr_xq_analyze::{
-    ExpandedName, ModuleResolver, OutputDeclarations, StaticContext, analyze_query,
+    ExpandedName, ModuleResolver, OutputDeclarations, StaticContext, analyze_program,
     output_declarations,
 };
 use urdr_xq_exec::{DynamicContext, DynamicError, Interrupt, VarName, evaluate_to_sequence};
@@ -213,9 +213,9 @@ impl UrdrProcessor {
         modules: &Modules,
     ) -> Result<(Op, OutputDeclarations), Failure> {
         let base_uri = static_context.base_uri.as_deref();
-        let module = analyze_query(query, static_context, modules)
+        let program = analyze_program(query, static_context, modules)
             .map_err(|e| Failure::Error(format!("err:{}", e.code()), e.message().to_owned()))?;
-        let outputs = output_declarations(&module, static_context);
+        let outputs = output_declarations(&program.main, static_context);
         let mut namespaces = static_context.namespaces.clone();
         if !static_context.default_element_namespace.is_empty() {
             namespaces.push((
@@ -225,11 +225,12 @@ impl UrdrProcessor {
         }
         Ok((
             lower_with(
-                &module,
+                &program.main,
                 &LowerOptions {
                     namespaces: &namespaces,
                     base_uri,
                     default_collation: static_context.default_collation.as_deref(),
+                    libraries: &program.libraries,
                 },
             )
             .map_err(plan_error)?,
@@ -484,9 +485,16 @@ impl UrdrProcessor {
     }
 
     /// Evaluates a check with `$result` bound, as a boolean.
+    /// Whether an `assert` holds. The catalog binds `$result`; when the
+    /// result is one item it is the context item too, as other test
+    /// drivers do, since some assertions are paths such as `/result/a`.
     fn holds(&self, expr: &str, result: &Sequence) -> Result<bool, String> {
+        let context_item = match result.len() {
+            1 => result.iter().next().cloned(),
+            _ => None,
+        };
         let value = self
-            .xpath(expr, &[("result", result.clone())], None)
+            .xpath(expr, &[("result", result.clone())], context_item)
             .map_err(|f| match f {
                 Failure::Unsupported(why) => format!("cannot evaluate check: {why}"),
                 Failure::Error(code, message) => format!("check raised {code}: {message}"),

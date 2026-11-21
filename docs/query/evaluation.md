@@ -480,7 +480,9 @@ spaces.
 `lower_in` lowers a module whose static context declares namespaces
 beyond the prolog (a host's or a test environment's): lowering needs them
 for `xs:QName('p:n')`, computed constructor names and decimal-format
-names.
+names. A cast to `xs:QName` of a value only known at run time
+(`xs:QName("fn:" || $p)`) carries the statically known namespaces in the
+plan, so its prefix resolves when it runs.
 
 ### Declared functions and function items
 
@@ -588,13 +590,43 @@ declare variable $word as xs:string external;
   every variable an XPath request carries.
 - Initializers and defaults are evaluated with the initial context item,
   once per query, when first used. A variable may refer to one declared
-  after it; a variable that depends on itself fails with `XQDY0054`.
+  after it; a variable that depends on itself fails with `XQDY0054`,
+  also when the loop runs through a function call
+  (`declare variable $v := f(); declare function f() { $v };`).
+- Annotations on a variable (`%private`) are checked by the analyzer and
+  have no effect on evaluation.
+
+`declare context item` sets the initial context item (XQuery 3.1,
+section 4.17):
+
+- `declare context item := 17;` uses the value even when the host gives
+  an item. The value is computed before the query body, with no context
+  item, so an initializer that needs one raises `XPDY0002`.
+- `declare context item as xs:integer external := 3;` uses the host's item
+  and falls back to the default when the host gives none.
+- The item must be exactly one item and match every type the main module
+  and the libraries declare for it, or the query fails with `XPTY0004`.
+
+### Library modules
+
+`analyze_program` returns the main module together with each library
+module it imports, directly or through other libraries, and
+`LowerOptions::libraries` hands them to the planner. Their functions and
+variables join the main module's in one `Program`, so a call into a
+library is an ordinary `UserCall`. Each declaration is lowered with the
+prolog settings of its own module: namespace declarations, boundary-space,
+copy-namespaces and the empty order. A library's own default collation
+and base URI are not kept apart from the main module's yet (`declare
+base-uri` in a library is ignored).
+
+The host decides where libraries come from through the `ModuleResolver`
+it passes to the analyzer. The engine passes none yet, so `import module`
+works in the QT3 runner and in tests, not over the protocol.
 
 The plan shows a reference as `Variable $name external` or
 `Variable $name`, with its default or initializer below it.
 
-Other prolog declarations except namespace declarations still fail with
-`urdr:NIMP0001`.
+A schema import still fails with `urdr:NIMP0001`.
 
 ## Evaluation (P1-03, decision 27)
 

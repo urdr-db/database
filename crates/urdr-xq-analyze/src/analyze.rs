@@ -26,15 +26,38 @@ pub fn analyze_query(
     ctx: &StaticContext,
     resolver: &dyn ModuleResolver,
 ) -> Result<Module, StaticError> {
-    let mut module = parse(
+    analyze_program(src, ctx, resolver).map(|p| p.main)
+}
+
+/// A main module with the library modules it imports, directly or through
+/// other libraries, all analyzed.
+#[derive(Debug, Clone)]
+pub struct Program {
+    /// The main module.
+    pub main: Module,
+    /// Each library module file once, in the order they were loaded.
+    pub libraries: Vec<Module>,
+}
+
+/// Parses and analyzes a query and keeps the library modules it imports,
+/// which the planner needs to lower their functions and variables.
+///
+/// # Errors
+/// The first syntax or static error found.
+pub fn analyze_program(
+    src: &str,
+    ctx: &StaticContext,
+    resolver: &dyn ModuleResolver,
+) -> Result<Program, StaticError> {
+    let mut main = parse(
         src,
         ParseOptions {
             language: ctx.language,
             version: ctx.version,
         },
     )?;
-    analyze(&mut module, ctx, resolver)?;
-    Ok(module)
+    let libraries = analyze_with_libraries(&mut main, ctx, resolver)?;
+    Ok(Program { main, libraries })
 }
 
 /// Analyzes a parsed main module in `ctx`, resolving names in place.
@@ -51,13 +74,28 @@ pub fn analyze(
     ctx: &StaticContext,
     resolver: &dyn ModuleResolver,
 ) -> Result<(), StaticError> {
+    analyze_with_libraries(module, ctx, resolver).map(drop)
+}
+
+/// Analyzes a parsed main module as [`analyze`] does and returns the
+/// library modules it imports, analyzed.
+///
+/// # Errors
+/// As [`analyze`].
+pub fn analyze_with_libraries(
+    module: &mut Module,
+    ctx: &StaticContext,
+    resolver: &dyn ModuleResolver,
+) -> Result<Vec<Module>, StaticError> {
     let mut global = Global {
         ctx,
         resolver,
         modules: HashMap::new(),
         files: 0,
+        libraries: Vec::new(),
     };
-    ModuleAnalyzer::new(&mut global, None, 0).run(module)
+    ModuleAnalyzer::new(&mut global, None, 0).run(module)?;
+    Ok(global.libraries)
 }
 
 /// What a library module makes visible to modules that import it.
@@ -79,6 +117,8 @@ struct Global<'c> {
     modules: HashMap<String, Exports>,
     /// Number of library module files loaded so far, to tell them apart.
     files: usize,
+    /// The library modules analyzed so far.
+    libraries: Vec<Module>,
 }
 
 /// The namespace prefixes no declaration may bind.
@@ -1696,6 +1736,7 @@ fn load_library(
             format!("the module found for '{namespace}' has namespace '{declared}'"),
         );
     }
+    g.libraries.extend(modules.into_iter().map(|(m, _, _)| m));
     Ok(g.modules.get(namespace).cloned().unwrap_or_default())
 }
 

@@ -17,8 +17,8 @@ use urdr_collation::Collation;
 use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, NodeKind, Payload, QName, Sequence};
 use urdr_xq_functions::ops;
 use urdr_xq_plan::{
-    Axis, Catch, Comparison, ItemTest, NodeOrder, NodeTest, Op, OpKind, SeqType, SetOp, Span,
-    TypeCase, VarName, VarSource,
+    Axis, Catch, Comparison, ContextItemDecl, ItemTest, NodeOrder, NodeTest, Op, OpKind, SeqType,
+    SetOp, Span, TypeCase, VarName, VarSource,
 };
 use urdr_xsd_types::NoPrefixes;
 
@@ -75,6 +75,12 @@ pub(crate) struct Query<'a> {
     /// The best score `ft:search` gave each node it found, for
     /// `ft:score`.
     pub(crate) scores: RefCell<HashMap<urdr_xdm::NodeHandle, f64>>,
+    /// The initial context item: the host's, or the one the query
+    /// declares.
+    pub(crate) context_item: RefCell<Option<Item>>,
+    /// Global variables whose values are being computed, to find one
+    /// that depends on itself through a function call (`XQDY0054`).
+    evaluating: RefCell<Vec<VarName>>,
 }
 
 /// The current date and time for a query: the host's value, or the system
@@ -269,8 +275,8 @@ impl<'a> Cx<'a> {
             q: Rc::clone(&self.q),
             focus: self
                 .q
-                .ctx
                 .context_item
+                .borrow()
                 .clone()
                 .map(|i| Focus::sized(i, 1, 1)),
             env: Env::default(),
@@ -279,12 +285,13 @@ impl<'a> Cx<'a> {
 }
 
 pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
-    let (functions, collation, decimal_formats, base_uri, op) = match &op.kind {
+    let (functions, collation, decimal_formats, base_uri, context_decl, op) = match &op.kind {
         OpKind::Program {
             functions,
             default_collation,
             decimal_formats,
             base_uri,
+            context_item,
             body,
         } => (
             Arc::clone(functions),
@@ -294,9 +301,17 @@ pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
                 .and_then(|u| Collation::from_uri(u).ok()),
             Arc::clone(decimal_formats),
             base_uri.clone(),
+            context_item.as_ref(),
             &**body,
         ),
-        _ => (Arc::from(Vec::new()), None, Arc::from(Vec::new()), None, op),
+        _ => (
+            Arc::from(Vec::new()),
+            None,
+            Arc::from(Vec::new()),
+            None,
+            None,
+            op,
+        ),
     };
     let q = Rc::new(Query {
         ctx,
@@ -308,13 +323,65 @@ pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
         now: query_now(ctx),
         collation: collation.unwrap_or_else(Collation::codepoint),
         scores: RefCell::new(HashMap::new()),
+        // Until a declared context item is known, there is none.
+        context_item: RefCell::new(match context_decl {
+            Some(_) => None,
+            None => ctx.context_item.clone(),
+        }),
+        evaluating: RefCell::new(Vec::new()),
     });
     let cx = Cx {
         q,
         focus: None,
         env: Env::default(),
     };
+    if let Some(decl) = context_decl {
+        match initial_context_item(decl, &cx, op.span) {
+            Ok(item) => *cx.q.context_item.borrow_mut() = item,
+            Err(e) => return fail(e),
+        }
+    }
     eval(op, cx.initial())
+}
+
+/// The initial context item of a query with `declare context item`
+/// (XQuery 3.1, section 4.17): the declared value, or the host's item for
+/// an `external` declaration, or its default when the host gives none. It
+/// must match the type every declaration names. The value is computed
+/// with no context item, so an expression that needs one raises
+/// `XPDY0002`.
+fn initial_context_item(decl: &ContextItemDecl, cx: &Cx<'_>, span: Span) -> R<Option<Item>> {
+    let host = if decl.external {
+        cx.ctx().context_item.clone()
+    } else {
+        None
+    };
+    let item = match (host, &decl.value) {
+        (Some(item), _) => Some(item),
+        (None, Some(value)) => {
+            let mut items = values(value, cx)?;
+            if items.len() != 1 {
+                return Err(type_error(
+                    format!(
+                        "the declared context item must be one item, not {}",
+                        items.len()
+                    ),
+                    value.span,
+                ));
+            }
+            items.pop()
+        }
+        (None, None) => None,
+    };
+    if let Some(item) = &item {
+        if !decl.types.iter().all(|t| matches_item(item, t)) {
+            return Err(type_error(
+                "the context item does not match its declared type",
+                span,
+            ));
+        }
+    }
+    Ok(item)
 }
 
 fn fail<'a>(e: DynamicError) -> Items<'a> {
@@ -651,7 +718,11 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             target,
             optional,
             castable,
-        } => cast(input, *target, *optional, *castable, &cx, span),
+            namespaces,
+        } => {
+            let prefixes = Prefixes(namespaces.as_deref().unwrap_or_default());
+            cast(input, *target, *optional, *castable, &prefixes, &cx, span)
+        }
         OpKind::Switch {
             operand,
             cases,
@@ -673,6 +744,25 @@ fn variable(name: &VarName, source: &VarSource, cx: &Cx<'_>, span: Span) -> R<Ve
     if let Some(v) = cx.q.globals.borrow().get(name) {
         return Ok(v.iter().cloned().collect());
     }
+    if cx.q.evaluating.borrow().contains(name) {
+        return Err(DynamicError::w3c(
+            "XQDY0054",
+            format!("the value of {name} depends on itself"),
+            span,
+        ));
+    }
+    cx.q.evaluating.borrow_mut().push(name.clone());
+    let value = global_value(name, source, cx, span);
+    cx.q.evaluating.borrow_mut().pop();
+    let value = value?;
+    cx.q.globals
+        .borrow_mut()
+        .insert(name.clone(), Sequence::from(value.clone()));
+    Ok(value)
+}
+
+/// Computes a global variable's value and checks its type.
+fn global_value(name: &VarName, source: &VarSource, cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     let ctx = cx.ctx();
     let (ty, value) = match source {
         VarSource::External { ty, default } => match (ctx.variables.get(name), default) {
@@ -696,9 +786,6 @@ fn variable(name: &VarName, source: &VarSource, cx: &Cx<'_>, span: Span) -> R<Ve
             ));
         }
     }
-    cx.q.globals
-        .borrow_mut()
-        .insert(name.clone(), Sequence::from(value.clone()));
     Ok(value)
 }
 
@@ -884,7 +971,19 @@ fn filter<'a>(items: Items<'a>, predicate: &'a Op, cx: Cx<'a>) -> Items<'a> {
         if k == 0 {
             return empty();
         }
-        return Box::new(items.skip(k - 1).take(1));
+        // An error before position k is still an error.
+        let mut seen = 0;
+        return Box::new(
+            items
+                .filter_map(move |r| match r {
+                    Ok(item) => {
+                        seen += 1;
+                        (seen == k).then_some(Ok(item))
+                    }
+                    Err(e) => Some(Err(e)),
+                })
+                .take(1),
+        );
     }
     let span = predicate.span;
     let fs = match focuses(items, predicate, &cx, span) {
@@ -1279,11 +1378,26 @@ fn node_comparison(o: NodeOrder, lhs: &Op, rhs: &Op, cx: &Cx<'_>, _span: Span) -
     }))
 }
 
+/// The statically known namespaces a cast to `xs:QName` resolves its
+/// prefix with, innermost last.
+struct Prefixes<'n>(&'n [(Arc<str>, Arc<str>)]);
+
+impl urdr_xsd_types::PrefixResolver for Prefixes<'_> {
+    fn resolve(&self, prefix: &str) -> Option<String> {
+        match self.0.iter().rev().find(|(p, _)| &**p == prefix) {
+            Some((_, u)) => Some(u.to_string()),
+            None if prefix.is_empty() => Some(String::new()),
+            None => None,
+        }
+    }
+}
+
 fn cast<'a>(
     input: &Op,
     target: AtomicType,
     optional: bool,
     castable: bool,
+    prefixes: &dyn urdr_xsd_types::PrefixResolver,
     cx: &Cx<'a>,
     span: Span,
 ) -> Items<'a> {
@@ -1308,9 +1422,9 @@ fn cast<'a>(
         }
     };
     if castable {
-        return boolean(Ok(urdr_xsd_types::castable(value, target, &NoPrefixes)));
+        return boolean(Ok(urdr_xsd_types::castable(value, target, prefixes)));
     }
-    match urdr_xsd_types::cast(value, target, &NoPrefixes) {
+    match urdr_xsd_types::cast(value, target, prefixes) {
         Ok(v) => one(Item::Atomic(v)),
         Err(e) => fail(DynamicError::from_xdm(&e, span)),
     }

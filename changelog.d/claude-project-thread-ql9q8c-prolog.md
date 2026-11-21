@@ -1,0 +1,4 @@
+- `urdr-xq-analyze`: `analyze_program` returns the analyzed library modules with the main module (P1-05).
+- `urdr-xq-plan`: lower imported library modules (`LowerOptions::libraries`), `declare context item`, annotated variable declarations, and casts to `xs:QName` of values known only at run time (P1-05).
+- `urdr-xq-exec`: run `declare context item`; a global variable that depends on itself through a function call raises `XQDY0054`; `$s[3]` no longer drops an error raised before the third item (P1-05).
+- `urdr-qt3-runner`: pass a test's library modules to the planner; a single-item result is the context item of an `assert` check.

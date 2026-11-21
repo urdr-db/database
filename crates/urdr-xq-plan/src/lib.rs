@@ -180,6 +180,9 @@ impl Op {
     }
 }
 
+/// Statically known namespaces as `(prefix, uri)`, innermost last.
+pub type Namespaces = Arc<[(Arc<str>, Arc<str>)]>;
+
 /// Plan operators.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OpKind {
@@ -425,6 +428,11 @@ pub enum OpKind {
         optional: bool,
         /// `castable as` rather than `cast as`.
         castable: bool,
+        /// For a cast to `xs:QName` or `xs:NOTATION` of a value only known
+        /// at run time, the statically known namespaces as `(prefix,
+        /// uri)`, innermost last, which resolve its prefix; `None`
+        /// otherwise.
+        namespaces: Option<Namespaces>,
     },
     /// `switch (operand) case ... return ... default return ...`.
     Switch {
@@ -468,6 +476,8 @@ pub enum OpKind {
         /// The static base URI, which relative URIs given to
         /// `fn:unparsed-text`, `fn:json-doc` and `fn:doc` resolve against.
         base_uri: Option<Arc<str>>,
+        /// `declare context item`, if any module of the query has one.
+        context_item: Option<ContextItemDecl>,
         /// The query body.
         body: Box<Op>,
     },
@@ -580,6 +590,20 @@ pub enum NodeName {
         /// with an empty prefix is the default namespace for the name.
         namespaces: Arc<[(Arc<str>, Arc<str>)]>,
     },
+}
+
+/// The context item declarations of a query (XQuery 3.1, section 4.17).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextItemDecl {
+    /// The types the initial context item must have: one for each
+    /// declaration, in the main module or a library, that names a type.
+    pub types: Vec<ItemTest>,
+    /// `true` unless the main module declares a value that is not
+    /// `external`; the host's context item is used then.
+    pub external: bool,
+    /// The main module's value, or the default of an `external`
+    /// declaration, used when the host gives no context item.
+    pub value: Option<Box<Op>>,
 }
 
 /// The `copy-namespaces` mode of the prolog (XQuery 3.1, section 4.10).
