@@ -136,3 +136,111 @@ fn a_library_requires_a_type_of_the_context_item() {
     let s = Some(Item::Atomic(urdr_xdm::AtomicValue::string("a")));
     assert_eq!(code(run(q, &libs, s)), "err:XPTY0004");
 }
+
+/// Modules for `fn:load-xquery-module`.
+#[derive(Debug)]
+struct Source(Vec<(&'static str, &'static str)>);
+
+impl urdr_xq_exec::ModuleSource for Source {
+    fn resolve(&self, namespace: &str, _locations: &[String]) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(ns, _)| *ns == namespace)
+            .map(|(_, src)| (*src).to_owned())
+            .collect()
+    }
+}
+
+fn run_loading(q: &str, modules: Option<Source>) -> Result<String, DynamicError> {
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    let program = analyze_program(q, &ctx, &Libraries(Vec::new())).unwrap();
+    let plan = lower_with(&program.main, &LowerOptions::default()).map_err(DynamicError::from)?;
+    let dc = DynamicContext {
+        modules: modules.map(|m| std::sync::Arc::new(m) as _),
+        ..DynamicContext::default()
+    };
+    let seq = evaluate_to_sequence(&plan, &dc)?;
+    Ok(seq
+        .iter()
+        .map(|i| match i {
+            Item::Atomic(a) => urdr_xsd_types::to_string(a),
+            _ => "?".into(),
+        })
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+const LOADED: &str = r##"
+module namespace m = "urn:m";
+declare decimal-format m:de decimal-separator = "," grouping-separator = ".";
+declare variable $m:size as xs:integer external := 3;
+declare %private variable $m:hidden := 1;
+declare variable $m:twice := function($n) { m:double($n) };
+declare function m:double($n) { 2 * $n };
+declare function m:double($n, $times) { $n * $times };
+declare function m:german($n) { format-number($n, "#.###,00", "m:de") };
+declare %private function m:secret() { 0 };
+"##;
+
+#[test]
+fn load_xquery_module_returns_variables_and_functions() {
+    let source = || Some(Source(vec![("urn:m", LOADED)]));
+    let q = r#"let $m := load-xquery-module("urn:m")
+        let $f := $m("functions")
+        return (
+          $m("variables")(QName("urn:m", "size")),
+          map:size($m("variables")),
+          $f(QName("urn:m", "double"))(1)(21),
+          $f(QName("urn:m", "double"))(2)(5, 3),
+          $m("variables")(QName("urn:m", "twice"))(4),
+          $f(QName("urn:m", "german"))(1)(1234.5),
+          map:contains($f, QName("urn:m", "secret"))
+        )"#;
+    assert_eq!(
+        run_loading(q, source()).unwrap(),
+        "3 2 42 15 8 1.234,50 false"
+    );
+    let q = r#"load-xquery-module("urn:m", map {
+          "variables": map { QName("urn:m", "size"): 7 } })("variables")(QName("urn:m", "size"))"#;
+    assert_eq!(run_loading(q, source()).unwrap(), "7");
+    let q = r#"load-xquery-module("urn:m", map {
+          "variables": map { QName("urn:m", "size"): "seven" } })"#;
+    assert_eq!(code(run_loading(q, source())), "err:FOQM0005");
+}
+
+#[test]
+fn load_xquery_module_errors() {
+    let source = || {
+        Some(Source(vec![
+            ("urn:m", LOADED),
+            (
+                "urn:bad",
+                "module namespace b = 'urn:bad'; declare function b:f() { $undeclared };",
+            ),
+        ]))
+    };
+    assert_eq!(
+        code(run_loading(r#"load-xquery-module("")"#, source())),
+        "err:FOQM0001"
+    );
+    assert_eq!(
+        code(run_loading(r#"load-xquery-module("urn:none")"#, source())),
+        "err:FOQM0002"
+    );
+    // Without a host source nothing can be loaded.
+    assert_eq!(
+        code(run_loading(r#"load-xquery-module("urn:m")"#, None)),
+        "err:FOQM0002"
+    );
+    assert_eq!(
+        code(run_loading(r#"load-xquery-module("urn:bad")"#, source())),
+        "err:FOQM0003"
+    );
+    assert_eq!(
+        code(run_loading(
+            r#"load-xquery-module("urn:m", map { "xquery-version": 4.5 })"#,
+            source()
+        )),
+        "err:FOQM0006"
+    );
+}

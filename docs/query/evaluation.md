@@ -630,6 +630,20 @@ The host decides where libraries come from through the `ModuleResolver`
 it passes to the analyzer. The engine passes none yet, so `import module`
 works in the QT3 runner and in tests, not over the protocol.
 
+`fn:load-xquery-module` loads a library while the query runs, from the
+host's `DynamicContext::modules` (a `ModuleSource`). Without one, every
+call fails with `FOQM0002`, so a query cannot make the server read files;
+the engine passes none. The module is analyzed and planned like an
+import and then runs as a second program within the same query run: it
+keeps its own functions, global variables, context item (the
+`context-item` option) and external variable values (the `variables`
+option, `FOQM0005` for a value of the wrong type). Its variables are
+computed when it is loaded. A function item remembers which program it
+came from, so `$module("functions")(QName(...))(1)` and closures the
+module returns call into the right one. Errors: `FOQM0001` for an empty
+URI, `FOQM0002` when no module is found, `FOQM0003` for a static error
+in it, `FOQM0006` for an XQuery version other than 1.0, 3.0 or 3.1.
+
 The plan shows a reference as `Variable $name external` or
 `Variable $name`, with its default or initializer below it.
 

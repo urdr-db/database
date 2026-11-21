@@ -194,6 +194,9 @@ pub struct Param {
     pub as_type: Option<String>,
     /// Whether the query itself declares the variable.
     pub declared: bool,
+    /// Namespaces declared on the `param` element itself (`xmlns:p`),
+    /// which its name may use.
+    pub namespaces: Vec<Namespace>,
 }
 
 /// A namespace binding.
@@ -541,6 +544,16 @@ impl Cx<'_> {
                     select: c.attr("select").map(str::to_owned),
                     as_type: c.attr("as").map(str::to_owned),
                     declared: self.bool_attr(c, "declared", false)?,
+                    namespaces: c
+                        .attrs
+                        .iter()
+                        .filter_map(|(k, v)| {
+                            k.strip_prefix("xmlns:").map(|p| Namespace {
+                                prefix: p.to_owned(),
+                                uri: v.clone(),
+                            })
+                        })
+                        .collect(),
                 }),
                 "namespace" => env.namespaces.push(Namespace {
                     prefix: self.req(c, "prefix")?.to_owned(),

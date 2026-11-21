@@ -27,6 +27,7 @@ mod eval;
 mod flwor;
 mod fulltext;
 mod functions;
+mod load;
 mod random;
 mod resources;
 
@@ -217,6 +218,17 @@ pub struct DynamicContext {
     /// Decimal formats of the static context supplied by the host, for
     /// `fn:format-number`. Formats the query declares take precedence.
     pub decimal_formats: Vec<urdr_xq_plan::DecimalFormatDecl>,
+    /// The library modules `fn:load-xquery-module` may load; `None` makes
+    /// every such call fail with `FOQM0002`.
+    pub modules: Option<Arc<dyn ModuleSource>>,
+}
+
+/// Library modules a host offers to `fn:load-xquery-module`.
+pub trait ModuleSource: fmt::Debug + Send + Sync {
+    /// The source text of each library module file with target namespace
+    /// `namespace`; `locations` are the caller's location hints. Empty if
+    /// there is none.
+    fn resolve(&self, namespace: &str, locations: &[String]) -> Vec<String>;
 }
 
 /// Why a query was stopped.
