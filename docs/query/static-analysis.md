@@ -123,6 +123,33 @@ In an older version:
 XPath 1.0 compatibility mode is a separate feature and is not affected by
 the version.
 
+## XPath 1.0 compatibility mode
+
+A host that runs XPath written for XPath 1.0, as an XSLT 1.0 stylesheet
+does, sets `DynamicContext::xpath1_compatibility` (XPath 3.1, sections
+3.1.5.2, 3.5 and 3.7.2). It is off by default, and it changes only how a
+query runs, not how it compiles:
+
+- A built-in function given several items where it expects at most one
+  takes the first. An argument where a string is expected becomes
+  `fn:string` of it, and an argument where a number is expected becomes
+  `fn:number` of it (a number keeps its type). The empty sequence stays
+  empty where the parameter allows it, so `upper-case(())` is still `""`
+  but `substring('abc', ())` is `""` too, because the start is `NaN`.
+- Each operand of an arithmetic or unary expression is its first atomic
+  value; a string, boolean, decimal, float or untyped value is converted
+  with `fn:number`. An empty operand makes the result `NaN`, so `() + 1` is
+  `NaN` rather than the empty sequence.
+- In a general comparison, a single boolean operand turns the other
+  operand into its effective boolean value. `<`, `<=`, `>` and `>=` compare
+  numbers (`'10' > '9'` is true). With `=` and `!=`, a number compared with
+  anything compares as a number, a string or two untyped values compare as
+  strings, and an untyped value compared with another type is cast to it.
+
+Value comparisons, `to`, and user-declared functions are not affected.
+Index rewrites of general comparisons assume the 3.1 rules, so a host
+should not combine the mode with database indexes.
+
 ## The static typing feature
 
 `urdr_xq_plan::check_static_types(&plan)` applies the optional static

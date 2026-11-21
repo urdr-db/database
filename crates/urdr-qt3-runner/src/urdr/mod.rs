@@ -66,6 +66,9 @@ pub const FEATURES: &[&str] = &[
 /// The static typing feature, which tests may run with or without.
 const STATIC_TYPING: &str = "staticTyping";
 
+/// XPath 1.0 compatibility mode, which tests may run with or without.
+const XPATH1_COMPATIBILITY: &str = "xpath-1.0-compatibility";
+
 /// How long one test query may run.
 const TIME_LIMIT: Duration = Duration::from_secs(10);
 
@@ -511,6 +514,19 @@ impl UrdrProcessor {
                 .map(|d| d.value.trim().to_owned()),
             xml11,
             version: sc.version,
+            // A test that needs XPath 1.0 compatibility mode runs in it.
+            xpath1_compatibility: request
+                .test_set
+                .dependencies
+                .iter()
+                .chain(&request.test_case.dependencies)
+                .any(|d| {
+                    d.kind == "feature"
+                        && d.satisfied
+                        && d.value
+                            .split_whitespace()
+                            .any(|v| v == XPATH1_COMPATIBILITY)
+                }),
             ..DynamicContext::default()
         };
         // The static base URI is the test set's location unless the
@@ -811,7 +827,7 @@ impl Processor for UrdrProcessor {
     }
 
     fn switchable(&self, kind: &str, value: &str) -> bool {
-        kind == "feature" && value == STATIC_TYPING
+        kind == "feature" && (value == STATIC_TYPING || value == XPATH1_COMPATIBILITY)
     }
 
     fn execute(&mut self, request: &TestRequest<'_>) -> Execution {
