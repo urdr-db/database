@@ -73,8 +73,11 @@ both open.
 
 ## Durability and crash safety
 
-`write_page` writes the page at once. `sync` writes the changed map pages
-and then syncs the file.
+`write_page` writes the page at once. `write_pages` writes a run of up to
+32 neighbouring pages (256 KiB) in one write, after checking that every one
+of them is allocated; a crash before the next `sync` may tear the run at
+any page, as it may lose any single write. `sync` writes the changed map
+pages and then syncs the file.
 
 Without a write-ahead log (`PageStore::create` and `open`), the map is as of
 the last `sync`. That is enough for tests and tools, not for a database.

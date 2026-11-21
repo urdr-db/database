@@ -106,7 +106,11 @@ fn a_backup_holds_the_data_as_it_was_and_the_database_goes_on() {
         let db = Database::create(&fs, Path::new(DIR), ID, config())
             .await
             .unwrap();
-        fill(&db, &h, 120).await;
+        // `raw` gets one of 300 keys a round: 120 rounds leave about 99
+        // distinct ones, so whether there were more than 100 depended on
+        // how the simulated disk drew its random numbers. 160 leave about
+        // 123.
+        fill(&db, &h, 160).await;
         let want = contents(&db).await;
         assert!(want["a"].len() > 100 && want["raw"].len() > 100);
 

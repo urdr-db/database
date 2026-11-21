@@ -165,3 +165,60 @@ fn opening_a_damaged_or_foreign_file_fails() {
         })
         .unwrap();
 }
+
+/// `write_pages` writes a run of pages as `write_page` writes each, across
+/// a map page and file growth, and writes nothing if one of them is not
+/// allocated.
+#[test]
+fn runs_of_pages_are_written_at_once() {
+    let (sim, fs) = sim();
+    sim.handle()
+        .block_on(async {
+            let store = PageStore::create(&fs, Path::new(PATH), DB).await.unwrap();
+            assert!(store.max_pages_per_write() > 1);
+            // Pages allocate in order, skipping map pages: collect runs of
+            // consecutive IDs.
+            let mut ids = Vec::new();
+            for _ in 0..(GROUP_PAGES + 200) {
+                ids.push(store.allocate_page().await.unwrap());
+            }
+            let mut runs: Vec<Vec<PageId>> = Vec::new();
+            for &id in &ids {
+                match runs.last_mut() {
+                    Some(r)
+                        if r.last().unwrap().0 + 1 == id.0
+                            && r.len() < store.max_pages_per_write() =>
+                    {
+                        r.push(id);
+                    }
+                    _ => runs.push(vec![id]),
+                }
+            }
+            assert!(runs.len() < ids.len() / 4, "{} runs", runs.len());
+            for run in &runs {
+                let mut bufs: Vec<PageBuf> = run.iter().map(|id| page(id.0 as u8)).collect();
+                store.write_pages(run[0], &mut bufs).await.unwrap();
+            }
+            store.sync().await.unwrap();
+            drop(store);
+            let store = PageStore::open(&fs, Path::new(PATH)).await.unwrap();
+            for &id in &ids {
+                let mut buf = PageBuf::zeroed();
+                store.read_page(id, &mut buf).await.unwrap();
+                assert!(buf.payload().iter().all(|&b| b == id.0 as u8), "{id}");
+            }
+            // A run with a freed page in it fails and writes none.
+            let (a, b) = (ids[10], ids[11]);
+            assert_eq!(a.0 + 1, b.0);
+            store.free_page(b).await.unwrap();
+            let mut bufs = vec![page(0xAA), page(0xAA)];
+            assert!(matches!(
+                store.write_pages(a, &mut bufs).await,
+                Err(StorageError::PageNotAllocated(id)) if id == b
+            ));
+            let mut buf = PageBuf::zeroed();
+            store.read_page(a, &mut buf).await.unwrap();
+            assert!(buf.payload().iter().all(|&x| x == a.0 as u8));
+        })
+        .unwrap();
+}

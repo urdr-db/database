@@ -20,6 +20,10 @@ const MIN_GROWTH: u64 = 1024 * 1024;
 /// And by at most this much beyond what is needed.
 const MAX_GROWTH: u64 = 64 * 1024 * 1024;
 
+/// Pages one [`StorageBackend::write_pages`] writes at most (256 KiB). A
+/// direct write of this size costs little more than one of a single page.
+pub const MAX_PAGES_PER_WRITE: usize = 32;
+
 #[derive(Debug)]
 struct Inner {
     groups: Vec<Group>,
@@ -480,6 +484,45 @@ impl<F: Fs> StorageBackend for PageStore<F> {
         let mut inner = lock(&self.inner);
         if inner.state(id)? != PageState::Free {
             inner.set_state(id, PageState::Written);
+        }
+        Ok(())
+    }
+
+    fn max_pages_per_write(&self) -> usize {
+        MAX_PAGES_PER_WRITE
+    }
+
+    async fn write_pages(&self, first: PageId, bufs: &mut [PageBuf]) -> Result<()> {
+        let Some(last) = u64::try_from(bufs.len())
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|n| first.0.checked_add(n))
+        else {
+            return Ok(());
+        };
+        for (id, buf) in (first.0..).zip(bufs.iter_mut()) {
+            let id = PageId(id);
+            self.check_access(id)?;
+            buf.seal(id, self.checksum());
+        }
+        self.ensure_len(PageId(last)).await?;
+        let mut io = IoBuf::with_len(bufs.len() * PAGE_SIZE);
+        for (to, buf) in io
+            .as_mut_slice()
+            .chunks_exact_mut(PAGE_SIZE)
+            .zip(bufs.iter())
+        {
+            to.copy_from_slice(buf.as_bytes());
+        }
+        let (_, r) = self.file.write_at(io, offset(first)?).await;
+        r?;
+        // As for one page: only pages still allocated become written.
+        let mut inner = lock(&self.inner);
+        for id in first.0..=last {
+            let id = PageId(id);
+            if inner.state(id)? != PageState::Free {
+                inner.set_state(id, PageState::Written);
+            }
         }
         Ok(())
     }
