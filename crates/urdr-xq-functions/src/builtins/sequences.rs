@@ -194,7 +194,14 @@ fn total(values: &[AtomicValue]) -> XdmResult<Option<AtomicValue>> {
     let Some(first) = iter.next() else {
         return Ok(None);
     };
-    if !first.is_numeric() && !matches!(first.payload(), Payload::Duration(_)) {
+    // Only the two ordered duration types can be added; xs:duration
+    // itself cannot (FORG0006).
+    let duration = matches!(
+        first.type_annotation(),
+        t if t.is_subtype_of(AtomicType::YearMonthDuration)
+            || t.is_subtype_of(AtomicType::DayTimeDuration)
+    );
+    if !first.is_numeric() && !duration {
         return Err(not_summable());
     }
     let mut acc = first.clone();
@@ -246,8 +253,13 @@ fn min_max(args: &[Sequence], better: Comparison, tz: i16, c: &Collation) -> Xdm
     let mut best: Option<AtomicValue> = None;
     let mut top_rank = 0;
     let mut nan = None;
+    // Values that are all xs:anyURI keep that type; mixed with strings
+    // they become strings (Functions and Operators 3.1, section 14.4.4).
+    let all_uris = values
+        .iter()
+        .all(|v| v.type_annotation().is_subtype_of(AtomicType::AnyUri));
     for v in values {
-        let v = if v.type_annotation().is_subtype_of(AtomicType::AnyUri) {
+        let v = if v.type_annotation().is_subtype_of(AtomicType::AnyUri) && !all_uris {
             AtomicValue::string(v.as_str().unwrap_or_default())
         } else {
             v
@@ -260,8 +272,8 @@ fn min_max(args: &[Sequence], better: Comparison, tz: i16, c: &Collation) -> Xdm
         }
         best = Some(match best {
             None => {
-                // A lone value must still be comparable with itself.
-                compare_with(&v, &v, Comparison::Eq, tz, c).map_err(|_| incomparable())?;
+                // A lone value must still be of an ordered type.
+                compare_with(&v, &v, better, tz, c).map_err(|_| incomparable())?;
                 v
             }
             Some(b) => {

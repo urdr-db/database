@@ -89,6 +89,13 @@ pub(crate) fn signature(f: &FunctionItem) -> Signature {
                 .collect();
             (open, ret)
         }
+        Some(Callable::ListConstructor(t)) => (
+            vec![optional(
+                AtomicType::AnyAtomicType,
+                urdr_xq_plan::Occurrence::Optional,
+            )],
+            optional(*t, urdr_xq_plan::Occurrence::ZeroOrMore),
+        ),
         Some(Callable::Constructor(t)) => (
             vec![optional(
                 AtomicType::AnyAtomicType,
@@ -128,6 +135,8 @@ pub(crate) enum Callable {
     /// A function item coerced to a function type: calls convert the
     /// arguments and the result to the signature's types.
     Coerced(Item, Arc<Signature>),
+    /// The constructor function of a built-in list type, by its item type.
+    ListConstructor(AtomicType),
     /// The `next` function of a random number generator, with its state.
     RandomNext(u64),
     /// The `permute` function of a random number generator, with its
@@ -159,6 +168,15 @@ pub(crate) fn reference(r: FunctionRef, cx: &Cx<'_>) -> Item {
         FunctionRef::Constructor(t) => (
             Callable::Constructor(t),
             QName::new(Some(XS), Some("xs"), t.local_name()),
+            1,
+        ),
+        FunctionRef::ListConstructor(t) => (
+            Callable::ListConstructor(t),
+            QName::new(
+                Some(XS),
+                Some("xs"),
+                urdr_xq_plan::list_type_name(t).unwrap_or_default(),
+            ),
             1,
         ),
         FunctionRef::User(i) => {
@@ -276,6 +294,17 @@ fn promote(a: AtomicValue, target: AtomicType, span: Span) -> R<AtomicValue> {
         return Ok(a);
     }
     let cast = |t| urdr_xsd_types::cast(&a, t, &NoPrefixes).map_err(|e| xdm_error(&e, span));
+    // A namespace-sensitive type needs prefixes that an untyped value
+    // cannot supply (XPath 3.1, section 3.1.5.2).
+    if from == AtomicType::UntypedAtomic
+        && (target.is_subtype_of(AtomicType::QName) || target.is_subtype_of(AtomicType::Notation))
+    {
+        return Err(DynamicError::w3c(
+            "XPTY0117",
+            "an untyped value cannot be converted to a namespace-sensitive type",
+            span,
+        ));
+    }
     let numeric_promotion = matches!(target, AtomicType::Double | AtomicType::Float)
         && matches!(
             a.payload(),
@@ -377,6 +406,7 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
                 }
                 Some(Callable::Focused(f, focus)) => focused(f, focus.as_ref(), args, cx, span),
                 Some(Callable::Constructor(t)) => construct_atomic(*t, args, span),
+                Some(Callable::ListConstructor(t)) => construct_list(*t, args, span),
                 Some(Callable::RandomNext(state)) => Ok(crate::random::next_generator(*state)),
                 Some(Callable::RandomPermute(state)) => Ok(crate::random::permute(
                     *state,
@@ -481,6 +511,21 @@ fn construct_atomic(target: AtomicType, args: Vec<Vec<Item>>, span: Span) -> R<V
             .map_err(|e| DynamicError::from_xdm(&e, span)),
         _ => Err(type_error(
             format!("xs:{} takes at most one value", target.local_name()),
+            span,
+        )),
+    }
+}
+
+/// `xs:NMTOKENS($v)` and the other list constructors: `$v cast as
+/// xs:NMTOKENS?`.
+fn construct_list(item: AtomicType, args: Vec<Vec<Item>>, span: Span) -> R<Vec<Item>> {
+    let arg = args.into_iter().next().unwrap_or_default();
+    let atoms = atomize_all(Box::new(arg.into_iter().map(Ok)), span)?;
+    match atoms.as_slice() {
+        [] => Ok(Vec::new()),
+        [v] => crate::eval::split_list(v, item, span),
+        _ => Err(type_error(
+            "a list constructor takes at most one value",
             span,
         )),
     }
@@ -980,6 +1025,11 @@ fn function_lookup(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> 
                 if arity == 1 && !matches!(t, AtomicType::AnyAtomicType | AtomicType::Notation) =>
             {
                 vec![reference(FunctionRef::Constructor(t), cx)]
+            }
+            None if arity == 1
+                && let Some(t) = urdr_xq_plan::list_item_type(name.local_name()) =>
+            {
+                vec![reference(FunctionRef::ListConstructor(t), cx)]
             }
             _ => Vec::new(),
         });
