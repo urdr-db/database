@@ -655,6 +655,23 @@ impl Session {
     pub fn roles(&self) -> Result<Vec<(String, Vec<Grant>)>, EngineError> {
         Ok(self.manage_users()?.roles())
     }
+
+    /// The caller's own roles, and every grant that applies to them: their
+    /// own and their roles', each once, in order. Needs nothing. The
+    /// built-in `admin` role allows everything and holds no grants.
+    pub fn privileges(&self) -> (Vec<String>, Vec<Grant>) {
+        let access = self.engine.resources.access();
+        let Some(me) = access.users().into_iter().find(|u| u.name == self.user) else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut grants: std::collections::BTreeSet<Grant> = me.grants.into_iter().collect();
+        for (role, role_grants) in access.roles() {
+            if me.roles.contains(&role) {
+                grants.extend(role_grants);
+            }
+        }
+        (me.roles, grants.into_iter().collect())
+    }
 }
 
 /// A refusal (`urdr:PERM0001`).

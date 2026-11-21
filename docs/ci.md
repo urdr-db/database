@@ -19,7 +19,7 @@ GitHub Actions bills macOS minutes at 10x and Windows minutes at 2x the Linux ra
 - **Skip documentation-only changes.** If a change touches only Markdown files, `docs/`, `changelog.d/` or licence files, the build and test jobs are skipped. Skipped jobs count as passed for required status checks. The changelog fragment check still runs on every pull request.
 - **Run side jobs only when the change needs them.** On pull requests, `scripts/ci-select.py` decides from the changed files and the crate dependency graph (`cargo metadata`), so new crates need no rule (decision `ci-labels`):
   - the QT3 report runs when `urdr-qt3-runner` or a crate it depends on changes;
-  - the TypeScript client job runs when `urdr-server` or a crate it depends on changes, or `clients/typescript/`, `spec/protocol/` or `tests/slice1/`;
+  - the TypeScript client job, which also builds Urðr Studio and runs its end-to-end tests in headless Chromium, runs when `urdr-server` or a crate it depends on changes, or `clients/typescript/`, `clients/studio/`, `spec/protocol/` or `tests/slice1/`;
   - `cargo deny` runs when a `Cargo.toml`, `Cargo.lock` or `deny.toml` changes;
   - a change to `Cargo.toml`, `Cargo.lock`, the toolchain file, `.cargo/`, `.config/`, `.github/` or `scripts/` runs all of them.
 

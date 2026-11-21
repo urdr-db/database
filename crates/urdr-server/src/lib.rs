@@ -9,8 +9,10 @@
 //! [`Server`] accepts connections. Users, roles and grants are managed
 //! with the messages of spec/protocol §4b. Browsers reach the same
 //! protocol over WebSocket on the same port ([`websocket`]): the TLS
-//! handshake's ALPN id tells the two apart. [`config`] reads the
-//! configuration file, `urdr.toml`. The HTTP API comes later (P1-23).
+//! handshake's ALPN id tells the two apart; [`web`] checks the origin of
+//! browser pages and serves Urðr Studio. [`config`] reads the
+//! configuration file, `urdr.toml`. Other HTTP requests go to the HTTP
+//! API (`urdr-http-api`).
 #![forbid(unsafe_code)]
 
 mod admin;
@@ -19,6 +21,7 @@ pub mod config;
 pub mod connection;
 pub mod datadir;
 pub mod tls;
+pub mod web;
 pub mod websocket;
 
 use std::fmt;

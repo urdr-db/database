@@ -890,6 +890,39 @@
         "collection": "haller"
       },
       "frame": "0000001c54000000001b0a0c64696374696f6e6172696573120668616c6c6572"
+    },
+    {
+      "name": "show-privileges",
+      "requestId": 25,
+      "type": "FRAME_TYPE_SHOW_PRIVILEGES",
+      "message": {},
+      "frame": "00000006550000000019"
+    },
+    {
+      "name": "privileges",
+      "requestId": 25,
+      "type": "FRAME_TYPE_PRIVILEGES",
+      "message": {
+        "user": "ada",
+        "roles": [
+          "readers"
+        ],
+        "grants": [
+          {
+            "privilege": "PRIVILEGE_READ",
+            "database": "dict"
+          },
+          {
+            "privilege": "PRIVILEGE_WRITE",
+            "database": "dict",
+            "collection": "haller"
+          },
+          {
+            "privilege": "PRIVILEGE_CREATE_DATABASE"
+          }
+        ]
+      },
+      "frame": "000000345600000000190a036164611207726561646572731a0808011204646963741a1008021204646963741a0668616c6c65721a020804"
     }
   ]
 }

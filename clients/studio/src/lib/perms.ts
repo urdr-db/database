@@ -1,0 +1,59 @@
+// What the logged-in user may do, from their roles and grants
+// (spec/protocol §4b): `manage` includes `write`, which includes `read`;
+// a grant on a collection covers everything under it; the built-in `admin`
+// role may do everything. Studio hides actions the user may not take.
+import type { Client, Grant } from "@urdr/client";
+
+export interface Permissions {
+  /** False while Studio cannot tell; then every action shows. */
+  known: boolean;
+  canCreateDatabase(): boolean;
+  /** Users, roles and grants, and restoring and deleting backups. */
+  canManageUsers(): boolean;
+  canManage(database: string): boolean;
+  canWrite(database: string, path: string): boolean;
+}
+
+const RANK = { read: 1, write: 2, manage: 3 } as const;
+
+function covers(grant: Grant, level: 1 | 2 | 3, database: string, path: string): boolean {
+  const rank = RANK[grant.privilege as keyof typeof RANK];
+  if (!rank || rank < level || !("database" in grant) || grant.database !== database) return false;
+  const on = "collection" in grant && grant.collection ? grant.collection : "";
+  return on === "" || path === on || path.startsWith(on + "/");
+}
+
+export function permissionsFrom(roles: string[], grants: Grant[]): Permissions {
+  const admin = roles.includes("admin");
+  const has = (level: 1 | 2 | 3, database: string, path: string) =>
+    admin || grants.some((g) => covers(g, level, database, path));
+  return {
+    known: true,
+    canCreateDatabase: () => admin || grants.some((g) => g.privilege === "create-database"),
+    canManageUsers: () => admin || grants.some((g) => g.privilege === "manage-users"),
+    canManage: (d) => has(3, d, ""),
+    canWrite: (d, p) => has(2, d, p),
+  };
+}
+
+export const UNKNOWN: Permissions = {
+  known: false,
+  canCreateDatabase: () => true,
+  canManageUsers: () => true,
+  canManage: () => true,
+  canWrite: () => true,
+};
+
+/**
+ * The user's permissions, from the server (decision `own-privileges`). If
+ * the server cannot say, every action shows; the server still refuses what
+ * is not allowed.
+ */
+export async function loadPermissions(client: Client): Promise<Permissions> {
+  try {
+    const p = await client.showPrivileges();
+    return permissionsFrom(p.roles, p.grants);
+  } catch {
+    return UNKNOWN;
+  }
+}

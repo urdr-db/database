@@ -522,6 +522,9 @@ pub enum OpKind {
         /// The static base URI, which relative URIs given to
         /// `fn:unparsed-text`, `fn:json-doc` and `fn:doc` resolve against.
         base_uri: Option<Arc<str>>,
+        /// Collations the host defines under its own URIs, as `(uri,
+        /// known)` (`LowerOptions::collations`).
+        collations: Arc<[(Arc<str>, Arc<str>)]>,
         /// `declare context item`, if any module of the query has one.
         context_item: Option<ContextItemDecl>,
         /// The query body.

@@ -278,12 +278,14 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
             default_collation,
             decimal_formats,
             base_uri,
+            collations,
             context_item,
             body,
         } => OpKind::Program {
             default_collation,
             decimal_formats,
             base_uri,
+            collations,
             context_item: context_item.map(|c| ContextItemDecl {
                 value: c.value.map(|v| Box::new(f(*v))),
                 ..c

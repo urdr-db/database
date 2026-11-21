@@ -1,0 +1,9 @@
+{
+  // The tests run in Node.js, so they get the client's Node.js entry point.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "customConditions": [],
+    "types": ["node"]
+  },
+  "include": [".", "../playwright.config.ts"]
+}

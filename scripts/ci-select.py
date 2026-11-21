@@ -5,7 +5,7 @@ Prints `key=true|false` lines for GitHub Actions outputs:
 
   code        anything besides documentation changed: build, lint and test jobs
   qt3         a crate the QT3 runner uses changed: the QT3 report
-  typescript  the server stack, protocol spec or TypeScript client changed
+  typescript  the server stack, protocol spec, TypeScript client or Studio changed
   deny        a Cargo manifest, Cargo.lock or deny.toml changed: cargo deny
 
 Usage: scripts/ci-select.py <event> <base> <head>
@@ -34,7 +34,7 @@ SHARED = re.compile(
     r"^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/|\.config/|\.github/|scripts/)"
 )
 DENY = re.compile(r"(^|/)Cargo\.(toml|lock)$|^deny\.toml$")
-TYPESCRIPT_PATHS = re.compile(r"^(clients/typescript/|spec/protocol/|tests/slice1/)")
+TYPESCRIPT_PATHS = re.compile(r"^(clients/typescript/|clients/studio/|spec/protocol/|tests/slice1/)")
 
 JOBS = ("code", "qt3", "typescript", "deny")
 

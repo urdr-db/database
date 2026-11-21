@@ -38,6 +38,7 @@ async fn start() -> TestServer {
             ..Limits::default()
         },
         http: None,
+        web: Default::default(),
     };
     let server = Server::bind("127.0.0.1:0".parse().unwrap(), config, shared)
         .await
@@ -183,6 +184,12 @@ async fn users_roles_and_grants() {
         .unwrap();
     let e = ada.drop_database("notes").await.unwrap_err();
     assert_eq!(e.code(), Some("urdr:PERM0001"));
+    // Any user may read their own privileges, roles' grants included.
+    let mine = ada.privileges().await.unwrap();
+    assert_eq!(mine.user, "ada");
+    assert_eq!(mine.roles, ["readers"]);
+    assert_eq!(mine.grants, std::slice::from_ref(&read));
+    assert_eq!(db.privileges().await.unwrap().roles, ["admin"]);
     ada.set_password("ada", "ada's new password").await.unwrap();
     assert!(matches!(
         ada.set_password("ada", "short").await,

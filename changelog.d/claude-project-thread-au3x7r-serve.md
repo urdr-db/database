@@ -1,0 +1,4 @@
+- `urdr-server`: refuse WebSocket upgrades from web pages of other origins with `403`, unless listed with `--allow-origin` or `origins` under `[websocket]` (decision `websocket-origin`, ST-05).
+- `urdr-server`: serve Urðr Studio under `/studio/` from the folder named with `--studio` or `dir` under `[studio]` (decision `studio-serving`, ST-05).
+- `urdr-server`: `urdr init --exists-ok` succeeds without changes when the data directory is already set up, and an empty `URDR_ADMIN_PASSWORD` counts as unset (ST-05).
+- Docker: the image includes Urðr Studio and serves it, `docker-compose.yml` runs it on this machine only, releases attach `urdr-studio-VERSION.zip`, and `docs/studio/running.md` explains opening it to a network (ST-05).

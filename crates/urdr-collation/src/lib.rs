@@ -199,6 +199,22 @@ impl Collation {
         })
     }
 
+    /// The same collation under another URI, for a collation a host
+    /// defines under its own name. Collations compare equal by URI, so
+    /// this one is equal only to others made under `uri`.
+    ///
+    /// ```
+    /// use urdr_collation::Collation;
+    /// let c = Collation::fold().with_uri("http://example.com/blind");
+    /// assert_eq!(c.uri(), "http://example.com/blind");
+    /// assert!(c.equals("Straße", "STRASSE"));
+    /// ```
+    #[must_use]
+    pub fn with_uri(mut self, uri: &str) -> Self {
+        self.uri = Arc::from(uri);
+        self
+    }
+
     /// The collation's URI, as given to [`Collation::from_uri`].
     pub fn uri(&self) -> &str {
         &self.uri

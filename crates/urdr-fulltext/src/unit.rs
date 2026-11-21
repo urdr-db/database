@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use urdr_xdm::{NodeKey, NodeKind, TreeSource};
 
-use crate::analysis::{AnalysisConfig, Token};
+use crate::analysis::{AnalysisConfig, Analyzer, Scratch, Token};
 use crate::def::{FullTextDef, name_matches};
 
 /// The XML namespace, of `xml:lang`.
@@ -95,7 +95,7 @@ impl NameLists {
 
 /// The `xml:lang` in force at nodes of one tree already looked at, so
 /// that units sharing ancestors walk up through them once.
-pub(crate) type Langs = HashMap<NodeKey, Option<String>>;
+pub(crate) type Langs = HashMap<NodeKey, Option<String>, foldhash::fast::RandomState>;
 
 /// The `xml:lang` attribute of element `k`, if it has one.
 fn own_lang<T: TreeSource + ?Sized>(tree: &T, k: NodeKey) -> Option<String> {
@@ -139,31 +139,69 @@ fn inherited_lang<T: TreeSource + ?Sized>(
     found
 }
 
-struct Runs<'a> {
+/// Takes the words of a unit as [`read_into`] finds them.
+pub(crate) trait Words {
+    /// A word: the analyzer that read it, its search form, its byte range
+    /// in the unit's text and its position.
+    fn word(&mut self, analyzer: &Analyzer, term: &str, start: usize, end: usize, position: u32);
+}
+
+impl Words for Vec<Token> {
+    fn word(&mut self, analyzer: &Analyzer, term: &str, start: usize, end: usize, position: u32) {
+        self.push(analyzer.token(term, start, end, position));
+    }
+}
+
+/// Where [`read_into`] puts a unit: its text, its words, and buffers kept
+/// from one unit to the next.
+pub(crate) struct Out<W> {
+    /// The unit's text: its runs, each followed by a space.
+    pub(crate) text: String,
+    /// Takes the words.
+    pub(crate) words: W,
+    scratch: Scratch,
+}
+
+impl<W> Out<W> {
+    pub(crate) fn new(words: W) -> Self {
+        Out {
+            text: String::new(),
+            words,
+            scratch: Scratch::default(),
+        }
+    }
+}
+
+struct Runs<'a, W> {
     config: &'a AnalysisConfig,
-    out: UnitText,
+    out: &'a mut Out<W>,
     run_start: usize,
     lang: Option<String>,
     position: u32,
 }
 
-impl Runs<'_> {
+impl<W: Words> Runs<'_, W> {
     /// Ends the current run: analyzes it and starts the next after a
     /// space.
     fn flush(&mut self) {
-        if self.out.text.len() == self.run_start {
+        let out = &mut *self.out;
+        if out.text.len() == self.run_start {
             return;
         }
-        let run = &self.out.text[self.run_start..];
+        let run = &out.text[self.run_start..];
         let analyzer = self.config.analyzer_for(self.lang.as_deref());
-        let first = self.out.tokens.len();
-        analyzer.analyze_into(run, &mut self.position, &mut self.out.tokens);
-        for t in &mut self.out.tokens[first..] {
-            t.start += self.run_start;
-            t.end += self.run_start;
-        }
-        self.out.text.push(' ');
-        self.run_start = self.out.text.len();
+        let at = self.run_start;
+        let words = &mut out.words;
+        analyzer.words(
+            run,
+            &mut self.position,
+            &mut out.scratch,
+            |term, start, end, p| {
+                words.word(analyzer, term, at + start, at + end, p);
+            },
+        );
+        out.text.push(' ');
+        self.run_start = out.text.len();
     }
 
     fn set_lang(&mut self, lang: Option<String>) {
@@ -219,7 +257,7 @@ pub fn read_unit<T: TreeSource + ?Sized>(
         def,
         &NameLists::new(def),
         config,
-        &mut Langs::new(),
+        &mut Langs::default(),
     )
 }
 
@@ -233,9 +271,33 @@ pub(crate) fn read<T: TreeSource + ?Sized>(
     config: &AnalysisConfig,
     langs: &mut Langs,
 ) -> UnitText {
+    let mut out = Out::new(Vec::new());
+    read_into(tree, node, def, lists, config, langs, &mut out);
+    let mut text = out.text;
+    // The last run's separator.
+    text.pop();
+    UnitText {
+        text,
+        tokens: out.words,
+    }
+}
+
+/// [`read`], giving the words to `out.words` and the text to `out.text`
+/// (cleared first; each run followed by a space), so reading many units
+/// can reuse its buffers.
+pub(crate) fn read_into<T: TreeSource + ?Sized, W: Words>(
+    tree: &T,
+    node: NodeKey,
+    def: &FullTextDef,
+    lists: &NameLists,
+    config: &AnalysisConfig,
+    langs: &mut Langs,
+    out: &mut Out<W>,
+) {
+    out.text.clear();
     let mut runs = Runs {
         config,
-        out: UnitText::default(),
+        out,
         run_start: 0,
         lang: None,
         position: 0,
@@ -299,11 +361,6 @@ pub(crate) fn read<T: TreeSource + ?Sized>(
         _ => {}
     }
     runs.flush();
-    // The last run's separator.
-    if runs.out.text.ends_with(' ') && runs.run_start == runs.out.text.len() {
-        runs.out.text.pop();
-    }
-    runs.out
 }
 
 /// Pushes the children of `k` so that the first is entered first.
@@ -380,7 +437,7 @@ mod tests {
         let lists = NameLists::new(&def);
         let reversed: Vec<NodeKey> = units.iter().rev().copied().collect();
         for order in [&units, &reversed] {
-            let mut langs = Langs::new();
+            let mut langs = Langs::default();
             for &u in order {
                 let alone = read_unit(&*tree, u, &def, &config);
                 assert_eq!(read(&*tree, u, &def, &lists, &config, &mut langs), alone);

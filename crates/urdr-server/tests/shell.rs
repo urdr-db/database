@@ -157,7 +157,7 @@ fn scripts_queries_errors_and_users() {
              \\context d c/a.xml\n\
              (: a comment; :)\n/r\n;\n\
              \\create-user ada\n\\create-role readers\n\\add-role ada readers\n\
-             \\grant read d to role readers\n\\users\n\\roles\n\\ls\n\\ls d\n",
+             \\grant read d to role readers\n\\users\n\\roles\n\\whoami\n\\ls\n\\ls d\n",
             doc.display()
         ),
     )
@@ -174,6 +174,7 @@ fn scripts_queries_errors_and_users() {
          admin: roles admin\n\
          ada: roles readers\n\
          readers: read on database d\n\
+         admin: roles admin; grants none\n\
          d\n\
          c/\n"
     );

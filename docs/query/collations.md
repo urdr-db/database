@@ -74,6 +74,21 @@ and in function arguments. A host can set the default collation for a
 query without a prolog (an XPath expression) with
 `StaticContext::default_collation` and `LowerOptions::default_collation`.
 
+### Collations a host defines
+
+A host can offer a collation under its own URI: it lists the URI in
+`StaticContext::collations` and maps it to a URI Urdr knows in
+`LowerOptions::collations`, as `(uri, known)` pairs. The plan carries the
+pairs to the evaluator, so the URI works everywhere a collation URI does
+(the prolog, `order by`, `group by`, function arguments), and
+`default-collation()` returns the host's URI. Two collations are equal
+only if their URIs are, so the host's collation is not equal to the one it
+maps to. The value index does not answer comparisons under a host's
+collation; those queries read the documents. The QT3 runner maps the
+suite's `caseblind` collation to
+`http://www.w3.org/2013/collation/UCA?strength=secondary`, which ignores
+case.
+
 ### Finding one string in another
 
 `contains`, `starts-with`, `ends-with`, `substring-before` and
@@ -110,8 +125,3 @@ The value index answers `=` and `starts-with` under the fold collation
 with its folded keys, so `starts-with(lemma, "vse", "urn:urdr:collation:fold")`
 on a collection reads only the documents with hits (decision
 `fold-collation`).
-
-## Still to come
-
-- Collations a host defines under its own URI (the QT3 suite's
-  `caseblind` collation).

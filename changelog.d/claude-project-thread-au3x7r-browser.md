@@ -1,0 +1,1 @@
+- `clients/studio`: a database browser, with a tree of databases and collections, document listings and previews, uploads, downloads, new databases and collections, deletes, and queries opened on a collection or document. It shows only the actions the logged-in user may take (ST-04).

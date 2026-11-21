@@ -126,6 +126,10 @@ pub enum Message {
     ListRoles(v1::ListRoles),
     /// `FRAME_TYPE_ROLE_LIST`
     RoleList(v1::RoleList),
+    /// `FRAME_TYPE_SHOW_PRIVILEGES`
+    ShowPrivileges(v1::ShowPrivileges),
+    /// `FRAME_TYPE_PRIVILEGES`
+    Privileges(v1::Privileges),
     /// `FRAME_TYPE_BACKUP_DATABASE`
     BackupDatabase(v1::BackupDatabase),
     /// `FRAME_TYPE_DATABASE_BACKED_UP`
@@ -190,6 +194,8 @@ impl Message {
             Message::UserList(_) => FrameType::UserList,
             Message::ListRoles(_) => FrameType::ListRoles,
             Message::RoleList(_) => FrameType::RoleList,
+            Message::ShowPrivileges(_) => FrameType::ShowPrivileges,
+            Message::Privileges(_) => FrameType::Privileges,
             Message::BackupDatabase(_) => FrameType::BackupDatabase,
             Message::DatabaseBackedUp(_) => FrameType::DatabaseBackedUp,
             Message::ListBackups(_) => FrameType::ListBackups,
@@ -247,6 +253,8 @@ impl Message {
             Message::UserList(m) => m.encode_raw(buf),
             Message::ListRoles(m) => m.encode_raw(buf),
             Message::RoleList(m) => m.encode_raw(buf),
+            Message::ShowPrivileges(m) => m.encode_raw(buf),
+            Message::Privileges(m) => m.encode_raw(buf),
             Message::BackupDatabase(m) => m.encode_raw(buf),
             Message::DatabaseBackedUp(m) => m.encode_raw(buf),
             Message::ListBackups(m) => m.encode_raw(buf),
@@ -302,6 +310,8 @@ impl Message {
             Message::UserList(m) => m.encoded_len(),
             Message::ListRoles(m) => m.encoded_len(),
             Message::RoleList(m) => m.encoded_len(),
+            Message::ShowPrivileges(m) => m.encoded_len(),
+            Message::Privileges(m) => m.encoded_len(),
             Message::BackupDatabase(m) => m.encoded_len(),
             Message::DatabaseBackedUp(m) => m.encoded_len(),
             Message::ListBackups(m) => m.encoded_len(),
@@ -418,6 +428,12 @@ impl Message {
                 Message::ListRoles(v1::ListRoles::decode(payload).map_err(bad)?)
             }
             FrameType::RoleList => Message::RoleList(v1::RoleList::decode(payload).map_err(bad)?),
+            FrameType::ShowPrivileges => {
+                Message::ShowPrivileges(v1::ShowPrivileges::decode(payload).map_err(bad)?)
+            }
+            FrameType::Privileges => {
+                Message::Privileges(v1::Privileges::decode(payload).map_err(bad)?)
+            }
             FrameType::BackupDatabase => {
                 Message::BackupDatabase(v1::BackupDatabase::decode(payload).map_err(bad)?)
             }

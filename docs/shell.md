@@ -59,6 +59,7 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\compact DB` | compact a database (see below) |
 | `\reindex DB COLLECTION` | build the value indexes an import cut short left off; needs `manage` on the database (see below) |
 | `\users`, `\roles` | list users and roles with their grants |
+| `\whoami` | show your user, roles and every grant that applies to you; any user may run it |
 | `\create-user NAME`, `\password [NAME]` | asks for the password twice; only a SCRAM credential is sent (decision 50) |
 | `\drop-user NAME`, `\create-role NAME`, `\drop-role NAME` | users and roles |
 | `\add-role USER ROLE`, `\remove-role USER ROLE` | give and take roles |
