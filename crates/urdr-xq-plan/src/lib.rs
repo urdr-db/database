@@ -101,6 +101,8 @@ pub enum Axis {
     PrecedingSibling,
     Preceding,
     AncestorOrSelf,
+    /// The namespace axis (XPath only): an element's namespace nodes.
+    Namespace,
 }
 
 impl Axis {
@@ -120,6 +122,7 @@ impl Axis {
             Axis::PrecedingSibling => "preceding-sibling",
             Axis::Preceding => "preceding",
             Axis::AncestorOrSelf => "ancestor-or-self",
+            Axis::Namespace => "namespace",
         }
     }
 
@@ -138,13 +141,14 @@ impl Axis {
     }
 
     /// The node kind a name test on this axis matches: attributes on the
-    /// attribute axis, elements elsewhere.
+    /// attribute axis, namespace nodes on the namespace axis, elements
+    /// elsewhere.
     #[must_use]
     pub fn principal_kind(self) -> NodeKind {
-        if self == Axis::Attribute {
-            NodeKind::Attribute
-        } else {
-            NodeKind::Element
+        match self {
+            Axis::Attribute => NodeKind::Attribute,
+            Axis::Namespace => NodeKind::Namespace,
+            _ => NodeKind::Element,
         }
     }
 }

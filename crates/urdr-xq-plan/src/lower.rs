@@ -1824,7 +1824,7 @@ fn path(root: PathRoot, steps: &[ast::Step], e: &Expr, expr: &mut dyn FnMut(&Exp
                 test,
                 predicates,
             } => {
-                let axis = lower_axis(*axis, s.span)?;
+                let axis = lower_axis(*axis);
                 Op::new(
                     OpKind::AxisStep {
                         axis,
@@ -1840,8 +1840,8 @@ fn path(root: PathRoot, steps: &[ast::Step], e: &Expr, expr: &mut dyn FnMut(&Exp
     acc.ok_or_else(|| PlanError::not_implemented("an empty path", e.span))
 }
 
-fn lower_axis(axis: ast::Axis, span: Span) -> R<Axis> {
-    Ok(match axis {
+fn lower_axis(axis: ast::Axis) -> Axis {
+    match axis {
         ast::Axis::Child => Axis::Child,
         ast::Axis::Descendant => Axis::Descendant,
         ast::Axis::Attribute => Axis::Attribute,
@@ -1854,8 +1854,8 @@ fn lower_axis(axis: ast::Axis, span: Span) -> R<Axis> {
         ast::Axis::PrecedingSibling => Axis::PrecedingSibling,
         ast::Axis::Preceding => Axis::Preceding,
         ast::Axis::AncestorOrSelf => Axis::AncestorOrSelf,
-        ast::Axis::Namespace => return Err(PlanError::not_implemented("the namespace axis", span)),
-    })
+        ast::Axis::Namespace => Axis::Namespace,
+    }
 }
 
 fn name_test(test: &ast::NameTest, kind: NodeKind, span: Span) -> R<NodeTest> {

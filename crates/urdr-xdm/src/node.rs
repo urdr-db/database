@@ -167,6 +167,104 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
     fn is_idrefs(&self, _node: NodeKey) -> bool {
         false
     }
+
+    /// For a namespace node that [`NodeHandle::namespace_nodes`] made, its
+    /// element and its prefix. `None` for every node of an ordinary tree,
+    /// which is the default.
+    fn namespace_owner(&self, _node: NodeKey) -> Option<(&NodeHandle, &str)> {
+        None
+    }
+}
+
+/// The namespace nodes of one element, made on demand for the namespace
+/// axis. Trees do not store namespace nodes; an element's in-scope
+/// namespaces are a property of the element. Two namespace nodes made at
+/// different times for the same element and prefix are the same node
+/// (see [`NodeHandle`]'s equality), so the namespace axis gives the same
+/// nodes each time it is used.
+#[derive(Debug)]
+struct NamespaceNodes {
+    id: TreeId,
+    element: NodeHandle,
+    /// `(prefix, uri)`, sorted by prefix: the order of the nodes.
+    bindings: Vec<(Arc<str>, Arc<str>)>,
+}
+
+impl NamespaceNodes {
+    fn binding(&self, node: NodeKey) -> Option<&(Arc<str>, Arc<str>)> {
+        usize::try_from(node.0)
+            .ok()
+            .and_then(|i| self.bindings.get(i))
+    }
+}
+
+impl TreeSource for NamespaceNodes {
+    fn tree_id(&self) -> TreeId {
+        self.id
+    }
+
+    fn root(&self) -> NodeKey {
+        NodeKey(0)
+    }
+
+    fn kind(&self, _node: NodeKey) -> NodeKind {
+        NodeKind::Namespace
+    }
+
+    /// The prefix as local name; the default namespace has no name.
+    fn name(&self, node: NodeKey) -> Option<QName> {
+        self.binding(node)
+            .filter(|(prefix, _)| !prefix.is_empty())
+            .map(|(prefix, _)| QName::new(None, None, prefix))
+    }
+
+    /// The element is the parent: see [`NodeHandle::parent`].
+    fn parent(&self, _node: NodeKey) -> Option<NodeKey> {
+        None
+    }
+
+    fn first_child(&self, _node: NodeKey) -> Option<NodeKey> {
+        None
+    }
+
+    fn next_sibling(&self, _node: NodeKey) -> Option<NodeKey> {
+        None
+    }
+
+    fn first_attribute(&self, _node: NodeKey) -> Option<NodeKey> {
+        None
+    }
+
+    fn next_attribute(&self, _node: NodeKey) -> Option<NodeKey> {
+        None
+    }
+
+    fn in_scope_namespaces(&self, _node: NodeKey) -> Vec<(Arc<str>, Arc<str>)> {
+        Vec::new()
+    }
+
+    fn string_value(&self, node: NodeKey) -> String {
+        self.binding(node)
+            .map(|(_, uri)| uri.to_string())
+            .unwrap_or_default()
+    }
+
+    fn base_uri(&self, _node: NodeKey) -> Option<Arc<str>> {
+        None
+    }
+
+    fn document_uri(&self, _node: NodeKey) -> Option<Arc<str>> {
+        None
+    }
+
+    fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
+        a.cmp(&b)
+    }
+
+    fn namespace_owner(&self, node: NodeKey) -> Option<(&NodeHandle, &str)> {
+        self.binding(node)
+            .map(|(prefix, _)| (&self.element, &**prefix))
+    }
 }
 
 /// The namespace URI bound to the `xml` prefix.
@@ -216,17 +314,63 @@ impl NodeHandle {
         self.tree.name(self.key)
     }
 
-    /// The parent node.
+    /// The parent node. The parent of a namespace node is its element.
     pub fn parent(&self) -> Option<NodeHandle> {
+        if let Some((element, _)) = self.namespace_owner() {
+            return Some(element.clone());
+        }
         self.sibling(self.tree.parent(self.key))
     }
 
     /// The root of the node's tree.
     pub fn root(&self) -> NodeHandle {
+        if let Some((element, _)) = self.namespace_owner() {
+            return element.root();
+        }
         NodeHandle {
             tree: Arc::clone(&self.tree),
             key: self.tree.root(),
         }
+    }
+
+    /// For a namespace node of an element (made by
+    /// [`namespace_nodes`](Self::namespace_nodes)), the element and the
+    /// namespace prefix.
+    pub fn namespace_owner(&self) -> Option<(&NodeHandle, &str)> {
+        self.tree.namespace_owner(self.key)
+    }
+
+    /// The namespace nodes of an element, in a stable order: one for each
+    /// in-scope namespace, and one for the `xml` prefix, which is always in
+    /// scope. Empty for other nodes.
+    pub fn namespace_nodes(&self) -> Vec<NodeHandle> {
+        if self.kind() != NodeKind::Element {
+            return Vec::new();
+        }
+        let mut bindings: Vec<(Arc<str>, Arc<str>)> = Vec::new();
+        for (prefix, uri) in self.tree.in_scope_namespaces(self.key) {
+            // An undeclared default namespace is no binding.
+            if uri.is_empty() {
+                continue;
+            }
+            match bindings.iter_mut().find(|(p, _)| *p == prefix) {
+                Some(b) => b.1 = uri,
+                None => bindings.push((prefix, uri)),
+            }
+        }
+        if !bindings.iter().any(|(p, _)| &**p == "xml") {
+            bindings.push((Arc::from("xml"), Arc::from(XML_NAMESPACE)));
+        }
+        bindings.sort_by(|a, b| a.0.cmp(&b.0));
+        let count = bindings.len() as u64;
+        let tree: Arc<dyn TreeSource> = Arc::new(NamespaceNodes {
+            id: TreeId::fresh(),
+            element: self.clone(),
+            bindings,
+        });
+        (0..count)
+            .map(|i| NodeHandle::new(Arc::clone(&tree), NodeKey(i)))
+            .collect()
     }
 
     /// The node's children in document order.
@@ -281,9 +425,16 @@ impl NodeHandle {
     }
 }
 
+// A namespace node of an element is identified by its element and prefix,
+// not by the tree that [`NodeHandle::namespace_nodes`] made for it.
+
 impl PartialEq for NodeHandle {
     fn eq(&self, other: &Self) -> bool {
-        self.key == other.key && self.tree.tree_id() == other.tree.tree_id()
+        match (self.namespace_owner(), other.namespace_owner()) {
+            (None, None) => self.key == other.key && self.tree.tree_id() == other.tree.tree_id(),
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
     }
 }
 
@@ -291,18 +442,47 @@ impl Eq for NodeHandle {}
 
 impl Hash for NodeHandle {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.tree.tree_id().hash(state);
-        self.key.hash(state);
+        match self.namespace_owner() {
+            Some((element, prefix)) => {
+                element.hash(state);
+                prefix.hash(state);
+            }
+            None => {
+                self.tree.tree_id().hash(state);
+                self.key.hash(state);
+            }
+        }
     }
 }
 
 impl Ord for NodeHandle {
+    /// Document order. An element's namespace nodes come right after the
+    /// element, ordered by prefix, and before its attributes and children.
     fn cmp(&self, other: &Self) -> Ordering {
+        match (self.namespace_owner(), other.namespace_owner()) {
+            (None, None) => {}
+            (Some((e1, p1)), Some((e2, p2))) => {
+                return e1.cmp(e2).then_with(|| p1.cmp(p2));
+            }
+            (Some((element, _)), None) => return after_element(element, other),
+            (None, Some((element, _))) => return after_element(element, self).reverse(),
+        }
         let (a, b) = (self.tree.tree_id(), other.tree.tree_id());
         if a != b {
             return a.cmp(&b);
         }
         self.tree.compare(self.key, other.key)
+    }
+}
+
+/// The order of a namespace node of `element` relative to `other`, which
+/// is not a namespace node: after the element, before everything that
+/// follows the element.
+fn after_element(element: &NodeHandle, other: &NodeHandle) -> Ordering {
+    if element == other {
+        Ordering::Greater
+    } else {
+        element.cmp(other)
     }
 }
 

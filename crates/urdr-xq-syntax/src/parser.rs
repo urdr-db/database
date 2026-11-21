@@ -357,6 +357,17 @@ impl<'s> Parser<'s> {
 
     // ---- names and literals ----
 
+    /// The URI of a `Q{...}` name or wildcard: references resolved (in
+    /// XQuery) and whitespace collapsed, as for an `xs:anyURI`.
+    fn braced_uri(&self, raw: &str, span: Span) -> PResult<String> {
+        let uri = if self.xquery {
+            resolve_refs(raw, span, self.xml11)?
+        } else {
+            raw.to_string()
+        };
+        Ok(uri.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
     fn name_from(&self, t: Token) -> PResult<Name> {
         let text = self.text(t);
         match t.kind {
@@ -378,11 +389,7 @@ impl<'s> Parser<'s> {
                 self.require(Version::V3_0, t.span, "a URI-qualified name")?;
                 let close = text.find('}').unwrap_or(text.len());
                 let raw = text.get(2..close).unwrap_or("");
-                let uri = if self.xquery {
-                    resolve_refs(raw, t.span, self.xml11)?
-                } else {
-                    raw.to_string()
-                };
+                let uri = self.braced_uri(raw, t.span)?;
                 Ok(Name {
                     prefix: None,
                     uri: Some(uri),
@@ -2085,12 +2092,7 @@ impl<'s> Parser<'s> {
             K::LocalWildcard => NameTest::Local(text.trim_start_matches("*:").to_string()),
             K::UriWildcard => {
                 let raw = text.get(2..text.len().saturating_sub(2)).unwrap_or("");
-                let uri = if self.xquery {
-                    resolve_refs(raw, t.span, self.xml11)?
-                } else {
-                    raw.to_string()
-                };
-                NameTest::Uri(uri)
+                NameTest::Uri(self.braced_uri(raw, t.span)?)
             }
             K::Name | K::UriQualifiedName => NameTest::Name(self.name_from(t)?),
             _ => return Err(self.unexpected(t, "a name test")),

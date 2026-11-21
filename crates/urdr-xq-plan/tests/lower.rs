@@ -78,8 +78,12 @@ fn unsupported_constructs_are_reported() {
     assert_eq!(e.prefixed_code(), "urdr:NIMP0001");
     let e = plan("declare variable $x as xs:integer+ external := validate { 1 }; $x").unwrap_err();
     assert_eq!(e.code, "NIMP0001");
-    let e = plan_in(Language::XPath, "namespace::*").unwrap_err();
-    assert_eq!(e.code, "NIMP0001");
+}
+
+#[test]
+fn the_namespace_axis_is_a_step() {
+    let p = plan_in(Language::XPath, "namespace::*").unwrap();
+    assert!(p.contains("AxisStep namespace::*"), "{p}");
 }
 
 #[test]
