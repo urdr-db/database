@@ -923,6 +923,51 @@
         ]
       },
       "frame": "000000345600000000190a036164611207726561646572731a0808011204646963741a1008021204646963741a0668616c6c65721a020804"
+    },
+    {
+      "name": "list-indexes",
+      "requestId": 26,
+      "type": "FRAME_TYPE_LIST_INDEXES",
+      "message": {
+        "database": "dict",
+        "collection": "haller"
+      },
+      "frame": "0000001457000000001a0a0464696374120668616c6c6572"
+    },
+    {
+      "name": "index-list",
+      "requestId": 26,
+      "type": "FRAME_TYPE_INDEX_LIST",
+      "message": {
+        "collections": [
+          {
+            "collection": "haller",
+            "valueIndex": true,
+            "fullText": [
+              {
+                "name": "entries",
+                "units": [
+                  "//entry",
+                  "//sense/example"
+                ],
+                "inline": [
+                  "seg"
+                ],
+                "skip": [
+                  "note"
+                ],
+                "language": "cs"
+              }
+            ]
+          },
+          {
+            "collection": "haller/import",
+            "valueIndex": true,
+            "valueIndexDeferred": true
+          }
+        ]
+      },
+      "frame": "0000005b58000000001a0a3e0a0668616c6c6572100122320a07656e747269657312072f2f656e747279120f2f2f73656e73652f6578616d706c651a037365672a046e6f7465320263730a130a0d68616c6c65722f696d706f727410011801"
     }
   ]
 }

@@ -13,8 +13,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_engine::{
-    BackupInfo, CancelToken, CompactReport, Engine, EngineError, FullTextSpec, Grant, ItemKind,
-    QueryRequest, ResourceInfo, SerializedItem, StoreMode, UserInfo,
+    BackupInfo, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError, FullTextSpec,
+    Grant, ItemKind, QueryRequest, ResourceInfo, SerializedItem, StoreMode, UserInfo,
 };
 use urdr_protocol::v1;
 use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, Message};
@@ -85,6 +85,14 @@ impl Backend for TestBackend {
     }
     fn build_value_indexes(&self, u: &str, d: &str, c: &str) -> Result<(), EngineError> {
         self.0.build_value_indexes(u, d, c)
+    }
+    fn list_indexes(
+        &self,
+        u: &str,
+        d: &str,
+        c: &str,
+    ) -> Result<Vec<CollectionIndexes>, EngineError> {
+        self.0.list_indexes(u, d, c)
     }
     fn execute(
         &self,
@@ -1073,6 +1081,112 @@ async fn listing_shows_only_what_a_user_may_read() {
         let denied = listing(&mut c, rid, list_collection(database, path)).await;
         assert_eq!(error_code(&denied.unwrap_err()), "urdr:PERM0001");
     }
+}
+
+/// Sends `ListIndexes` and gathers its `IndexList` frames; any other
+/// answer comes back as it is.
+async fn index_listing(
+    c: &mut Client,
+    rid: u32,
+    database: &str,
+    collection: &str,
+) -> Result<Vec<v1::CollectionIndexes>, Box<Message>> {
+    let m = Message::ListIndexes(v1::ListIndexes {
+        database: database.into(),
+        collection: collection.into(),
+    });
+    c.send(rid, m).await;
+    let mut all = Vec::new();
+    loop {
+        match c.recv().await.unwrap().message {
+            Message::IndexList(l) => all.extend(l.collections),
+            Message::ResourceDone(_) => return Ok(all),
+            other => return Err(Box::new(other)),
+        }
+    }
+}
+
+#[tokio::test]
+async fn indexes_are_listed_as_declared() {
+    let server = start().await;
+    let mut admin = Client::ready(&server, 0).await;
+    let done = |m: Message| assert!(matches!(m, Message::ResourceDone(_)), "{m:?}");
+    let m = Message::CreateDatabase(v1::CreateDatabase { name: "d".into() });
+    done(admin.request(1, m).await);
+    for (rid, path) in [(2, "a"), (3, "b")] {
+        let m = Message::CreateCollection(v1::CreateCollection {
+            database: "d".into(),
+            path: path.into(),
+        });
+        done(admin.request(rid, m).await);
+    }
+    let m = Message::CreateFullTextIndex(v1::CreateFullTextIndex {
+        database: "d".into(),
+        collection: "a".into(),
+        name: "entries".into(),
+        units: vec!["//entry".into(), "//sense/example".into()],
+        inline: vec!["seg".into()],
+        skip: vec!["note".into()],
+        language: "la".into(),
+        no_latin_rules: true,
+        ..Default::default()
+    });
+    done(admin.request(4, m).await);
+    let m = Message::DeferValueIndex(v1::DeferValueIndex {
+        database: "d".into(),
+        collection: "b".into(),
+    });
+    done(admin.request(5, m).await);
+
+    let a = v1::CollectionIndexes {
+        collection: "a".into(),
+        value_index: true,
+        value_index_deferred: false,
+        full_text: vec![v1::FullTextIndexInfo {
+            name: "entries".into(),
+            units: vec!["//entry".into(), "//sense/example".into()],
+            inline: vec!["seg".into()],
+            replace_inline: false,
+            skip: vec!["note".into()],
+            language: "la".into(),
+            no_latin_rules: true,
+        }],
+    };
+    let b = v1::CollectionIndexes {
+        collection: "b".into(),
+        value_index: true,
+        value_index_deferred: true,
+        full_text: Vec::new(),
+    };
+    let all = index_listing(&mut admin, 6, "d", "").await.unwrap();
+    assert_eq!(all, [a.clone(), b]);
+    let one = index_listing(&mut admin, 7, "d", "a").await.unwrap();
+    assert_eq!(one, std::slice::from_ref(&a));
+    let missing = index_listing(&mut admin, 8, "d", "nope").await;
+    assert_eq!(error_code(&missing.unwrap_err()), "urdr:RES0001");
+
+    // A reader of one collection sees its indexes only.
+    let ada = "ada's long password";
+    let m = Message::CreateUser(v1::CreateUser {
+        name: "ada".into(),
+        credential: Some(wire_credential(ada)),
+    });
+    done(admin.request(9, m).await);
+    let m = Message::Grant(v1::Grant {
+        grant: Some(v1::PermissionGrant {
+            privilege: v1::Privilege::Read.into(),
+            database: "d".into(),
+            collection: "a".into(),
+        }),
+        holder: Some(v1::grant::Holder::User("ada".into())),
+    });
+    done(admin.request(10, m).await);
+    let mut c = Client::connect(&server).await;
+    c.hello(0).await;
+    assert!(matches!(c.login("ada", ada, true).await, Message::Ready(_)));
+    assert_eq!(index_listing(&mut c, 1, "d", "").await.unwrap(), [a]);
+    let denied = index_listing(&mut c, 2, "d", "b").await;
+    assert_eq!(error_code(&denied.unwrap_err()), "urdr:PERM0001");
 }
 
 #[tokio::test]

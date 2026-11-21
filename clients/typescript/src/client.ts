@@ -168,6 +168,25 @@ export interface FullTextIndex {
 }
 
 /**
+ * The indexes of one collection, as {@link Client.listIndexes} returns
+ * them (decision `list-indexes`).
+ */
+export interface CollectionIndexes {
+  /** The collection's path, such as `letters/1750`. */
+  collection: string;
+  /** Whether the collection indexes element and attribute values. */
+  valueIndex: boolean;
+  /** Whether {@link Client.deferValueIndex} turned the value index off until it is built again. */
+  valueIndexDeferred: boolean;
+  /**
+   * Its full-text indexes, by name, as they were declared: `inline` lists
+   * what was added to the TEI defaults, or the whole list with
+   * `replaceInline`.
+   */
+  fullText: (FullTextIndex & { name: string })[];
+}
+
+/**
  * A permission: `read`, `write` or `manage` on a database, or on one
  * collection of it and everything under it; or `create-database`,
  * `manage-users`, `files`, `network` or `processes` on the whole server.
@@ -594,6 +613,36 @@ export class Client {
   }
 
   /**
+   * The indexes of a collection, or of every collection of the database
+   * this user may read when `collection` is empty, in path order: whether
+   * each keeps a value index, whether that index is deferred, and its
+   * full-text indexes as they were declared. Needs `read` on the
+   * collection; rejects with `urdr:RES0001` if it does not exist.
+   */
+  listIndexes(database: string, collection = ""): Promise<CollectionIndexes[]> {
+    return this.list(
+      v1.FrameType.LIST_INDEXES,
+      v1.FrameType.INDEX_LIST,
+      (f) =>
+        (f.message as v1.IndexList).collections.map((c) => ({
+          collection: c.collection,
+          valueIndex: c.valueIndex,
+          valueIndexDeferred: c.valueIndexDeferred,
+          fullText: c.fullText.map((t) => ({
+            name: t.name,
+            units: [...t.units],
+            inline: [...t.inline],
+            replaceInline: t.replaceInline,
+            skip: [...t.skip],
+            language: t.language as FullTextIndex["language"],
+            noLatinRules: t.noLatinRules,
+          })),
+        })),
+      { database, collection },
+    );
+  }
+
+  /**
    * Builds every value index of the database that {@link deferValueIndex}
    * turned off, in one step. Writes to the whole database wait meanwhile,
    * so this needs `manage` on the database, as compaction does;
@@ -687,6 +736,7 @@ export class Client {
   /** A listing: list frames of `type`, then `ResourceDone`. */
   private list<T>(
     type:
+      | typeof v1.FrameType.LIST_INDEXES
       | typeof v1.FrameType.LIST_USERS
       | typeof v1.FrameType.LIST_ROLES
       | typeof v1.FrameType.LIST_BACKUPS
@@ -695,7 +745,7 @@ export class Client {
       | typeof v1.FrameType.SHOW_PRIVILEGES,
     item: v1.FrameType,
     take: (f: Frame) => T[],
-    message: { database?: string; path?: string } = {},
+    message: { database?: string; path?: string; collection?: string } = {},
   ): Promise<T[]> {
     return new Promise((resolve, reject) => {
       const all: T[] = [];
