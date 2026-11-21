@@ -355,6 +355,12 @@ fn unordered_after(b: u8) -> Vec<(u8, u8)> {
     runs
 }
 
+/// Asks whether a lookup may stop: given the last folded key read and
+/// the length of the lookup's fixed prefix, it answers whether no key
+/// from there on can still sort among the hits wanted
+/// ([`ValueIndex::starts_with_until`]).
+type Past<'a> = &'a mut dyn FnMut(&[u8], usize) -> bool;
+
 /// Entries a lookup that can stop early reads first, and at most in one
 /// batch after that ([`ValueIndex::starts_with_until`]).
 const FIRST_BATCH: usize = 64;
@@ -695,7 +701,7 @@ impl<F: Fs + Clone> ValueIndex<F> {
         path: PathId,
         q: Lookup<'_>,
         f: &mut G,
-        past: Option<&mut dyn FnMut(&[u8], usize) -> bool>,
+        past: Option<Past<'_>>,
     ) -> Result<()> {
         let Lookup {
             key,
@@ -967,7 +973,7 @@ impl<F: Fs + Clone> ValueIndex<F> {
         form: KeyForm,
         doc: Option<u64>,
         mut f: impl FnMut(ValueHit, Option<&str>),
-        mut past: Option<&mut dyn FnMut(&[u8], usize) -> bool>,
+        mut past: Option<Past<'_>>,
     ) -> Result<()> {
         let folded = match form {
             KeyForm::Exact => fold_prefix(prefix),
@@ -986,7 +992,7 @@ impl<F: Fs + Clone> ValueIndex<F> {
                 doc,
             };
             // A shorter borrow of `past` for each path.
-            let past: Option<&mut dyn FnMut(&[u8], usize) -> bool> = match &mut past {
+            let past: Option<Past<'_>> = match &mut past {
                 Some(past) => Some(&mut **past),
                 None => None,
             };
@@ -1576,7 +1582,13 @@ mod tests {
                 let apart = ["c\u{363}z", "\u{10D}hata"];
                 let skipped = ["ca64", "cb", "ca7", "ca63 x", "ca63,", "ca6a", "cz"];
                 let mut xml = String::from("<r>");
-                for v in plain.iter().map(String::as_str).chain(tails).chain(apart).chain(skipped) {
+                for v in plain
+                    .iter()
+                    .map(String::as_str)
+                    .chain(tails)
+                    .chain(apart)
+                    .chain(skipped)
+                {
                     xml.push_str(&format!("<w>{v}</w>"));
                 }
                 xml.push_str("<w><x/></w></r>");
@@ -1625,7 +1637,10 @@ mod tests {
                     .starts_with(&s, &w, "c", KeyForm::Folded, None)
                     .await
                     .unwrap();
-                assert_eq!(all.len(), plain.len() + tails.len() + apart.len() + skipped.len() + 1);
+                assert_eq!(
+                    all.len(),
+                    plain.len() + tails.len() + apart.len() + skipped.len() + 1
+                );
                 // Values filed apart are found by every lookup (besides
                 // the wrapper, which every lookup gives as a candidate).
                 // `cͣz` folds to `cz`, as the plain `cz` does.
@@ -1636,7 +1651,8 @@ mod tests {
                         assert_eq!((certain, hits.len()), (want, want + 1), "{v}");
                     }
                 }
-            });
+            })
+            .unwrap();
     }
 
     fn rebuild_config(capacity: usize) -> urdr_txn::DbConfig {

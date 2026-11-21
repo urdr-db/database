@@ -178,6 +178,7 @@ fn plain_ch(value: &str) -> usize {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 mod tests {
     use super::*;
     use crate::{Collation, fold};
@@ -227,7 +228,9 @@ mod tests {
         let after = alone("zzzzzzzz");
         let listed: Vec<char> = BREAKERS.iter().flat_map(|&(a, b)| a..=b).collect();
         let hex = |cs: &[char]| -> Vec<String> {
-            cs.iter().map(|&c| format!("U+{:04X}", u32::from(c))).collect()
+            cs.iter()
+                .map(|&c| format!("U+{:04X}", u32::from(c)))
+                .collect()
         };
         for lang in languages() {
             let b = bound(lang);
@@ -291,8 +294,7 @@ mod tests {
         assert!(!cs.sorts_after("cedr", 4, "cedr"));
         // Spaces, `-` and `.` come before digits and letters.
         assert!(cs.sorts_after("astr.", 4, "astr ab"));
-        assert!(cs.sorts_after("astr a", 4, "astr.")
-            == cmp(&cs, "astr a", "astr.").is_gt());
+        assert!(cs.sorts_after("astr a", 4, "astr.") == cmp(&cs, "astr a", "astr.").is_gt());
         assert!(cs.sorts_after("astra", 4, "astr. zz"));
     }
 
@@ -313,7 +315,15 @@ mod tests {
             assert_eq!(breaks(v), v.contains('ͦ'), "{v}");
         }
         // A `ch` of the folded key that Czech does not read as `ch`.
-        for v in ["čhata", "ćh", "c\u{301}h", "ｃｈ", "chata čhata", "guͦt", "aͤ"] {
+        for v in [
+            "čhata",
+            "ćh",
+            "c\u{301}h",
+            "ｃｈ",
+            "chata čhata",
+            "guͦt",
+            "aͤ",
+        ] {
             assert!(breaks(v), "{v}");
         }
         // And each sorts before its folded key's bound in Czech.
@@ -325,7 +335,13 @@ mod tests {
     #[test]
     fn other_languages_and_options_have_no_bound() {
         let uca = |q: &str| Collation::from_uri(&format!("{}?{q}", crate::UCA_URI)).unwrap();
-        for q in ["lang=cs", "lang=sk", "lang=en", "", "lang=cs;strength=secondary"] {
+        for q in [
+            "lang=cs",
+            "lang=sk",
+            "lang=en",
+            "",
+            "lang=cs;strength=secondary",
+        ] {
             assert!(uca(q).folded_bound().is_some(), "{q}");
         }
         for q in [

@@ -608,6 +608,11 @@ fn keep_top(
         .collect()
 }
 
+/// Says whether a prefix lookup may stop after the folded key given,
+/// whose first bytes (the second argument) every key shares
+/// ([`urdr_index::ValueIndex::starts_with_until`]).
+type Past<'a> = &'a dyn Fn(&[u8], usize) -> bool;
+
 /// Hands the hits of value lookup `v` to `f`, with their values borrowed
 /// ([`urdr_index::ValueIndex::eq_each`]).
 async fn value_hits(
@@ -617,7 +622,7 @@ async fn value_hits(
     v: &ValueLookup,
     only: Option<u64>,
     f: impl FnMut(urdr_index::ValueHit, Option<&str>),
-    past: Option<&dyn Fn(&[u8], usize) -> bool>,
+    past: Option<Past<'_>>,
 ) -> Result<(), EngineError> {
     let form = if v.folded {
         KeyForm::Folded

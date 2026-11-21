@@ -803,8 +803,8 @@ fn top_n_prefix_lookups_that_stop_early_give_the_first_hits_of_the_whole_order()
     let (_dir, engine) = setup(QueryLimits::default());
     let a = engine.session("admin");
     let letters = [
-        "a", "á", "b", "c", "č", "ch", "d", "e", "é", "ě", "h", "i", "í", "k", "l", "m", "n",
-        "o", "p", "r", "ř", "s", "š", "t", "u", "ú", "ů", "v", "y", "z", "ž",
+        "a", "á", "b", "c", "č", "ch", "d", "e", "é", "ě", "h", "i", "í", "k", "l", "m", "n", "o",
+        "p", "r", "ř", "s", "š", "t", "u", "ú", "ů", "v", "y", "z", "ž",
     ];
     let mut seed = 11u64;
     let mut next = |m: usize| {
@@ -834,8 +834,26 @@ fn top_n_prefix_lookups_that_stop_early_give_the_first_hits_of_the_whole_order()
         words.push(w);
     }
     for w in [
-        "b\u{363}zz", "a\u{366}zz", "u\u{366}", "a\u{FE70}zz", "čhzz", "Čhz", "c\u{301}hz",
-        "a_z", "c_z", "a,b", "c,", "aя", "cя", "c{", "chž", "ch", "CH", "Ch", "cH", "bb",
+        "b\u{363}zz",
+        "a\u{366}zz",
+        "u\u{366}",
+        "a\u{FE70}zz",
+        "čhzz",
+        "Čhz",
+        "c\u{301}hz",
+        "a_z",
+        "c_z",
+        "a,b",
+        "c,",
+        "aя",
+        "cя",
+        "c{",
+        "chž",
+        "ch",
+        "CH",
+        "Ch",
+        "cH",
+        "bb",
     ] {
         words.push(w.to_owned());
     }
@@ -918,7 +936,11 @@ fn top_n_prefix_lookups_that_stop_early_give_the_first_hits_of_the_whole_order()
     };
     assert_eq!(first("x", 1), ["x\u{363}zz"]);
     assert_eq!(first("q", 1), ["q\u{FE70}"]);
-    assert!(first("ch", 3).iter().any(|w| w.starts_with("čh") || w.starts_with("Čh")));
+    assert!(
+        first("ch", 3)
+            .iter()
+            .any(|w| w.starts_with("čh") || w.starts_with("Čh"))
+    );
     // `bͣzz` sorts as `bazz`, before `bb`, though its folded key is `bzz`.
     let b = first("b", 300);
     let at = |w: &str| b.iter().position(|x| x == w).unwrap();

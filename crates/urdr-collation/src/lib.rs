@@ -130,7 +130,11 @@ enum Kind {
     HtmlAsciiCaseInsensitive,
     /// The collator, whether it is numeric (`numeric=yes`), and its
     /// options when they keep a [`FoldedBound`].
-    Uca(Arc<CollatorBorrowed<'static>>, bool, Option<Arc<UcaOptions>>),
+    Uca(
+        Arc<CollatorBorrowed<'static>>,
+        bool,
+        Option<Arc<UcaOptions>>,
+    ),
     Fold,
 }
 
