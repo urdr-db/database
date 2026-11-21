@@ -27,7 +27,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use urdr_collation::{FOLD_VERSION, fold, fold_prefix};
+use urdr_collation::{FOLD_VERSION, FoldedBound, fold, fold_prefix};
 use urdr_io::Fs;
 use urdr_nodestore::record::Body;
 use urdr_nodestore::{OrdPath, StoredDocument};
@@ -61,6 +61,11 @@ pub enum KeyForm {
 const VALUE_ENTRY: u8 = 1;
 /// Key byte after the path ID: a wrapper element's marker.
 const WRAPPER_MARKER: u8 = 2;
+/// Key byte after the path ID: an entry keyed by the folded value, for
+/// values that may sort before what their folded keys say
+/// ([`FoldedBound::breaks`]): filed apart so that a lookup that stops
+/// early ([`ValueIndex::starts_with_until`]) still reads them all.
+const APART_ENTRY: u8 = 3;
 
 /// Entry flag: the key holds only the first [`MAX_KEY_VALUE`] bytes of the
 /// folded value.
@@ -77,8 +82,10 @@ const EXACT_TRUNCATED: u8 = 4;
 const FOLD_VERSION_KEY: &[u8] = b"fold-version";
 /// Version of the entry layout: 2 was one folded entry per node and
 /// wrapper markers (decision 74); 3 shares an entry among the nodes of a
-/// document with the same path and folded value (decision `value-index-lists`).
-const LAYOUT_VERSION: u32 = 3;
+/// document with the same path and folded value (decision `value-index-lists`);
+/// 4 files the values that break the folded bound apart (decision
+/// `prefix-early-stop`).
+const LAYOUT_VERSION: u32 = 4;
 
 fn built_with() -> [u8; 8] {
     let mut v = [0u8; 8];
@@ -121,10 +128,12 @@ fn put_escaped(out: &mut Vec<u8>, v: &[u8]) {
     }
 }
 
-fn value_prefix(path: PathId, v: &[u8]) -> Vec<u8> {
+/// The start of the keys of entries of `kind` ([`VALUE_ENTRY`] or
+/// [`APART_ENTRY`]) on `path` whose folded value starts with `v`.
+fn value_prefix(kind: u8, path: PathId, v: &[u8]) -> Vec<u8> {
     let mut k = Vec::with_capacity(8 + v.len());
     k.extend_from_slice(&path.to_be_bytes());
-    k.push(VALUE_ENTRY);
+    k.push(kind);
     put_escaped(&mut k, v);
     k
 }
@@ -151,8 +160,8 @@ fn take_doc(b: &[u8]) -> Result<(u64, &[u8])> {
 
 /// The part of an entry key before the first label: path, folded value
 /// and document.
-fn entry_head(path: PathId, v: &[u8], doc: u64) -> Vec<u8> {
-    let mut k = value_prefix(path, v);
+fn entry_head(kind: u8, path: PathId, v: &[u8], doc: u64) -> Vec<u8> {
+    let mut k = value_prefix(kind, path, v);
     k.extend_from_slice(&[0, 0]);
     put_doc(&mut k, doc);
     k
@@ -296,6 +305,60 @@ fn whole_value<'a>(folded_key: &'a [u8], flags: u8, exact: &'a [u8]) -> Option<&
     }
     std::str::from_utf8(bytes).ok()
 }
+
+/// Hands the nodes of entry `k`, `v` that `test` accepts to `f`, with
+/// their whole exact values where the entry holds them, unless the entry
+/// is of another document than `doc`.
+fn take_entry<G: FnMut(ValueHit, Option<&str>)>(
+    k: &[u8],
+    v: &[u8],
+    test: Test<'_>,
+    doc: Option<u64>,
+    f: &mut G,
+) -> Result<()> {
+    let (folded, d, first) = split_key(k)?;
+    if doc.is_some_and(|x| x != d) {
+        return Ok(());
+    }
+    each_node(first, v, false, |label, flags, exact| {
+        if let Some(certain) = decide(test, &folded, flags, exact) {
+            f(
+                ValueHit {
+                    posting: Posting { doc: d, label },
+                    certain,
+                },
+                whole_value(&folded, flags, exact),
+            );
+        }
+    })
+}
+
+/// The runs of bytes above `b` that [`FoldedBound::orders`] does not
+/// order, as inclusive ranges.
+fn unordered_after(b: u8) -> Vec<(u8, u8)> {
+    let mut runs = Vec::new();
+    let mut start = None;
+    for x in b.saturating_add(1)..=u8::MAX {
+        let free = !FoldedBound::orders(x);
+        match (free, start) {
+            (true, None) => start = Some(x),
+            (false, Some(s)) => {
+                runs.push((s, x - 1));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start.filter(|_| b < u8::MAX) {
+        runs.push((s, u8::MAX));
+    }
+    runs
+}
+
+/// Entries a lookup that can stop early reads first, and at most in one
+/// batch after that ([`ValueIndex::starts_with_until`]).
+const FIRST_BATCH: usize = 64;
+const LAST_BATCH: usize = 4096;
 
 /// How a lookup compares a node's value.
 #[derive(Clone, Copy)]
@@ -498,7 +561,12 @@ fn value_entry(path: PathId, doc: u64, label: OrdPath, value: &str) -> (Vec<u8>,
         put_varint(v.len(), &mut entry);
         entry.extend_from_slice(v.as_bytes());
     }
-    (entry_head(path, f.as_bytes(), doc), label, entry)
+    let kind = if FoldedBound::breaks(value, &folded) {
+        APART_ENTRY
+    } else {
+        VALUE_ENTRY
+    };
+    (entry_head(kind, path, f.as_bytes(), doc), label, entry)
 }
 
 /// The path-value index of one database.
@@ -615,12 +683,19 @@ impl<F: Fs + Clone> ValueIndex<F> {
     /// the entry holds all of it, or `None` (a cut value, or a marker).
     /// The value is borrowed from the entry, so a caller that keeps few
     /// hits copies few values.
+    ///
+    /// With `past`, the entries are read in batches, and `past` is asked
+    /// after each with the folded key of the last entry read. Once it says
+    /// `true`, only the entries still to come whose folded key, at the
+    /// first byte where it differs from that one, has a byte above `z`
+    /// are read ([`ValueIndex::starts_with_until`]).
     async fn lookup<G: FnMut(ValueHit, Option<&str>)>(
         &self,
         snapshot: &Snapshot,
         path: PathId,
         q: Lookup<'_>,
         f: &mut G,
+        past: Option<&mut dyn FnMut(&[u8], usize) -> bool>,
     ) -> Result<()> {
         let Lookup {
             key,
@@ -628,31 +703,83 @@ impl<F: Fs + Clone> ValueIndex<F> {
             test,
             doc,
         } = q;
-        let mut from = value_prefix(path, key.as_bytes());
-        if whole {
-            from.extend_from_slice(&[0, 0]);
-        }
-        let to = prefix_end(&from);
+        let range = |kind| {
+            let mut from = value_prefix(kind, path, key.as_bytes());
+            if whole {
+                from.extend_from_slice(&[0, 0]);
+            }
+            let to = prefix_end(&from);
+            (from, to)
+        };
+        // The values filed apart, all of them, then the others, which a
+        // lookup that can stop reads in key order.
+        let (from, to) = range(APART_ENTRY);
         for (k, v) in self
             .entries
             .range(&self.db, snapshot, &from, to.as_deref())
             .await?
         {
-            let (folded, d, first) = split_key(&k)?;
-            if doc.is_some_and(|x| x != d) {
-                continue;
-            }
-            each_node(first, &v, false, |label, flags, exact| {
-                if let Some(certain) = decide(test, &folded, flags, exact) {
-                    f(
-                        ValueHit {
-                            posting: Posting { doc: d, label },
-                            certain,
-                        },
-                        whole_value(&folded, flags, exact),
-                    );
+            take_entry(&k, &v, test, doc, f)?;
+        }
+        let (mut from, to) = range(VALUE_ENTRY);
+        match past {
+            None => {
+                for (k, v) in self
+                    .entries
+                    .range(&self.db, snapshot, &from, to.as_deref())
+                    .await?
+                {
+                    take_entry(&k, &v, test, doc, f)?;
                 }
-            })?;
+            }
+            Some(past) => {
+                let mut batch = FIRST_BATCH;
+                loop {
+                    let got = self
+                        .entries
+                        .range_limit(&self.db, snapshot, &from, to.as_deref(), batch)
+                        .await?;
+                    for (k, v) in &got {
+                        take_entry(k, v, test, doc, f)?;
+                    }
+                    let Some((last, _)) = got.last().filter(|_| got.len() == batch) else {
+                        break;
+                    };
+                    let (folded, _, _) = split_key(last)?;
+                    if past(&folded, key.len()) {
+                        // Only these can still sort before what was read:
+                        // the entries that leave the last key, after the
+                        // lookup's own prefix, for a byte the bound does
+                        // not order.
+                        for i in key.len()..folded.len() {
+                            let at = value_prefix(VALUE_ENTRY, path, &folded[..i]);
+                            for (lo, hi) in unordered_after(folded[i]) {
+                                let mut from = at.clone();
+                                from.push(lo);
+                                let to = match hi.checked_add(1) {
+                                    Some(next) => {
+                                        let mut to = at.clone();
+                                        to.push(next);
+                                        Some(to)
+                                    }
+                                    None => prefix_end(&at),
+                                };
+                                for (k, v) in self
+                                    .entries
+                                    .range(&self.db, snapshot, &from, to.as_deref())
+                                    .await?
+                                {
+                                    take_entry(&k, &v, test, doc, f)?;
+                                }
+                            }
+                        }
+                        break;
+                    }
+                    from.clone_from(last);
+                    from.push(0);
+                    batch = (batch * 2).min(LAST_BATCH);
+                }
+            }
         }
         let from = match doc {
             Some(d) => marker_head(path, d),
@@ -747,7 +874,7 @@ impl<F: Fs + Clone> ValueIndex<F> {
                 test,
                 doc,
             };
-            self.lookup(snapshot, p, q, &mut f).await?;
+            self.lookup(snapshot, p, q, &mut f, None).await?;
         }
         Ok(())
     }
@@ -800,7 +927,47 @@ impl<F: Fs + Clone> ValueIndex<F> {
         prefix: &str,
         form: KeyForm,
         doc: Option<u64>,
+        f: impl FnMut(ValueHit, Option<&str>),
+    ) -> Result<()> {
+        self.starts_with_lookup(snapshot, paths, prefix, form, doc, f, None)
+            .await
+    }
+
+    /// [`starts_with_each`](Self::starts_with_each), reading each path's
+    /// entries in key order in batches and asking `past`, after each
+    /// batch, with the folded key of the last entry read. Once `past` says
+    /// `true`, the lookup hands over only the entries of that path still
+    /// to come whose folded key, at the first byte where it differs from
+    /// that one, has a byte above `z`, and the path's wrapper markers.
+    ///
+    /// A top-N lookup in a collation with a
+    /// [`FoldedBound`](urdr_collation::FoldedBound) stops this way once no
+    /// entry it skips can sort before the last of the first N.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn starts_with_until(
+        &self,
+        snapshot: &Snapshot,
+        paths: &[PathId],
+        prefix: &str,
+        form: KeyForm,
+        doc: Option<u64>,
+        f: impl FnMut(ValueHit, Option<&str>),
+        mut past: impl FnMut(&[u8], usize) -> bool,
+    ) -> Result<()> {
+        self.starts_with_lookup(snapshot, paths, prefix, form, doc, f, Some(&mut past))
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn starts_with_lookup(
+        &self,
+        snapshot: &Snapshot,
+        paths: &[PathId],
+        prefix: &str,
+        form: KeyForm,
+        doc: Option<u64>,
         mut f: impl FnMut(ValueHit, Option<&str>),
+        mut past: Option<&mut dyn FnMut(&[u8], usize) -> bool>,
     ) -> Result<()> {
         let folded = match form {
             KeyForm::Exact => fold_prefix(prefix),
@@ -818,7 +985,12 @@ impl<F: Fs + Clone> ValueIndex<F> {
                 test,
                 doc,
             };
-            self.lookup(snapshot, p, q, &mut f).await?;
+            // A shorter borrow of `past` for each path.
+            let past: Option<&mut dyn FnMut(&[u8], usize) -> bool> = match &mut past {
+                Some(past) => Some(&mut **past),
+                None => None,
+            };
+            self.lookup(snapshot, p, q, &mut f, past).await?;
         }
         Ok(())
     }
@@ -850,7 +1022,7 @@ fn helper_failed(e: PipelineFailed) -> IndexError {
 /// The document of an entry key.
 fn doc_of(k: &[u8]) -> Result<u64> {
     match k.get(4) {
-        Some(&VALUE_ENTRY) => Ok(split_key(k)?.1),
+        Some(&VALUE_ENTRY | &APART_ENTRY) => Ok(split_key(k)?.1),
         Some(&WRAPPER_MARKER) => Ok(take_doc(&k[5..])?.0),
         _ => Err(corrupt("bad value index key")),
     }
@@ -1099,7 +1271,7 @@ mod tests {
     fn keys_sort_like_values_and_split_back() {
         let l = OrdPath::from_ordinals(&[1, 3]);
         let key = |v: &[u8], doc: u64| {
-            let mut k = entry_head(1, v, doc);
+            let mut k = entry_head(VALUE_ENTRY, 1, v, doc);
             k.extend_from_slice(l.as_bytes());
             k
         };
@@ -1370,6 +1542,101 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    /// A prefix lookup that stops after its first batch still hands over
+    /// every value filed apart, every entry that leaves the last key read
+    /// for a byte the bound does not order, and the wrapper markers; it
+    /// skips the rest.
+    #[test]
+    fn a_lookup_that_stops_reads_only_what_can_still_sort_first() {
+        let sim = urdr_sim::Sim::new(3);
+        let fs = sim.fs();
+        sim.handle()
+            .block_on(async {
+                let db = Database::create(
+                    &fs,
+                    std::path::Path::new("/db"),
+                    *b"value-stop-early",
+                    rebuild_config(64),
+                )
+                .await
+                .unwrap();
+                let store = urdr_nodestore::NodeStore::open(&db).await.unwrap();
+                let paths = PathIndex::open(&db).await.unwrap();
+                let values = ValueIndex::open(&db).await.unwrap();
+                // A first batch of `ca00` to `ca63`, then more of them;
+                // values that leave `ca63` for a byte the bound does not
+                // order (`c{`, `cа` in Cyrillic, `ca;`, `ca6_`); values
+                // filed apart (`cͣ`, `čh`); and a wrapper. Values after
+                // `ca63` that only add to it or leave it for a byte the
+                // bound orders are skipped.
+                let plain: Vec<String> = (0..100).map(|i| format!("ca{i:02}")).collect();
+                let tails = ["c{", "c\u{430}", "ca;", "ca6_"];
+                let apart = ["c\u{363}z", "\u{10D}hata"];
+                let skipped = ["ca64", "cb", "ca7", "ca63 x", "ca63,", "ca6a", "cz"];
+                let mut xml = String::from("<r>");
+                for v in plain.iter().map(String::as_str).chain(tails).chain(apart).chain(skipped) {
+                    xml.push_str(&format!("<w>{v}</w>"));
+                }
+                xml.push_str("<w><x/></w></r>");
+                let txn = db.begin().await.unwrap();
+                let (_, doc) = store.store_xml_doc(&txn, 1, xml.as_bytes()).await.unwrap();
+                paths.add(&txn, &doc).await.unwrap();
+                values.add(&txn, &paths, &doc).await.unwrap();
+                txn.commit().await.unwrap();
+                let s = db.snapshot();
+                let w = paths.match_paths(&[Step {
+                    axis: StepAxis::Descendant,
+                    kind: NodeTest::Element,
+                    name: NameTest::local("w"),
+                }]);
+                let mut asked = Vec::new();
+                let mut got = Vec::new();
+                values
+                    .starts_with_until(
+                        &s,
+                        &w,
+                        "c",
+                        KeyForm::Folded,
+                        None,
+                        |h, v| got.push((h.certain, v.map(str::to_owned))),
+                        |key, fixed| {
+                            asked.push((String::from_utf8(key.to_vec()).unwrap(), fixed));
+                            true
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(asked, [("ca63".to_owned(), 1)]);
+                let mut want: Vec<(bool, Option<String>)> = plain[..64]
+                    .iter()
+                    .map(String::as_str)
+                    .chain(tails)
+                    .chain(apart)
+                    .map(|v| (true, Some(v.to_owned())))
+                    .collect();
+                want.push((false, None));
+                got.sort();
+                want.sort();
+                assert_eq!(got, want);
+                // Without stopping, every value.
+                let all = values
+                    .starts_with(&s, &w, "c", KeyForm::Folded, None)
+                    .await
+                    .unwrap();
+                assert_eq!(all.len(), plain.len() + tails.len() + apart.len() + skipped.len() + 1);
+                // Values filed apart are found by every lookup (besides
+                // the wrapper, which every lookup gives as a candidate).
+                // `cͣz` folds to `cz`, as the plain `cz` does.
+                for (v, folded) in apart.into_iter().zip([2, 1]) {
+                    for (form, want) in [(KeyForm::Exact, 1), (KeyForm::Folded, folded)] {
+                        let hits = values.eq(&s, &w, v, form, None).await.unwrap();
+                        let certain = hits.iter().filter(|h| h.certain).count();
+                        assert_eq!((certain, hits.len()), (want, want + 1), "{v}");
+                    }
+                }
+            });
     }
 
     fn rebuild_config(capacity: usize) -> urdr_txn::DbConfig {

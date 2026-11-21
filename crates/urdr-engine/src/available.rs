@@ -30,6 +30,7 @@
 //! commit, not once per query: [`Listings`] keeps the lists of the newest
 //! snapshot.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -485,18 +486,42 @@ struct Top<'a> {
     best: Vec<(urdr_index::ValueHit, String)>,
     /// The hits that cannot be ordered here.
     others: Vec<urdr_index::ValueHit>,
+    /// In an ascending order whose collation has one, the bound that tells
+    /// when no hit still to come can go in ([`Top::past`]).
+    bound: Option<urdr_collation::FoldedBound>,
 }
 
 impl<'a> Top<'a> {
     /// `None` when the query's collation is not one Urdr knows.
     fn new(top: &'a crate::topn::TopN, known: &'a Known) -> Option<Self> {
+        let collation = top.collation()?;
+        let bound = if top.descending {
+            None
+        } else {
+            collation.folded_bound()
+        };
         Some(Self {
-            collation: top.collation()?,
+            collation,
             top,
             known,
             best: Vec::with_capacity(top.n.saturating_add(1).min(1024)),
             others: Vec::new(),
+            bound,
         })
+    }
+
+    /// Whether no hit the index files after `key` can go in, except
+    /// those that leave `key` after its first `fixed` bytes (the lookup's
+    /// folded prefix) for a byte the bound does not order: the first
+    /// `top.n` are kept and `key` sorts after the last of them
+    /// ([`urdr_collation::FoldedBound::sorts_after`]). Those hits sort
+    /// after it too, whatever their accents, case or document.
+    fn past(&self, key: &[u8], fixed: usize) -> bool {
+        let (Some(bound), Some((_, last))) = (&self.bound, self.best.last()) else {
+            return false;
+        };
+        self.best.len() >= self.top.n
+            && std::str::from_utf8(key).is_ok_and(|k| bound.sorts_after(k, fixed, last))
     }
 
     fn order(
@@ -589,6 +614,7 @@ async fn value_hits(
     v: &ValueLookup,
     only: Option<u64>,
     f: impl FnMut(urdr_index::ValueHit, Option<&str>),
+    past: Option<&dyn Fn(&[u8], usize) -> bool>,
 ) -> Result<(), EngineError> {
     let form = if v.folded {
         KeyForm::Folded
@@ -602,11 +628,18 @@ async fn value_hits(
                 .eq_each(snapshot, paths, &v.value, form, only, f)
                 .await
         }
-        ValueTest::StartsWith => {
-            index
-                .starts_with_each(snapshot, paths, &v.value, form, only, f)
-                .await
-        }
+        ValueTest::StartsWith => match past {
+            Some(past) => {
+                index
+                    .starts_with_until(snapshot, paths, &v.value, form, only, f, past)
+                    .await
+            }
+            None => {
+                index
+                    .starts_with_each(snapshot, paths, &v.value, form, only, f)
+                    .await
+            }
+        },
     }
     .map_err(|e| crate::resources::storage_error(format!("value index: {e}")))
 }
@@ -987,17 +1020,28 @@ pub(crate) async fn read(
                 // descending order most would go in and be pushed out
                 // again, so those hits are collected and taken backwards.
                 let mut kept = None;
-                if let Some(mut keep) = top
+                if let Some(keep) = top
                     .filter(|t| !t.descending)
                     .and_then(|t| Top::new(t, &known))
                 {
-                    value_hits(catalog, &snapshot, &paths, v, only, |h, value| {
-                        if scope.contains(h.posting.doc) {
-                            keep.offer(h, value);
-                        }
-                    })
+                    // The index asks, now and then, whether it can stop.
+                    let keep = RefCell::new(keep);
+                    let past = |key: &[u8], fixed| keep.borrow().past(key, fixed);
+                    value_hits(
+                        catalog,
+                        &snapshot,
+                        &paths,
+                        v,
+                        only,
+                        |h, value| {
+                            if scope.contains(h.posting.doc) {
+                                keep.borrow_mut().offer(h, value);
+                            }
+                        },
+                        Some(&past),
+                    )
                     .await?;
-                    kept = Some(keep.finish());
+                    kept = Some(keep.into_inner().finish());
                 }
                 let found: Vec<urdr_index::ValueHit> = match kept {
                     // The first hits, and those the query must order
@@ -1008,11 +1052,22 @@ pub(crate) async fn read(
                     // No top N, or a descending one: every hit.
                     None => {
                         let mut found = Vec::new();
-                        value_hits(catalog, &snapshot, &paths, v, only, |h, value| {
-                            if scope.contains(h.posting.doc) {
-                                found.push((h, value.filter(|_| top.is_some()).map(str::to_owned)));
-                            }
-                        })
+                        value_hits(
+                            catalog,
+                            &snapshot,
+                            &paths,
+                            v,
+                            only,
+                            |h, value| {
+                                if scope.contains(h.posting.doc) {
+                                    found.push((
+                                        h,
+                                        value.filter(|_| top.is_some()).map(str::to_owned),
+                                    ));
+                                }
+                            },
+                            None,
+                        )
                         .await?;
                         match top {
                             Some(top) => keep_top(found, top, &known),
