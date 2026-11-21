@@ -53,6 +53,18 @@ impl Version {
         out
     }
 
+    /// [`decode`](Self::decode), reusing `b` for the value.
+    pub(crate) fn decode_owned(mut b: Vec<u8>) -> Result<Self> {
+        let header = if b.first() == Some(&FLAG_SETTLED) {
+            1
+        } else {
+            VERSION_HEADER
+        };
+        let head = Self::decode(&b[..header.min(b.len())])?;
+        b.drain(..header);
+        Ok(Self { value: b, ..head })
+    }
+
     pub(crate) fn decode(b: &[u8]) -> Result<Self> {
         if b.first() == Some(&FLAG_SETTLED) {
             return Ok(Self {
@@ -130,18 +142,27 @@ impl VTree {
         to: Option<&[u8]>,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
         let mut raw = Vec::new();
+        let mut bad = None;
         self.tree
-            .scan(db.trees(), from, |k, v| {
-                if to.is_some_and(|to| k >= to) {
-                    return false;
+            .scan_owned(db.trees(), from, to, |k, v| {
+                match Version::decode_owned(v) {
+                    Ok(v) => {
+                        raw.push((k, v));
+                        true
+                    }
+                    Err(e) => {
+                        bad = Some(e);
+                        false
+                    }
                 }
-                raw.push((k.to_vec(), v.to_vec()));
-                true
             })
             .await?;
+        if let Some(e) = bad {
+            return Err(e);
+        }
         let mut out = Vec::with_capacity(raw.len());
         for (k, v) in raw {
-            if let Some(v) = resolve(db, snapshot, Version::decode(&v)?).await? {
+            if let Some(v) = resolve(db, snapshot, v).await? {
                 out.push((k, v));
             }
         }
@@ -167,11 +188,8 @@ impl VTree {
             let batch = ((limit - out.len()) * 2).clamp(16, 1024);
             let mut raw = Vec::new();
             self.tree
-                .scan(db.trees(), &start, |k, v| {
-                    if to.is_some_and(|to| k >= to) {
-                        return false;
-                    }
-                    raw.push((k.to_vec(), v.to_vec()));
+                .scan_owned(db.trees(), &start, to, |k, v| {
+                    raw.push((k, v));
                     raw.len() < batch
                 })
                 .await?;
@@ -180,7 +198,7 @@ impl VTree {
                 start.clear();
                 start.extend_from_slice(&k);
                 start.push(0);
-                if let Some(v) = resolve(db, snapshot, Version::decode(&v)?).await? {
+                if let Some(v) = resolve(db, snapshot, Version::decode_owned(v)?).await? {
                     out.push((k, v));
                     if out.len() == limit {
                         break;
