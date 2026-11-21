@@ -45,7 +45,7 @@ jobs:
           distribution: temurin
           java-version: "21"
       - name: Build
-        run: cargo build --release -p urdr-server --bin urdr -p urdr-compare
+        run: cargo build --release -p urdr-server --bin urdr -p urdr-compare --bin urdr-compare
       - name: Compare
         id: compare
         run: |
