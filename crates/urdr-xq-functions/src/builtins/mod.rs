@@ -30,6 +30,7 @@ mod picture;
 mod sequences;
 mod serialize;
 mod strings;
+mod tree;
 mod uri;
 
 pub use uri::resolve_uri;
@@ -61,6 +62,35 @@ pub trait Context {
     /// declares another (`declare default collation`).
     fn default_collation(&self) -> Collation {
         Collation::codepoint()
+    }
+
+    /// The static base URI, if the query has one (`fn:static-base-uri`).
+    fn static_base_uri(&self) -> Option<Arc<str>> {
+        None
+    }
+
+    /// The default language (`fn:default-language`).
+    fn default_language(&self) -> &str {
+        "en"
+    }
+
+    /// The value of the environment variable `name`, if the host makes
+    /// it visible to queries (`fn:environment-variable`). By default no
+    /// variable is visible, so a query cannot read the host's settings.
+    fn environment_variable(&self, name: &str) -> Option<String> {
+        let _ = name;
+        None
+    }
+
+    /// The names of the environment variables queries may read
+    /// (`fn:available-environment-variables`).
+    fn environment_variable_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Receives the output of `fn:trace`. By default it is dropped.
+    fn trace(&self, label: &str, value: &Sequence) {
+        let _ = (label, value);
     }
 }
 
@@ -147,11 +177,33 @@ fn fn_namespace(local: &str, args: &[Sequence], cx: &dyn Context) -> Option<XdmR
         "deep-equal" => codepoint_only(args.get(2), cx, "deep-equal")
             .and_then(|()| deep_equal(&args[0], &args[1], tz))
             .map(boolean),
+        "default-collation" if args.is_empty() => Ok(Sequence::one(AtomicValue::string(
+            cx.default_collation().uri(),
+        ))),
+        "default-language" if args.is_empty() => cast(
+            &AtomicValue::string(cx.default_language()),
+            AtomicType::Language,
+            &NoPrefixes,
+        )
+        .map(Sequence::one),
+        "static-base-uri" if args.is_empty() => Ok(opt(cx
+            .static_base_uri()
+            .map(|u| AtomicValue::any_uri(u.to_string())))),
+        "available-environment-variables" if args.is_empty() => Ok(cx
+            .environment_variable_names()
+            .into_iter()
+            .map(|n| Item::Atomic(AtomicValue::string(n)))
+            .collect::<Vec<_>>()
+            .into()),
+        "environment-variable" => required_string(&args[0])
+            .map(|n| opt(cx.environment_variable(&n).map(AtomicValue::string))),
+        "trace" => trace(args, cx),
         _ if args.is_empty() => return None,
         _ => {
             return sequences::call(local, args, cx)
                 .or_else(|| strings::call(local, args, cx))
                 .or_else(|| numeric::call(local, args))
+                .or_else(|| tree::call(local, args))
                 .or_else(|| nodes::call(local, args))
                 .or_else(|| format_datetime::call(local, args))
                 .or_else(|| format_number::call(local, args))
@@ -162,6 +214,17 @@ fn fn_namespace(local: &str, args: &[Sequence], cx: &dyn Context) -> Option<XdmR
                 .or_else(|| serialize::call(local, args));
         }
     })
+}
+
+/// `fn:trace($value, $label?)`: hands the value to the host and
+/// returns it unchanged.
+fn trace(args: &[Sequence], cx: &dyn Context) -> XdmResult<Sequence> {
+    let label = match args.get(1) {
+        Some(l) => required_string(l)?.to_string(),
+        None => String::new(),
+    };
+    cx.trace(&label, &args[0]);
+    Ok(args[0].clone())
 }
 
 // ---- results ----

@@ -195,6 +195,10 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     fn default_collation(&self) -> Collation {
         self.0.collation.clone()
     }
+
+    fn static_base_uri(&self) -> Option<Arc<str>> {
+        self.0.base_uri.clone()
+    }
 }
 
 /// Local variable bindings: an immutable list, innermost first.
