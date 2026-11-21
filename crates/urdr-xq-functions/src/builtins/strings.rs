@@ -29,9 +29,9 @@ pub(super) fn call(
         "concat" => concat(args),
         "string-join" => string_join(args),
         "substring" => substring(args),
-        "contains" => with_collation(args, cx, |a, b| a.contains(b)),
-        "starts-with" => with_collation(args, cx, |a, b| a.starts_with(b)),
-        "ends-with" => with_collation(args, cx, |a, b| a.ends_with(b)),
+        "contains" => with_collation(args, cx, |c, a, b| c.contains(a, b)),
+        "starts-with" => with_collation(args, cx, |c, a, b| c.starts_with(a, b)),
+        "ends-with" => with_collation(args, cx, |c, a, b| c.ends_with(a, b)),
         "substring-before" => substring_around(args, cx, true),
         "substring-after" => substring_around(args, cx, false),
         "upper-case" => string_or_empty(&args[0]).map(|s| string(s.to_uppercase())),
@@ -53,6 +53,8 @@ pub(super) fn call(
         "replace" => replace(args),
         "tokenize" => tokenize(args),
         "contains-token" => contains_token(args, cx),
+        "normalize-unicode" => normalize_unicode(args),
+        "collation-key" => collation_key(args, cx),
         _ => return None,
     })
 }
@@ -76,6 +78,43 @@ fn contains_token(args: &[Sequence], cx: &dyn Context) -> XdmResult<Sequence> {
         }
     }
     Ok(boolean(false))
+}
+
+/// `fn:normalize-unicode($arg, $form?)`: NFC unless `$form` names
+/// another form; an empty `$form` leaves the string as it is.
+fn normalize_unicode(args: &[Sequence]) -> XdmResult<Sequence> {
+    use urdr_collation::{NormalizationForm, normalize};
+    let s = string_or_empty(&args[0])?;
+    let form = match args.get(1) {
+        None => NormalizationForm::Nfc,
+        Some(f) => {
+            let name = required_string(f)?;
+            if name.trim().is_empty() {
+                return Ok(string(s));
+            }
+            NormalizationForm::from_name(&name).ok_or_else(|| {
+                XdmError::new(
+                    "FOCH0003",
+                    format!("'{}' is not a supported normalization form", name.trim()),
+                )
+            })?
+        }
+    };
+    Ok(string(normalize(&s, form)))
+}
+
+/// `fn:collation-key($key, $collation?)`: an `xs:base64Binary` value
+/// that is equal for two strings exactly when the collation finds them
+/// equal, and orders as the collation orders them.
+fn collation_key(args: &[Sequence], cx: &dyn Context) -> XdmResult<Sequence> {
+    let c = collation(args.get(1), cx)?;
+    let key = required_string(&args[0])?;
+    let bytes: Arc<[u8]> = c.sort_key(&key).into();
+    AtomicValue::new(
+        urdr_xdm::AtomicType::Base64Binary,
+        urdr_xdm::Payload::Binary(bytes),
+    )
+    .map(Sequence::one)
 }
 
 fn count(s: &str) -> Sequence {
@@ -149,49 +188,24 @@ fn round(d: f64) -> f64 {
 /// function's collation: as they are for the codepoint collation, folded
 /// for the fold collation. `FOCH0004` for a collation without collation
 /// units (UCA, so far).
-fn match_forms(args: &[Sequence], cx: &dyn Context) -> XdmResult<(Arc<str>, Arc<str>)> {
-    let c = collation(args.get(2), cx)?;
-    let a = string_or_empty(&args[0])?;
-    let b = string_or_empty(&args[1])?;
-    if c.is_codepoint() {
-        return Ok((a, b));
-    }
-    match (c.match_form(&a), c.match_form(&b)) {
-        (Some(x), Some(y)) => Ok((Arc::from(x), Arc::from(y))),
-        _ => Err(XdmError::new(
-            "FOCH0004",
-            format!("the collation {} cannot match parts of strings", c.uri()),
-        )),
-    }
-}
-
 fn with_collation(
     args: &[Sequence],
     cx: &dyn Context,
-    f: impl Fn(&str, &str) -> bool,
+    f: impl Fn(&urdr_collation::Collation, &str, &str) -> bool,
 ) -> XdmResult<Sequence> {
-    let (a, b) = match_forms(args, cx)?;
-    Ok(boolean(f(&a, &b)))
+    let c = collation(args.get(2), cx)?;
+    let a = string_or_empty(&args[0])?;
+    let b = string_or_empty(&args[1])?;
+    Ok(boolean(f(&c, &a, &b)))
 }
 
 fn substring_around(args: &[Sequence], cx: &dyn Context, before: bool) -> XdmResult<Sequence> {
     let c = collation(args.get(2), cx)?;
-    if !c.is_codepoint() {
-        // The match is found in the folded form, whose positions are not
-        // the original's.
-        return Err(XdmError::new(
-            "NIMP0001",
-            format!(
-                "fn:substring-before and fn:substring-after with the collation {} are not implemented yet",
-                c.uri()
-            ),
-        ));
-    }
     let a = string_or_empty(&args[0])?;
     let b = string_or_empty(&args[1])?;
-    let out = match a.find(&*b) {
-        Some(i) if before => &a[..i],
-        Some(i) => &a[i + b.len()..],
+    let out = match c.find(&a, &b) {
+        Some(r) if before => &a[..r.start],
+        Some(r) => &a[r.end..],
         None => "",
     };
     Ok(string(out))

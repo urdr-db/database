@@ -53,7 +53,38 @@ pub fn lower_with_base(
     namespaces: &[(String, String)],
     base_uri: Option<&str>,
 ) -> R {
-    let mut base_uri = base_uri.map(str::to_owned);
+    lower_with(
+        module,
+        &LowerOptions {
+            namespaces,
+            base_uri,
+            default_collation: None,
+        },
+    )
+}
+
+/// What the host's static context gives lowering.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LowerOptions<'a> {
+    /// Namespace bindings besides the predeclared prefixes, as
+    /// `(prefix, uri)` (see [`lower_in`]).
+    pub namespaces: &'a [(String, String)],
+    /// The static base URI; `declare base-uri` resolves against it.
+    pub base_uri: Option<&'a str>,
+    /// The default collation, an absolute URI, unless the query declares
+    /// its own (`declare default collation`). `None` for the codepoint
+    /// collation. An XPath expression has no prolog, so this is the only
+    /// way to give it another default collation.
+    pub default_collation: Option<&'a str>,
+}
+
+/// Lowers a main module with the host's static context.
+///
+/// # Errors
+/// As [`lower`], and `XQST0038` for a default collation Urdr does not know.
+pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
+    let namespaces = options.namespaces;
+    let mut base_uri = options.base_uri.map(str::to_owned);
     for d in &module.prolog {
         if let PrologDecl::BaseUri { uri, .. } = d {
             base_uri = Some(match &base_uri {
@@ -77,6 +108,16 @@ pub fn lower_with_base(
             .collect(),
         ..Lower::default()
     };
+    if let Some(uri) = options.default_collation.filter(|u| *u != CODEPOINT) {
+        if urdr_collation::Collation::from_uri(uri).is_err() {
+            return Err(PlanError::w3c(
+                "XQST0038",
+                format!("the default collation {uri} is not a collation Urdr knows"),
+                module.span,
+            ));
+        }
+        l.default_collation = Some(Arc::from(uri));
+    }
     // Global variables may refer to ones declared later (XQuery 3.0):
     // each is lowered when first needed. Functions are numbered first, so
     // that any expression may call any of them.

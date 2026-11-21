@@ -136,3 +136,58 @@ fn trace_and_context_accessors() {
     );
     assert_eq!(error("environment-variable(())"), "err:XPTY0004");
 }
+
+const UCA_PRIMARY: &str = "http://www.w3.org/2013/collation/UCA?lang=en;strength=primary";
+
+#[test]
+fn substrings_under_a_uca_collation() {
+    let q = |f: &str| eval(&format!("{f}, '{UCA_PRIMARY}')"));
+    assert_eq!(q("contains('Le Café', 'CAFE'"), "true");
+    assert_eq!(q("starts-with('Éclair', 'ecl'"), "true");
+    assert_eq!(q("ends-with('naïve', 'IVE'"), "true");
+    assert_eq!(q("substring-before('xx Ab yy', 'ab'"), "xx ");
+    assert_eq!(q("substring-after('xx Ab yy', 'ab'"), " yy");
+    assert_eq!(q("substring-after('abc', 'zz'"), "");
+}
+
+#[test]
+fn deep_equal_and_collation_keys_follow_the_collation() {
+    assert_eq!(
+        eval(&format!(
+            "deep-equal(('A', <a>B</a>), ('a', <a>b</a>), '{UCA_PRIMARY}'), deep-equal('A', 'a')"
+        )),
+        "true false"
+    );
+    assert_eq!(
+        eval(&format!(
+            "collation-key('A', '{UCA_PRIMARY}') eq collation-key('a', '{UCA_PRIMARY}'), collation-key('A') eq collation-key('a')"
+        )),
+        "true false"
+    );
+}
+
+#[test]
+fn relative_collation_uris_resolve_against_the_base_uri() {
+    assert_eq!(
+        eval(
+            "declare base-uri 'http://www.w3.org/2005/xpath-functions/'; \
+             declare default collation 'collation/codepoint'; \
+             default-collation(), compare('a', 'b', 'collation/codepoint')"
+        ),
+        "http://www.w3.org/2005/xpath-functions/collation/codepoint -1"
+    );
+}
+
+#[test]
+fn normalize_unicode() {
+    assert_eq!(
+        eval(
+            "string-to-codepoints(normalize-unicode('A&#x30A;')), \
+             string-to-codepoints(normalize-unicode('&#xC5;', ' nfd ')), \
+             normalize-unicode('&#xFB01;', 'NFKC'), \
+             normalize-unicode((), 'NFC') eq ''"
+        ),
+        "197 65 778 fi true"
+    );
+    assert_eq!(error("normalize-unicode('a', 'ZZZ')"), "err:FOCH0003");
+}

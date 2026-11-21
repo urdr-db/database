@@ -34,6 +34,8 @@
 #![forbid(unsafe_code)]
 
 pub mod fold;
+mod normalize;
+mod search;
 mod uri;
 
 use std::cmp::Ordering;
@@ -44,6 +46,7 @@ use icu_collator::options::CollatorOptions;
 use icu_collator::{CollatorBorrowed, CollatorPreferences};
 
 pub use fold::{FOLD_VERSION, fold, fold_into, fold_prefix};
+pub use normalize::{NormalizationForm, normalize};
 pub use uri::UcaOptions;
 
 /// Option types used in [`UcaOptions`], re-exported so callers need no direct
@@ -221,23 +224,62 @@ impl Collation {
         self.compare(a, b) == Ordering::Equal
     }
 
-    /// Whether this collation can say whether one string contains another
-    /// (XPath's "collation units"), as `fn:contains`, `fn:starts-with`,
-    /// `fn:ends-with`, `fn:substring-before` and `fn:substring-after` need.
-    /// The UCA collations cannot yet (`FOCH0004`).
-    pub fn has_substrings(&self) -> bool {
-        !matches!(self.kind, Kind::Uca(_))
+    /// Whether `haystack` contains `needle` under this collation (XPath's
+    /// "collation units"), as `fn:contains` needs. A zero-length `needle`,
+    /// or one the collation ignores entirely, is contained in every string.
+    pub fn contains(&self, haystack: &str, needle: &str) -> bool {
+        match &self.kind {
+            Kind::Codepoint => haystack.contains(needle),
+            Kind::HtmlAsciiCaseInsensitive => haystack
+                .to_ascii_lowercase()
+                .contains(&needle.to_ascii_lowercase()),
+            Kind::Fold => fold(haystack).contains(&fold(needle)),
+            Kind::Uca(_) => self.find(haystack, needle).is_some(),
+        }
     }
 
-    /// The string that substring matching compares: `s` itself, its ASCII
-    /// lower-case form, or its folded form. `None` for a UCA collation (see
-    /// [`Collation::has_substrings`]).
-    pub fn match_form(&self, s: &str) -> Option<String> {
+    /// Whether `haystack` starts with `needle` under this collation
+    /// (`fn:starts-with`).
+    pub fn starts_with(&self, haystack: &str, needle: &str) -> bool {
         match &self.kind {
-            Kind::Codepoint => Some(s.to_owned()),
-            Kind::HtmlAsciiCaseInsensitive => Some(s.to_ascii_lowercase()),
-            Kind::Fold => Some(fold(s)),
-            Kind::Uca(_) => None,
+            Kind::Codepoint => haystack.starts_with(needle),
+            Kind::HtmlAsciiCaseInsensitive => haystack
+                .to_ascii_lowercase()
+                .starts_with(&needle.to_ascii_lowercase()),
+            Kind::Fold => fold(haystack).starts_with(&fold(needle)),
+            Kind::Uca(_) => search::prefix(haystack, needle, &|a, b| self.compare(a, b)).is_some(),
+        }
+    }
+
+    /// Whether `haystack` ends with `needle` under this collation
+    /// (`fn:ends-with`).
+    pub fn ends_with(&self, haystack: &str, needle: &str) -> bool {
+        match &self.kind {
+            Kind::Codepoint => haystack.ends_with(needle),
+            Kind::HtmlAsciiCaseInsensitive => haystack
+                .to_ascii_lowercase()
+                .ends_with(&needle.to_ascii_lowercase()),
+            Kind::Fold => fold(haystack).ends_with(&fold(needle)),
+            Kind::Uca(_) => search::suffix(haystack, needle, &|a, b| self.compare(a, b)).is_some(),
+        }
+    }
+
+    /// The byte range of the first minimal match of `needle` in
+    /// `haystack` under this collation, as `fn:substring-before` and
+    /// `fn:substring-after` need. A zero-length `needle` matches at the
+    /// start. See the `search` module for how matches are found.
+    pub fn find(&self, haystack: &str, needle: &str) -> Option<std::ops::Range<usize>> {
+        match &self.kind {
+            Kind::Codepoint => haystack.find(needle).map(|i| i..i + needle.len()),
+            // ASCII lower-casing keeps every byte offset.
+            Kind::HtmlAsciiCaseInsensitive => {
+                let needle = needle.to_ascii_lowercase();
+                haystack
+                    .to_ascii_lowercase()
+                    .find(&needle)
+                    .map(|i| i..i + needle.len())
+            }
+            Kind::Fold | Kind::Uca(_) => search::find(haystack, needle, &|a, b| self.compare(a, b)),
         }
     }
 
@@ -420,6 +462,29 @@ mod tests {
         assert!(!c.equals("É", "é"));
         assert!(c.compare("a", "B").is_lt());
         assert_eq!(c.sort_key("ABC"), b"abc");
+    }
+
+    #[test]
+    fn uca_substring_matching() {
+        let primary = Collation::from_uri(&format!("{UCA_URI}?lang=en;strength=primary")).unwrap();
+        assert!(primary.contains("Le Café", "cafe"));
+        assert!(primary.starts_with("ÉCOLE", "eco"));
+        assert!(primary.ends_with("naïve", "IVE"));
+        assert!(!primary.contains("abc", "abd"));
+        assert!(primary.contains("abc", ""));
+        assert_eq!(primary.find("xx Ab yy", "ab"), Some(3..5));
+        let tertiary =
+            Collation::from_uri(&format!("{UCA_URI}?lang=en;strength=tertiary")).unwrap();
+        assert!(!tertiary.contains("Le Café", "cafe"));
+        // `e` does not match the first half of a decomposed `é`.
+        assert!(!tertiary.contains("cafe\u{301}", "cafe"));
+        assert!(primary.contains("cafe\u{301}", "cafe"));
+        let shifted = Collation::from_uri(&format!(
+            "{UCA_URI}?lang=en;alternate=shifted;strength=primary"
+        ))
+        .unwrap();
+        assert!(shifted.contains("co-operate", "cooperate"));
+        assert_eq!(shifted.find("a-b-c", "bc"), Some(2..5));
     }
 
     #[test]

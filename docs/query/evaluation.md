@@ -328,11 +328,8 @@ P1-03 and P1-05 widen.
 
 Collations (P1-34 b) apply to `=`, `eq` and the other comparisons,
 `order by`, `group by`, `declare default collation` and the built-ins
-that take a collation argument; see [collations.md](collations.md). The
-substring functions (`contains`, `starts-with`, `ends-with`) refuse a UCA
-collation with `err:FOCH0004`, and `substring-before`,
-`substring-after` and `deep-equal` take only the codepoint collation for
-now (`urdr:NIMP0001`).
+that take a collation argument, including the substring functions and
+`deep-equal`; see [collations.md](collations.md).
 
 ### Local variables and FLWOR
 

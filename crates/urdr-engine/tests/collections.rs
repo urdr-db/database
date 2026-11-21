@@ -370,12 +370,13 @@ fn the_fold_collation_ignores_accents_and_case() {
         code(run(&a, "declare default collation 'urn:nope'; 1")),
         "err:XQST0038"
     );
+    // Substring matching under UCA: some stretch of the text compares equal.
     assert_eq!(
-        code(run(
+        one(
             &a,
-            "contains('a', 'b', 'http://www.w3.org/2013/collation/UCA')"
-        )),
-        "err:FOCH0004"
+            "contains('Le Café', 'CAFE', 'http://www.w3.org/2013/collation/UCA?strength=primary')"
+        ),
+        "true"
     );
 }
 

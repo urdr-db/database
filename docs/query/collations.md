@@ -64,10 +64,46 @@ are kept, so `e-mail` and `email` differ. Stored folded keys carry
 `=`, `eq` and the other comparisons, `order by`, `group by`, `fn:compare`,
 `fn:sort`, `distinct-values`, `index-of`, `min` and `max` use the default
 collation (`declare default collation`) or the one named in the query.
-`contains`, `starts-with` and `ends-with` take the codepoint,
-HTML-case-insensitive and fold collations; a UCA collation raises
-`err:FOCH0004`, since UCA has no notion of substring that matches its
-notion of equal.
+`deep-equal` compares strings and the string values of text, comment,
+attribute and processing instruction nodes under the collation.
+`collation-key` returns the collation's sort key as `xs:base64Binary`.
+
+A collation URI that is relative (`collation/codepoint`) is resolved
+against the static base URI, in the prolog, in `order by` and `group by`,
+and in function arguments. A host can set the default collation for a
+query without a prolog (an XPath expression) with
+`StaticContext::default_collation` and `LowerOptions::default_collation`.
+
+### Finding one string in another
+
+`contains`, `starts-with`, `ends-with`, `substring-before` and
+`substring-after` work with every collation. Under a collation,
+"contains" means that some stretch of the text *compares equal* to the
+search string: with `strength=primary`, `"Le Café"` contains `"CAFE"`.
+The stretch need not have as many characters as the search string (`æ`
+can equal `ae`, and characters the collation ignores, such as hyphens with
+`alternate=shifted`, can sit anywhere in it).
+
+For the UCA collations, `Collation::find` tries each starting point from
+the left and, from there, each end point from the shortest up, and takes
+the first stretch that compares equal (the *minimal match*). A match never
+starts on an ignored character and never starts or ends inside a combining
+sequence, so under `strength=tertiary` the `e` of a decomposed `é` (`e`
+followed by U+0301) does not match `e`. Each attempt is a full comparison,
+so the cost grows with the length of the text times the length of the
+search string; two rules prune it (a stretch that already compares greater
+cannot become equal by growing, and a stretch holds at most four
+characters per character of the search string, plus four). The codepoint
+and HTML-case-insensitive collations use plain substring search; the fold
+collation searches the folded forms, as the value index does.
+
+## Unicode normalization
+
+`normalize-unicode` supports `NFC` (the default), `NFD`, `NFKC`, `NFKD`
+and `FULLY-NORMALIZED` (NFC, with a space put in front of a string that
+starts with a composing character), ignoring case and surrounding spaces.
+Any other form raises `err:FOCH0003`. The data is ICU4X's, so the Unicode
+version is the one ICU4X ships (16.0 for ICU4X 2.4).
 
 The value index answers `=` and `starts-with` under the fold collation
 with its folded keys, so `starts-with(lemma, "vse", "urn:urdr:collation:fold")`
@@ -76,6 +112,5 @@ on a collection reads only the documents with hits (decision
 
 ## Still to come
 
-- The QT3 collation test sets (P1-05d).
-- `substring-before`, `substring-after` and `deep-equal` with collations
-  other than the codepoint collation (`urdr:NIMP0001` today).
+- Collations a host defines under its own URI (the QT3 suite's
+  `caseblind` collation).
