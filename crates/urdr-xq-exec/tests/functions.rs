@@ -191,3 +191,54 @@ fn normalize_unicode() {
     );
     assert_eq!(error("normalize-unicode('a', 'ZZZ')"), "err:FOCH0003");
 }
+
+#[test]
+fn analyze_string_nests_groups() {
+    assert_eq!(
+        eval("serialize(analyze-string('2026-11-21', '(\\d+)-((\\d)\\d)'))"),
+        "<analyze-string-result xmlns=\"http://www.w3.org/2005/xpath-functions\">\
+         <match><group nr=\"1\">2026</group>-<group nr=\"2\"><group nr=\"3\">1</group>1</group></match>\
+         <non-match>-21</non-match></analyze-string-result>"
+    );
+    assert_eq!(eval("count(analyze-string('', 'a')/*)"), "0");
+    assert_eq!(error("analyze-string('abc', 'x*')"), "err:FORX0003");
+}
+
+#[test]
+fn parse_xml_and_fragments() {
+    assert_eq!(eval("parse-xml('<a><b/></a>')/a/b ! name()"), "b");
+    assert_eq!(error("parse-xml('<a>')"), "err:FODC0006");
+    assert_eq!(
+        eval(
+            "let $d := parse-xml-fragment('<?xml version=\"1.0\" encoding=\"utf-8\"?>x<a/>y') return (count($d/node()), string($d))"
+        ),
+        "3 xy"
+    );
+    assert_eq!(
+        error("parse-xml-fragment('<?xml version=\"1.0\"?><a/>')"),
+        "err:FODC0006"
+    );
+    // External entities are never loaded: the reference is skipped.
+    assert_eq!(
+        eval(
+            "parse-xml('<!DOCTYPE a [<!ENTITY e SYSTEM \"/etc/passwd\">]><a>&amp;e;</a>')/a/string()"
+        ),
+        ""
+    );
+}
+
+#[test]
+fn random_number_generator_is_deterministic() {
+    assert_eq!(
+        eval(
+            "let $r := random-number-generator(42) \
+             return ($r?number eq random-number-generator(42)?number, \
+                     $r?number ge 0 and $r?number lt 1, \
+                     $r?next()?number ne $r?number, \
+                     sort($r?permute(1 to 10)) = 1 to 10, \
+                     count($r?permute(1 to 10)), \
+                     random-number-generator()?number eq random-number-generator()?number)"
+        ),
+        "true true true true 10 true"
+    );
+}

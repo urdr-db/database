@@ -10,6 +10,7 @@
 //! evaluator itself. A function that is not implemented yet raises
 //! `urdr:NIMP0001`.
 
+mod analyze;
 mod arrays;
 mod datetime;
 mod deep_equal;
@@ -26,6 +27,7 @@ pub use json_xml::{FN_NAMESPACE, json_to_xml, xml_to_json};
 mod maps;
 mod nodes;
 mod numeric;
+mod parse;
 mod picture;
 mod sequences;
 mod serialize;
@@ -198,12 +200,14 @@ fn fn_namespace(local: &str, args: &[Sequence], cx: &dyn Context) -> Option<XdmR
         "environment-variable" => required_string(&args[0])
             .map(|n| opt(cx.environment_variable(&n).map(AtomicValue::string))),
         "trace" => trace(args, cx),
+        "analyze-string" => analyze::analyze_string(args),
         _ if args.is_empty() => return None,
         _ => {
             return sequences::call(local, args, cx)
                 .or_else(|| strings::call(local, args, cx))
                 .or_else(|| numeric::call(local, args))
                 .or_else(|| tree::call(local, args))
+                .or_else(|| parse::call(local, args, cx))
                 .or_else(|| nodes::call(local, args))
                 .or_else(|| format_datetime::call(local, args))
                 .or_else(|| format_number::call(local, args))

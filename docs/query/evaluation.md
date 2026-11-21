@@ -431,6 +431,18 @@ and matches sublanguages case-insensitively (`lang('en')` is true for
 `en-GB`). `contains-token` compares whitespace-separated tokens under the
 collation.
 
+`analyze-string` splits a string into `fn:match` and `fn:non-match`
+elements, with `fn:group nr="N"` elements nested as the pattern's
+parentheses are (`urdr_xsd_regex::Regex::parent_group`). `parse-xml` and
+`parse-xml-fragment` parse a string into a new document whose base URI is
+the static base URI; the parser loads no external entities and no
+external DTD subset, so a query cannot make the server read a file or
+fetch a URL this way (a reference to an external entity is skipped).
+`random-number-generator` returns the map of F&O 17.3 with SplitMix64
+numbers: the same seed gives the same numbers, and without a seed the
+query's current date and time is the seed, so every call in one query
+agrees. It is not meant for cryptography.
+
 Functions that read the dynamic context go through `builtins::Context`:
 `default-collation`, `default-language` (`en` unless the host says
 otherwise), `static-base-uri`, `trace` (which hands its value to the host
