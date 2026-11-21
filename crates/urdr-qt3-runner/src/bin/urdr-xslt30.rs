@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use urdr_qt3_runner::holdout::seed_from_env;
 use urdr_qt3_runner::xslt::{
-    UrdrXsltProcessor, XSLT30_COMMIT, XsltCatalog, XsltProcessor, XsltRunOptions, XsltStubProcessor, run_xslt_catalog,
-    select_xslt, xslt30_dir,
+    UrdrXsltProcessor, XSLT30_COMMIT, XsltCatalog, XsltProcessor, XsltRunOptions,
+    XsltStubProcessor, run_xslt_catalog, select_xslt, xslt30_dir,
 };
 use urdr_qt3_runner::{Detail, RunInfo, Selection, write_suite_reports};
 

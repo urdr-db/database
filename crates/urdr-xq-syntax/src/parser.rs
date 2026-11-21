@@ -150,11 +150,7 @@ fn syntax(span: Span, message: impl Into<String>) -> SyntaxError {
 
 impl<'s> Parser<'s> {
     /// A parser over `src[range]` whose spans count from the start of `src`.
-    fn within(
-        src: &'s str,
-        range: std::ops::Range<usize>,
-        options: ParseOptions,
-    ) -> PResult<Self> {
+    fn within(src: &'s str, range: std::ops::Range<usize>, options: ParseOptions) -> PResult<Self> {
         let Some(text) = src.get(..range.end) else {
             return Err(syntax(
                 Span::new(range.start, range.end),

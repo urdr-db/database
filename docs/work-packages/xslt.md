@@ -29,6 +29,7 @@ Settled earlier and binding here: XSLT is built natively in Rust from Phase 2 (d
 - **Crate:** `urdr-xslt`. **Phase 2.**
 - **Do:** read stylesheets with `urdr-xml-parse`; build a stylesheet tree with spans; parse every XPath expression and attribute value template with `urdr-xq-syntax`; static errors with W3C codes (`XTSE…`); `use-when`, shadow attributes, imports and includes with precedence; version handling per decision 69: `version="1.0"` stylesheets and `[xsl:]version` regions run with XSLT 1.0 backwards-compatible behaviour, 2.0 stylesheets run under 3.0 rules.
 - **Done when:** every stylesheet in the W3C XSLT 3.0 test suite either compiles or fails with its expected static error.
+- **Status:** first part done: modules are read with static processing, imports and includes, and every element, attribute and expression is checked (327 tests pass compile-only, `docs/testing/xslt30.md`). Next: checks across declarations (duplicate names, references to unknown modes, templates, functions and attribute sets, conflicting declarations).
 
 ### X-02 Template engine
 - **Crate:** `urdr-xslt`. **Depends on:** X-01, P1-03, P1-05. **Phase 2.**

@@ -15,7 +15,10 @@ use crate::names::{FN_NS, XSLT_NS};
 type R = std::result::Result<(), (XsltError, Span)>;
 
 fn not_a_pattern(span: Span, why: &str) -> R {
-    Err((XsltError::new("XTSE0340", format!("not a valid pattern: {why}")), span))
+    Err((
+        XsltError::new("XTSE0340", format!("not a valid pattern: {why}")),
+        span,
+    ))
 }
 
 /// Checks that `e` has the form of a pattern.
@@ -163,7 +166,15 @@ mod tests {
         ] {
             assert!(ok(p), "{p}");
         }
-        for p in ["1 + 2", "../a", "ancestor::a", "a = b", "count(a)", "id(.)/a", "a[1] + 1"] {
+        for p in [
+            "1 + 2",
+            "../a",
+            "ancestor::a",
+            "a = b",
+            "count(a)",
+            "id(.)/a",
+            "a[1] + 1",
+        ] {
             assert!(!ok(p), "{p}");
         }
     }

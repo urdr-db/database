@@ -49,7 +49,8 @@ fn trailing_tokens_are_an_error() {
 #[test]
 fn bad_ranges_are_errors_not_panics() {
     assert!(parse_expr_in("abc", 2..10, xpath()).is_err());
-    assert!(parse_expr_in("abc", 3..2, xpath()).is_err());
+    let (start, end) = (3, 2);
+    assert!(parse_expr_in("abc", start..end, xpath()).is_err());
     assert!(parse_expr_in("é", 1..2, xpath()).is_err());
 }
 

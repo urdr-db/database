@@ -47,10 +47,15 @@ fn static_param(p: &XsltParam) -> Result<((String, String), urdr_xdm::Sequence),
         namespaces: Arc::new(p.namespaces.clone()),
         default_element_namespace: String::new(),
     };
-    let name = p.name.as_deref().ok_or("a static parameter without a name")?;
+    let name = p
+        .name
+        .as_deref()
+        .ok_or("a static parameter without a name")?;
     let qname = resolve_qname(name, &ctx, None).map_err(|e| e.to_string())?;
     let mut x = XPathText::default();
-    let mut e = x.expr(&p.select, Pos::default()).map_err(|e| e.0.to_string())?;
+    let mut e = x
+        .expr(&p.select, Pos::default())
+        .map_err(|e| e.0.to_string())?;
     resolve_names(&mut e, &ctx).map_err(|e| e.0.to_string())?;
     let v = static_eval::evaluate(e, &ctx, &StaticScope::default(), None)
         .map_err(|e| e.0.to_string())?;
@@ -72,8 +77,7 @@ impl XsltProcessor for UrdrXsltProcessor {
     fn transform(&mut self, request: &XsltRequest<'_>) -> XsltRun {
         let unsupported = |why: &str| XsltRun::of(Execution::Unsupported(why.to_owned()));
         let test = &request.test_case.test;
-        if !test.packages.is_empty()
-            || request.environment.is_some_and(|e| !e.packages.is_empty())
+        if !test.packages.is_empty() || request.environment.is_some_and(|e| !e.packages.is_empty())
         {
             return unsupported("packages are not supported yet (X-04)");
         }
@@ -82,7 +86,9 @@ impl XsltProcessor for UrdrXsltProcessor {
             .iter()
             .chain(request.environment.iter().flat_map(|e| &e.stylesheets));
         let Some(principal) = stylesheets.clone().find(|s| s.is_principal()) else {
-            return unsupported("no principal stylesheet (embedded stylesheets are not supported yet)");
+            return unsupported(
+                "no principal stylesheet (embedded stylesheets are not supported yet)",
+            );
         };
         let text = match std::fs::read(&principal.file) {
             Ok(t) => t,

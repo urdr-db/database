@@ -127,7 +127,10 @@ fn substitute_xslt_functions(e: &mut Expr, ctx: &NameContext) -> R {
             (
                 XsltError::new(
                     "XTDE1390",
-                    format!("the argument of {}() must be a string literal here", name.local),
+                    format!(
+                        "the argument of {}() must be a string literal here",
+                        name.local
+                    ),
                 ),
                 span,
             )
@@ -178,10 +181,17 @@ fn substitute_xslt_functions(e: &mut Expr, ctx: &NameContext) -> R {
                 // Unprefixed function names are in the default function
                 // namespace.
                 let default = (local == "function-available").then_some(FN_NS);
+                // Each function has its own code for a bad name.
+                let code = match local {
+                    "function-available" => "XTDE1400",
+                    "element-available" => "XTDE1440",
+                    "type-available" => "XTDE1428",
+                    _ => "XTDE1390",
+                };
                 let qname = resolve_qname(arg, ctx, default).map_err(|_| {
                     (
                         XsltError::new(
-                            "XTDE1390",
+                            code,
                             format!("'{arg}' is not a valid QName with a declared prefix"),
                         ),
                         span,
@@ -202,8 +212,7 @@ fn substitute_xslt_functions(e: &mut Expr, ctx: &NameContext) -> R {
                     ),
                     "type-available" => boolean(
                         qname.uri == crate::names::XS_NS
-                            && urdr_xdm::AtomicType::from_local_name(&qname.local)
-                                .is_some(),
+                            && urdr_xdm::AtomicType::from_local_name(&qname.local).is_some(),
                         span,
                     ),
                     _ => {
@@ -332,9 +341,10 @@ mod tests {
     #[test]
     fn static_variables() {
         let mut scope = StaticScope::default();
-        scope
-            .values
-            .insert((String::new(), "debug".into()), eval("true()", &scope).unwrap());
+        scope.values.insert(
+            (String::new(), "debug".into()),
+            eval("true()", &scope).unwrap(),
+        );
         assert!(ebv(&eval("$debug and 1 = 1", &scope).unwrap()).unwrap());
         let err = eval("$other", &scope).unwrap_err();
         assert_eq!(err.code(), "XPST0008");

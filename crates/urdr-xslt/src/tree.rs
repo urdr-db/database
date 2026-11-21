@@ -53,8 +53,14 @@ impl SourceMap {
         let end = (pos.offset as usize).min(text.len());
         let before = &text[..end];
         let line = before.iter().filter(|b| **b == b'\n').count() + 1;
-        let line_start = before.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-        let column = String::from_utf8_lossy(&before[line_start..]).chars().count() + 1;
+        let line_start = before
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |i| i + 1);
+        let column = String::from_utf8_lossy(&before[line_start..])
+            .chars()
+            .count()
+            + 1;
         Location {
             uri: uri.clone(),
             line: u32::try_from(line).unwrap_or(u32::MAX),
@@ -225,7 +231,10 @@ fn flush_text(frame: &mut Frame) {
         || frame.element.is_xsl("text")
         || !text.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
     if keep {
-        frame.element.children.push(Node::Text(text, frame.text_pos));
+        frame
+            .element
+            .children
+            .push(Node::Text(text, frame.text_pos));
     }
 }
 
@@ -261,7 +270,10 @@ pub fn read_module(
     let not_xml = |e: &urdr_xml_parse::XmlError| {
         XsltError::new(
             "XTSE0165",
-            format!("the stylesheet module {uri} is not well-formed XML: {}", e.message()),
+            format!(
+                "the stylesheet module {uri} is not well-formed XML: {}",
+                e.message()
+            ),
         )
     };
     let mut parser = Parser::new(text, options).map_err(|e| not_xml(&e))?;
@@ -387,7 +399,9 @@ pub fn read_module(
             Event::SkippedEntity(name) => {
                 return Err(XsltError::new(
                     "XTSE0165",
-                    format!("the stylesheet module {uri} refers to an entity that cannot be read: &{name};"),
+                    format!(
+                        "the stylesheet module {uri} refers to an entity that cannot be read: &{name};"
+                    ),
                 ));
             }
         }

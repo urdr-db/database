@@ -152,11 +152,12 @@ pub fn parse_avt(
     let mut i = 0;
     let at = |offset: usize| Pos {
         file: pos.file,
-        offset: pos.offset.saturating_add(u32::try_from(offset).unwrap_or(u32::MAX)),
+        offset: pos
+            .offset
+            .saturating_add(u32::try_from(offset).unwrap_or(u32::MAX)),
     };
-    let avt_error = |code: &str, message: &str| {
-        (XsltError::new(code, message.to_owned()), Span::default())
-    };
+    let avt_error =
+        |code: &str, message: &str| (XsltError::new(code, message.to_owned()), Span::default());
     while i < bytes.len() {
         match bytes[i] {
             b'{' if bytes.get(i + 1) == Some(&b'{') => {
@@ -174,9 +175,11 @@ pub fn parse_avt(
                 ));
             }
             b'{' => {
-                let end = expression_end(value, i + 1)
-                    .ok_or_else(|| {
-                    avt_error("XTSE0350", "an attribute value template has an unclosed '{'")
+                let end = expression_end(value, i + 1).ok_or_else(|| {
+                    avt_error(
+                        "XTSE0350",
+                        "an attribute value template has an unclosed '{'",
+                    )
                 })?;
                 if !text.is_empty() {
                     parts.push(AvtPart::Text(std::mem::take(&mut text)));
@@ -409,9 +412,10 @@ impl Resolver<'_> {
                 self.sequence_type(v, span)
             }
             ItemType::Array(v) => self.sequence_type(v, span),
-            ItemType::AnyItem | ItemType::AnyFunction(_) | ItemType::AnyMap | ItemType::AnyArray => {
-                Ok(())
-            }
+            ItemType::AnyItem
+            | ItemType::AnyFunction(_)
+            | ItemType::AnyMap
+            | ItemType::AnyArray => Ok(()),
         }
     }
 
@@ -724,9 +728,14 @@ impl Resolver<'_> {
                     conds.push(end);
                 }
                 for c in conds {
-                    for v in [&mut c.current, &mut c.position, &mut c.previous, &mut c.next]
-                        .into_iter()
-                        .flatten()
+                    for v in [
+                        &mut c.current,
+                        &mut c.position,
+                        &mut c.previous,
+                        &mut c.next,
+                    ]
+                    .into_iter()
+                    .flatten()
                     {
                         self.var(v)?;
                     }
@@ -814,7 +823,10 @@ pub fn resolve_qname(
             .split_once('}')
             .ok_or_else(|| XsltError::new("XTSE0020", format!("'{v}' is not a valid EQName")))?;
         if !is_ncname(local) {
-            return Err(XsltError::new("XTSE0020", format!("'{v}' is not a valid EQName")));
+            return Err(XsltError::new(
+                "XTSE0020",
+                format!("'{v}' is not a valid EQName"),
+            ));
         }
         return Ok(crate::tree::XName {
             uri: uri.to_owned(),
@@ -825,7 +837,10 @@ pub fn resolve_qname(
     match v.split_once(':') {
         Some((p, l)) => {
             if !is_ncname(p) || !is_ncname(l) {
-                return Err(XsltError::new("XTSE0020", format!("'{v}' is not a valid QName")));
+                return Err(XsltError::new(
+                    "XTSE0020",
+                    format!("'{v}' is not a valid QName"),
+                ));
             }
             let uri = match ctx.lookup(p) {
                 Some(u) => u.to_owned(),
@@ -845,7 +860,10 @@ pub fn resolve_qname(
         }
         None => {
             if !is_ncname(v) {
-                return Err(XsltError::new("XTSE0020", format!("'{v}' is not a valid QName")));
+                return Err(XsltError::new(
+                    "XTSE0020",
+                    format!("'{v}' is not a valid QName"),
+                ));
             }
             Ok(crate::tree::XName {
                 uri: default.unwrap_or_default().to_owned(),
@@ -868,12 +886,11 @@ pub fn is_ncname(s: &str) -> bool {
             || c == '_'
             || matches!(c, '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}' | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}' | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}' | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
     };
-    start(first)
-        && chars.all(|c| {
-            start(c)
-                || c.is_ascii_digit()
-                || matches!(c, '-' | '.' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
-        })
+    start(first) && chars.all(|c| {
+        start(c)
+            || c.is_ascii_digit()
+            || matches!(c, '-' | '.' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
+    })
 }
 
 #[cfg(test)]
@@ -891,8 +908,24 @@ mod tests {
     #[test]
     fn positions_map_back() {
         let mut x = XPathText::default();
-        let _ = x.expr("1", Pos { file: 0, offset: 10 }).unwrap();
-        let e = x.expr("2 + ", Pos { file: 1, offset: 100 }).unwrap_err();
+        let _ = x
+            .expr(
+                "1",
+                Pos {
+                    file: 0,
+                    offset: 10,
+                },
+            )
+            .unwrap();
+        let e = x
+            .expr(
+                "2 + ",
+                Pos {
+                    file: 1,
+                    offset: 100,
+                },
+            )
+            .unwrap_err();
         let pos = x.pos(e.1).unwrap();
         assert_eq!(pos.file, 1);
         assert!(pos.offset >= 100);
@@ -908,14 +941,20 @@ mod tests {
         assert_eq!(parts[2], AvtPart::Text("c".into()));
         assert!(parse_avt(&mut x, "a}b", Pos::default()).is_err());
         assert!(parse_avt(&mut x, "a{1", Pos::default()).is_err());
-        assert_eq!(parse_avt(&mut x, "{(:c:)}", Pos::default()).unwrap(), vec![]);
+        assert_eq!(
+            parse_avt(&mut x, "{(:c:)}", Pos::default()).unwrap(),
+            vec![]
+        );
     }
 
     #[test]
     fn resolves_names_by_role() {
         let mut x = XPathText::default();
         let mut e = x
-            .expr("p:a/@b/c[$p:v instance of xs:integer] ! p:f(.)", Pos::default())
+            .expr(
+                "p:a/@b/c[$p:v instance of xs:integer] ! p:f(.)",
+                Pos::default(),
+            )
             .unwrap();
         let mut c = ctx();
         Arc::make_mut(&mut c.namespaces).push(("xs".into(), crate::names::XS_NS.into()));
@@ -924,7 +963,10 @@ mod tests {
         assert!(printed.contains("urn:d"), "{printed}");
         assert!(printed.contains("urn:p"));
         let mut bad = x.expr("q:a", Pos::default()).unwrap();
-        assert_eq!(resolve_names(&mut bad, &c).unwrap_err().0.code(), "XPST0081");
+        assert_eq!(
+            resolve_names(&mut bad, &c).unwrap_err().0.code(),
+            "XPST0081"
+        );
     }
 
     #[test]
@@ -933,7 +975,13 @@ mod tests {
         assert_eq!(resolve_qname("p:x", &c, None).unwrap().uri, "urn:p");
         assert_eq!(resolve_qname("Q{u}x", &c, None).unwrap().uri, "u");
         assert_eq!(resolve_qname("x", &c, None).unwrap().uri, "");
-        assert_eq!(resolve_qname("q:x", &c, None).unwrap_err().code(), "XTSE0280");
-        assert_eq!(resolve_qname("1x", &c, None).unwrap_err().code(), "XTSE0020");
+        assert_eq!(
+            resolve_qname("q:x", &c, None).unwrap_err().code(),
+            "XTSE0280"
+        );
+        assert_eq!(
+            resolve_qname("1x", &c, None).unwrap_err().code(),
+            "XTSE0020"
+        );
     }
 }
