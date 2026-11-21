@@ -37,6 +37,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`qt3-references`](qt3-references.md) | 2026-11-21 | BaseX and eXist-db run QT3 weekly through Urdr's runner and grader, charted per area next to Urdr |
 | [`range-index-removal`](range-index-removal.md) | 2026-11-20 | Range index entries are found again by recomputing, checked by a count and checksum |
 | [`schema-languages`](schema-languages.md) | 2026-11-21 | The schema track covers XSD 1.1, RELAX NG, Schematron and DTD validation, behind one validation entry point |
+| [`schema-sources`](schema-sources.md) | 2026-11-21 | Schemas are stored in a database or fetched over HTTPS from sites an admin lists, and cached there |
 | [`schema-types-in-memory`](schema-types-in-memory.md) | 2026-11-21 | Schema type annotations exist only in memory; stored documents stay untyped and the on-disk format does not change |
 | [`schematron-xslt-parts`](schematron-xslt-parts.md) | 2026-11-21 | Schematron runs on the XPath evaluator; its XSLT-only parts come with the XSLT track |
 | [`static-typing`](static-typing.md) | 2026-11-21 | Every query gets sure-fail type checks; strict static typing (the QT3 `staticTyping` feature) applies when a query asks for it |
