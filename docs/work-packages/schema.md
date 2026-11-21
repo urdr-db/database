@@ -56,7 +56,7 @@ Real schemas are measured too. `testdata/fixtures/Sermo_de_die_iudicii.xml` name
 | SA-D4 | Which schema languages this track covers | Decided (decision `schema-languages`): all four, XSD, RELAX NG, Schematron and DTD validation, as decision 20 lists them |
 | SA-D5 | Whether static typing is in scope | Decided (decision `static-typing`): yes, the optional `staticTyping` feature (SA-14) |
 | SA-D6 | When static typing applies to a query | Decided (decision `static-typing`): sure-fail checks and "always empty" warnings for every query; strict typing when the query or request asks for it |
-| SA-D9 | Where "always empty" warnings show up | Proposed: in the language server and in `EXPLAIN`; adding them to query results needs a protocol change, put to the maintainer separately |
+| SA-D9 | Where "always empty" warnings show up | Decided (decision `static-typing`): in the language server and in `EXPLAIN` only; query results and the protocol do not change |
 | SA-D7 | How queries run RELAX NG, Schematron and DTD validation | Decided (decision `validation-functions`): Urdr functions in `urn:urdr:validate`, giving a yes or no answer or a report; XSD keeps the standard `validate` expression |
 | SA-D8 | How Schematron's XSLT parts run | Decided (decision `schematron-xslt-parts`): rules written in XPath run now on every query binding; the XSLT-only parts (`xsl:key`, `xsl:function`, `xsl:copy-of` in properties) come with the XSLT track |
 
@@ -177,8 +177,8 @@ Following decision 28, the first goal is a thin end-to-end slice before any pack
 - **Done when:** golden tests for each function and language pass; the TEI scenario of SA-08 also runs from a query.
 
 ### SA-14 Static typing
-- **Crates:** `urdr-xq-analyze`, `urdr-xq-syntax` (the switch, if SA-D6 needs syntax). **Depends on:** SA-05.
-- **Do:** the static type of every expression, with schema types from SA-05. Two levels (decision `static-typing`): for every query, sure-fail checks that reject only expressions raising a type error whenever they are evaluated, and warnings for paths whose static type is empty, shown as SA-D9 decides; on request (`declare option urdr:static-typing "on";` or the request option), the pessimistic static type errors of the `staticTyping` feature (`XPTY0004`, `XPST0005` and the others QT3 expects). The feature is reported in the handshake. A sure-fail check never rejects an expression the query could evaluate without error (invariant 11).
+- **Crates:** `urdr-xq-analyze`, `urdr-xq-plan` (`EXPLAIN`), `urdr-xq-lsp` (warnings). **Depends on:** SA-05.
+- **Do:** the static type of every expression, with schema types from SA-05. Two levels (decision `static-typing`): for every query, sure-fail checks that reject only expressions raising a type error whenever they are evaluated, and warnings for paths whose static type is empty, shown by `urdr-xq-lsp` and in `EXPLAIN` (SA-D9); on request (`declare option urdr:static-typing "on";` or the request option), the pessimistic static type errors of the `staticTyping` feature (`XPTY0004`, `XPST0005` and the others QT3 expects). The feature is reported in the handshake. A sure-fail check never rejects an expression the query could evaluate without error (invariant 11).
 - **Done when:** 85% or more of the 75 `staticTyping` QT3 tests pass on the visible set, with the holdout within 3 points; no QT3 test that passed before fails with the sure-fail checks on; a property test shows that no query the checks reject evaluates without error on generated inputs; every query in the dictionary workload compiles with static typing on, or the report lists why not.
 
 ## Order

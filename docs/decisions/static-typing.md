@@ -21,6 +21,11 @@ It has two levels (decided the same day, SA-D6):
   `declare option urdr:static-typing "on";` or the request asks for it.
   The QT3 runner asks for it on the tests that need the feature.
 
+The "always empty" warnings show up in the language server
+(`urdr-xq-lsp`), which marks the path while the query is written, and in
+`EXPLAIN` output. Query results do not carry them, so the wire protocol
+does not change (SA-D9).
+
 A query that runs today keeps its meaning (invariant 11): a sure-fail
 check never rejects an expression that the query could evaluate without
 error.
