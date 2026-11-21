@@ -1,0 +1,4 @@
+- `urdr-xq-exec`: built-in functions cast untyped arguments to the declared atomic parameter type and reject non-string values for string parameters (`XPTY0004`); an untyped array index is cast to `xs:integer` (P1-05).
+- `urdr-xq-exec`: a `try` does not catch errors raised while evaluating a global variable (P1-05).
+- `urdr-xq-exec`: `count`, `subsequence` and general comparisons over a range `a to b` are worked out from its bounds, and `codepoints-to-string` reads its argument as a stream (P1-05).
+- `urdr-xq-plan`: `string-length()` and `normalize-space()` take `fn:string(.)`; a function reference with an arity too large to represent is `FOAR0002` (P1-05).

@@ -20,8 +20,9 @@ const SLOW: &str = ".//*//*//*//*//*//*";
 
 /// A query that runs until it is stopped, however fast the machine: a
 /// count over a range too long to finish, which checks the interrupt at
-/// each number.
-const ENDLESS: &str = "count(1 to 1000000000000000000)";
+/// each number. The `! .` makes the evaluator walk the range: `count` of
+/// a bare range is worked out from its bounds.
+const ENDLESS: &str = "count((1 to 1000000000000000000) ! .)";
 
 fn setup() -> (tempfile::TempDir, Session) {
     limited(QueryLimits::default())

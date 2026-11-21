@@ -425,7 +425,10 @@ so an error anywhere in it is caught. Only W3C errors and errors raised by
 a limit, a feature that is not implemented yet) pass through every
 `catch`, so a query cannot hide them. `$err:code`, `$err:description` and
 `$err:value` are bound; `$err:module` and the line and column are empty
-for now.
+for now. An error raised while evaluating a global variable's initializer
+is not caught by a `try` that refers to the variable (XQuery 3.1, section
+3.17): `declare variable $d := doc('missing.xml'); try { $d } catch * {...}`
+raises `FODC0002`.
 
 `fn:error` raises an error whose code may be any QName (`err:FOER0000` by
 default). `DynamicError::raised` carries that code and the error object;
@@ -465,6 +468,19 @@ Some calls are rewritten while planning:
 - An untyped value passed where an `xs:QName` or `xs:NOTATION` is
   expected fails with `XPTY0117`: it has no namespaces to resolve a
   prefix with.
+- Before a built-in function runs, the evaluator applies the parts of
+  the function conversion rules that depend on the declared parameter
+  types (`urdr_xq_functions::types`). An untyped value, or the untyped
+  value of a node, passed where a number, boolean, date or another
+  non-string atomic type is expected is cast to it
+  (`codepoints-to-string(<a>65</a>)` is `"A"`). Where a string is
+  expected, a value of another type, such as an `xs:date` or a number,
+  is `XPTY0004`; `xs:anyURI` is promoted.
+- `string-length()` and `normalize-space()` without an argument take
+  `fn:string(.)`, so `(1 to 100)[string-length() = 3]` works on numbers.
+- An untyped array index (`$array?(<i>2</i>)`) is cast to `xs:integer`.
+- A function reference whose arity is too large to represent, such as
+  `concat#340282366920938463463374607431768211456`, is `FOAR0002`.
 - `position()` and `last()` read the focus and become the `Position` and
   `Last` operators. The context size is only known after the whole input
   is read, so a predicate or path step that uses `last()` collects its
@@ -830,8 +846,16 @@ the right side of a general comparison, the input of `last()`) counts
 against the query's memory limit while it is collected, so a runaway
 query such as `let $x := 1 to 3000000000 return count($x)` stops with
 `urdr:LIMT0001` instead of exhausting memory. `count`, `exists`, `empty`,
-`head` and `subsequence` read their first argument as a stream and need no
-memory for it.
+`head`, `subsequence` and `codepoints-to-string` read their first argument
+as a stream and need no memory for it.
+
+A range `a to b` is not counted through where its bounds say enough:
+`count(1 to 3000000000)`, `subsequence(1 to 3000000000, 2147483647)` and
+`count` of that subsequence are worked out from the bounds, and a general
+comparison of integers with a range, such as `$n = (1 to 1000000000)` or
+`$n < (1 to 1000000000)`, compares with the first or last integer only.
+Values other than integers are still compared with each integer of the
+range.
 
 The namespace axis (XPath only; XQuery has none) gives an element's
 namespace nodes: one for each in-scope namespace, plus `xml`, ordered by

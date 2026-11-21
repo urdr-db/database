@@ -380,6 +380,7 @@ pub(crate) fn call_user(i: usize, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span)
             message: format!("the external function {} is not implemented", f.name),
             span,
             raised: None,
+            global: false,
         });
     };
     invoke_body(
@@ -472,6 +473,14 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
         }
         Item::Array(a) => {
             let key = single_key(args, span)?;
+            // The function conversion rules for the `xs:integer` parameter
+            // cast an untyped key.
+            let key = if key.type_annotation() == AtomicType::UntypedAtomic {
+                urdr_xsd_types::cast(&key, AtomicType::Integer, &NoPrefixes)
+                    .map_err(|e| xdm_error(&e, span))?
+            } else {
+                key
+            };
             let index = match key.payload() {
                 Payload::Integer(i) => i.to_i64(),
                 _ => return Err(type_error("an array index must be an integer", span)),
@@ -636,6 +645,7 @@ pub(crate) fn builtin(
     } else {
         args
     };
+    let args = untyped_arguments(f, args, span)?;
     if f.namespace == Namespace::Fn && f.local == "error" {
         return Err(raise(args, span));
     }
@@ -677,6 +687,93 @@ pub(crate) fn builtin(
     let out = urdr_xq_functions::builtins::call(f, &args, &FunctionContext(&cx.q))
         .map_err(|e| xdm_error(&e, span))?;
     Ok(out.iter().cloned().collect())
+}
+
+/// The function conversion rules for untyped values (XPath 3.1, section
+/// 3.1.5.2): where a built-in function expects a number, a boolean, a date
+/// or another atomic type that is not a string, an untyped argument value
+/// (and the untyped typed value of a node) is cast to that type. Where it
+/// expects a string or any atomic value, the function itself treats an
+/// untyped value as a string.
+fn untyped_arguments(
+    f: &BuiltinFunction,
+    mut args: Vec<Vec<Item>>,
+    span: Span,
+) -> R<Vec<Vec<Item>>> {
+    let Some((params, _)) = urdr_xq_functions::types::types(f, args.len()) else {
+        return Ok(args);
+    };
+    for (arg, ty) in args.iter_mut().zip(params) {
+        if ty.trim_end_matches(['?', '*', '+']) == "xs:string" {
+            check_strings(arg, span)?;
+            continue;
+        }
+        let Some(target) = untyped_target(ty) else {
+            continue;
+        };
+        let needs = arg.iter().any(|i| match i {
+            Item::Atomic(a) => a.type_annotation() == AtomicType::UntypedAtomic,
+            Item::Node(_) => true,
+            _ => false,
+        });
+        if !needs {
+            continue;
+        }
+        let atoms = atomize_all(Box::new(std::mem::take(arg).into_iter().map(Ok)), span)?;
+        *arg = atoms
+            .into_iter()
+            .map(|a| {
+                if a.type_annotation() == AtomicType::UntypedAtomic {
+                    urdr_xsd_types::cast(&a, target, &NoPrefixes).map_err(|e| xdm_error(&e, span))
+                } else {
+                    Ok(a)
+                }
+            })
+            .map(|r| r.map(Item::Atomic))
+            .collect::<R<Vec<_>>>()?;
+    }
+    Ok(args)
+}
+
+/// An argument for an `xs:string` parameter: its atomic values must be
+/// strings, untyped values or URIs (which are promoted to strings), not
+/// numbers, dates or other types (`XPTY0004`).
+fn check_strings(arg: &[Item], span: Span) -> R<()> {
+    for item in arg {
+        if let Item::Atomic(a) = item
+            && !matches!(
+                a.type_annotation().primitive(),
+                AtomicType::String | AtomicType::UntypedAtomic | AtomicType::AnyUri
+            )
+        {
+            return Err(type_error(
+                format!("expected a string, got {}", a.type_annotation()),
+                span,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The type an untyped value is cast to for a parameter of type `ty`
+/// (`xs:integer*`, `xs:numeric?`), or `None` where it stays untyped.
+fn untyped_target(ty: &str) -> Option<AtomicType> {
+    let base = ty.trim_end_matches(['?', '*', '+']);
+    let local = base.strip_prefix("xs:")?;
+    if local == "numeric" {
+        return Some(AtomicType::Double);
+    }
+    let t = AtomicType::from_local_name(local)?;
+    let stays = matches!(
+        t.primitive(),
+        AtomicType::String
+            | AtomicType::AnyUri
+            | AtomicType::AnyAtomicType
+            | AtomicType::UntypedAtomic
+            | AtomicType::QName
+            | AtomicType::Notation
+    );
+    (!stays).then_some(t)
 }
 
 /// `fn:format-number`, with the query's declared decimal formats. A
@@ -910,6 +1007,7 @@ fn raise(mut args: Vec<Vec<Item>>, span: Span) -> DynamicError {
         message: description.unwrap_or_else(|| format!("error raised by fn:error: {code}")),
         span,
         raised: Some(Box::new(crate::RaisedError { code, value })),
+        global: false,
     }
 }
 
