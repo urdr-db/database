@@ -1,6 +1,7 @@
 //! Running a query: analyze, plan, evaluate, serialize each item.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use std::collections::HashMap;
@@ -45,59 +46,40 @@ pub(crate) fn execute(
     let (plan, outputs) = plan(request, language, &variables)?;
     let params = params(request, &outputs)?;
     let values = single_values(&variables);
-    let mut plan = resources.use_fulltext(user, request.context.as_ref(), plan, &values)?;
-    let mut index = None;
-    let mut documents = None;
-    let mut context_item = None;
-    let uses_documents = request.context.is_some()
-        || !document_calls(&plan).is_empty()
-        || index_scans(&plan).iter().any(|s| s.source.is_some())
-        || !fulltext_scans(&plan).is_empty();
-    if uses_documents {
-        let (rewritten, available) =
-            resources.prepare(user, request.context.as_ref(), plan, values, limits.memory)?;
-        plan = rewritten;
-        let mut context = None;
-        if let Some(doc) = &request.context
-            && let Some(got) = available.databases.get(&doc.database)
-            && let Some(stored) = got.docs.get(&doc.path)
-        {
-            let source: Arc<dyn TreeSource> = Arc::clone(stored) as Arc<dyn TreeSource>;
-            let results: HashMap<usize, Vec<NodeKey>> = got
-                .context_scans
-                .iter()
-                .map(|(id, labels)| (*id, labels.iter().filter_map(|l| stored.find(l)).collect()))
-                .collect();
-            context_item = Some(Item::Node(NodeHandle::new(
-                Arc::clone(&source),
-                stored.root(),
-            )));
-            context = Some((source.tree_id(), results, source));
-        }
-        index = Some(Arc::new(Prefetched {
-            context,
-            sources: available.scan_results(),
-            fulltext: available.fulltext_results(),
-        }) as Arc<dyn IndexResults>);
-        documents = Some(Arc::new(available) as Arc<dyn AvailableDocuments>);
-    }
+    let plan = resources.use_fulltext(user, request.context.as_ref(), plan, &values)?;
     let deadline = (request.timeout_ms > 0)
         .then(|| Instant::now() + Duration::from_millis(u64::from(request.timeout_ms)));
-    let dynamic = DynamicContext {
-        context_item,
-        variables,
-        index,
-        documents,
-        interrupt: Interrupt::with_memory_limit(deadline, Some(cancel.flag()), limits.memory),
-        implicit_timezone,
-        ..DynamicContext::default()
+    let run = |plan: Op, values, variables, best_first: bool| {
+        evaluate(
+            resources,
+            user,
+            request,
+            plan,
+            values,
+            variables,
+            Settings {
+                limits,
+                implicit_timezone,
+                deadline,
+            },
+            cancel,
+            best_first,
+        )
     };
-    if cancel.is_cancelled() {
-        return Err(cancelled());
+    // A query that uses a full-text search only through its first few
+    // passing hits gets the best few first; if it runs past them, its
+    // result may be short, and it runs again with every hit (decision
+    // `best-hits-first`). Its result is collected before any of it is
+    // sent, so the first run leaves no trace.
+    let again = (!crate::topn::top_searches(&plan).is_empty())
+        .then(|| (plan.clone(), values.clone(), variables.clone()));
+    let mut ran = run(plan, values, variables, again.is_some())?;
+    if ran.ran_out
+        && let Some((plan, values, variables)) = again
+    {
+        ran = run(plan, values, variables, false)?;
     }
-    // The evaluator streams internally; collecting here keeps the plan's
-    // borrows inside this call. Items are still serialized lazily.
-    let sequence: Sequence = evaluate_to_sequence(&plan, &dynamic).map_err(|e| {
+    let sequence: Sequence = ran.result.map_err(|e| {
         EngineError::query(e.namespace, e.code, e.message, (e.span.start, e.span.end))
     })?;
     let items: Vec<Item> = sequence.iter().cloned().collect();
@@ -126,6 +108,107 @@ pub(crate) fn execute(
         }
         Some(serialized)
     })))
+}
+
+/// What [`evaluate`] needs besides the query.
+#[derive(Clone, Copy)]
+struct Settings {
+    limits: QueryLimits,
+    implicit_timezone: i16,
+    deadline: Option<Instant>,
+}
+
+/// One run of a planned query: what the evaluator gave, and whether it
+/// ran past the best hits of a full-text search that got only those.
+struct Ran {
+    result: Result<Sequence, urdr_xq_exec::DynamicError>,
+    ran_out: bool,
+}
+
+/// Reads what `plan` needs and evaluates it; with `best_first`, full-text
+/// searches whose hits the query needs only a few of get their best few
+/// (decision `best-hits-first`).
+#[allow(clippy::too_many_arguments)] // One call site, in `execute`.
+fn evaluate(
+    resources: &Resources,
+    user: &str,
+    request: &QueryRequest,
+    mut plan: Op,
+    values: HashMap<VarName, AtomicValue>,
+    variables: HashMap<VarName, Sequence>,
+    settings: Settings,
+    cancel: &CancelToken,
+    best_first: bool,
+) -> Result<Ran, EngineError> {
+    let mut index = None;
+    let mut documents = None;
+    let mut context_item = None;
+    let mut prefetched = None;
+    let uses_documents = request.context.is_some()
+        || !document_calls(&plan).is_empty()
+        || index_scans(&plan).iter().any(|s| s.source.is_some())
+        || !fulltext_scans(&plan).is_empty();
+    if uses_documents {
+        let (rewritten, available) = resources.prepare(
+            user,
+            request.context.as_ref(),
+            plan,
+            values,
+            settings.limits.memory,
+            best_first,
+        )?;
+        plan = rewritten;
+        let mut context = None;
+        if let Some(doc) = &request.context
+            && let Some(got) = available.databases.get(&doc.database)
+            && let Some(stored) = got.docs.get(&doc.path)
+        {
+            let source: Arc<dyn TreeSource> = Arc::clone(stored) as Arc<dyn TreeSource>;
+            let results: HashMap<usize, Vec<NodeKey>> = got
+                .context_scans
+                .iter()
+                .map(|(id, labels)| (*id, labels.iter().filter_map(|l| stored.find(l)).collect()))
+                .collect();
+            context_item = Some(Item::Node(NodeHandle::new(
+                Arc::clone(&source),
+                stored.root(),
+            )));
+            context = Some((source.tree_id(), results, source));
+        }
+        let p = Arc::new(Prefetched {
+            context,
+            sources: available.scan_results(),
+            fulltext: available.fulltext_results(),
+            cut: available.cut_searches(),
+            ran_out: AtomicBool::new(false),
+        });
+        prefetched = Some(Arc::clone(&p));
+        index = Some(p as Arc<dyn IndexResults>);
+        documents = Some(Arc::new(available) as Arc<dyn AvailableDocuments>);
+    }
+    let dynamic = DynamicContext {
+        context_item,
+        variables,
+        index,
+        documents,
+        interrupt: Interrupt::with_memory_limit(
+            settings.deadline,
+            Some(cancel.flag()),
+            settings.limits.memory,
+        ),
+        implicit_timezone: settings.implicit_timezone,
+        ..DynamicContext::default()
+    };
+    if cancel.is_cancelled() {
+        return Err(cancelled());
+    }
+    // The evaluator streams internally; collecting here keeps the plan's
+    // borrows inside this call. Items are still serialized lazily.
+    let result = evaluate_to_sequence(&plan, &dynamic);
+    Ok(Ran {
+        result,
+        ran_out: prefetched.is_some_and(|p| p.ran_out()),
+    })
 }
 
 /// The external variables bound to one atomic value, which the host can

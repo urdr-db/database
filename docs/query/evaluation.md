@@ -315,6 +315,37 @@ index happens in one snapshot and searching it in the one the documents
 are read in; an index dropped in between leaves the query to its
 fallback.
 
+**Best hits first (decision `best-hits-first`).** A query that wants the
+first few hits passing a filter, such as the comparison's phrase lookup
+
+```xquery
+(ft:search(collection("dictdb/dict")//lemma | collection("dictdb/dict")//example, '"u a"')
+   [some $t in text() satisfies contains($t, "u a")])[position() le 20]
+```
+
+needs only as many hits as it takes for 20 to pass, but the hits of a
+phrase of common words can be thousands, and reading every hit's document
+took most of the lookup's time. Think of a shop assistant asked for
+twenty good apples: they fetch a crate from the top of the pile, not the
+whole pile, and go back for more only if the crate held too few. The
+engine (`crates/urdr-engine/src/topn.rs`, `top_searches`) recognises a
+full-text scan used only as `(SCAN[P1]…[Pk])[position() le N]`, where
+each filter always gives one boolean (a comparison, `and`, `some`,
+`fn:contains` and the like) or only nodes (a path ending in an axis
+step), and uses neither `position()` nor `last()`. Whether a hit passes
+then does not depend on the hits around it, so the answer is the first
+`N` passing hits in the order the index gives them. The engine hands the
+evaluator only the best `max(4N, 64)` hits and reads only their
+documents. The evaluator stops at the `N`-th passing hit; if it runs out
+of hits first, it tells the host (`IndexResults::fulltext_ran_out`), and
+the engine runs the query again with every hit. The query's result is
+collected before any of it is sent, so the first run leaves no trace,
+and the answer is always the one reading every hit gives. A query that
+calls `ft:score`, names it (`ft:score#1`) or calls
+`fn:function-lookup` reads every hit: a node's score comes from every
+search of the query. On the 100 MB dictionary, the lookup for "u a"
+(1,208 hits) went from about 134 ms to 34 ms.
+
 Constructs that are not supported yet fail with `urdr:NIMP0001` (not
 implemented). So far: literals, `.`, sequences, path expressions on every
 axis except `namespace`, name and kind tests, predicates, `and`, `or`,
@@ -716,8 +747,11 @@ The evaluator runs a plan as a chain of lazy iterators. Picture a row of
 people passing buckets: nobody fills a bucket until the person after them
 asks for one. When the client asks for the first result, only the work
 for that result is done. `(//v)[2]` stops reading the document after the
-second `v`, and a comparison such as `//lemma[. = 'všemír']` stops at the
-first matching value.
+second `v`, `(//v)[position() le 3]` (or `lt 4`) after the third, and a
+comparison such as `//lemma[. = 'všemír']` stops at the first matching
+value. Items after the last one kept are not evaluated, so an error they
+would raise is not raised, as XPath allows (section 2.3.4, "Errors and
+Optimization").
 
 Some operators must see all of their input before answering. A path such
 as `//lemma/ancestor::entry` may reach the same `entry` from many lemmas,

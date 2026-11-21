@@ -1031,6 +1031,35 @@ impl Occurrence {
     }
 }
 
+/// `n` if the predicate `op` is `position() le n` or `position() lt
+/// n + 1` (or `<=`, `<`) with `n` an integer literal: it keeps the first
+/// `n` items, and every item after them fails it.
+#[must_use]
+pub fn position_limit(op: &Op) -> Option<usize> {
+    let (cmp, lhs, rhs) = match &op.kind {
+        OpKind::GeneralComparison { op, lhs, rhs } | OpKind::ValueComparison { op, lhs, rhs } => {
+            (*op, lhs, rhs)
+        }
+        _ => return None,
+    };
+    if lhs.kind != OpKind::Position {
+        return None;
+    }
+    let OpKind::Literal(v) = &rhs.kind else {
+        return None;
+    };
+    let urdr_xdm::Payload::Integer(i) = v.payload() else {
+        return None;
+    };
+    let k = i.to_i64()?;
+    let n = match cmp {
+        Comparison::Le => k,
+        Comparison::Lt => k.saturating_sub(1),
+        _ => return None,
+    };
+    Some(usize::try_from(n.max(0)).unwrap_or(usize::MAX))
+}
+
 impl OpKind {
     /// Whether the operator always returns a single `xs:boolean`, so a
     /// predicate made of it can never be positional.

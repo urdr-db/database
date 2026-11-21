@@ -715,7 +715,7 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             if let Some(index) = &ctx.index
                 && let Some(hits) = index.fulltext(*id)
             {
-                return result(crate::fulltext::indexed(
+                let found = crate::fulltext::indexed(
                     hits.map_err(|mut e| {
                         e.span = span;
                         e
@@ -724,7 +724,21 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
                     options.as_deref(),
                     &cx,
                     span,
-                ));
+                );
+                return match found {
+                    // Asking for a hit past the last tells the host, which
+                    // may have given only the best few.
+                    Ok((items, true)) => {
+                        let id = *id;
+                        let ran_out = iter::from_fn(move || {
+                            index.fulltext_ran_out(id);
+                            None
+                        });
+                        Box::new(items.into_iter().map(Ok).chain(ran_out))
+                    }
+                    Ok((items, false)) => from_vec(items),
+                    Err(e) => fail(e),
+                };
             }
             eval(fallback, cx)
         }
@@ -1253,6 +1267,25 @@ fn filter<'a>(items: Items<'a>, predicate: &'a Op, cx: Cx<'a>) -> Items<'a> {
                 })
                 .take(1),
         );
+    }
+    if let Some(n) = urdr_xq_plan::position_limit(predicate) {
+        // `[position() le n]`: every item after the first n fails, so
+        // stop pulling input there. Pulling one more could make the input
+        // do work for an item that is dropped (search further hits,
+        // evaluate further filters). An error before the n-th item is
+        // still an error.
+        let mut items = items;
+        let mut seen = 0;
+        return Box::new(iter::from_fn(move || {
+            if seen >= n {
+                return None;
+            }
+            let r = items.next()?;
+            if r.is_ok() {
+                seen += 1;
+            }
+            Some(r)
+        }));
     }
     let span = predicate.span;
     let fs = match focuses(items, predicate, &cx, span) {
