@@ -16,9 +16,10 @@ export interface StoredTab {
 }
 
 export interface StoredDocument extends DocumentRef {
-  /** When the server last changed the document, as Studio last saw it
-   * (milliseconds since the epoch). */
-  changed?: number;
+  /** The stored document's version when Studio last read or saved it;
+   * a save is checked against it (decision `conditional-store`). Empty
+   * from a server that keeps no versions. */
+  version?: string;
   /** The tab's text differs from the stored document. */
   dirty?: boolean;
 }
