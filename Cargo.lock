@@ -2690,6 +2690,7 @@ dependencies = [
  "urdr-xq-plan",
  "urdr-xq-syntax",
  "urdr-xsd-types",
+ "urdr-xslt",
 ]
 
 [[package]]

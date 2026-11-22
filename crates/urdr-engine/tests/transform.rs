@@ -1,0 +1,319 @@
+//! Running XSLT stylesheets over stored documents (work package X-03,
+//! decision `transform-request`).
+#![allow(clippy::unwrap_used)]
+
+use std::sync::Arc;
+
+use urdr_engine::{
+    AccessControl, CancelToken, DocumentRef, Engine, EngineError, Grant, Privilege,
+    ScramCredential, StoreMode, TransformOutput, TransformRequest, Value,
+};
+
+const PASSWORD: &str = "a long enough password";
+
+const ENTRY: &str = r#"<entry id="e1">
+  <form>water</form>
+  <sense>a clear liquid</sense>
+</entry>"#;
+
+const TO_HTML: &str = r#"<xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:output method="html" html-version="5" omit-xml-declaration="yes"/>
+  <xsl:param name="title" select="'Entry'"/>
+  <xsl:template match="entry">
+    <section id="{@id}"><h1><xsl:value-of select="$title"/>: <xsl:value-of select="form"/></h1>
+      <p><xsl:value-of select="sense"/></p></section>
+  </xsl:template>
+</xsl:stylesheet>"#;
+
+fn engine() -> (tempfile::TempDir, Engine) {
+    let dir = tempfile::tempdir().unwrap();
+    let access = AccessControl::in_memory(ScramCredential::new(PASSWORD, 4096).unwrap());
+    let engine = Engine::open(dir.path().join("db"), Arc::new(access)).unwrap();
+    let a = engine.session("admin");
+    a.create_database("dict").unwrap();
+    for c in ["entries", "xsl", "lookup"] {
+        a.create_collection("dict", c).unwrap();
+    }
+    store(&engine, "entries/e1.xml", ENTRY);
+    store(&engine, "xsl/html.xsl", TO_HTML);
+    (dir, engine)
+}
+
+fn store(engine: &Engine, path: &str, text: &str) {
+    engine
+        .session("admin")
+        .store_document("dict", path, StoreMode::Upsert, text.as_bytes().to_vec())
+        .unwrap();
+}
+
+fn doc(path: &str) -> DocumentRef {
+    DocumentRef {
+        database: "dict".into(),
+        path: path.into(),
+    }
+}
+
+fn request(stylesheet: &str, source: Option<&str>) -> TransformRequest {
+    TransformRequest {
+        stylesheet: doc(stylesheet),
+        source: source.map(doc),
+        ..TransformRequest::default()
+    }
+}
+
+fn run(engine: &Engine, user: &str, r: &TransformRequest) -> Result<TransformOutput, EngineError> {
+    engine.session(user).transform(r, &CancelToken::new())
+}
+
+fn text(out: &TransformOutput) -> String {
+    String::from_utf8(out.principal.data.clone()).unwrap()
+}
+
+#[test]
+fn a_stored_stylesheet_renders_a_stored_entry() {
+    let (_dir, engine) = engine();
+    let out = run(
+        &engine,
+        "admin",
+        &request("xsl/html.xsl", Some("entries/e1.xml")),
+    )
+    .unwrap();
+    assert_eq!(out.principal.method, "html");
+    assert_eq!(out.principal.media_type, "text/html");
+    assert!(out.result_documents.is_empty());
+    let html = text(&out);
+    assert!(html.contains(r#"<section id="e1">"#), "{html}");
+    assert!(html.contains("<h1>Entry: water</h1>"), "{html}");
+    assert!(html.contains("<p>a clear liquid</p>"), "{html}");
+}
+
+#[test]
+fn parameters_reach_the_stylesheet() {
+    let (_dir, engine) = engine();
+    let mut r = request("xsl/html.xsl", Some("entries/e1.xml"));
+    r.parameters = vec![(
+        String::new(),
+        "title".into(),
+        vec![Value::String("Headword".into())],
+    )];
+    let html = text(&run(&engine, "admin", &r).unwrap());
+    assert!(html.contains("<h1>Headword: water</h1>"), "{html}");
+}
+
+#[test]
+fn a_sent_stylesheet_and_source_need_nothing_stored() {
+    let (_dir, engine) = engine();
+    let r = TransformRequest {
+        stylesheet: doc("xsl/draft.xsl"),
+        stylesheet_text: Some(
+            br#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                  <xsl:output method="text"/>
+                  <xsl:template match="/"><xsl:value-of select="count(//form)"/></xsl:template>
+                </xsl:stylesheet>"#
+                .to_vec(),
+        ),
+        source_text: Some(b"<r><form/><form/><form/></r>".to_vec()),
+        ..TransformRequest::default()
+    };
+    let out = run(&engine, "admin", &r).unwrap();
+    assert_eq!(out.principal.method, "text");
+    assert_eq!(text(&out), "3");
+}
+
+#[test]
+fn imports_and_documents_resolve_in_the_database() {
+    let (_dir, engine) = engine();
+    store(
+        &engine,
+        "xsl/common.xsl",
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:template name="label"><xsl:param name="code"/>
+               <xsl:value-of select="doc('../lookup/labels.xml')//label[@code = $code]"/>
+             </xsl:template>
+           </xsl:stylesheet>"#,
+    );
+    store(
+        &engine,
+        "lookup/labels.xml",
+        r#"<labels><label code="n">noun</label></labels>"#,
+    );
+    store(
+        &engine,
+        "xsl/main.xsl",
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:import href="common.xsl"/>
+             <xsl:output method="text"/>
+             <xsl:template match="/">
+               <xsl:call-template name="label"><xsl:with-param name="code" select="'n'"/></xsl:call-template>
+               <xsl:text>/</xsl:text>
+               <xsl:value-of select="count(doc('/dict/entries/e1.xml')//sense)"/>
+             </xsl:template>
+           </xsl:stylesheet>"#,
+    );
+    let out = run(&engine, "admin", &request("xsl/main.xsl", Some("entries/e1.xml"))).unwrap();
+    assert_eq!(text(&out).trim(), "noun/1");
+}
+
+#[test]
+fn result_documents_come_back_with_the_result() {
+    let (_dir, engine) = engine();
+    store(
+        &engine,
+        "xsl/split.xsl",
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:template match="/">
+               <index><xsl:value-of select="entry/@id"/></index>
+               <xsl:result-document href="entries/{entry/@id}.html" method="html">
+                 <p><xsl:value-of select="entry/form"/></p>
+               </xsl:result-document>
+             </xsl:template>
+           </xsl:stylesheet>"#,
+    );
+    let out = run(
+        &engine,
+        "admin",
+        &request("xsl/split.xsl", Some("entries/e1.xml")),
+    )
+    .unwrap();
+    assert_eq!(out.principal.method, "xml");
+    assert!(text(&out).contains("<index>e1</index>"), "{}", text(&out));
+    assert_eq!(out.result_documents.len(), 1);
+    let page = &out.result_documents[0];
+    assert_eq!(page.href, "entries/e1.html");
+    assert_eq!(page.method, "html");
+    assert_eq!(String::from_utf8_lossy(&page.data).trim(), "<p>water</p>");
+    // Nothing was stored.
+    assert!(
+        engine
+            .session("admin")
+            .list("dict", "entries")
+            .unwrap()
+            .iter()
+            .all(|r| r.name != "e1.html")
+    );
+}
+
+#[test]
+fn whitespace_stripping_applies_to_stored_sources() {
+    let (_dir, engine) = engine();
+    store(
+        &engine,
+        "xsl/count.xsl",
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:strip-space elements="*"/>
+             <xsl:output method="text"/>
+             <xsl:template match="/"><xsl:value-of select="count(entry/node())"/></xsl:template>
+           </xsl:stylesheet>"#,
+    );
+    let out = run(&engine, "admin", &request("xsl/count.xsl", Some("entries/e1.xml"))).unwrap();
+    assert_eq!(text(&out), "2");
+}
+
+#[test]
+fn an_initial_template_runs_without_a_source() {
+    let (_dir, engine) = engine();
+    store(
+        &engine,
+        "xsl/hello.xsl",
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:output method="text"/>
+             <xsl:template name="hello">hello</xsl:template>
+           </xsl:stylesheet>"#,
+    );
+    let mut r = request("xsl/hello.xsl", None);
+    r.initial_template = Some("hello".into());
+    assert_eq!(text(&run(&engine, "admin", &r).unwrap()), "hello");
+}
+
+#[test]
+fn errors_carry_xslt_codes() {
+    let (_dir, engine) = engine();
+    store(
+        &engine,
+        "xsl/bad.xsl",
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:template match="/"><xsl:frobnicate/></xsl:template>
+           </xsl:stylesheet>"#,
+    );
+    let e = run(&engine, "admin", &request("xsl/bad.xsl", Some("entries/e1.xml"))).unwrap_err();
+    assert_eq!(e.code.to_string(), "err:XTSE0010", "{e}");
+    assert!(e.message.contains("urdr:/dict/xsl/bad.xsl"), "{e}");
+
+    store(
+        &engine,
+        "xsl/param.xsl",
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:param name="p" required="yes"/>
+             <xsl:template match="/"/>
+           </xsl:stylesheet>"#,
+    );
+    let e = run(
+        &engine,
+        "admin",
+        &request("xsl/param.xsl", Some("entries/e1.xml")),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.to_string(), "err:XTDE0050", "{e}");
+
+    let e = run(
+        &engine,
+        "admin",
+        &request("xsl/missing.xsl", Some("entries/e1.xml")),
+    )
+    .unwrap_err();
+    assert_eq!(e.code.to_string(), "urdr:RES0001", "{e}");
+
+    let mut r = request("xsl/html.xsl", None);
+    r.source_text = Some(b"<open>".to_vec());
+    let e = run(&engine, "admin", &r).unwrap_err();
+    assert_eq!(e.code.to_string(), "urdr:DOC0001", "{e}");
+}
+
+#[test]
+fn reading_needs_read_on_stylesheet_and_source() {
+    let (_dir, engine) = engine();
+    let a = engine.session("admin");
+    a.create_user("u", PASSWORD).unwrap();
+    a.create_role("r").unwrap();
+    a.add_role("u", "r").unwrap();
+    a.grant(
+        "r",
+        Grant::Collection {
+            database: "dict".into(),
+            collection: "entries".into(),
+            privilege: Privilege::Read,
+        },
+    )
+    .unwrap();
+    let r = request("xsl/html.xsl", Some("entries/e1.xml"));
+    let e = run(&engine, "u", &r).unwrap_err();
+    assert_eq!(e.code.to_string(), "urdr:PERM0001", "{e}");
+    a.grant(
+        "r",
+        Grant::Collection {
+            database: "dict".into(),
+            collection: "xsl".into(),
+            privilege: Privilege::Read,
+        },
+    )
+    .unwrap();
+    assert!(run(&engine, "u", &r).is_ok());
+}
+
+#[test]
+fn a_timeout_stops_a_runaway_stylesheet() {
+    let (_dir, engine) = engine();
+    store(
+        &engine,
+        "xsl/loop.xsl",
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:output method="text"/>
+             <xsl:template match="/"><xsl:value-of select="sum((1 to 100000000000) ! (. mod 7))"/></xsl:template>
+           </xsl:stylesheet>"#,
+    );
+    let mut r = request("xsl/loop.xsl", Some("entries/e1.xml"));
+    r.timeout_ms = 200;
+    let e = run(&engine, "admin", &r).unwrap_err();
+    assert_eq!(e.code.to_string(), "urdr:TIME0001", "{e}");
+}

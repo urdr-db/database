@@ -58,6 +58,10 @@ pub(crate) type Name = (String, String);
 /// database, then the path in it, separated by `/`, with an optional
 /// leading and trailing `/`. `None` if it is not one.
 pub(crate) fn parse_uri(uri: &str) -> Option<Name> {
+    // A stylesheet's base URI is `urdr:/database/path` (decision
+    // `transform-request`), so the URIs its relative references resolve
+    // to carry that scheme.
+    let uri = uri.strip_prefix(STORED_SCHEME).unwrap_or(uri);
     let trimmed = uri.strip_prefix('/').unwrap_or(uri);
     let trimmed = trimmed.strip_suffix('/').unwrap_or(trimmed);
     let (db, path) = trimmed.split_once('/').unwrap_or((trimmed, ""));
@@ -66,6 +70,17 @@ pub(crate) fn parse_uri(uri: &str) -> Option<Name> {
         names::path("collection", path).ok()?;
     }
     Some((db.to_owned(), path.to_owned()))
+}
+
+/// The scheme of the URIs that name stored documents as absolute URIs,
+/// such as a stylesheet's base URI `urdr:/database/path`.
+pub(crate) const STORED_SCHEME: &str = "urdr:";
+
+/// A document function's literal URI, resolved against the static base
+/// URI `base` when there is one and the URI is relative.
+fn resolved(uri: &str, base: Option<&str>) -> String {
+    base.and_then(|b| urdr_xml_parse::uri::resolve_reference(uri, b))
+        .unwrap_or_else(|| uri.to_owned())
 }
 
 /// What a query needs from one database.
@@ -251,13 +266,14 @@ pub(crate) fn source_over(
     source: &Op,
     default: Option<&Name>,
     values: &HashMap<VarName, AtomicValue>,
+    base: Option<&str>,
 ) -> Option<(String, Over)> {
     let OpKind::Call { function, args } = &source.kind else {
         return None;
     };
     let uri = call_uri(args.first(), values).ok()?;
     let (db, path) = match &uri {
-        Some(u) => parse_uri(u)?,
+        Some(u) => parse_uri(&resolved(u, base))?,
         None => default?.clone(),
     };
     Some(match function.local {
@@ -272,6 +288,8 @@ pub(crate) struct Plan {
     pub(crate) databases: BTreeMap<String, Wanted>,
     /// The default collection: the context document's.
     pub(crate) default: Option<Name>,
+    /// The static base URI relative document URIs resolve against.
+    base: Option<String>,
 }
 
 impl Plan {
@@ -288,8 +306,10 @@ impl Plan {
         context: Option<&Name>,
         values: &HashMap<VarName, AtomicValue>,
         best_first: bool,
+        base: Option<&str>,
     ) -> Self {
         let mut out = Plan {
+            base: base.map(str::to_owned),
             default: context.map(|(db, path)| {
                 let coll = path.rsplit_once('/').map_or("", |(c, _)| c);
                 (db.clone(), coll.to_owned())
@@ -304,7 +324,7 @@ impl Plan {
                 continue;
             };
             let name = match &uri {
-                Some(u) => parse_uri(u),
+                Some(u) => parse_uri(&resolved(u, base)),
                 // `fn:doc(())` is empty; no argument is the default
                 // collection.
                 None if function.starts_with("doc") => None,
@@ -334,7 +354,8 @@ impl Plan {
             HashMap::new()
         };
         for s in fulltext_scans(plan) {
-            let Some((db, over)) = source_over(s.source, out.default.as_ref(), values) else {
+            let Some((db, over)) = source_over(s.source, out.default.as_ref(), values, base)
+            else {
                 continue;
             };
             out.wanted(&db).searches.push(Search {
@@ -382,7 +403,12 @@ impl Plan {
                 Some((db, _)) => (db.clone(), Over::Context),
                 None => return,
             },
-            Some(source) => match source_over(source, self.default.as_ref(), values) {
+            Some(source) => match source_over(
+                source,
+                self.default.as_ref(),
+                values,
+                self.base.as_deref(),
+            ) {
                 Some(found) => found,
                 None => return,
             },

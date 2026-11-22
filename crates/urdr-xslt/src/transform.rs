@@ -78,14 +78,41 @@ pub struct ResultDocument {
     pub output: std::result::Result<Params, XsltError>,
 }
 
+/// A stylesheet made ready to run: the plan of the module [`generate`]
+/// made for one entry point. A host that reads documents before a run,
+/// such as the database engine, looks at [`Prepared::plan`] to see which
+/// documents `fn:doc` and `fn:collection` name, and may replace it with a
+/// rewritten plan before calling [`run`].
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    /// The plan of the generated module.
+    pub plan: urdr_xq_plan::Op,
+    /// The stylesheet parameters, by expanded name, and whether each is
+    /// required.
+    params: Vec<(QName, bool)>,
+    /// The namespace contexts of the `xsl:result-document` instructions.
+    result_document_names: Vec<crate::xpath::NameContext>,
+}
+
 /// Runs `stylesheet` and returns its principal and secondary results.
 ///
 /// # Errors
 /// Static errors found while preparing the stylesheet to run, and
 /// dynamic errors of the transformation, with W3C codes.
 pub fn transform(stylesheet: &Stylesheet, options: TransformOptions) -> Result<TransformResult> {
+    let prepared = prepare(stylesheet, options.entry.as_ref())?;
+    run(stylesheet, &prepared, options)
+}
+
+/// Generates, analyzes and plans `stylesheet` for `entry`: everything up
+/// to evaluation. `None` calls `xsl:initial-template` if the stylesheet
+/// has one and applies the default mode otherwise.
+///
+/// # Errors
+/// Static errors found while preparing the stylesheet to run.
+pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepared> {
     let initial = (XSLT_NS_INITIAL.0.to_owned(), XSLT_NS_INITIAL.1.to_owned());
-    let entry = options.entry.clone().unwrap_or_else(|| {
+    let entry = entry.cloned().unwrap_or_else(|| {
         let has_initial = stylesheet.declarations.iter().any(|d| {
             d.element.name == "template"
                 && d.element.text("name").is_some_and(|n| {
@@ -101,7 +128,6 @@ pub fn transform(stylesheet: &Stylesheet, options: TransformOptions) -> Result<T
     });
     let generated = generate(stylesheet, &entry)?;
     let mut module = generated.module;
-    let generated_names = generated.result_document_names;
     let mut sc = StaticContext::new(Language::XQuery, Version::V3_1);
     sc.base_uri = Some(stylesheet.settings.base_uri.clone());
     urdr_xq_analyze::analyze(&mut module, &sc, &NoModules)
@@ -118,8 +144,25 @@ pub fn transform(stylesheet: &Stylesheet, options: TransformOptions) -> Result<T
         },
     )
     .map_err(|e| XsltError::new(e.code, e.message.clone()))?;
+    Ok(Prepared {
+        plan,
+        params: generated.params.into_iter().collect(),
+        result_document_names: generated.result_document_names,
+    })
+}
+
+/// Runs a stylesheet [`prepare`] made ready. `options.entry` is ignored:
+/// the entry point was chosen when it was prepared.
+///
+/// # Errors
+/// Dynamic errors of the transformation, with W3C codes.
+pub fn run(
+    stylesheet: &Stylesheet,
+    prepared: &Prepared,
+    options: TransformOptions,
+) -> Result<TransformResult> {
     let mut variables = HashMap::new();
-    for ((uri, local), required) in &generated.params {
+    for ((uri, local), required) in &prepared.params {
         match options.params.get(&(uri.clone(), local.clone())) {
             Some(v) => {
                 variables.insert(var_name(uri, local), v.clone());
@@ -153,11 +196,11 @@ pub fn transform(stylesheet: &Stylesheet, options: TransformOptions) -> Result<T
         xpath1_compatibility: stylesheet.settings.backwards_compatible(),
         ..DynamicContext::default()
     };
-    let raw = evaluate_to_sequence(&plan, &dc).map_err(|e| {
+    let raw = evaluate_to_sequence(&prepared.plan, &dc).map_err(|e| {
         let (_, code) = e.code_name();
         XsltError::new(code.to_owned(), e.message.clone())
     })?;
-    split_result_documents(stylesheet, &generated_names, raw)
+    split_result_documents(stylesheet, &prepared.result_document_names, raw)
 }
 
 /// Takes the `xsl:result-document` markers out of a result. A document
