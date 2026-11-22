@@ -32,7 +32,7 @@ use urdr_index::{
     RangeIndexHandle, SimpleKeyEvaluator, ValueIndex,
 };
 use urdr_io::Fs;
-use urdr_nodestore::{NodeStore, NodeStoreError, StoredDocument};
+use urdr_nodestore::{NodeStore, NodeStoreError, OrdPath, StoredDocument};
 use urdr_txn::{Database, Snapshot, Txn, TxnError, VTree, WallClock};
 use urdr_xml_parse::Event;
 
@@ -53,6 +53,8 @@ pub enum CatalogError {
     InvalidName(String),
     /// Stored metadata does not have the expected shape.
     Corrupt(String),
+    /// The document is no longer the version an update read.
+    Changed(String),
 }
 
 impl fmt::Display for CatalogError {
@@ -65,6 +67,7 @@ impl fmt::Display for CatalogError {
             Self::Exists(what) => write!(f, "{what} already exists"),
             Self::InvalidName(n) => write!(f, "invalid name {n:?}"),
             Self::Corrupt(what) => write!(f, "corrupt catalog: {what}"),
+            Self::Changed(what) => write!(f, "{what} changed since it was read"),
         }
     }
 }
@@ -1272,6 +1275,69 @@ impl<F: Fs + Clone> Catalog<F> {
             Xml::Text(text) => self.nodes.store_xml_doc(txn, info.id, text).await?,
             Xml::Events(events) => self.nodes.store_events_doc(txn, info.id, events).await?,
         };
+        self.add_content(txn, &coll, doc).await?;
+        info.size = stats.bytes as u64;
+        self.meta
+            .put(txn, &doc_key(coll.id, name), &info.encode())
+            .await?;
+        Ok(info)
+    }
+
+    /// Stores a new version of the XML document `collection/name`, which
+    /// must still be `old` (U-04): `events` are its content, and `kept`
+    /// gives for each node the label it keeps from `old`, or `None` for a
+    /// new node, as [`NodeStore::store_version`] takes them. The version
+    /// gets a new ID, so its version token changes; the old content and
+    /// its index entries go, and the new content is indexed, in `txn`.
+    ///
+    /// # Errors
+    /// [`CatalogError::Changed`] if the document is not `old` any more,
+    /// [`CatalogError::NotFound`] if it is gone, or what storing fails
+    /// with.
+    pub async fn update_xml(
+        &self,
+        txn: &Txn<F>,
+        collection: &str,
+        name: &str,
+        old: &StoredDocument,
+        events: &[Event],
+        kept: &[Option<OrdPath>],
+    ) -> Result<DocumentInfo> {
+        let coll = self.need_collection(txn.snapshot(), collection).await?;
+        let d = self
+            .document(txn.snapshot(), collection, name)
+            .await?
+            .ok_or_else(|| CatalogError::NotFound(format!("document {collection}/{name}")))?;
+        if d.kind != DocumentKind::Xml || d.id != old.doc_id() {
+            return Err(CatalogError::Changed(format!(
+                "document {collection}/{name}"
+            )));
+        }
+        self.remove_content(txn, &d).await?;
+        let mut info = DocumentInfo {
+            id: self.new_id().await?,
+            changed: self.clock.now_micros(),
+            ..d
+        };
+        let (stats, doc) = self
+            .nodes
+            .store_version(txn, old, info.id, events, kept)
+            .await?;
+        self.add_content(txn, &coll, doc).await?;
+        info.size = stats.bytes as u64;
+        self.meta
+            .put(txn, &doc_key(coll.id, name), &info.encode())
+            .await?;
+        Ok(info)
+    }
+
+    /// Adds the index entries of a stored document.
+    async fn add_content(
+        &self,
+        txn: &Txn<F>,
+        coll: &CollectionInfo,
+        doc: StoredDocument,
+    ) -> Result<()> {
         self.paths.add(txn, &doc).await?;
         if coll.has_value_index() {
             self.values.add(txn, &self.paths, &doc).await?;
@@ -1289,11 +1355,7 @@ impl<F: Fs + Clone> Catalog<F> {
                 self.ranges.add(txn, &h, &*eval, &self.paths, &doc).await?;
             }
         }
-        info.size = stats.bytes as u64;
-        self.meta
-            .put(txn, &doc_key(coll.id, name), &info.encode())
-            .await?;
-        Ok(info)
+        Ok(())
     }
 
     /// Stores a binary resource, replacing any document of that name.

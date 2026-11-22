@@ -315,7 +315,7 @@ fn parent<'a>(segments: &[&'a str], path: &'a str) -> Option<&'a str> {
 }
 
 /// Splits a document path into its collection and its name.
-fn split_document(path: &str) -> Result<(String, String), EngineError> {
+pub(crate) fn split_document(path: &str) -> Result<(String, String), EngineError> {
     let segments = names::path("document", path)?;
     let collection = parent(&segments, path).ok_or_else(|| {
         EngineError::new(
@@ -718,6 +718,61 @@ impl Resources {
                 }
                 .map_err(catalog_error)?;
                 Ok(Version::of_id(info.id))
+            }))
+        })
+    }
+
+    /// Saves the new versions an update query made (U-04), in one
+    /// transaction on the database's thread; returns how many documents
+    /// changed. Needs `write` on each document's collection.
+    ///
+    /// # Errors
+    /// `urdr:PERM0001` without `write`; `urdr:TXN0001` if a document is
+    /// not at the version the query read any more, and then nothing
+    /// changes; what storing fails with.
+    pub(crate) fn save_versions(
+        &self,
+        user: &str,
+        changes: crate::update::Changes,
+    ) -> Result<u64, EngineError> {
+        let database = changes.database;
+        names::database(&database)?;
+        let mut documents = Vec::with_capacity(changes.documents.len());
+        for c in changes.documents {
+            let (collection, name) = split_document(&c.path)?;
+            self.check(
+                user,
+                &Action::Write {
+                    database: &database,
+                    collection: &collection,
+                },
+            )?;
+            documents.push((collection, name, c));
+        }
+        self.call(&database, move |ctx| {
+            Box::pin(in_txn(ctx, async move |txn| {
+                let mut changed = 0;
+                for (collection, name, c) in &documents {
+                    let saved = ctx
+                        .catalog
+                        .update_xml(txn, collection, name, &c.old, &c.events, &c.kept)
+                        .await;
+                    match saved {
+                        Ok(_) => changed += 1,
+                        Err(CatalogError::Changed(what) | CatalogError::NotFound(what)) => {
+                            return Err(EngineError::new(
+                                ErrorCode::TXN0001,
+                                format!(
+                                    "{what} was changed by someone else after the update \
+                                     read it; nothing was changed, and the update can be \
+                                     run again"
+                                ),
+                            ));
+                        }
+                        Err(e) => return Err(catalog_error(e)),
+                    }
+                }
+                Ok(changed)
             }))
         })
     }
@@ -1331,6 +1386,35 @@ mod tests {
         r.create_collection(A, "d", "c/sub").unwrap();
         assert_eq!(code(r.create_collection(A, "d", "c/sub")), "RES0002");
         assert_eq!(code(r.create_collection(A, "nope", "c")), "RES0001");
+    }
+
+    #[test]
+    fn a_stale_version_is_a_write_conflict() {
+        // An update read version 1, and someone saved version 2 before
+        // the update was saved (U-04).
+        let (_dir, r) = setup();
+        r.store_document(A, "d", "c/1.xml", StoreMode::Create, b"<a/>".to_vec(), None)
+            .unwrap();
+        let read = r.document(A, "d", "c/1.xml").unwrap();
+        r.store_document(A, "d", "c/1.xml", StoreMode::Upsert, b"<b/>".to_vec(), None)
+            .unwrap();
+        let change = |old: Arc<StoredDocument>| crate::update::Changes {
+            database: "d".into(),
+            documents: vec![crate::update::Change {
+                path: "c/1.xml".into(),
+                old,
+                events: parse_to_events(b"<a><new/></a>", ParseOptions::default()).unwrap(),
+                kept: vec![None, None],
+            }],
+        };
+        let e = r.save_versions(A, change(read)).unwrap_err();
+        assert_eq!(e.code, ErrorCode::TXN0001);
+        assert!(e.message.contains("c/1.xml"), "{}", e.message);
+        assert_eq!(text(&r, "c/1.xml"), "<b/>");
+        // With the version that is there, it is saved.
+        let current = r.document(A, "d", "c/1.xml").unwrap();
+        assert_eq!(r.save_versions(A, change(current)).unwrap(), 1);
+        assert_eq!(text(&r, "c/1.xml"), "<a><new/></a>");
     }
 
     #[test]

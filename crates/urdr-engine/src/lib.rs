@@ -64,6 +64,7 @@ mod resources;
 mod run;
 mod topn;
 mod transform;
+mod update;
 mod validation;
 mod vars;
 mod worker;
@@ -228,6 +229,24 @@ impl Engine {
             engine: self.clone(),
             user: user.to_owned(),
         }
+    }
+}
+
+/// What [`Session::execute_update`] gives: the result items, serialized
+/// one at a time as they are pulled, and how many stored documents the
+/// query changed.
+pub struct Executed {
+    /// The result items.
+    pub items: Box<dyn Iterator<Item = Result<SerializedItem, EngineError>> + Send>,
+    /// How many stored documents the query changed.
+    pub documents_changed: u64,
+}
+
+impl std::fmt::Debug for Executed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Executed")
+            .field("documents_changed", &self.documents_changed)
+            .finish_non_exhaustive()
     }
 }
 
@@ -587,20 +606,52 @@ impl Session {
     /// with `declare variable $name external;`, an XPath query uses them
     /// directly. Constructs the evaluator does not support yet fail with
     /// `urdr:NIMP0001`.
+    ///
+    /// An XQuery query may update stored documents with the XQuery Update
+    /// Facility (U-04): the changes are saved, all or nothing, before the
+    /// first item is returned. [`Session::execute_update`] also says how
+    /// many documents changed.
     pub fn execute(
         &self,
         request: &QueryRequest,
         cancel: &CancelToken,
     ) -> Result<Box<dyn Iterator<Item = Result<SerializedItem, EngineError>> + Send>, EngineError>
     {
-        run::execute(
+        self.execute_update(request, cancel).map(|e| e.items)
+    }
+
+    /// Runs a query like [`Session::execute`], and also reports how many
+    /// stored documents it changed (U-04).
+    ///
+    /// An updating query reads one snapshot and works out its changes
+    /// there, beside other work on the database. Its changes are then
+    /// saved in one transaction: every changed document becomes a new
+    /// version, with a new version token, whose untouched nodes keep their
+    /// node IDs, and its indexes change with it.
+    ///
+    /// # Errors
+    /// As for [`Session::execute`], and: `urdr:PERM0001` without `write`
+    /// on a changed document's collection; `urdr:TXN0001` if someone else
+    /// changed one of the documents after the query read it (nothing is
+    /// changed, and the query can be run again); `urdr:TXN0002` for
+    /// changes in more than one database; `urdr:NIMP0001` for `fn:put`.
+    pub fn execute_update(
+        &self,
+        request: &QueryRequest,
+        cancel: &CancelToken,
+    ) -> Result<Executed, EngineError> {
+        let (items, documents_changed) = run::execute(
             &self.engine.resources,
             &self.user,
             request,
             self.engine.limits,
             self.engine.implicit_timezone,
             cancel,
-        )
+        )?;
+        Ok(Executed {
+            items,
+            documents_changed,
+        })
     }
 
     /// Runs an XSLT stylesheet (decision `transform-request`): the stored
