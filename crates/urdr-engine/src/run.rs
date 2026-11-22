@@ -30,7 +30,7 @@ use crate::resources::Resources;
 pub(crate) type ItemIter = Box<dyn Iterator<Item = Result<SerializedItem, EngineError>> + Send>;
 
 pub(crate) fn execute(
-    resources: &Resources,
+    resources: &Arc<Resources>,
     user: &str,
     request: &QueryRequest,
     limits: QueryLimits,
@@ -130,7 +130,7 @@ struct Ran {
 /// (decision `best-hits-first`).
 #[allow(clippy::too_many_arguments)] // One call site, in `execute`.
 fn evaluate(
-    resources: &Resources,
+    resources: &Arc<Resources>,
     user: &str,
     request: &QueryRequest,
     mut plan: Op,
@@ -198,6 +198,11 @@ fn evaluate(
             settings.limits.memory,
         ),
         implicit_timezone: settings.implicit_timezone,
+        transformer: Some(Arc::new(crate::transform::QueryTransformer {
+            resources: Arc::clone(resources),
+            user: user.to_owned(),
+            memory: settings.limits.memory,
+        })),
         ..DynamicContext::default()
     };
     if cancel.is_cancelled() {

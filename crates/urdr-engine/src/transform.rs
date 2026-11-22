@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use urdr_xdm::{Item, NodeHandle, Sequence, TreeSource};
 use urdr_xml_parse::ParseOptions;
 use urdr_xml_serialize::{Method, Params};
-use urdr_xq_exec::{AvailableDocuments, Interrupt};
+use urdr_xq_exec::{AvailableDocuments, DynamicError, Interrupt, Span, Transformer};
 use urdr_xslt::{CompileOptions, Entry, ModuleLoader, SpaceRules, TransformOptions, XsltError};
 
 use crate::available::STORED_SCHEME;
@@ -360,6 +360,70 @@ impl ModuleLoader for StoredLoader<'_> {
         .map_err(|e| e.to_string())
     }
 }
+
+/// Runs `fn:transform` inside a query for its user (decision
+/// `fn-transform`): the stylesheet, its modules and the documents it
+/// names are read when the call runs, with the user's permissions, and
+/// the transformation shares the query's limits.
+#[derive(Debug)]
+pub(crate) struct QueryTransformer {
+    pub(crate) resources: Arc<Resources>,
+    pub(crate) user: String,
+    pub(crate) memory: Option<usize>,
+}
+
+impl ModuleLoader for QueryTransformer {
+    fn load(&self, uri: &str) -> Result<Vec<u8>, String> {
+        StoredLoader {
+            resources: &self.resources,
+            user: &self.user,
+        }
+        .load(uri)
+    }
+}
+
+impl urdr_xslt::TransformHost for QueryTransformer {
+    fn documents(
+        &self,
+        prepared: &urdr_xslt::Prepared,
+        base: &str,
+    ) -> Result<Option<Arc<dyn AvailableDocuments>>, DynamicError> {
+        let (_, available) = self
+            .resources
+            .prepare(
+                &self.user,
+                None,
+                prepared.plan.clone(),
+                HashMap::new(),
+                self.memory,
+                false,
+                Some(base),
+            )
+            .map_err(|e| {
+                let mut d = DynamicError::w3c(e.code.local_name, e.message, Span::default());
+                d.namespace = e.code.namespace_uri;
+                d
+            })?;
+        Ok(Some(Arc::new(available) as Arc<dyn AvailableDocuments>))
+    }
+}
+
+impl Transformer for QueryTransformer {
+    fn transform(
+        &self,
+        options: &urdr_xdm::XdmMap,
+        base_uri: Option<&str>,
+        interrupt: &Interrupt,
+    ) -> Result<urdr_xdm::XdmMap, DynamicError> {
+        // A query has no base URI of its own: `/database/path` names a
+        // stored stylesheet.
+        let base = base_uri.unwrap_or(ROOT_URI);
+        urdr_xslt::call_transform(options, Some(base), self, interrupt)
+    }
+}
+
+/// The base URI against which `/database/path` names a stored document.
+const ROOT_URI: &str = "urdr:/";
 
 /// The engine error for an XSLT error, with its place in the stylesheet
 /// in the message.

@@ -230,6 +230,9 @@ pub struct DynamicContext {
     /// The library modules `fn:load-xquery-module` may load; `None` makes
     /// every such call fail with `FOQM0002`.
     pub modules: Option<Arc<dyn ModuleSource>>,
+    /// Runs XSLT stylesheets for `fn:transform`; `None` makes every such
+    /// call fail with `urdr:NIMP0001`, which no `catch` sees.
+    pub transformer: Option<Arc<dyn Transformer>>,
     /// The default language, as an `xs:language` value
     /// (`fn:default-language`); `None` means `en`.
     pub default_language: Option<String>,
@@ -259,6 +262,27 @@ pub trait ModuleSource: fmt::Debug + Send + Sync {
     /// `namespace`; `locations` are the caller's location hints. Empty if
     /// there is none.
     fn resolve(&self, namespace: &str, locations: &[String]) -> Vec<String>;
+}
+
+/// Runs XSLT transformations for `fn:transform` (Functions and Operators
+/// 3.1, section 16.3.3). The XSLT processor sits above the evaluator, so
+/// the host supplies it.
+pub trait Transformer: fmt::Debug + Send + Sync {
+    /// Runs the transformation `options` describes and returns the result
+    /// map. `base_uri` is the static base URI of the calling expression,
+    /// against which a relative `stylesheet-location` resolves.
+    /// `interrupt` is the calling query's, so the transformation shares
+    /// its time and memory limits.
+    ///
+    /// # Errors
+    /// `FOXT0002` for options it cannot use, `FOXT0003` when the
+    /// transformation fails, and the query's own stop errors.
+    fn transform(
+        &self,
+        options: &urdr_xdm::XdmMap,
+        base_uri: Option<&str>,
+        interrupt: &Interrupt,
+    ) -> Result<urdr_xdm::XdmMap, DynamicError>;
 }
 
 /// Why a query was stopped.
