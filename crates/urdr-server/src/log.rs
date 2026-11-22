@@ -481,6 +481,7 @@ mod tests {
             &Message::ResultEnd(v1::ResultEnd {
                 item_count: 1,
                 elapsed_micros: 5,
+                documents_changed: 0,
             }),
         );
         journal.sent(2, &Message::ResourceDone(v1::ResourceDone::default()));

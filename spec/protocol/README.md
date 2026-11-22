@@ -1,4 +1,4 @@
-# Ratatoskr wire protocol, version 1.1
+# Ratatoskr wire protocol, version 1.2
 
 Status: **draft for maintainer review** (work package P0-19). Nothing here is stable until the maintainer approves it.
 
@@ -66,6 +66,10 @@ Frame types:
 | 19 | `Cancel` | client → server | that of the request to cancel |
 | 20 | `Transform` | client → server | client-chosen, non-zero |
 | 21 | `TransformOutput` | server → client | that of the `Transform` |
+| 32 | `Begin` | client → server, from 1.2 | client-chosen, non-zero |
+| 33 | `TransactionBegun` | server → client, from 1.2 | that of the `Begin` |
+| 34 | `Commit` | client → server, from 1.2 | client-chosen, non-zero |
+| 35 | `Rollback` | client → server, from 1.2 | client-chosen, non-zero |
 | 48 | `CreateDatabase` | client → server | client-chosen, non-zero |
 | 49 | `DropDatabase` | client → server | client-chosen, non-zero |
 | 50 | `CreateCollection` | client → server | client-chosen, non-zero |
@@ -176,7 +180,11 @@ Each `ResultItem` is one item of the result sequence, serialized on its own with
 
 An item larger than the frame limit is split: every piece but the last has `continued = true`, and the next `ResultItem` for the same request carries the next piece. Pieces of one item are never interleaved with other items of the same request.
 
-`ResultEnd` carries the item count and the server execution time.
+`ResultEnd` carries the item count and the server execution time, and from 1.2 the number of stored documents the query created, changed, renamed or deleted.
+
+### Updates
+
+From 1.2 the server lists `XQUF30` in `Welcome.languages`: XQuery queries may use the XQuery Update Facility 3.0, `fn:put`, and the updating functions `urdr:delete-document` and `urdr:rename-document`. An updating query works out its changes in one snapshot and saves them all in one transaction, or nothing. It fails with `urdr:TXN0001` if another transaction changed one of its documents first; nothing is changed then, and running it again is safe. Its changes must stay in one database (`urdr:TXN0002`), and it may not name one document in two of `fn:put`, `urdr:delete-document` and `urdr:rename-document` (`urdr:UPD0001`). It needs `write` on each collection it changes. A server that does not list `XQUF30` rejects update syntax with `err:XPST0003`. Update queries can also be steps of a transaction (§4e).
 
 ### Cancellation
 
@@ -203,7 +211,7 @@ Databases, collections and documents are managed with their own messages rather 
 
 A database holds collections; collections hold documents. Inside a database, a collection is named by a path of `/`-separated segments (`dict`, `dict/haller`) and a document by its collection's path plus its name (`dict/haller/0001.xml`). A segment is non-empty, is not `.` or `..`, and contains no `/` and no control characters. The parent collection must exist before a collection or document is created in it.
 
-Each resource request runs in its own transaction, committed before the server answers. Its request id follows the same rules as `Execute` (§4), and it ends with exactly one `ResourceDone` (success) or `Error` frame. `Cancel` works on resource requests too.
+Each resource request runs in its own transaction, committed before the server answers, unless from 1.2 it is a step of an open transaction (§4e). Its request id follows the same rules as `Execute` (§4), and it ends with exactly one `ResourceDone` (success) or `Error` frame. `Cancel` works on resource requests too.
 
 | Request | Answer on success |
 | --- | --- |
@@ -285,6 +293,33 @@ The server keeps an entry for every login attempt and every request of a Ratatos
 - **Who may read it.** Only administrators: the built-in `admin` user and users with the `admin` role. The log shows every user's queries, so `MANAGE_USERS` alone is not enough. Anyone else gets `urdr:PERM0001`.
 - **A file.** A server MAY also write the entries to a file its administrator names. Urdr appends one JSON object per line, in the proto3 JSON mapping of `ServerLogEntry`. The file is not part of the protocol.
 
+## 4e. Transactions
+
+From 1.2, a client can group several steps on one database into a transaction that is saved all together or not at all, and that sees its own changes before they are saved. `Begin` opens one on a database and is answered with `TransactionBegun`, whose `transaction` id the steps then carry. `Execute`, `StoreDocument`, `RetrieveDocument` and `DeleteDocument` are steps when their `transaction` field is set; with it 0 they run in their own transaction as before. `Commit` saves the changes and `Rollback` throws them away; each is answered with `ResourceDone`, `Commit` once the changes are durable.
+
+```
+client                                  server
+  | Begin(dict) #1  ------------------>   |
+  | <-----  TransactionBegun(7) #1        |
+  | StoreDocument(dict, a.xml, txn 7) #2  |
+  | Execute(update query, txn 7) #3  -->  |
+  | <-----  ResourceDone #2               |
+  | <-----  ResultEnd(1 changed) #3       |
+  | Commit(7) #4  ------------------->    |
+  | <-----  ResourceDone #4               |
+```
+
+- **Connection** (decision U-D8). A transaction belongs to the connection that began it. Its id is unique among that connection's open transactions and names nothing on any other connection. When the connection closes, for any reason, the server rolls back every transaction still open on it.
+- **Order.** Steps of one transaction run one at a time, in the order the server received them, and `Commit` and `Rollback` run after the steps received before them. A `StoreDocument` sent in pieces counts as received when its last piece arrives. A client may send the next step before the last one is answered.
+- **Isolation.** A transaction reads its database as it was at `Begin`, plus its own changes. It does not see what others commit meanwhile. When two transactions change the same document, the one that writes it second fails with `urdr:TXN0001` at that write, whether or not the first has committed yet.
+- **One database.** A `StoreDocument`, `RetrieveDocument` or `DeleteDocument` step that names another database than `Begin` did, or an update query that would change another database, fails with `urdr:TXN0002` and leaves the transaction as it was. A query step may read other databases; it reads them as they are when it runs.
+- **Failed steps** (decision U-D7 in `docs/work-packages/update.md`). A step that fails before it changed anything (a static error, a missing document, a permission error) leaves the transaction open, and the client may carry on. A step that fails while changing data (a write conflict, an index key that fails, a storage error) rolls the whole transaction back. Steps, and `Commit`, sent to a transaction that is no longer open fail with `urdr:TXN0003`. `Rollback` answers `ResourceDone` even then, so a client can always end with `Rollback`. A cancelled step counts as failed.
+- **Idle timeout.** The server rolls back a transaction that has had no step for longer than its idle timeout (5 minutes by default), so that a forgotten transaction does not hold back other work. Later steps fail with `urdr:TXN0003`.
+- **Permissions.** `Begin` fails with `urdr:RES0001` if the database does not exist. Each step needs the permissions it needs on its own, checked when it runs.
+- **Commit.** A failed `Commit` saves nothing, and the transaction is over either way.
+
+A 1.1 server does not know these frame types and ends the connection over them (§7), so a client MUST NOT send them, or set `transaction` on a step, unless the negotiated version is 1.2 or later. A 1.1 server would ignore the `transaction` field and run the step on its own.
+
 ## 5. Errors
 
 `Error` carries the error code as a namespace URI, a conventional prefix and a local name, plus a message, an optional source span and a `fatal` flag.
@@ -315,6 +350,10 @@ The server keeps an entry for every login attempt and every request of a Ratatos
 | `urdr:INDX0001` | An index definition is invalid, or a store was refused because an index key expression failed on it | no |
 | `urdr:FTQY0001` | A full-text query given to `ft:search` or `ft:snippet` is invalid | no |
 | `urdr:NIMP0001` | The query or request uses a feature not implemented in this server build | no |
+| `urdr:TXN0001` | Write conflict: another transaction changed the same document first. Nothing was changed by the failed request; a transaction it was a step of is rolled back. Safe to retry | no |
+| `urdr:TXN0002` | A step or update query names more than one database | no |
+| `urdr:TXN0003` | The transaction is not open: it was committed or rolled back, or its idle timeout rolled it back, or it was begun on another connection | no |
+| `urdr:UPD0001` | An update query names one document in two of `fn:put`, `urdr:delete-document` and `urdr:rename-document` | no |
 | `urdr:STOR0001` | The server's storage failed (a disk error or damaged database files); the request had no effect | no |
 
 After a fatal error, the server sends `Goodbye` (reason `PROTOCOL_ERROR`, or `NORMAL` after an authentication failure) and closes the connection.
@@ -337,3 +376,4 @@ Within major version 1, the following are allowed in a minor version: new fields
 | --- | --- |
 | 1.0 | Everything not listed below |
 | 1.1 | Document versions: `StoreDocument.expected_version`, `DeleteDocument.expected_version`, `ResourceDone.version`, `ResourceEntry.version` and the error `urdr:RES0004` (decision `conditional-store`); `Validate` and `ValidationReport` (frame types 91 and 92) and the error `urdr:SCHM0001` (decision `validate-request`). Stylesheets: `Transform` and `TransformOutput` (frame types 20 and 21, §4, decision `transform-request`) |
+| 1.2 | Transactions (§4e, work package U-06): `Begin`, `TransactionBegun`, `Commit` and `Rollback` (frame types 32 to 35), the `transaction` field of `Execute`, `StoreDocument`, `RetrieveDocument` and `DeleteDocument`, and the errors `urdr:TXN0001`, `urdr:TXN0002` and `urdr:TXN0003`. Updates (§4): `XQUF30` in `Welcome.languages`, `ResultEnd.documents_changed` and the error `urdr:UPD0001` |

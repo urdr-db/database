@@ -36,6 +36,13 @@ export const TRANSFORM_MINOR = 1;
 /** The minor version of protocol 1 that added `Validate`; the client sends
  * it only from this version on. */
 export const VALIDATE_MINOR = 1;
+/**
+ * The first minor version of major 1 whose servers know transactions
+ * (`Begin`, `Commit`, `Rollback` and the `transaction` field of steps). An
+ * older server ends the connection over the new frame types and ignores the
+ * field, so the client uses neither there.
+ */
+export const TRANSACTIONS_MINOR = 2;
 
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {
@@ -52,6 +59,10 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.CANCEL]: v1.CancelSchema,
   [v1.FrameType.TRANSFORM]: v1.TransformSchema,
   [v1.FrameType.TRANSFORM_OUTPUT]: v1.TransformOutputSchema,
+  [v1.FrameType.BEGIN]: v1.BeginSchema,
+  [v1.FrameType.TRANSACTION_BEGUN]: v1.TransactionBegunSchema,
+  [v1.FrameType.COMMIT]: v1.CommitSchema,
+  [v1.FrameType.ROLLBACK]: v1.RollbackSchema,
   [v1.FrameType.CREATE_DATABASE]: v1.CreateDatabaseSchema,
   [v1.FrameType.DROP_DATABASE]: v1.DropDatabaseSchema,
   [v1.FrameType.CREATE_COLLECTION]: v1.CreateCollectionSchema,

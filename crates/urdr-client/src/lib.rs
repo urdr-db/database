@@ -942,6 +942,7 @@ impl Client {
                 data: first.to_vec(),
                 continued: pieces.peek().is_some(),
                 expected_version: expected_version.into(),
+                transaction: 0,
             }),
         )
         .await?;
@@ -1006,6 +1007,7 @@ impl Client {
                 Message::RetrieveDocument(v1::RetrieveDocument {
                     database: database.into(),
                     path: path.into(),
+                    transaction: 0,
                 }),
                 |m| match m {
                     Message::DocumentData(d) => {
@@ -1041,6 +1043,7 @@ impl Client {
             database: database.into(),
             path: path.into(),
             expected_version: expected.unwrap_or_default().into(),
+            transaction: 0,
         }))
         .await
     }
