@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 use indexmap::map::MutableKeys;
+use rpds::HashTrieMapSync;
 
 use crate::atomic::{AtomicType, AtomicValue, Payload};
 use crate::datetime::Duration;
@@ -143,13 +144,42 @@ impl fmt::Debug for MapKey {
 /// An XDM map: an immutable set of entries from atomic keys to sequences.
 ///
 /// Entries keep insertion order (XQuery 4.0 requires it; 3.1 leaves the order
-/// unspecified). Cloning is a reference-count increment; modifying a map that is
-/// shared copies it first.
+/// unspecified). Cloning is a reference-count increment.
+///
+/// A small map is a hash table, copied whole when a shared map changes. A
+/// map that grows past 32 entries becomes persistent, a hash array
+/// mapped trie: a changed copy shares most of its structure with the
+/// original, so `map:put` and `map:remove` on a large map copy only the few
+/// trie nodes on the key's path, even when the original is still in use.
+/// There each entry records its place in insertion order, and iterating
+/// sorts by it.
 ///
 /// Equality compares entries regardless of order, with keys matched by
 /// `op:same-key` and values by sequence equality.
+///
+/// The map is one pointer wide, so an item that holds one stays small.
 #[derive(Clone, Default)]
-pub struct XdmMap(Arc<IndexMap<MapKey, Sequence>>);
+pub struct XdmMap(Arc<Repr>);
+
+/// The most entries a map holds as a plain hash table.
+const SMALL: usize = 32;
+
+#[derive(Clone)]
+enum Repr {
+    Small(IndexMap<MapKey, Sequence>),
+    Large {
+        /// Each key's entry: its place in insertion order and its value.
+        entries: HashTrieMapSync<MapKey, (u64, Sequence)>,
+        /// The place the next new key takes.
+        next: u64,
+    },
+}
+
+impl Default for Repr {
+    fn default() -> Self {
+        Repr::Small(IndexMap::new())
+    }
+}
 
 impl XdmMap {
     /// The empty map.
@@ -159,61 +189,149 @@ impl XdmMap {
 
     /// The number of entries.
     pub fn len(&self) -> usize {
-        self.0.len()
+        match &*self.0 {
+            Repr::Small(m) => m.len(),
+            Repr::Large { entries, .. } => entries.size(),
+        }
     }
 
     /// Returns `true` if the map has no entries.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.len() == 0
     }
 
     /// The value for a key, if present.
     pub fn get(&self, key: &AtomicValue) -> Option<&Sequence> {
-        self.0.get(&MapKey(key.clone()))
+        let key = MapKey(key.clone());
+        match &*self.0 {
+            Repr::Small(m) => m.get(&key),
+            Repr::Large { entries, .. } => entries.get(&key).map(|(_, v)| v),
+        }
     }
 
     /// Returns `true` if the map has an entry for the key.
     pub fn contains_key(&self, key: &AtomicValue) -> bool {
-        self.0.contains_key(&MapKey(key.clone()))
+        self.get(key).is_some()
     }
 
     /// Adds an entry, replacing any entry with the same key (both the key value
     /// and the sequence) in its current position.
     pub fn insert(&mut self, key: AtomicValue, value: Sequence) {
-        let map = Arc::make_mut(&mut self.0);
         let key = MapKey(key);
-        match map.get_index_of(&key) {
-            Some(i) => {
-                if let Some((k, v)) = map.get_index_mut2(i) {
+        // A shared small map is copied whole; a shared large one copies
+        // one pointer, and then only the trie nodes on the key's path.
+        let repr = Arc::make_mut(&mut self.0);
+        if let Repr::Small(m) = repr {
+            if let Some(i) = m.get_index_of(&key) {
+                if let Some((k, v)) = m.get_index_mut2(i) {
                     *k = key;
                     *v = value;
                 }
+                return;
             }
-            None => {
-                map.insert(key, value);
+            if m.len() < SMALL {
+                m.insert(key, value);
+                return;
             }
+            *repr = Repr::large(std::mem::take(m));
+        }
+        if let Repr::Large { entries, next } = repr {
+            let place = match entries.get(&key) {
+                Some((place, _)) => {
+                    let place = *place;
+                    // Replacing the entry replaces the key value too.
+                    entries.remove_mut(&key);
+                    place
+                }
+                None => {
+                    *next += 1;
+                    *next - 1
+                }
+            };
+            entries.insert_mut(key, (place, value));
         }
     }
 
     /// Removes the entry for a key, returning its value.
     pub fn remove(&mut self, key: &AtomicValue) -> Option<Sequence> {
         let probe = MapKey(key.clone());
-        if !self.0.contains_key(&probe) {
+        if !self.contains_key(key) {
             return None;
         }
-        Arc::make_mut(&mut self.0).shift_remove(&probe)
+        match Arc::make_mut(&mut self.0) {
+            Repr::Small(m) => m.shift_remove(&probe),
+            Repr::Large { entries, .. } => {
+                let value = entries.get(&probe).map(|(_, v)| v.clone());
+                entries.remove_mut(&probe);
+                value
+            }
+        }
     }
 
     /// The entries in insertion order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&AtomicValue, &Sequence)> {
-        self.0.iter().map(|(k, v)| (&k.0, v))
+        match &*self.0 {
+            Repr::Small(m) => Iter::Small(m.iter()),
+            Repr::Large { entries, .. } => {
+                let mut sorted: Vec<_> = entries
+                    .iter()
+                    .map(|(k, (place, v))| (*place, k, v))
+                    .collect();
+                sorted.sort_unstable_by_key(|(place, _, _)| *place);
+                Iter::Large(sorted.into_iter())
+            }
+        }
     }
 
     /// The keys in insertion order.
     pub fn keys(&self) -> impl ExactSizeIterator<Item = &AtomicValue> {
-        self.0.keys().map(|k| &k.0)
+        self.iter().map(|(k, _)| k)
     }
 }
+
+impl Repr {
+    /// A large map with the entries of `small`, in the same order.
+    fn large(small: IndexMap<MapKey, Sequence>) -> Self {
+        let mut entries = HashTrieMapSync::new_sync_with_degree(TRIE_DEGREE);
+        let mut next = 0;
+        for (k, v) in small {
+            entries.insert_mut(k, (next, v));
+            next += 1;
+        }
+        Repr::Large { entries, next }
+    }
+}
+
+/// The trie's branching factor. Copying a node touches each child's
+/// reference count, so a narrower trie than the default (64) makes changes
+/// to shared maps cheaper; lookups go a level or two deeper.
+const TRIE_DEGREE: u8 = 16;
+
+/// A map's entries in insertion order.
+enum Iter<'a> {
+    Small(indexmap::map::Iter<'a, MapKey, Sequence>),
+    Large(std::vec::IntoIter<(u64, &'a MapKey, &'a Sequence)>),
+}
+
+impl<'a> Iterator for Iter<'a> {
+    type Item = (&'a AtomicValue, &'a Sequence);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Iter::Small(i) => i.next().map(|(k, v)| (&k.0, v)),
+            Iter::Large(i) => i.next().map(|(_, k, v)| (&k.0, v)),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Iter::Small(i) => i.size_hint(),
+            Iter::Large(i) => i.size_hint(),
+        }
+    }
+}
+
+impl ExactSizeIterator for Iter<'_> {}
 
 impl FromIterator<(AtomicValue, Sequence)> for XdmMap {
     /// Builds a map; a later entry replaces an earlier one with the same key.
@@ -228,7 +346,8 @@ impl FromIterator<(AtomicValue, Sequence)> for XdmMap {
 
 impl PartialEq for XdmMap {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+        Arc::ptr_eq(&self.0, &other.0)
+            || self.len() == other.len() && self.iter().all(|(k, v)| other.get(k) == Some(v))
     }
 }
 
@@ -339,5 +458,40 @@ mod tests {
         b.insert(AtomicValue::integer(2), Sequence::empty());
         assert_eq!(a.len(), 1);
         assert_eq!(b.len(), 2);
+    }
+
+    #[test]
+    fn large_maps_keep_order_and_share_structure() {
+        let n = |i: i64| AtomicValue::integer(i);
+        let mut a: XdmMap = (0..100).map(|i| (n(i), Sequence::empty())).collect();
+        assert_eq!(a.len(), 100);
+        assert!(matches!(&*a.0, Repr::Large { .. }));
+        let mut b = a.clone();
+        b.insert(n(500), Sequence::empty());
+        assert_eq!(b.remove(&n(3)), Some(Sequence::empty()));
+        // Replacing an entry keeps its place, with the new key value.
+        b.insert(AtomicValue::double(7.0), Sequence::from(n(1)));
+        assert_eq!((a.len(), b.len()), (100, 100));
+        assert!(a.contains_key(&n(3)) && !b.contains_key(&n(3)));
+        assert!(!a.contains_key(&n(500)));
+        let keys: Vec<_> = b.keys().cloned().collect();
+        assert_eq!(keys[..4], [n(0), n(1), n(2), n(4)]);
+        assert_eq!(keys[6], AtomicValue::double(7.0));
+        assert_eq!(keys.last(), Some(&n(500)));
+        assert_eq!(b.iter().len(), 100);
+        // Equality ignores order and representation.
+        a.remove(&n(3));
+        a.insert(n(500), Sequence::empty());
+        a.insert(n(7), Sequence::from(n(1)));
+        assert_eq!(a, b);
+        let small: XdmMap = (0..3).map(|i| (n(i), Sequence::empty())).collect();
+        let mut shrunk = small.clone();
+        for i in 3..40 {
+            shrunk.insert(n(i), Sequence::empty());
+        }
+        for i in 3..40 {
+            shrunk.remove(&n(i));
+        }
+        assert_eq!(small, shrunk);
     }
 }
