@@ -42,7 +42,12 @@ enum FrameType {
   FRAME_TYPE_TRANSFORM = 20;         // client -> server
   FRAME_TYPE_TRANSFORM_OUTPUT = 21;  // server -> client
   // 22-31 reserved for Prepare, Cursor and other query messages.
-  // 32-47 reserved for transactions (Begin, Commit, Rollback).
+  // Transactions (protocol 1.2).
+  FRAME_TYPE_BEGIN = 32;              // client -> server
+  FRAME_TYPE_TRANSACTION_BEGUN = 33;  // server -> client
+  FRAME_TYPE_COMMIT = 34;             // client -> server
+  FRAME_TYPE_ROLLBACK = 35;           // client -> server
+  // 36-47 reserved for other transaction messages.
 
   // Resources (request id chosen by the client).
   FRAME_TYPE_CREATE_DATABASE = 48;    // client -> server
@@ -143,7 +148,8 @@ message Welcome {
   // Server version, for example "0.1.0".
   string server_version = 3;
   // Query languages and versions the server accepts, named as in QT3 spec
-  // dependencies, for example "XP31", "XQ31".
+  // dependencies, for example "XP31", "XQ31"; "XQUF30" when update queries
+  // are accepted (protocol 1.2).
   repeated string languages = 4;
   // Optional features the server supports, named as in QT3 feature
   // dependencies, for example "higherOrderFunctions", "schemaAware".
@@ -309,6 +315,10 @@ message Execute {
   // one ResultItem of kind ATOMIC and type "xs:string" whose data is the
   // plan as indented text, UTF-8 encoded. Nothing is read or changed.
   bool explain = 9;
+  // The open transaction this query is a step of (protocol 1.2), as
+  // TransactionBegun gave it; 0 means none: the query runs in its own
+  // transaction, committed before ResultEnd.
+  uint64 transaction = 10;
 }
 
 enum ItemKind {
@@ -352,6 +362,9 @@ message ResultEnd {
   uint64 item_count = 1;
   // Server-side execution time in microseconds.
   uint64 elapsed_micros = 2;
+  // Number of stored documents the query created, changed, renamed or
+  // deleted (protocol 1.2). 0 for a query that updates nothing.
+  uint64 documents_changed = 3;
 }
 
 // Runs an XSLT stylesheet (protocol 1.1, decision `transform-request`).
@@ -422,6 +435,41 @@ message Cancel {
 }
 
 // ---------------------------------------------------------------------------
+// Transactions (protocol 1.2)
+// ---------------------------------------------------------------------------
+//
+// A transaction groups several steps (Execute, StoreDocument,
+// RetrieveDocument, DeleteDocument) on one database so that they are saved
+// all together or not at all. It belongs to the connection that began it
+// and is rolled back when that connection closes.
+
+// Opens a transaction on a database. Answered with TransactionBegun, or
+// Error (urdr:RES0001 if the database does not exist).
+message Begin {
+  string database = 1;
+}
+
+// The transaction is open. Steps name it by `transaction`.
+message TransactionBegun {
+  // Non-zero; unique among the connection's open transactions.
+  uint64 transaction = 1;
+}
+
+// Saves the transaction's changes. Answered with ResourceDone once they are
+// durable, or Error; either way the transaction is over.
+message Commit {
+  uint64 transaction = 1;
+}
+
+// Throws away the transaction's changes. Answered with ResourceDone; the
+// transaction is over. Also answered with ResourceDone when the transaction
+// is over already (a failed step or the idle timeout rolled it back), so a
+// client can always end with Rollback.
+message Rollback {
+  uint64 transaction = 1;
+}
+
+// ---------------------------------------------------------------------------
 // Resources
 // ---------------------------------------------------------------------------
 //
@@ -432,7 +480,9 @@ message Cancel {
 // request below runs in its own transaction and is committed before the
 // server answers with ResourceDone. Each is answered with exactly one
 // ResourceDone or Error frame carrying the request's id (RetrieveDocument
-// sends DocumentData frames first).
+// sends DocumentData frames first). From protocol 1.2, StoreDocument,
+// RetrieveDocument and DeleteDocument may instead be steps of an open
+// transaction (see Transactions).
 
 // Creates a database. Fails with urdr:RES0002 if it exists.
 message CreateDatabase {
@@ -486,6 +536,9 @@ message StoreDocument {
   bytes data = 4;
   bool continued = 5;
   string expected_version = 6;
+  // The open transaction this store is a step of (protocol 1.2); 0 means
+  // none.
+  uint64 transaction = 7;
 }
 
 // Fetches a stored document exactly as stored (architecture invariant 21).
@@ -495,6 +548,9 @@ message StoreDocument {
 message RetrieveDocument {
   string database = 1;
   string path = 2;
+  // The open transaction to read in (protocol 1.2): the document as that
+  // transaction sees it, its own changes included. 0 means none.
+  uint64 transaction = 3;
 }
 
 // Deletes a document. Fails with urdr:RES0001 if it does not exist. With
@@ -504,6 +560,9 @@ message DeleteDocument {
   string database = 1;
   string path = 2;
   string expected_version = 3;
+  // The open transaction this delete is a step of (protocol 1.2); 0 means
+  // none.
+  uint64 transaction = 4;
 }
 
 // Checks `data` against XML Schema as the document `path` of `database`

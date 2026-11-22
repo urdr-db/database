@@ -532,6 +532,7 @@ async fn store_and_retrieve_the_haller_fixture_in_pieces() {
         Message::RetrieveDocument(v1::RetrieveDocument {
             database: "dict".into(),
             path: "haller/haller1.xml".into(),
+            transaction: 0,
         }),
     )
     .await;
@@ -581,6 +582,7 @@ async fn store_and_retrieve_the_haller_fixture_in_pieces() {
         Message::RetrieveDocument(v1::RetrieveDocument {
             database: "dict".into(),
             path: "haller/haller1.xml".into(),
+            transaction: 0,
         }),
     )
     .await;
@@ -711,6 +713,7 @@ async fn backups_are_made_listed_restored_and_deleted() {
         Message::RetrieveDocument(v1::RetrieveDocument {
             database: "copy".into(),
             path: "c/a.xml".into(),
+            transaction: 0,
         }),
     )
     .await;
@@ -739,6 +742,7 @@ async fn resource_errors_carry_codes() {
             Message::RetrieveDocument(v1::RetrieveDocument {
                 database: "nope".into(),
                 path: "a/b.xml".into(),
+                transaction: 0,
             }),
         )
         .await;
@@ -1780,6 +1784,7 @@ async fn validate_checks_a_text_against_its_schema() {
             Message::RetrieveDocument(v1::RetrieveDocument {
                 database: "archive".into(),
                 path: "letters/new.xml".into(),
+                transaction: 0,
             }),
         )
         .await;
@@ -1840,6 +1845,7 @@ async fn stores_and_deletes_check_the_expected_version() {
             database: "d".into(),
             path: "a/1.xml".into(),
             expected_version: expected.into(),
+            transaction: 0,
         })
     };
     assert_eq!(

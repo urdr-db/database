@@ -62,6 +62,14 @@ pub const TRANSFORM_MINOR: u32 = 1;
 /// `ValidationReport`; a client sends `Validate` only from it on.
 pub const VALIDATE_MINOR: u32 = 1;
 
+/// The first minor version of major 1 whose servers know transactions:
+/// `Begin`, `TransactionBegun`, `Commit`, `Rollback` and the `transaction`
+/// field of `Execute`, `StoreDocument`, `RetrieveDocument` and
+/// `DeleteDocument` (spec §4e). A server before it ends the connection over
+/// the new frame types and ignores the field, running the step on its own,
+/// so a client must use neither there.
+pub const TRANSACTIONS_MINOR: u32 = 2;
+
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
@@ -91,6 +99,14 @@ pub enum Message {
     Transform(v1::Transform),
     /// `FRAME_TYPE_TRANSFORM_OUTPUT` (protocol 1.1)
     TransformOutput(v1::TransformOutput),
+    /// `FRAME_TYPE_BEGIN` (protocol 1.2)
+    Begin(v1::Begin),
+    /// `FRAME_TYPE_TRANSACTION_BEGUN` (protocol 1.2)
+    TransactionBegun(v1::TransactionBegun),
+    /// `FRAME_TYPE_COMMIT` (protocol 1.2)
+    Commit(v1::Commit),
+    /// `FRAME_TYPE_ROLLBACK` (protocol 1.2)
+    Rollback(v1::Rollback),
     /// `FRAME_TYPE_CREATE_DATABASE`
     CreateDatabase(v1::CreateDatabase),
     /// `FRAME_TYPE_DROP_DATABASE`
@@ -202,6 +218,10 @@ impl Message {
             Message::Cancel(_) => FrameType::Cancel,
             Message::Transform(_) => FrameType::Transform,
             Message::TransformOutput(_) => FrameType::TransformOutput,
+            Message::Begin(_) => FrameType::Begin,
+            Message::TransactionBegun(_) => FrameType::TransactionBegun,
+            Message::Commit(_) => FrameType::Commit,
+            Message::Rollback(_) => FrameType::Rollback,
             Message::CreateDatabase(_) => FrameType::CreateDatabase,
             Message::DropDatabase(_) => FrameType::DropDatabase,
             Message::CreateCollection(_) => FrameType::CreateCollection,
@@ -269,6 +289,10 @@ impl Message {
             Message::Cancel(m) => m.encode_raw(buf),
             Message::Transform(m) => m.encode_raw(buf),
             Message::TransformOutput(m) => m.encode_raw(buf),
+            Message::Begin(m) => m.encode_raw(buf),
+            Message::TransactionBegun(m) => m.encode_raw(buf),
+            Message::Commit(m) => m.encode_raw(buf),
+            Message::Rollback(m) => m.encode_raw(buf),
             Message::CreateDatabase(m) => m.encode_raw(buf),
             Message::DropDatabase(m) => m.encode_raw(buf),
             Message::CreateCollection(m) => m.encode_raw(buf),
@@ -334,6 +358,10 @@ impl Message {
             Message::Cancel(m) => m.encoded_len(),
             Message::Transform(m) => m.encoded_len(),
             Message::TransformOutput(m) => m.encoded_len(),
+            Message::Begin(m) => m.encoded_len(),
+            Message::TransactionBegun(m) => m.encoded_len(),
+            Message::Commit(m) => m.encoded_len(),
+            Message::Rollback(m) => m.encoded_len(),
             Message::CreateDatabase(m) => m.encoded_len(),
             Message::DropDatabase(m) => m.encoded_len(),
             Message::CreateCollection(m) => m.encoded_len(),
@@ -420,6 +448,12 @@ impl Message {
             FrameType::TransformOutput => {
                 Message::TransformOutput(v1::TransformOutput::decode(payload).map_err(bad)?)
             }
+            FrameType::Begin => Message::Begin(v1::Begin::decode(payload).map_err(bad)?),
+            FrameType::TransactionBegun => {
+                Message::TransactionBegun(v1::TransactionBegun::decode(payload).map_err(bad)?)
+            }
+            FrameType::Commit => Message::Commit(v1::Commit::decode(payload).map_err(bad)?),
+            FrameType::Rollback => Message::Rollback(v1::Rollback::decode(payload).map_err(bad)?),
             FrameType::CreateDatabase => {
                 Message::CreateDatabase(v1::CreateDatabase::decode(payload).map_err(bad)?)
             }
@@ -764,6 +798,7 @@ mod tests {
             Message::ResultEnd(v1::ResultEnd {
                 item_count: 3,
                 elapsed_micros: 10,
+                documents_changed: 0,
             }),
         );
         let bytes = frame.to_bytes(DEFAULT_MAX_FRAME_SIZE).expect("encodes");

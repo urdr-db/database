@@ -1335,6 +1335,7 @@ fn spawn_transform<B: Backend>(
             Ok(Some(item_count)) => Message::ResultEnd(v1::ResultEnd {
                 item_count,
                 elapsed_micros: micros(started),
+                documents_changed: 0,
             }),
             // The connection is gone.
             Ok(None) => return,
@@ -1398,6 +1399,7 @@ fn spawn_query<B: Backend>(
             Ok(Some(item_count)) => Message::ResultEnd(v1::ResultEnd {
                 item_count,
                 elapsed_micros: micros(started),
+                documents_changed: 0,
             }),
             // The connection is gone.
             Ok(None) => return,
