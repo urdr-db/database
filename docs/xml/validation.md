@@ -259,3 +259,15 @@ hints are not followed inside the validator; a document that needs
 `xsi:type` gets `ValidationErrorKind::Unsupported`. The protocol's
 `Validate` request reads the location hints itself to pick the schema
 (decision `validate-request`).
+
+## XPath in schemas (SA-09, the trait)
+
+XSD 1.1 assertions and type alternatives, and Schematron rules, are
+written in full XPath. This crate cannot use the query engine (it sits in
+a lower layer), so `xpath::XPathCompiler` is the trait through which a
+validator compiles an expression (with the schema's namespaces, default
+element namespace and the variables it may use, such as `$value`) and
+`xpath::CompiledXPath` runs it on a context item, giving a sequence or its
+effective boolean value. The query engine implements it; a caller without
+an implementation passes none, and a schema that needs full XPath then
+fails with an error that says so.
