@@ -10,7 +10,7 @@ use urdr_qt3_runner::xquts::{
     Compare, UrdrXqutsProcessor, XQUTS_COMMIT, XqutsCatalog, XqutsRunOptions, XqutsStubProcessor,
     run_xquts_catalog, xquts_dir,
 };
-use urdr_qt3_runner::{COMMIT_MARKER, Outcome};
+use urdr_qt3_runner::{COMMIT_MARKER, Outcome, testdata_required};
 
 /// Number of test cases in the suite at [`XQUTS_COMMIT`]. Update it
 /// together with `xquts-commit.txt`.
@@ -82,11 +82,21 @@ fn stub_fails_what_applies() {
     }
 }
 
-/// The suite, if it has been fetched with `scripts/fetch-xquts.sh`. CI does
-/// not fetch it yet, so a missing suite skips the test.
+/// The share of applicable tests the engine must pass: U-02's target. CI
+/// fails when a change drops the engine below it.
+const MIN_PASS_RATE: f64 = 0.85;
+
+/// The suite, if it has been fetched with `scripts/fetch-xquts.sh` (which
+/// `scripts/fetch-testdata.sh` runs). A missing suite skips the test,
+/// unless `URDR_REQUIRE_TESTDATA` is set, as in CI.
 fn load_suite() -> Option<XqutsCatalog> {
     let dir = xquts_dir();
     if !dir.join("XQUTSCatalog.xml").exists() {
+        assert!(
+            !testdata_required(),
+            "XQUTS not found in {}; run scripts/fetch-xquts.sh",
+            dir.display()
+        );
         eprintln!(
             "SKIPPED: XQUTS not found in {}; run scripts/fetch-xquts.sh",
             dir.display()
@@ -154,4 +164,40 @@ fn stub_covers_the_whole_suite() {
             c.outcome
         );
     }
+}
+
+#[test]
+fn engine_passes_enough_of_the_suite() {
+    let Some(catalog) = load_suite() else { return };
+    // Deeply recursive test queries need more stack than a test thread
+    // has, as in the `urdr-xquts` binary.
+    let results = std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(move || {
+            run_xquts_catalog(
+                &catalog,
+                &XqutsRunOptions::default(),
+                &mut UrdrXqutsProcessor::new(),
+            )
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    let (mut pass, mut applicable) = (0usize, 0usize);
+    for c in results.iter().flat_map(|s| &s.cases) {
+        match &c.outcome {
+            Outcome::Pass => pass += 1,
+            Outcome::Fail(_) => {}
+            Outcome::Error(why) => panic!("{}: harness error: {why}", c.name),
+            Outcome::NotApplicable(_) => continue,
+        }
+        applicable += 1;
+    }
+    let rate = pass as f64 / applicable as f64;
+    assert!(
+        rate >= MIN_PASS_RATE,
+        "{pass} of {applicable} applicable XQUTS tests pass ({:.1}%), below {:.0}%",
+        rate * 100.0,
+        MIN_PASS_RATE * 100.0
+    );
 }
