@@ -268,9 +268,96 @@ fn an_id_may_repeat_on_one_element_but_not_on_two() {
 }
 
 #[test]
-fn xsi_type_is_reported_unsupported() {
-    let head = r#"<t:date xsi:type="xs:date" xmlns:xs="http://www.w3.org/2001/XMLSchema">2000-01-01</t:date><t:decimal t:attr="1">1</t:decimal><t:qname>a</t:qname>"#;
-    assert!(errors(head).contains(&ValidationErrorKind::Unsupported));
+fn xsi_type_must_name_a_type_derived_from_the_declared_one() {
+    let ok = r#"<t:date xsi:type="xs:date" xmlns:xs="http://www.w3.org/2001/XMLSchema">2000-01-01</t:date><t:decimal t:attr="1">1</t:decimal><t:qname>a</t:qname>"#;
+    assert!(errors(ok).is_empty(), "{:?}", errors(ok));
+    let unknown = r#"<t:date xsi:type="t:nothing">2000-01-01</t:date><t:decimal t:attr="1">1</t:decimal><t:qname>a</t:qname>"#;
+    assert_eq!(
+        errors(unknown),
+        vec![ValidationErrorKind::Invalid("cvc-elt.4.2")]
+    );
+    let unrelated = r#"<t:date xsi:type="xs:int" xmlns:xs="http://www.w3.org/2001/XMLSchema">1</t:date><t:decimal t:attr="1">1</t:decimal><t:qname>a</t:qname>"#;
+    assert_eq!(
+        errors(unrelated),
+        vec![ValidationErrorKind::Invalid("cvc-elt.4.3")]
+    );
+}
+
+const SUBSTITUTION: &str = r#"
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="list">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="item" maxOccurs="unbounded"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="item" type="xs:decimal" abstract="true"/>
+  <xs:element name="count" type="xs:integer" substitutionGroup="item"/>
+  <xs:element name="price" substitutionGroup="item"/>
+  <xs:element name="limited" type="limitedType"/>
+  <xs:complexType name="base">
+    <xs:sequence><xs:element name="a" minOccurs="0"/></xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="limitedType" block="extension">
+    <xs:complexContent><xs:extension base="base"/></xs:complexContent>
+  </xs:complexType>
+  <xs:complexType name="extended">
+    <xs:complexContent>
+      <xs:extension base="limitedType">
+        <xs:sequence><xs:element name="b"/></xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+</xs:schema>"#;
+
+#[test]
+fn members_of_a_substitution_group_stand_in_for_their_head() {
+    let schema = schema(SUBSTITUTION);
+    let input = doc("<list><count>3</count><price>2.50</price></list>");
+    let typed = xsd::validate(&schema, &input).unwrap();
+    let list = element(&typed, "list");
+    let count = element(&list, "count");
+    assert_eq!(
+        count.type_annotation(),
+        Some(TypeAnnotation::Atomic(AtomicType::Integer))
+    );
+    // A member without a type of its own has its head's.
+    let price = element(&list, "price");
+    assert_eq!(
+        price.type_annotation(),
+        Some(TypeAnnotation::Atomic(AtomicType::Decimal))
+    );
+    // The head is abstract: it cannot appear itself.
+    let kinds = |text: &str| -> Vec<_> {
+        xsd::validate(&schema, &doc(text))
+            .unwrap_err()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect()
+    };
+    assert_eq!(
+        kinds("<list><item>1</item></list>"),
+        vec![ValidationErrorKind::Invalid("cvc-complex-type.2.4")]
+    );
+    assert_eq!(
+        kinds("<item>1</item>"),
+        vec![ValidationErrorKind::Invalid("cvc-elt.2")]
+    );
+}
+
+#[test]
+fn a_type_blocks_the_derivations_it_names() {
+    let schema = schema(SUBSTITUTION);
+    let kinds: Vec<_> = xsd::validate(
+        &schema,
+        &doc(r#"<limited xsi:type="extended" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><b/></limited>"#),
+    )
+    .unwrap_err()
+    .into_iter()
+    .map(|e| e.kind)
+    .collect();
+    assert_eq!(kinds, vec![ValidationErrorKind::Invalid("cvc-elt.4.3")]);
 }
 
 #[test]

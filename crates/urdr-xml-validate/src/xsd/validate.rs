@@ -3,8 +3,9 @@
 //! This first part validates elements and attributes against the
 //! declarations [`load`](super::load) reads, content models of sequences,
 //! choices, all groups and wildcards, simple values, `xsi:nil`, ID and
-//! IDREF, and identity constraints. Every other
-//! construct an instance uses (`xsi:type` for now) is reported as
+//! IDREF, identity constraints, `xsi:type` and substitution groups. A
+//! construct an instance uses that this version cannot check (schema
+//! location hints, for one) is reported as
 //! [`ValidationErrorKind::Unsupported`], never silently skipped.
 //!
 //! The result is a new tree over the same nodes that carries what
@@ -92,9 +93,7 @@ pub fn validate(schema: &Schema, node: &NodeHandle) -> Result<NodeHandle, Vec<Va
     match schema.element(&name.0, &name.1) {
         Some(decl) => v.element(&element, decl),
         // The root may be validated by its xsi:type alone.
-        None if has_xsi_type(&element) => {
-            v.unsupported(&element, "xsi:type is not supported yet");
-        }
+        None if has_xsi_type(&element) => v.element_as(&element, None),
         // Or by a schema its location hints name.
         None if has_location_hints(&element) => {
             v.unsupported(&element, "schema location hints are not followed yet");
@@ -307,32 +306,201 @@ impl Validator<'_> {
 
     /// Validates an element against a declaration.
     fn element(&mut self, node: &NodeHandle, decl: ElementId) {
-        let decl = self.schema.element_decl(decl);
-        let t = decl.type_def;
-        let nillable = decl.nillable;
+        self.element_as(node, Some(decl));
+    }
+
+    /// The type an element's `xsi:type` names (cvc-elt.4), checked against
+    /// the declared type `declared` and the substitutions `blocked`: `Ok`
+    /// with the type, or `Err` once the error is reported.
+    fn local_type(
+        &mut self,
+        node: &NodeHandle,
+        declared: Option<TypeRef>,
+        blocked: &[&'static str],
+    ) -> Result<Option<TypeRef>, ()> {
+        let Some(a) = node.attributes().find(|a| {
+            let n = expanded(a);
+            &*n.0 == XSI_NAMESPACE && &*n.1 == "type"
+        }) else {
+            return Ok(None);
+        };
+        let value = a.string_value();
+        let value = value.trim_matches([' ', '\t', '\n', '\r']);
+        let (prefix, local) = value.split_once(':').unwrap_or(("", value));
+        let scope = Scope::of(node);
+        let ns = scope
+            .0
+            .iter()
+            .find(|(p, _)| &**p == prefix)
+            .map(|(_, u)| u.clone());
+        let ns = match ns {
+            Some(ns) => ns,
+            None if prefix.is_empty() => Arc::from(""),
+            None => {
+                self.error(
+                    &a,
+                    "cvc-elt.4.1",
+                    format!("the prefix of xsi:type '{value}' is not declared"),
+                );
+                return Err(());
+            }
+        };
+        if !is_ncname(local) || (!prefix.is_empty() && !is_ncname(prefix)) {
+            self.error(&a, "cvc-elt.4.1", format!("'{value}' is not a QName"));
+            return Err(());
+        }
+        let Some(t) = self.schema.type_named(&ns, local) else {
+            if self.hints {
+                self.unsupported(&a, "schema location hints are not followed yet");
+            } else {
+                self.error(
+                    &a,
+                    "cvc-elt.4.2",
+                    format!("xsi:type names {value}, which is not a type of the schema"),
+                );
+            }
+            return Err(());
+        };
+        if let Some(declared) = declared {
+            let mut blocked: Vec<&'static str> = blocked
+                .iter()
+                .copied()
+                .filter(|b| matches!(*b, "extension" | "restriction"))
+                .collect();
+            if let TypeRef::Defined(id) = declared
+                && let TypeKind::Complex(ct) = &self.schema.type_def(id).kind
+            {
+                blocked.extend(ct.block.iter().copied());
+            }
+            if !self.schema.derives_avoiding(t, declared, &blocked) {
+                self.error(
+                    &a,
+                    "cvc-elt.4.3",
+                    format!(
+                        "xsi:type {value} is not a type derived from the declared type that may replace it"
+                    ),
+                );
+                return Err(());
+            }
+        }
+        Ok(Some(t))
+    }
+
+    /// The type an element's `xsi:type` names, if it names one of the
+    /// schema; errors are reported when the element is validated.
+    fn quiet_xsi_type(&self, node: &NodeHandle) -> Option<TypeRef> {
+        let a = node.attributes().find(|a| {
+            let n = expanded(a);
+            &*n.0 == XSI_NAMESPACE && &*n.1 == "type"
+        })?;
+        let value = a.string_value();
+        let value = value.trim_matches([' ', '\t', '\n', '\r']);
+        let (prefix, local) = value.split_once(':').unwrap_or(("", value));
+        let scope = Scope::of(node);
+        let ns = match scope.0.iter().find(|(p, _)| &**p == prefix) {
+            Some((_, u)) => u.clone(),
+            None if prefix.is_empty() => Arc::from(""),
+            None => return None,
+        };
+        self.schema.type_named(&ns, local)
+    }
+
+    /// The type of an element's values: `Some(Some(simple type))` for
+    /// simple content, `Some(None)` for mixed content (strings), `None` for
+    /// content that cannot hold a value.
+    fn value_type(&self, t: TypeRef) -> Option<Option<TypeRef>> {
+        match t {
+            TypeRef::AnyType => Some(None),
+            TypeRef::Defined(id) => match &self.schema.type_def(id).kind {
+                TypeKind::Simple(_) => Some(Some(t)),
+                TypeKind::Complex(ct) => match &ct.content {
+                    Content::Simple(st) => Some(Some(*st)),
+                    Content::Elements { mixed: true, .. } | Content::Any => Some(None),
+                    _ => None,
+                },
+            },
+            _ => Some(Some(t)),
+        }
+    }
+
+    /// Validates an element against a declaration, or against its
+    /// `xsi:type` alone when there is none.
+    fn element_as(&mut self, node: &NodeHandle, decl_id: Option<ElementId>) {
+        let decl = decl_id.map(|d| self.schema.element_decl(d));
+        if let Some(d) = decl
+            && d.is_abstract
+        {
+            self.error(
+                node,
+                "cvc-elt.2",
+                format!("{} is declared abstract", show(node)),
+            );
+            return;
+        }
+        let declared = decl.map(|d| d.type_def);
+        let blocked: &[&'static str] = decl.map_or(&[], |d| d.block.as_slice());
+        let mut local_constraint: Option<ValueConstraint> = None;
+        let t = match self.local_type(node, declared, blocked) {
+            Ok(Some(t)) => {
+                // The declaration's value must be a value of the local
+                // type too (cvc-elt.5.1.1), and is typed by it.
+                if let Some(c) = decl.and_then(|d| d.value.as_ref())
+                    && Some(t) != declared
+                {
+                    let values = match self.value_type(t) {
+                        Some(Some(st)) => {
+                            simple::value(self.schema, st, &c.lexical, &Scope::of(node))
+                        }
+                        Some(None) => Ok(vec![AtomicValue::untyped(c.lexical.clone())]),
+                        None => Err(("cvc-elt.5.1.1", String::new())),
+                    };
+                    match values {
+                        Ok(values) => {
+                            local_constraint = Some(ValueConstraint {
+                                fixed: c.fixed,
+                                lexical: c.lexical.clone(),
+                                values,
+                            });
+                        }
+                        Err(_) => {
+                            self.error(
+                                node,
+                                "cvc-elt.5.1.1",
+                                format!(
+                                    "the declaration's value '{}' is not valid for the xsi:type",
+                                    c.lexical
+                                ),
+                            );
+                            return;
+                        }
+                    }
+                }
+                t
+            }
+            Ok(None) => match declared {
+                Some(t) => t,
+                None => {
+                    self.any_content_unknown(node);
+                    return;
+                }
+            },
+            Err(()) => return,
+        };
+        let nillable = decl.is_some_and(|d| d.nillable);
         let scope = Scope::of(node);
 
         let mut nil = false;
         let mut nil_attribute = false;
         for a in node.attributes() {
             let name = expanded(&a);
-            if &*name.0 != XSI_NAMESPACE {
+            if &*name.0 != XSI_NAMESPACE || &*name.1 != "nil" {
                 continue;
             }
-            match &*name.1 {
-                "type" => {
-                    self.unsupported(&a, "xsi:type is not supported yet");
-                    return;
-                }
-                "nil" => {
-                    nil_attribute = true;
-                    match a.string_value().trim() {
-                        "true" | "1" => nil = true,
-                        "false" | "0" => {}
-                        v => self.error(&a, "cvc-elt.3.1", format!("'{v}' is not a boolean")),
-                    }
-                }
-                _ => {}
+            nil_attribute = true;
+            match a.string_value().trim() {
+                "true" | "1" => nil = true,
+                "false" | "0" => {}
+                v => self.error(&a, "cvc-elt.3.1", format!("'{v}' is not a boolean")),
             }
         }
         self.tables.push(Tables::new());
@@ -348,7 +516,9 @@ impl Validator<'_> {
             nil = false;
         }
 
-        let constraint = decl.value.as_ref();
+        let constraint = local_constraint
+            .as_ref()
+            .or_else(|| decl.and_then(|d| d.value.as_ref()));
         if nil && constraint.is_some_and(|c| c.fixed) {
             self.error(
                 node,
@@ -419,7 +589,8 @@ impl Validator<'_> {
             },
         );
         let below = self.tables.pop().unwrap_or_default();
-        let tables = self.identity(node, &decl.identity_constraints, below);
+        let constraints: &[ConstraintId] = decl.map_or(&[], |d| d.identity_constraints.as_slice());
+        let tables = self.identity(node, constraints, below);
         if let Some(parent) = self.tables.last_mut() {
             for (c, table) in tables {
                 let into = parent.entry(c).or_default();
@@ -962,10 +1133,17 @@ impl Validator<'_> {
             match m {
                 Matched::Element(d) => self.element(kid, d),
                 Matched::Any(w) => {
+                    // The type the element is validated with: its
+                    // xsi:type, else its global declaration's.
+                    let governing = self.quiet_xsi_type(kid).or_else(|| {
+                        self.schema
+                            .element(&name.0, &name.1)
+                            .map(|d| self.schema.element_decl(d).type_def)
+                    });
                     if self.schema.wildcard(w).process != Process::Skip
                         && let Some(local) = local_types.get(name)
-                        && let Some(d) = self.schema.element(&name.0, &name.1)
-                        && !derived(self.schema, self.schema.element_decl(d).type_def, *local)
+                        && let Some(g) = governing
+                        && !derived(self.schema, g, *local)
                     {
                         self.error(
                             kid,
@@ -1010,10 +1188,8 @@ impl Validator<'_> {
             (_, None) if self.hints => {
                 self.unsupported(node, "schema location hints are not followed yet");
             }
+            (_, None) if has_xsi_type(node) => self.element_as(node, None),
             (Process::Lax, None) => self.any_content_unknown(node),
-            (Process::Strict, None) if has_xsi_type(node) => {
-                self.unsupported(node, "xsi:type is not supported yet");
-            }
             (Process::Strict, None) => self.error(
                 node,
                 "cvc-complex-type.2.4",
@@ -1066,11 +1242,8 @@ impl Validator<'_> {
     /// An element no declaration covers, under lax processing: `xs:anyType`,
     /// its content again validated laxly.
     fn any_content_unknown(&mut self, node: &NodeHandle) {
-        if node
-            .attributes()
-            .any(|a| expanded(&a) == (Arc::from(XSI_NAMESPACE), Arc::from("type")))
-        {
-            self.unsupported(node, "xsi:type is not supported yet");
+        if has_xsi_type(node) {
+            self.element_as(node, None);
             return;
         }
         self.any_content(node);
@@ -1562,8 +1735,10 @@ impl TreeSource for ValidatedTree {
 fn element_types(schema: &Schema, p: &Particle, out: &mut HashMap<Name, TypeRef>) {
     match &p.term {
         Term::Element(id) => {
-            let d = schema.element_decl(*id);
-            out.entry(d.name.clone()).or_insert(d.type_def);
+            for e in schema.substitution_group(*id) {
+                let d = schema.element_decl(e);
+                out.entry(d.name.clone()).or_insert(d.type_def);
+            }
         }
         Term::Sequence(ps) | Term::Choice(ps) | Term::All(ps) => {
             for p in ps {
@@ -1592,4 +1767,15 @@ fn simple_content(schema: &Schema, t: TypeRef) -> bool {
         },
         _ => true,
     }
+}
+
+/// Whether `s` is an NCName.
+fn is_ncname(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+        && chars.all(|c| matches!(c, '_' | '-' | '.') || c.is_alphanumeric() || is_combining(c))
+}
+
+fn is_combining(c: char) -> bool {
+    matches!(c as u32, 0xB7 | 0x300..=0x36F | 0x203F..=0x2040)
 }

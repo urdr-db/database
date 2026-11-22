@@ -248,7 +248,6 @@ fn constructs_not_read_yet_are_reported_not_ignored() {
         r#"<xs:simpleType name="s"><xs:restriction base="xs:int">
              <xs:assertion test="$value gt 0"/>
            </xs:restriction></xs:simpleType>"#,
-        r#"<xs:element name="a" substitutionGroup="b"/><xs:element name="b"/>"#,
         r#"<xs:complexType name="t"><xs:openContent><xs:any/></xs:openContent><xs:sequence/></xs:complexType>"#,
         r#"<xs:complexType name="t"><xs:sequence>
              <xs:element name="a" maxOccurs="99999999999999"/>
@@ -1252,6 +1251,55 @@ fn identity_constraints_are_read() {
     for (body, constraint) in cases {
         assert_eq!(
             load(&[&xs(body)]).unwrap_err().kind,
+            SchemaErrorKind::Invalid(constraint),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn substitution_groups_check_their_members() {
+    let xs = |body: &str| {
+        format!(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">{body}</xs:schema>"#)
+    };
+    // A member takes its head's type when it names none.
+    load(&[&xs(
+        r#"<xs:element name="m" substitutionGroup="h"/><xs:element name="h" type="xs:int"/>"#,
+    )])
+    .unwrap();
+    let cases = [
+        (
+            r#"<xs:element name="h" type="xs:int"/><xs:element name="m" type="xs:string" substitutionGroup="h"/>"#,
+            "e-props-correct.4",
+        ),
+        (
+            r#"<xs:element name="h" type="xs:decimal" final="restriction"/><xs:element name="m" type="xs:int" substitutionGroup="h"/>"#,
+            "e-props-correct.4",
+        ),
+        (
+            r#"<xs:element name="a" substitutionGroup="b"/><xs:element name="b" substitutionGroup="a"/>"#,
+            "e-props-correct.6",
+        ),
+        // An abstract member still counts for Unique Particle Attribution
+        // and Element Declarations Consistent (XSD 1.1).
+        (
+            r#"<xs:element name="h" type="xs:string"/><xs:element name="m" abstract="true" substitutionGroup="h"/>
+               <xs:complexType name="t"><xs:sequence>
+                 <xs:element ref="h"/><xs:element name="m" type="xs:int"/>
+               </xs:sequence></xs:complexType>"#,
+            "cos-element-consistent",
+        ),
+        (
+            r#"<xs:element name="h"/><xs:element name="m" substitutionGroup="h"/>
+               <xs:complexType name="t"><xs:choice>
+                 <xs:element ref="h"/><xs:element ref="m"/>
+               </xs:choice></xs:complexType>"#,
+            "cos-nonambig",
+        ),
+    ];
+    for (body, constraint) in cases {
+        assert_eq!(
+            error(&[&xs(body)]),
             SchemaErrorKind::Invalid(constraint),
             "{body}"
         );
