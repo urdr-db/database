@@ -22,7 +22,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Path, Query, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use http_body_util::BodyExt as _;
@@ -31,7 +31,9 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tower::ServiceExt as _;
-use urdr_engine::{AccessControl, Engine, EngineError, Resource, ResourceKind, StoreMode};
+use urdr_engine::{
+    AccessControl, Engine, EngineError, ErrorCode, Resource, ResourceKind, StoreMode, Version,
+};
 
 use crate::auth::{Caller, Logins, Peer, TOKEN_LIFETIME, Tokens, stored_key};
 use crate::error::ApiError;
@@ -415,6 +417,7 @@ async fn list_collection(
             "size": r.size,
             "created": timestamp(r.created),
             "changed": timestamp(r.changed),
+            "version": r.version.as_str(),
         })).collect::<Vec<_>>(),
     });
     let mut xml = format!("<collection path=\"{}\">", escape(&path));
@@ -423,12 +426,13 @@ async fn list_collection(
     }
     for r in &resources {
         xml.push_str(&format!(
-            "<resource name=\"{}\" kind=\"{}\" size=\"{}\" created=\"{}\" changed=\"{}\"/>",
+            "<resource name=\"{}\" kind=\"{}\" size=\"{}\" created=\"{}\" changed=\"{}\" version=\"{}\"/>",
             escape(&r.name),
             kind(r.kind),
             r.size,
             timestamp(r.created),
             timestamp(r.changed),
+            escape(r.version.as_str()),
         ));
     }
     xml.push_str("</collection>");
@@ -461,19 +465,108 @@ async fn retrieve(
     Path((database, path)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
     let session = api.engine.session(&caller.user);
-    let found = blocking(move || session.retrieve(&database, &path)).await?;
+    let (found, version) = blocking(move || session.retrieve_versioned(&database, &path)).await?;
+    let etag = etag(&version)?;
     Ok(match found {
         Resource::Xml(xml) => (
-            [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
+            [
+                (
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/xml; charset=utf-8"),
+                ),
+                (header::ETAG, etag),
+            ],
             Bytes::copy_from_slice(&xml),
         )
             .into_response(),
         Resource::Binary(data) => (
-            [(header::CONTENT_TYPE, "application/octet-stream")],
+            [
+                (
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/octet-stream"),
+                ),
+                (header::ETAG, etag),
+            ],
             Bytes::from(data),
         )
             .into_response(),
     })
+}
+
+/// A version as a strong entity tag: the token in double quotes.
+fn etag(version: &Version) -> Result<HeaderValue, ApiError> {
+    HeaderValue::from_str(&format!("\"{version}\""))
+        .map_err(|_| ApiError::internal("a version is not a valid entity tag"))
+}
+
+/// What a request's `If-Match` and `If-None-Match` headers ask for
+/// (RFC 9110 §13.1; decision `conditional-store`).
+#[derive(Debug, PartialEq, Eq)]
+enum Precondition {
+    /// Neither header.
+    None,
+    /// `If-Match: "tag"`: only if the resource is at this version.
+    Version(Version),
+    /// `If-Match: *`: only if the resource exists.
+    Exists,
+    /// `If-None-Match: *`: only if it does not exist.
+    Absent,
+}
+
+/// Reads the precondition headers. One entity tag or `*` is accepted;
+/// a list, a weak tag (never equal under the strong comparison `If-Match`
+/// uses) and `If-None-Match` with a tag are refused with `400` rather than
+/// ignored, so a client never believes a save was guarded when it was not.
+fn precondition(headers: &HeaderMap) -> Result<Precondition, ApiError> {
+    let text = |name: header::HeaderName| -> Result<Option<String>, ApiError> {
+        let mut values = headers.get_all(&name).iter();
+        let Some(value) = values.next() else {
+            return Ok(None);
+        };
+        if values.next().is_some() {
+            return Err(ApiError::bad_request(format!(
+                "{name} may be given once, with one entity tag or *"
+            )));
+        }
+        let value = value
+            .to_str()
+            .map_err(|_| ApiError::bad_request(format!("{name} is not ASCII")))?;
+        Ok(Some(value.trim().to_owned()))
+    };
+    let if_match = text(header::IF_MATCH)?;
+    let if_none_match = text(header::IF_NONE_MATCH)?;
+    match (if_match, if_none_match) {
+        (None, None) => Ok(Precondition::None),
+        (Some(_), Some(_)) => Err(ApiError::bad_request(
+            "give If-Match or If-None-Match, not both",
+        )),
+        (None, Some(v)) if v == "*" => Ok(Precondition::Absent),
+        (None, Some(_)) => Err(ApiError::bad_request(
+            "If-None-Match takes only * here: store only if the resource does not exist",
+        )),
+        (Some(v), None) if v == "*" => Ok(Precondition::Exists),
+        (Some(v), None) => {
+            let tag = v
+                .strip_prefix('"')
+                .and_then(|t| t.strip_suffix('"'))
+                .filter(|t| !t.is_empty() && !t.contains('"') && !t.contains(','))
+                .ok_or_else(|| {
+                    ApiError::bad_request(format!(
+                        "If-Match must be one strong entity tag, as ETag gave it, or *; got {v:?}"
+                    ))
+                })?;
+            Ok(Precondition::Version(Version::new(tag)))
+        }
+    }
+}
+
+/// A failed `*` precondition: `412` with `urdr:RES0004`, as for a tag.
+fn failed_precondition(e: EngineError, code: ErrorCode) -> EngineError {
+    if e.code == code {
+        EngineError::new(ErrorCode::RES0004, e.message)
+    } else {
+        e
+    }
 }
 
 #[derive(Deserialize)]
@@ -506,7 +599,7 @@ async fn store(
     Path((database, path)): Path<(String, String)>,
     Query(params): Query<StoreParams>,
     WholeBody(body): WholeBody,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Response, ApiError> {
     let mode = match params.mode.as_deref() {
         None | Some("upsert") => StoreMode::Upsert,
         Some("create") => StoreMode::Create,
@@ -517,26 +610,58 @@ async fn store(
             )));
         }
     };
+    let precondition = precondition(&headers)?;
+    // `*` preconditions are store modes; the error they fail with becomes
+    // the `412` a precondition fails with. They cannot be combined with a
+    // mode that asks the opposite.
+    let (mode, star) = match (&precondition, mode) {
+        (Precondition::Exists, StoreMode::Create) | (Precondition::Absent, StoreMode::Replace) => {
+            return Err(ApiError::bad_request(
+                "this precondition contradicts the mode: nothing could be stored",
+            ));
+        }
+        (Precondition::Exists, _) => (StoreMode::Replace, Some(ErrorCode::RES0001)),
+        (Precondition::Absent, _) => (StoreMode::Create, Some(ErrorCode::RES0002)),
+        (_, mode) => (mode, None),
+    };
+    let expected = match precondition {
+        Precondition::Version(v) => Some(v),
+        _ => None,
+    };
     let xml = is_xml(&headers);
     let session = api.engine.session(&caller.user);
     let data = body.to_vec();
-    blocking(move || {
-        if xml {
-            session.store_document(&database, &path, mode, data)
+    let version = blocking(move || {
+        let stored = if xml {
+            session.store_document_if(&database, &path, mode, data, expected.as_ref())
         } else {
-            session.store_binary(&database, &path, mode, data)
-        }
+            session.store_binary_if(&database, &path, mode, data, expected.as_ref())
+        };
+        stored.map_err(|e| match star {
+            Some(code) => failed_precondition(e, code),
+            None => e,
+        })
     })
     .await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok((StatusCode::NO_CONTENT, [(header::ETAG, etag(&version)?)]).into_response())
 }
 
 async fn delete_document(
     State(api): State<Arc<Api>>,
     caller: Caller,
+    headers: HeaderMap,
     Path((database, path)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
+    let expected = match precondition(&headers)? {
+        Precondition::None | Precondition::Exists => None,
+        Precondition::Version(v) => Some(v),
+        Precondition::Absent => {
+            return Err(ApiError::bad_request(
+                "If-None-Match: * cannot hold for a delete: there would be nothing to delete",
+            ));
+        }
+    };
     let session = api.engine.session(&caller.user);
-    blocking(move || session.delete_document(&database, &path)).await?;
+    blocking(move || session.delete_document_if(&database, &path, expected.as_ref())).await?;
     Ok(StatusCode::NO_CONTENT)
 }

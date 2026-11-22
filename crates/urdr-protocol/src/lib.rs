@@ -40,8 +40,16 @@ pub const DEFAULT_MAX_FRAME_SIZE: u32 = 16 * 1024 * 1024;
 /// Largest payload accepted before the handshake has negotiated a limit: 64 KiB.
 pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 
-/// The highest protocol version this crate implements.
-pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 0 };
+/// The highest protocol version this crate implements. Minor 1 added
+/// document versions: `expected_version` on `StoreDocument` and
+/// `DeleteDocument`, `ResourceDone.version` and `ResourceEntry.version`
+/// (decision `conditional-store`).
+pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 1 };
+
+/// The first minor version of major 1 whose servers honour
+/// `expected_version`. A server before it ignores the field, so a client
+/// must not send it there: the store would happen unchecked.
+pub const CONDITIONAL_STORE_MINOR: u32 = 1;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]

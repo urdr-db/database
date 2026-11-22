@@ -93,6 +93,8 @@ const DESCRIBE: Record<string, (...a: never[]) => [string, string]> = {
   storeDocument: (d: string, p: string) => ["Store document", path(d, p)],
   retrieveDocument: (d: string, p: string) => ["Read document", path(d, p)],
   retrieveDocumentText: (d: string, p: string) => ["Read document", path(d, p)],
+  retrieveDocumentVersioned: (d: string, p: string) => ["Read document", path(d, p)],
+  retrieveDocumentTextVersioned: (d: string, p: string) => ["Read document", path(d, p)],
   deleteDocument: (d: string, p: string) => ["Delete document", path(d, p)],
   listIndexes: (d: string, c?: string) => ["List indexes", path(d, c)],
   createFullTextIndex: (d: string, c: string, i: { name?: string }) => ["Create full-text index", `${path(d, c)} · ${i?.name ?? ""}`],

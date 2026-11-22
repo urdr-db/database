@@ -377,6 +377,19 @@
       "frame": "000000573400000000050a0c64696374696f6e6172696573120f68616c6c65722f303030312e786d6c1801222e3c656e747279206e756d3d2231223e3c6c656d6d613e76c5a1656dc3ad723c2f6c656d6d613e3c2f656e7472793e"
     },
     {
+      "name": "store-document-if-version",
+      "requestId": 9,
+      "type": "FRAME_TYPE_STORE_DOCUMENT",
+      "message": {
+        "database": "dictionaries",
+        "path": "haller/0001.xml",
+        "mode": "STORE_MODE_REPLACE",
+        "data": "PGVudHJ5IG51bT0iMSIvPg==",
+        "expectedVersion": "1f40"
+      },
+      "frame": "0000003f3400000000090a0c64696374696f6e6172696573120f68616c6c65722f303030312e786d6c180222103c656e747279206e756d3d2231222f3e320431663430"
+    },
+    {
       "name": "store-document-first-piece",
       "requestId": 6,
       "type": "FRAME_TYPE_STORE_DOCUMENT",
@@ -428,6 +441,17 @@
       "frame": "000000253600000000080a0c64696374696f6e6172696573120f68616c6c65722f303030312e786d6c"
     },
     {
+      "name": "delete-document-if-version",
+      "requestId": 10,
+      "type": "FRAME_TYPE_DELETE_DOCUMENT",
+      "message": {
+        "database": "dictionaries",
+        "path": "haller/0001.xml",
+        "expectedVersion": "1f41"
+      },
+      "frame": "0000002b36000000000a0a0c64696374696f6e6172696573120f68616c6c65722f303030312e786d6c1a0431663431"
+    },
+    {
       "name": "resource-done",
       "requestId": 5,
       "type": "FRAME_TYPE_RESOURCE_DONE",
@@ -435,6 +459,16 @@
         "elapsedMicros": "1250"
       },
       "frame": "0000000938000000000508e209"
+    },
+    {
+      "name": "resource-done-with-version",
+      "requestId": 9,
+      "type": "FRAME_TYPE_RESOURCE_DONE",
+      "message": {
+        "elapsedMicros": "1250",
+        "version": "1f41"
+      },
+      "frame": "0000000f38000000000908e209120431663431"
     },
     {
       "name": "resource-done-empty",
@@ -870,6 +904,24 @@
         ]
       },
       "frame": "000000653f0000000018120d646963742f612f6472616674731a220a0961626261732e786d6c100118cd212080e9b8dea69798032880e9b8dea69798031a2a0a1066616373696d696c652d61312e6a706710021880e0322080a4b6e8d99898032880a4b6e8d9989803"
+    },
+    {
+      "name": "resource-list-with-versions",
+      "requestId": 25,
+      "type": "FRAME_TYPE_RESOURCE_LIST",
+      "message": {
+        "resources": [
+          {
+            "name": "abbas.xml",
+            "kind": "RESOURCE_KIND_XML",
+            "size": "4301",
+            "createdUnixMicros": "1795203649123456",
+            "changedUnixMicros": "1795203649123456",
+            "version": "2a"
+          }
+        ]
+      },
+      "frame": "0000002e3f00000000191a260a0961626261732e786d6c100118cd212080e9b8dea69798032880e9b8dea697980332023261"
     },
     {
       "name": "defer-value-index",

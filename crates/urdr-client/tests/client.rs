@@ -654,3 +654,67 @@ async fn reading_the_server_log() {
     // Nothing new since: reading the log is not logged.
     assert!(db.read_server_log(last, 0).await.unwrap().0.is_empty());
 }
+
+#[tokio::test]
+async fn saves_only_if_unchanged() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    db.create_collection("dict", "c").await.unwrap();
+    let upsert = v1::StoreMode::Upsert;
+    let first = db
+        .store_document("dict", "c/1.xml", upsert, b"<a>1</a>")
+        .await
+        .unwrap();
+    assert!(!first.is_empty());
+    let (data, read) = db
+        .retrieve_document_versioned("dict", "c/1.xml")
+        .await
+        .unwrap();
+    assert_eq!(data, b"<a>1</a>");
+    assert_eq!(read, first);
+
+    // A second connection saves meanwhile.
+    let mut other = admin(&server).await;
+    let theirs = other
+        .store_document("dict", "c/1.xml", upsert, b"<a>theirs</a>")
+        .await
+        .unwrap();
+    let stale = db
+        .store_document_if("dict", "c/1.xml", upsert, b"<a>mine</a>", Some(&read))
+        .await;
+    match stale {
+        Err(ClientError::Server(e)) => assert!(e.is_version_conflict(), "{e:?}"),
+        other => panic!("expected a version conflict, got {other:?}"),
+    }
+    assert_eq!(
+        db.retrieve_document("dict", "c/1.xml").await.unwrap(),
+        b"<a>theirs</a>"
+    );
+    let mine = db
+        .store_document_if("dict", "c/1.xml", upsert, b"<a>mine</a>", Some(&theirs))
+        .await
+        .unwrap();
+
+    // Large documents travel in pieces; the check still holds.
+    let big = format!("<r>{}</r>", "<x>všemír</x>".repeat(20_000));
+    let stale = db
+        .store_document_if("dict", "c/1.xml", upsert, big.as_bytes(), Some(&theirs))
+        .await;
+    assert!(matches!(stale, Err(ClientError::Server(e)) if e.code == "urdr:RES0004"));
+    let mine = db
+        .store_document_if("dict", "c/1.xml", upsert, big.as_bytes(), Some(&mine))
+        .await
+        .unwrap();
+
+    let listing = db.list_collection("dict", "c").await.unwrap();
+    assert_eq!(listing.resources[0].version, mine);
+
+    let stale = db
+        .delete_document_if("dict", "c/1.xml", Some(&theirs))
+        .await;
+    assert!(matches!(stale, Err(ClientError::Server(e)) if e.is_version_conflict()));
+    db.delete_document_if("dict", "c/1.xml", Some(&mine))
+        .await
+        .unwrap();
+}

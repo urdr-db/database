@@ -20,6 +20,15 @@ pub struct ServerError {
     pub fatal: bool,
 }
 
+impl ServerError {
+    /// True for `urdr:RES0004`: a conditional store or delete found the
+    /// document changed, deleted or created since the version it was
+    /// given was read (decision `conditional-store`).
+    pub fn is_version_conflict(&self) -> bool {
+        self.code == "urdr:RES0004"
+    }
+}
+
 impl From<v1::Error> for ServerError {
     fn from(e: v1::Error) -> Self {
         let span = e

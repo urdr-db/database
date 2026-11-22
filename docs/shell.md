@@ -49,12 +49,12 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\explain QUERY` | show the plan QUERY would run with, one operator per line, without running it; uses the current `\context`, so it shows the indexes the query would use there (decision 58) |
 | `\timing on\|off` | show how long each query took |
 | `\timeout MS` | stop queries after MS milliseconds (0: no limit) |
-| `\ls [DB [PATH]]` | list the databases you may read; with DB, its top-level collections; with PATH, that collection's sub-collections (ending in `/`) and its documents with their sizes. Only what you may read is shown (decision `listing-requests`) |
+| `\ls [DB [PATH]]` | list the databases you may read; with DB, its top-level collections; with PATH, that collection's sub-collections (ending in `/`) and its documents with their sizes and versions. Only what you may read is shown (decision `listing-requests`) |
 | `\create-database NAME`, `\drop-database NAME` | databases |
 | `\create-collection DB PATH`, `\drop-collection DB PATH` | collections |
-| `\store DB PATH FILE` | store a file as a document, replacing one that exists |
+| `\store DB PATH FILE [VERSION]` | store a file as a document, replacing one that exists; with VERSION, as `\ls` shows it, only if the document is still at that version (decision `conditional-store`) |
 | `\get DB PATH [FILE]` | print a document, or save it to FILE |
-| `\delete DB PATH` | delete a document |
+| `\delete DB PATH [VERSION]` | delete a document; with VERSION, only if it is still at that version |
 | `\import SOURCE DB COLLECTION` | import a file or a folder tree (see below) |
 | `\compact DB` | compact a database (see below) |
 | `\indexes DB [COLLECTION]` | list each collection you may read, or COLLECTION, with its value index (on, off, or deferred until `\reindex`) and its full-text indexes as they were declared: unit paths, then what differs from the defaults (decision `list-indexes`) |

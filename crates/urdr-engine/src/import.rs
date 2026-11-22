@@ -241,7 +241,7 @@ impl Session {
             StoreMode::Upsert,
             data,
         ) {
-            Ok(()) => {
+            Ok(_) => {
                 report.stored += 1;
                 report.bytes += bytes;
             }
