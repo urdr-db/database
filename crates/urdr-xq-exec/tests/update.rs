@@ -274,6 +274,33 @@ fn put() {
 }
 
 #[test]
+fn document_functions() {
+    let (_, pul) = run(
+        "urdr:delete-document('db/c/a.xml'), urdr:rename-document('/db/c/b.xml', 'db/c/x.xml')",
+    )
+    .unwrap();
+    let ops: Vec<String> = pul
+        .primitives()
+        .iter()
+        .map(|p| match p {
+            Primitive::DeleteDocument { uri } => format!("delete {uri}"),
+            Primitive::RenameDocument { uri, to } => format!("rename {uri} {to}"),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(ops, ["delete db/c/a.xml", "rename /db/c/b.xml db/c/x.xml"]);
+    assert_eq!(error("urdr:delete-document('a b')"), "err:FOUP0002");
+    assert_eq!(
+        error("copy $c := <a/> modify urdr:delete-document('db/c/a.xml') return $c"),
+        "err:XUDY0037"
+    );
+    assert_eq!(
+        error("count(urdr:rename-document('db/c/a.xml', 'db/c/b.xml'))"),
+        "err:XUST0001"
+    );
+}
+
+#[test]
 fn copies_follow_copy_namespaces() {
     assert_eq!(
         xml(r#"declare copy-namespaces no-preserve, inherit;

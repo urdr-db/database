@@ -294,14 +294,15 @@ fn isolated<T>(cx: &Cx<'_>, f: impl FnOnce() -> R<T>) -> R<(T, PendingUpdates)> 
 /// order.
 fn modify_copies(pul: &PendingUpdates, copies: &[NodeHandle], span: Span) -> R<Vec<NodeHandle>> {
     for p in pul.primitives() {
-        if let Primitive::Put { .. } = p {
+        let Some(target) = p.node_target() else {
             return Err(DynamicError::w3c(
                 "XUDY0037",
-                "the modify clause of a copy expression cannot call fn:put",
+                "the modify clause of a copy expression cannot call fn:put \
+                 or change stored documents",
                 span,
             ));
-        }
-        if !copies.contains(&p.target().root()) {
+        };
+        if !copies.contains(&target.root()) {
             return Err(DynamicError::w3c(
                 "XUDY0014",
                 "the modify clause can only change the copies its expression made",
@@ -410,24 +411,48 @@ pub(crate) fn put(node: &Op, uri: &Op, cx: &Cx<'_>, span: Span) -> R<()> {
             ));
         }
     };
+    let uri = target_uri(uri, cx, span)?;
+    push(cx, Primitive::Put { node, uri });
+    Ok(())
+}
+
+/// `urdr:delete-document(uri)` (decision U-D4): records that the stored
+/// document `uri`, resolved as for `fn:put`, is to be deleted.
+pub(crate) fn delete_document(uri: &Op, cx: &Cx<'_>, span: Span) -> R<()> {
+    let uri = target_uri(uri, cx, span)?;
+    push(cx, Primitive::DeleteDocument { uri });
+    Ok(())
+}
+
+/// `urdr:rename-document(uri, to)` (decision U-D4): records that the
+/// stored document `uri` is to move to `to`, both resolved as for
+/// `fn:put`.
+pub(crate) fn rename_document(uri: &Op, to: &Op, cx: &Cx<'_>, span: Span) -> R<()> {
+    let uri = target_uri(uri, cx, span)?;
+    let to = target_uri(to, cx, span)?;
+    push(cx, Primitive::RenameDocument { uri, to });
+    Ok(())
+}
+
+/// The URI argument of `fn:put` and the document functions, resolved
+/// against the static base URI. Without a base URI it stays as it is,
+/// for the host to read (Urdr's engine names stored documents
+/// `database/path`, decision `collection-uris`). `FOUP0002` if it is not
+/// a valid URI.
+fn target_uri(uri: &Op, cx: &Cx<'_>, span: Span) -> R<String> {
     let text = update_text(uri, cx)?;
-    let resolved = match cx.base_uri() {
-        Some(base) => urdr_xq_functions::builtins::resolve_uri(&text, base),
-        None => urdr_xq_functions::builtins::resolve_uri(&text, &text),
-    }
-    .map_err(|e| {
+    let invalid = |why: &str| {
         DynamicError::w3c(
             "FOUP0002",
-            format!("'{text}' is not a valid URI: {}", e.message()),
+            format!("'{text}' is not a valid URI: {why}"),
             span,
         )
-    })?;
-    push(
-        cx,
-        Primitive::Put {
-            node,
-            uri: resolved,
-        },
-    );
-    Ok(())
+    };
+    match cx.base_uri() {
+        Some(base) => {
+            urdr_xq_functions::builtins::resolve_uri(&text, base).map_err(|e| invalid(e.message()))
+        }
+        None if urdr_xq_functions::builtins::valid_reference(&text) => Ok(text.clone()),
+        None => Err(invalid("it has characters a URI cannot hold")),
+    }
 }

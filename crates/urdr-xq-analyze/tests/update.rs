@@ -232,3 +232,20 @@ fn annotations_need_the_feature() {
     .unwrap_err();
     assert_eq!(e.code(), "XQST0045");
 }
+
+#[test]
+fn document_functions() {
+    ok("urdr:delete-document('db/c/a.xml')");
+    ok("urdr:rename-document('db/c/a.xml', 'db/c/b.xml'), put(<a/>, 'db/c/a.xml')");
+    assert_eq!(code("urdr:delete-document('a', 'b')"), "XPST0017");
+    assert_eq!(code("(urdr:delete-document('a'), 1)"), "XUST0001");
+    // They are updating, and exist only with the Update feature; and the
+    // namespace is Urdr's own.
+    let plain = StaticContext::new(Language::XQuery, Version::V3_1);
+    let e = analyze_query("urdr:delete-document('a')", &plain, &NoModules).unwrap_err();
+    assert_eq!(e.code(), "XPST0017");
+    assert_eq!(
+        code("declare function urdr:f() { 1 }; urdr:f()"),
+        "XQST0045"
+    );
+}

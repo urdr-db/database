@@ -60,6 +60,11 @@ impl Namespace {
 /// The namespace of Urdr's full-text search functions.
 pub const FT_NAMESPACE: &str = "urn:urdr:ft";
 
+/// `urn:urdr`, Urdr's own functions, prefix `urdr`: so far the document
+/// functions of XQuery Update (decision U-D4), which the query layers
+/// handle themselves.
+pub const URDR_NAMESPACE: &str = "urn:urdr";
+
 /// One built-in function: a name and the arities it accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinFunction {

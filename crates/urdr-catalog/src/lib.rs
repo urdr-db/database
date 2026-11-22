@@ -1173,29 +1173,7 @@ impl<F: Fs + Clone> Catalog<F> {
     async fn remove_content(&self, txn: &Txn<F>, d: &DocumentInfo) -> Result<()> {
         match d.kind {
             DocumentKind::Xml => {
-                if let Some(doc) = self.nodes.read(txn.snapshot(), d.id).await? {
-                    let doc = Arc::new(doc);
-                    let indexes = self.indexes_of(txn.snapshot(), d.collection).await?;
-                    if !indexes.is_empty() {
-                        let eval = self.evaluator.borrow().clone();
-                        for i in &indexes {
-                            let h = self.range_handle(i)?;
-                            self.ranges
-                                .remove(txn, &h, &*eval, &self.paths, &doc)
-                                .await?;
-                        }
-                    }
-                    for i in &self.fulltexts_of(txn.snapshot(), d.collection).await? {
-                        let h = self.fulltext_handle(i)?;
-                        self.fulltext.remove(txn, &h, &self.paths, &doc).await?;
-                    }
-                    // A deferred index drops the entries of documents
-                    // that are gone when it is built.
-                    if !self.is_deferred(d.collection).await? {
-                        self.values.remove(txn, &self.paths, &doc).await?;
-                    }
-                    self.paths.remove(txn, &doc).await?;
-                }
+                self.remove_entries(txn, d).await?;
                 self.nodes.delete(txn, d.id).await?;
             }
             DocumentKind::Binary => {
@@ -1204,6 +1182,35 @@ impl<F: Fs + Clone> Catalog<F> {
                     self.blobs.delete(txn, &k).await?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Removes the index entries of the XML document `d`, keeping its
+    /// nodes.
+    async fn remove_entries(&self, txn: &Txn<F>, d: &DocumentInfo) -> Result<()> {
+        if let Some(doc) = self.nodes.read(txn.snapshot(), d.id).await? {
+            let doc = Arc::new(doc);
+            let indexes = self.indexes_of(txn.snapshot(), d.collection).await?;
+            if !indexes.is_empty() {
+                let eval = self.evaluator.borrow().clone();
+                for i in &indexes {
+                    let h = self.range_handle(i)?;
+                    self.ranges
+                        .remove(txn, &h, &*eval, &self.paths, &doc)
+                        .await?;
+                }
+            }
+            for i in &self.fulltexts_of(txn.snapshot(), d.collection).await? {
+                let h = self.fulltext_handle(i)?;
+                self.fulltext.remove(txn, &h, &self.paths, &doc).await?;
+            }
+            // A deferred index drops the entries of documents
+            // that are gone when it is built.
+            if !self.is_deferred(d.collection).await? {
+                self.values.remove(txn, &self.paths, &doc).await?;
+            }
+            self.paths.remove(txn, &doc).await?;
         }
         Ok(())
     }
@@ -1460,6 +1467,53 @@ impl<F: Fs + Clone> Catalog<F> {
             .put(txn, &doc_key(coll.id, to), &d.encode())
             .await?;
         Ok(())
+    }
+
+    /// Moves a document to another name, in its collection or in another
+    /// one. It keeps its ID, so its version token and node IDs, and
+    /// leaves the indexes of its old collection for those of its new one.
+    ///
+    /// # Errors
+    /// [`CatalogError::NotFound`] if the document or either collection
+    /// is missing, [`CatalogError::Exists`] if `to` is taken, or what
+    /// storing fails with.
+    pub async fn move_document(
+        &self,
+        txn: &Txn<F>,
+        (collection, name): (&str, &str),
+        (to_collection, to): (&str, &str),
+    ) -> Result<DocumentInfo> {
+        check_name(to, false)?;
+        let coll = self.need_collection(txn.snapshot(), collection).await?;
+        let target = self.need_collection(txn.snapshot(), to_collection).await?;
+        let mut d = self
+            .document(txn.snapshot(), collection, name)
+            .await?
+            .ok_or_else(|| CatalogError::NotFound(format!("document {collection}/{name}")))?;
+        if self
+            .document(txn.snapshot(), to_collection, to)
+            .await?
+            .is_some()
+        {
+            return Err(CatalogError::Exists(format!(
+                "document {to_collection}/{to}"
+            )));
+        }
+        let moves = coll.id != target.id && d.kind == DocumentKind::Xml;
+        if moves {
+            self.remove_entries(txn, &d).await?;
+        }
+        self.meta.delete(txn, &doc_key(coll.id, name)).await?;
+        d.collection = target.id;
+        d.name = to.to_owned();
+        d.changed = self.clock.now_micros();
+        self.meta
+            .put(txn, &doc_key(target.id, to), &d.encode())
+            .await?;
+        if moves && let Some(doc) = self.nodes.read(txn.snapshot(), d.id).await? {
+            self.add_content(txn, &target, doc).await?;
+        }
+        Ok(d)
     }
 
     /// Deletes a document; returns whether it existed.

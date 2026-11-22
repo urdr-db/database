@@ -800,6 +800,10 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             result(crate::update::invoke_updating(function, args, &cx, span))
         }
         OpKind::Put { node, uri } => vacuous(crate::update::put(node, uri, &cx, span)),
+        OpKind::DeleteDocument { uri } => vacuous(crate::update::delete_document(uri, &cx, span)),
+        OpKind::RenameDocument { uri, to } => {
+            vacuous(crate::update::rename_document(uri, to, &cx, span))
+        }
         OpKind::PartialApply { function, args } => {
             match crate::functions::partial(function, args, &cx, span) {
                 Ok(f) => one(f),

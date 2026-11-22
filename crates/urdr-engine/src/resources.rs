@@ -273,10 +273,21 @@ pub(crate) fn catalog_error(e: CatalogError) -> EngineError {
 }
 
 /// A document that is not well-formed XML.
-fn xml_error(e: &XmlError) -> EngineError {
+pub(crate) fn xml_error(e: &XmlError) -> EngineError {
     EngineError::new(
         ErrorCode::DOC0001,
         format!("{} (at byte {})", e.message(), e.offset()),
+    )
+}
+
+/// `urdr:TXN0001`: `what` changed after an update query read it.
+fn conflict(what: &str) -> EngineError {
+    EngineError::new(
+        ErrorCode::TXN0001,
+        format!(
+            "{what} was changed by someone else after the update read it; nothing was \
+             changed, and the update can be run again"
+        ),
     )
 }
 
@@ -722,24 +733,34 @@ impl Resources {
         })
     }
 
-    /// Saves the new versions an update query made (U-04), in one
-    /// transaction on the database's thread; returns how many documents
-    /// changed. Needs `write` on each document's collection.
+    /// Saves what an update query changed (U-04), in one transaction on
+    /// the database's thread: new versions of documents, then renames,
+    /// deletions and the documents `fn:put` stores; returns how many
+    /// documents changed. Needs `write` on the collection of each
+    /// document it changes, and of each it creates, moves or deletes.
     ///
     /// # Errors
-    /// `urdr:PERM0001` without `write`; `urdr:TXN0001` if a document is
-    /// not at the version the query read any more, and then nothing
-    /// changes; what storing fails with.
+    /// `urdr:PERM0001` without `write`; `urdr:TXN0001` if a document the
+    /// query read is not at that version any more, and then nothing
+    /// changes; `urdr:RES0001` for a missing document or collection,
+    /// `urdr:RES0002` for a rename onto a document that exists; what
+    /// storing fails with.
     pub(crate) fn save_versions(
         &self,
         user: &str,
         changes: crate::update::Changes,
     ) -> Result<u64, EngineError> {
-        let database = changes.database;
+        let database = changes.database.clone();
         names::database(&database)?;
-        let mut documents = Vec::with_capacity(changes.documents.len());
-        for c in changes.documents {
-            let (collection, name) = split_document(&c.path)?;
+        let mut paths: Vec<&str> = changes.documents.iter().map(|c| c.path.as_str()).collect();
+        paths.extend(changes.deletes.iter().map(String::as_str));
+        paths.extend(changes.puts.iter().map(|(p, _)| p.as_str()));
+        for (from, to) in &changes.renames {
+            paths.push(from);
+            paths.push(to);
+        }
+        for path in paths {
+            let (collection, _) = split_document(path)?;
             self.check(
                 user,
                 &Action::Write {
@@ -747,32 +768,63 @@ impl Resources {
                     collection: &collection,
                 },
             )?;
-            documents.push((collection, name, c));
         }
         self.call(&database, move |ctx| {
             Box::pin(in_txn(ctx, async move |txn| {
-                let mut changed = 0;
-                for (collection, name, c) in &documents {
+                let snapshot = txn.snapshot();
+                for (path, old) in &changes.unchanged {
+                    let (collection, name) = split_document(path)?;
+                    let now = ctx.catalog.document(snapshot, &collection, &name).await;
+                    if now.map_err(catalog_error)?.map(|d| d.id) != Some(old.doc_id()) {
+                        return Err(conflict(&format!("document {path}")));
+                    }
+                }
+                for c in &changes.documents {
+                    let (collection, name) = split_document(&c.path)?;
                     let saved = ctx
                         .catalog
-                        .update_xml(txn, collection, name, &c.old, &c.events, &c.kept)
+                        .update_xml(txn, &collection, &name, &c.old, &c.events, &c.kept)
                         .await;
                     match saved {
-                        Ok(_) => changed += 1,
+                        Ok(_) => {}
                         Err(CatalogError::Changed(what) | CatalogError::NotFound(what)) => {
-                            return Err(EngineError::new(
-                                ErrorCode::TXN0001,
-                                format!(
-                                    "{what} was changed by someone else after the update \
-                                     read it; nothing was changed, and the update can be \
-                                     run again"
-                                ),
-                            ));
+                            return Err(conflict(&what));
                         }
                         Err(e) => return Err(catalog_error(e)),
                     }
                 }
-                Ok(changed)
+                for (from, to) in &changes.renames {
+                    let from = split_document(from)?;
+                    let to = split_document(to)?;
+                    ctx.catalog
+                        .move_document(txn, (&from.0, &from.1), (&to.0, &to.1))
+                        .await
+                        .map_err(catalog_error)?;
+                }
+                for path in &changes.deletes {
+                    let (collection, name) = split_document(path)?;
+                    let deleted = ctx.catalog.delete_document(txn, &collection, &name).await;
+                    if !deleted.map_err(catalog_error)? {
+                        return Err(not_found("document", path));
+                    }
+                }
+                for (path, events) in &changes.puts {
+                    let (collection, name) = split_document(path)?;
+                    if ctx
+                        .catalog
+                        .collection(snapshot, path)
+                        .await
+                        .map_err(catalog_error)?
+                        .is_some()
+                    {
+                        return Err(exists("collection", path));
+                    }
+                    ctx.catalog
+                        .store_events(txn, &collection, &name, events)
+                        .await
+                        .map_err(catalog_error)?;
+                }
+                Ok(changes.count)
             }))
         })
     }
@@ -1398,19 +1450,59 @@ mod tests {
         let read = r.document(A, "d", "c/1.xml").unwrap();
         r.store_document(A, "d", "c/1.xml", StoreMode::Upsert, b"<b/>".to_vec(), None)
             .unwrap();
-        let change = |old: Arc<StoredDocument>| crate::update::Changes {
+        let changes = || crate::update::Changes {
             database: "d".into(),
+            unchanged: Vec::new(),
+            documents: Vec::new(),
+            renames: Vec::new(),
+            deletes: Vec::new(),
+            puts: Vec::new(),
+            count: 1,
+        };
+        let change = |old: Arc<StoredDocument>| crate::update::Changes {
             documents: vec![crate::update::Change {
                 path: "c/1.xml".into(),
                 old,
                 events: parse_to_events(b"<a><new/></a>", ParseOptions::default()).unwrap(),
                 kept: vec![None, None],
             }],
+            ..changes()
         };
-        let e = r.save_versions(A, change(read)).unwrap_err();
+        let e = r.save_versions(A, change(Arc::clone(&read))).unwrap_err();
         assert_eq!(e.code, ErrorCode::TXN0001);
         assert!(e.message.contains("c/1.xml"), "{}", e.message);
         assert_eq!(text(&r, "c/1.xml"), "<b/>");
+        // So is deleting, renaming or replacing a document the update read
+        // at an older version; one it did not read is not checked.
+        let events = parse_to_events(b"<p/>", ParseOptions::default()).unwrap();
+        let stale = |c: crate::update::Changes| crate::update::Changes {
+            unchanged: vec![("c/1.xml".into(), Arc::clone(&read))],
+            ..c
+        };
+        for c in [
+            crate::update::Changes {
+                deletes: vec!["c/1.xml".into()],
+                ..changes()
+            },
+            crate::update::Changes {
+                renames: vec![("c/1.xml".into(), "c/2.xml".into())],
+                ..changes()
+            },
+            crate::update::Changes {
+                puts: vec![("c/1.xml".into(), events.clone())],
+                ..changes()
+            },
+        ] {
+            let e = r.save_versions(A, stale(c)).unwrap_err();
+            assert_eq!(e.code, ErrorCode::TXN0001);
+            assert_eq!(text(&r, "c/1.xml"), "<b/>");
+        }
+        let put = crate::update::Changes {
+            puts: vec![("c/1.xml".into(), events)],
+            ..changes()
+        };
+        assert_eq!(r.save_versions(A, put).unwrap(), 1);
+        assert_eq!(text(&r, "c/1.xml"), "<p/>");
         // With the version that is there, it is saved.
         let current = r.document(A, "d", "c/1.xml").unwrap();
         assert_eq!(r.save_versions(A, change(current)).unwrap(), 1);

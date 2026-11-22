@@ -63,6 +63,10 @@ impl ErrorCode {
     /// An update or transaction touches more than one database (decision
     /// U-D3). Nothing was changed.
     pub const TXN0002: ErrorCode = urdr("TXN0002");
+    /// An update query names one document in two of `fn:put`,
+    /// `urdr:delete-document` and `urdr:rename-document` (decision U-D6).
+    /// Nothing was changed.
+    pub const UPD0001: ErrorCode = urdr("UPD0001");
 }
 
 impl fmt::Display for ErrorCode {

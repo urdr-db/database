@@ -204,7 +204,7 @@ impl Rules<'_> {
         if n.ns == ns::FN && n.local == "error" {
             return Ok(Vacuous);
         }
-        if n.ns == ns::FN && n.local == "put" && matches!(args.len(), 2 | 3) {
+        if updating_builtin(&n, args.len()) {
             return Ok(Updating);
         }
         if self.updating.contains(&(n, args.len())) {
@@ -480,5 +480,18 @@ impl Rules<'_> {
             Clause::OrderBy { specs, .. } => self.simple_all(specs.iter().map(|s| &s.expr)),
             Clause::Count(_) => Ok(()),
         }
+    }
+}
+
+/// Whether `name` with `arity` arguments is a built-in updating function:
+/// `fn:put` (XQuery Update 3.0, section 6.1), or Urdr's
+/// `urdr:delete-document($uri)` and `urdr:rename-document($uri, $to)`
+/// (decision U-D4). They exist only with the Update feature.
+pub(crate) fn updating_builtin(name: &ExpandedName, arity: usize) -> bool {
+    match (name.ns.as_str(), name.local.as_str()) {
+        (ns::FN, "put") => matches!(arity, 2 | 3),
+        (ns::URDR, "delete-document") => arity == 1,
+        (ns::URDR, "rename-document") => arity == 2,
+        _ => false,
     }
 }
