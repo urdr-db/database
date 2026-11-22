@@ -743,6 +743,85 @@
           }
         }
       }
+    },
+    "/v1/validate": {
+      "post": {
+        "operationId": "validate",
+        "summary": "Check a document against XML Schema",
+        "description": "Checks a stored document, or a text sent as if stored at its path, against the XML Schema the request names or the document's location hints name (decision `validate-request`). Nothing is stored. Needs `read` on the document's collection and on each schema.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Validate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The report: valid, invalid with each issue, or no-schema with a note saying why nothing was checked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationReport"
+                },
+                "example": {
+                  "status": "invalid",
+                  "schemas": [
+                    "/archive/schemas/letters.xsd"
+                  ],
+                  "issues": [
+                    {
+                      "constraint": "cvc-datatype-valid.1.2.1",
+                      "path": "/letters[1]/letter[2]/@n",
+                      "message": "'x' is not a valid xs:integer"
+                    }
+                  ],
+                  "note": ""
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "406": {
+            "$ref": "#/components/responses/Error"
+          },
+          "408": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1011,6 +1090,84 @@
           },
           "data": {
             "type": "string"
+          }
+        }
+      },
+      "Validate": {
+        "type": "object",
+        "required": [
+          "database",
+          "path"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "database": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "The document's path; schema locations resolve against it."
+          },
+          "text": {
+            "type": "string",
+            "description": "The document's text, checked as if stored at path. Without it the stored document is checked."
+          },
+          "schema": {
+            "type": "string",
+            "description": "The schema, as /database/path or a path relative to the document's. Without it, the one the document's xsi:schemaLocation, xsi:noNamespaceSchemaLocation or xml-model hint names."
+          }
+        }
+      },
+      "ValidationReport": {
+        "type": "object",
+        "required": [
+          "status",
+          "schemas",
+          "issues",
+          "note"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "valid",
+              "invalid",
+              "no-schema"
+            ]
+          },
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The schema documents read, as /database/path."
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "constraint",
+                "path",
+                "message"
+              ],
+              "properties": {
+                "constraint": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string",
+                  "description": "The element or attribute, with each element's position among same-named siblings: /letters[1]/letter[2]/@n."
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "note": {
+            "type": "string",
+            "description": "Why nothing was checked, for no-schema."
           }
         }
       }

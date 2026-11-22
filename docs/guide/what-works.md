@@ -19,6 +19,7 @@ Urdr as a Rust library can use it.
 | External variables (safe user input) | no | yes | yes | yes |
 | Show a query's plan (`explain`) | `\explain` | no | yes | yes |
 | Run an XSLT stylesheet ([guide](xslt.md)) | `\transform` | `/v1/transform` | yes | yes |
+| Check a document against XML Schema ([guide](validation.md)) | `\validate` | `/v1/validate` | yes | yes |
 | Create and drop databases and collections | yes | yes | yes | yes |
 | Store, fetch and delete documents | yes | yes | yes | yes |
 | Save or delete only if unchanged since read | yes | `If-Match` | yes | yes |
@@ -66,7 +67,9 @@ filled as the tools catch up. The shell reference
   with the result ([Running XSLT stylesheets](xslt.md)). Calling
   `fn:transform` inside a query is not supported yet: it answers
   `urdr:NIMP0001`.
-- **Schema validation** (XSD, RELAX NG, Schematron, DTD) is being built.
+- **XML Schema validation** of stored documents and drafts works from
+  every tool ([Checking documents against a schema](validation.md)).
+- **Other schema validation** (RELAX NG, Schematron, DTD) is being built.
   Parts of it work in the Rust API (see
   [`docs/xml/validation.md`](../xml/validation.md)), but queries cannot
   validate yet: the `validate { }` expression answers `urdr:NIMP0001`.

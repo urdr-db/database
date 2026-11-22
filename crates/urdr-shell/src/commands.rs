@@ -80,6 +80,16 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "like transform, and save the stylesheet's result documents in FOLDER",
     ),
     (
+        "validate",
+        "DB PATH [SCHEMA]",
+        "check a stored document against the XML Schema it names, or SCHEMA",
+    ),
+    (
+        "validate-file",
+        "FILE DB PATH [SCHEMA]",
+        "check a local file as if stored at PATH, without storing it",
+    ),
+    (
         "import",
         "SOURCE DB COLLECTION",
         "store a file, or a folder's .xml files with sub-folders as sub-collections",
@@ -243,6 +253,19 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
             let results = rt.block_on(client.transform(&transform_args(d, sheet, rest, s)))?;
             print_transform(&results, Some(std::path::Path::new(folder)), out)?;
         }
+        ("validate", [d, p, schema @ ..]) if schema.len() <= 1 => {
+            let p = p.trim_matches('/');
+            let data = rt.block_on(client.retrieve_document(d, p))?;
+            let schema = schema.first().copied().unwrap_or("");
+            print_report(&rt.block_on(client.validate(d, p, &data, schema))?, out)?;
+        }
+        ("validate-file", [file, d, p, schema @ ..]) if schema.len() <= 1 => {
+            let data =
+                std::fs::read(file).map_err(|e| ClientError::Config(format!("{file}: {e}")))?;
+            let schema = schema.first().copied().unwrap_or("");
+            let p = p.trim_matches('/');
+            print_report(&rt.block_on(client.validate(d, p, &data, schema))?, out)?;
+        }
         ("import", [source, d, c]) => {
             let report = rt.block_on(client.import(std::path::Path::new(source), d, c))?;
             crate::print_report(&report, out)?;
@@ -323,6 +346,31 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         }
     }
     Ok(Next::Continue)
+}
+
+/// A validation report: `valid`, `invalid` with one line per issue, or
+/// `not checked` with the reason, then the schemas read.
+fn print_report(r: &v1::ValidationReport, out: &mut dyn Write) -> Result<(), ClientError> {
+    match r.status() {
+        v1::ValidationStatus::Valid => writeln!(out, "valid")?,
+        v1::ValidationStatus::Invalid => {
+            let n = r.issues.len();
+            writeln!(out, "invalid: {n} problem{}", if n == 1 { "" } else { "s" })?;
+            for i in &r.issues {
+                let constraint = if i.constraint.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", i.constraint)
+                };
+                writeln!(out, "  {}: {}{constraint}", i.path, i.message)?;
+            }
+        }
+        _ => writeln!(out, "not checked: {}", r.note)?,
+    }
+    if !r.schemas.is_empty() {
+        writeln!(out, "schemas: {}", r.schemas.join(", "))?;
+    }
+    Ok(())
 }
 
 /// The request for `\transform DB STYLESHEET [SOURCE] [NAME=VALUE ...]`:
@@ -606,6 +654,40 @@ mod tests {
         print_transform(&results, Some(dir.path()), &mut out).unwrap();
         let saved = std::fs::read(dir.path().join("pages").join("e1.html")).unwrap();
         assert_eq!(saved, b"<p>e1</p>");
+    }
+
+    #[test]
+    fn validation_reports() {
+        let print = |r: v1::ValidationReport| {
+            let mut out = Vec::new();
+            print_report(&r, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let valid = v1::ValidationReport {
+            status: v1::ValidationStatus::Valid.into(),
+            schemas: vec!["/a/s.xsd".into()],
+            ..Default::default()
+        };
+        assert_eq!(print(valid), "valid\nschemas: /a/s.xsd\n");
+        let invalid = v1::ValidationReport {
+            status: v1::ValidationStatus::Invalid.into(),
+            issues: vec![v1::ValidationIssue {
+                constraint: "cvc-datatype-valid.1.2.1".into(),
+                path: "/list[1]/n[2]".into(),
+                message: "'x' is not an xs:integer".into(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            print(invalid),
+            "invalid: 1 problem\n  /list[1]/n[2]: 'x' is not an xs:integer [cvc-datatype-valid.1.2.1]\n"
+        );
+        let none = v1::ValidationReport {
+            status: v1::ValidationStatus::NoSchema.into(),
+            note: "the document names no schema".into(),
+            ..Default::default()
+        };
+        assert_eq!(print(none), "not checked: the document names no schema\n");
     }
 
     #[test]

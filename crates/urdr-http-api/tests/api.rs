@@ -807,3 +807,79 @@ async fn stylesheets_run_over_stored_documents() {
     .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
 }
+
+#[tokio::test]
+async fn documents_are_checked_against_their_schema() {
+    let s = setup();
+    let a = admin();
+    let session = s.engine.session("admin");
+    session.create_database("dict").unwrap();
+    session.create_collection("dict", "c").unwrap();
+    let store = |path: &str, text: &str| {
+        session
+            .store_document(
+                "dict",
+                path,
+                urdr_engine::StoreMode::Upsert,
+                text.as_bytes().to_vec(),
+            )
+            .unwrap();
+    };
+    store(
+        "c/s.xsd",
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+             <xs:element name="list"><xs:complexType><xs:sequence>
+               <xs:element name="n" type="xs:integer" maxOccurs="unbounded"/>
+             </xs:sequence></xs:complexType></xs:element></xs:schema>"#,
+    );
+    let head = r#"<list xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="s.xsd">"#;
+    store("c/good.xml", &format!("{head}<n>1</n></list>"));
+    let json = [("content-type", "application/json")];
+    let check = |body: serde_json::Value| {
+        call(
+            &s,
+            "POST",
+            "/v1/validate",
+            &a,
+            &json,
+            body.to_string().into_bytes(),
+        )
+    };
+
+    // A stored document.
+    let r = check(serde_json::json!({"database": "dict", "path": "c/good.xml"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["status"], "valid");
+    assert_eq!(r.json()["schemas"], serde_json::json!(["/dict/c/s.xsd"]));
+
+    // A sent text, as if stored at the path.
+    let r = check(serde_json::json!({"database": "dict", "path": "c/new.xml",
+        "text": format!("{head}<n>1</n><n>x</n></list>")}))
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["status"], "invalid");
+    assert_eq!(r.json()["issues"][0]["path"], "/list[1]/n[2]");
+
+    // A schema named in the request; none at all.
+    let r = check(serde_json::json!({"database": "dict", "path": "c/new.xml",
+        "text": "<list><n>2</n></list>", "schema": "/dict/c/s.xsd"}))
+    .await;
+    assert_eq!(r.json()["status"], "valid", "{}", r.text());
+    let r = check(serde_json::json!({"database": "dict", "path": "c/new.xml", "text": "<list/>"}))
+        .await;
+    assert_eq!(r.json()["status"], "no-schema");
+    assert!(
+        r.json()["note"]
+            .as_str()
+            .unwrap()
+            .contains("names no schema")
+    );
+
+    // Errors.
+    let r = check(serde_json::json!({"database": "dict", "path": "c/missing.xml"})).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text());
+    let r =
+        check(serde_json::json!({"database": "dict", "path": "c/new.xml", "text": "<list>"})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(r.json()["code"], "urdr:DOC0001");
+}

@@ -34,6 +34,9 @@ you want the full detail, but you should not need to.
   - [Running XSLT stylesheets](xslt.md): turning stored XML into HTML,
     text or other XML with a stored or sent stylesheet, and getting back
     every file it writes.
+  - [Checking documents against a schema](validation.md): XML Schema
+    validation of stored documents and drafts, from the shell, HTTP and
+    the clients.
 - Running a server
   - [Configuration reference](configuration.md): every server setting,
     flag, config-file key and environment variable, with defaults.
