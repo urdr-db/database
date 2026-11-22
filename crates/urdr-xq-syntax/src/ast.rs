@@ -216,6 +216,13 @@ pub enum PrologDecl {
         /// The declaration's span.
         span: Span,
     },
+    /// `declare revalidation strict|lax|skip;` (XQuery Update Facility).
+    Revalidation {
+        /// The mode.
+        mode: Revalidation,
+        /// The declaration's span.
+        span: Span,
+    },
     /// `declare option name "value";`
     Option {
         /// The option name.
@@ -1014,4 +1021,91 @@ pub enum ExprKind {
     CompComment(Option<Box<Expr>>),
     /// `processing-instruction name { e }`
     CompPi(CompName, Option<Box<Expr>>),
+    /// `insert node(s) source (as first|as last)? into|after|before target`
+    /// (XQuery Update Facility).
+    Insert {
+        /// The nodes to insert.
+        source: Box<Expr>,
+        /// Where they go, relative to the target.
+        position: InsertPosition,
+        /// The target node.
+        target: Box<Expr>,
+        /// `true` if written `nodes`.
+        plural: bool,
+    },
+    /// `delete node(s) target` (XQuery Update Facility).
+    Delete {
+        /// The nodes to delete.
+        target: Box<Expr>,
+        /// `true` if written `nodes`.
+        plural: bool,
+    },
+    /// `replace (value of)? node target with replacement` (XQuery Update
+    /// Facility).
+    Replace {
+        /// `true` for `replace value of node`.
+        value_of: bool,
+        /// The node to replace, or whose value to replace.
+        target: Box<Expr>,
+        /// The replacement.
+        replacement: Box<Expr>,
+    },
+    /// `rename node target as name` (XQuery Update Facility).
+    Rename {
+        /// The node to rename.
+        target: Box<Expr>,
+        /// The new name.
+        name: Box<Expr>,
+    },
+    /// `copy $v := e, ... modify m return r` (XQuery Update Facility).
+    CopyModify {
+        /// The copied variables and the expressions they copy.
+        bindings: Vec<(Name, Expr)>,
+        /// The updating expression applied to the copies.
+        modify: Box<Expr>,
+        /// The result.
+        ret: Box<Expr>,
+    },
+    /// `base transform with { modify }` (XQuery Update Facility 3.0).
+    TransformWith {
+        /// The nodes to copy.
+        base: Box<Expr>,
+        /// The updating expression applied to each copy; `None` for `{}`.
+        modify: Option<Box<Expr>>,
+    },
+    /// `invoke updating f(args)` (XQuery Update Facility 3.0).
+    InvokeUpdating {
+        /// The function expression.
+        function: Box<Expr>,
+        /// The arguments.
+        args: Vec<Expr>,
+    },
+}
+
+/// Where `insert` puts its nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsertPosition {
+    /// `into`: among the target's children, at a place the processor
+    /// chooses (Urdr appends them, like `as last into`).
+    Into,
+    /// `as first into`
+    AsFirstInto,
+    /// `as last into`
+    AsLastInto,
+    /// `after`
+    After,
+    /// `before`
+    Before,
+}
+
+/// The revalidation mode of `declare revalidation` (XQuery Update
+/// Facility).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Revalidation {
+    /// `strict`
+    Strict,
+    /// `lax`
+    Lax,
+    /// `skip`
+    Skip,
 }

@@ -268,6 +268,7 @@ fn parse_template(text: &str, holes: Vec<(&str, Expr)>) -> Result<Expr> {
         language: urdr_xq_syntax::Language::XQuery,
         version: urdr_xq_syntax::Version::V3_1,
         xml11: false,
+        update: false,
     };
     let mut e = urdr_xq_syntax::parse_expr_in(text, 0..text.len(), options).map_err(|e| {
         err(

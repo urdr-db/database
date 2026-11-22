@@ -62,6 +62,7 @@ fn options() -> ParseOptions {
         language: Language::XPath,
         version: Version::V3_1,
         xml11: false,
+        update: false,
     }
 }
 
@@ -715,6 +716,46 @@ impl Resolver<'_> {
                     self.expr(n)?;
                 }
                 self.opt(body)
+            }
+            // XPath has no update syntax, and generated code never uses it;
+            // walked anyway, so that the walk stays complete.
+            ExprKind::Insert {
+                source: a,
+                target: b,
+                ..
+            }
+            | ExprKind::Replace {
+                target: a,
+                replacement: b,
+                ..
+            }
+            | ExprKind::Rename { target: a, name: b } => {
+                self.expr(a)?;
+                self.expr(b)
+            }
+            ExprKind::Delete { target, .. } => self.expr(target),
+            ExprKind::CopyModify {
+                bindings,
+                modify,
+                ret,
+            } => {
+                for (v, x) in bindings {
+                    self.var(v)?;
+                    self.expr(x)?;
+                }
+                self.expr(modify)?;
+                self.expr(ret)
+            }
+            ExprKind::TransformWith { base, modify } => {
+                self.expr(base)?;
+                self.opt(modify)
+            }
+            ExprKind::InvokeUpdating { function, args } => {
+                self.expr(function)?;
+                for a in args {
+                    self.expr(a)?;
+                }
+                Ok(())
             }
         }
     }
