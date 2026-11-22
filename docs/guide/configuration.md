@@ -31,6 +31,9 @@ the file's folder.
 | `--allow-folder DIR` | `[sandbox] folders` | none | A folder queries may read and write. Repeatable. |
 | `--allow-host PATTERN` | `[sandbox] hosts` | none | A host queries may connect to: `example.org`, `*.example.org`, optionally `:PORT`. Repeatable. |
 | `--allow-program PATH` | `[sandbox] programs` | none | A program queries may run. Repeatable. |
+| `--studio DIR` | `[studio] dir` | none (no Studio) | Serve Urðr Studio, the web app, under `/studio/` from this folder of a built Studio (`clients/studio/dist`, or the `urdr-studio-VERSION.zip` of a release). The files are read once, at start. The Docker image sets it. See [Using Studio](studio.md). |
+| `--allow-origin ORIGIN` | `[websocket] origins` | none | A web site, such as `https://studio.example.org`, whose pages may connect over WebSocket besides the server's own. Written `scheme://host[:port]` with nothing after it. Repeatable. See [Users, security and limits](security.md#which-web-pages-may-connect). |
+| `--log-file FILE` | `[log] file` | none (memory only) | Also append every login and request the server logs to this file, one JSON object per line. See [the request log](security.md#the-request-log). |
 
 Sizes are bytes, or a string ending in `KiB`, `MiB` or `GiB` (powers of
 1024). The sandbox settings and the query limits are explained in
@@ -55,6 +58,15 @@ cache = "1GiB"
 folders = ["/srv/urdr/import"]
 hosts = ["*.example.org"]
 programs = []
+
+[studio]
+dir = "/usr/share/urdr/studio"
+
+[websocket]
+origins = ["https://studio.example.org"]
+
+[log]
+file = "/var/log/urdr/requests.jsonl"
 ```
 
 ## `urdr init`
@@ -64,6 +76,7 @@ programs = []
 | `--data-dir DIR` | `urdr-data` | Directory to create. |
 | `--self-signed` | off | Also make a self-signed TLS certificate in `<data-dir>/tls/`. |
 | `--hostname NAME` | `localhost` | Name the self-signed certificate is valid for. Repeatable. |
+| `--exists-ok` | off | Do nothing, and succeed, if the data directory is already initialized. For scripts and containers that run `init` on every start. |
 
 ## Client commands (`urdr shell`, `urdr import`, `urdr compact`)
 
@@ -84,13 +97,16 @@ its own `declare option output:method "..."`, and uses `xml` for a query
 that does not say. A method you set with `--format` or `\format` wins
 over the query's own choice (decision `output-precedence`).
 `urdr import` takes `--compact` and `--no-compact`; see
-[Compaction](compaction.md).
+[Compaction](compaction.md). It also takes `--no-bulk`, which keeps each
+collection's value index up to date document by document even for an
+import of 16 MB or more; see
+[Indexes](indexes.md#bulk-imports-building-the-value-index-at-the-end).
 
 ## Environment variables
 
 | Variable | Used by | What it does |
 | --- | --- | --- |
-| `URDR_ADMIN_PASSWORD` | `urdr init` | The `admin` password (at least 8 characters). Unset: a random one is written to `security/initial-admin-password`. |
+| `URDR_ADMIN_PASSWORD` | `urdr init` | The `admin` password (at least 8 characters). Unset or empty: a random one is written to `security/initial-admin-password`. Empty counts as unset because a container often passes the variable on without a value. |
 | `URDR_PASSWORD` | shell, import, compact | Your password, so you are not asked for it. |
 | `URDR_NEW_PASSWORD` | shell `\create-user`, `\password` | The new password, for scripts, instead of asking twice. |
 | `URDR_HISTFILE` | shell | Where to keep command history. Default `~/.urdr_history`. |
@@ -106,6 +122,15 @@ These cannot be changed yet:
 | Time from connecting to logging in | 30 s |
 | Size of each result frame sent | 256 KiB, or the client's own limit if smaller |
 | Outgoing frames queued per connection | 32 |
+| Requests kept in the server's in-memory log | the newest 10,000 |
+| Length of a document or element name | about 950 bytes |
+| How deeply elements may nest | about 120 to 400 levels, depending on how many siblings each level has |
+
+The last two come from how storage cuts data into entries of about 1 KB
+(decision `entry-size-limit`): a name and a node's position label have
+to fit into one entry whole. Real documents stay far below them (TEI
+editions nest about 10 to 40 levels). A document over them is refused
+with `urdr:STOR0001` rather than stored damaged.
 
 A query has no time limit unless the client sets one (`Execute.timeout_ms`
 in the protocol, `\timeout MS` in the shell). Over it: `urdr:TIME0001`.
