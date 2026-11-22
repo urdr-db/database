@@ -111,6 +111,36 @@ The server logs every login attempt and every request of a Ratatoskr session, ov
 
 With `--log-file` or `[log] file`, the server also appends every entry to that file, one JSON object per line, as `ServerLogEntry` appears in the protocol's JSON mapping. A thread of its own writes it, so a slow disk does not slow requests. The file only grows, so rotate it by copying and then truncating it (logrotate's `copytruncate`); the server keeps appending at its end. If a write fails, the server says so once on standard error and goes on. Requests to the HTTP API are not logged yet.
 
+## Diagnostic log
+
+Apart from the request log, the server writes what it does itself to standard error: the address it listens on, the settings it started with, how long opening the databases took, connections it could not accept, a request log file it could not write, and why it stopped (decision `diagnostic-log`). `systemd` and `docker logs` collect it as they collect any program's output.
+
+By default each event is one line of text. `--log-format json` (or `format = "json"` under `[log]`) writes one JSON object per line instead, with `timestamp`, `level` and `message`, for collectors such as Loki or Elasticsearch. `--log-level` (or `level` under `[log]`) chooses the least severe events written: `error`, `warn`, `info` (the default), `debug` or `trace`. The line `urdr VERSION listening on ADDR` also goes to standard output.
+
+## Metrics
+
+The server counts, from its start (decision `server-metrics`):
+
+| Metric | What it counts |
+| --- | --- |
+| `urdr_build_info{version}` | Always 1; the running version |
+| `urdr_uptime_seconds` | Seconds since the server started |
+| `urdr_connections_open{transport}`, `urdr_connections_total{transport}` | Connections open now and accepted so far, after the TLS handshake; `transport` is `ratatoskr` or `http` (HTTP API, Studio and WebSocket) |
+| `urdr_requests_total{request,outcome}` | Ratatoskr requests and logins that ended, by request (`execute`, `store_document`, `login`, …) and outcome (`ok`, `error`, `cancelled`, `disconnected`) |
+| `urdr_request_duration_seconds{request}` | How long they took, as a histogram |
+| `urdr_http_requests_total{status}`, `urdr_http_request_duration_seconds` | HTTP API requests by status code, and how long they took |
+| `urdr_database_size_bytes{database}` | Bytes each database's folder takes on disk |
+
+To let Prometheus read them, start the server with `--metrics-listen 127.0.0.1:9187` (or `listen` under `[metrics]`). The server then answers `GET http://127.0.0.1:9187/metrics` in the Prometheus text format. That listener speaks plain HTTP and asks for no login, so it is off by default; give it an address only your monitoring can reach. The server warns at start if the address is not a loopback one. The page holds no query, document or user name, only database names.
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: urdr
+    static_configs:
+      - targets: ["127.0.0.1:9187"]
+```
+
 ## Configuration file
 
 `urdr serve` reads `urdr.toml` in the data directory if it exists, or the file named with `--config` (decision 72). Every setting in it has a command-line flag of the same meaning, and a flag given on the command line wins; a list given there, such as `--allow-folder`, replaces the file's list. Relative paths are relative to the file's folder. Unknown keys are refused, so a misspelled setting stops the server instead of being ignored. When a file is used, the server says which one on standard error.

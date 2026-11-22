@@ -1,0 +1,20 @@
+# The server counts requests and serves them to Prometheus on request
+
+Taken on 22 Nov 2026, for production readiness (work package PR-03).
+
+The server counts connections, Ratatoskr requests and logins by kind and
+outcome with their durations, HTTP API requests by status with their
+durations, and each database's size on disk. Studio shows these to
+administrators (a later change of the same package). With
+`--metrics-listen ADDR` (`[metrics] listen`) the server also answers
+`GET /metrics` on that address in the Prometheus text format, in plain
+HTTP and without a login. It is off by default, and the server warns at
+start when the address is not a loopback one.
+
+The page holds no query text, document or user name; it names databases
+as their folders are named in the data directory.
+
+Chosen over serving the page on the main port behind a login, which would
+need a new grant for the monitoring user and a certificate Prometheus
+trusts, and over showing metrics only in Studio, which gives no history
+or alerts. Martin asked for both Studio and an opt-in Prometheus page.

@@ -26,6 +26,8 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-threa
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "fmt", "json", "std"] }
 urdr-engine = { path = "../urdr-engine" }
 urdr-http-api = { path = "../urdr-http-api" }
 urdr-protocol = { path = "../urdr-protocol" }

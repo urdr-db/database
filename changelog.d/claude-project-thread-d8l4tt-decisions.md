@@ -1,0 +1,1 @@
+- `docs`: record Martin's decisions on update query conflicts, failed transaction steps, wire transaction scope, the HTTP transaction header and client transaction objects (U-D6 to U-D10).
