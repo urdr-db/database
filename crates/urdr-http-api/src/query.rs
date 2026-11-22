@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
@@ -16,6 +16,10 @@ use crate::auth::Caller;
 use crate::error::ApiError;
 use crate::format::{Format, escape};
 use crate::{Api, WholeBody, answer, blocking};
+
+/// The response header that says how many stored documents a query
+/// created, changed, renamed or deleted (U-06).
+pub const DOCUMENTS_CHANGED: &str = "urdr-documents-changed";
 
 /// Namespace of the elements wrapping XML query results.
 pub const RESULTS_NAMESPACE: &str = "urn:urdr:results";
@@ -118,14 +122,23 @@ pub(crate) async fn run(
         }),
         ..QueryRequest::default()
     };
+    let step = api.txns.step(&caller.user, &headers, None)?;
     let session = api.engine.session(&caller.user);
-    let items = blocking(move || {
-        session
-            .execute(&request, &CancelToken::new())?
-            .collect::<Result<Vec<_>, _>>()
+    let (items, changed) = blocking(move || {
+        let cancel = CancelToken::new();
+        let executed = match step {
+            Some((id, open)) => open.run(&id, |txn| txn.execute(&request, &cancel))?,
+            None => session.execute_update(&request, &cancel)?,
+        };
+        let items = executed.items.collect::<Result<Vec<_>, _>>()?;
+        Ok((items, executed.documents_changed))
     })
     .await?;
-    Ok(answer(format, json(&items), xml(&items)))
+    let mut response = answer(format, json(&items), xml(&items));
+    response
+        .headers_mut()
+        .insert(DOCUMENTS_CHANGED, HeaderValue::from(changed));
+    Ok(response)
 }
 
 /// Urdr's JSON parameters for the request. The XML format unpacks nodes
