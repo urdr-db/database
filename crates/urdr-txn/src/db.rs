@@ -42,6 +42,11 @@ const CLOCK_START: u64 = 16;
 /// every snapshot (the first sees timestamp 15).
 pub(crate) const SETTLED_TS: u64 = 2;
 
+/// How many segments of log may wait in memory, not yet durable, before
+/// a transaction's next write makes them durable (see
+/// [`Database::bound_log`]).
+pub(crate) const LOG_SEGMENTS_IN_MEMORY: u64 = 2;
+
 const META_CLOCK: &[u8] = b"c";
 const META_ROOT_PREFIX: u8 = b'r';
 const META_STATUS_PREFIX: u8 = b's';
@@ -270,6 +275,25 @@ impl<F: Fs + Clone> Database<F> {
         &self.inner.trees
     }
 
+    /// Makes the log durable once more than [`LOG_SEGMENTS_IN_MEMORY`]
+    /// segments of it wait in memory (32 MiB with the default segment
+    /// size). The log keeps what is not yet durable in memory, and only a
+    /// commit or the cache writing back a changed page made it durable: a
+    /// transaction that writes a lot, such as one building a full-text
+    /// index over a large collection, kept nearly all of its log there
+    /// until it committed. Writing it out early is safe: recovery rolls
+    /// back the changes of a transaction that never committed, as it does
+    /// when a page it changed was written back.
+    pub(crate) async fn bound_log(&self) -> Result<()> {
+        let trees = &self.inner.trees;
+        let wal = trees.wal();
+        let waiting = wal.end_lsn().0.saturating_sub(wal.durable_lsn().0);
+        if waiting >= LOG_SEGMENTS_IN_MEMORY * wal.config().segment_size {
+            trees.flush_log().await?;
+        }
+        Ok(())
+    }
+
     /// Collects garbage (see [`collect_garbage`](Self::collect_garbage)),
     /// then writes every changed page, logs a checkpoint and drops the log
     /// before it, so the next recovery starts here.
@@ -447,6 +471,7 @@ impl<F: Fs + Clone> Database<F> {
                 .encode();
                 tree.put(trees, &rec.key, &restored).await?;
             }
+            self.bound_log().await?;
         }
         self.set_outcome(txn, STATUS_ABORTED).await?;
         Ok(())

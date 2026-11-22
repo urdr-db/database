@@ -92,6 +92,11 @@ one flush is running, other callers wait for it and then check whether
 their records are now durable; if not, one of them starts the next flush.
 So fifty transactions committing together cost about two syncs, not fifty.
 
+The buffer holds every record appended since the last flush, and the log
+sets no bound on it. `urdr-txn` flushes it after a write once more than
+two segments wait, so a large transaction keeps little of its log in
+memory (see `mvcc.md`).
+
 The last block of the log is usually only partly filled. Each flush writes
 that whole block again with the new records added; the bytes already in
 it are identical, so a torn write of that block cannot damage a record

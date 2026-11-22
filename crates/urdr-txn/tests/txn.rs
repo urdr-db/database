@@ -215,6 +215,69 @@ fn reopen_keeps_commits_and_rolls_back_the_rest() {
     });
 }
 
+/// Log of a transaction's records waiting in memory, not yet durable.
+fn log_waiting(db: &Database<SimFs>) -> u64 {
+    let wal = db.trees().wal();
+    wal.end_lsn().0 - wal.durable_lsn().0
+}
+
+#[test]
+fn a_large_transaction_keeps_little_of_its_log_in_memory() {
+    let sim = Sim::new(6);
+    let fs = sim.fs();
+    let segment = config(64).wal.segment_size;
+    run(&sim, async {
+        // A cache large enough that no changed page is written back
+        // before the commit: only the log's own bound flushes it.
+        let db = Database::create(&fs, Path::new(DIR), ID, config(4096))
+            .await
+            .unwrap();
+        let t = VTree::named(&db, "t").await.unwrap();
+        let mut most = 0;
+        let w = db.begin().await.unwrap();
+        for i in 0..6000u32 {
+            t.put(&w, &i.to_be_bytes(), &[1; 900]).await.unwrap();
+            most = most.max(log_waiting(&db));
+        }
+        // Several segments of log were written, but at most two of them
+        // waited in memory at any time.
+        assert!(db.trees().wal().end_lsn().0 > 4 * segment);
+        assert!(most < 2 * segment, "{most} bytes of log waited");
+        w.commit().await.unwrap();
+        // Uncommitted, with most of its log durable.
+        let w = db.begin().await.unwrap();
+        for i in 0..6000u32 {
+            t.put(&w, &i.to_be_bytes(), &[2; 900]).await.unwrap();
+        }
+        t.put(&w, b"zzz", b"uncommitted").await.unwrap();
+        std::mem::forget(w);
+    });
+    sim.crash();
+    run(&sim, async {
+        let db = Database::open(&fs, Path::new(DIR), config(4096))
+            .await
+            .unwrap();
+        let t = VTree::named(&db, "t").await.unwrap();
+        let all = t.range(&db, &db.snapshot(), b"", None).await.unwrap();
+        assert_eq!(all.len(), 6000);
+        assert!(all.iter().all(|(_, v)| v == &vec![1; 900]));
+        // Rolling back that much keeps little log in memory too.
+        let w = db.begin().await.unwrap();
+        for i in 0..6000u32 {
+            t.put(&w, &i.to_be_bytes(), &[3; 900]).await.unwrap();
+        }
+        w.abort().await.unwrap();
+        // At most two segments, and the record that marks it aborted.
+        let waiting = log_waiting(&db);
+        assert!(
+            waiting < 2 * segment + 4096,
+            "{waiting} bytes of log waited"
+        );
+        let all = t.range(&db, &db.snapshot(), b"", None).await.unwrap();
+        assert!(all.iter().all(|(_, v)| v == &vec![1; 900]));
+    });
+}
+
 /// Crash suite: a worker commits transactions; a crash at a random moment
 /// drops, tears and reorders unsynced writes. After recovery the database
 /// must hold every acknowledged commit and nothing of any transaction that
