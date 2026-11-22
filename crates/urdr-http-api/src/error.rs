@@ -59,6 +59,8 @@ impl From<EngineError> for ApiError {
                 "RES0001" => StatusCode::NOT_FOUND,
                 "RES0002" => StatusCode::CONFLICT,
                 "RES0004" => StatusCode::PRECONDITION_FAILED,
+                "TXN0001" => StatusCode::CONFLICT,
+                "TXN0003" => StatusCode::NOT_FOUND,
                 "PERM0001" => StatusCode::FORBIDDEN,
                 "NIMP0001" => StatusCode::NOT_IMPLEMENTED,
                 "STOR0001" => StatusCode::INTERNAL_SERVER_ERROR,

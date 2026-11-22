@@ -46,6 +46,9 @@ curl --cacert $CA -H "Authorization: Bearer $TOKEN" https://localhost:7878/v1/da
 | `POST /v1/query` | Run a query | `200` |
 | `POST /v1/transform` | Run an XSLT stylesheet | `200` |
 | `POST /v1/validate` | Check a document against XML Schema | `200` |
+| `POST /v1/databases/{database}/transactions` | Begin a transaction | `201`, JSON |
+| `POST /v1/transactions/{id}/commit` | Commit it | `204` |
+| `DELETE /v1/transactions/{id}` | Roll it back | `204` |
 
 `{path}` may contain `/`: `haller/1750` is a collection, `haller/1750/12.xml` a document in it.
 
@@ -119,6 +122,28 @@ The answer depends on `Accept`:
 
 The whole result is computed before the answer starts, under the server's memory and result-size limits (`docs/server.md`, "Limits").
 
+## Transactions
+
+Each request is a transaction of its own, unless it names an open one (work package U-06; the wire protocol's §4e works the same way). `POST /v1/databases/{database}/transactions` begins one and answers `201` with its id, `{"id": "kq3…"}`. Requests that send the id as `Urdr-Transaction` are its steps: `GET`, `PUT` and `DELETE` on documents of that database, and `POST /v1/query`. They see the transaction's earlier steps, and nobody else sees them until `POST /v1/transactions/{id}/commit`, which saves everything at once and answers `204`. `DELETE /v1/transactions/{id}` throws everything away, and answers `204` also when there is nothing left to roll back.
+
+```sh
+T=$(curl -s -X POST https://localhost:7878/v1/databases/dict/transactions -u admin | jq -r .id)
+curl -X PUT -H "Urdr-Transaction: $T" -H 'Content-Type: application/xml' --data-binary @1.xml \
+  https://localhost:7878/v1/databases/dict/documents/haller/1.xml -u admin
+curl -X POST -H "Urdr-Transaction: $T" -H 'Content-Type: application/json' \
+  -d '{"query": "delete node doc(\"dict/haller/2.xml\")//sense[2]"}' https://localhost:7878/v1/query -u admin
+curl -X POST https://localhost:7878/v1/transactions/$T/commit -u admin                  # 204
+```
+
+- **Whose.** Only the user who began a transaction can use it. To anyone else its id answers `404` with `urdr:TXN0003`, as an ended one does. A user may hold 16 open at once; one more is refused with `429` and `urdr:HTTP0010`.
+- **How long.** HTTP has no connection to end with, so a transaction stays open until it is committed or rolled back, or until no step used it for the server's transaction timeout (five minutes by default). Then it is rolled back, and its id answers `404`.
+- **Conflicts.** When two transactions change the same document, the second to write it gets `409` with `urdr:TXN0001`, and its transaction is rolled back; begin again and retry. A step that fails before it changed anything (a missing document, a query error) leaves the transaction open.
+- **One database.** A document step on another database answers `400` with `urdr:TXN0002`; so does an update query that would change one. Queries may read other databases as they are now.
+- **Steps take turns.** Steps of one transaction run one at a time.
+- Binary resources cannot be stored in a transaction yet (`501`).
+
+Every query answer carries `Urdr-Documents-Changed`: how many stored documents an update query created, changed, renamed or deleted, `0` for others.
+
 ## Stylesheets
 
 `POST /v1/transform` runs an XSLT stylesheet (decision `transform-request`; guide page [Running XSLT stylesheets](guide/xslt.md)). Like a query, it takes a JSON body sent with `Content-Type: application/json`:
@@ -166,18 +191,18 @@ Errors answer with a status and a JSON body: `{"code": "urdr:RES0001", "message"
 
 | Status | Codes |
 | --- | --- |
-| `400` | query errors (`err:…`), `urdr:RES0003` (bad name), `urdr:DOC0001` (not well-formed), `urdr:HTTP0001` (bad request) |
+| `400` | query errors (`err:…`), `urdr:RES0003` (bad name), `urdr:DOC0001` (not well-formed), `urdr:HTTP0001` (bad request), `urdr:TXN0002` (another database), `urdr:UPD0001` |
 | `401` | `urdr:AUTH0001`: no or wrong login |
 | `403` | `urdr:PERM0001`, `urdr:HTTP0005` (a cross-site request) |
-| `404` | `urdr:RES0001`, `urdr:HTTP0003` (no such route) |
+| `404` | `urdr:RES0001`, `urdr:HTTP0003` (no such route), `urdr:TXN0003` (no such open transaction) |
 | `406` | `urdr:HTTP0002`: neither JSON nor XML is acceptable |
 | `408` | `urdr:HTTP0008`: the request body stopped arriving |
-| `409` | `urdr:RES0002` |
+| `409` | `urdr:RES0002`, `urdr:TXN0001` (another transaction changed the document first; retry) |
 | `412` | `urdr:RES0004`: the document changed since the version in `If-Match` was read, or an `If-Match: *` or `If-None-Match: *` did not hold |
 | `413` | `urdr:HTTP0009`: the request body is larger than the server accepts |
 | `415` | `urdr:HTTP0004`: a query or transformation not sent as `application/json` |
 | `422` | `urdr:LIMT0001`, `urdr:LIMT0002`: the query hit a server limit |
-| `429` | `urdr:HTTP0006` (too many failed logins from this address), `urdr:HTTP0007` (too many logins at once), with `Retry-After` |
+| `429` | `urdr:HTTP0006` (too many failed logins from this address), `urdr:HTTP0007` (too many logins at once), with `Retry-After`; `urdr:HTTP0010` (too many open transactions) |
 | `500` | `urdr:STOR0001` |
 | `501` | `urdr:NIMP0001` |
 | `504` | `urdr:TIME0001`: the query ran out of time |

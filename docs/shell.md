@@ -55,6 +55,7 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\store DB PATH FILE [VERSION]` | store a file as a document, replacing one that exists; with VERSION, as `\ls` shows it, only if the document is still at that version (decision `conditional-store`) |
 | `\get DB PATH [FILE]` | print a document, or save it to FILE |
 | `\delete DB PATH [VERSION]` | delete a document; with VERSION, only if it is still at that version |
+| `\begin DB`, `\commit`, `\rollback` | open a transaction on DB, then save or throw away everything it did. While it is open, queries (update queries too), `\store`, `\get` and `\delete` on DB run in it and see each other's changes, and the prompt shows `[txn DB]`. A write conflict (`urdr:TXN0001`) ends it. Ending the shell rolls an open transaction back (protocol 1.2, spec/protocol §4e) |
 | `\import SOURCE DB COLLECTION` | import a file or a folder tree (see below) |
 | `\validate DB PATH [SCHEMA]` | check a stored document against XML Schema: the SCHEMA given (`/db/path` or relative to PATH), or the one its location hints name. Prints `valid`, `invalid` with one line per problem (path, message, constraint), or `not checked` with the reason, then the schemas read (decision `validate-request`, guide page [Checking documents against a schema](guide/validation.md)) |
 | `\validate-file FILE DB PATH [SCHEMA]` | the same for a local file, checked as if stored at PATH; nothing is stored |

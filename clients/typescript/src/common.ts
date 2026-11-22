@@ -38,6 +38,7 @@ export {
   type TransformDocument,
   type TransformOptions,
   type TransformResult,
+  Transaction,
   type Transport,
   type UserInfo,
   type ValidationIssue,
