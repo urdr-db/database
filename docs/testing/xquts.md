@@ -10,7 +10,11 @@ scripts/fetch-xquts.sh
 
 This downloads the suite at the commit pinned in `crates/urdr-qt3-runner/xquts-commit.txt` into `testdata/xquts/` (ignored by git) and writes the commit to `testdata/xquts/.urdr-commit`. Only the catalog, the XQuery queries, the expected results and the source documents are checked out, about 8 MB. Running it again is a no-op until the pin changes. Set `URDR_XQUTS_DIR` to keep the suite elsewhere; the tests read the same variable.
 
-`scripts/fetch-testdata.sh` does not fetch it yet, so CI does not run the tests that need it (adding it changes CI and needs the maintainer's review).
+`scripts/fetch-testdata.sh` fetches it along with the other suites, and the CI test job caches it by the pinned commit. In CI (`URDR_REQUIRE_TESTDATA=1`) a missing suite fails the tests instead of skipping them.
+
+## In CI
+
+`crates/urdr-qt3-runner/tests/xquts.rs` checks on every pull request that the whole catalog loads with the pinned counts, that the stub covers every test case without a harness error, and that the engine passes at least 85% of the applicable tests (U-02's target) with no harness error. The engine run takes about a second.
 
 Pinned now: `00ab16bf152d0c9a6e6e531ce297a51b0a84a58b`. Its catalog (XQUTS 1.0.1) has 815 test cases in 49 groups that hold test cases.
 
