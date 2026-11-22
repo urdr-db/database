@@ -40,6 +40,15 @@ export class UrdrError extends Error {
   get isVersionConflict(): boolean {
     return this.code === "urdr:RES0004";
   }
+
+  /**
+   * True for `urdr:TXN0001`: another transaction changed the same document
+   * first. Nothing of this request was saved, and a transaction it was a
+   * step of was rolled back; running it again is safe.
+   */
+  get isWriteConflict(): boolean {
+    return this.code === "urdr:TXN0001";
+  }
 }
 
 /** The connection is closed or failed; pending requests end with this. */

@@ -49,6 +49,7 @@ struct Answer {
     content_type: String,
     retry_after: Option<String>,
     etag: Option<String>,
+    documents_changed: Option<String>,
     body: Vec<u8>,
 }
 
@@ -112,6 +113,10 @@ async fn call_from(
         .headers()
         .get(header::ETAG)
         .map(|v| v.to_str().unwrap().to_owned());
+    let documents_changed = response
+        .headers()
+        .get("urdr-documents-changed")
+        .map(|v| v.to_str().unwrap().to_owned());
     let body = response
         .into_body()
         .collect()
@@ -124,6 +129,7 @@ async fn call_from(
         content_type,
         retry_after,
         etag,
+        documents_changed,
         body,
     }
 }
@@ -882,4 +888,215 @@ async fn documents_are_checked_against_their_schema() {
         check(serde_json::json!({"database": "dict", "path": "c/new.xml", "text": "<list>"})).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.json()["code"], "urdr:DOC0001");
+}
+
+/// Database `dict` with collection `c` holding `c/a.xml` = `<a/>`.
+async fn dict(s: &Setup) {
+    let a = admin();
+    call(s, "PUT", "/v1/databases/dict", &a, &[], vec![]).await;
+    call(
+        s,
+        "PUT",
+        "/v1/databases/dict/collections/c",
+        &a,
+        &[],
+        vec![],
+    )
+    .await;
+    let ct = (header::CONTENT_TYPE.as_str(), "application/xml");
+    let stored = call(s, "PUT", &doc_uri("a.xml"), &a, &[ct], b"<a/>".to_vec()).await;
+    assert_eq!(stored.status, StatusCode::NO_CONTENT);
+}
+
+fn doc_uri(name: &str) -> String {
+    format!("/v1/databases/dict/documents/c/{name}")
+}
+
+/// Begins a transaction on `database` as `auth`; returns its id.
+async fn begin(s: &Setup, auth: &str, database: &str) -> String {
+    let uri = format!("/v1/databases/{database}/transactions");
+    let begun = call(s, "POST", &uri, auth, &[], vec![]).await;
+    assert_eq!(begun.status, StatusCode::CREATED, "{}", begun.text());
+    begun.json()["id"].as_str().unwrap().to_owned()
+}
+
+/// A request as admin, in transaction `txn` unless it is empty.
+async fn step(s: &Setup, method: &str, uri: &str, txn: &str, body: &[u8]) -> Answer {
+    let mut headers = vec![];
+    if !txn.is_empty() {
+        headers.push(("urdr-transaction", txn));
+    }
+    if method == "PUT" {
+        headers.push((header::CONTENT_TYPE.as_str(), "application/xml"));
+    }
+    if uri == "/v1/query" {
+        headers.push((header::CONTENT_TYPE.as_str(), "application/json"));
+    }
+    call(s, method, uri, &admin(), &headers, body.to_vec()).await
+}
+
+fn query_body(query: &str) -> Vec<u8> {
+    serde_json::json!({ "query": query })
+        .to_string()
+        .into_bytes()
+}
+
+#[tokio::test]
+async fn transactions_group_requests_until_they_commit() {
+    let s = setup();
+    dict(&s).await;
+    let t = begin(&s, &admin(), "dict").await;
+    let stored = step(&s, "PUT", &doc_uri("b.xml"), &t, b"<b/>").await;
+    assert_eq!(stored.status, StatusCode::NO_CONTENT, "{}", stored.text());
+    let edit = query_body("insert node <x/> into doc('dict/c/a.xml')/a");
+    let edited = step(&s, "POST", "/v1/query", &t, &edit).await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.text());
+    assert_eq!(edited.documents_changed.as_deref(), Some("1"));
+    // The transaction sees its steps; others do not.
+    assert_eq!(
+        step(&s, "GET", &doc_uri("b.xml"), &t, b"").await.text(),
+        "<b/>"
+    );
+    let outside = step(&s, "GET", &doc_uri("b.xml"), "", b"").await;
+    assert_eq!(outside.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        step(&s, "GET", &doc_uri("a.xml"), "", b"").await.text(),
+        "<a/>"
+    );
+    let commit = format!("/v1/transactions/{t}/commit");
+    let committed = call(&s, "POST", &commit, &admin(), &[], vec![]).await;
+    assert_eq!(
+        committed.status,
+        StatusCode::NO_CONTENT,
+        "{}",
+        committed.text()
+    );
+    assert_eq!(
+        step(&s, "GET", &doc_uri("a.xml"), "", b"").await.text(),
+        "<a><x/></a>"
+    );
+    assert_eq!(
+        step(&s, "GET", &doc_uri("b.xml"), "", b"").await.text(),
+        "<b/>"
+    );
+    // It is over.
+    let again = call(&s, "POST", &commit, &admin(), &[], vec![]).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND);
+    assert_eq!(again.json()["code"], "urdr:TXN0003");
+    let late = step(&s, "GET", &doc_uri("a.xml"), &t, b"").await;
+    assert_eq!(late.status, StatusCode::NOT_FOUND);
+    assert_eq!(late.json()["code"], "urdr:TXN0003");
+    // Queries outside transactions report their changes too.
+    let read = step(&s, "POST", "/v1/query", "", &query_body("1")).await;
+    assert_eq!(read.documents_changed.as_deref(), Some("0"));
+    let put = query_body("fn:put(<p/>, 'dict/c/p.xml'), urdr:delete-document('dict/c/b.xml')");
+    let saved = step(&s, "POST", "/v1/query", "", &put).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text());
+    assert_eq!(saved.documents_changed.as_deref(), Some("2"));
+    assert_eq!(
+        step(&s, "GET", &doc_uri("p.xml"), "", b"").await.text(),
+        "<p/>"
+    );
+}
+
+#[tokio::test]
+async fn rollback_throws_every_step_away() {
+    let s = setup();
+    dict(&s).await;
+    let t = begin(&s, &admin(), "dict").await;
+    let deleted = step(&s, "DELETE", &doc_uri("a.xml"), &t, b"").await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    let rollback = format!("/v1/transactions/{t}");
+    for _ in 0..2 {
+        let answer = call(&s, "DELETE", &rollback, &admin(), &[], vec![]).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(
+        step(&s, "GET", &doc_uri("a.xml"), "", b"").await.text(),
+        "<a/>"
+    );
+}
+
+#[tokio::test]
+async fn the_second_writer_gets_a_conflict() {
+    let s = setup();
+    dict(&s).await;
+    let first = begin(&s, &admin(), "dict").await;
+    let second = begin(&s, &admin(), "dict").await;
+    let mine = step(&s, "PUT", &doc_uri("a.xml"), &first, b"<one/>").await;
+    assert_eq!(mine.status, StatusCode::NO_CONTENT);
+    let theirs = step(&s, "PUT", &doc_uri("a.xml"), &second, b"<two/>").await;
+    assert_eq!(theirs.status, StatusCode::CONFLICT);
+    assert_eq!(theirs.json()["code"], "urdr:TXN0001");
+    // The conflict rolled the second transaction back.
+    let after = step(&s, "GET", &doc_uri("a.xml"), &second, b"").await;
+    assert_eq!(after.json()["code"], "urdr:TXN0003");
+    let commit = format!("/v1/transactions/{first}/commit");
+    let committed = call(&s, "POST", &commit, &admin(), &[], vec![]).await;
+    assert_eq!(committed.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        step(&s, "GET", &doc_uri("a.xml"), "", b"").await.text(),
+        "<one/>"
+    );
+}
+
+#[tokio::test]
+async fn a_transaction_belongs_to_its_user_and_database() {
+    let s = setup();
+    dict(&s).await;
+    call(&s, "PUT", "/v1/databases/other", &admin(), &[], vec![]).await;
+    let missing = call(
+        &s,
+        "POST",
+        "/v1/databases/nope/transactions",
+        &admin(),
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.json()["code"], "urdr:RES0001");
+    let t = begin(&s, &admin(), "dict").await;
+    let elsewhere = step(
+        &s,
+        "PUT",
+        "/v1/databases/other/documents/x.xml",
+        &t,
+        b"<x/>",
+    )
+    .await;
+    assert_eq!(elsewhere.status, StatusCode::BAD_REQUEST);
+    assert_eq!(elsewhere.json()["code"], "urdr:TXN0002");
+    // Another user cannot use it, nor commit or roll it back.
+    let reader = basic("reader", PASSWORD);
+    let headers = [("urdr-transaction", t.as_str())];
+    let used = call(&s, "GET", &doc_uri("a.xml"), &reader, &headers, vec![]).await;
+    assert_eq!(used.status, StatusCode::NOT_FOUND);
+    assert_eq!(used.json()["code"], "urdr:TXN0003");
+    let commit = format!("/v1/transactions/{t}/commit");
+    let theirs = call(&s, "POST", &commit, &reader, &[], vec![]).await;
+    assert_eq!(theirs.status, StatusCode::NOT_FOUND);
+    let rollback = format!("/v1/transactions/{t}");
+    let theirs = call(&s, "DELETE", &rollback, &reader, &[], vec![]).await;
+    assert_eq!(theirs.status, StatusCode::NO_CONTENT);
+    // Still open for its owner.
+    let stored = step(&s, "PUT", &doc_uri("b.xml"), &t, b"<b/>").await;
+    assert_eq!(stored.status, StatusCode::NO_CONTENT);
+    let committed = call(&s, "POST", &commit, &admin(), &[], vec![]).await;
+    assert_eq!(committed.status, StatusCode::NO_CONTENT);
+    // A user holds at most 16 at once.
+    for _ in 0..urdr_http_api::txn::MAX_TRANSACTIONS_PER_USER {
+        begin(&s, &admin(), "dict").await;
+    }
+    let one_more = call(
+        &s,
+        "POST",
+        "/v1/databases/dict/transactions",
+        &admin(),
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(one_more.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(one_more.json()["code"], "urdr:HTTP0010");
 }

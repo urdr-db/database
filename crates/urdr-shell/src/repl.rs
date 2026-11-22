@@ -161,10 +161,14 @@ pub(crate) fn run(shell: &mut Shell) -> i32 {
     );
     let mut stdout = std::io::stdout();
     loop {
-        let prompt = match &shell.settings.context {
+        let mut prompt = match &shell.settings.context {
             Some((db, path)) => format!("urdr {db}/{path}> "),
             None => "urdr> ".to_owned(),
         };
+        if let Some((_, db)) = &shell.settings.txn {
+            // Like psql's `*`: a transaction is open on this database.
+            prompt.insert_str(prompt.len() - 2, &format!(" [txn {db}]"));
+        }
         match editor.readline(&prompt) {
             Ok(line) => {
                 if line.trim().is_empty() {

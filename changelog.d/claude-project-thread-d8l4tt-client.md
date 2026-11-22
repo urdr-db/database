@@ -1,0 +1,2 @@
+- `urdr-client`: `Client::begin` opens a `Transaction` (protocol 1.2). Its queries, stores, retrievals and deletes see each other's changes until `commit` saves them all at once or `rollback` throws them away. `QueryResult::documents_changed` says what an update query changed (U-06).
+- `urdr-shell`: `\begin DB`, `\commit` and `\rollback`. While a transaction is open, queries, `\store`, `\get` and `\delete` run in it, and the prompt shows `[txn DB]`. Update queries print how many documents they changed (U-06).

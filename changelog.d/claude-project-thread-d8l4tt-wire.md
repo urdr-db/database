@@ -1,0 +1,2 @@
+- `urdr-server`: speaks protocol 1.2. Clients open a transaction with `Begin`, send queries (update queries too), stores, retrievals and deletes as its steps, and end it with `Commit` or `Rollback`. Steps run in the order they arrive. A transaction belongs to its connection and is rolled back when the connection closes. `ResultEnd` reports how many documents a query changed, and `Welcome` lists `XQUF30` (U-06).
+- `urdr-engine`: `Transaction::delete_document_if` deletes only a document still at the expected version (U-06).

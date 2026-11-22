@@ -1,0 +1,1 @@
+- TypeScript client: speaks protocol 1.2. `begin(database)` gives a `Transaction` with `query`, `queryJson`, `storeDocument`, `retrieveDocument` and `deleteDocument` steps, which `commit()` saves together and `rollback()` throws away. `UrdrError.isWriteConflict` marks `urdr:TXN0001`, and `QueryResult.documentsChanged` says what an update query changed (U-06).

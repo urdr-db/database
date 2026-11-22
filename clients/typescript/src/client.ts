@@ -10,6 +10,7 @@ import {
   MESSAGE_SCHEMAS,
   PROTOCOL_VERSION,
   CONDITIONAL_STORE_MINOR,
+  TRANSACTIONS_MINOR,
   TRANSFORM_MINOR,
   VALIDATE_MINOR,
   ProtocolError,
@@ -189,6 +190,11 @@ export interface QueryResult {
   itemCount: number;
   /** Server execution time in microseconds. */
   elapsedMicros: number;
+  /**
+   * How many stored documents an update query created, changed, renamed
+   * or deleted; 0 for other queries and from servers before protocol 1.2.
+   */
+  documentsChanged: number;
 }
 
 /**
@@ -822,6 +828,15 @@ export class Client {
     path: string,
     options: { expectedVersion?: string } = {},
   ): Promise<void> {
+    return this.deleteIn(database, path, options, 0n);
+  }
+
+  private deleteIn(
+    database: string,
+    path: string,
+    options: { expectedVersion?: string },
+    transaction: bigint,
+  ): Promise<void> {
     try {
       this.checkConditional(options.expectedVersion);
     } catch (e) {
@@ -831,6 +846,7 @@ export class Client {
       database,
       path,
       expectedVersion: options.expectedVersion ?? "",
+      transaction,
     });
   }
 
@@ -868,6 +884,16 @@ export class Client {
     content: string | Uint8Array,
     options: { mode?: StoreMode; expectedVersion?: string } = {},
   ): Promise<string> {
+    return this.storeIn(database, path, content, options, 0n);
+  }
+
+  private storeIn(
+    database: string,
+    path: string,
+    content: string | Uint8Array,
+    options: { mode?: StoreMode; expectedVersion?: string },
+    transaction: bigint,
+  ): Promise<string> {
     try {
       this.checkConditional(options.expectedVersion);
     } catch (e) {
@@ -885,6 +911,7 @@ export class Client {
           data: data.subarray(0, piece),
           continued: data.length > piece,
           expectedVersion: options.expectedVersion ?? "",
+          transaction,
         },
         {
           onFrame: (f) => {
@@ -996,11 +1023,19 @@ export class Client {
     database: string,
     path: string,
   ): Promise<{ data: Uint8Array; version: string }> {
+    return this.retrieveIn(database, path, 0n);
+  }
+
+  private retrieveIn(
+    database: string,
+    path: string,
+    transaction: bigint,
+  ): Promise<{ data: Uint8Array; version: string }> {
     return new Promise((resolve, reject) => {
       const pieces: Uint8Array[] = [];
       this.request(
         v1.FrameType.RETRIEVE_DOCUMENT,
-        { database, path },
+        { database, path, transaction },
         {
           onFrame: (f) => {
             if (f.type === v1.FrameType.DOCUMENT_DATA) {
@@ -1251,6 +1286,56 @@ export class Client {
     });
   }
 
+  /**
+   * Begins a transaction on `database` (protocol 1.2): its steps see each
+   * other's changes, and nobody else sees them until
+   * {@link Transaction.commit} saves them all at once. It belongs to this
+   * connection: closing the connection rolls it back. Rejects with
+   * `urdr:RES0001` if the database does not exist.
+   */
+  begin(database: string): Promise<Transaction> {
+    const v = this.welcome?.version;
+    if (v && v.major === 1 && v.minor < TRANSACTIONS_MINOR) {
+      return Promise.reject(
+        new Error(`the server speaks protocol ${v.major}.${v.minor}, which has no transactions; they need 1.${TRANSACTIONS_MINOR}`),
+      );
+    }
+    return new Promise((resolve, reject) => {
+      this.request(
+        v1.FrameType.BEGIN,
+        { database },
+        {
+          onFrame: (f) => {
+            if (f.type === v1.FrameType.TRANSACTION_BEGUN) {
+              resolve(this.transaction((f.message as v1.TransactionBegun).transaction, database));
+              return true;
+            }
+            return false;
+          },
+          onError: reject,
+        },
+      );
+    });
+  }
+
+  /**
+   * The open transaction `id` on `database` that this connection began, as
+   * {@link Transaction.id} gave it. A wrong id makes every step reject
+   * with `urdr:TXN0003`.
+   */
+  transaction(id: bigint, database: string): Transaction {
+    return new Transaction(this, id, database, {
+      query: (q, o) => this.queryIn(q, o, id),
+      store: (p, c, o) => this.storeIn(database, p, c, o, id),
+      retrieve: (p) => this.retrieveIn(database, p, id),
+      remove: (p, o) => this.deleteIn(database, p, o, id),
+      end: (commit) =>
+        commit
+          ? this.resource(v1.FrameType.COMMIT, { transaction: id })
+          : this.resource(v1.FrameType.ROLLBACK, { transaction: id }),
+    });
+  }
+
   /** Fetches a document and decodes it as UTF-8. */
   async retrieveDocumentText(database: string, path: string): Promise<string> {
     return utf8.decode(await this.retrieveDocument(database, path));
@@ -1267,8 +1352,12 @@ export class Client {
 
   /** Runs a query and collects all result items. */
   async query(query: string, options: QueryOptions = {}): Promise<QueryResult> {
+    return this.queryIn(query, options, 0n);
+  }
+
+  private async queryIn(query: string, options: QueryOptions, transaction: bigint): Promise<QueryResult> {
     const items: ResultItem[] = [];
-    const end = await this.run(query, options, (item) => items.push(item));
+    const end = await this.run(query, options, (item) => items.push(item), false, transaction);
     return { items, ...end };
   }
 
@@ -1328,7 +1417,8 @@ export class Client {
     options: QueryOptions,
     onItem: (item: ResultItem) => void,
     explain = false,
-  ): Promise<{ itemCount: number; elapsedMicros: number }> {
+    transaction = 0n,
+  ): Promise<{ itemCount: number; elapsedMicros: number; documentsChanged: number }> {
     return new Promise((resolve, reject) => {
       if (options.signal?.aborted) return reject(options.signal.reason);
       let pending: { kind: number; typeName: string; parts: Uint8Array[] } | undefined;
@@ -1336,7 +1426,7 @@ export class Client {
       const cleanup = () => {
         if (onAbort) options.signal?.removeEventListener("abort", onAbort);
       };
-      const id = this.request(v1.FrameType.EXECUTE, { ...executeInit(query, options), explain }, {
+      const id = this.request(v1.FrameType.EXECUTE, { ...executeInit(query, options), explain, transaction }, {
         onFrame: (f) => {
           if (f.type === v1.FrameType.RESULT_CHUNK) {
             for (const piece of (f.message as v1.ResultChunk).items) {
@@ -1352,7 +1442,11 @@ export class Client {
           if (f.type === v1.FrameType.RESULT_END) {
             cleanup();
             const end = f.message as v1.ResultEnd;
-            resolve({ itemCount: Number(end.itemCount), elapsedMicros: Number(end.elapsedMicros) });
+            resolve({
+              itemCount: Number(end.itemCount),
+              elapsedMicros: Number(end.elapsedMicros),
+              documentsChanged: Number(end.documentsChanged),
+            });
             return true;
           }
           return false;
@@ -1515,4 +1609,107 @@ function executeInit(query: string, o: QueryOptions): MessageInitShape<typeof v1
     contextDatabase: o.context?.database ?? "",
     contextPath: o.context?.path ?? "",
   };
+}
+
+/** What a {@link Transaction} asks its client to do, with its id. */
+interface TransactionSteps {
+  query(query: string, options: QueryOptions): Promise<QueryResult>;
+  store(path: string, content: string | Uint8Array, options: { mode?: StoreMode; expectedVersion?: string }): Promise<string>;
+  retrieve(path: string): Promise<{ data: Uint8Array; version: string }>;
+  remove(path: string, options: { expectedVersion?: string }): Promise<void>;
+  end(commit: boolean): Promise<void>;
+}
+
+/**
+ * A transaction on one database, open across requests (protocol 1.2),
+ * from {@link Client.begin}. Its steps see each other's changes and run
+ * one at a time in the order they were sent; nobody else sees them until
+ * {@link commit} saves them all at once. {@link rollback} throws them away.
+ *
+ * ```ts
+ * const tx = await db.begin("dict");
+ * try {
+ *   await tx.storeDocument("entries/fire.xml", "<entry/>", { mode: "create" });
+ *   await tx.query("delete node doc('dict/entries/water.xml')//sense[2]");
+ *   await tx.commit();
+ * } catch (e) {
+ *   await tx.rollback();
+ *   throw e;
+ * }
+ * ```
+ *
+ * When another transaction changed a document first, the step rejects
+ * with `urdr:TXN0001` ({@link UrdrError.isWriteConflict}) and the whole
+ * transaction is rolled back: begin again and retry.
+ */
+export class Transaction {
+  /** @internal */
+  constructor(
+    /** The connection the transaction belongs to. */
+    readonly client: Client,
+    /** The id the server gave the transaction. */
+    readonly id: bigint,
+    /** The database the transaction is on. */
+    readonly database: string,
+    private readonly steps: TransactionSteps,
+  ) {}
+
+  /**
+   * Runs a query in the transaction: it reads the database as the
+   * transaction sees it, and an update query's changes join the
+   * transaction. It cannot change other databases (`urdr:TXN0002`).
+   */
+  query(query: string, options: QueryOptions = {}): Promise<QueryResult> {
+    return this.steps.query(query, options);
+  }
+
+  /** Runs a query with JSON output in the transaction; each item parsed. */
+  async queryJson(query: string, options: Omit<QueryOptions, "output"> = {}): Promise<unknown[]> {
+    const result = await this.query(query, { ...options, output: "json" });
+    return result.items.map((i) => i.json());
+  }
+
+  /** Stores an XML document in the transaction; resolves with its new version. */
+  storeDocument(
+    path: string,
+    content: string | Uint8Array,
+    options: { mode?: StoreMode; expectedVersion?: string } = {},
+  ): Promise<string> {
+    return this.steps.store(path, content, options);
+  }
+
+  /** A document as the transaction sees it. */
+  async retrieveDocument(path: string): Promise<Uint8Array> {
+    return (await this.steps.retrieve(path)).data;
+  }
+
+  /** A document as the transaction sees it, with its version. */
+  retrieveDocumentVersioned(path: string): Promise<{ data: Uint8Array; version: string }> {
+    return this.steps.retrieve(path);
+  }
+
+  /** A document as the transaction sees it, decoded as UTF-8. */
+  async retrieveDocumentText(path: string): Promise<string> {
+    return utf8.decode(await this.retrieveDocument(path));
+  }
+
+  /** Deletes a document in the transaction. */
+  deleteDocument(path: string, options: { expectedVersion?: string } = {}): Promise<void> {
+    return this.steps.remove(path, options);
+  }
+
+  /**
+   * Saves every step at once; when it resolves, the changes are durable.
+   * Either way the transaction is over. Rejects with `urdr:TXN0003` if it
+   * was over already: a step that failed while writing, or the server's
+   * idle timeout, rolled it back.
+   */
+  commit(): Promise<void> {
+    return this.steps.end(true);
+  }
+
+  /** Throws every step away. Resolves also when the transaction is over already. */
+  rollback(): Promise<void> {
+    return this.steps.end(false);
+  }
 }

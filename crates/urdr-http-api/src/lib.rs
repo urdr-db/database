@@ -15,6 +15,7 @@ pub mod error;
 pub mod format;
 mod query;
 pub mod transform;
+pub mod txn;
 mod validate;
 
 use std::net::IpAddr;
@@ -59,6 +60,9 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/query"),
     ("POST", "/v1/transform"),
     ("POST", "/v1/validate"),
+    ("POST", "/v1/databases/{database}/transactions"),
+    ("POST", "/v1/transactions/{id}/commit"),
+    ("DELETE", "/v1/transactions/{id}"),
 ];
 
 /// The API's state: the engine, the users and the tokens handed out.
@@ -68,6 +72,7 @@ pub struct Api {
     fake_key: Arc<[u8]>,
     tokens: Tokens,
     logins: Logins,
+    txns: txn::Txns,
     max_body: usize,
 }
 
@@ -94,6 +99,7 @@ impl Api {
             fake_key: fake_key.into(),
             tokens: Tokens::default(),
             logins: Logins::default(),
+            txns: txn::Txns::default(),
             max_body,
         })
     }
@@ -118,6 +124,9 @@ impl Api {
             .route(&r(12), post(query::run))
             .route(&r(13), post(transform::run))
             .route(&r(14), post(validate::run))
+            .route(&r(15), post(txn::begin))
+            .route(&r(16), post(txn::commit))
+            .route(&r(17), axum::routing::delete(txn::rollback))
             .fallback(not_found)
             .with_state(Arc::clone(self))
     }
@@ -468,10 +477,19 @@ async fn drop_collection(
 async fn retrieve(
     State(api): State<Arc<Api>>,
     caller: Caller,
+    headers: HeaderMap,
     Path((database, path)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
+    let step = api.txns.step(&caller.user, &headers, Some(&database))?;
     let session = api.engine.session(&caller.user);
-    let (found, version) = blocking(move || session.retrieve_versioned(&database, &path)).await?;
+    let (found, version) = blocking(move || match step {
+        Some((id, open)) => open.run(&id, |txn| {
+            txn.retrieve_document_versioned(&path)
+                .map(|(xml, version)| (Resource::Xml(xml), version))
+        }),
+        None => session.retrieve_versioned(&database, &path),
+    })
+    .await?;
     let etag = etag(&version)?;
     Ok(match found {
         Resource::Xml(xml) => (
@@ -635,13 +653,25 @@ async fn store(
         _ => None,
     };
     let xml = is_xml(&headers);
+    let step = api.txns.step(&caller.user, &headers, Some(&database))?;
+    if step.is_some() && !xml {
+        return Err(EngineError::new(
+            ErrorCode::NIMP0001,
+            "binary resources cannot be stored in a transaction yet",
+        )
+        .into());
+    }
     let session = api.engine.session(&caller.user);
     let data = body.to_vec();
     let version = blocking(move || {
-        let stored = if xml {
-            session.store_document_if(&database, &path, mode, data, expected.as_ref())
-        } else {
-            session.store_binary_if(&database, &path, mode, data, expected.as_ref())
+        let stored = match step {
+            Some((id, open)) => open.run(&id, |txn| {
+                txn.store_document_if(&path, mode, data, expected.as_ref())
+            }),
+            None if xml => {
+                session.store_document_if(&database, &path, mode, data, expected.as_ref())
+            }
+            None => session.store_binary_if(&database, &path, mode, data, expected.as_ref()),
         };
         stored.map_err(|e| match star {
             Some(code) => failed_precondition(e, code),
@@ -667,7 +697,12 @@ async fn delete_document(
             ));
         }
     };
+    let step = api.txns.step(&caller.user, &headers, Some(&database))?;
     let session = api.engine.session(&caller.user);
-    blocking(move || session.delete_document_if(&database, &path, expected.as_ref())).await?;
+    blocking(move || match step {
+        Some((id, open)) => open.run(&id, |txn| txn.delete_document_if(&path, expected.as_ref())),
+        None => session.delete_document_if(&database, &path, expected.as_ref()),
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }

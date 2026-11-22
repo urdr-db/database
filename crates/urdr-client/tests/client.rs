@@ -799,3 +799,79 @@ async fn stylesheets_run_on_the_server() {
     let sent = Transform::sent("dict", "c/draft.xsl", sheet).source_text(b"<r><e>x</e></r>");
     assert_eq!(db.transform(&sent).await.unwrap()[0].text(), "x");
 }
+
+#[tokio::test]
+async fn transactions_commit_roll_back_and_conflict() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    let mut other = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    db.create_collection("dict", "c").await.unwrap();
+    db.store_document("dict", "c/a.xml", v1::StoreMode::Create, b"<a/>")
+        .await
+        .unwrap();
+    let changed = db
+        .query(&Query::new("insert node <b/> into doc('dict/c/a.xml')/a"))
+        .await
+        .unwrap();
+    assert_eq!(changed.documents_changed, 1);
+
+    // Steps see each other; others see nothing until the commit.
+    let mut tx = db.begin("dict").await.unwrap();
+    assert_ne!(tx.id(), 0);
+    assert_eq!(tx.database(), "dict");
+    tx.store_document("c/new.xml", v1::StoreMode::Create, b"<n/>")
+        .await
+        .unwrap();
+    let r = tx
+        .query(&Query::new("delete node doc('dict/c/a.xml')/a/b"))
+        .await
+        .unwrap();
+    assert_eq!(r.documents_changed, 1);
+    assert_eq!(tx.retrieve_document("c/a.xml").await.unwrap(), b"<a/>");
+    let e = other
+        .retrieve_document("dict", "c/new.xml")
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"));
+    tx.commit().await.unwrap();
+    assert_eq!(
+        other.retrieve_document("dict", "c/new.xml").await.unwrap(),
+        b"<n/>"
+    );
+    assert_eq!(
+        other.retrieve_document("dict", "c/a.xml").await.unwrap(),
+        b"<a/>"
+    );
+
+    // Rollback leaves nothing.
+    let mut tx = db.begin("dict").await.unwrap();
+    tx.delete_document("c/new.xml").await.unwrap();
+    tx.rollback().await.unwrap();
+    assert_eq!(
+        db.retrieve_document("dict", "c/new.xml").await.unwrap(),
+        b"<n/>"
+    );
+
+    // The second writer of a document gets a write conflict, which rolls
+    // its transaction back; the id picks a transaction up again.
+    let mut first = db.begin("dict").await.unwrap();
+    first
+        .store_document("c/a.xml", v1::StoreMode::Upsert, b"<one/>")
+        .await
+        .unwrap();
+    let first_id = first.id();
+    let mut second = other.begin("dict").await.unwrap();
+    let e = second
+        .store_document("c/a.xml", v1::StoreMode::Upsert, b"<two/>")
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("urdr:TXN0001"));
+    let e = second.commit().await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:TXN0003"));
+    db.transaction(first_id, "dict").commit().await.unwrap();
+    assert_eq!(
+        other.retrieve_document("dict", "c/a.xml").await.unwrap(),
+        b"<one/>"
+    );
+}

@@ -13,9 +13,9 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_engine::{
-    BackupInfo, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError, FullTextSpec,
-    Grant, ItemKind, QueryRequest, ResourceInfo, SerializedItem, StoreMode, TransformOutput,
-    TransformRequest, UserInfo, Version,
+    BackupInfo, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError, Executed,
+    FullTextSpec, Grant, ItemKind, QueryRequest, ResourceInfo, SerializedItem, StoreMode,
+    TransformOutput, TransformRequest, UserInfo, Version,
 };
 use urdr_protocol::v1;
 use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, Message};
@@ -23,7 +23,7 @@ use urdr_security::access::AccessControl;
 use urdr_security::scram::{
     ChannelBinding, ScramClient, ScramCredential, TLS_EXPORTER_LABEL, TLS_EXPORTER_LEN,
 };
-use urdr_server::backend::{ItemStream, UserCommand, run_user_command};
+use urdr_server::backend::{TxnHandle, UserCommand, run_user_command};
 use urdr_server::{Backend, Limits, Server, Shared, tls};
 
 const PASSWORD: &str = "correct horse battery";
@@ -122,14 +122,14 @@ impl Backend for TestBackend {
         u: &str,
         request: &QueryRequest,
         cancel: &CancelToken,
-    ) -> Result<ItemStream, EngineError> {
+    ) -> Result<Executed, EngineError> {
         let words: Vec<&str> = request.query.split(' ').collect();
         let ["items", n, size] = words[..] else {
             return self.0.execute(u, request, cancel);
         };
         let n: usize = n.parse().unwrap();
         let size: usize = size.parse().unwrap();
-        Ok(Box::new((0..n).map(move |i| {
+        let items = Box::new((0..n).map(move |i| {
             if size == 0 {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -138,7 +138,14 @@ impl Backend for TestBackend {
                 type_name: Some("xs:string".into()),
                 data: vec![b'a' + (i % 26) as u8; size],
             })
-        })))
+        }));
+        Ok(Executed {
+            items,
+            documents_changed: 0,
+        })
+    }
+    fn begin(&self, u: &str, d: &str) -> Result<Box<dyn TxnHandle>, EngineError> {
+        self.0.begin(u, d)
     }
     fn manage_users(&self, u: &str, command: UserCommand) -> Result<(), EngineError> {
         run_user_command(&self.0.session(u), command)
@@ -2016,4 +2023,394 @@ async fn transform_runs_a_stored_stylesheet_and_returns_every_result() {
     )
     .await;
     assert_eq!(error_code(&end), "err:XTDE0050");
+}
+
+/// Sends a query, in transaction `txn` unless it is 0, and collects its
+/// items as text; returns them and the documents changed, or the error
+/// code.
+async fn query_in(
+    c: &mut Client,
+    rid: u32,
+    query: &str,
+    txn: u64,
+) -> Result<(Vec<String>, u64), String> {
+    let m = Message::Execute(v1::Execute {
+        query: query.into(),
+        transaction: txn,
+        ..Default::default()
+    });
+    c.send(rid, m).await;
+    let mut items = Vec::new();
+    loop {
+        let frame = c.recv().await.unwrap();
+        assert_eq!(frame.request_id, rid);
+        match frame.message {
+            Message::ResultChunk(chunk) => items.extend(
+                chunk
+                    .items
+                    .into_iter()
+                    .map(|i| String::from_utf8(i.data).unwrap()),
+            ),
+            Message::ResultEnd(end) => return Ok((items, end.documents_changed)),
+            other => return Err(error_code(&other)),
+        }
+    }
+}
+
+/// Begins a transaction on `database`; returns its id.
+async fn begin(c: &mut Client, rid: u32, database: &str) -> u64 {
+    let m = Message::Begin(v1::Begin {
+        database: database.into(),
+    });
+    match c.request(rid, m).await {
+        Message::TransactionBegun(b) => {
+            assert_ne!(b.transaction, 0);
+            b.transaction
+        }
+        other => panic!("expected TransactionBegun, got {other:?}"),
+    }
+}
+
+fn store_in(database: &str, path: &str, text: &str, txn: u64) -> Message {
+    Message::StoreDocument(v1::StoreDocument {
+        database: database.into(),
+        path: path.into(),
+        data: text.as_bytes().to_vec(),
+        transaction: txn,
+        ..Default::default()
+    })
+}
+
+fn retrieve_in(path: &str, txn: u64) -> Message {
+    Message::RetrieveDocument(v1::RetrieveDocument {
+        database: "dict".into(),
+        path: path.into(),
+        transaction: txn,
+    })
+}
+
+fn delete_in(path: &str, txn: u64) -> Message {
+    Message::DeleteDocument(v1::DeleteDocument {
+        database: "dict".into(),
+        path: path.into(),
+        transaction: txn,
+        ..Default::default()
+    })
+}
+
+/// Retrieves `path` of `dict`, in `txn` unless it is 0: its text, or the
+/// error code.
+async fn fetch(c: &mut Client, rid: u32, path: &str, txn: u64) -> Result<String, String> {
+    c.send(rid, retrieve_in(path, txn)).await;
+    let mut data = Vec::new();
+    loop {
+        let frame = c.recv().await.unwrap();
+        assert_eq!(frame.request_id, rid);
+        match frame.message {
+            Message::DocumentData(d) => data.extend(d.data),
+            Message::ResourceDone(_) => return Ok(String::from_utf8(data).unwrap()),
+            other => return Err(error_code(&other)),
+        }
+    }
+}
+
+fn done(m: &Message) -> bool {
+    matches!(m, Message::ResourceDone(_))
+}
+
+/// A connection with database `dict` and its collection `c` holding
+/// `c/a.xml`.
+async fn dict(server: &TestServer) -> Client {
+    let mut c = Client::ready(server, 0).await;
+    let m = Message::CreateDatabase(v1::CreateDatabase {
+        name: "dict".into(),
+    });
+    assert!(done(&c.request(1, m).await));
+    let m = Message::CreateCollection(v1::CreateCollection {
+        database: "dict".into(),
+        path: "c".into(),
+    });
+    assert!(done(&c.request(2, m).await));
+    store(&mut c, 3, "c/a.xml", "<a/>").await;
+    c
+}
+
+#[tokio::test]
+async fn welcome_offers_protocol_1_2_and_update_queries() {
+    let server = start().await;
+    let mut c = Client::connect(&server).await;
+    c.send(
+        0,
+        Message::Hello(v1::Hello {
+            versions: vec![urdr_protocol::PROTOCOL_VERSION],
+            ..Default::default()
+        }),
+    )
+    .await;
+    let Message::Welcome(w) = c.recv().await.unwrap().message else {
+        panic!("expected Welcome");
+    };
+    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 2 }));
+    assert!(
+        w.languages.iter().any(|l| l == "XQUF30"),
+        "{:?}",
+        w.languages
+    );
+}
+
+#[tokio::test]
+async fn update_queries_report_the_documents_they_change() {
+    let server = start().await;
+    let mut c = dict(&server).await;
+    let changed = query_in(
+        &mut c,
+        10,
+        "insert node <b/> into doc('dict/c/a.xml')/a, \
+         fn:put(<n/>, 'dict/c/new.xml')",
+        0,
+    )
+    .await;
+    assert_eq!(changed, Ok((vec![], 2)));
+    assert_eq!(
+        fetch(&mut c, 11, "c/a.xml", 0).await.unwrap(),
+        "<a><b/></a>"
+    );
+    assert_eq!(
+        query_in(&mut c, 12, "1 + 1", 0).await,
+        Ok((vec!["2".into()], 0))
+    );
+}
+
+#[tokio::test]
+async fn a_transaction_sees_its_own_steps_and_commits_them_together() {
+    let server = start().await;
+    let mut c = dict(&server).await;
+    let mut other = Client::ready(&server, 0).await;
+    let t = begin(&mut c, 10, "dict").await;
+    assert!(done(
+        &c.request(11, store_in("dict", "c/b.xml", "<b/>", t)).await
+    ));
+    let edit = "insert node <x/> into doc('dict/c/a.xml')/a";
+    assert_eq!(query_in(&mut c, 12, edit, t).await, Ok((vec![], 1)));
+    // The transaction sees its own changes...
+    assert_eq!(fetch(&mut c, 13, "c/b.xml", t).await.unwrap(), "<b/>");
+    let count = "count(collection('dict/c')//x) + count(collection('dict/c')/b)";
+    assert_eq!(
+        query_in(&mut c, 14, count, t).await,
+        Ok((vec!["2".into()], 0))
+    );
+    // ...and nobody else does until it commits.
+    assert_eq!(
+        fetch(&mut other, 15, "c/b.xml", 0).await,
+        Err("urdr:RES0001".into())
+    );
+    assert_eq!(fetch(&mut c, 16, "c/a.xml", 0).await.unwrap(), "<a/>");
+    let commit = c
+        .request(17, Message::Commit(v1::Commit { transaction: t }))
+        .await;
+    assert!(done(&commit), "{commit:?}");
+    assert_eq!(
+        fetch(&mut other, 18, "c/a.xml", 0).await.unwrap(),
+        "<a><x/></a>"
+    );
+    assert_eq!(fetch(&mut other, 19, "c/b.xml", 0).await.unwrap(), "<b/>");
+    // It is over now.
+    assert_eq!(
+        fetch(&mut c, 20, "c/b.xml", t).await,
+        Err("urdr:TXN0003".into())
+    );
+    let again = c
+        .request(21, Message::Commit(v1::Commit { transaction: t }))
+        .await;
+    assert_eq!(error_code(&again), "urdr:TXN0003");
+}
+
+#[tokio::test]
+async fn rollback_leaves_nothing_and_can_be_repeated() {
+    let server = start().await;
+    let mut c = dict(&server).await;
+    let t = begin(&mut c, 10, "dict").await;
+    assert!(done(&c.request(11, delete_in("c/a.xml", t)).await));
+    assert!(done(
+        &c.request(12, store_in("dict", "c/b.xml", "<b/>", t)).await
+    ));
+    assert_eq!(
+        fetch(&mut c, 13, "c/a.xml", t).await,
+        Err("urdr:RES0001".into())
+    );
+    let rollback = |id| Message::Rollback(v1::Rollback { transaction: id });
+    assert!(done(&c.request(14, rollback(t)).await));
+    assert_eq!(fetch(&mut c, 15, "c/a.xml", 0).await.unwrap(), "<a/>");
+    assert_eq!(
+        fetch(&mut c, 16, "c/b.xml", 0).await,
+        Err("urdr:RES0001".into())
+    );
+    // Rolling back what is over, or was never begun, still succeeds.
+    assert!(done(&c.request(17, rollback(t)).await));
+    assert!(done(&c.request(18, rollback(999)).await));
+}
+
+#[tokio::test]
+async fn the_second_writer_of_a_document_gets_a_write_conflict() {
+    let server = start().await;
+    let mut c = dict(&server).await;
+    let mut d = Client::ready(&server, 0).await;
+    let first = begin(&mut c, 10, "dict").await;
+    let second = begin(&mut d, 10, "dict").await;
+    assert!(done(
+        &c.request(11, store_in("dict", "c/a.xml", "<one/>", first))
+            .await
+    ));
+    let conflict = d
+        .request(11, store_in("dict", "c/a.xml", "<two/>", second))
+        .await;
+    assert_eq!(error_code(&conflict), "urdr:TXN0001");
+    // The failed write rolled the second transaction back.
+    let after = d
+        .request(12, store_in("dict", "c/z.xml", "<z/>", second))
+        .await;
+    assert_eq!(error_code(&after), "urdr:TXN0003");
+    let commit = c
+        .request(12, Message::Commit(v1::Commit { transaction: first }))
+        .await;
+    assert!(done(&commit), "{commit:?}");
+    assert_eq!(fetch(&mut d, 13, "c/a.xml", 0).await.unwrap(), "<one/>");
+}
+
+#[tokio::test]
+async fn a_failed_read_step_keeps_the_transaction_open() {
+    let server = start().await;
+    let mut c = dict(&server).await;
+    let t = begin(&mut c, 10, "dict").await;
+    assert!(done(
+        &c.request(11, store_in("dict", "c/b.xml", "<b/>", t)).await
+    ));
+    assert_eq!(
+        fetch(&mut c, 12, "c/missing.xml", t).await,
+        Err("urdr:RES0001".into())
+    );
+    assert_eq!(
+        query_in(&mut c, 13, "1 +", t).await,
+        Err("err:XPST0003".into())
+    );
+    let commit = c
+        .request(14, Message::Commit(v1::Commit { transaction: t }))
+        .await;
+    assert!(done(&commit), "{commit:?}");
+    assert_eq!(fetch(&mut c, 15, "c/b.xml", 0).await.unwrap(), "<b/>");
+}
+
+#[tokio::test]
+async fn a_transaction_stays_on_its_database_and_its_connection() {
+    let server = start().await;
+    let mut c = dict(&server).await;
+    let m = Message::CreateDatabase(v1::CreateDatabase {
+        name: "other".into(),
+    });
+    assert!(done(&c.request(4, m).await));
+    let missing = c
+        .request(
+            5,
+            Message::Begin(v1::Begin {
+                database: "nope".into(),
+            }),
+        )
+        .await;
+    assert_eq!(error_code(&missing), "urdr:RES0001");
+    let t = begin(&mut c, 10, "dict").await;
+    let elsewhere = c.request(11, store_in("other", "x.xml", "<x/>", t)).await;
+    assert_eq!(error_code(&elsewhere), "urdr:TXN0002");
+    let m = Message::CreateCollection(v1::CreateCollection {
+        database: "other".into(),
+        path: "o".into(),
+    });
+    assert!(done(&c.request(6, m).await));
+    let put = "fn:put(<x/>, 'other/o/x.xml')";
+    assert_eq!(
+        query_in(&mut c, 12, put, t).await,
+        Err("urdr:TXN0002".into())
+    );
+    // Neither ended the transaction.
+    assert!(done(
+        &c.request(13, store_in("dict", "c/b.xml", "<b/>", t)).await
+    ));
+    // Another connection cannot use it.
+    let mut d = Client::ready(&server, 0).await;
+    let stolen = d.request(1, store_in("dict", "c/c.xml", "<c/>", t)).await;
+    assert_eq!(error_code(&stolen), "urdr:TXN0003");
+    let stolen = d
+        .request(2, Message::Commit(v1::Commit { transaction: t }))
+        .await;
+    assert_eq!(error_code(&stolen), "urdr:TXN0003");
+    let commit = c
+        .request(14, Message::Commit(v1::Commit { transaction: t }))
+        .await;
+    assert!(done(&commit), "{commit:?}");
+}
+
+#[tokio::test]
+async fn steps_sent_without_waiting_run_in_order() {
+    let server = start().await;
+    let mut c = dict(&server).await;
+    let t = begin(&mut c, 10, "dict").await;
+    c.send(11, store_in("dict", "c/b.xml", "<b/>", t)).await;
+    c.send(
+        12,
+        Message::Execute(v1::Execute {
+            query: "insert node <x/> into doc('dict/c/b.xml')/b".into(),
+            transaction: t,
+            ..Default::default()
+        }),
+    )
+    .await;
+    c.send(13, delete_in("c/a.xml", t)).await;
+    c.send(14, Message::Commit(v1::Commit { transaction: t }))
+        .await;
+    let mut answers = std::collections::BTreeMap::new();
+    while answers.len() < 4 {
+        let frame = c.recv().await.unwrap();
+        answers.insert(frame.request_id, frame.message);
+    }
+    for (rid, answer) in &answers {
+        assert!(
+            matches!(answer, Message::ResourceDone(_) | Message::ResultEnd(_)),
+            "{rid}: {answer:?}"
+        );
+    }
+    assert_eq!(
+        fetch(&mut c, 15, "c/b.xml", 0).await.unwrap(),
+        "<b><x/></b>"
+    );
+    assert_eq!(
+        fetch(&mut c, 16, "c/a.xml", 0).await,
+        Err("urdr:RES0001".into())
+    );
+}
+
+#[tokio::test]
+async fn closing_the_connection_rolls_its_transactions_back() {
+    let server = start().await;
+    let mut c = dict(&server).await;
+    let t = begin(&mut c, 10, "dict").await;
+    assert!(done(
+        &c.request(11, store_in("dict", "c/a.xml", "<gone/>", t))
+            .await
+    ));
+    drop(c);
+    // Once the rollback has run, the document is free to write again.
+    let mut d = Client::ready(&server, 0).await;
+    let mut rid = 1;
+    loop {
+        let answer = d
+            .request(rid, store_in("dict", "c/a.xml", "<kept/>", 0))
+            .await;
+        if done(&answer) {
+            break;
+        }
+        assert_eq!(error_code(&answer), "urdr:TXN0001");
+        assert!(rid < 100, "the transaction was not rolled back");
+        rid += 1;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(fetch(&mut d, 999, "c/a.xml", 0).await.unwrap(), "<kept/>");
 }

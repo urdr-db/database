@@ -408,3 +408,72 @@ fn urdr_toml_sets_the_limits() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("urdr:LIMT0002"), "{err}");
 }
+
+#[test]
+fn transactions_in_the_shell() {
+    let (dir, data) = init();
+    let live = serve(&data);
+    let doc = dir.path().join("b.xml");
+    std::fs::write(&doc, "<b/>").unwrap();
+    let doc = doc.to_str().unwrap();
+    let run = |statements: &[&str]| {
+        let args: Vec<&str> = statements.iter().flat_map(|s| ["-c", s]).collect();
+        shell(&data, live.port, &args, None)
+    };
+    stdout(&run(&[
+        "\\create-database d",
+        "\\create-collection d c",
+        "fn:put(<a/>, 'd/c/a.xml')",
+    ]));
+    // Steps see each other, and the commit saves them together.
+    let o = run(&[
+        "\\begin d",
+        &format!("\\store d c/b.xml {doc}"),
+        "insert node <x/> into doc('d/c/a.xml')/a",
+        "count(collection('d/c'))",
+        "\\get d c/a.xml",
+        "\\commit",
+    ]);
+    assert_eq!(
+        stdout(&o),
+        "transaction begun on d\n\
+         (1 document changed, in the transaction)\n\
+         2\n\
+         <a><x/></a>\n\
+         committed\n"
+    );
+    assert_eq!(stdout(&run(&["\\get d c/b.xml"])), "<b/>\n");
+    // Rollback, and a transaction left open when the shell ends, leave
+    // nothing behind.
+    let o = run(&["\\begin d", "\\delete d c/b.xml", "\\rollback"]);
+    assert_eq!(stdout(&o), "transaction begun on d\nrolled back\n");
+    stdout(&run(&["\\begin d", "\\delete d c/b.xml"]));
+    assert_eq!(stdout(&run(&["\\get d c/b.xml"])), "<b/>\n");
+    // A write conflict with another open transaction ends the shell's.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut client = rt
+        .block_on(urdr_client::Client::connect(&urdr_client::ConnectOptions {
+            ca_pem: Some(std::fs::read(data.join("tls").join("server.crt")).unwrap()),
+            ..urdr_client::ConnectOptions::new(
+                &format!("localhost:{}", live.port),
+                "admin",
+                PASSWORD,
+            )
+        }))
+        .unwrap();
+    let mut tx = rt.block_on(client.begin("d")).unwrap();
+    rt.block_on(tx.store_document("c/b.xml", urdr_client::v1::StoreMode::Upsert, b"<first/>"))
+        .unwrap();
+    let o = run(&["\\begin d", &format!("\\store d c/b.xml {doc}")]);
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("urdr:TXN0001"), "{err}");
+    assert!(err.contains("the transaction is over"), "{err}");
+    rt.block_on(tx.commit()).unwrap();
+    assert_eq!(stdout(&run(&["\\get d c/b.xml"])), "<first/>\n");
+    // Steps stay on the transaction's database.
+    let o = run(&["\\begin d", "\\get other c/b.xml"]);
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("the open transaction is on d"), "{err}");
+}

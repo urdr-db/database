@@ -80,6 +80,8 @@ A database directory is named after the database, with capitals and any characte
 
 Each request is one transaction: it is durable when the server answers, and a crash never leaves half of it behind. Disk errors and damaged files answer `urdr:STOR0001`.
 
+A client can also group steps into one transaction that stays open across requests (protocol 1.2, spec/protocol §4e): `Begin` opens it on a database, queries (update queries too), stores, retrievals and deletes name it, and `Commit` makes all of it durable at once, while `Rollback` throws it away. The server runs a transaction's steps one at a time in the order they arrive, and rolls back every transaction still open when its connection closes, or when it has been idle for five minutes. The second transaction to write a document gets `urdr:TXN0001`, and its transaction is rolled back. The server's `Welcome` lists `XQUF30`, for update queries.
+
 A document comes back as stored in the sense of architecture invariant 21: canonical-equal, with the XML declaration, comments, processing instructions, named entity references, CDATA sections and the document type declaration as written. Character references such as `&#233;` come back as the character, and whitespace inside tags and between top-level nodes may differ.
 
 ## Backups

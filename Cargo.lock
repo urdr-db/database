@@ -2851,6 +2851,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "toml",
+ "urdr-client",
  "urdr-engine",
  "urdr-http-api",
  "urdr-protocol",

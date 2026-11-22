@@ -344,6 +344,9 @@ fn describe(message: &Message, e: &mut ServerLogEntry) {
                 m.stylesheet_database, m.stylesheet_path
             )
         }
+        Message::Begin(m) => return at(&m.database, ""),
+        Message::Commit(m) => format!("transaction {}", m.transaction),
+        Message::Rollback(m) => format!("transaction {}", m.transaction),
         Message::CreateDatabase(m) => return at(&m.name, ""),
         Message::DropDatabase(m) => return at(&m.name, ""),
         Message::CompactDatabase(m) => return at(&m.name, ""),

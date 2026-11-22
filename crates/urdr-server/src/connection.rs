@@ -8,7 +8,9 @@
 //! instead of making the server buffer without limit (back-pressure).
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -16,8 +18,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 use urdr_engine::{
-    CancelToken, DocumentRef, EngineError, ErrorCode, FullTextSpec, QueryRequest, StoreMode,
-    TransformRequest, Value, Version,
+    CancelToken, DocumentRef, EngineError, ErrorCode, Executed, FullTextSpec, QueryRequest,
+    StoreMode, TransformRequest, Value, Version,
 };
 use urdr_protocol::v1::{self, FrameType};
 use urdr_protocol::{
@@ -28,7 +30,7 @@ use urdr_security::access::{ADMIN_ROLE, AccessControl};
 use urdr_security::scram::{self, ChannelBinding, SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramServer};
 
 use crate::admin;
-use crate::backend::Backend;
+use crate::backend::{Backend, TxnHandle};
 use crate::log::{Journal, Login, ServerLog};
 
 /// Server limits that apply to every connection.
@@ -87,7 +89,7 @@ impl<B> std::fmt::Debug for Shared<B> {
 }
 
 const SERVER_NAME: &str = "urdr";
-const LANGUAGES: &[&str] = &["XQ31", "XP31"];
+const LANGUAGES: &[&str] = &["XQ31", "XP31", "XQUF30"];
 
 /// A fatal problem that ends the connection.
 ///
@@ -292,6 +294,9 @@ struct Upload {
     data: Vec<u8>,
     /// The version the document must be at, if any.
     expected: Option<Version>,
+    /// The open transaction the store is a step of; 0 for none. A store
+    /// sent in pieces joins it when its last piece arrives.
+    transaction: u64,
     started: Instant,
 }
 
@@ -465,8 +470,11 @@ async fn run<R: AsyncRead + Unpin, B: Backend>(
         requests: Arc::clone(requests),
         chunk_size: shared.limits.chunk_size,
     };
+    // The connection's open transactions; dropped, and so rolled back,
+    // when the connection ends (spec/protocol §4e).
+    let txns: Txns = Arc::default();
     while let Some(frame) = reader.next(shared.limits.max_frame_size).await? {
-        if !dispatch(frame, &ctx, &shared.limits).await? {
+        if !dispatch(frame, &ctx, &shared.limits, &txns).await? {
             break;
         }
     }
@@ -627,6 +635,7 @@ async fn dispatch<B: Backend>(
     frame: Frame,
     ctx: &RequestContext<B>,
     limits: &Limits,
+    txns: &Txns,
 ) -> Result<bool, Fatal> {
     let rid = frame.request_id;
     let ty = frame.message.frame_type();
@@ -637,7 +646,7 @@ async fn dispatch<B: Backend>(
             return Ok(true);
         }
         Message::DocumentData(piece) => {
-            continue_upload(rid, piece, ctx, limits).await?;
+            continue_upload(rid, piece, ctx, limits, txns).await?;
             return Ok(true);
         }
         _ => {}
@@ -677,7 +686,17 @@ async fn dispatch<B: Backend>(
     }
     let started = Instant::now();
     match frame.message {
-        Message::Execute(exec) => spawn_query(rid, exec, cancel_token, ctx),
+        Message::Begin(m) => spawn_begin(rid, m.database, ctx, txns),
+        Message::Commit(m) => end_transaction(rid, m.transaction, true, started, ctx, txns).await,
+        Message::Rollback(m) => {
+            end_transaction(rid, m.transaction, false, started, ctx, txns).await;
+        }
+        Message::Execute(exec) if exec.transaction != 0 => {
+            let id = exec.transaction;
+            let job = query_job(rid, exec, cancel_token, started, ctx);
+            queue_step(rid, id, None, job, ctx, txns);
+        }
+        Message::Execute(exec) => spawn_query(rid, exec, cancel_token, started, ctx),
         Message::Transform(m) => spawn_transform(rid, m, cancel_token, ctx),
         Message::CreateDatabase(m) => {
             spawn_resource(rid, started, ctx, move |b, u| b.create_database(u, &m.name));
@@ -691,6 +710,16 @@ async fn dispatch<B: Backend>(
         Message::DropCollection(m) => spawn_resource(rid, started, ctx, move |b, u| {
             b.drop_collection(u, &m.database, &m.path)
         }),
+        Message::DeleteDocument(m) if m.transaction != 0 => {
+            let (id, database) = (m.transaction, m.database.clone());
+            let job = delete_job(rid, m, started, ctx);
+            queue_step(rid, id, Some(&database), job, ctx, txns);
+        }
+        Message::RetrieveDocument(m) if m.transaction != 0 => {
+            let (id, database) = (m.transaction, m.database.clone());
+            let job = retrieve_job(rid, m, started, ctx);
+            queue_step(rid, id, Some(&database), job, ctx, txns);
+        }
         Message::DeleteDocument(m) => spawn_resource(rid, started, ctx, move |b, u| {
             b.delete_document(
                 u,
@@ -754,9 +783,10 @@ async fn dispatch<B: Backend>(
                 then: Then::Store(store_mode(m.mode)),
                 data: m.data,
                 expected: expected(m.expected_version),
+                transaction: m.transaction,
                 started,
             };
-            start_upload(rid, upload, m.continued, ctx, limits).await;
+            start_upload(rid, upload, m.continued, ctx, limits, txns).await;
         }
         Message::Validate(m) => {
             let upload = Upload {
@@ -765,9 +795,10 @@ async fn dispatch<B: Backend>(
                 then: Then::Validate(m.schema),
                 data: m.data,
                 expected: None,
+                transaction: 0,
                 started,
             };
-            start_upload(rid, upload, m.continued, ctx, limits).await;
+            start_upload(rid, upload, m.continued, ctx, limits, txns).await;
         }
         Message::ListDatabases(_) => spawn_list(rid, started, ctx, |b, u, budget| {
             b.list_databases(u)
@@ -813,6 +844,9 @@ fn is_request(ty: FrameType) -> bool {
     matches!(
         ty,
         FrameType::Execute
+            | FrameType::Begin
+            | FrameType::Commit
+            | FrameType::Rollback
             | FrameType::Transform
             | FrameType::CreateDatabase
             | FrameType::DropDatabase
@@ -898,6 +932,7 @@ async fn continue_upload<B: Backend>(
     piece: v1::DocumentData,
     ctx: &RequestContext<B>,
     limits: &Limits,
+    txns: &Txns,
 ) -> Result<(), Fatal> {
     enum Next {
         Wait,
@@ -928,7 +963,7 @@ async fn continue_upload<B: Backend>(
     };
     match next {
         Next::Wait => {}
-        Next::Store(upload) => spawn_store(rid, upload, ctx),
+        Next::Store(upload) => spawn_store(rid, upload, ctx, txns),
         Next::TooLarge => {
             let error = engine_error(&too_large(limits));
             ctx.out.send(rid, Message::Error(error)).await;
@@ -1065,9 +1100,22 @@ fn spawn_list<B: Backend>(
 
 /// Stores or checks an uploaded document once all of it is here. A store
 /// answers with `ResourceDone` carrying the document's new version.
-fn spawn_store<B: Backend>(rid: u32, upload: Upload, ctx: &RequestContext<B>) {
+fn spawn_store<B: Backend>(rid: u32, upload: Upload, ctx: &RequestContext<B>, txns: &Txns) {
     let started = upload.started;
     match upload.then {
+        Then::Store(mode) if upload.transaction != 0 => {
+            let (id, database) = (upload.transaction, upload.database.clone());
+            let ctx2 = ctx.detach();
+            let job: Job = Box::new(move |slot| {
+                let result = open_slot(slot, id).and_then(|txn| {
+                    txn.store_document(&upload.path, mode, upload.data, upload.expected.as_ref())
+                });
+                Box::pin(async move {
+                    finish_versioned(rid, &ctx2, result.map(|v| (started, Some(v)))).await;
+                })
+            });
+            queue_step(rid, id, Some(&database), job, ctx, txns);
+        }
         Then::Store(mode) => {
             let backend = Arc::clone(&ctx.backend);
             let user = Arc::clone(&ctx.user);
@@ -1103,6 +1151,7 @@ async fn start_upload<B: Backend>(
     continued: bool,
     ctx: &RequestContext<B>,
     limits: &Limits,
+    txns: &Txns,
 ) {
     if upload.data.len() > limits.max_document_size {
         finish(rid, ctx, Err(too_large(limits))).await;
@@ -1111,7 +1160,7 @@ async fn start_upload<B: Backend>(
             r.upload = Some(upload);
         }
     } else {
-        spawn_store(rid, upload, ctx);
+        spawn_store(rid, upload, ctx, txns);
     }
 }
 
@@ -1131,31 +1180,43 @@ fn spawn_retrieve<B: Backend>(
         })
         .await
         .unwrap_or_else(|_| Err(internal()));
-        let (data, version) = match fetched {
-            Ok(d) => d,
-            Err(e) => return finish(rid, &ctx, Err(e)).await,
-        };
-        let cancel = lock(&ctx.requests).get(&rid).map(|r| r.cancel.clone());
-        let mut pieces = data.chunks(piece_size).peekable();
-        if pieces.peek().is_none() {
-            ctx.out
-                .send(rid, Message::DocumentData(v1::DocumentData::default()))
-                .await;
-        }
-        while let Some(piece) = pieces.next() {
-            if cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
-                return finish(rid, &ctx, Err(cancelled())).await;
-            }
-            let message = Message::DocumentData(v1::DocumentData {
-                data: piece.to_vec(),
-                continued: pieces.peek().is_some(),
-            });
-            if !ctx.out.send(rid, message).await {
-                return;
-            }
-        }
-        finish_versioned(rid, &ctx, Ok((started, Some(version)))).await;
+        send_document(rid, fetched, started, piece_size, &ctx).await;
     });
+}
+
+/// Answers a `RetrieveDocument` with the document in `DocumentData`
+/// pieces, then `ResourceDone`; or with `Error`.
+async fn send_document<B>(
+    rid: u32,
+    fetched: Result<(Arc<[u8]>, Version), EngineError>,
+    started: Instant,
+    piece_size: usize,
+    ctx: &RequestContext<B>,
+) {
+    let (data, version) = match fetched {
+        Ok(d) => d,
+        Err(e) => return finish(rid, ctx, Err(e)).await,
+    };
+    let cancel = lock(&ctx.requests).get(&rid).map(|r| r.cancel.clone());
+    let mut pieces = data.chunks(piece_size).peekable();
+    if pieces.peek().is_none() {
+        ctx.out
+            .send(rid, Message::DocumentData(v1::DocumentData::default()))
+            .await;
+    }
+    while let Some(piece) = pieces.next() {
+        if cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+            return finish(rid, ctx, Err(cancelled())).await;
+        }
+        let message = Message::DocumentData(v1::DocumentData {
+            data: piece.to_vec(),
+            continued: pieces.peek().is_some(),
+        });
+        if !ctx.out.send(rid, message).await {
+            return;
+        }
+    }
+    finish_versioned(rid, ctx, Ok((started, Some(version)))).await;
 }
 
 fn internal() -> EngineError {
@@ -1366,6 +1427,7 @@ fn spawn_query<B: Backend>(
     rid: u32,
     exec: v1::Execute,
     cancel: CancelToken,
+    started: Instant,
     ctx: &RequestContext<B>,
 ) {
     let backend = Arc::clone(&ctx.backend);
@@ -1374,39 +1436,328 @@ fn spawn_query<B: Backend>(
     let out = ctx.out.clone();
     let ctx = ctx.detach();
     tokio::spawn(async move {
-        let started = Instant::now();
         let query = exec.query.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let explain = exec.explain;
-            let request = query_request(exec)?;
-            let items = if explain {
-                // The plan, as one string item (decision 58).
-                let plan = backend.explain(&user, &request)?;
-                Box::new(std::iter::once(Ok(urdr_engine::SerializedItem {
-                    kind: urdr_engine::ItemKind::Atomic,
-                    type_name: Some("xs:string".to_owned()),
-                    data: plan.into_bytes(),
-                }))) as crate::backend::ItemStream
-            } else {
-                backend.execute(&user, &request, &cancel)?
-            };
-            stream_items(rid, items, &cancel, &out, piece_size)
+            run_query(
+                rid,
+                exec,
+                &cancel,
+                &out,
+                piece_size,
+                &*backend,
+                &user,
+                |r, c| backend.execute(&user, r, c),
+            )
         })
         .await
         .unwrap_or_else(|_| Err(internal()));
-        lock(&ctx.requests).remove(&rid);
-        let message = match result {
-            Ok(Some(item_count)) => Message::ResultEnd(v1::ResultEnd {
-                item_count,
-                elapsed_micros: micros(started),
-                documents_changed: 0,
-            }),
-            // The connection is gone.
-            Ok(None) => return,
-            Err(e) => Message::Error(query_error(&e, Some(&query))),
+        end_query(rid, started, &query, result, &ctx).await;
+    });
+}
+
+/// Runs a query, or explains it, and streams its result items. Returns the
+/// item count and how many documents it changed, or `None` if the
+/// connection closed.
+#[allow(clippy::too_many_arguments)]
+fn run_query<B: Backend>(
+    rid: u32,
+    exec: v1::Execute,
+    cancel: &CancelToken,
+    out: &Outbox,
+    piece_size: usize,
+    backend: &B,
+    user: &str,
+    execute: impl FnOnce(&QueryRequest, &CancelToken) -> Result<Executed, EngineError>,
+) -> Result<Option<(u64, u64)>, EngineError> {
+    let explain = exec.explain;
+    let request = query_request(exec)?;
+    let (items, changed) = if explain {
+        // The plan, as one string item (decision 58).
+        let plan = backend.explain(user, &request)?;
+        let item = Box::new(std::iter::once(Ok(urdr_engine::SerializedItem {
+            kind: urdr_engine::ItemKind::Atomic,
+            type_name: Some("xs:string".to_owned()),
+            data: plan.into_bytes(),
+        }))) as crate::backend::ItemStream;
+        (item, 0)
+    } else {
+        let executed = execute(&request, cancel)?;
+        (executed.items, executed.documents_changed)
+    };
+    Ok(stream_items(rid, items, cancel, out, piece_size)?.map(|n| (n, changed)))
+}
+
+/// Ends a query with `ResultEnd` or `Error`.
+async fn end_query<B>(
+    rid: u32,
+    started: Instant,
+    query: &str,
+    result: Result<Option<(u64, u64)>, EngineError>,
+    ctx: &RequestContext<B>,
+) {
+    lock(&ctx.requests).remove(&rid);
+    let message = match result {
+        Ok(Some((item_count, documents_changed))) => Message::ResultEnd(v1::ResultEnd {
+            item_count,
+            elapsed_micros: micros(started),
+            documents_changed,
+        }),
+        // The connection is gone.
+        Ok(None) => return,
+        Err(e) => Message::Error(query_error(&e, Some(query))),
+    };
+    ctx.out.send(rid, message).await;
+}
+
+// ---------------------------------------------------------------------------
+// Transactions (spec/protocol §4e)
+// ---------------------------------------------------------------------------
+
+/// An open transaction's handle; empty once it is committed or rolled back.
+type Slot = Option<Box<dyn TxnHandle>>;
+
+/// What a step sends once its work in the transaction is done.
+type Reply = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// A step of a transaction: blocking work with its handle, then a reply.
+type Job = Box<dyn FnOnce(&mut Slot) -> Reply + Send>;
+
+/// A transaction open on this connection.
+struct OpenTxn {
+    database: String,
+    /// Its steps, run one at a time in the order they were queued.
+    jobs: mpsc::UnboundedSender<Job>,
+}
+
+/// The connection's open transactions, by the id the client knows them
+/// by. Dropping it ends every worker, which rolls its transaction back.
+#[derive(Default)]
+struct TxnTable {
+    last_id: u64,
+    open: HashMap<u64, OpenTxn>,
+}
+
+type Txns = Arc<Mutex<TxnTable>>;
+
+fn lock_txns(txns: &Txns) -> std::sync::MutexGuard<'_, TxnTable> {
+    txns.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn not_open(id: u64) -> EngineError {
+    EngineError::new(
+        ErrorCode::TXN0003,
+        format!(
+            "transaction {id} is not open on this connection: it was committed or rolled \
+             back, or it was never begun here"
+        ),
+    )
+}
+
+/// The handle of an open transaction, or `urdr:TXN0003`.
+fn open_slot(slot: &Slot, id: u64) -> Result<&dyn TxnHandle, EngineError> {
+    slot.as_deref().ok_or_else(|| not_open(id))
+}
+
+/// Starts the task that runs a transaction's steps in order. When every
+/// sender is gone it rolls back whatever is still open.
+fn start_worker(handle: Box<dyn TxnHandle>) -> mpsc::UnboundedSender<Job> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Job>();
+    tokio::spawn(async move {
+        let mut slot: Slot = Some(handle);
+        while let Some(job) = rx.recv().await {
+            let ran = tokio::task::spawn_blocking(move || {
+                let reply = job(&mut slot);
+                (slot, reply)
+            })
+            .await;
+            // A step that panicked took the handle down with it, which
+            // rolled the transaction back.
+            let Ok((left, reply)) = ran else { return };
+            slot = left;
+            reply.await;
+        }
+        if slot.is_some() {
+            // Dropping the handle rolls back, which blocks.
+            let _ = tokio::task::spawn_blocking(move || drop(slot)).await;
+        }
+    });
+    tx
+}
+
+/// Queues `job` behind the earlier steps of transaction `id`, or answers
+/// at once with `urdr:TXN0003` if it is not open here, or `urdr:TXN0002`
+/// if the step names another database than the transaction's.
+fn queue_step<B: Backend>(
+    rid: u32,
+    id: u64,
+    database: Option<&str>,
+    job: Job,
+    ctx: &RequestContext<B>,
+    txns: &Txns,
+) {
+    let jobs = {
+        let table = lock_txns(txns);
+        match table.open.get(&id) {
+            None => Err(not_open(id)),
+            Some(open) => match database {
+                Some(db) if db != open.database => Err(EngineError::new(
+                    ErrorCode::TXN0002,
+                    format!(
+                        "transaction {id} is on database {:?}, not {db:?}",
+                        open.database
+                    ),
+                )),
+                _ => Ok(open.jobs.clone()),
+            },
+        }
+    };
+    match jobs {
+        Ok(jobs) => run_job(&jobs, job),
+        Err(e) => {
+            let ctx = ctx.detach();
+            tokio::spawn(async move { finish(rid, &ctx, Err(e)).await });
+        }
+    }
+}
+
+/// Hands `job` to its transaction's worker; if the worker is gone, runs
+/// it without a transaction, so that it fails with `urdr:TXN0003`.
+fn run_job(jobs: &mpsc::UnboundedSender<Job>, job: Job) {
+    if let Err(mpsc::error::SendError(job)) = jobs.send(job) {
+        tokio::spawn(job(&mut None));
+    }
+}
+
+/// `Begin`: opens a transaction and answers with `TransactionBegun`.
+fn spawn_begin<B: Backend>(rid: u32, database: String, ctx: &RequestContext<B>, txns: &Txns) {
+    let backend = Arc::clone(&ctx.backend);
+    let user = Arc::clone(&ctx.user);
+    let ctx = ctx.detach();
+    let txns = Arc::clone(txns);
+    tokio::spawn(async move {
+        let begun = tokio::task::spawn_blocking(move || {
+            backend.begin(&user, &database).map(|h| (database, h))
+        })
+        .await
+        .unwrap_or_else(|_| Err(internal()));
+        let (database, handle) = match begun {
+            Ok(b) => b,
+            Err(e) => return finish(rid, &ctx, Err(e)).await,
         };
+        let id = {
+            let mut table = lock_txns(&txns);
+            table.last_id += 1;
+            let id = table.last_id;
+            let jobs = start_worker(handle);
+            table.open.insert(id, OpenTxn { database, jobs });
+            id
+        };
+        // If the connection closed meanwhile, this was the last reference:
+        // the transaction is rolled back here.
+        drop(txns);
+        lock(&ctx.requests).remove(&rid);
+        let message = Message::TransactionBegun(v1::TransactionBegun { transaction: id });
         ctx.out.send(rid, message).await;
     });
+}
+
+/// `Commit` or `Rollback`: runs after the steps queued before it, then
+/// answers with `ResourceDone`. `Rollback` of a transaction that is over
+/// already succeeds too.
+async fn end_transaction<B: Backend>(
+    rid: u32,
+    id: u64,
+    commit: bool,
+    started: Instant,
+    ctx: &RequestContext<B>,
+    txns: &Txns,
+) {
+    let Some(open) = lock_txns(txns).open.remove(&id) else {
+        let result = if commit {
+            Err(not_open(id))
+        } else {
+            Ok(started)
+        };
+        return finish(rid, ctx, result).await;
+    };
+    let reply_ctx = ctx.detach();
+    let job: Job = Box::new(move |slot| {
+        let result = match slot.take() {
+            Some(txn) if commit => txn.commit(),
+            Some(txn) => txn.rollback(),
+            None if commit => Err(not_open(id)),
+            None => Ok(()),
+        };
+        let result = match result {
+            Err(e) if !commit && e.code == ErrorCode::TXN0003 => Ok(()),
+            other => other,
+        };
+        Box::pin(async move { finish(rid, &reply_ctx, result.map(|()| started)).await })
+    });
+    run_job(&open.jobs, job);
+}
+
+/// An `Execute` step of a transaction.
+fn query_job<B: Backend>(
+    rid: u32,
+    exec: v1::Execute,
+    cancel: CancelToken,
+    started: Instant,
+    ctx: &RequestContext<B>,
+) -> Job {
+    let backend = Arc::clone(&ctx.backend);
+    let user = Arc::clone(&ctx.user);
+    let piece_size = ctx.piece_size();
+    let out = ctx.out.clone();
+    let ctx = ctx.detach();
+    Box::new(move |slot| {
+        let id = exec.transaction;
+        let query = exec.query.clone();
+        let result = open_slot(slot, id).and_then(|txn| {
+            run_query(
+                rid,
+                exec,
+                &cancel,
+                &out,
+                piece_size,
+                &*backend,
+                &user,
+                |r, c| txn.execute(r, c),
+            )
+        });
+        Box::pin(async move { end_query(rid, started, &query, result, &ctx).await })
+    })
+}
+
+/// A `RetrieveDocument` step of a transaction.
+fn retrieve_job<B: Backend>(
+    rid: u32,
+    m: v1::RetrieveDocument,
+    started: Instant,
+    ctx: &RequestContext<B>,
+) -> Job {
+    let piece_size = ctx.piece_size();
+    let ctx = ctx.detach();
+    Box::new(move |slot| {
+        let fetched = open_slot(slot, m.transaction).and_then(|txn| txn.retrieve_document(&m.path));
+        Box::pin(async move { send_document(rid, fetched, started, piece_size, &ctx).await })
+    })
+}
+
+/// A `DeleteDocument` step of a transaction.
+fn delete_job<B: Backend>(
+    rid: u32,
+    m: v1::DeleteDocument,
+    started: Instant,
+    ctx: &RequestContext<B>,
+) -> Job {
+    let ctx = ctx.detach();
+    Box::new(move |slot| {
+        let expected = expected(m.expected_version);
+        let result = open_slot(slot, m.transaction)
+            .and_then(|txn| txn.delete_document(&m.path, expected.as_ref()));
+        Box::pin(async move { finish(rid, &ctx, result.map(|()| started)).await })
+    })
 }
 
 /// Sends result items in chunks; returns the item count, or `None` if the

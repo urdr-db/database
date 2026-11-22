@@ -98,12 +98,24 @@ impl Transaction {
 
     /// Deletes a document in the transaction (`urdr:RES0001` if missing).
     pub fn delete_document(&self, path: &str) -> Result<(), EngineError> {
+        self.delete_document_if(path, None)
+    }
+
+    /// Like [`Transaction::delete_document`], only if the document is at
+    /// `expected` as the transaction sees it (`urdr:RES0004` otherwise,
+    /// also if it no longer exists), as
+    /// [`crate::Session::delete_document_if`].
+    pub fn delete_document_if(
+        &self,
+        path: &str,
+        expected: Option<&Version>,
+    ) -> Result<(), EngineError> {
         self.engine.resources.delete_document_in(
             &self.user,
             self.scope(),
             &self.database,
             path,
-            None,
+            expected,
         )
     }
 
