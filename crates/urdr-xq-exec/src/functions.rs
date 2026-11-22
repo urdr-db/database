@@ -713,6 +713,9 @@ pub(crate) fn builtin(
     if f.namespace == Namespace::Fn && f.local == "load-xquery-module" {
         return crate::load::load_xquery_module(&args, cx, span);
     }
+    if f.namespace == Namespace::Fn && f.local == "transform" {
+        return transform(&args, cx, span);
+    }
     if f.namespace == Namespace::Fn && f.local == "random-number-generator" {
         return crate::random::generator(&args, cx, span);
     }
@@ -1600,4 +1603,32 @@ fn sort_members(
     })
     .map_err(|m: String| type_error(format!("sort keys cannot be compared: {m}"), span))?;
     Ok(rows.into_iter().map(|(_, m)| m).collect())
+}
+
+/// `fn:transform($options)`, run by the host's [`crate::Transformer`].
+fn transform(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    let Some([Item::Map(options)]) = args.first().map(Vec::as_slice) else {
+        return Err(DynamicError::w3c(
+            "XPTY0004",
+            "the options of fn:transform must be one map",
+            span,
+        ));
+    };
+    let Some(transformer) = cx.q.ctx.transformer.clone() else {
+        // Without an XSLT processor the function is missing, not
+        // disabled: like any feature not implemented, no `catch` sees it.
+        return Err(DynamicError::urdr(
+            "NIMP0001",
+            "fn:transform needs an XSLT processor, which this host does not offer",
+            span,
+        ));
+    };
+    let base = cx.base_uri().map(|b| b.to_string());
+    let result = transformer
+        .transform(options, base.as_deref(), &cx.q.ctx.interrupt)
+        .map_err(|mut e| {
+            e.span = span;
+            e
+        })?;
+    Ok(vec![Item::Map(result)])
 }
