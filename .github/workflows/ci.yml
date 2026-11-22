@@ -140,6 +140,11 @@ jobs:
         with:
           path: testdata/xslt30
           key: xslt30-${{ hashFiles('crates/urdr-qt3-runner/xslt30-commit.txt') }}
+      - name: Cache XQuery Update Test Suite
+        uses: actions/cache@v4
+        with:
+          path: testdata/xquts
+          key: xquts-${{ hashFiles('crates/urdr-qt3-runner/xquts-commit.txt') }}
       - name: Fetch QT3 suite
         run: bash scripts/fetch-testdata.sh
       - uses: taiki-e/install-action@v2
