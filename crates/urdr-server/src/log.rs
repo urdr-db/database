@@ -339,6 +339,7 @@ fn describe(message: &Message, e: &mut ServerLogEntry) {
         Message::CreateCollection(m) => return at(&m.database, &m.path),
         Message::DropCollection(m) => return at(&m.database, &m.path),
         Message::StoreDocument(m) => return at(&m.database, &m.path),
+        Message::Validate(m) => return at(&m.database, &m.path),
         Message::RetrieveDocument(m) => return at(&m.database, &m.path),
         Message::DeleteDocument(m) => return at(&m.database, &m.path),
         Message::ListCollection(m) => return at(&m.database, &m.path),

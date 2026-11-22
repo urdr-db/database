@@ -3,7 +3,7 @@
 
 use urdr_engine::{
     BackupInfo, CollectionIndexes, EngineError, ErrorCode, Grant, Privilege, ResourceInfo,
-    ResourceKind, ScramCredential, ServerPrivilege, UserInfo,
+    ResourceKind, ScramCredential, ServerPrivilege, UserInfo, ValidationReport, ValidationStatus,
 };
 use urdr_protocol::{Message, v1};
 
@@ -302,6 +302,34 @@ pub(crate) fn index_lists(collections: &[CollectionIndexes], budget: usize) -> V
     split(items, budget, |collections| {
         Message::IndexList(v1::IndexList { collections })
     })
+}
+
+/// `ValidationReport` frames for `report`, each at most about `budget`
+/// bytes: the first has the status, schemas and note, and every frame
+/// some of the issues (decision `validate-request`).
+pub(crate) fn validation_reports(report: &ValidationReport, budget: usize) -> Vec<Message> {
+    let status = match report.status {
+        ValidationStatus::Valid => v1::ValidationStatus::Valid,
+        ValidationStatus::Invalid => v1::ValidationStatus::Invalid,
+        ValidationStatus::NoSchema => v1::ValidationStatus::NoSchema,
+    };
+    let issues = report.issues.iter().map(|i| v1::ValidationIssue {
+        constraint: i.constraint.clone(),
+        path: i.path.clone(),
+        message: i.message.clone(),
+    });
+    let mut frames = split(issues, budget, |issues| {
+        Message::ValidationReport(v1::ValidationReport {
+            issues,
+            ..v1::ValidationReport::default()
+        })
+    });
+    if let Some(Message::ValidationReport(first)) = frames.first_mut() {
+        first.status = status as i32;
+        first.schemas.clone_from(&report.schemas);
+        first.note.clone_from(&report.note);
+    }
+    frames
 }
 
 /// A document or binary resource as `ResourceEntry` on the wire.

@@ -21,7 +21,7 @@ export interface DocumentHandlers {
   onProblems(tab: number, problems: Problem[]): void;
   /** Further checks, such as the server's schema validation; called after
    * the well-formedness check passes. */
-  validate?(text: string): Promise<Problem[]>;
+  validate?(tab: number, text: string): Promise<Problem[]>;
 }
 
 /** Character offsets of a problem in `state`. */
@@ -90,7 +90,7 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
         let problems = checkWellFormed(text);
         if (!problems.length && handlers.current.validate) {
           try {
-            problems = await handlers.current.validate(text);
+            problems = await handlers.current.validate(tab, text);
           } catch {
             // The check is advisory; a failed request leaves no marks.
             problems = [];

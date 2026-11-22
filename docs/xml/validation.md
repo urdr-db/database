@@ -251,6 +251,11 @@ reported unsupported until SA-01 compiles models into automata with
 counters.
 
 Errors name the constraint (`cvc-complex-type.2.4`, `cvc-datatype-valid.1`,
-...) and the path of the node. `xsi:type` and schema location hints are
-not followed yet; a document that needs them gets
-`ValidationErrorKind::Unsupported`.
+...) and the path of the node. Each step of the path gives the node's
+position among its siblings of the same name, such as
+`/Q{urn:example:letters}letters[1]/Q{urn:example:letters}letter[2]/@n`,
+so that an editor can find it in the text. `xsi:type` and schema location
+hints are not followed inside the validator; a document that needs
+`xsi:type` gets `ValidationErrorKind::Unsupported`. The protocol's
+`Validate` request reads the location hints itself to pick the schema
+(decision `validate-request`).

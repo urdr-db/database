@@ -96,7 +96,12 @@ enum FrameType {
   // The server's request log (request id chosen by the client).
   FRAME_TYPE_READ_SERVER_LOG = 89;  // client -> server
   FRAME_TYPE_SERVER_LOG = 90;       // server -> client
-  // 91-95 reserved for other admin commands.
+
+  // Checking a document against its schema without storing it (request id
+  // chosen by the client).
+  FRAME_TYPE_VALIDATE = 91;           // client -> server
+  FRAME_TYPE_VALIDATION_REPORT = 92;  // server -> client
+  // 93-95 reserved for other admin commands.
   // 96-111 reserved for change streams (Subscribe, Event).
 
   FRAME_TYPE_ERROR = 127;         // server -> client
@@ -436,8 +441,68 @@ message DeleteDocument {
   string expected_version = 3;
 }
 
-// A piece of a document: client -> server after a StoreDocument with
-// `continued = true`, server -> client in answer to RetrieveDocument.
+// Checks `data` against XML Schema as the document `path` of `database`
+// would be stored, without storing it (decision `validate-request`). An
+// editor sends it as the user types. The schema is `schema`, a path such
+// as "/archive/schemas/letters.xsd" or one relative to `path`; or, when
+// it is empty, the one the document's location hints name:
+// `xml-model` processing instructions, `xsi:schemaLocation` and
+// `xsi:noNamespaceSchemaLocation`, resolved against "/database/path".
+// Includes and imports resolve the same way. Schemas are read from the
+// server's databases only (decision `schema-sources`); one on the web is
+// not fetched yet. A long text is sent in pieces as for StoreDocument:
+// `continued = true`, then DocumentData frames.
+//
+// Needs `read` on the collection of `path` and on each schema document.
+// The server answers with one or more ValidationReport frames, then
+// ResourceDone; or Error: urdr:DOC0001 if `data` is not well-formed,
+// urdr:SCHM0001 if the schema is not a usable schema, urdr:PERM0001
+// without `read`, urdr:RES0003 if `path` names no collection.
+message Validate {
+  string database = 1;
+  string path = 2;
+  bytes data = 3;
+  bool continued = 4;
+  string schema = 5;
+}
+
+enum ValidationStatus {
+  VALIDATION_STATUS_UNSPECIFIED = 0;
+  // Valid against the schema.
+  VALIDATION_STATUS_VALID = 1;
+  // Breaks the schema; `issues` says how.
+  VALIDATION_STATUS_INVALID = 2;
+  // No schema was named or found, so nothing was checked; `note` says why.
+  VALIDATION_STATUS_NO_SCHEMA = 3;
+}
+
+// One way the document breaks its schema.
+message ValidationIssue {
+  // The XSD constraint broken, such as "cvc-complex-type.2.4"; empty for
+  // what the validator cannot check yet.
+  string constraint = 1;
+  // The element or attribute, as a path with each element's position
+  // among its siblings of the same name: "/letters[1]/letter[2]/@n".
+  // Names in a namespace without a prefix are written "Q{uri}local".
+  string path = 2;
+  // What is wrong, for people.
+  string message = 3;
+}
+
+// The answer to Validate. A long list of issues may be split over several
+// frames: the first carries `status`, `schemas` and `note`, and the client
+// concatenates `issues`.
+message ValidationReport {
+  ValidationStatus status = 1;
+  // The schema documents used, as paths such as "/archive/letters.xsd".
+  repeated string schemas = 2;
+  repeated ValidationIssue issues = 3;
+  string note = 4;
+}
+
+// A piece of a document: client -> server after a StoreDocument or
+// Validate with `continued = true`, server -> client in answer to
+// RetrieveDocument.
 message DocumentData {
   bytes data = 1;
   // True if more pieces of the same document follow.

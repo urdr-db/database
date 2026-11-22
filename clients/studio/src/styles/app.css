@@ -822,7 +822,7 @@ button:disabled {
 
 .row.history .meta {
   margin-left: 0;
-  font-size: 11px;
+  font-size: var(--sm);
 }
 
 .empty {
@@ -2630,4 +2630,9 @@ body[data-resizing="y"] {
   .outline {
     display: none;
   }
+}
+
+.message.problem .constraint {
+  color: var(--muted);
+  font-size: var(--sm);
 }
