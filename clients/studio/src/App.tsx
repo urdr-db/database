@@ -53,6 +53,10 @@ export function App() {
     setOpen((o) => ({ text, context, n: (o?.n ?? 0) + 1 }));
     setPage("query");
   };
+  const newStylesheet = () => {
+    setOpen((o) => ({ stylesheet: true, context: null, n: (o?.n ?? 0) + 1 }));
+    setPage("query");
+  };
   const browse = (database: string, path = "", document?: string) => {
     setGoto((g) => ({ database, path, document, n: (g?.n ?? 0) + 1 }));
     setPage("browse");
@@ -80,6 +84,7 @@ export function App() {
     const go = (label: string, to: typeof page, icon: Command["icon"], words?: string): Command => ({ label, words, icon, run: () => setPage(to) });
     return [
       { label: "New query", words: "tab xquery", icon: "plus", run: () => openQuery("", null) },
+      { label: "New stylesheet", words: "xslt transform tab", icon: "transform", run: () => newStylesheet() },
       go("Go to Home", "home", "home"),
       go("Go to Query", "query", "query", "workbench editor"),
       go("Go to Browse", "browse", "browse", "databases collections documents"),
@@ -219,6 +224,10 @@ export function App() {
               onQuery={openQuery}
               onEdit={(edit) => {
                 setOpen((o) => ({ edit, context: null, n: (o?.n ?? 0) + 1 }));
+                setPage("query");
+              }}
+              onTransform={(context) => {
+                setOpen((o) => ({ stylesheet: true, context, n: (o?.n ?? 0) + 1 }));
                 setPage("query");
               }}
               onContext={(context) => {

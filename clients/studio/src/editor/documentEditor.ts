@@ -1,5 +1,6 @@
 // The editor's set-up for an XML document tab: XML highlighting, closing
 // tags as they are typed, and the document's problems marked in the text.
+// Stylesheet tabs use it too.
 // It shares the workbench's one CodeMirror view; a document tab's
 // EditorState carries these extensions instead of the query ones.
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
@@ -15,6 +16,8 @@ import { checkWellFormed, type Problem } from "./xmlcheck";
 export interface DocumentHandlers {
   onSave(): void;
   onFormat(): void;
+  /** Ctrl/⌘Enter: runs a stylesheet tab. */
+  onRun?(): void;
   onChange(tab: number, text: string): void;
   onCursor(line: number, column: number): void;
   /** The text's problems, each time they are checked again. */
@@ -79,6 +82,7 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
     keymap.of([
       { key: "Mod-s", preventDefault: true, run: () => (handlers.current.onSave(), true) },
       { key: "Shift-Alt-f", run: () => (handlers.current.onFormat(), true) },
+      { key: "Mod-Enter", run: () => (handlers.current.onRun ? (handlers.current.onRun(), true) : false) },
       ...foldKeymap,
       ...defaultKeymap,
       ...historyKeymap,

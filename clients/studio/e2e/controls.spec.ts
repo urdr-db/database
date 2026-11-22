@@ -46,6 +46,7 @@ test("a document's right-click menu lists its actions, and Delete asks first", a
   await expect(menu(page).getByRole("menuitem")).toHaveText([
     "Open",
     "Query this database",
+    "Check against schema…",
     "New collection…",
     "Back up",
     "Compact…",
@@ -65,6 +66,8 @@ test("a document's right-click menu lists its actions, and Delete asks first", a
     "Use as query context",
     "Bind to $doc in a new query",
     "Edit as XML",
+    "Transform with XSLT",
+    "Check against schema…",
     /^Copy path/,
     "Download",
     "Delete…",

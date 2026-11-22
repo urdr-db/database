@@ -14,6 +14,7 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 | ST-D6 | How Studio shows the server's own log | Decided (decision `server-log`): the server keeps its newest requests in memory, and in a file if asked; administrators read them with `ReadServerLog` |
 | ST-D7 | How Studio checks XML while editing | Decided (21 Nov 2026): well-formedness in the browser as the user types; schema validation through a new `Validate` request to the server (ST-08 part 2, needs review), not a copy of the validator in the browser and not only when a store is refused |
 | ST-D8 | Where documents are edited | Decided (21 Nov 2026): in document tabs of the query workbench, opened from Browse's "Edit as XML", beside the query tabs |
+| ST-D9 | Where Studio runs XSLT and checks stored documents | Proposed (decision `studio-transform-check`, awaiting Martin): stylesheet tabs in the workbench; "Check against schema…" in Browse, one `Validate` per document, no new request |
 
 ## Packages
 
@@ -57,3 +58,9 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 - **Do, part 1:** "Edit as XML" in Browse opens the document in a document tab of the workbench (ST-D8), or switches to its tab if open; XML highlighting, folding and closing tags; well-formedness checked in the browser a moment after each change, marked in the text and listed under Problems; Format, which indents element-only content and leaves text, mixed content and `xml:space="preserve"` exactly as written; Save (Ctrl/⌘S), refused in Studio when the text is not well-formed, and asking first when the stored document changed since Studio read it; unsaved changes marked on the tab, kept in the browser up to 1 MB, and asked about before the tab closes; read only for users who may not write the document.
 - **Do, part 2:** a `Validate` request that checks a text against XSD with the server's validator (SA-03), with schemas found as for stored documents (decision `schema-sources`), answering each error with its node's path, which Studio turns into a line and column (decision `validate-request`); Studio sends it after the well-formedness check passes and lists the errors under Problems.
 - **Done when:** end-to-end tests open, break, fix, format and save a document, see a changed document make Save ask first and a reader's tab stay read only; for part 2, protocol tests and an end-to-end test see a schema error listed at its line.
+
+### ST-09 Transforms and schema checks
+- **Location:** `clients/studio`. **Depends on:** X-03, ST-08 part 2.
+- **Do:** stylesheet tabs in the workbench (ST-D9): new, from a stored stylesheet, or "Transform with XSLT" on a document; Source, Parameters and Timeout; Run and Cancel; every output listed, with Copy, Download and a sandboxed preview of HTML; errors under Messages. "Check against schema…" on documents, collections and databases in Browse, with an optional schema, sub-collections, issues at their lines and Open.
+- **Done when:** end-to-end tests run a new and a stored stylesheet (with a relative import) over a stored document, see both results of an `xsl:result-document` stylesheet, a static error and a preview; and check a collection whose documents are valid, invalid and without a schema.
+- **Status:** done (`e2e/transform.spec.ts`).

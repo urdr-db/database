@@ -11,6 +11,7 @@ import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
 import { useContextMenu, type MenuEntry } from "../components/Menu";
 import { Splitter } from "../components/Splitter";
+import { SchemaCheck, type CheckTarget } from "./SchemaCheck";
 import { EDIT_LIMIT } from "../editor/documentEditor";
 import { highlighted } from "../editor/highlight";
 import { EXPLORER, explorerName, PREVIEW, useStoredSize } from "../lib/layout";
@@ -66,12 +67,15 @@ export interface BrowseProps {
   onContext(ref: DocumentRef): void;
   /** Opens a document in a document tab of the workbench. */
   onEdit(ref: DocumentRef): void;
+  /** Opens a new stylesheet tab over a source document. */
+  onTransform(source: DocumentRef): void;
   /** A database or collection to show, such as Home's Browse button or the
    * search asks for, and a document in it to preview. */
   goto?: { database: string; path?: string; document?: string; n: number };
 }
 
-export function Browse({ client, perms, onQuery, onContext, onEdit, goto }: BrowseProps) {
+export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform, goto }: BrowseProps) {
+  const [checking, setChecking] = useState<CheckTarget>();
   const [databases, setDatabases] = useState<string[]>();
   const [treeError, setTreeError] = useState<string>();
   const [children, setChildren] = useState<Map<string, string[]>>(new Map());
@@ -228,6 +232,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, goto }: Brow
     const items: (MenuEntry | false)[] = [
       { label: "Open", onSelect: () => void show(p) },
       { label: `Query this ${p.path ? "collection" : "database"}`, onSelect: () => onQuery(collectionQuery(p), null) },
+      { label: "Check against schema…", onSelect: () => setChecking({ ...p, document: false }) },
       "-",
       canWrite && { label: "New collection…", onSelect: () => setModal({ kind: "new-collection", place: p }) },
       !!p.path && perms.canWrite(p.database, p.path) && { label: "Upload…", onSelect: () => startUpload(p) },
@@ -244,6 +249,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, goto }: Brow
   const documentMenu = (e: MouseEvent, p: Place, r: ResourceEntry) => {
     const ref: DocumentRef = { database: p.database, path: join(p.path, r.name) };
     const xml = r.kind === "xml";
+    const xsl = xml && /\.xslt?$/i.test(r.name);
     contextMenu.open(e, r.name, [
       xml && { label: "Query this document", onSelect: () => onQuery("/*\n", ref) },
       xml && { label: "Use as query context", onSelect: () => onContext(ref) },
@@ -256,11 +262,14 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, goto }: Brow
         onSelect: () => onQuery(`let $doc := doc("${uri(ref.database, ref.path)}")\nreturn $doc/*\n`, null),
       },
       xml && {
-        label: "Edit as XML",
+        // A stylesheet opens in a tab that can also run it.
+        label: xsl ? "Open as stylesheet" : "Edit as XML",
         disabled: r.size > EDIT_LIMIT,
         hint: r.size > EDIT_LIMIT ? "Too large" : undefined,
         onSelect: () => onEdit(ref),
       },
+      xml && !xsl && { label: "Transform with XSLT", onSelect: () => onTransform(ref) },
+      xml && { label: "Check against schema…", onSelect: () => setChecking({ ...ref, document: true }) },
       "-",
       { label: "Copy path", hint: uri(ref.database, ref.path), onSelect: () => void navigator.clipboard?.writeText(uri(ref.database, ref.path)) },
       { label: "Download", onSelect: () => void downloadDocument(client, ref, r) },
@@ -496,6 +505,17 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, goto }: Brow
         )}
       </main>
       {contextMenu.menu}
+      {checking && (
+        <SchemaCheck
+          client={client}
+          target={checking}
+          onClose={() => setChecking(undefined)}
+          onOpen={(ref) => {
+            setChecking(undefined);
+            onEdit(ref);
+          }}
+        />
+      )}
       {modal?.kind === "new-database" && (
         <NameDialog
           title="New database"
