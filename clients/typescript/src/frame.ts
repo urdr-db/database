@@ -20,9 +20,9 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
 /**
  * The highest protocol version this client implements. Minor 1 added
  * document versions (decision `conditional-store`) and `Validate`
- * (decision `validate-request`).
+ * (decision `validate-request`); minor 2 added transactions.
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 1 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 2 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.
