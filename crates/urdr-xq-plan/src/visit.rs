@@ -181,6 +181,40 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
             out.extend(catches.iter().map(|c| &c.body));
             out
         }
+        OpKind::Insert { source, target, .. } => vec![source, target],
+        OpKind::Delete(target) => vec![target],
+        OpKind::ReplaceNode {
+            target,
+            replacement: other,
+        }
+        | OpKind::ReplaceValue {
+            target,
+            value: other,
+        }
+        | OpKind::Rename {
+            target,
+            name: other,
+            ..
+        }
+        | OpKind::TransformWith {
+            base: target,
+            modify: other,
+        } => vec![target, other],
+        OpKind::CopyModify {
+            copies,
+            modify,
+            ret,
+        } => {
+            let mut out: Vec<&Op> = copies.iter().map(|(_, e)| e).collect();
+            out.push(modify);
+            out.push(ret);
+            out
+        }
+        OpKind::InvokeUpdating { function, args } => {
+            let mut out = vec![function.as_ref()];
+            out.extend(args);
+            out
+        }
     }
 }
 
@@ -471,6 +505,53 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
                     ..c
                 })
                 .collect(),
+        },
+        OpKind::Insert {
+            source,
+            position,
+            target,
+        } => OpKind::Insert {
+            source: r!(source),
+            position,
+            target: r!(target),
+        },
+        OpKind::Delete(target) => OpKind::Delete(r!(target)),
+        OpKind::ReplaceNode {
+            target,
+            replacement,
+        } => OpKind::ReplaceNode {
+            target: r!(target),
+            replacement: r!(replacement),
+        },
+        OpKind::ReplaceValue { target, value } => OpKind::ReplaceValue {
+            target: r!(target),
+            value: r!(value),
+        },
+        OpKind::Rename {
+            target,
+            name,
+            namespaces,
+        } => OpKind::Rename {
+            target: r!(target),
+            name: r!(name),
+            namespaces,
+        },
+        OpKind::CopyModify {
+            copies,
+            modify,
+            ret,
+        } => OpKind::CopyModify {
+            copies: copies.into_iter().map(|(v, e)| (v, f(e))).collect(),
+            modify: r!(modify),
+            ret: r!(ret),
+        },
+        OpKind::TransformWith { base, modify } => OpKind::TransformWith {
+            base: r!(base),
+            modify: r!(modify),
+        },
+        OpKind::InvokeUpdating { function, args } => OpKind::InvokeUpdating {
+            function: r!(function),
+            args: args.into_iter().map(&mut *f).collect(),
         },
         other => other,
     };

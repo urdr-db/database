@@ -1,0 +1,250 @@
+//! Updating expressions in the evaluator (U-02): pending update lists,
+//! `copy … modify … return`, `transform with`, updating functions and
+//! `invoke updating`.
+#![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+use urdr_xml_serialize::{Method, Params, serialize};
+use urdr_xq_analyze::{NoModules, StaticContext, analyze_query};
+use urdr_xq_exec::{DynamicContext, evaluate_updating};
+use urdr_xq_plan::lower;
+use urdr_xq_syntax::{Language, Version};
+use urdr_xq_update::{PendingUpdates, Primitive};
+
+/// Runs an updating query: its serialized result and its update list,
+/// or the code of the static or dynamic error it raises.
+fn run(q: &str) -> Result<(String, PendingUpdates), String> {
+    let mut ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    ctx.update = true;
+    let module = analyze_query(q, &ctx, &NoModules).map_err(|e| format!("err:{}", e.code()))?;
+    let plan = lower(&module).map_err(|e| format!("{e}"))?;
+    let (seq, pul) =
+        evaluate_updating(&plan, &DynamicContext::default()).map_err(|e| e.prefixed_code())?;
+    let mut params = Params::for_method(Method::Xml);
+    params.omit_xml_declaration = true;
+    Ok((serialize(&seq, &params).unwrap(), pul))
+}
+
+/// The serialized result of a query that makes no top-level updates.
+fn xml(q: &str) -> String {
+    match run(q) {
+        Ok((s, pul)) => {
+            assert!(
+                pul.is_empty(),
+                "{q}: left {} updates",
+                pul.primitives().len()
+            );
+            s
+        }
+        Err(e) => panic!("{q}: {e}"),
+    }
+}
+
+/// The error code a query raises.
+fn error(q: &str) -> String {
+    match run(q) {
+        Ok((s, _)) => panic!("{q} returned {s}"),
+        Err(e) => e,
+    }
+}
+
+#[test]
+fn copy_modify_inserts() {
+    assert_eq!(
+        xml("copy $c := <a><b/></a> modify insert node <x/> into $c return $c"),
+        "<a><b/><x/></a>"
+    );
+    assert_eq!(
+        xml("copy $c := <a><b/></a> modify insert node <x/> as first into $c return $c"),
+        "<a><x/><b/></a>"
+    );
+    assert_eq!(
+        xml("copy $c := <a><b/></a> modify insert node <x/> before $c/b return $c"),
+        "<a><x/><b/></a>"
+    );
+    assert_eq!(
+        xml("copy $c := <a><b/></a> modify insert node <x/> after $c/b return $c"),
+        "<a><b/><x/></a>"
+    );
+    // Atomic values become one text node; attributes go on the element.
+    assert_eq!(
+        xml(r#"copy $c := <a/> modify insert nodes (attribute y {"1"}, 1, 2) into $c return $c"#),
+        r#"<a y="1">1 2</a>"#
+    );
+    // Attributes inserted next to a child go on its parent.
+    assert_eq!(
+        xml(r#"copy $c := <a><b/></a> modify insert node attribute y {"1"} after $c/b return $c"#),
+        r#"<a y="1"><b/></a>"#
+    );
+}
+
+#[test]
+fn copy_modify_other_primitives() {
+    assert_eq!(
+        xml("copy $c := <a><b/><d/></a> modify delete node $c/b return $c"),
+        "<a><d/></a>"
+    );
+    assert_eq!(
+        xml("copy $c := <a><b/></a> modify replace node $c/b with <x/> return $c"),
+        "<a><x/></a>"
+    );
+    assert_eq!(
+        xml(r#"copy $c := <a y="1"/> modify replace value of node $c/@y with 2 return $c"#),
+        r#"<a y="2"/>"#
+    );
+    assert_eq!(
+        xml("copy $c := <a><b/>t</a> modify replace value of node $c with 'v' return $c"),
+        "<a>v</a>"
+    );
+    assert_eq!(
+        xml("copy $c := <a><b/></a> modify rename node $c/b as 'x' return $c"),
+        "<a><x/></a>"
+    );
+    assert_eq!(
+        xml(r#"copy $c := <a y="1"/> modify rename node $c/@y as "z" return $c"#),
+        r#"<a z="1"/>"#
+    );
+    // Several copies, and a copy that is not changed.
+    assert_eq!(
+        xml("copy $a := <a/>, $b := <b/> modify insert node <x/> into $a return ($a, $b)"),
+        "<a><x/></a><b/>"
+    );
+    // The source is not changed.
+    assert_eq!(
+        xml("let $s := <a/> return (copy $c := $s modify insert node <x/> into $c return $c, $s)"),
+        "<a><x/></a><a/>"
+    );
+}
+
+#[test]
+fn copies_keep_namespaces() {
+    assert_eq!(
+        xml(r#"declare namespace p = "urn:p";
+            copy $c := <p:a/> modify rename node $c as "p:b" return $c"#),
+        r#"<p:b xmlns:p="urn:p"/>"#
+    );
+    assert_eq!(
+        xml(r#"copy $c := (<r xmlns:q="urn:q"><e/></r>)/e modify () return $c"#),
+        r#"<e xmlns:q="urn:q"/>"#
+    );
+}
+
+#[test]
+fn transform_with() {
+    assert_eq!(
+        xml("(<a/>, <b/>) transform with { insert node <x/> into . }"),
+        "<a><x/></a><b><x/></b>"
+    );
+    assert_eq!(xml("<a><b/></a> transform with { delete node b }"), "<a/>");
+}
+
+#[test]
+fn updating_functions() {
+    assert_eq!(
+        xml(
+            "declare %updating function local:add($e) { insert node <x/> into $e };
+             copy $c := <a/> modify local:add($c) return $c"
+        ),
+        "<a><x/></a>"
+    );
+    assert_eq!(
+        xml("let $f := %updating function($e) { delete node $e/b }
+             return copy $c := <a><b/></a> modify invoke updating $f($c) return $c"),
+        "<a/>"
+    );
+    // Calling an updating function item without `invoke updating`.
+    assert_eq!(
+        error("let $f := %updating function($e) { delete node $e/b } return $f(<a/>)"),
+        "err:XUDY0038"
+    );
+}
+
+#[test]
+fn top_level_update_list() {
+    let (result, pul) =
+        run("let $a := <a><b/></a> return (delete node $a/b, rename node $a as 'z')").unwrap();
+    assert_eq!(result, "");
+    let kinds: Vec<&str> = pul
+        .primitives()
+        .iter()
+        .map(|p| match p {
+            Primitive::Delete { .. } => "delete",
+            Primitive::Rename { .. } => "rename",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["delete", "rename"]);
+    // A copy's updates never reach the query's list.
+    let (_, pul) = run("copy $c := <a/> modify insert node <x/> into $c return $c").unwrap();
+    assert!(pul.is_empty());
+}
+
+#[test]
+fn dynamic_errors() {
+    let e = |q: &str| error(q);
+    assert_eq!(
+        e("copy $c := <a/> modify insert node <x/> into $c/nothing return $c"),
+        "err:XUDY0027"
+    );
+    assert_eq!(
+        e("copy $c := <a/> modify insert node <x/> into ($c, $c) return $c"),
+        "err:XUTY0005"
+    );
+    assert_eq!(
+        e("copy $c := <a/> modify insert node <x/> before $c return $c"),
+        "err:XUDY0029"
+    );
+    assert_eq!(
+        e(r#"copy $c := <a/> modify insert nodes (<x/>, attribute y {"1"}) into $c return $c"#),
+        "err:XUTY0004"
+    );
+    assert_eq!(
+        e(r#"copy $c := document { <a/> } modify insert node attribute y {"1"} into $c return $c"#),
+        "err:XUTY0022"
+    );
+    assert_eq!(
+        e(
+            r#"copy $c := document { <a/> } modify insert node attribute y {"1"} before $c/a return $c"#
+        ),
+        "err:XUDY0030"
+    );
+    assert_eq!(
+        e("copy $c := <a/> modify delete node 1 return $c"),
+        "err:XUTY0007"
+    );
+    assert_eq!(
+        e("copy $c := <a/> modify replace node $c with <b/> return $c"),
+        "err:XUDY0009"
+    );
+    assert_eq!(
+        e(r#"copy $c := <a><b/></a> modify replace node $c/b with attribute y {"1"} return $c"#),
+        "err:XUTY0010"
+    );
+    assert_eq!(
+        e(r#"copy $c := <a y="1"/> modify replace node $c/@y with <b/> return $c"#),
+        "err:XUTY0011"
+    );
+    assert_eq!(
+        e("copy $c := <a>t</a> modify rename node $c/text() as 'x' return $c"),
+        "err:XUTY0012"
+    );
+    assert_eq!(
+        e("copy $c := (<a/>, <b/>) modify () return $c"),
+        "err:XUTY0013"
+    );
+    assert_eq!(
+        e("let $o := <o/> return copy $c := <a/> modify insert node <x/> into $o return $c"),
+        "err:XUDY0014"
+    );
+    assert_eq!(
+        e(
+            "copy $c := <a><b/></a> modify (rename node $c/b as 'x', rename node $c/b as 'y') return $c"
+        ),
+        "err:XUDY0015"
+    );
+    assert_eq!(
+        e(
+            "copy $c := <a><!--c--></a> modify replace value of node $c/comment() with 'a--b' return $c"
+        ),
+        "err:XQDY0072"
+    );
+}

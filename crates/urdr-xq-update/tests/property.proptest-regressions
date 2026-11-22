@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 978240aabc93b56d443bfe0aa4a848361b174fbef57dc7e8aa89343c03282dba # shrinks to tree = El { name: "a", children: [] }, ops = [Op { kind: 7, node: 0, n: 0 }, Op { kind: 8, node: 0, n: 0 }]

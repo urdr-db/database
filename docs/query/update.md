@@ -32,6 +32,21 @@ Every expression is *updating* (it produces changes and the empty sequence), *si
 
 Without the feature, `%updating` is an unknown annotation in a reserved namespace (`XQST0045`), as in XQuery 3.1.
 
+## Running updates (U-02)
+
+An updating query changes nothing while it runs. Each updating expression checks its operands, copies the nodes it inserts, and adds *update primitives* ("insert these nodes after that node", "rename this one") to a *pending update list*; then it returns the empty sequence. Only when the whole query has finished is the list checked and applied, all at once. This is like a shopping list: you write down everything first and go to the shop once, so the query never sees half of its own changes, and a list that fails its checks changes nothing at all.
+
+- `urdr-xq-update` holds the list (`PendingUpdates`), its checks and `apply`, which applies a list to in-memory trees. In-memory trees are immutable, so applying builds a new version of each touched tree and reports which new root replaces which old one.
+- `urdr_xq_exec::evaluate_updating` runs a query and returns its result with the list, unapplied; the host decides what to apply it to. `evaluate` runs the same query and drops the list.
+- `copy … modify … return` and `transform with` keep the updates of their `modify` clause in a list of their own and apply it to the copies straight away, so `return` sees the changed copies. Those updates never reach the query's list. Copies keep the in-scope namespaces of what they copy.
+- Updating functions (`declare %updating function`, `%updating function () { … }`) add to the list of whoever called them. Calling an updating function item needs `invoke updating $f(…)`; a plain dynamic call `$f(…)` raises `XUDY0038`.
+
+Order of application, when one list changes the same node in several ways (XQuery Update 3.0, `upd:applyUpdates`): inserts, renames and value changes first; `replace node` wins over `delete` of the same node and over any change inside it; `replace value of node` on an element replaces all its children, including inserted ones; adjacent text nodes are merged afterwards. `into` appends, after `as first into` content and before `as last into` content.
+
+Dynamic errors raised while the query runs: `XUDY0027` (empty target), `XUTY0004`–`XUTY0008`, `XUTY0010`–`XUTY0013`, `XUTY0022`, `XUDY0009`, `XUDY0014` (`modify` changed something that is not its copy), `XUDY0025`, `XUDY0029`, `XUDY0030`, `XUDY0037`, `XUDY0038`, and the constructor errors `XQDY0026`, `XQDY0064`, `XQDY0072`, `XQDY0074`, `XQDY0096`. Raised when the list is checked or applied: `XUDY0015`, `XUDY0016`, `XUDY0017` (two renames, two replacements or two value changes of one node), `XUDY0021` (duplicate attributes), `XUDY0023`, `XUDY0024` (namespace conflicts), `XUDY0031`.
+
 ## Not yet
 
-Planning and running update expressions (U-02 on in-memory documents, U-04 on stored ones) come next; until then the planner answers them with `urdr:NIMP0001`. Pending update lists, `fn:put`, `urdr:delete-document`, `urdr:rename-document` and the dynamic errors (`XUDY…`, `XUTY…`) arrive with them.
+- `fn:put`, and the XQuery Update test suite (XQUTS) runner, come in the next pull request of U-02 and in U-00.
+- Updates of stored documents (U-03, U-04), `urdr:delete-document` and `urdr:rename-document` come later; the engine does not yet accept updating queries.
+- `invoke updating` of a function item that is not updating is accepted; whether it should raise an error will be checked against XQUTS.

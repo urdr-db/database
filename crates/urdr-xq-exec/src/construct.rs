@@ -17,7 +17,9 @@
 
 use std::sync::Arc;
 
-use urdr_xdm::{AtomicType, AtomicValue, Item, NodeKey, NodeKind, Payload, QName, TreeSource};
+use urdr_xdm::{
+    AtomicType, AtomicValue, Item, NodeHandle, NodeKey, NodeKind, Payload, QName, TreeSource,
+};
 use urdr_xml_parse::TreeBuilder;
 use urdr_xq_plan::{CopyNamespaces, NodeName, Op, OpKind, Span};
 use urdr_xsd_types::facets::is_ncname;
@@ -837,10 +839,14 @@ fn single_name_value(expr: &Op, cx: &Cx<'_>) -> R<AtomicValue> {
 /// Resolves a computed name. Strings are lexical QNames; an unprefixed
 /// one takes the namespace bound to the empty prefix, if any.
 fn resolve(name: &NodeName, cx: &Cx<'_>, span: Span) -> R<QName> {
-    let (expr, namespaces) = match name {
-        NodeName::Static(q) => return Ok(q.clone()),
-        NodeName::Computed { expr, namespaces } => (expr, namespaces),
-    };
+    match name {
+        NodeName::Static(q) => Ok(q.clone()),
+        NodeName::Computed { expr, namespaces } => resolve_computed(expr, namespaces, cx, span),
+    }
+}
+
+/// Resolves the value of `expr` as a computed name against `namespaces`.
+fn resolve_computed(expr: &Op, namespaces: &[Binding], cx: &Cx<'_>, span: Span) -> R<QName> {
     let a = single_name_value(expr, cx)?;
     if let Payload::QName(q) = a.payload() {
         return Ok(q.clone());
@@ -884,7 +890,10 @@ fn resolve(name: &NodeName, cx: &Cx<'_>, span: Span) -> R<QName> {
 }
 
 fn element_name(name: &NodeName, cx: &Cx<'_>, span: Span) -> R<QName> {
-    let q = resolve(name, cx, span)?;
+    checked_element_name(resolve(name, cx, span)?, span)
+}
+
+fn checked_element_name(q: QName, span: Span) -> R<QName> {
     let prefix = q.prefix().unwrap_or("");
     let uri = q.namespace().unwrap_or("");
     if prefix == "xmlns" || uri == XMLNS_NS || (prefix == "xml") != (uri == XML_NS) {
@@ -898,7 +907,10 @@ fn element_name(name: &NodeName, cx: &Cx<'_>, span: Span) -> R<QName> {
 }
 
 fn attribute_name(name: &NodeName, cx: &Cx<'_>, span: Span) -> R<QName> {
-    let q = resolve(name, cx, span)?;
+    checked_attribute_name(resolve(name, cx, span)?, span)
+}
+
+fn checked_attribute_name(q: QName, span: Span) -> R<QName> {
     let prefix = q.prefix().unwrap_or("");
     let uri = q.namespace().unwrap_or("");
     if prefix == "xmlns"
@@ -917,4 +929,169 @@ fn attribute_name(name: &NodeName, cx: &Cx<'_>, span: Span) -> R<QName> {
         return Ok(QName::new(Some(XML_NS), Some("xml"), q.local_name()));
     }
     Ok(q)
+}
+
+/// A parentless deep copy of `node`, as `copy $v := node` makes (XQuery
+/// Update 3.0, section 5.6): an element keeps its in-scope namespaces, a
+/// document node its children.
+pub(crate) fn deep_copy(node: &NodeHandle, cx: &Cx<'_>, span: Span) -> R<NodeHandle> {
+    let mut b = Builder::new(cx, span)?;
+    let tree = node.tree().as_ref();
+    let key = node.key();
+    match node.kind() {
+        NodeKind::Document => {
+            b.tree.start_document().map_err(|e| xml_error(&e, span))?;
+            b.frames.push(Frame::document());
+            b.copy(tree, key, CopyNamespaces::default(), span)?;
+            b.end(span)?;
+        }
+        NodeKind::Element | NodeKind::Comment | NodeKind::ProcessingInstruction => {
+            b.copy(tree, key, CopyNamespaces::default(), span)?;
+        }
+        NodeKind::Attribute => {
+            let Some(name) = node.name() else {
+                return Ok(node.clone());
+            };
+            let value = node.string_value();
+            b.count(value.len(), span)?;
+            b.tree
+                .attribute(name, &value)
+                .map_err(|e| xml_error(&e, span))?;
+        }
+        NodeKind::Text => {
+            let value = node.string_value();
+            b.count(value.len(), span)?;
+            b.tree.text_root(&value).map_err(|e| xml_error(&e, span))?;
+        }
+        NodeKind::Namespace => {
+            let prefix = node.name().map(|n| n.local_name().to_owned());
+            b.tree
+                .namespace(prefix.as_deref().unwrap_or(""), &node.string_value())
+                .map_err(|e| xml_error(&e, span))?;
+        }
+    }
+    let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
+    Ok(tree.root_handle())
+}
+
+/// The nodes an `insert` or `replace` expression's source makes (XQuery
+/// Update 3.0, sections 5.1 and 5.3): copies of its attribute nodes, and
+/// its other items processed as the content of an element constructor
+/// (atomic values become text, adjacent text is merged, a document node
+/// gives its children).
+pub(crate) struct UpdateContent {
+    /// The attribute nodes, copied.
+    pub(crate) attributes: Vec<NodeHandle>,
+    /// The other nodes, copied.
+    pub(crate) nodes: Vec<NodeHandle>,
+    /// Whether an attribute came after something else (`XUTY0004`).
+    pub(crate) attribute_after_other: bool,
+}
+
+/// Builds the [`UpdateContent`] of `items`.
+pub(crate) fn update_content(items: Vec<Item>, cx: &Cx<'_>, span: Span) -> R<UpdateContent> {
+    let mut flat = Vec::with_capacity(items.len());
+    flatten(items, &mut flat);
+    let mut attributes = Vec::new();
+    let mut others = Vec::new();
+    let mut attribute_after_other = false;
+    for item in flat {
+        match item {
+            Item::Node(n) if n.kind() == NodeKind::Attribute => {
+                attribute_after_other |= !others.is_empty();
+                attributes.push(deep_copy(&n, cx, span)?);
+            }
+            other => others.push(other),
+        }
+    }
+    let mut nodes = Vec::new();
+    if !others.is_empty() {
+        // Build the other items as the children of a scratch element,
+        // which declares no namespaces, so the copies keep only their own.
+        let mut b = Builder::new(cx, span)?;
+        b.start_element(QName::new(None, None, "content"), Vec::new(), span)?;
+        let mut previous_atomic = false;
+        for item in others {
+            b.item(item, &mut previous_atomic, CopyNamespaces::default(), span)?;
+        }
+        b.end(span)?;
+        let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
+        nodes = tree.root_handle().children().collect();
+    }
+    Ok(UpdateContent {
+        attributes,
+        nodes,
+        attribute_after_other,
+    })
+}
+
+/// The members of arrays in `items`, recursively, in place of the arrays.
+fn flatten(items: Vec<Item>, out: &mut Vec<Item>) {
+    for item in items {
+        match item {
+            Item::Array(a) => {
+                for member in a.members() {
+                    flatten(member.iter().cloned().collect(), out);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+}
+
+/// The new name of a node that `rename node` renames (XQuery Update 3.0,
+/// section 5.4): resolved like the name of a computed constructor of the
+/// node's kind. `namespaces` are the statically known namespaces, with
+/// the default element namespace under the empty prefix.
+pub(crate) fn new_name(
+    kind: NodeKind,
+    expr: &Op,
+    namespaces: &[Binding],
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<QName> {
+    match kind {
+        NodeKind::Element => {
+            checked_element_name(resolve_computed(expr, namespaces, cx, span)?, span)
+        }
+        NodeKind::Attribute => {
+            let named: Vec<Binding> = namespaces
+                .iter()
+                .filter(|(p, _)| !p.is_empty())
+                .cloned()
+                .collect();
+            let q = checked_attribute_name(resolve_computed(expr, &named, cx, span)?, span)?;
+            // A namespaced attribute needs a prefix.
+            match q.namespace() {
+                Some(uri) if q.prefix().is_none_or(str::is_empty) => {
+                    Ok(QName::new(Some(uri), Some("ns0"), q.local_name()))
+                }
+                _ => Ok(q),
+            }
+        }
+        _ => {
+            let q = resolve_computed(expr, namespaces, cx, span)?;
+            if q.prefix().is_some_and(|p| !p.is_empty()) || q.namespace().is_some() {
+                return Err(DynamicError::w3c(
+                    "XUDY0025",
+                    format!("a processing instruction cannot be renamed to {q}"),
+                    span,
+                ));
+            }
+            if q.local_name().eq_ignore_ascii_case("xml") {
+                return Err(DynamicError::w3c(
+                    "XQDY0064",
+                    "a processing instruction cannot be named 'xml'",
+                    span,
+                ));
+            }
+            Ok(q)
+        }
+    }
+}
+
+/// The atomized value of `op` joined by spaces, as `replace value of`
+/// uses it; the empty string for the empty sequence.
+pub(crate) fn update_text(op: &Op, cx: &Cx<'_>) -> R<String> {
+    Ok(joined(op, cx)?.unwrap_or_default())
 }

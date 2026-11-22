@@ -650,8 +650,36 @@ pub(crate) fn dynamic_call(function: &Op, args: &[Op], cx: &Cx<'_>, span: Span) 
         ));
     }
     let f = f.remove(0);
+    if is_updating(&f, cx, span)? {
+        return Err(DynamicError::w3c(
+            "XUDY0038",
+            "an updating function item must be called with `invoke updating`",
+            span,
+        ));
+    }
     let args = args.iter().map(|a| values(a, cx)).collect::<R<Vec<_>>>()?;
     apply(&f, args, cx, span)
+}
+
+/// Whether `f` is an updating function item (XQuery Update 3.0): a
+/// `%updating` declared or inline function, or a partial application or
+/// coercion of one.
+pub(crate) fn is_updating(f: &Item, cx: &Cx<'_>, span: Span) -> R<bool> {
+    let Item::Function(func) = f else {
+        return Ok(false);
+    };
+    Ok(match func.body().downcast_ref::<Callable>() {
+        Some(Callable::Closure(inline, ..)) => inline.updating,
+        Some(Callable::User(p, i, _)) => crate::eval::in_program(*p, cx, span)?
+            .q
+            .functions
+            .get(*i)
+            .is_some_and(|u| u.updating),
+        Some(Callable::Partial(inner, _) | Callable::Coerced(inner, _)) => {
+            is_updating(inner, cx, span)?
+        }
+        _ => false,
+    })
 }
 
 /// Calls a built-in function with evaluated arguments.
