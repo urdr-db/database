@@ -588,6 +588,7 @@ mod tests {
                 href: "pages/e1.html".into(),
                 method: "html".into(),
                 media_type: "text/html".into(),
+                encoding: "UTF-8".into(),
                 data: b"<p>e1</p>".to_vec(),
             },
         ];
