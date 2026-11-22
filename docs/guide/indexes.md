@@ -127,6 +127,18 @@ sorted (in temporary run files next to the database once they outgrow
 work waits while that runs. For 100 MB of dictionary XML it takes about
 14.5 s (decision `bulk-import`).
 
+Builds use several threads: helper threads read and cut up the documents
+while one thread writes the index, so the result on disk is the same
+however many there are (decision `parallel-builds`). That holds for the
+value index rebuild and for full-text index builds. By default a build
+uses as many threads as the machine runs at once, at most 8. The number
+can only be changed from Rust (`ValueRebuild::threads`,
+`FullTextBuild::threads`); the server always uses the default.
+
+The value index layout changed to version 4 on 22 Nov 2026 (#278), so a
+database made by an earlier build rebuilds its value index the first
+time it opens: about 60 s for the 1 GB dictionary.
+
 ## Bulk imports: building the value index at the end
 
 Keeping the value index up to date for every stored document is the
@@ -141,6 +153,8 @@ finishes it.
 
 **API (Rust only):** `Catalog::defer_value_index(collection)` turns it
 off, `Catalog::build_value_indexes()` builds every deferred index, and
-`CollectionInfo::values_deferred` shows the state. `urdr import` and the
-protocol do not use this yet (decision `bulk-import`; the protocol
-requests are still to come).
+`CollectionInfo::values_deferred` shows the state. `urdr import` and
+`\import` do this for you for imports of 16 MB or more (see
+[Indexes on big imports](#value-index-automatic-can-be-switched-off)
+above), and `\indexes DB` in the shell shows a deferred index as
+"deferred until `\reindex`" (decision `bulk-import`).

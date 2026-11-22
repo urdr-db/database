@@ -54,6 +54,10 @@ holder has, so it is not a back door to more power. The built-in `admin`
 user and role can do everything and cannot be dropped. Changes apply at
 once, also to users already logged in.
 
+To see what you yourself may do, run `\whoami` in the shell: it prints
+your user, your roles and every grant that applies to you. Any user may
+run it (decision `own-privileges`).
+
 Shell examples: `\grant read library to role readers`,
 `\grant write library/letters to user ada`. Full table of what each operation
 needs: [`docs/security/permissions.md`](../security/permissions.md).
@@ -69,6 +73,49 @@ network, no programs. To open something, **both** must be true:
 
 The data directory and the TLS key are never reachable, and the server
 refuses to start if an allowed folder lies inside them.
+
+## Which web pages may connect
+
+A web browser lets a page from any site open a WebSocket connection to
+any server, and tells the server which site the page came from (the
+`Origin` header). Think of a receptionist who checks which company a
+caller is phoning from before putting them through. The server only
+lets pages from its own address (`https://HOST:7878`, such as the Studio
+it serves itself) connect, and answers every other site with `403`
+(decision `websocket-origin`). That stops a stranger's page, opened in
+your browser, from trying passwords against your server or reaching a
+server only your machine can see, such as one on `localhost`.
+
+To let pages of another site in, for example Studio run with
+`npm run dev` or hosted elsewhere, list that site with `--allow-origin`
+or `origins` under `[websocket]` in `urdr.toml` (default: none; see
+[Configuration](configuration.md)). Programs that are not web pages,
+such as the shell or the Rust and TypeScript clients run outside a
+browser, send no origin and are not affected.
+
+## The request log
+
+The server writes down every login attempt and every request made over
+its own protocol (the shell, Studio, the Rust and TypeScript clients):
+when it came, the user and their address, what it asked for, the first
+4 KB of a query, how long it took and how it ended (decision
+`server-log`). It never writes down a document's contents, a password or
+the value of a query's variables. Requests to the HTTP API are not
+logged yet.
+
+It keeps the newest 10,000 entries in memory and forgets them when it
+stops. Only administrators (the built-in `admin` user and users with the
+`admin` role) can read them, because the log shows every user's queries:
+in Studio on the **Logs** page, or with `ReadServerLog` from the Rust
+client (`read_server_log`) or the TypeScript client (`readServerLog`).
+There is no shell command for it yet.
+
+To keep the log, start the server with `--log-file FILE` or set `file`
+under `[log]` in `urdr.toml` (default: memory only). The server then also
+appends each entry to that file, one JSON object per line, from a thread
+of its own so no request waits for the disk. The file only grows: rotate
+it by copying and then truncating it (logrotate's `copytruncate`). If a
+write fails, the server says so once on standard error and carries on.
 
 ## Query limits
 

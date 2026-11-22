@@ -294,6 +294,13 @@ curl --cacert $CA -u "admin:$URDR_PASSWORD" \
 ["Moby-Dick","Pride and Prejudice"]
 ```
 
+Elements in the answer come back as plain JSON objects, as with
+`\format json` above. Two options in the address change that:
+`?arrays=book,author` makes elements with those names arrays even when
+only one occurs, so a script can always read `book[0]`, and `?json=w3c`
+gives each element as a string of its XML instead (see the
+[HTTP API reference](../http-api.md)).
+
 Pass user input as `variables`, as here, never by pasting it into the
 query text: that keeps a stray quote in the input from changing the
 query. Storing a document is a `PUT`:
