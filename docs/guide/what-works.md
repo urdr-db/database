@@ -64,9 +64,8 @@ filled as the tools catch up. The shell reference
   `conditional-store`).
 - **XSLT 3.0** stylesheets run on the server from every tool, over a
   stored or sent document, and every `xsl:result-document` comes back
-  with the result ([Running XSLT stylesheets](xslt.md)). Calling
-  `fn:transform` inside a query is not supported yet: it answers
-  `urdr:NIMP0001`.
+  with the result ([Running XSLT stylesheets](xslt.md)). Queries can
+  call `fn:transform` too, over stored stylesheets and documents.
 - **XML Schema validation** of stored documents and drafts works from
   every tool ([Checking documents against a schema](validation.md)).
 - **Other schema validation** (RELAX NG, Schematron, DTD) is being built.

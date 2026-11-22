@@ -1,0 +1,375 @@
+//! `fn:transform` (Functions and Operators 3.1, section 16.3.3): reads the
+//! options map, compiles and runs the stylesheet, and builds the result
+//! map. A host, such as the database engine, supplies how stylesheet
+//! modules and the documents a stylesheet names are read
+//! ([`TransformHost`]); everything is read when the call runs.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use urdr_xdm::{AtomicValue, Item, NodeHandle, Payload, Sequence, XdmMap};
+use urdr_xml_parse::ParseOptions;
+use urdr_xml_serialize::Params;
+use urdr_xq_exec::{AvailableDocuments, DynamicError, Interrupt, Span};
+
+use crate::compile::{CompileOptions, ModuleLoader, read_stylesheet};
+use crate::error::XsltError;
+use crate::generate::{Entry, QName};
+use crate::space::{SpaceRules, parse_source};
+use crate::transform::{Prepared, TransformOptions, prepare, run};
+
+/// What `fn:transform` needs from its host.
+pub trait TransformHost: ModuleLoader {
+    /// The documents the prepared stylesheet may read with `fn:doc` and
+    /// `fn:collection`; `base` is the stylesheet's base URI. `None` lets
+    /// it read none.
+    ///
+    /// # Errors
+    /// Why they cannot be read, such as a missing permission.
+    fn documents(
+        &self,
+        prepared: &Prepared,
+        base: &str,
+    ) -> Result<Option<Arc<dyn AvailableDocuments>>, DynamicError>;
+}
+
+/// How the results come back (`delivery-format`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    Document,
+    Serialized,
+    Raw,
+}
+
+/// Options the specification defines that this processor does not
+/// support yet; asking for one is `FOXT0002`.
+const UNSUPPORTED: &[&str] = &[
+    "initial-function",
+    "function-params",
+    "template-params",
+    "tunnel-params",
+    "package-name",
+    "package-location",
+    "package-node",
+    "package-text",
+    "package-version",
+    "post-process",
+    "serialization-params",
+];
+
+/// Runs `fn:transform($options)`. `caller_base` is the static base URI of
+/// the call, against which a relative `stylesheet-location` resolves.
+///
+/// # Errors
+/// `FOXT0002` for options that are wrong or not supported, `FOXT0003`
+/// when the stylesheet cannot be read or the transformation fails, and
+/// the query's stop errors when `interrupt` stops it.
+pub fn call_transform(
+    options: &XdmMap,
+    caller_base: Option<&str>,
+    host: &dyn TransformHost,
+    interrupt: &Interrupt,
+) -> Result<XdmMap, DynamicError> {
+    let get = |k: &str| options.get(&AtomicValue::string(k));
+    for name in UNSUPPORTED {
+        if get(name).is_some_and(|v| !v.is_empty()) {
+            return Err(invalid(format!(
+                "the fn:transform option '{name}' is not supported yet"
+            )));
+        }
+    }
+    let delivery = match string(get("delivery-format"), "delivery-format")?.as_deref() {
+        None | Some("document") => Delivery::Document,
+        Some("serialized") => Delivery::Serialized,
+        Some("raw") => Delivery::Raw,
+        Some("saved") => {
+            return Err(invalid(
+                "delivery-format 'saved' is not supported: results come back in the result map",
+            ));
+        }
+        Some(other) => {
+            return Err(invalid(format!(
+                "unknown delivery-format '{other}'; use document, serialized or raw"
+            )));
+        }
+    };
+    let base_output = string(get("base-output-uri"), "base-output-uri")?;
+
+    // The stylesheet: exactly one of location, node and text.
+    let location = string(get("stylesheet-location"), "stylesheet-location")?;
+    let sheet_node = node(get("stylesheet-node"), "stylesheet-node")?;
+    let text = string(get("stylesheet-text"), "stylesheet-text")?;
+    let given_base = string(get("stylesheet-base-uri"), "stylesheet-base-uri")?;
+    let (bytes, base) = match (location, sheet_node, text) {
+        (Some(l), None, None) => {
+            let uri = match caller_base {
+                Some(b) => urdr_xml_parse::uri::resolve_reference(&l, b).unwrap_or(l),
+                None => l,
+            };
+            let bytes = host
+                .load(&uri)
+                .map_err(|e| failed(format!("cannot read the stylesheet {uri}: {e}")))?;
+            (bytes, given_base.unwrap_or(uri))
+        }
+        (None, Some(n), None) => {
+            let base = given_base
+                .or_else(|| n.tree().base_uri(n.key()).map(|b| b.to_string()))
+                .or_else(|| caller_base.map(str::to_owned))
+                .unwrap_or_default();
+            let text = urdr_xml_serialize::serialize_to_bytes(
+                &Sequence::one(Item::Node(n)),
+                &Params::default(),
+            )
+            .map_err(|e| failed(format!("cannot read the stylesheet node: {}", e.message())))?;
+            (text, base)
+        }
+        (None, None, Some(t)) => (
+            t.into_bytes(),
+            given_base
+                .or_else(|| caller_base.map(str::to_owned))
+                .unwrap_or_default(),
+        ),
+        _ => {
+            return Err(invalid(
+                "give exactly one of stylesheet-location, stylesheet-node and stylesheet-text",
+            ));
+        }
+    };
+
+    let static_params = qname_map(get("static-params"), "static-params")?;
+    let stylesheet = read_stylesheet(
+        &bytes,
+        &base,
+        &CompileOptions {
+            static_params: static_params.clone(),
+            loader: Some(host),
+        },
+    )
+    .map_err(xslt_error)?;
+
+    let entry = match (
+        qname(get("initial-template"), "initial-template")?,
+        qname(get("initial-mode"), "initial-mode")?,
+    ) {
+        (Some(_), Some(_)) => {
+            return Err(invalid(
+                "give an initial-template or an initial-mode, not both",
+            ));
+        }
+        (Some(t), None) => Some(Entry::Template(t)),
+        (None, Some(m)) => Some(Entry::Mode(Some(m))),
+        (None, None) => None,
+    };
+    let prepared = prepare(&stylesheet, entry.as_ref()).map_err(xslt_error)?;
+    let documents = host.documents(&prepared, &stylesheet.settings.base_uri)?;
+
+    // The source: `source-node` is the global context item and the
+    // initial match selection, with the stylesheet's whitespace rules.
+    let space = SpaceRules::of(&stylesheet);
+    let strip = |item: Item| -> Result<Item, DynamicError> {
+        match item {
+            Item::Node(n) if !space.is_empty() => stripped(&n, &space),
+            other => Ok(other),
+        }
+    };
+    let source = node(get("source-node"), "source-node")?
+        .map(|n| strip(Item::Node(n)))
+        .transpose()?;
+    let global = match get("global-context-item").map(Sequence::iter) {
+        None => None,
+        Some(mut items) => match (items.next(), items.next()) {
+            (None, _) => None,
+            (Some(i), None) => Some(strip(i.clone())?),
+            _ => {
+                return Err(invalid("global-context-item must be a single item"));
+            }
+        },
+    };
+    let select = get("initial-match-selection").cloned();
+    let context_item = global.or_else(|| source.clone());
+    let select = select.or_else(|| source.map(Sequence::one));
+    let mut params = qname_map(get("stylesheet-params"), "stylesheet-params")?;
+    // Static parameters are also global parameters.
+    for (k, v) in static_params {
+        params.entry(k).or_insert(v);
+    }
+
+    let result = run(
+        &stylesheet,
+        &prepared,
+        TransformOptions {
+            entry: None,
+            context_item,
+            select,
+            params,
+            documents,
+            max_call_depth: None,
+            interrupt: interrupt.clone(),
+        },
+    )
+    .map_err(|e| match interrupt.reason() {
+        Some(r) => DynamicError::stopped(r, Span::default()),
+        None => xslt_error(e),
+    })?;
+
+    let deliver =
+        |value: Sequence, output: Result<Params, XsltError>| -> Result<Sequence, DynamicError> {
+            match delivery {
+                Delivery::Document | Delivery::Raw => Ok(value),
+                Delivery::Serialized => {
+                    let params = output.map_err(xslt_error)?;
+                    let text = urdr_xml_serialize::serialize(&value, &params)
+                        .map_err(|e| failed(format!("{}: {}", e.code(), e.message())))?;
+                    Ok(Sequence::one(Item::Atomic(AtomicValue::string(text))))
+                }
+            }
+        };
+    let mut out = XdmMap::new();
+    let principal_empty = result.principal.iter().all(|i| match i {
+        Item::Node(n) => n.children().next().is_none(),
+        _ => false,
+    });
+    if !(principal_empty && !result.result_documents.is_empty()) {
+        let key = base_output.clone().unwrap_or_else(|| "output".to_owned());
+        out.insert(
+            AtomicValue::string(key),
+            deliver(result.principal, result.output)?,
+        );
+    }
+    for d in result.result_documents {
+        let key = match &base_output {
+            Some(b) => urdr_xml_parse::uri::resolve_reference(&d.href, b).unwrap_or(d.href),
+            None => d.href,
+        };
+        out.insert(AtomicValue::string(key), deliver(d.value, d.output)?);
+    }
+    Ok(out)
+}
+
+/// The source node again, built with `xsl:strip-space` applied.
+fn stripped(n: &NodeHandle, space: &SpaceRules) -> Result<Item, DynamicError> {
+    let text = urdr_xml_serialize::serialize_to_bytes(
+        &Sequence::one(Item::Node(n.clone())),
+        &Params::default(),
+    )
+    .map_err(|e| failed(format!("cannot read the source node: {}", e.message())))?;
+    let base = n.tree().base_uri(n.key());
+    let tree = parse_source(
+        &text,
+        ParseOptions {
+            base_uri: base.as_deref(),
+            ..ParseOptions::default()
+        },
+        space,
+    )
+    .map_err(|e| failed(format!("cannot read the source node: {}", e.message())))?;
+    Ok(Item::Node(tree.root_handle()))
+}
+
+/// `FOXT0002`: an option is wrong or not supported.
+fn invalid(message: impl Into<String>) -> DynamicError {
+    DynamicError::w3c("FOXT0002", message, Span::default())
+}
+
+/// `FOXT0003`: the transformation failed.
+fn failed(message: impl Into<String>) -> DynamicError {
+    DynamicError::w3c("FOXT0003", message, Span::default())
+}
+
+/// An XSLT error as `FOXT0003`, with its own code and place in the
+/// message.
+fn xslt_error(e: XsltError) -> DynamicError {
+    let mut message = format!("{}: {}", e.code(), e.message());
+    if let Some(l) = e.location() {
+        message = format!("{message} (at {l})");
+    }
+    failed(message)
+}
+
+/// A single string option.
+fn string(value: Option<&Sequence>, name: &str) -> Result<Option<String>, DynamicError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let mut items = value.iter();
+    match (items.next(), items.next()) {
+        (None, _) => Ok(None),
+        (Some(Item::Atomic(a)), None) if a.as_str().is_some() => Ok(a.as_str().map(str::to_owned)),
+        _ => Err(DynamicError::w3c(
+            "XPTY0004",
+            format!("the fn:transform option '{name}' must be one string"),
+            Span::default(),
+        )),
+    }
+}
+
+/// A single node option.
+fn node(value: Option<&Sequence>, name: &str) -> Result<Option<NodeHandle>, DynamicError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let mut items = value.iter();
+    match (items.next(), items.next()) {
+        (None, _) => Ok(None),
+        (Some(Item::Node(n)), None) => Ok(Some(n.clone())),
+        _ => Err(DynamicError::w3c(
+            "XPTY0004",
+            format!("the fn:transform option '{name}' must be one node"),
+            Span::default(),
+        )),
+    }
+}
+
+/// An `xs:QName` as `(namespace, local)`.
+fn as_qname(a: &AtomicValue) -> Option<QName> {
+    match a.payload() {
+        Payload::QName(q) => Some((
+            q.namespace().unwrap_or_default().to_owned(),
+            q.local_name().to_owned(),
+        )),
+        _ => None,
+    }
+}
+
+/// A single `xs:QName` option.
+fn qname(value: Option<&Sequence>, name: &str) -> Result<Option<QName>, DynamicError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let mut items = value.iter();
+    match (items.next(), items.next()) {
+        (None, _) => Ok(None),
+        (Some(Item::Atomic(a)), None) if as_qname(a).is_some() => Ok(as_qname(a)),
+        _ => Err(DynamicError::w3c(
+            "XPTY0004",
+            format!("the fn:transform option '{name}' must be one xs:QName"),
+            Span::default(),
+        )),
+    }
+}
+
+/// A `map(xs:QName, item()*)` option.
+fn qname_map(
+    value: Option<&Sequence>,
+    name: &str,
+) -> Result<HashMap<QName, Sequence>, DynamicError> {
+    let wrong = || {
+        DynamicError::w3c(
+            "XPTY0004",
+            format!("the fn:transform option '{name}' must be a map with xs:QName keys"),
+            Span::default(),
+        )
+    };
+    let Some(value) = value else {
+        return Ok(HashMap::new());
+    };
+    let mut items = value.iter();
+    match (items.next(), items.next()) {
+        (None, _) => Ok(HashMap::new()),
+        (Some(Item::Map(m)), None) => m
+            .iter()
+            .map(|(k, v)| as_qname(k).map(|q| (q, v.clone())).ok_or_else(wrong))
+            .collect(),
+        _ => Err(wrong()),
+    }
+}

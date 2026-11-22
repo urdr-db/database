@@ -21,6 +21,7 @@
 #![deny(missing_docs)]
 
 pub mod analyze;
+pub mod call;
 pub mod compile;
 pub mod error;
 pub mod generate;
@@ -33,6 +34,7 @@ pub mod transform;
 pub mod tree;
 pub mod xpath;
 
+pub use call::{TransformHost, call_transform};
 pub use compile::{
     CompileOptions, Declaration, FileLoader, Instr, ModuleLoader, Stylesheet, XslElement,
     read_stylesheet,
