@@ -45,8 +45,10 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// `DeleteDocument`, `ResourceDone.version` and `ResourceEntry.version`
 /// (decision `conditional-store`); `Validate` with `ValidationReport`
 /// (decision `validate-request`); and `Transform` with `TransformOutput`
-/// (decision `transform-request`).
-pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 1 };
+/// (decision `transform-request`). Minor 2 added transactions (`Begin`,
+/// `TransactionBegun`, `Commit`, `Rollback` and the `transaction` field of
+/// steps) and `ResultEnd.documents_changed` (work package U-06).
+pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 2 };
 
 /// The first minor version of major 1 whose servers honour
 /// `expected_version`. A server before it ignores the field, so a client

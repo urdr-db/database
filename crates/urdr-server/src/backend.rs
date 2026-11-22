@@ -7,9 +7,9 @@
 use std::sync::Arc;
 
 use urdr_engine::{
-    BackupInfo, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError, FullTextSpec,
-    Grant, QueryRequest, ResourceInfo, ScramCredential, SerializedItem, StoreMode, TransformOutput,
-    TransformRequest, UserInfo, ValidationReport, Version,
+    BackupInfo, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError, Executed,
+    FullTextSpec, Grant, QueryRequest, ResourceInfo, ScramCredential, SerializedItem, StoreMode,
+    Transaction, TransformOutput, TransformRequest, UserInfo, ValidationReport, Version,
 };
 
 /// Result items of a query, produced one at a time.
@@ -55,6 +55,70 @@ pub enum UserCommand {
         holder: Holder,
         grant: Grant,
     },
+}
+
+/// An open transaction: the steps of spec/protocol §4e. Dropping it rolls
+/// it back. Calls may block.
+#[allow(missing_docs)]
+pub trait TxnHandle: Send + 'static {
+    /// The database the transaction is on.
+    fn database(&self) -> &str;
+    fn store_document(
+        &self,
+        path: &str,
+        mode: StoreMode,
+        data: Vec<u8>,
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError>;
+    fn retrieve_document(&self, path: &str) -> Result<(Arc<[u8]>, Version), EngineError>;
+    fn delete_document(&self, path: &str, expected: Option<&Version>) -> Result<(), EngineError>;
+    fn execute(
+        &self,
+        request: &QueryRequest,
+        cancel: &CancelToken,
+    ) -> Result<Executed, EngineError>;
+    fn commit(self: Box<Self>) -> Result<(), EngineError>;
+    fn rollback(self: Box<Self>) -> Result<(), EngineError>;
+}
+
+impl TxnHandle for Transaction {
+    fn database(&self) -> &str {
+        Transaction::database(self)
+    }
+
+    fn store_document(
+        &self,
+        path: &str,
+        mode: StoreMode,
+        data: Vec<u8>,
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError> {
+        self.store_document_if(path, mode, data, expected)
+    }
+
+    fn retrieve_document(&self, path: &str) -> Result<(Arc<[u8]>, Version), EngineError> {
+        self.retrieve_document_versioned(path)
+    }
+
+    fn delete_document(&self, path: &str, expected: Option<&Version>) -> Result<(), EngineError> {
+        self.delete_document_if(path, expected)
+    }
+
+    fn execute(
+        &self,
+        request: &QueryRequest,
+        cancel: &CancelToken,
+    ) -> Result<Executed, EngineError> {
+        Transaction::execute(self, request, cancel)
+    }
+
+    fn commit(self: Box<Self>) -> Result<(), EngineError> {
+        Transaction::commit(*self)
+    }
+
+    fn rollback(self: Box<Self>) -> Result<(), EngineError> {
+        Transaction::rollback(*self)
+    }
 }
 
 /// Engine operations on behalf of an authenticated user. Calls may block;
@@ -143,12 +207,17 @@ pub trait Backend: Send + Sync + 'static {
         database: &str,
         collection: &str,
     ) -> Result<Vec<CollectionIndexes>, EngineError>;
+    /// Runs a query, in a transaction of its own; also says how many
+    /// stored documents it changed.
     fn execute(
         &self,
         user: &str,
         request: &QueryRequest,
         cancel: &CancelToken,
-    ) -> Result<ItemStream, EngineError>;
+    ) -> Result<Executed, EngineError>;
+    /// Opens a transaction on `database` that stays open across requests
+    /// (spec/protocol §4e). Dropping the handle rolls it back.
+    fn begin(&self, user: &str, database: &str) -> Result<Box<dyn TxnHandle>, EngineError>;
     /// Runs an XSLT stylesheet (decision `transform-request`).
     fn transform(
         &self,
@@ -353,8 +422,12 @@ impl Backend for Engine {
         user: &str,
         request: &QueryRequest,
         cancel: &CancelToken,
-    ) -> Result<ItemStream, EngineError> {
-        self.session(user).execute(request, cancel)
+    ) -> Result<Executed, EngineError> {
+        self.session(user).execute_update(request, cancel)
+    }
+
+    fn begin(&self, user: &str, database: &str) -> Result<Box<dyn TxnHandle>, EngineError> {
+        Ok(Box::new(self.session(user).begin(database)?))
     }
 
     fn explain(&self, user: &str, request: &QueryRequest) -> Result<String, EngineError> {
