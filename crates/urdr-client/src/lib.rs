@@ -9,7 +9,8 @@
 //! and logs in with SCRAM-SHA-256-PLUS, checking the server's signature
 //! before anything else is sent. After that the client runs one request at
 //! a time: queries, databases, collections, listings, full-text indexes, documents,
-//! and users, roles and grants. New passwords are turned into SCRAM credentials here and never
+//! and users, roles and grants. [`Client::begin`] opens a [`Transaction`]
+//! whose steps are saved together or not at all (protocol 1.2). New passwords are turned into SCRAM credentials here and never
 //! sent (decision 50).
 //!
 //! ```no_run
@@ -31,6 +32,7 @@
 mod error;
 mod grant;
 mod import;
+mod transaction;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,6 +57,7 @@ pub use grant::{Grant, Holder, Privilege, Privileges, RoleInfo, UserInfo};
 pub use import::{
     BULK_IMPORT_BYTES, Bulk, COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportOptions, ImportReport,
 };
+pub use transaction::Transaction;
 pub use urdr_protocol::v1;
 
 /// ALPN protocol id of Ratatoskr 1.
@@ -311,6 +314,10 @@ pub struct QueryResult {
     pub items: Vec<Item>,
     /// Server-side time in microseconds.
     pub elapsed_micros: u64,
+    /// How many stored documents an update query created, changed,
+    /// renamed or deleted; 0 for other queries, and from servers before
+    /// protocol 1.2.
+    pub documents_changed: u64,
 }
 
 /// A connection that has logged in.
@@ -571,12 +578,26 @@ impl Client {
         Ok(result.items.iter().map(Item::text).collect())
     }
 
-    /// Runs a query and collects its items.
+    /// Runs a query and collects its items. An update query's changes are
+    /// saved before the result comes back.
     pub async fn query(&mut self, query: &Query) -> Result<QueryResult, ClientError> {
+        self.query_in(query, 0).await
+    }
+
+    /// Runs a query in transaction `txn`, or on its own for 0.
+    pub(crate) async fn query_in(
+        &mut self,
+        query: &Query,
+        txn: u64,
+    ) -> Result<QueryResult, ClientError> {
         let mut items: Vec<Item> = Vec::new();
         let mut open = false;
+        let execute = v1::Execute {
+            transaction: txn,
+            ..query.execute.clone()
+        };
         let end = self
-            .request(Message::Execute(query.execute.clone()), |m| {
+            .request(Message::Execute(execute), |m| {
                 let Message::ResultChunk(chunk) = m else {
                     return Err(unexpected("ResultChunk", &m));
                 };
@@ -594,13 +615,14 @@ impl Client {
                 Ok(())
             })
             .await?;
-        let elapsed_micros = match end {
-            Message::ResultEnd(e) => e.elapsed_micros,
-            _ => 0,
+        let (elapsed_micros, documents_changed) = match end {
+            Message::ResultEnd(e) => (e.elapsed_micros, e.documents_changed),
+            _ => (0, 0),
         };
         Ok(QueryResult {
             items,
             elapsed_micros,
+            documents_changed,
         })
     }
 
@@ -841,9 +863,29 @@ impl Client {
         data: &[u8],
         expected: Option<&str>,
     ) -> Result<String, ClientError> {
+        self.store_in(database, path, mode, data, expected, 0).await
+    }
+
+    /// Stores a document in transaction `txn`, or on its own for 0.
+    pub(crate) async fn store_in(
+        &mut self,
+        database: &str,
+        path: &str,
+        mode: v1::StoreMode,
+        data: &[u8],
+        expected: Option<&str>,
+        txn: u64,
+    ) -> Result<String, ClientError> {
         self.check_conditional(expected)?;
         let id = self
-            .send_store(database, path, mode, data, expected.unwrap_or_default())
+            .send_store(
+                database,
+                path,
+                mode,
+                data,
+                expected.unwrap_or_default(),
+                txn,
+            )
             .await?;
         match self
             .finish(id, &mut |m| Err(unexpected("ResourceDone", &m)))
@@ -928,6 +970,7 @@ impl Client {
         mode: v1::StoreMode,
         data: &[u8],
         expected_version: &str,
+        txn: u64,
     ) -> Result<u32, ClientError> {
         let piece = self.piece_size();
         let mut pieces = data.chunks(piece).peekable();
@@ -942,7 +985,7 @@ impl Client {
                 data: first.to_vec(),
                 continued: pieces.peek().is_some(),
                 expected_version: expected_version.into(),
-                transaction: 0,
+                transaction: txn,
             }),
         )
         .await?;
@@ -1001,13 +1044,24 @@ impl Client {
         database: &str,
         path: &str,
     ) -> Result<(Vec<u8>, String), ClientError> {
+        self.retrieve_in(database, path, 0).await
+    }
+
+    /// Fetches a document as transaction `txn` sees it, or as committed
+    /// for 0.
+    pub(crate) async fn retrieve_in(
+        &mut self,
+        database: &str,
+        path: &str,
+        txn: u64,
+    ) -> Result<(Vec<u8>, String), ClientError> {
         let mut data = Vec::new();
         let done = self
             .request(
                 Message::RetrieveDocument(v1::RetrieveDocument {
                     database: database.into(),
                     path: path.into(),
-                    transaction: 0,
+                    transaction: txn,
                 }),
                 |m| match m {
                     Message::DocumentData(d) => {
@@ -1038,12 +1092,23 @@ impl Client {
         path: &str,
         expected: Option<&str>,
     ) -> Result<(), ClientError> {
+        self.delete_in(database, path, expected, 0).await
+    }
+
+    /// Deletes a document in transaction `txn`, or on its own for 0.
+    pub(crate) async fn delete_in(
+        &mut self,
+        database: &str,
+        path: &str,
+        expected: Option<&str>,
+        txn: u64,
+    ) -> Result<(), ClientError> {
         self.check_conditional(expected)?;
         self.resource(Message::DeleteDocument(v1::DeleteDocument {
             database: database.into(),
             path: path.into(),
             expected_version: expected.unwrap_or_default().into(),
-            transaction: 0,
+            transaction: txn,
         }))
         .await
     }
