@@ -20,6 +20,13 @@ fn plausible(uri: &str) -> bool {
         && (has_scheme(uri) || !first_segment_has_colon(uri))
 }
 
+/// Whether `uri` is a valid URI reference, absolute or relative, as
+/// [`resolve_uri`] accepts them.
+#[must_use]
+pub fn valid_reference(uri: &str) -> bool {
+    plausible(uri)
+}
+
 /// Whether every `%` starts an escape of two hexadecimal digits.
 fn percent_escapes_valid(uri: &str) -> bool {
     let b = uri.as_bytes();

@@ -926,3 +926,354 @@ fn long_repeated_values_and_deep_nodes_fit_in_index_entries() {
     })
     .unwrap();
 }
+
+/// An update (U-04) stores a new version: kept nodes keep their labels,
+/// the version token changes, and the path and value indexes hold the new
+/// content and nothing of the old. A stale version is refused.
+#[test]
+fn new_versions_replace_content_and_index_entries() {
+    let sim = Sim::new(21);
+    let fs = sim.fs();
+    let h = sim.handle();
+    let step = |name: &str| {
+        [Step {
+            axis: StepAxis::Descendant,
+            kind: NodeTest::Element,
+            name: NameTest::local(name),
+        }]
+    };
+    h.block_on(async {
+        let (db, cat) = open(&fs, true).await;
+        let t = db.begin().await.unwrap();
+        cat.create_collection(&t, "c", CollectionSettings::default())
+            .await
+            .unwrap();
+        let first = cat
+            .store_xml(&t, "c", "d", b"<r><e>a</e><f>b</f></r>")
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        let old = cat
+            .read_xml(&db.snapshot(), "c", "d")
+            .await
+            .unwrap()
+            .unwrap();
+        let labels: Vec<_> = old
+            .records()
+            .iter()
+            .filter_map(|r| r.label.clone())
+            .collect();
+        // /, r, e, its text, f, its text.
+        let (r, e, a) = (labels[1].clone(), labels[2].clone(), labels[3].clone());
+        let events = parse_to_events(b"<r><e>a</e><g>z</g></r>", ParseOptions::default()).unwrap();
+        let kept = [Some(r.clone()), Some(e.clone()), Some(a), None, None];
+        let t = db.begin().await.unwrap();
+        let info = cat
+            .update_xml(&t, "c", "d", &old, &events, &kept)
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        assert_ne!(info.id, first.id);
+        assert_eq!(info.created, first.created);
+        let s = db.snapshot();
+        let entry = cat.document(&s, "c", "d").await.unwrap().unwrap();
+        assert_eq!(entry, info);
+        let new = cat.read_xml(&s, "c", "d").await.unwrap().unwrap();
+        assert_eq!(new.events(), events);
+        let paths = |name: &str| {
+            let (cat, s) = (&cat, &s);
+            let steps = step(name);
+            async move {
+                cat.paths()
+                    .find(s, &steps, None)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|p| (p.doc, p.label))
+                    .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(paths("r").await, [(info.id, r)]);
+        assert_eq!(paths("e").await, [(info.id, e)]);
+        assert!(paths("f").await.is_empty());
+        let g = paths("g").await;
+        assert_eq!(g.len(), 1);
+        assert_eq!(
+            new.find(&g[0].1).map(|k| new.string_value(k)).as_deref(),
+            Some("z")
+        );
+        let value = |name: &str, v: &str| {
+            let (cat, s) = (&cat, &s);
+            let (steps, v) = (step(name), v.to_owned());
+            async move {
+                cat.values()
+                    .find_eq(s, cat.paths(), &steps, &v, KeyForm::Exact, None)
+                    .await
+                    .unwrap()
+                    .len()
+            }
+        };
+        assert_eq!(value("g", "z").await, 1);
+        assert_eq!(value("f", "b").await, 0);
+        assert_eq!(value("e", "a").await, 1);
+        // The old version is gone, so an update of it is refused.
+        let t = db.begin().await.unwrap();
+        assert!(matches!(
+            cat.update_xml(&t, "c", "d", &old, &events, &kept).await,
+            Err(CatalogError::Changed(_))
+        ));
+        t.abort().await.unwrap();
+    })
+    .unwrap();
+}
+
+/// Version 1 of the big document of the update crash test, and version
+/// 2: a `k` element added after every tenth one.
+fn update_crash_versions() -> (String, String) {
+    let (mut v1, mut v2) = (String::from("<r>"), String::from("<r>"));
+    for i in 0..400 {
+        let k = format!("<k>v{i}</k>");
+        v1.push_str(&k);
+        v2.push_str(&k);
+        if i % 10 == 0 {
+            v2.push_str("<k>new</k>");
+        }
+    }
+    v1.push_str("</r>");
+    v2.push_str("</r>");
+    (v1, v2)
+}
+
+/// The labels version 2 keeps: every node of version 1, with the new
+/// elements and their text in between.
+fn update_crash_kept(old: &urdr_nodestore::StoredDocument) -> Vec<Option<urdr_nodestore::OrdPath>> {
+    let mut labels = old.records().iter().filter_map(|r| r.label.clone()).skip(1);
+    let mut kept = vec![labels.next()];
+    for i in 0..400 {
+        // k, its text.
+        kept.extend(labels.by_ref().take(2).map(Some));
+        if i % 10 == 0 {
+            kept.extend([None, None]);
+        }
+    }
+    kept
+}
+
+/// How many `k` elements equal to `value` the value index finds.
+async fn k_hits(cat: &Catalog<SimFs>, s: &Snapshot, value: &str) -> usize {
+    let k = [Step {
+        axis: StepAxis::Descendant,
+        kind: NodeTest::Element,
+        name: NameTest::local("k"),
+    }];
+    cat.values()
+        .find_eq(s, cat.paths(), &k, value, KeyForm::Exact, None)
+        .await
+        .unwrap()
+        .len()
+}
+
+/// The names of the documents in a collection, sorted.
+async fn names(cat: &Catalog<SimFs>, s: &Snapshot, collection: &str) -> Vec<String> {
+    let mut out: Vec<String> = cat
+        .documents(s, collection)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    out.sort();
+    out
+}
+
+/// What an update query saves (U-04), cut off by a crash at a random
+/// moment: a new version of one document, a move to another collection,
+/// a deletion and a new document, in one transaction. After the crash
+/// either all of it is there, documents and index entries alike, or none
+/// of it; and all of it once the commit returned.
+#[test]
+fn an_update_cut_off_by_a_crash_is_all_or_nothing() {
+    let (v1, v2) = update_crash_versions();
+    let e2 = parse_to_events(v2.as_bytes(), ParseOptions::default()).unwrap();
+    Runner::new("catalog-update-crash")
+        .faults(FaultConfig::default())
+        .run(|sim| {
+            let fs = sim.fs();
+            let h = sim.handle();
+            h.block_on(async {
+                let (db, cat) = open(&fs, true).await;
+                let t = db.begin().await.unwrap();
+                for c in ["c", "o"] {
+                    cat.create_collection(&t, c, CollectionSettings::default())
+                        .await
+                        .unwrap();
+                }
+                cat.store_xml(&t, "c", "big", v1.as_bytes()).await.unwrap();
+                for n in ["moved", "deleted", "kept"] {
+                    let xml = format!("<r><k>{n}</k></r>");
+                    cat.store_xml(&t, "c", n, xml.as_bytes()).await.unwrap();
+                }
+                t.commit().await.unwrap();
+            })
+            .map_err(|e| e.to_string())?;
+            sim.crash();
+            let committed = Rc::new(Cell::new(false));
+            let (fs2, e2c, done) = (fs.clone(), e2.clone(), Rc::clone(&committed));
+            let task = h.spawn(async move {
+                let (db, cat) = open(&fs2, false).await;
+                let old = cat
+                    .read_xml(&db.snapshot(), "c", "big")
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let kept = update_crash_kept(&old);
+                let t = db.begin().await.unwrap();
+                cat.update_xml(&t, "c", "big", &old, &e2c, &kept)
+                    .await
+                    .unwrap();
+                cat.move_document(&t, ("c", "moved"), ("o", "moved"))
+                    .await
+                    .unwrap();
+                assert!(cat.delete_document(&t, "c", "deleted").await.unwrap());
+                cat.store_xml(&t, "c", "put", b"<r><k>new</k></r>")
+                    .await
+                    .unwrap();
+                t.commit().await.unwrap();
+                done.set(true);
+            });
+            // About half the crashes land before the commit.
+            let wait = h.random_below(15_000_000);
+            h.block_on(h.sleep(std::time::Duration::from_nanos(wait)))
+                .map_err(|e| e.to_string())?;
+            drop(task);
+            let committed = committed.get();
+            sim.crash();
+            h.block_on(async {
+                let (db, cat) = open(&fs, false).await;
+                let s = db.snapshot();
+                let state = (
+                    names(&cat, &s, "c").await,
+                    names(&cat, &s, "o").await,
+                    cat.read_xml(&s, "c", "big")
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .events(),
+                    k_hits(&cat, &s, "new").await,
+                    k_hits(&cat, &s, "moved").await,
+                    k_hits(&cat, &s, "deleted").await,
+                );
+                let before = (
+                    vec![
+                        "big".into(),
+                        "deleted".into(),
+                        "kept".into(),
+                        "moved".into(),
+                    ],
+                    vec![],
+                    parse_to_events(v1.as_bytes(), ParseOptions::default()).unwrap(),
+                    0,
+                    1,
+                    1,
+                );
+                let after = (
+                    vec!["big".into(), "kept".into(), "put".into()],
+                    vec!["moved".into()],
+                    e2.clone(),
+                    41,
+                    1,
+                    0,
+                );
+                if state == after || (state == before && !committed) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "after the crash (committed: {committed}): documents {:?} and {:?}, \
+                         hits {:?}",
+                        state.0,
+                        state.1,
+                        (state.3, state.4, state.5)
+                    ))
+                }
+            })
+            .map_err(|e| e.to_string())?
+        });
+}
+
+/// Two transactions open side by side, taking their steps in turns with
+/// pauses between them, as clients' requests do (U-05), cut off by a
+/// crash at a random moment. Each is wholly there or wholly gone after
+/// the crash, and there if its commit returned.
+#[test]
+fn interleaved_open_transactions_survive_a_crash_whole_or_not_at_all() {
+    Runner::new("catalog-open-txns-crash")
+        .faults(FaultConfig::default())
+        .run(|sim| {
+            let fs = sim.fs();
+            let h = sim.handle();
+            h.block_on(async {
+                let (db, cat) = open(&fs, true).await;
+                let t = db.begin().await.unwrap();
+                cat.create_collection(&t, "c", CollectionSettings::default())
+                    .await
+                    .unwrap();
+                cat.store_xml(&t, "c", "base", b"<r>base</r>")
+                    .await
+                    .unwrap();
+                t.commit().await.unwrap();
+            })
+            .map_err(|e| e.to_string())?;
+            sim.crash();
+            let committed = Rc::new([Cell::new(false), Cell::new(false)]);
+            let (fs2, h2, done) = (fs.clone(), h.clone(), Rc::clone(&committed));
+            let task = h.spawn(async move {
+                let pause = || h2.sleep(std::time::Duration::from_micros(500));
+                let (db, cat) = open(&fs2, false).await;
+                let a = db.begin().await.unwrap();
+                let b = db.begin().await.unwrap();
+                cat.store_xml(&a, "c", "a1", b"<r>a1</r>").await.unwrap();
+                pause().await;
+                cat.store_xml(&b, "c", "b1", b"<r>b1</r>").await.unwrap();
+                pause().await;
+                cat.store_xml(&a, "c", "a2", b"<r>a2</r>").await.unwrap();
+                pause().await;
+                a.commit().await.unwrap();
+                done[0].set(true);
+                pause().await;
+                cat.store_xml(&b, "c", "b2", b"<r>b2</r>").await.unwrap();
+                pause().await;
+                assert!(cat.delete_document(&b, "c", "base").await.unwrap());
+                pause().await;
+                b.commit().await.unwrap();
+                done[1].set(true);
+            });
+            let wait = h.random_below(12_000_000);
+            h.block_on(h.sleep(std::time::Duration::from_nanos(wait)))
+                .map_err(|e| e.to_string())?;
+            drop(task);
+            let (a_done, b_done) = (committed[0].get(), committed[1].get());
+            sim.crash();
+            h.block_on(async {
+                let (db, cat) = open(&fs, false).await;
+                let have = names(&cat, &db.snapshot(), "c").await;
+                let has = |n: &str| have.iter().any(|h| h == n);
+                let a = match (has("a1"), has("a2")) {
+                    (true, true) => true,
+                    (false, false) => false,
+                    _ => return Err(format!("half of a: {have:?}")),
+                };
+                let b = match (has("b1"), has("b2"), has("base")) {
+                    (true, true, false) => true,
+                    (false, false, true) => false,
+                    _ => return Err(format!("half of b: {have:?}")),
+                };
+                if (a_done && !a) || (b_done && !b) || (b && !a) {
+                    return Err(format!(
+                        "committed a {a_done}, b {b_done}; after the crash {have:?}"
+                    ));
+                }
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?
+        });
+}

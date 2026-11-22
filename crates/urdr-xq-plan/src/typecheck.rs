@@ -659,6 +659,8 @@ impl Checker {
             | OpKind::ReplaceValue { .. }
             | OpKind::Rename { .. }
             | OpKind::Put { .. }
+            | OpKind::DeleteDocument { .. }
+            | OpKind::RenameDocument { .. }
             | OpKind::InvokeUpdating { .. } => {
                 for c in children(op) {
                     self.infer(c, focus)?;

@@ -65,6 +65,8 @@ pub(crate) struct Ctx {
     pub(crate) catalog: Catalog<PoolFs>,
     /// Collection listings kept between queries until the next commit.
     pub(crate) listings: RefCell<crate::available::Listings>,
+    /// Transactions open between requests (U-05).
+    pub(crate) txns: crate::txns::OpenTxns,
 }
 
 /// A future that runs on a database thread.
@@ -128,11 +130,33 @@ impl Worker {
                 loop {
                     // A failed checkpoint is safe to skip: the log still
                     // holds every change, and the next one tries again.
-                    match jobs_rx.recv_timeout(CHECKPOINT_IDLE) {
+                    // Wakes up in time to roll back an open transaction
+                    // that was idle too long.
+                    let wait = ctx
+                        .txns
+                        .next_timeout()
+                        .map_or(CHECKPOINT_IDLE, |t| t.min(CHECKPOINT_IDLE));
+                    let received = jobs_rx.recv_timeout(wait);
+                    block_on(crate::txns::expire(&ctx));
+                    // The idle work waits until the thread was idle for
+                    // the whole of CHECKPOINT_IDLE.
+                    if matches!(received, Err(mpsc::RecvTimeoutError::Timeout))
+                        && last_job.elapsed() < CHECKPOINT_IDLE
+                    {
+                        continue;
+                    }
+                    match received {
                         Ok(Msg::Job(job)) => {
                             block_on(job(&ctx));
                             let _ = block_on(ctx.db.checkpoint_if_due(CHECKPOINT_LOG_BYTES));
                             last_job = Instant::now();
+                        }
+                        Ok(Msg::Compact(reply)) if !ctx.txns.is_empty() => {
+                            // Compacting closes the database, which would
+                            // roll the open transactions back.
+                            let _ = reply.send(Err(storage_error(
+                                "the database cannot be compacted while a transaction is open",
+                            )));
                         }
                         Ok(Msg::Compact(reply)) => {
                             let (reopened, result) =
@@ -268,6 +292,7 @@ async fn open_database(
         db,
         catalog,
         listings: RefCell::default(),
+        txns: crate::txns::OpenTxns::default(),
     })
 }
 

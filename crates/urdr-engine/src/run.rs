@@ -12,14 +12,15 @@ use urdr_xq_analyze::{
     ExpandedName, NoModules, OutputDeclarations, StaticContext, analyze_query, output_declarations,
 };
 use urdr_xq_exec::{
-    AvailableDocuments, DynamicContext, IndexResults, Interrupt, evaluate_to_sequence,
+    AvailableDocuments, DynamicContext, IndexResults, Interrupt, evaluate_updating,
 };
 use urdr_xq_plan::{
     Op, VarName, document_calls, fulltext_scans, index_scans, lower, use_path_index,
 };
 use urdr_xq_syntax::{Language, Version};
+use urdr_xq_update::PendingUpdates;
 
-use crate::available::Prefetched;
+use crate::available::{Available, Prefetched};
 use crate::error::{EngineError, ErrorCode};
 use crate::query::{
     CancelToken, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest, SerializedItem,
@@ -29,6 +30,12 @@ use crate::resources::Resources;
 /// Result items, serialized one at a time as the caller pulls them.
 pub(crate) type ItemIter = Box<dyn Iterator<Item = Result<SerializedItem, EngineError>> + Send>;
 
+/// Runs a query; an updating query saves the documents it changes before
+/// any result item is returned. Also returns how many documents changed.
+///
+/// In the open transaction `txn` (database and ID, U-05), the query reads
+/// that database as the transaction sees it, and saves its changes in the
+/// transaction.
 pub(crate) fn execute(
     resources: &Arc<Resources>,
     user: &str,
@@ -36,7 +43,8 @@ pub(crate) fn execute(
     limits: QueryLimits,
     implicit_timezone: i16,
     cancel: &CancelToken,
-) -> Result<ItemIter, EngineError> {
+    txn: Option<(&str, u64)>,
+) -> Result<(ItemIter, u64), EngineError> {
     let implicit_timezone = match request.implicit_timezone {
         Some(minutes) => crate::query::check_timezone(minutes)?,
         None => implicit_timezone,
@@ -64,6 +72,7 @@ pub(crate) fn execute(
             },
             cancel,
             best_first,
+            txn,
         )
     };
     // A query that uses a full-text search only through its first few
@@ -79,15 +88,36 @@ pub(crate) fn execute(
     {
         ran = run(plan, values, variables, false)?;
     }
-    let sequence: Sequence = ran.result.map_err(|e| {
+    let (sequence, pul) = ran.result.map_err(|e| {
         EngineError::query(e.namespace, e.code, e.message, (e.span.start, e.span.end))
     })?;
+    let mut changed = 0;
+    if let Some(changes) = crate::update::changes(&pul, ran.available.as_deref())? {
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let scope = match txn {
+            Some((db, _)) if db != changes.database => {
+                return Err(EngineError::new(
+                    ErrorCode::TXN0002,
+                    format!(
+                        "a transaction on database {db:?} cannot change documents of \
+                         database {:?}",
+                        changes.database
+                    ),
+                ));
+            }
+            Some((_, id)) => crate::txns::Scope::Open(id),
+            None => crate::txns::Scope::Auto,
+        };
+        changed = resources.save_versions(user, scope, changes)?;
+    }
     let items: Vec<Item> = sequence.iter().cloned().collect();
     let cancel = cancel.clone();
     let params = Arc::new(params);
     let mut returned: u64 = 0;
     let mut over = false;
-    Ok(Box::new(items.into_iter().map_while(move |item| {
+    let items: ItemIter = Box::new(items.into_iter().map_while(move |item| {
         if over {
             return None;
         }
@@ -107,7 +137,8 @@ pub(crate) fn execute(
             }
         }
         Some(serialized)
-    })))
+    }));
+    Ok((items, changed))
 }
 
 /// What [`evaluate`] needs besides the query.
@@ -121,8 +152,10 @@ struct Settings {
 /// One run of a planned query: what the evaluator gave, and whether it
 /// ran past the best hits of a full-text search that got only those.
 struct Ran {
-    result: Result<Sequence, urdr_xq_exec::DynamicError>,
+    result: Result<(Sequence, PendingUpdates), urdr_xq_exec::DynamicError>,
     ran_out: bool,
+    /// The documents the query read, for saving what it changed.
+    available: Option<Arc<Available>>,
 }
 
 /// Reads what `plan` needs and evaluates it; with `best_first`, full-text
@@ -139,11 +172,13 @@ fn evaluate(
     settings: Settings,
     cancel: &CancelToken,
     best_first: bool,
+    txn: Option<(&str, u64)>,
 ) -> Result<Ran, EngineError> {
     let mut index = None;
     let mut documents = None;
     let mut context_item = None;
     let mut prefetched = None;
+    let mut read = None;
     let uses_documents = request.context.is_some()
         || !document_calls(&plan).is_empty()
         || index_scans(&plan).iter().any(|s| s.source.is_some())
@@ -157,6 +192,7 @@ fn evaluate(
             settings.limits.memory,
             best_first,
             None,
+            txn,
         )?;
         plan = rewritten;
         let mut context = None;
@@ -185,7 +221,9 @@ fn evaluate(
         });
         prefetched = Some(Arc::clone(&p));
         index = Some(p as Arc<dyn IndexResults>);
-        documents = Some(Arc::new(available) as Arc<dyn AvailableDocuments>);
+        let available = Arc::new(available);
+        read = Some(Arc::clone(&available));
+        documents = Some(available as Arc<dyn AvailableDocuments>);
     }
     let dynamic = DynamicContext {
         context_item,
@@ -210,10 +248,11 @@ fn evaluate(
     }
     // The evaluator streams internally; collecting here keeps the plan's
     // borrows inside this call. Items are still serialized lazily.
-    let result = evaluate_to_sequence(&plan, &dynamic);
+    let result = evaluate_updating(&plan, &dynamic);
     Ok(Ran {
         result,
         ran_out: prefetched.is_some_and(|p| p.ran_out()),
+        available: read,
     })
 }
 
@@ -237,6 +276,8 @@ fn plan(
     variables: &HashMap<VarName, Sequence>,
 ) -> Result<(Op, OutputDeclarations), EngineError> {
     let mut static_context = StaticContext::new(language, Version::V3_1);
+    // XQuery queries may update stored documents (U-04).
+    static_context.update = language == Language::XQuery;
     if language == Language::XPath {
         // XPath has no prolog: the host declares the variables it binds.
         // An XQuery query declares them with `declare variable ... external`.

@@ -883,9 +883,14 @@ pub(crate) async fn read(
     wanted: &Wanted,
     memory: Option<usize>,
     plan: Option<(Op, &HashMap<VarName, AtomicValue>)>,
+    (scope, user): (crate::txns::Scope, &str),
 ) -> Result<(Got, Option<Op>), EngineError> {
     use crate::resources::{bound_values, catalog_error, std_bound, storage_error};
-    let snapshot = ctx.db.snapshot();
+    // In an open transaction, its snapshot, which sees its own changes
+    // (U-05); listings are then neither kept nor taken, as no other
+    // snapshot sees the same documents.
+    let snapshot = crate::txns::snapshot(ctx, scope, user)?;
+    let shared = scope == crate::txns::Scope::Auto;
     let ts = snapshot.ts();
     let catalog = &ctx.catalog;
     let mut got = Got::default();
@@ -928,12 +933,18 @@ pub(crate) async fn read(
         }
         // Kept from an earlier query in a snapshot that sees the same
         // documents, or listed now (no borrow is held while reading).
-        let kept = ctx.listings.borrow_mut().get(ts, &members);
+        let kept = if shared {
+            ctx.listings.borrow_mut().get(ts, &members)
+        } else {
+            None
+        };
         let listing = match kept {
             Some(l) => l,
             None => {
                 let l = Arc::new(Listing::read(catalog, &snapshot, &members).await?);
-                ctx.listings.borrow_mut().put(ts, members, &l);
+                if shared {
+                    ctx.listings.borrow_mut().put(ts, members, &l);
+                }
                 l
             }
         };

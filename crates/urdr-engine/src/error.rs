@@ -56,6 +56,20 @@ impl ErrorCode {
     pub const LIMT0001: ErrorCode = urdr("LIMT0001");
     /// The query's results exceeded the engine's result-size limit.
     pub const LIMT0002: ErrorCode = urdr("LIMT0002");
+    /// Write conflict: a document an update read was changed by someone
+    /// else before the update was saved. Nothing was changed; running the
+    /// update again is safe.
+    pub const TXN0001: ErrorCode = urdr("TXN0001");
+    /// An update or transaction touches more than one database (decision
+    /// U-D3). Nothing was changed.
+    pub const TXN0002: ErrorCode = urdr("TXN0002");
+    /// An update query names one document in two of `fn:put`,
+    /// `urdr:delete-document` and `urdr:rename-document` (decision U-D6).
+    /// Nothing was changed.
+    pub const UPD0001: ErrorCode = urdr("UPD0001");
+    /// The transaction is not open: it was committed or rolled back, or
+    /// its idle timeout rolled it back (U-05).
+    pub const TXN0003: ErrorCode = urdr("TXN0003");
 }
 
 impl fmt::Display for ErrorCode {

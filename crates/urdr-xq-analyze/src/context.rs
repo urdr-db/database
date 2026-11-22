@@ -66,6 +66,7 @@ impl StaticContext {
             ("array", ns::ARRAY),
             ("err", ns::ERR),
             ("ft", ns::FT),
+            ("urdr", ns::URDR),
         ]
         .iter()
         .map(|(p, u)| ((*p).to_owned(), (*u).to_owned()))

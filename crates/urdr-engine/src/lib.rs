@@ -63,7 +63,10 @@ mod query;
 mod resources;
 mod run;
 mod topn;
+mod transaction;
 mod transform;
+mod txns;
+mod update;
 mod validation;
 mod vars;
 mod worker;
@@ -86,7 +89,9 @@ pub use query::{
     SerializedItem, Value, parse_timezone,
 };
 pub use resources::{ResourceInfo, ResourceKind, StoreMode, Version};
+pub use transaction::Transaction;
 pub use transform::{OutputDocument, TransformOutput, TransformRequest};
+pub use txns::DEFAULT_IDLE_TIMEOUT;
 pub use urdr_fulltext::{FullTextDef, Language as FullTextLanguage};
 pub use urdr_index::{KeyField, KeyType};
 pub use urdr_security::access::{AccessControl, Grant, Privilege, ServerPrivilege, UserInfo};
@@ -123,6 +128,8 @@ pub struct Engine {
     sandbox: Arc<Sandbox>,
     limits: QueryLimits,
     implicit_timezone: i16,
+    /// How long an open [`Transaction`] may go untouched.
+    txn_idle: std::time::Duration,
 }
 
 impl Engine {
@@ -156,6 +163,7 @@ impl Engine {
             sandbox: Arc::new(Sandbox::deny_all()),
             limits: QueryLimits::default(),
             implicit_timezone: 0,
+            txn_idle: txns::DEFAULT_IDLE_TIMEOUT,
         })
     }
 
@@ -223,11 +231,40 @@ impl Engine {
     /// operation of the session is checked against the user's grants in
     /// the storage access path (architecture invariant 14) and fails with
     /// `urdr:PERM0001` if they do not allow it.
+    /// Rolls back a [`Transaction`] once nobody used it for `idle`
+    /// ([`DEFAULT_IDLE_TIMEOUT`] unless set), so a client that went away
+    /// cannot keep its database from being compacted or backed up, nor
+    /// hold back the cleanup of old versions. Applies to transactions
+    /// begun afterwards.
+    #[must_use]
+    pub fn with_transaction_timeout(mut self, idle: std::time::Duration) -> Self {
+        self.txn_idle = idle;
+        self
+    }
+
     pub fn session(&self, user: &str) -> Session {
         Session {
             engine: self.clone(),
             user: user.to_owned(),
         }
+    }
+}
+
+/// What [`Session::execute_update`] gives: the result items, serialized
+/// one at a time as they are pulled, and how many stored documents the
+/// query changed.
+pub struct Executed {
+    /// The result items.
+    pub items: Box<dyn Iterator<Item = Result<SerializedItem, EngineError>> + Send>,
+    /// How many stored documents the query changed.
+    pub documents_changed: u64,
+}
+
+impl std::fmt::Debug for Executed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Executed")
+            .field("documents_changed", &self.documents_changed)
+            .finish_non_exhaustive()
     }
 }
 
@@ -239,6 +276,16 @@ pub struct Session {
 }
 
 impl Session {
+    /// Begins a [`Transaction`] on `database` that stays open across
+    /// calls until it is committed or rolled back (U-05).
+    ///
+    /// # Errors
+    /// `urdr:RES0001` if the database does not exist; a storage error,
+    /// such as while the database is being backed up.
+    pub fn begin(&self, database: &str) -> Result<Transaction, EngineError> {
+        Transaction::begin(&self.engine, &self.user, database)
+    }
+
     /// The user this session acts for.
     pub fn user(&self) -> &str {
         &self.user
@@ -587,20 +634,55 @@ impl Session {
     /// with `declare variable $name external;`, an XPath query uses them
     /// directly. Constructs the evaluator does not support yet fail with
     /// `urdr:NIMP0001`.
+    ///
+    /// An XQuery query may update stored documents with the XQuery Update
+    /// Facility (U-04): the changes are saved, all or nothing, before the
+    /// first item is returned. [`Session::execute_update`] also says how
+    /// many documents changed.
     pub fn execute(
         &self,
         request: &QueryRequest,
         cancel: &CancelToken,
     ) -> Result<Box<dyn Iterator<Item = Result<SerializedItem, EngineError>> + Send>, EngineError>
     {
-        run::execute(
+        self.execute_update(request, cancel).map(|e| e.items)
+    }
+
+    /// Runs a query like [`Session::execute`], and also reports how many
+    /// stored documents it changed (U-04).
+    ///
+    /// An updating query reads one snapshot and works out its changes
+    /// there, beside other work on the database. Its changes are then
+    /// saved in one transaction: every changed document becomes a new
+    /// version, with a new version token, whose untouched nodes keep their
+    /// node IDs, and its indexes change with it.
+    ///
+    /// # Errors
+    /// As for [`Session::execute`], and: `urdr:PERM0001` without `write`
+    /// on a changed document's collection; `urdr:TXN0001` if someone else
+    /// changed one of the documents after the query read it (nothing is
+    /// changed, and the query can be run again); `urdr:TXN0002` for
+    /// changes in more than one database; `urdr:UPD0001` when it names
+    /// one document in two of `fn:put`, `urdr:delete-document` and
+    /// `urdr:rename-document`.
+    pub fn execute_update(
+        &self,
+        request: &QueryRequest,
+        cancel: &CancelToken,
+    ) -> Result<Executed, EngineError> {
+        let (items, documents_changed) = run::execute(
             &self.engine.resources,
             &self.user,
             request,
             self.engine.limits,
             self.engine.implicit_timezone,
             cancel,
-        )
+            None,
+        )?;
+        Ok(Executed {
+            items,
+            documents_changed,
+        })
     }
 
     /// Runs an XSLT stylesheet (decision `transform-request`): the stored

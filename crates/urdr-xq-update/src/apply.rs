@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use urdr_xdm::{NodeHandle, NodeKey, NodeKind, QName, TreeSource};
-use urdr_xml_parse::{AttributeType, Tree, TreeBuilder, XmlError};
+use urdr_xml_parse::{AttributeType, Event, NamespaceDecl, Tree, TreeBuilder, XmlError};
 
 use crate::error::UpdateError;
 use crate::pul::{NodeEdits, PendingUpdates, TreeEdits};
@@ -14,6 +14,10 @@ type Binding = (Arc<str>, Arc<str>);
 
 /// Old and new keys of elements followed through a rebuild.
 type Moved = Vec<(NodeKey, NodeKey)>;
+
+/// An attribute an element ends up with: name, value, whether it is an
+/// ID, and the attribute it was, if it is not new.
+type FinalAttribute = (QName, String, bool, Option<NodeKey>);
 
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
@@ -103,22 +107,287 @@ fn rebuild_keeping(
         wanted,
         moved: Vec::new(),
     };
-    // An element the updates detach (by deleting or replacing it, or an
-    // ancestor) still exists, so its attributes are checked too.
-    let mut elements: Vec<NodeKey> = Vec::new();
-    for (k, e) in r.edits {
-        match src.kind(*k) {
-            NodeKind::Element if !e.attributes.is_empty() => elements.push(*k),
-            NodeKind::Attribute => elements.extend(src.parent(*k)),
-            _ => {}
-        }
-    }
-    for k in elements {
-        r.final_attributes(k)?;
-    }
+    r.check_detached()?;
     r.root(root)?;
     let moved = std::mem::take(&mut r.moved);
     Ok((r.b.finish().map_err(xml)?, moved))
+}
+
+/// The next version of a document the updates change, as the events a
+/// parser would give for it, without the markup a tree does not keep
+/// (U-04). `origins` has one entry per node after the document node, in
+/// node order (an element, its attributes, its content; adjacent text
+/// is one node): the key of the node in the old tree that the node is
+/// (renamed, with a new value, or as it was), or `None` for a node the
+/// updates made, such as a copy or new element content.
+#[derive(Debug, Clone)]
+pub struct DocumentVersion {
+    /// The events of the new version.
+    pub events: Vec<Event>,
+    /// Where each node of the new version comes from.
+    pub origins: Vec<Option<NodeKey>>,
+}
+
+/// Builds the next version of the document whose edits are `edits`, as
+/// events, for storing it ([`DocumentVersion`]). The list must have been
+/// checked ([`PendingUpdates::check`]).
+///
+/// # Errors
+/// `XUDY0021` as for [`rebuild`], or `XUDY0021` if the tree's root is not
+/// a document node.
+pub fn document_version(edits: &TreeEdits) -> Result<DocumentVersion, UpdateError> {
+    let src: &dyn TreeSource = &**edits.root.tree();
+    let root = edits.root.key();
+    if src.kind(root) != NodeKind::Document {
+        return Err(UpdateError::new(
+            "XUDY0021",
+            "only a document can be stored as a new version",
+        ));
+    }
+    let none = HashSet::new();
+    let mut r = Rebuild {
+        src,
+        edits: &edits.nodes,
+        b: EventOut::default(),
+        scopes: vec![Scope::default()],
+        wanted: &none,
+        moved: Vec::new(),
+    };
+    r.check_detached()?;
+    r.root(root)?;
+    let b = r.b;
+    Ok(DocumentVersion {
+        events: b.events,
+        origins: b.origins,
+    })
+}
+
+/// Where [`Rebuild`] writes the new version: a tree, or events.
+trait Out {
+    fn start_document(&mut self) -> Result<(), UpdateError>;
+    fn start_element(
+        &mut self,
+        name: QName,
+        decls: Vec<Binding>,
+        origin: Option<NodeKey>,
+    ) -> Result<(), UpdateError>;
+    fn attribute(
+        &mut self,
+        name: QName,
+        value: &str,
+        declared: AttributeType,
+        origin: Option<NodeKey>,
+    ) -> Result<(), UpdateError>;
+    /// Text that runs on into the next text.
+    fn text(&mut self, text: &str, origin: Option<NodeKey>);
+    fn text_root(&mut self, text: &str) -> Result<(), UpdateError>;
+    fn comment(&mut self, text: &str, origin: Option<NodeKey>) -> Result<(), UpdateError>;
+    fn processing_instruction(
+        &mut self,
+        target: &str,
+        data: &str,
+        origin: Option<NodeKey>,
+    ) -> Result<(), UpdateError>;
+    fn namespace(&mut self, prefix: &str, uri: &str) -> Result<(), UpdateError>;
+    fn end(&mut self) -> Result<(), UpdateError>;
+    /// The new key of the element just started, where there is one.
+    fn open_key(&self) -> Option<NodeKey>;
+}
+
+impl Out for TreeBuilder {
+    fn start_document(&mut self) -> Result<(), UpdateError> {
+        TreeBuilder::start_document(self).map_err(xml)
+    }
+    fn start_element(
+        &mut self,
+        name: QName,
+        decls: Vec<Binding>,
+        _: Option<NodeKey>,
+    ) -> Result<(), UpdateError> {
+        TreeBuilder::start_element(self, name, decls).map_err(xml)
+    }
+    fn attribute(
+        &mut self,
+        name: QName,
+        value: &str,
+        declared: AttributeType,
+        _: Option<NodeKey>,
+    ) -> Result<(), UpdateError> {
+        self.typed_attribute(name, value, declared).map_err(xml)
+    }
+    fn text(&mut self, text: &str, _: Option<NodeKey>) {
+        TreeBuilder::text(self, text);
+    }
+    fn text_root(&mut self, text: &str) -> Result<(), UpdateError> {
+        TreeBuilder::text_root(self, text).map_err(xml)
+    }
+    fn comment(&mut self, text: &str, _: Option<NodeKey>) -> Result<(), UpdateError> {
+        TreeBuilder::comment(self, text).map_err(xml)
+    }
+    fn processing_instruction(
+        &mut self,
+        target: &str,
+        data: &str,
+        _: Option<NodeKey>,
+    ) -> Result<(), UpdateError> {
+        TreeBuilder::processing_instruction(self, target, data).map_err(xml)
+    }
+    fn namespace(&mut self, prefix: &str, uri: &str) -> Result<(), UpdateError> {
+        TreeBuilder::namespace(self, prefix, uri).map_err(xml)
+    }
+    fn end(&mut self) -> Result<(), UpdateError> {
+        TreeBuilder::end(self).map_err(xml)
+    }
+    fn open_key(&self) -> Option<NodeKey> {
+        TreeBuilder::open_key(self)
+    }
+}
+
+/// Events of a document, with the origin of each node.
+#[derive(Default)]
+struct EventOut {
+    events: Vec<Event>,
+    origins: Vec<Option<NodeKey>>,
+    /// Text not yet written, and its origin: that of the first piece that
+    /// has one.
+    text: String,
+    text_origin: Option<NodeKey>,
+    /// Open elements: the index of their start event, and whether they
+    /// have content yet.
+    open: Vec<(usize, bool)>,
+}
+
+impl EventOut {
+    fn flush(&mut self) {
+        if self.text.is_empty() {
+            self.text_origin = None;
+            return;
+        }
+        self.content();
+        self.events
+            .push(Event::Text(std::mem::take(&mut self.text)));
+        self.origins.push(self.text_origin.take());
+    }
+
+    fn content(&mut self) {
+        if let Some((_, has)) = self.open.last_mut() {
+            *has = true;
+        }
+    }
+
+    fn node(&mut self, event: Event, origin: Option<NodeKey>) {
+        self.flush();
+        self.content();
+        self.events.push(event);
+        self.origins.push(origin);
+    }
+}
+
+fn parser_name(q: &QName) -> urdr_xml_parse::QName {
+    urdr_xml_parse::QName {
+        prefix: q.prefix().filter(|p| !p.is_empty()).map(str::to_owned),
+        local: q.local_name().to_owned(),
+        uri: q.namespace().filter(|u| !u.is_empty()).map(str::to_owned),
+    }
+}
+
+fn not_a_document() -> UpdateError {
+    UpdateError::new("XUDY0021", "only a document can be written as events")
+}
+
+impl Out for EventOut {
+    fn start_document(&mut self) -> Result<(), UpdateError> {
+        Ok(())
+    }
+    fn start_element(
+        &mut self,
+        name: QName,
+        decls: Vec<Binding>,
+        origin: Option<NodeKey>,
+    ) -> Result<(), UpdateError> {
+        let start = urdr_xml_parse::StartElement {
+            name: parser_name(&name),
+            attributes: Vec::new(),
+            namespaces: decls
+                .into_iter()
+                .map(|(p, u)| NamespaceDecl {
+                    prefix: (!p.is_empty()).then(|| p.to_string()),
+                    uri: u.to_string(),
+                })
+                .collect(),
+            empty: false,
+        };
+        self.node(Event::StartElement(start), origin);
+        self.open.push((self.events.len() - 1, false));
+        Ok(())
+    }
+    fn attribute(
+        &mut self,
+        name: QName,
+        value: &str,
+        declared: AttributeType,
+        origin: Option<NodeKey>,
+    ) -> Result<(), UpdateError> {
+        let Some(&(at, _)) = self.open.last() else {
+            return Err(not_a_document());
+        };
+        if let Some(Event::StartElement(start)) = self.events.get_mut(at) {
+            start.attributes.push(urdr_xml_parse::Attribute {
+                name: parser_name(&name),
+                value: value.to_owned(),
+                raw: None,
+                specified: true,
+                declared,
+            });
+        }
+        self.origins.push(origin);
+        Ok(())
+    }
+    fn text(&mut self, text: &str, origin: Option<NodeKey>) {
+        if self.text_origin.is_none() {
+            self.text_origin = origin;
+        }
+        self.text.push_str(text);
+    }
+    fn text_root(&mut self, _: &str) -> Result<(), UpdateError> {
+        Err(not_a_document())
+    }
+    fn comment(&mut self, text: &str, origin: Option<NodeKey>) -> Result<(), UpdateError> {
+        self.node(Event::Comment(text.to_owned()), origin);
+        Ok(())
+    }
+    fn processing_instruction(
+        &mut self,
+        target: &str,
+        data: &str,
+        origin: Option<NodeKey>,
+    ) -> Result<(), UpdateError> {
+        let event = Event::ProcessingInstruction {
+            target: target.to_owned(),
+            data: data.to_owned(),
+        };
+        self.node(event, origin);
+        Ok(())
+    }
+    fn namespace(&mut self, _: &str, _: &str) -> Result<(), UpdateError> {
+        Err(not_a_document())
+    }
+    fn end(&mut self) -> Result<(), UpdateError> {
+        self.flush();
+        // The document node's end has no event of its own.
+        let Some((at, has)) = self.open.pop() else {
+            return Ok(());
+        };
+        if let Some(Event::StartElement(start)) = self.events.get_mut(at) {
+            start.empty = !has;
+            let name = start.name.clone();
+            self.events.push(Event::EndElement(name));
+        }
+        Ok(())
+    }
+    fn open_key(&self) -> Option<NodeKey> {
+        None
+    }
 }
 
 fn xml(e: XmlError) -> UpdateError {
@@ -183,51 +452,69 @@ impl Scope {
     }
 }
 
-struct Rebuild<'a> {
+struct Rebuild<'a, O> {
     src: &'a dyn TreeSource,
     edits: &'a HashMap<NodeKey, NodeEdits>,
-    b: TreeBuilder,
+    b: O,
     scopes: Vec<Scope>,
     /// Elements whose new key is wanted, and the keys found.
     wanted: &'a HashSet<NodeKey>,
     moved: Moved,
 }
 
-impl Rebuild<'_> {
+impl<O: Out> Rebuild<'_, O> {
     fn edits(&self, key: NodeKey) -> Option<&NodeEdits> {
         self.edits.get(&key)
+    }
+
+    /// An element the updates detach (by deleting or replacing it, or an
+    /// ancestor) still exists, so its attributes are checked too.
+    fn check_detached(&self) -> Result<(), UpdateError> {
+        let src = self.src;
+        let mut elements: Vec<NodeKey> = Vec::new();
+        for (k, e) in self.edits {
+            match src.kind(*k) {
+                NodeKind::Element if !e.attributes.is_empty() => elements.push(*k),
+                NodeKind::Attribute => elements.extend(src.parent(*k)),
+                _ => {}
+            }
+        }
+        for k in elements {
+            self.final_attributes(k)?;
+        }
+        Ok(())
     }
 
     fn root(&mut self, key: NodeKey) -> Result<(), UpdateError> {
         let src = self.src;
         match src.kind(key) {
             NodeKind::Document => {
-                self.b.start_document().map_err(xml)?;
+                self.b.start_document()?;
                 self.children(key)?;
-                self.b.end().map_err(xml)
+                self.b.end()
             }
             NodeKind::Element => self.element(key),
             NodeKind::Attribute => {
                 let (name, value) = self.attribute_parts(key);
-                self.b.attribute(name, &value).map_err(xml)
+                self.b
+                    .attribute(name, &value, AttributeType::Cdata, Some(key))
             }
             NodeKind::Text => {
                 let value = self.value(key);
-                self.b.text_root(&value).map_err(xml)
+                self.b.text_root(&value)
             }
             NodeKind::Comment => {
                 let value = self.value(key);
-                self.b.comment(&value).map_err(xml)
+                self.b.comment(&value, Some(key))
             }
             NodeKind::ProcessingInstruction => {
                 let (target, value) = self.pi_parts(key);
-                self.b.processing_instruction(&target, &value).map_err(xml)
+                self.b.processing_instruction(&target, &value, Some(key))
             }
             NodeKind::Namespace => {
                 let prefix = src.name(key).map(|n| n.local_name().to_owned());
                 self.b
                     .namespace(prefix.as_deref().unwrap_or(""), &src.string_value(key))
-                    .map_err(xml)
             }
         }
     }
@@ -276,16 +563,16 @@ impl Rebuild<'_> {
             NodeKind::Element => self.element(key),
             NodeKind::Text => {
                 let v = self.value(key);
-                self.b.text(&v);
+                self.b.text(&v, Some(key));
                 Ok(())
             }
             NodeKind::Comment => {
                 let v = self.value(key);
-                self.b.comment(&v).map_err(xml)
+                self.b.comment(&v, Some(key))
             }
             NodeKind::ProcessingInstruction => {
                 let (t, v) = self.pi_parts(key);
-                self.b.processing_instruction(&t, &v).map_err(xml)
+                self.b.processing_instruction(&t, &v, Some(key))
             }
             // Not children.
             NodeKind::Document | NodeKind::Attribute | NodeKind::Namespace => Ok(()),
@@ -295,7 +582,7 @@ impl Rebuild<'_> {
     fn children(&mut self, key: NodeKey) -> Result<(), UpdateError> {
         let e = self.edits(key).cloned().unwrap_or_default();
         if let Some(text) = &e.content {
-            self.b.text(text);
+            self.b.text(text, None);
             return Ok(());
         }
         self.copies(&e.first)?;
@@ -308,34 +595,32 @@ impl Rebuild<'_> {
         self.copies(&e.last)
     }
 
-    /// The attributes an element ends up with, as `(name, value, is ID)`:
-    /// `XUDY0021` if two have one name.
-    fn final_attributes(&self, key: NodeKey) -> Result<Vec<(QName, String, bool)>, UpdateError> {
+    /// The attributes an element ends up with, as `(name, value, is ID,
+    /// origin)`: `XUDY0021` if two have one name.
+    fn final_attributes(&self, key: NodeKey) -> Result<Vec<FinalAttribute>, UpdateError> {
         let src = self.src;
         let e = self.edits(key).cloned().unwrap_or_default();
-        let mut attributes: Vec<(QName, String, bool)> = Vec::new();
+        let mut attributes: Vec<FinalAttribute> = Vec::new();
+        let copied = |n: &NodeHandle| {
+            let (n, v, id) = copied_attribute(n);
+            (n, v, id, None)
+        };
         let mut attr = src.first_attribute(key);
         while let Some(a) = attr {
             let ae = self.edits(a).cloned().unwrap_or_default();
             match &ae.replace {
-                Some(r) => {
-                    for n in r {
-                        attributes.push(copied_attribute(n));
-                    }
-                }
+                Some(r) => attributes.extend(r.iter().map(copied)),
                 None if ae.delete => {}
                 None => {
                     let (n, v) = self.attribute_parts(a);
-                    attributes.push((n, v, src.is_id(a)));
+                    attributes.push((n, v, src.is_id(a), Some(a)));
                 }
             }
             attr = src.next_attribute(a);
         }
-        for n in &e.attributes {
-            attributes.push(copied_attribute(n));
-        }
+        attributes.extend(e.attributes.iter().map(copied));
         let mut seen = HashSet::new();
-        for (n, _, _) in &attributes {
+        for (n, ..) in &attributes {
             let k = (
                 n.namespace().unwrap_or("").to_owned(),
                 n.local_name().to_owned(),
@@ -365,7 +650,7 @@ impl Rebuild<'_> {
             if let Some(old) = src.name(key) {
                 // The old name's binding goes unless something else uses it.
                 if let Some(p) = old.prefix().filter(|p| !p.is_empty())
-                    && !attributes.iter().any(|(n, _, _)| n.prefix() == Some(p))
+                    && !attributes.iter().any(|(n, ..)| n.prefix() == Some(p))
                     && name.prefix() != Some(p)
                     && !self.parent_scope().0.contains_key(p)
                 {
@@ -374,31 +659,31 @@ impl Rebuild<'_> {
             }
         }
         wanted.bind(&name);
-        for (n, _, _) in &attributes {
+        for (n, ..) in &attributes {
             if n.namespace().is_some_and(|u| !u.is_empty()) {
                 wanted.bind(n);
             }
         }
         let (decls, scope) = wanted.declarations(self.parent_scope());
-        self.b.start_element(name, decls).map_err(xml)?;
+        self.b.start_element(name, decls, Some(key))?;
         if self.wanted.contains(&key)
             && let Some(new) = self.b.open_key()
         {
             self.moved.push((key, new));
         }
-        for (n, v, id) in attributes {
+        for (n, v, id, origin) in attributes {
             let declared = if id {
                 AttributeType::Id
             } else {
                 AttributeType::Cdata
             };
-            self.b.typed_attribute(n, &v, declared).map_err(xml)?;
+            self.b.attribute(n, &v, declared, origin)?;
         }
         self.scopes.push(scope);
         let r = self.children(key);
         self.scopes.pop();
         r?;
-        self.b.end().map_err(xml)
+        self.b.end()
     }
 
     fn parent_scope(&self) -> &Scope {
@@ -433,7 +718,7 @@ impl Rebuild<'_> {
                 }
                 wanted.bind(&name);
                 let (decls, scope) = wanted.declarations(self.parent_scope());
-                self.b.start_element(name, decls).map_err(xml)?;
+                self.b.start_element(name, decls, None)?;
                 for a in node.attributes() {
                     let (n, v, id) = copied_attribute(&a);
                     let declared = if id {
@@ -441,24 +726,26 @@ impl Rebuild<'_> {
                     } else {
                         AttributeType::Cdata
                     };
-                    self.b.typed_attribute(n, &v, declared).map_err(xml)?;
+                    self.b.attribute(n, &v, declared, None)?;
                 }
                 self.scopes.push(scope);
                 let r = node.children().try_for_each(|c| self.copy(&c));
                 self.scopes.pop();
                 r?;
-                self.b.end().map_err(xml)
+                self.b.end()
             }
             NodeKind::Text => {
-                self.b.text(&node.string_value());
+                self.b.text(&node.string_value(), None);
                 Ok(())
             }
-            NodeKind::Comment => self.b.comment(&node.string_value()).map_err(xml),
+            NodeKind::Comment => self.b.comment(&node.string_value(), None),
             NodeKind::ProcessingInstruction => {
                 let target = node.name().map(|n| n.local_name().to_owned());
-                self.b
-                    .processing_instruction(target.as_deref().unwrap_or(""), &node.string_value())
-                    .map_err(xml)
+                self.b.processing_instruction(
+                    target.as_deref().unwrap_or(""),
+                    &node.string_value(),
+                    None,
+                )
             }
             // The evaluator turns attributes into their own primitives, and
             // namespace nodes cannot be inserted.
