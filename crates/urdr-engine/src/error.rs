@@ -46,6 +46,10 @@ impl ErrorCode {
     pub const NIMP0001: ErrorCode = urdr("NIMP0001");
     /// The storage failed: a disk error, or damaged database files.
     pub const STOR0001: ErrorCode = urdr("STOR0001");
+    /// A database has another data-format version than this build's:
+    /// an older one, which `urdr upgrade` brings up to date, or a newer
+    /// one (decision `format-upgrade`).
+    pub const STOR0002: ErrorCode = urdr("STOR0002");
     /// A schema cannot be used: it is not a valid schema, or uses what
     /// the validator does not read yet.
     pub const SCHM0001: ErrorCode = urdr("SCHM0001");

@@ -371,3 +371,77 @@ fn crashes_during_compaction_lose_nothing() {
             Ok(())
         });
 }
+
+/// A compaction with a record map writes what the map returns: changed
+/// values, and no record where it returns `None` (decision
+/// `format-upgrade`).
+#[test]
+fn a_mapped_compaction_changes_and_drops_records() {
+    let sim = Sim::new(11);
+    let fs = sim.fs();
+    let h = sim.handle();
+    h.block_on(async {
+        let db = Database::create(&fs, Path::new(DIR), ID, config())
+            .await
+            .unwrap();
+        fill(&db, &h, 40).await;
+        let mut want = contents(&db).await;
+        // Values of `a` doubled, records of `b` with an odd last key byte
+        // dropped, `raw` as it was.
+        for v in want.get_mut("a").unwrap().values_mut() {
+            let copy = v.clone();
+            v.extend_from_slice(&copy);
+        }
+        want.get_mut("b").unwrap().retain(|k, _| k[3] % 2 == 0);
+        let stats = db
+            .compact_into_mapped(&fs, Path::new(COPY), config(), &mut |tree, key, mut v| {
+                Ok(match tree {
+                    "a" => {
+                        let copy = v.clone();
+                        v.extend_from_slice(&copy);
+                        Some(v)
+                    }
+                    "b" if key[3] % 2 == 1 => None,
+                    _ => Some(v),
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            stats.records,
+            want.values().map(|t| t.len() as u64).sum::<u64>()
+        );
+        drop(db);
+        let db = Database::open(&fs, Path::new(DIR), config()).await.unwrap();
+        assert_eq!(contents(&db).await, want);
+    })
+    .unwrap();
+}
+
+/// A record map that fails leaves the database as it was, taking writes.
+#[test]
+fn a_failing_record_map_leaves_the_database_as_it_was() {
+    let sim = Sim::new(12);
+    let fs = sim.fs();
+    let h = sim.handle();
+    h.block_on(async {
+        let db = Database::create(&fs, Path::new(DIR), ID, config())
+            .await
+            .unwrap();
+        fill(&db, &h, 20).await;
+        let want = contents(&db).await;
+        let r = db
+            .compact_into_mapped(&fs, Path::new(COPY), config(), &mut |_, _, _| {
+                Err(TxnError::Busy("stand-in failure".into()))
+            })
+            .await;
+        assert!(r.is_err());
+        assert!(!exists(&fs, &format!("{DIR}/{COMPACT_READY}")).await);
+        let w = db.begin().await.unwrap();
+        w.abort().await.unwrap();
+        drop(db);
+        let db = Database::open(&fs, Path::new(DIR), config()).await.unwrap();
+        assert_eq!(contents(&db).await, want);
+    })
+    .unwrap();
+}

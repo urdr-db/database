@@ -49,6 +49,13 @@ const BATCH: usize = 4096;
 /// The copy checkpoints after this much log, like the server (decision 62).
 const CHECKPOINT_LOG_BYTES: u64 = 256 * 1024 * 1024;
 
+/// Changes records as a compaction copies them: called with each record's
+/// tree name, key and newest committed value, it returns the value to
+/// write, or `None` to leave the record out. Keys cannot change, since the
+/// copy is written in key order. An upgrade of the data format uses this
+/// (decision `format-upgrade`).
+pub type RecordMap<'a> = dyn FnMut(&str, &[u8], Vec<u8>) -> Result<Option<Vec<u8>>> + 'a;
+
 /// What a compaction copied.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CompactStats {
@@ -205,6 +212,24 @@ impl<F: Fs + Clone> Database<F> {
         target: &Path,
         config: DbConfig,
     ) -> Result<CompactStats> {
+        self.compact_into_mapped(fs, target, config, &mut |_, _, v| Ok(Some(v)))
+            .await
+    }
+
+    /// [`compact_into`](Self::compact_into), passing every record through
+    /// `map` on its way into the copy, which may change its value or leave
+    /// it out. If `map` fails, the compaction fails as any other would.
+    ///
+    /// # Errors
+    /// As for [`compact_into`](Self::compact_into), and whatever `map`
+    /// returns.
+    pub async fn compact_into_mapped(
+        &self,
+        fs: &F,
+        target: &Path,
+        config: DbConfig,
+        map: &mut RecordMap<'_>,
+    ) -> Result<CompactStats> {
         self.reap().await?;
         {
             let mut s = self.inner.state.borrow_mut();
@@ -222,7 +247,7 @@ impl<F: Fs + Clone> Database<F> {
             }
             s.retired = true;
         }
-        let r = self.copy_into(fs, target, config).await;
+        let r = self.copy_into(fs, target, config, map).await;
         if r.is_err() {
             self.inner.state.borrow_mut().retired = false;
         }
@@ -267,13 +292,21 @@ impl<F: Fs + Clone> Database<F> {
             }
             s.copying = true;
         }
-        let r = self.copy_files(fs, target, config).await;
+        let r = self
+            .copy_files(fs, target, config, &mut |_, _, v| Ok(Some(v)))
+            .await;
         self.inner.state.borrow_mut().copying = false;
         r.map(|(stats, _)| stats)
     }
 
-    async fn copy_into(&self, fs: &F, target: &Path, config: DbConfig) -> Result<CompactStats> {
-        let (stats, names) = self.copy_files(fs, target, config).await?;
+    async fn copy_into(
+        &self,
+        fs: &F,
+        target: &Path,
+        config: DbConfig,
+        map: &mut RecordMap<'_>,
+    ) -> Result<CompactStats> {
+        let (stats, names) = self.copy_files(fs, target, config, map).await?;
         let marker = encode_marker(target, &names)?;
         let dir = self.dir();
         let tmp = dir.join(format!("{COMPACT_READY}.tmp"));
@@ -292,6 +325,7 @@ impl<F: Fs + Clone> Database<F> {
         fs: &F,
         target: &Path,
         config: DbConfig,
+        map: &mut RecordMap<'_>,
     ) -> Result<(CompactStats, Vec<String>)> {
         self.checkpoint().await?;
         let mut stats = CompactStats {
@@ -329,17 +363,20 @@ impl<F: Fs + Clone> Database<F> {
                 let Some((last, _)) = batch.last() else { break };
                 start = last.clone();
                 start.push(0);
-                for (k, v) in &batch {
+                for (k, v) in batch.iter() {
+                    let Some(v) = map(&name, k, v.clone())? else {
+                        continue;
+                    };
                     let stored = if versioned {
                         Version {
                             tombstone: false,
                             writer: SETTLED,
                             undo: 0,
-                            value: v.clone(),
+                            value: v,
                         }
                         .encode()
                     } else {
-                        v.clone()
+                        v
                     };
                     load.push(copy.trees(), k, &stored).await?;
                     stats.records += 1;

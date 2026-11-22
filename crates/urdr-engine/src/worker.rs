@@ -263,7 +263,7 @@ impl Drop for Worker {
 
 /// The settings a database is opened with: the buffer manager keeps at
 /// most `cache_pages` pages in memory.
-fn db_config(cache_pages: usize) -> DbConfig {
+pub(crate) fn db_config(cache_pages: usize) -> DbConfig {
     let mut config = DbConfig::default();
     config.buffer.capacity = cache_pages;
     config
@@ -276,6 +276,7 @@ async fn open_database(
     cache_pages: usize,
 ) -> Result<Ctx, EngineError> {
     let config = db_config(cache_pages);
+    let creating = matches!(open, Open::Create(_));
     let db = match open {
         Open::Create(id) => Database::create(fs, dir, id, config).await,
         Open::Existing => Database::open(fs, dir, config).await,
@@ -283,6 +284,14 @@ async fn open_database(
     .map_err(|e| storage_error(format!("database in {}: {e}", dir.display())))?;
     // Opening finished any swap, so what is left of a copy is not needed.
     remove_copy(dir)?;
+    // Before the catalog, which would read records of another format
+    // (decision `format-upgrade`).
+    if creating {
+        crate::format::record_version(&db, dir, crate::DATA_FORMAT_VERSION).await?;
+    } else {
+        let version = crate::format::version_of(&db, dir).await?;
+        crate::format::check(version, crate::DATA_FORMAT_VERSION, dir)?;
+    }
     let catalog = Catalog::open(&db, Rc::new(SystemClock))
         .await
         .map_err(|e| storage_error(format!("catalog in {}: {e}", dir.display())))?;
@@ -297,7 +306,7 @@ async fn open_database(
 }
 
 /// Removes the compaction directory of `dir` with whatever is in it.
-fn remove_copy(dir: &Path) -> Result<(), EngineError> {
+pub(crate) fn remove_copy(dir: &Path) -> Result<(), EngineError> {
     let target = dir.join(COMPACT_DIR);
     match std::fs::remove_dir_all(&target) {
         Ok(()) => Ok(()),
@@ -311,7 +320,7 @@ fn remove_copy(dir: &Path) -> Result<(), EngineError> {
 /// copy fills each page once, in key order, and never reads it again, so
 /// a small cache is enough; with the database's own cache it would hold
 /// two full caches at once.
-fn copy_pages(cache_pages: usize) -> usize {
+pub(crate) fn copy_pages(cache_pages: usize) -> usize {
     cache_pages.min(DbConfig::default().buffer.capacity)
 }
 
@@ -368,7 +377,7 @@ impl Wake for Unpark {
 
 /// Runs a future to completion on this thread. The I/O pool wakes the
 /// thread when a read or write finishes.
-fn block_on<F: Future>(future: F) -> F::Output {
+pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
     let waker = Waker::from(Arc::new(Unpark(thread::current())));
     let mut cx = Context::from_waker(&waker);

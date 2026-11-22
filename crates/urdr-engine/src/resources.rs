@@ -142,7 +142,7 @@ pub(crate) enum Found {
 }
 
 /// Threads of the I/O pool shared by all databases.
-const IO_THREADS: usize = 4;
+pub(crate) const IO_THREADS: usize = 4;
 
 /// Directories being created or dropped start with this, which
 /// [`names::directory`] never produces.
@@ -376,7 +376,7 @@ pub(crate) async fn in_txn<'a, T>(
 
 /// Pages of [`PAGE_SIZE`] bytes in `bytes`, at least
 /// [`MIN_CACHE_PAGES`].
-fn cache_pages(bytes: u64) -> usize {
+pub(crate) fn cache_pages(bytes: u64) -> usize {
     usize::try_from(bytes / PAGE_SIZE as u64)
         .unwrap_or(usize::MAX)
         .max(MIN_CACHE_PAGES)
