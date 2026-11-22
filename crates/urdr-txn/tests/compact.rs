@@ -167,6 +167,39 @@ fn compaction_keeps_newest_records_in_fewer_pages() {
     .unwrap();
 }
 
+/// A copy whose cache holds a small part of it writes its pages back as
+/// it goes, in runs, and still holds every record once swapped in.
+#[test]
+fn a_copy_larger_than_its_cache_holds_every_record() {
+    let sim = Sim::new(8);
+    let fs = sim.fs();
+    let h = sim.handle();
+    h.block_on(async {
+        let db = Database::create(&fs, Path::new(DIR), ID, config())
+            .await
+            .unwrap();
+        fill(&db, &h, 60).await;
+        let a = VTree::named(&db, "a").await.unwrap();
+        for round in 0..30u32 {
+            let w = db.begin().await.unwrap();
+            for i in 0..100u32 {
+                let k = (1000 + round * 100 + i).to_be_bytes();
+                a.put(&w, &k, &[round as u8; 400]).await.unwrap();
+            }
+            w.commit().await.unwrap();
+        }
+        let want = contents(&db).await;
+        let mut small = config();
+        small.buffer.capacity = 16;
+        let stats = db.compact_into(&fs, Path::new(COPY), small).await.unwrap();
+        assert!(stats.pages_after > 8 * 16, "{} pages", stats.pages_after);
+        drop(db);
+        let db = Database::open(&fs, Path::new(DIR), config()).await.unwrap();
+        assert_eq!(contents(&db).await, want);
+    })
+    .unwrap();
+}
+
 /// A compacted record is settled: a 1-byte header (decision 78). Writers
 /// change and delete settled records like any other, a snapshot taken
 /// before still reads the settled value, and an abort restores it.

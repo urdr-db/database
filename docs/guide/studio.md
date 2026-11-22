@@ -136,8 +136,9 @@ your query tabs. If it is open already, Studio switches to its tab.
   `xml:space="preserve"` keep every character, since a line break there
   would change the text. Undo takes it back.
 - **Save** (Ctrl+S) stores the text. Studio does not save a document that
-  is not well-formed. If someone saved the document since you opened it,
-  Studio asks before it replaces their version.
+  is not well-formed. If someone saved or deleted the document since you
+  opened it, the server refuses the save, and Studio asks before it
+  replaces their version.
 - A copper dot on the tab marks unsaved changes. They stay in your
   browser between visits, for documents up to 1 MB, and closing the tab
   asks first.

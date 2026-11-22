@@ -85,7 +85,6 @@ test("edits, checks, formats and saves a stored document", async ({ page }) => {
   expect(await c.retrieveDocumentText("editing", "box/one.xml")).toBe(formatted);
 
   // Someone else saves it meanwhile: Studio asks before replacing it.
-  await new Promise((r) => setTimeout(r, 1100));
   await c.storeDocument("editing", "box/one.xml", "<letters/>");
   await typeAll(page, "<letters><letter n=\"2\"/></letters>");
   await save.click();

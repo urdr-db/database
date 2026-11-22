@@ -3,7 +3,7 @@
 Urdr is pre-alpha: much works, some is still missing, and some features
 exist in the server but are not yet reachable from every tool. This page
 says which is which, so you do not have to find out by trial. It was
-checked against `main` on 21 Nov 2026.
+checked against `main` on 22 Nov 2026.
 
 ## Where each feature can be used
 
@@ -22,6 +22,10 @@ Urdr as a Rust library can use it.
 | Store, fetch and delete documents | yes | yes | yes | yes |
 | Save or delete only if unchanged since read | yes | `If-Match` | yes | yes |
 | Store binary files (images, PDFs) | no | yes | yes | yes |
+| List databases, collections and documents | `\ls` | yes | yes | yes |
+| List a collection's indexes | `\indexes` | no | yes | yes |
+| Show your own roles and grants | `\whoami` | no | yes | yes |
+| Read the server's request log (administrators) | no | no | yes | yes |
 | Import a folder tree | `urdr import`, `\import` | no | no | yes |
 | Users, roles and grants | yes | no | yes | yes |
 | Compact a database | `urdr compact`, `\compact` | no | yes | yes |
@@ -36,8 +40,12 @@ filled as the tools catch up. The shell reference
 
 ## The query language
 
-- **XPath 3.1 and XQuery 3.1** are largely there: about 95% of the W3C
-  test suite passes (see [How Urdr is measured](measurements.md)). That
+- **XPath 3.1 and XQuery 3.1** are nearly complete: over 99% of the
+  W3C test suite that applies passes (see
+  [How Urdr is measured](measurements.md)). A query that declares
+  `xquery version "1.0"` or `"3.0"` runs as 3.1 on the server; running
+  it under the older versions' own rules is Rust API only
+  (`urdr_xq_syntax::Version`). That
   includes FLWOR expressions, user-defined functions, library modules,
   maps and arrays, JSON functions (`parse-json`, `json-to-xml`,
   `xml-to-json`), regular expressions, dates and times, and collations.

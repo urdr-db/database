@@ -307,6 +307,7 @@ impl VTree {
             value: value.unwrap_or_default().to_vec(),
         };
         self.tree.put(trees, key, &next.encode()).await?;
+        db.bound_log().await?;
         Ok(existed)
     }
 }

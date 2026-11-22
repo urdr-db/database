@@ -108,13 +108,6 @@ function sameDocument(a: DocumentRef, b: DocumentRef): boolean {
   return a.database === b.database && a.path === b.path;
 }
 
-/** When the server last changed a document, from its collection's listing;
- * undefined when it is not there (any more). */
-async function changedAt(client: Client, ref: DocumentRef): Promise<number | undefined> {
-  const cut = ref.path.lastIndexOf("/");
-  const listing = await client.listCollection(ref.database, cut < 0 ? "" : ref.path.slice(0, cut));
-  return listing.resources.find((r) => r.name === basename(ref.path))?.changed.getTime();
-}
 
 function clock(): string {
   return new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -271,9 +264,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   const load = async (id: number, ref: DocumentRef, keep = false) => {
     patch(id, () => ({ loading: "loading", problems: undefined }));
     try {
-      const changed = await changedAt(client, ref);
-      if (changed === undefined) throw new Error(`${ref.path} is not in ${ref.database} any more.`);
-      const text = await client.retrieveDocumentText(ref.database, ref.path);
+      const { text, version } = await client.retrieveDocumentTextVersioned(ref.database, ref.path);
       saved.current.set(id, text);
       const current = (id === activeRef.current && view.current ? view.current.state : states.current.get(id))?.doc.toString();
       if (!keep || current === undefined) {
@@ -282,7 +273,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
         if (id === activeRef.current) setEditorState(state);
       }
       const dirty = keep && current !== undefined && current !== text;
-      patch(id, (t) => ({ loading: undefined, document: { ...t.document!, changed, dirty } }));
+      patch(id, (t) => ({ loading: undefined, document: { ...t.document!, version, dirty } }));
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));
       patch(id, (t) => ({ loading: "failed", view: "messages", messages: [{ kind: "error", code: err instanceof UrdrError ? err.code : undefined, text: err.message }, ...t.messages] }));
@@ -372,7 +363,8 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   const note = (id: number, m: Message, show = false) => patch(id, (t) => ({ messages: [m, ...t.messages], ...(show ? { view: "messages" as const } : {}) }));
 
   /** Saves the active document tab. Without `force`, it stops when the
-   * stored document changed since Studio read it, and asks first. */
+   * stored document changed since Studio read it (the server checks its
+   * version), and asks first. */
   const saveDocument = async (force = false) => {
     const tab = active;
     const ref = tab.document;
@@ -388,23 +380,23 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     patch(id, () => ({ saving: true }));
     onStatus("Saving…");
     try {
-      const now = await changedAt(client, ref);
-      if (!force && ref.changed !== undefined && now !== undefined && now !== ref.changed) {
-        patch(id, () => ({ saving: false }));
-        onStatus("Not saved yet");
-        setConflict(id);
-        return;
-      }
-      await client.storeDocument(ref.database, ref.path, text);
+      // The server stores it only if nobody stored or deleted it since
+      // Studio read it; a server without versions stores it regardless.
+      const check = !force && ref.version ? { expectedVersion: ref.version } : {};
+      const version = await client.storeDocument(ref.database, ref.path, text, check);
       saved.current.set(id, text);
-      const changed = await changedAt(client, ref);
       const dirty = tabText(id) !== text;
-      patch(id, (t) => ({ saving: false, document: { ...t.document!, changed, dirty } }));
+      patch(id, (t) => ({ saving: false, document: { ...t.document!, version, dirty } }));
       note(id, { kind: "info", text: `Saved at ${clock()}.` });
       onStatus("Saved");
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));
       patch(id, () => ({ saving: false }));
+      if (err instanceof UrdrError && err.isVersionConflict) {
+        onStatus("Not saved yet");
+        setConflict(id);
+        return;
+      }
       note(id, err instanceof UrdrError ? { kind: "error", code: err.code, text: err.message.replace(`${err.code}: `, "") } : { kind: "error", text: err.message }, true);
       onStatus(err instanceof UrdrError ? `Not saved: ${err.code}` : "Not saved");
       if (err.name === "ConnectionClosedError" || (err instanceof UrdrError && err.fatal)) onDisconnected();
@@ -921,7 +913,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
             if (conflict === activeId) await saveDocument(true);
           }}
         >
-          Someone saved{" "}
+          Someone saved or deleted{" "}
           <span className="mono" style={{ color: "var(--text)" }}>
             {tabs.find((t) => t.id === conflict)?.title}
           </span>{" "}

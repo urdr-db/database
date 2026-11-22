@@ -79,6 +79,17 @@ B+trees. A change is a `PAGE_WRITE` record (kind 64: page ID, offset,
 bytes), preceded by a full page image on the page's first change after a
 checkpoint, as for B+tree pages. A new page is logged as an image.
 
+The log keeps the records that are not yet durable in memory, and only a
+commit, or the buffer manager writing back a page they changed, used to
+make them durable. A transaction that writes a lot kept nearly its whole
+log there until it committed: building the full-text index of the 1 GB
+dictionary, one transaction, held about 0.8 GB of log on top of the page
+cache. So a write, and each step of an abort, makes the log durable once
+more than two segments of it wait (`LOG_SEGMENTS_IN_MEMORY`, 32 MiB with
+the default segment size). That costs one log sync per two segments
+written. Recovery rolls back a transaction that never committed whatever
+of its log reached the disk, so writing it out early is safe.
+
 Opening a database runs B+tree recovery and `pages::recover` (the same
 replay for undo and status pages), then scans the undo pages: every
 transaction with undo records but no outcome was running at the crash, so
@@ -157,7 +168,11 @@ committed version of each record, read from one snapshot, and writes it
 settled, with a 1-byte header (see Records). Other
 named trees (the catalog's ID counters, the path summary, the name
 dictionary) are copied byte for byte. The copy carries no old versions,
-undo pages or free pages, and its clock starts afresh.
+undo pages or free pages, and its clock starts afresh. The copy never
+reads its pages again, so the engine gives it a small cache (128 MiB),
+and whenever half of that cache holds pages not yet written, they are
+written back together, in runs of neighbours (`flush_all`), instead of
+one at a time as the cache evicts them.
 
 **Writes pause.** `compact_into` fails with `TxnError::Busy` while a
 transaction runs. From its start, the handle refuses new transactions with
