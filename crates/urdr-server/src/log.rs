@@ -21,6 +21,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use urdr_protocol::Message;
+
+use crate::metrics::Metrics;
 use urdr_protocol::v1::{self, FrameType, ServerLogEntry, ServerLogOutcome};
 
 /// Entries the log keeps; older ones are dropped.
@@ -36,6 +38,8 @@ pub struct ServerLog {
     inner: Mutex<Inner>,
     /// Entries on their way to the log file, if there is one.
     file: Option<Sender<ServerLogEntry>>,
+    /// The counters every entry adds to.
+    metrics: Arc<Metrics>,
 }
 
 #[derive(Debug, Default)]
@@ -57,7 +61,20 @@ impl ServerLog {
             keep: keep.max(1),
             inner: Mutex::default(),
             file: None,
+            metrics: Arc::default(),
         }
+    }
+
+    /// The log, adding each entry to `metrics` as well as to the log.
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
+        self.metrics = metrics;
+        self
+    }
+
+    /// The counters the log's entries add to.
+    pub fn metrics(&self) -> &Arc<Metrics> {
+        &self.metrics
     }
 
     /// A log that keeps the newest `keep` entries and also appends every
@@ -87,6 +104,7 @@ impl ServerLog {
 
     /// Adds an entry, giving it the next id; returns the id.
     pub fn push(&self, mut entry: ServerLogEntry) -> u64 {
+        self.metrics.record(&entry);
         let mut inner = self.lock();
         inner.last_id += 1;
         entry.id = inner.last_id;
@@ -131,7 +149,7 @@ fn write_lines(file: File, rx: &Receiver<ServerLogEntry>, path: &str) {
         match result.and_then(|()| out.flush()) {
             Ok(()) => failing = false,
             Err(e) if !failing => {
-                eprintln!("server log: cannot write {path}: {e}");
+                tracing::error!("server log: cannot write {path}: {e}");
                 failing = true;
             }
             Err(_) => {}
