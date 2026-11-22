@@ -8,6 +8,7 @@
 /testdata/qt3/
 /testdata/xmlconf/
 /testdata/xsdtests/
+/testdata/rngtests/
 /testdata/xslt30/
 /testdata/xquts/
 **/build-test
