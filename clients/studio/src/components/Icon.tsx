@@ -8,6 +8,7 @@ const PATHS = {
   backup: "M4 4h12a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM4 8v7a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V8M8 11h4",
   index: "M4 5h12M4 10h12M4 15h7",
   file: "M5 3h6l4 4v10H5zM11 3v4h4",
+  transform: "M4 7h11M12 4l3 3-3 3M16 13H5M8 10l-3 3 3 3",
   chev: "M8 6l4 4-4 4",
   chevd: "M6 8l4 4 4-4",
   check: "M4.5 10.5l3.5 3.5 7.5-8",

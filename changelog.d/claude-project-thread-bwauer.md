@@ -1,0 +1,1 @@
+- `urdr-studio`: stylesheet tabs run XSLT on the server, with a source document, parameters, every `xsl:result-document` output and an HTML preview; Browse's "Check against schema…" checks a document, collection or database against its schemas (ST-10, decision `studio-transform-check`).

@@ -2684,6 +2684,180 @@ body[data-resizing="y"] {
   font-size: var(--sm);
 }
 
+/* ---------- stylesheet tabs (XSLT) ---------- */
+textarea.input {
+  height: auto;
+  padding: 6px 10px;
+  line-height: 20px;
+  resize: vertical;
+  font: inherit;
+}
+
+textarea.input.mono {
+  font-family: var(--font-code);
+  font-size: var(--sm);
+}
+
+.outputs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.output {
+  padding: 4px 20px 12px;
+}
+
+.output + .output {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.output-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 30px;
+  margin-bottom: 4px;
+}
+
+.output-head .name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.output-head .meta {
+  font-size: var(--sm);
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.output-head .tools {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.output pre {
+  margin: 0;
+  font-family: var(--font-code);
+  font-size: var(--md);
+  line-height: 21px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* A page the stylesheet made, shown as a browser would: on white, as
+   pages expect, whatever Studio's theme. */
+.output-preview {
+  display: block;
+  width: 100%;
+  height: 360px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+}
+
+/* ---------- schema checks from Browse ---------- */
+.dialog.wide {
+  width: min(720px, calc(100vw - 32px));
+}
+
+.check-summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--sm);
+  color: var(--muted);
+}
+
+.check-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 46vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.check-result {
+  padding: 6px 10px;
+}
+
+.check-result + .check-result {
+  border-top: 1px solid var(--line);
+}
+
+.check-result-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+}
+
+.check-result-head .path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.check-result-head .verdict {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--sm);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.check-result.valid .check-result-head svg {
+  color: var(--ok);
+}
+
+.check-result.invalid .check-result-head svg,
+.check-result.failed .check-result-head svg {
+  color: var(--danger);
+}
+
+.check-result.unchecked .check-result-head svg {
+  color: var(--accent-2);
+}
+
+.check-result .issues {
+  list-style: none;
+  margin: 2px 0 4px 22px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--sm);
+}
+
+.check-result .issues li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.check-result .issues .where {
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.check-result .issues .constraint {
+  color: var(--muted);
+}
+
+.check-result .issues .more {
+  color: var(--faint);
+}
+
 /* ---------- update queries and transactions (ST-09) ---------- */
 /* A query tab's open transaction: a copper strip under its toolbar, so
    that it is plain that the runs are not saved yet. */

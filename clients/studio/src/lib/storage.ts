@@ -13,6 +13,14 @@ export interface StoredTab {
   /** Set on a document tab, which edits a stored XML document instead of
    * a query. Its `text` is kept only while it has unsaved changes. */
   document?: StoredDocument;
+  /** Set on a stylesheet tab, which runs its XSLT text with Transform; its
+   * `context` is the source document. With `document` too, the stylesheet
+   * is stored there; without, it is kept here like a query. */
+  stylesheet?: boolean;
+  /** A stylesheet tab's parameters, one `name = value` per line. */
+  parameters?: string;
+  /** A stylesheet tab's initial template, such as `main`. */
+  initialTemplate?: string;
 }
 
 export interface StoredDocument extends DocumentRef {

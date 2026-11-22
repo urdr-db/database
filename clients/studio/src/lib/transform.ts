@@ -1,0 +1,82 @@
+// Helpers for stylesheet tabs (work package X-03): what a new stylesheet
+// starts with, how its parameters are written, and how its outputs are
+// named and shown.
+import type { CodeKind } from "../editor/highlight";
+
+/** A new stylesheet tab's text: the identity transformation, which copies
+ * the source unchanged, a safe place to start editing from. */
+export const NEW_STYLESHEET = `<xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <!-- Ctrl+Enter runs the stylesheet over the Source document. -->
+  <xsl:template match="@* | node()">
+    <xsl:copy>
+      <xsl:apply-templates select="@* | node()"/>
+    </xsl:copy>
+  </xsl:template>
+</xsl:stylesheet>
+`;
+
+const XSLT_NS = "http://www.w3.org/1999/XSL/Transform";
+
+/** Whether `text` is an XSLT stylesheet: its outermost element is
+ * `xsl:stylesheet`, `xsl:transform` or `xsl:package` in the XSLT
+ * namespace, or it is a simplified stylesheet with `xsl:version`. */
+export function isStylesheet(text: string): boolean {
+  // The first start tag that is not a declaration, comment or PI.
+  const m = /<([A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)(\s[^>]*)?>/.exec(text.replace(/<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE[^>[]*(\[[\s\S]*?\])?\s*>/g, ""));
+  if (!m) return false;
+  const [, prefix = "", local, attributes = ""] = m;
+  if (!attributes.includes(XSLT_NS)) return false;
+  if (["stylesheet", "transform", "package"].includes(local!)) {
+    const p = prefix.slice(0, -1);
+    const declared = new RegExp(`xmlns${p ? `:${p}` : ""}\\s*=\\s*["']${XSLT_NS}["']`);
+    return declared.test(attributes);
+  }
+  return /\s[\w.-]+:version\s*=/.test(attributes);
+}
+
+/** A stylesheet tab's parameters, written one `name = value` per line;
+ * blank lines and lines starting with `#` are left out. Values are strings. */
+export function parseParameters(text: string | undefined): { parameters: Record<string, string>; error?: string } {
+  const parameters: Record<string, string> = {};
+  for (const [i, raw] of (text ?? "").split("\n").entries()) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    const name = (eq < 0 ? line : line.slice(0, eq)).trim();
+    if (eq < 0 || !/^(Q\{[^}]*\})?[A-Za-z_][\w.-]*$/.test(name)) {
+      return { parameters, error: `Parameter line ${i + 1} should read "name = value".` };
+    }
+    parameters[name] = line.slice(eq + 1).trim();
+  }
+  return { parameters };
+}
+
+/** One result of running a stylesheet, as Studio keeps it. */
+export interface Output {
+  /** Empty for the principal result; else `xsl:result-document`'s href. */
+  href: string;
+  method: string;
+  mediaType: string;
+  text: string;
+}
+
+export function outputKind(o: Output): CodeKind {
+  return o.method === "text" || o.method === "json" || o.method === "adaptive" ? "plain" : "xml";
+}
+
+/** Whether a browser can show the output as a page. */
+export function previewable(o: Output): boolean {
+  return o.method === "html" || o.method === "xhtml" || o.mediaType === "text/html";
+}
+
+/** A file name to download an output under. */
+export function outputFileName(o: Output, stylesheet: string): string {
+  if (o.href) {
+    const name = o.href.slice(o.href.lastIndexOf("/") + 1);
+    if (name) return name;
+  }
+  const base = stylesheet.replace(/\.(xslt?|xml)$/i, "") || "result";
+  const ext = { html: "html", xhtml: "xhtml", text: "txt", json: "json", adaptive: "txt" }[o.method] ?? "xml";
+  return `${base}.${ext}`;
+}

@@ -16,6 +16,7 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 | ST-D8 | Where documents are edited | Decided (21 Nov 2026): in document tabs of the query workbench, opened from Browse's "Edit as XML", beside the query tabs |
 | ST-D9 | What Run does with an update query outside a transaction | Decided (22 Nov 2026): save at once and show how many documents changed, as the shell and HTTP API do; a transaction is one click away for trying changes first. The other option, always running in a transaction and asking Commit or Roll back, needs a database named before every run |
 | ST-D10 | Where an open transaction lives | Decided (22 Nov 2026): in one query tab, marked on the tab, rolled back when the tab closes. The other option, one transaction for all of Studio, lets other tabs silently see changes that are not saved |
+| ST-D11 | Where Studio runs XSLT and checks stored documents | Decided (decision `studio-transform-check`): stylesheet tabs in the workbench; "Check against schema…" in Browse, one `Validate` per document, no new request |
 
 ## Packages
 
@@ -64,3 +65,9 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 - **Location:** `clients/studio`, `clients/typescript`. **Depends on:** ST-03, U-06. **Decisions:** ST-D9, ST-D10 (both decided).
 - **Do:** Run takes update queries; the results say how many documents a run changed (`ResultEnd.documents_changed`), and whether it is saved; a query tab can begin a transaction on one database, shown in a bar with its steps and changes, Commit and Roll back; closing the tab asks first and rolls back; write conflicts (`urdr:TXN0001`), `urdr:TXN0002`, `urdr:TXN0003` and `urdr:UPD0001` explained in plain words; Studio's request log records transaction steps; `Client.stream` and `Transaction.stream` return the run's summary.
 - **Done when:** end-to-end tests run an update query and see its count, commit and roll back a transaction and see the stored document only after Commit, see a write conflict explained with and without a transaction, and close a tab with an open transaction.
+### ST-10 Transforms and schema checks
+- **Location:** `clients/studio`. **Depends on:** X-03, ST-08 part 2.
+- **Do:** stylesheet tabs in the workbench (ST-D11): new, from a stored stylesheet, or "Transform with XSLT" on a document; Source, Parameters and Timeout; Run and Cancel; every output listed, with Copy, Download and a sandboxed preview of HTML; errors under Messages. "Check against schema…" on documents, collections and databases in Browse, with an optional schema, sub-collections, issues at their lines and Open.
+- **Done when:** end-to-end tests run a new and a stored stylesheet (with a relative import) over a stored document, see both results of an `xsl:result-document` stylesheet, a static error and a preview; and check a collection whose documents are valid, invalid and without a schema.
+- **Status:** done (`e2e/transform.spec.ts`).
+

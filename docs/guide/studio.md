@@ -178,6 +178,50 @@ text as the character itself. Entity references such as `&eacute;`,
 comments, processing instructions, CDATA sections and whitespace in the
 text stay as you wrote them.
 
+## Running XSLT stylesheets
+
+A stylesheet is a recipe that turns one XML document into another, such
+as a TEI letter into a web page. Studio runs stylesheets on the server,
+next to the data, in stylesheet tabs of the query workbench.
+
+- **New stylesheet** (the ⇄ button beside **+** above the editor, or
+  *New stylesheet* in the search) opens a tab with a stylesheet that
+  copies its source unchanged, to start from. Studio keeps it in your
+  browser like a query.
+- **Open as stylesheet**, in the right-click menu of a stored `.xsl` or
+  `.xslt` document, opens it in a tab that can also be saved. It runs as
+  if stored where it is, so `xsl:import`, `xsl:include` and relative
+  `doc()` paths find the documents next to it. **Edit as XML** on any
+  stored stylesheet does the same.
+- **Transform with XSLT**, in an XML document's right-click menu, opens a
+  new stylesheet tab with that document as its source.
+- Above the editor, **Source** picks the stored document to transform.
+  **Parameters** sets the stylesheet's top-level `xsl:param` values, one
+  `name = value` per line (each value is a string), and an initial
+  template for stylesheets that start from one instead of a source.
+  **Timeout** limits the run as for queries.
+- **Run** (Ctrl+Enter) runs it. **Results** lists the principal result
+  first, then each `xsl:result-document` by its `href`, with its output
+  method and size. Copy or download each one; an HTML result has
+  **Preview**, which shows the page as a browser would, without running
+  its scripts. Nothing is stored. Errors such as `XTSE0010` are listed
+  under **Messages**, and Esc cancels a long run.
+
+## Checking documents against their schema
+
+**Check against schema…**, in the right-click menu of a document,
+collection or database in Browse, checks stored documents without
+opening them. For a collection it checks every XML document in it, and
+in its sub-collections unless you untick **Include sub-collections**.
+Each document is checked against the schema it names, as in the editor,
+or against the schema you type in **Schema**, such as
+`/archive/schemas/letters.xsd`. The list shows each document as valid,
+invalid with its issues and their lines, or not checked with the
+reason; **Only show problems** hides the valid ones and **Open** takes a
+document to the editor. Studio reads each document and sends it to the
+server's checker a few at a time, so a collection of thousands takes a
+while; **Cancel** stops it. Nothing is changed.
+
 ## Logs
 
 The **Logs** page lists every request Studio sent to the server since
@@ -233,11 +277,11 @@ list on the left.
 | Keys | Does |
 |------|------|
 | Ctrl+K | Search Studio |
-| Ctrl+Enter | Run the query |
+| Ctrl+Enter | Run the query or stylesheet |
 | Ctrl+S | Save the document |
 | Shift+Alt+F | Format the document |
 | Shift+Ctrl+Enter | Explain the query |
-| Esc | Cancel a running query, or close a menu |
+| Esc | Cancel a running query or stylesheet, or close a menu |
 | Shift+right-click | Open the browser's own menu |
 
 On a Mac, use ⌘ for Ctrl.

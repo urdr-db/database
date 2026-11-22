@@ -12,11 +12,17 @@
 // A document tab edits a stored XML document instead (Browse's "Edit as
 // XML"): its toolbar has Format and Save, its problems are marked as the
 // user types, and the lower panel lists them.
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+//
+// A stylesheet tab runs XSLT (work package X-03): its toolbar picks the
+// source document, parameters and timeout, and Run sends the text with
+// Transform; each output, the principal one first, is listed under
+// Results, where an HTML page can be previewed. A stylesheet opened from
+// Browse is a document tab that also runs, so it can be saved too.
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SourceSpan, type Transaction } from "@urdr/client";
+import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SourceSpan, type Transaction, type TransformOptions } from "@urdr/client";
 import { ConfirmDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
@@ -32,6 +38,7 @@ import { below, useDismiss } from "../lib/dismiss";
 import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
 import { tabName } from "../lib/tabname";
+import { isStylesheet, NEW_STYLESHEET, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
 /** Items shown before the user asks for all of them. */
 export const FIRST_ITEMS = 100;
@@ -113,6 +120,8 @@ interface Tab extends Omit<StoredTab, "text"> {
   /** A document tab whose document is being read, or could not be. */
   loading?: "loading" | "failed";
   saving?: boolean;
+  /** A stylesheet tab's outputs from its last run. */
+  outputs?: Output[];
   tx?: OpenTransaction;
 }
 
@@ -219,6 +228,8 @@ export interface OpenRequest {
   context: StoredTab["context"];
   /** A document to open in a document tab, or to switch to if open. */
   edit?: DocumentRef;
+  /** A new stylesheet tab, over `context` as its source document. */
+  stylesheet?: boolean;
   /** Changes with every request. */
   n: number;
 }
@@ -256,8 +267,9 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
 
   const [tabs, setTabs] = useState<Tab[]>(() =>
     loadTabs().map((t) => {
-      states.current.set(t.id, t.document ? docState(t.id, t.text) : newState(t.text, extensions));
-      return { ...t, run: IDLE, explained: UNEXPLAINED, view: t.document ? ("problems" as const) : ("results" as const), messages: [], loading: t.document ? "loading" : undefined };
+      states.current.set(t.id, t.document || t.stylesheet ? docState(t.id, t.text) : newState(t.text, extensions));
+      const view = t.document && !t.stylesheet ? ("problems" as const) : ("results" as const);
+      return { ...t, run: IDLE, explained: UNEXPLAINED, view, messages: [], loading: t.document ? "loading" : undefined };
     }),
   );
   const [activeId, setActiveId] = useState(tabs[0]!.id);
@@ -266,6 +278,8 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   // Each history change comes with a fresh list, so the runs are read again.
   const runs = useMemo(historyRuns, [history]);
   const [contextOpen, setContextOpen] = useState(false);
+  const [parametersOpen, setParametersOpen] = useState(false);
+  const parametersButton = useRef<HTMLButtonElement>(null);
   const [renaming, setRenaming] = useState<number>();
   const [planAsText, setPlanAsText] = useState(false);
   const [explorerWidth, setExplorerWidth] = useStoredSize(explorerName("query"), EXPLORER, "explorer");
@@ -285,12 +299,12 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     window.clearTimeout(persist.current);
     persist.current = window.setTimeout(() => {
       saveTabs(
-        list.map(({ id, title, named, context, output, timeoutMs, document }) => {
+        list.map(({ id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate }) => {
           const text = (id === activeRef.current && view.current ? view.current.state : states.current.get(id))?.doc.toString() ?? "";
           // A document tab keeps its text only while it has unsaved
           // changes; otherwise it opens the stored document again.
           const keep = !document || (document.dirty && text.length <= KEEP_UNSAVED);
-          return { id, title, named, context, output, timeoutMs, document, text: keep ? text : "" };
+          return { id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, text: keep ? text : "" };
         }),
       );
     }, 300);
@@ -304,6 +318,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     setActiveId(id);
     setEditorState(states.current.get(id)!);
     setContextOpen(false);
+    setParametersOpen(false);
     setBeginOpen(false);
   };
 
@@ -332,6 +347,35 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     setEditorState(states.current.get(id)!);
   };
 
+  /** Opens a new stylesheet tab, over `source` if given. */
+  const addStylesheet = (text = NEW_STYLESHEET, source: StoredTab["context"] = null, parameters?: string, initialTemplate?: string) => {
+    if (view.current) states.current.set(activeId, view.current.state);
+    const id = Math.max(0, ...tabs.map((t) => t.id)) + 1;
+    states.current.set(id, docState(id, text));
+    const used = new Set(tabs.map((t) => t.title));
+    let n = 1;
+    while (used.has(`Stylesheet ${n}`)) n++;
+    setTabs((all) => [
+      ...all,
+      {
+        id,
+        title: `Stylesheet ${n}`,
+        stylesheet: true,
+        parameters,
+        initialTemplate,
+        context: source,
+        output: "auto",
+        timeoutMs: active.timeoutMs,
+        run: IDLE,
+        explained: UNEXPLAINED,
+        view: "results",
+        messages: [],
+      },
+    ]);
+    setActiveId(id);
+    setEditorState(states.current.get(id)!);
+  };
+
   /** Reads a document tab's document from the server. With `keep`, the
    * tab's unsaved text stays and only the stored copy is read, to tell
    * what changed. */
@@ -347,7 +391,9 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
         if (id === activeRef.current) setEditorState(state);
       }
       const dirty = keep && current !== undefined && current !== text;
-      patch(id, (t) => ({ loading: undefined, document: { ...t.document!, version, dirty } }));
+      // A stored stylesheet can also be run from its tab.
+      const stylesheet = isStylesheet(keep && current !== undefined ? current : text) || undefined;
+      patch(id, (t) => ({ loading: undefined, document: { ...t.document!, version, dirty }, stylesheet, view: stylesheet && !t.stylesheet ? "results" : t.view }));
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));
       patch(id, (t) => ({ loading: "failed", view: "messages", messages: [{ kind: "error", code: err instanceof UrdrError ? err.code : undefined, text: err.message }, ...t.messages] }));
@@ -385,6 +431,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     if (open && open.n !== opened.current) {
       opened.current = open.n;
       if (open.edit) openDocument(open.edit);
+      else if (open.stylesheet) addStylesheet(NEW_STYLESHEET, open.context);
       else if (open.text === undefined) patch(active.id, () => ({ context: open.context }));
       else addTab(open.text, open.context);
     }
@@ -410,7 +457,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     if (tabs.length === 1) {
       // The last tab is emptied, not closed; a document tab becomes a query.
       states.current.set(id, newState("", extensions));
-      patch(id, () => ({ run: IDLE, explained: UNEXPLAINED, messages: [], document: undefined, problems: undefined, loading: undefined, tx: undefined, view: "results", title: "Query 1", named: false }));
+      patch(id, () => ({ run: IDLE, explained: UNEXPLAINED, messages: [], document: undefined, stylesheet: undefined, outputs: undefined, problems: undefined, loading: undefined, tx: undefined, view: "results", title: "Query 1", named: false }));
       setEditorState(states.current.get(id)!);
       return;
     }
@@ -487,7 +534,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   /** Indents the active document; one undo step takes it back. */
   const formatDocument = () => {
     const v = view.current;
-    if (!active.document || !v || v.state.readOnly) return;
+    if (!(active.document || active.stylesheet) || !v || v.state.readOnly) return;
     const out = formatXml(v.state.doc.toString());
     if ("error" in out) {
       note(active.id, { kind: "error", text: out.error }, true);
@@ -514,6 +561,10 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     const id = tab.id;
     const text = (view.current?.state ?? states.current.get(id)!).doc.toString();
     if (!text.trim()) return;
+    if (tab.stylesheet) {
+      if (mode === "run") await transform(tab, text);
+      return;
+    }
     aborts.current.get(id)?.abort();
     const abort = new AbortController();
     aborts.current.set(id, abort);
@@ -614,6 +665,55 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     }
   };
 
+  /** Runs a stylesheet tab's text with Transform over its source
+   * document, as if stored at its document's place when it has one, so
+   * that its imports and relative `doc()` calls resolve there. */
+  const transform = async (tab: Tab, text: string) => {
+    const id = tab.id;
+    const { parameters, error } = parseParameters(tab.parameters);
+    if (error) {
+      note(id, { kind: "error", text: error }, true);
+      onStatus("Not run");
+      return;
+    }
+    aborts.current.get(id)?.abort();
+    const abort = new AbortController();
+    aborts.current.set(id, abort);
+    const options: TransformOptions = { signal: abort.signal, parameters };
+    if (tab.context) options.source = { database: tab.context.database, path: tab.context.path };
+    if (tab.initialTemplate?.trim()) options.initialTemplate = tab.initialTemplate.trim();
+    if (tab.timeoutMs > 0) options.timeoutMs = tab.timeoutMs;
+    const sheet = tab.document ? { database: tab.document.database, path: tab.document.path, text } : { text };
+    patch(id, () => ({ run: { ...IDLE, status: "running" }, outputs: [], view: "results" }));
+    onStatus("Transforming…");
+    const started = performance.now();
+    try {
+      const results = await client.transform(sheet, options);
+      const outputs = results.map((r) => ({ href: r.href, method: r.method, mediaType: r.mediaType, text: r.text() }));
+      const elapsedMs = performance.now() - started;
+      patch(id, (t) => ({ run: { ...t.run, status: "done", elapsedMs }, outputs }));
+      onStatus(`Done in ${formatMs(elapsedMs)}`);
+    } catch (e) {
+      const elapsedMs = performance.now() - started;
+      if (abort.signal.aborted) {
+        patch(id, (t) => ({ run: { ...t.run, status: "cancelled", elapsedMs }, messages: [{ kind: "info", text: `Cancelled after ${formatMs(elapsedMs)}.` }, ...t.messages] }));
+        onStatus("Cancelled");
+        return;
+      }
+      const err = e instanceof Error ? e : new Error(String(e));
+      const m: Message =
+        err instanceof UrdrError
+          ? { kind: "error", code: err.code, text: err.message.replace(`${err.code}: `, ""), span: err.span }
+          : { kind: "error", text: err.message };
+      patch(id, (t) => ({ run: { ...t.run, status: "failed", elapsedMs }, view: "messages", messages: [m, ...t.messages] }));
+      onStatus(m.code ? `Failed: ${m.code}` : "Failed");
+      if (m.span && view.current && !m.span.moduleUri && id === activeRef.current) showError(view.current, m.span, m.text);
+      if (err.name === "ConnectionClosedError" || (err instanceof UrdrError && err.fatal)) onDisconnected();
+    } finally {
+      if (aborts.current.get(id) === abort) aborts.current.delete(id);
+    }
+  };
+
   const cancel = () => aborts.current.get(active.id)?.abort();
 
   /** Opens a transaction on `database` for the active query tab. */
@@ -681,6 +781,9 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   docHandlers.current = {
     onSave: () => void saveDocument(),
     onFormat: formatDocument,
+    onRun: () => {
+      if (active.stylesheet) void execute("run");
+    },
     onChange: (id, text) => {
       const dirty = text !== saved.current.get(id);
       const tab = tabs.find((t) => t.id === id);
@@ -717,8 +820,8 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     },
   };
 
-  const isDocument = !!active.document;
-  useEffect(() => onLanguage?.(isDocument ? "XML" : "XQuery 3.1"), [isDocument, onLanguage]);
+  const language = active.stylesheet ? "XSLT" : active.document ? "XML" : "XQuery 3.1";
+  useEffect(() => onLanguage?.(language), [language, onLanguage]);
 
   // Permissions can arrive after a document opens.
   const readOnly = !!active.document && (!!active.loading || !canWrite(active.document.database, active.document.path));
@@ -828,7 +931,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
                   onAuxClick={(e) => e.button === 1 && closeTab(t.id)}
                   title={t.document ? `${t.document.database} / ${t.document.path}` : undefined}
                   onContextMenu={(e) =>
-                    contextMenu.open(e, t.title, t.document ? documentTabMenu(t, t.document) : [
+                    contextMenu.open(e, t.title, t.document ? documentTabMenu(t, t.document) : t.stylesheet ? stylesheetTabMenu(t) : [
                       { label: "Rename", onSelect: () => setRenaming(t.id) },
                       { label: "Duplicate", onSelect: () => addTab(tabText(t.id), t.context) },
                       { label: "Copy query", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
@@ -839,7 +942,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
                   }
                 >
                   <span className="flare left" />
-                  <Icon name={t.document ? "xml" : "file"} size={14} />
+                  <Icon name={t.stylesheet ? "transform" : t.document ? "xml" : "file"} size={14} />
                   {renaming === t.id ? (
                     <input
                       className="title rename"
@@ -879,11 +982,14 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
                 </div>
               ))}
             </div>
-            <button type="button" className="btn ghost add icon" aria-label="New query tab" onClick={() => addTab()}>
+            <button type="button" className="btn ghost add icon" aria-label="New query tab" title="New query" onClick={() => addTab()}>
               <Icon name="plus" size={14} />
             </button>
+            <button type="button" className="btn ghost add icon" aria-label="New stylesheet tab" title="New XSLT stylesheet" onClick={() => addStylesheet()}>
+              <Icon name="transform" size={14} />
+            </button>
           </div>
-          {active.document ? (
+          {active.document || active.stylesheet ? (
             <DocumentBar
               tab={active}
               document={active.document}
@@ -892,6 +998,69 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
               onFormat={formatDocument}
               onSave={() => void saveDocument()}
               onProblems={() => patch(active.id, () => ({ view: "problems" }))}
+              transform={
+                active.stylesheet && (
+                  <>
+                    <span style={{ position: "relative" }}>
+                      <button ref={contextButton} type="button" className="quiet" aria-expanded={contextOpen} onClick={() => setContextOpen((o) => !o)}>
+                        Source <span className="value">{active.context ? `${active.context.database} / ${active.context.path}` : "none"}</span>
+                        <Icon name="chevd" size={12} />
+                      </button>
+                      {contextOpen && (
+                        <ContextForm
+                          trigger={contextButton}
+                          value={active.context}
+                          title="Source document"
+                          hint="The document the stylesheet transforms. Without one, name an initial template under Parameters."
+                          onDone={(context) => {
+                            if (context !== undefined) patch(active.id, () => ({ context }));
+                            setContextOpen(false);
+                          }}
+                        />
+                      )}
+                    </span>
+                    <span style={{ position: "relative" }}>
+                      <button ref={parametersButton} type="button" className="quiet" aria-expanded={parametersOpen} onClick={() => setParametersOpen((o) => !o)}>
+                        Parameters <span className="value">{parameterSummary(active)}</span>
+                        <Icon name="chevd" size={12} />
+                      </button>
+                      {parametersOpen && (
+                        <ParametersForm
+                          trigger={parametersButton}
+                          parameters={active.parameters ?? ""}
+                          initialTemplate={active.initialTemplate ?? ""}
+                          onDone={(v) => {
+                            if (v) patch(active.id, () => v);
+                            setParametersOpen(false);
+                          }}
+                        />
+                      )}
+                    </span>
+                    <Select
+                      variant="quiet"
+                      label="Timeout"
+                      prefix="Timeout"
+                      value={active.timeoutMs}
+                      options={TIMEOUTS.some((t) => t.value === active.timeoutMs) ? TIMEOUTS : [...TIMEOUTS, { value: active.timeoutMs, label: formatMs(active.timeoutMs) }]}
+                      onChange={(timeoutMs) => patch(active.id, () => ({ timeoutMs }))}
+                    />
+                  </>
+                )
+              }
+              run={
+                active.stylesheet &&
+                (running ? (
+                  <button type="button" className="btn" onClick={cancel}>
+                    <Icon name="stop" size={14} />
+                    Cancel <span className="kbd">Esc</span>
+                  </button>
+                ) : (
+                  <button type="button" className="btn primary" onClick={() => void execute("run")}>
+                    <Icon name="play" size={14} />
+                    Run <span className="kbd">{navigator.platform.startsWith("Mac") ? "⌘↵" : "Ctrl ↵"}</span>
+                  </button>
+                ))
+              }
             />
           ) : (
           <div className="pickers">
@@ -974,14 +1143,20 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
           <QueryEditor state={editorState} onView={(v) => (view.current = v)} />
         </section>
         <Splitter axis="y" label="Resize the editor" value={editorHeight} size={EDITOR} onChange={setEditorHeight} />
-        <section className="panel results" aria-label={active.document ? "Checks" : "Results"}>
+        <section className="panel results" aria-label={active.document && !active.stylesheet ? "Checks" : "Results"}>
           <div className="results-head">
             <div role="tablist" aria-label="Output" style={{ display: "flex", gap: 20 }}>
-              {(active.document ? (["problems", "messages"] as const) : (["results", "plan", "messages"] as const)).map((v) => (
+              {(active.stylesheet
+                ? (["results", "problems", "messages"] as const)
+                : active.document
+                  ? (["problems", "messages"] as const)
+                  : (["results", "plan", "messages"] as const)
+              ).map((v) => (
                 <button key={v} type="button" role="tab" className="ptab" aria-selected={active.view === v} onClick={() => patch(active.id, () => ({ view: v }))}>
                   {v === "results" ? "Results" : v === "plan" ? "Plan" : v === "problems" ? "Problems" : "Messages"}
                   {v === "problems" && !!active.problems?.length && <span className="count">{active.problems.length}</span>}
                   {v === "results" && run.items.length > 0 && <span className="count">{run.items.length}</span>}
+                  {v === "results" && !!active.outputs?.length && <span className="count">{active.outputs.length}</span>}
                   {v === "messages" && active.messages.some((m) => m.kind === "error") && <span className="count">{active.messages.length}</span>}
                 </button>
               ))}
@@ -999,6 +1174,13 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
                 <button type="button" className="btn ghost" aria-pressed={planAsText} onClick={() => setPlanAsText((t) => !t)}>
                   {planAsText ? "Show as tree" : "Show as text"}
                 </button>
+              </span>
+            )}
+            {active.view === "results" && active.stylesheet && run.status === "done" && run.elapsedMs !== undefined && (
+              <span className="info">
+                <span>
+                  {active.outputs?.length ?? 0} {active.outputs?.length === 1 ? "output" : "outputs"} · {formatMs(run.elapsedMs)}
+                </span>
               </span>
             )}
             {active.view === "results" && run.status === "done" && !!run.changed && run.items.length === 0 && (
@@ -1056,7 +1238,11 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
                   </div>
                 ))
               ))}
+            {active.view === "results" && active.stylesheet && (
+              <Outputs outputs={active.outputs ?? []} status={run.status} name={active.title} hasSource={!!active.context || !!active.initialTemplate?.trim()} />
+            )}
             {active.view === "results" &&
+              !active.stylesheet &&
               (run.items.length === 0 ? (
                 <div className="placeholder">
                   {run.status === "running"
@@ -1159,6 +1345,17 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     </>
   );
 
+  function stylesheetTabMenu(t: Tab) {
+    return [
+      { label: "Rename", onSelect: () => setRenaming(t.id) },
+      { label: "Duplicate", onSelect: () => addStylesheet(tabText(t.id), t.context, t.parameters, t.initialTemplate) },
+      { label: "Copy stylesheet", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
+      "-" as const,
+      { label: "Close", hint: "Middle-click", onSelect: () => closeTab(t.id) },
+      tabs.length > 1 && { label: "Close other tabs", onSelect: () => closeOthers(t.id) },
+    ];
+  }
+
   function documentTabMenu(t: Tab, ref: StoredDocument) {
     const writable = canWrite(ref.database, ref.path);
     return [
@@ -1175,9 +1372,10 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   }
 }
 
-/** A document tab's toolbar: where the document is, how its checks went,
- * then Format and Save on the right, all 30 px high like the query
- * toolbar. */
+/** A document or stylesheet tab's toolbar: where the document is, how its
+ * checks went, a stylesheet's pickers, then Format, Save and a
+ * stylesheet's Run on the right, all 30 px high like the query toolbar. A
+ * stylesheet kept only in Studio has no place and no Save. */
 function DocumentBar({
   tab,
   document: ref,
@@ -1186,23 +1384,31 @@ function DocumentBar({
   onFormat,
   onSave,
   onProblems,
+  transform,
+  run,
 }: {
   tab: Tab;
-  document: StoredDocument;
+  document?: StoredDocument;
   readOnly: boolean;
   onReveal(): void;
   onFormat(): void;
   onSave(): void;
   onProblems(): void;
+  /** A stylesheet's pickers. */
+  transform?: ReactNode;
+  /** A stylesheet's Run or Cancel. */
+  run?: ReactNode;
 }) {
   const problems = tab.problems;
   const valid = tab.schema?.status === "valid";
   const mac = navigator.platform.startsWith("Mac");
   return (
     <div className="pickers document-bar">
-      <button type="button" className="quiet" title="Show in Browse" onClick={onReveal}>
-        Document <span className="value mono">{ref.database} / {ref.path}</span>
-      </button>
+      {ref && (
+        <button type="button" className="quiet" title={`Show ${ref.database} / ${ref.path} in Browse`} onClick={onReveal}>
+          {tab.stylesheet ? "Stylesheet" : "Document"} <span className="value mono">{tab.stylesheet ? basename(ref.path) : `${ref.database} / ${ref.path}`}</span>
+        </button>
+      )}
       {tab.loading === undefined && (
         <button
           type="button"
@@ -1224,15 +1430,19 @@ function DocumentBar({
         </button>
       )}
       {readOnly && tab.loading === undefined && <span className="chip">Read only</span>}
+      {transform}
       <span className="tools">
         <button type="button" className="btn" title="Format (Shift+Alt+F)" disabled={readOnly} onClick={onFormat}>
           <Icon name="format" size={14} />
           Format
         </button>
-        <button type="button" className="btn primary" disabled={readOnly || tab.saving || !ref.dirty} onClick={onSave}>
-          <Icon name="save" size={14} />
-          {tab.saving ? "Saving…" : "Save"} <span className="kbd">{mac ? "⌘S" : "Ctrl S"}</span>
-        </button>
+        {ref && (
+          <button type="button" className={run ? "btn" : "btn primary"} disabled={readOnly || tab.saving || !ref.dirty} onClick={onSave}>
+            <Icon name="save" size={14} />
+            {tab.saving ? "Saving…" : "Save"} <span className="kbd">{mac ? "⌘S" : "Ctrl S"}</span>
+          </button>
+        )}
+        {run}
       </span>
     </div>
   );
@@ -1322,10 +1532,14 @@ const POPOVER_WIDTH = 300;
 function ContextForm({
   trigger,
   value,
+  title = "Context document",
+  hint = "Run queries against a stored document, so that // searches it.",
   onDone,
 }: {
   trigger: RefObject<HTMLButtonElement | null>;
   value: StoredTab["context"];
+  title?: string;
+  hint?: string;
   onDone: (v: StoredTab["context"] | undefined) => void;
 }) {
   const [database, setDatabase] = useState(value?.database ?? "");
@@ -1339,14 +1553,14 @@ function ContextForm({
     <form
       ref={form}
       className="popover"
-      aria-label="Context document"
+      aria-label={title}
       style={at && { left: at.left, top: at.top, width: at.width }}
       onSubmit={(e) => {
         e.preventDefault();
         onDone(database.trim() && path.trim() ? { database: database.trim(), path: path.trim().replace(/^\//, "") } : null);
       }}
     >
-      <span style={{ color: "var(--muted)" }}>Run queries against a stored document, so that // searches it.</span>
+      <span style={{ color: "var(--muted)" }}>{hint}</span>
       <label className="field">
         <span>Database</span>
         <input className="input small" value={database} onChange={(e) => setDatabase(e.target.value)} autoFocus spellCheck={false} />
@@ -1366,4 +1580,152 @@ function ContextForm({
     </form>,
     document.body,
   );
+}
+
+/** "2 set", "main", or "none": what the Parameters picker shows. */
+function parameterSummary(tab: Tab): string {
+  const n = Object.keys(parseParameters(tab.parameters).parameters).length;
+  const template = tab.initialTemplate?.trim();
+  const parts = [n ? `${n} set` : "", template ? `template ${template}` : ""].filter(Boolean);
+  return parts.length ? parts.join(", ") : "none";
+}
+
+/** The Parameters popover of a stylesheet tab: its `xsl:param` values,
+ * one `name = value` per line, and the initial template. */
+function ParametersForm({
+  trigger,
+  parameters,
+  initialTemplate,
+  onDone,
+}: {
+  trigger: RefObject<HTMLButtonElement | null>;
+  parameters: string;
+  initialTemplate: string;
+  onDone: (v: { parameters: string; initialTemplate: string } | undefined) => void;
+}) {
+  const [text, setText] = useState(parameters);
+  const [template, setTemplate] = useState(initialTemplate);
+  const error = parseParameters(text).error;
+  const form = useRef<HTMLFormElement>(null);
+  useDismiss([form, trigger], () => onDone(undefined));
+  const [at] = useState(() => (trigger.current ? below(trigger.current, 6, POPOVER_WIDTH + 60) : undefined));
+  return createPortal(
+    <form
+      ref={form}
+      className="popover"
+      aria-label="Stylesheet parameters"
+      style={at && { left: at.left, top: at.top, width: at.width }}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!error) onDone({ parameters: text, initialTemplate: template.trim() });
+      }}
+    >
+      <span style={{ color: "var(--muted)" }}>
+        Values for the stylesheet&apos;s top-level <span className="mono">xsl:param</span>s, one <span className="mono">name = value</span> per line. Values are strings.
+      </span>
+      <label className="field">
+        <span>Parameters</span>
+        <textarea className="input small mono" rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder="title = Letters" spellCheck={false} autoFocus />
+      </label>
+      {error && (
+        <div className="notice error" role="alert">
+          {error}
+        </div>
+      )}
+      <label className="field">
+        <span>Initial template</span>
+        <input className="input small mono" value={template} onChange={(e) => setTemplate(e.target.value)} placeholder="none: apply templates to the source" spellCheck={false} />
+      </label>
+      <div className="buttons">
+        <button type="button" className="btn ghost" onClick={() => onDone({ parameters: "", initialTemplate: "" })}>
+          Clear
+        </button>
+        <button type="submit" className="btn primary" disabled={!!error}>
+          Apply
+        </button>
+      </div>
+    </form>,
+    document.body,
+  );
+}
+
+/** A stylesheet tab's results: each output with its name and method, as
+ * highlighted text or, for HTML, as a page in a sandbox that runs no
+ * scripts; it keeps Studio's content security policy, so it loads nothing
+ * from other sites. */
+function Outputs({ outputs, status, name, hasSource }: { outputs: Output[]; status: Status; name: string; hasSource: boolean }) {
+  const [previews, setPreviews] = useState<Set<number>>(new Set());
+  if (!outputs.length) {
+    return (
+      <div className="placeholder">
+        {status === "running"
+          ? "Transforming…"
+          : status === "done"
+            ? "The stylesheet produced no output."
+            : status === "failed"
+              ? "The stylesheet failed; see Messages."
+              : hasSource
+                ? "Run the stylesheet to see its outputs."
+                : "Pick a Source document, or name an initial template under Parameters, then Run."}
+      </div>
+    );
+  }
+  const download = (o: Output) => {
+    const url = URL.createObjectURL(new Blob([o.text], { type: o.mediaType || "text/plain" }));
+    Object.assign(document.createElement("a"), { href: url, download: outputFileName(o, name) }).click();
+    URL.revokeObjectURL(url);
+  };
+  return (
+    <ol className="outputs">
+      {outputs.map((o, i) => {
+        const preview = previews.has(i) && previewable(o);
+        const label = o.href || "Principal result";
+        return (
+          <li key={i} className="output" aria-label={label}>
+            <div className="output-head">
+              <span className="name mono" title={label}>
+                {label}
+              </span>
+              <span className="meta">
+                {[o.method, o.mediaType].filter(Boolean).join(" · ")} · {formatBytes(new TextEncoder().encode(o.text).length)}
+              </span>
+              <span className="tools">
+                {previewable(o) && (
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    aria-pressed={preview}
+                    onClick={() =>
+                      setPreviews((p) => {
+                        const n = new Set(p);
+                        if (!n.delete(i)) n.add(i);
+                        return n;
+                      })
+                    }
+                  >
+                    {preview ? "Show source" : "Preview"}
+                  </button>
+                )}
+                <button type="button" className="btn ghost icon" aria-label={`Copy ${label}`} title="Copy" onClick={() => void navigator.clipboard?.writeText(o.text)}>
+                  <Icon name="copy" />
+                </button>
+                <button type="button" className="btn ghost icon" aria-label={`Download ${label}`} title="Download" onClick={() => download(o)}>
+                  <Icon name="download" />
+                </button>
+              </span>
+            </div>
+            {preview ? (
+              <iframe className="output-preview" title={`Preview of ${label}`} sandbox="" srcDoc={o.text} />
+            ) : (
+              <pre>{highlighted(o.text, outputKind(o))}</pre>
+            )}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function formatBytes(n: number): string {
+  return n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
