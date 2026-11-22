@@ -39,6 +39,8 @@ An updating query changes nothing while it runs. Each updating expression checks
 - `urdr-xq-update` holds the list (`PendingUpdates`), its checks and `apply`, which applies a list to in-memory trees. In-memory trees are immutable, so applying builds a new version of each touched tree and reports which new root replaces which old one.
 - `urdr_xq_exec::evaluate_updating` runs a query and returns its result with the list, unapplied; the host decides what to apply it to. `evaluate` runs the same query and drops the list.
 - `copy … modify … return` and `transform with` keep the updates of their `modify` clause in a list of their own and apply it to the copies straight away, so `return` sees the changed copies. Those updates never reach the query's list. Copies keep the in-scope namespaces of what they copy.
+- `fn:put($node, $uri)` (and the 3.0 form with a third, unused parameters argument) records that `$node` is to be stored under `$uri`, resolved against the static base URI; the host stores it when it applies the list, after the other updates, so the stored node includes them. Urdr stores document and element nodes only (`FOUP0001` otherwise); an invalid URI raises `FOUP0002`, two puts to one URI `XUDY0031`. `fn:put` exists only with the Update feature.
+- Copies made by `copy … modify` and `transform with` follow the prolog's `copy-namespaces` mode: under `no-preserve` a copied element keeps only the namespaces its own names use.
 - Updating functions (`declare %updating function`, `%updating function () { … }`) add to the list of whoever called them. Calling an updating function item needs `invoke updating $f(…)`; a plain dynamic call `$f(…)` raises `XUDY0038`.
 
 Order of application, when one list changes the same node in several ways (XQuery Update 3.0, `upd:applyUpdates`): inserts, renames and value changes first; `replace node` wins over `delete` of the same node and over any change inside it; `replace value of node` on an element replaces all its children, including inserted ones; adjacent text nodes are merged afterwards. `into` appends, after `as first into` content and before `as last into` content.
@@ -47,6 +49,6 @@ Dynamic errors raised while the query runs: `XUDY0027` (empty target), `XUTY0004
 
 ## Not yet
 
-- `fn:put`, and the XQuery Update test suite (XQUTS) runner, come in the next pull request of U-02 and in U-00.
 - Updates of stored documents (U-03, U-04), `urdr:delete-document` and `urdr:rename-document` come later; the engine does not yet accept updating queries.
-- `invoke updating` of a function item that is not updating is accepted; whether it should raise an error will be checked against XQUTS.
+- `copy-namespaces no-inherit` does not yet stop inserted, replacing or renamed nodes from inheriting the namespaces of their new parent, and namespace propagation after a rename (`upd:propagateNamespace`) is incomplete.
+- `invoke updating` of a function item that is not updating is accepted.

@@ -204,6 +204,9 @@ impl Rules<'_> {
         if n.ns == ns::FN && n.local == "error" {
             return Ok(Vacuous);
         }
+        if n.ns == ns::FN && n.local == "put" && matches!(args.len(), 2 | 3) {
+            return Ok(Updating);
+        }
         if self.updating.contains(&(n, args.len())) {
             return Ok(Updating);
         }

@@ -1120,6 +1120,10 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             .is_some_and(|f| f.accepts_in(arity, self.ctx().version))
         {
             return Ok(());
+        } else if self.ctx().update && n.ns == ns::FN && n.local == "put" && matches!(arity, 2 | 3)
+        {
+            // `fn:put` (XQuery Update) exists only with the feature.
+            return Ok(());
         }
         err(
             "XPST0017",

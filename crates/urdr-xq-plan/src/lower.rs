@@ -880,6 +880,16 @@ impl<'m> Lower<'m> {
                 namespaces: None,
             }));
         }
+        // `fn:put` exists only with the Update feature, which the analyzer
+        // checked.
+        if uri == FN && name.local == "put" && matches!(args.len(), 2 | 3) {
+            args.truncate(2);
+            let uri = Box::new(args.remove(1));
+            return Ok(OpKind::Put {
+                node: Box::new(args.remove(0)),
+                uri,
+            });
+        }
         let Some(function) = urdr_xq_functions::lookup(uri, &name.local, Version::V4_0)
             .filter(|f| f.accepts(args.len()))
         else {
@@ -1346,11 +1356,13 @@ impl<'m> Lower<'m> {
                     copies,
                     modify,
                     ret,
+                    copy: self.copy,
                 }
             }
             ExprKind::TransformWith { base, modify } => OpKind::TransformWith {
                 base: self.boxed(base)?,
                 modify: Box::new(self.optional(modify.as_deref(), e.span)?),
+                copy: self.copy,
             },
             ExprKind::InvokeUpdating { function, args } => OpKind::InvokeUpdating {
                 function: self.boxed(function)?,
