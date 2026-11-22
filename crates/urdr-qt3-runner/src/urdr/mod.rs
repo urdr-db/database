@@ -78,11 +78,11 @@ const STATIC_TYPING: &str = "staticTyping";
 const XPATH1_COMPATIBILITY: &str = "xpath-1.0-compatibility";
 
 /// How long one test query may run.
-const TIME_LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(10);
 
 /// Memory one test may hold in collected values, so a runaway query fails
 /// that test instead of exhausting the CI runner's memory.
-const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
+pub(crate) const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 
 /// How deeply function calls may nest: the runner's thread has a 512 MB
 /// stack, room for far more than the engine's default.
@@ -226,7 +226,7 @@ impl QueryValue for UrdrValue {
 
 /// Library modules of a test case, by namespace.
 #[derive(Debug, Clone)]
-struct Modules(Vec<(String, PathBuf)>);
+pub(crate) struct Modules(pub(crate) Vec<(String, PathBuf)>);
 
 impl Modules {
     fn sources(&self, namespace: &str) -> Vec<String> {
@@ -274,7 +274,7 @@ fn var_name(n: &ExpandedName) -> VarName {
 }
 
 /// Why a test cannot be run or what it raised.
-enum Failure {
+pub(crate) enum Failure {
     /// A feature the engine lacks.
     Unsupported(String),
     /// A static or dynamic error with its prefixed code.
@@ -409,7 +409,7 @@ impl UrdrProcessor {
     }
 
     /// Compiles `query` in `static_context`.
-    fn compile(
+    pub(crate) fn compile(
         query: &str,
         static_context: &StaticContext,
         modules: &Modules,

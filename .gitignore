@@ -9,4 +9,5 @@
 /testdata/xmlconf/
 /testdata/xsdtests/
 /testdata/xslt30/
+/testdata/xquts/
 **/build-test
