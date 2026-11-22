@@ -1,0 +1,234 @@
+//! `fn:transform` inside queries (work package X-03, decision
+//! `fn-transform`): stylesheets and the documents they name are read from
+//! the databases when the call runs, with the caller's permissions.
+#![allow(clippy::unwrap_used)]
+
+use std::sync::Arc;
+
+use urdr_engine::{
+    AccessControl, CancelToken, Engine, EngineError, Grant, Privilege, QueryRequest,
+    ScramCredential, StoreMode,
+};
+
+const PASSWORD: &str = "a long enough password";
+
+const ENTRY: &str = r#"<entry id="e1"><form>water</form><sense>a clear liquid</sense></entry>"#;
+
+const TO_TEXT: &str = r#"<xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:output method="text"/>
+  <xsl:param name="label" select="'Entry'"/>
+  <xsl:template match="entry"><xsl:value-of select="$label"/>: <xsl:value-of select="form"/></xsl:template>
+</xsl:stylesheet>"#;
+
+const WITH_PAGES: &str = r#"<xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:import href="common.xsl"/>
+  <xsl:template match="/">
+    <index><xsl:value-of select="doc('../lookup/labels.xml')/labels/@title"/></index>
+    <xsl:result-document href="pages/{entry/@id}.html" method="html">
+      <p><xsl:call-template name="label"/></p>
+    </xsl:result-document>
+  </xsl:template>
+</xsl:stylesheet>"#;
+
+const COMMON: &str = r#"<xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template name="label"><xsl:value-of select="entry/form"/></xsl:template>
+</xsl:stylesheet>"#;
+
+fn engine() -> (tempfile::TempDir, Engine) {
+    let dir = tempfile::tempdir().unwrap();
+    let access = AccessControl::in_memory(ScramCredential::new(PASSWORD, 4096).unwrap());
+    let engine = Engine::open(dir.path().join("db"), Arc::new(access)).unwrap();
+    let a = engine.session("admin");
+    a.create_database("dict").unwrap();
+    for c in ["entries", "xsl", "lookup"] {
+        a.create_collection("dict", c).unwrap();
+    }
+    for (path, text) in [
+        ("entries/e1.xml", ENTRY),
+        ("xsl/text.xsl", TO_TEXT),
+        ("xsl/pages.xsl", WITH_PAGES),
+        ("xsl/common.xsl", COMMON),
+        ("lookup/labels.xml", r#"<labels title="Dictionary"/>"#),
+    ] {
+        a.store_document("dict", path, StoreMode::Upsert, text.as_bytes().to_vec())
+            .unwrap();
+    }
+    (dir, engine)
+}
+
+fn query(engine: &Engine, user: &str, q: &str) -> Result<Vec<String>, EngineError> {
+    let r = QueryRequest {
+        query: q.into(),
+        ..QueryRequest::default()
+    };
+    engine
+        .session(user)
+        .execute(&r, &CancelToken::new())?
+        .map(|i| i.map(|i| String::from_utf8(i.data).unwrap()))
+        .collect()
+}
+
+#[test]
+fn a_stored_stylesheet_runs_over_a_stored_document() {
+    let (_dir, engine) = engine();
+    let out = query(
+        &engine,
+        "admin",
+        r#"fn:transform(map {
+             "stylesheet-location": "/dict/xsl/text.xsl",
+             "source-node": doc("/dict/entries/e1.xml"),
+             "delivery-format": "serialized",
+             "stylesheet-params": map { QName("", "label"): "Word" }
+           })?output"#,
+    )
+    .unwrap();
+    assert_eq!(out, vec!["Word: water".to_owned()]);
+}
+
+#[test]
+fn a_stylesheet_text_runs_over_a_constructed_node() {
+    let (_dir, engine) = engine();
+    let out = query(
+        &engine,
+        "admin",
+        r#"let $sheet := <xsl:stylesheet version="3.0"
+               xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:template match="/"><n><xsl:value-of select="count(//w)"/></n></xsl:template>
+           </xsl:stylesheet>
+           return (
+             fn:transform(map { "stylesheet-node": $sheet,
+                                "source-node": document { <s><w/><w/></s> } })?output/n/string(),
+             fn:transform(map { "stylesheet-text": serialize($sheet),
+                                "source-node": document { <s><w/></s> } })?output/n/string()
+           )"#,
+    )
+    .unwrap();
+    assert_eq!(out, vec!["2".to_owned(), "1".to_owned()]);
+}
+
+#[test]
+fn imports_documents_and_result_documents_resolve_in_the_database() {
+    let (_dir, engine) = engine();
+    let out = query(
+        &engine,
+        "admin",
+        r#"let $r := fn:transform(map {
+             "stylesheet-location": "/dict/xsl/pages.xsl",
+             "source-node": doc("/dict/entries/e1.xml"),
+             "base-output-uri": "urdr:/site/index.xml"
+           })
+           return (
+             sort(map:keys($r)),
+             $r?("urdr:/site/index.xml")/index/string(),
+             $r?("urdr:/site/pages/e1.html")//p/string()
+           )"#,
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        vec![
+            "urdr:/site/index.xml".to_owned(),
+            "urdr:/site/pages/e1.html".to_owned(),
+            "Dictionary".to_owned(),
+            "water".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn errors_have_the_fn_transform_codes() {
+    let (_dir, engine) = engine();
+    let code = |q: &str| query(&engine, "admin", q).unwrap_err().code.to_string();
+    assert_eq!(code(r#"fn:transform(map {})"#), "err:FOXT0002");
+    assert_eq!(
+        code(r#"fn:transform(map { "stylesheet-location": "/dict/xsl/none.xsl" })"#),
+        "err:FOXT0003"
+    );
+    assert_eq!(
+        code(
+            r#"fn:transform(map { "stylesheet-location": "/dict/xsl/text.xsl",
+                                  "initial-function": QName("", "f") })"#
+        ),
+        "err:FOXT0002"
+    );
+    let e = query(
+        &engine,
+        "admin",
+        r#"fn:transform(map { "stylesheet-text": "<xsl:stylesheet version='3.0'
+             xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:bogus/></xsl:stylesheet>" })"#,
+    )
+    .unwrap_err();
+    assert_eq!(e.code.to_string(), "err:FOXT0003", "{e}");
+    assert!(e.message.contains("XTSE"), "{e}");
+    // A query can catch the failure.
+    let out = query(
+        &engine,
+        "admin",
+        r#"try { fn:transform(map { "stylesheet-location": "/dict/xsl/none.xsl" }) }
+           catch err:FOXT0003 { "caught" }"#,
+    )
+    .unwrap();
+    assert_eq!(out, vec!["caught".to_owned()]);
+}
+
+#[test]
+fn reading_needs_read_on_the_stylesheet() {
+    let (_dir, engine) = engine();
+    let a = engine.session("admin");
+    a.create_user("u", PASSWORD).unwrap();
+    a.create_role("r").unwrap();
+    a.add_role("u", "r").unwrap();
+    a.grant(
+        "r",
+        Grant::Collection {
+            database: "dict".into(),
+            collection: "entries".into(),
+            privilege: Privilege::Read,
+        },
+    )
+    .unwrap();
+    let q = r#"fn:transform(map {
+                 "stylesheet-location": "/dict/xsl/text.xsl",
+                 "source-node": doc("/dict/entries/e1.xml"),
+                 "delivery-format": "serialized" })?output"#;
+    let e = query(&engine, "u", q).unwrap_err();
+    assert_eq!(e.code.to_string(), "err:FOXT0003", "{e}");
+    assert!(e.message.contains("PERM0001"), "{e}");
+    a.grant(
+        "r",
+        Grant::Collection {
+            database: "dict".into(),
+            collection: "xsl".into(),
+            privilege: Privilege::Read,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        query(&engine, "u", q).unwrap(),
+        vec!["Entry: water".to_owned()]
+    );
+}
+
+#[test]
+fn the_query_timeout_stops_the_transformation() {
+    let (_dir, engine) = engine();
+    let r = QueryRequest {
+        query: r#"fn:transform(map { "stylesheet-text": "<xsl:stylesheet version='3.0'
+             xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>
+             <xsl:template name='xsl:initial-template'>
+               <xsl:value-of select='sum((1 to 100000000000) ! (. mod 7))'/>
+             </xsl:template></xsl:stylesheet>" })"#
+            .into(),
+        timeout_ms: 200,
+        ..QueryRequest::default()
+    };
+    let e = engine
+        .session("admin")
+        .execute(&r, &CancelToken::new())
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(e.code.to_string(), "urdr:TIME0001", "{e}");
+}

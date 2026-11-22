@@ -103,9 +103,47 @@ stylesheet: `err:XTSE0010` for an element XSLT does not know,
 they answer `400`; a missing stylesheet or source answers `404`
 (`urdr:RES0001`).
 
+## Calling a stylesheet from a query (`fn:transform`)
+
+A query can run a stylesheet with `fn:transform` and keep working with
+the result, for example to render a search hit:
+
+```xquery
+let $hit := collection("/dict/entries")//entry[form = "water"]
+return fn:transform(map {
+  "stylesheet-location": "/dict/xsl/entry.xsl",
+  "source-node": root($hit),
+  "stylesheet-params": map { QName("", "title"): "Headword" },
+  "delivery-format": "serialized"
+})?output
+```
+
+The answer is a map: the main result under `"output"`, and each
+`xsl:result-document` under its `href`. Give `"base-output-uri"` and the
+keys become full addresses resolved from it, with the main result under
+the base address itself. `"delivery-format"` says what the values are:
+`"document"` (the default) gives XML trees you can query further,
+`"serialized"` gives text as the output definition says, and `"raw"`
+gives the stylesheet's result as it is.
+
+The stylesheet can be stored (`"stylesheet-location"`, a `/database/path`
+address), built in the query (`"stylesheet-node"`) or a string
+(`"stylesheet-text"`). Imports and `doc()` resolve in the database as
+above, with the permissions of the user running the query. The
+stylesheet and the documents it names are read when `fn:transform` runs
+(decision `fn-transform`), so a stylesheet address computed in the query
+works. The query's time and memory limits cover the transformation.
+
+Other options you can use: `"initial-template"`, `"initial-mode"`,
+`"initial-match-selection"`, `"global-context-item"` and
+`"static-params"`. Asking for an option Urdr does not support yet, such
+as `"initial-function"` or `"package-name"`, fails with `err:FOXT0002`.
+Any failure inside the stylesheet, including a document it may not read,
+is `err:FOXT0003`, with the stylesheet's own error code and place in the
+message; a query can catch it with `try`/`catch`.
+
 ## Not yet
 
-- Calling `fn:transform` from inside a query.
 - Running a stylesheet from Studio.
 - Stylesheets are compiled on every run; there is no cache yet.
 - Streaming (`xsl:stream`) and schema-aware XSLT.
