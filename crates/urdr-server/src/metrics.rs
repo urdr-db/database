@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use urdr_protocol::v1::{FrameType, ServerLogEntry, ServerLogOutcome};
+use urdr_protocol::v1::{self, FrameType, ServerLogEntry, ServerLogOutcome};
 
 /// Upper bounds, in seconds, of the duration histograms' buckets.
 pub const BUCKETS: [f64; 11] = [
@@ -181,6 +181,73 @@ impl Metrics {
         inner.http_durations.observe(elapsed.as_secs_f64());
     }
 
+    /// The counters as the protocol's `Metrics` message (spec/protocol
+    /// §4d, from 1.3).
+    pub fn snapshot(&self) -> v1::Metrics {
+        let buckets = |h: &Histogram| h.buckets.to_vec();
+        let micros = |seconds: f64| (seconds * 1e6).round() as u64;
+        let mut out = v1::Metrics {
+            server_version: env!("CARGO_PKG_VERSION").to_owned(),
+            uptime_millis: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            connections: TRANSPORTS
+                .iter()
+                .map(|t| v1::ConnectionMetrics {
+                    transport: t.label().to_owned(),
+                    open: self.open[t.index()].load(Ordering::Relaxed),
+                    total: self.accepted[t.index()].load(Ordering::Relaxed),
+                })
+                .collect(),
+            bucket_bounds_seconds: BUCKETS.to_vec(),
+            ..v1::Metrics::default()
+        };
+        {
+            let inner = self.lock();
+            let mut by_request: BTreeMap<i32, v1::RequestMetrics> = BTreeMap::new();
+            for ((request, outcome), n) in &inner.requests {
+                let Some(frame) = frame_of(request) else {
+                    continue;
+                };
+                let m = by_request
+                    .entry(frame)
+                    .or_insert_with(|| v1::RequestMetrics {
+                        request: frame,
+                        ..v1::RequestMetrics::default()
+                    });
+                match *outcome {
+                    "ok" => m.ok += n,
+                    "error" => m.error += n,
+                    "cancelled" => m.cancelled += n,
+                    "disconnected" => m.disconnected += n,
+                    _ => {}
+                }
+            }
+            for (request, h) in &inner.durations {
+                if let Some(m) = frame_of(request).and_then(|f| by_request.get_mut(&f)) {
+                    m.total_micros = micros(h.sum);
+                    m.buckets = buckets(h);
+                }
+            }
+            out.requests = by_request.into_values().collect();
+            out.http_statuses = inner
+                .http
+                .iter()
+                .map(|(&status, &count)| v1::HttpStatusCount {
+                    status: u32::from(status),
+                    count,
+                })
+                .collect();
+            out.http_total_micros = micros(inner.http_durations.sum);
+            out.http_buckets = buckets(&inner.http_durations);
+        }
+        if let Some(dir) = &self.databases {
+            out.databases = database_sizes(dir)
+                .into_iter()
+                .map(|(database, bytes)| v1::DatabaseSize { database, bytes })
+                .collect();
+        }
+        out
+    }
+
     /// The metrics page, in the Prometheus text format 0.0.4.
     pub fn render(&self) -> String {
         let mut out = String::new();
@@ -277,6 +344,15 @@ impl Drop for ConnectionGuard {
     fn drop(&mut self) {
         self.metrics.open[self.transport.index()].fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+/// The frame type a label of [`request_label`] names.
+fn frame_of(label: &str) -> Option<i32> {
+    if label == "login" {
+        return Some(FrameType::AuthStart as i32);
+    }
+    FrameType::from_str_name(&format!("FRAME_TYPE_{}", label.to_ascii_uppercase()))
+        .map(|t| t as i32)
 }
 
 /// `FRAME_TYPE_EXECUTE` as `execute`; a login as `login`.
@@ -460,6 +536,42 @@ mod tests {
             )
         );
         assert!(page.contains("urdr_request_duration_seconds_count{request=\"execute\"} 3\n"));
+    }
+
+    #[test]
+    fn the_snapshot_holds_the_same_counts() {
+        let m = Arc::new(Metrics::default());
+        m.record(&entry(FrameType::Execute, ServerLogOutcome::Ok, 2_000));
+        m.record(&entry(
+            FrameType::Execute,
+            ServerLogOutcome::Cancelled,
+            3_000_000,
+        ));
+        m.record(&entry(FrameType::AuthStart, ServerLogOutcome::Error, 10));
+        m.record_http(404, Duration::from_millis(2));
+        let _open = m.connection(Transport::Http);
+        let s = m.snapshot();
+        assert_eq!(s.bucket_bounds_seconds, BUCKETS.to_vec());
+        assert_eq!(s.connections[1].transport, "http");
+        assert_eq!((s.connections[1].open, s.connections[1].total), (1, 1));
+        let login = &s.requests[0];
+        assert_eq!(login.request, FrameType::AuthStart as i32);
+        assert_eq!((login.ok, login.error), (0, 1));
+        let execute = &s.requests[1];
+        assert_eq!(execute.request, FrameType::Execute as i32);
+        assert_eq!((execute.ok, execute.cancelled), (1, 1));
+        assert_eq!(execute.total_micros, 3_002_000);
+        assert_eq!(execute.buckets.len(), BUCKETS.len() + 1);
+        assert_eq!(execute.buckets.iter().sum::<u64>(), 2);
+        assert_eq!(execute.buckets[1], 1, "2 ms is in the 5 ms bucket");
+        assert_eq!(
+            s.http_statuses,
+            vec![v1::HttpStatusCount {
+                status: 404,
+                count: 1
+            }]
+        );
+        assert_eq!(s.http_buckets.iter().sum::<u64>(), 1);
     }
 
     #[test]

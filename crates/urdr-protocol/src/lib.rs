@@ -47,8 +47,9 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// (decision `validate-request`); and `Transform` with `TransformOutput`
 /// (decision `transform-request`). Minor 2 added transactions (`Begin`,
 /// `TransactionBegun`, `Commit`, `Rollback` and the `transaction` field of
-/// steps) and `ResultEnd.documents_changed` (work package U-06).
-pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 2 };
+/// steps) and `ResultEnd.documents_changed` (work package U-06). Minor 3
+/// added `ReadMetrics` and `Metrics` (decision `server-metrics`).
+pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 3 };
 
 /// The first minor version of major 1 whose servers honour
 /// `expected_version`. A server before it ignores the field, so a client
@@ -71,6 +72,11 @@ pub const VALIDATE_MINOR: u32 = 1;
 /// the new frame types and ignores the field, running the step on its own,
 /// so a client must use neither there.
 pub const TRANSACTIONS_MINOR: u32 = 2;
+
+/// The first minor version of major 1 whose servers know `ReadMetrics`
+/// and `Metrics`. A server before it ends the connection over a frame type
+/// it does not know (spec §7), so a client must not send it there.
+pub const METRICS_MINOR: u32 = 3;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]
@@ -183,6 +189,10 @@ pub enum Message {
     ReadServerLog(v1::ReadServerLog),
     /// `FRAME_TYPE_SERVER_LOG`
     ServerLog(v1::ServerLog),
+    /// `FRAME_TYPE_READ_METRICS`
+    ReadMetrics(v1::ReadMetrics),
+    /// `FRAME_TYPE_METRICS`
+    Metrics(v1::Metrics),
     /// `FRAME_TYPE_BACKUP_DATABASE`
     BackupDatabase(v1::BackupDatabase),
     /// `FRAME_TYPE_DATABASE_BACKED_UP`
@@ -261,6 +271,8 @@ impl Message {
             Message::ValidationReport(_) => FrameType::ValidationReport,
             Message::ReadServerLog(_) => FrameType::ReadServerLog,
             Message::ServerLog(_) => FrameType::ServerLog,
+            Message::ReadMetrics(_) => FrameType::ReadMetrics,
+            Message::Metrics(_) => FrameType::Metrics,
             Message::BackupDatabase(_) => FrameType::BackupDatabase,
             Message::DatabaseBackedUp(_) => FrameType::DatabaseBackedUp,
             Message::ListBackups(_) => FrameType::ListBackups,
@@ -332,6 +344,8 @@ impl Message {
             Message::ValidationReport(m) => m.encode_raw(buf),
             Message::ReadServerLog(m) => m.encode_raw(buf),
             Message::ServerLog(m) => m.encode_raw(buf),
+            Message::ReadMetrics(m) => m.encode_raw(buf),
+            Message::Metrics(m) => m.encode_raw(buf),
             Message::BackupDatabase(m) => m.encode_raw(buf),
             Message::DatabaseBackedUp(m) => m.encode_raw(buf),
             Message::ListBackups(m) => m.encode_raw(buf),
@@ -401,6 +415,8 @@ impl Message {
             Message::ValidationReport(m) => m.encoded_len(),
             Message::ReadServerLog(m) => m.encoded_len(),
             Message::ServerLog(m) => m.encoded_len(),
+            Message::ReadMetrics(m) => m.encoded_len(),
+            Message::Metrics(m) => m.encoded_len(),
             Message::BackupDatabase(m) => m.encoded_len(),
             Message::DatabaseBackedUp(m) => m.encoded_len(),
             Message::ListBackups(m) => m.encoded_len(),
@@ -551,6 +567,10 @@ impl Message {
             FrameType::ServerLog => {
                 Message::ServerLog(v1::ServerLog::decode(payload).map_err(bad)?)
             }
+            FrameType::ReadMetrics => {
+                Message::ReadMetrics(v1::ReadMetrics::decode(payload).map_err(bad)?)
+            }
+            FrameType::Metrics => Message::Metrics(v1::Metrics::decode(payload).map_err(bad)?),
             FrameType::BackupDatabase => {
                 Message::BackupDatabase(v1::BackupDatabase::decode(payload).map_err(bad)?)
             }

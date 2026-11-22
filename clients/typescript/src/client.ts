@@ -11,6 +11,7 @@ import {
   PROTOCOL_VERSION,
   CONDITIONAL_STORE_MINOR,
   TRANSACTIONS_MINOR,
+  METRICS_MINOR,
   TRANSFORM_MINOR,
   VALIDATE_MINOR,
   ProtocolError,
@@ -484,6 +485,74 @@ function logEntryFromWire(e: v1.ServerLogEntry): ServerLogEntry {
     ms: Number(e.elapsedMicros) / 1000,
     items: Number(e.items),
     ...(e.error ? { code: `${e.error.prefix}:${e.error.localName}`, error: e.error.message } : {}),
+  };
+}
+
+/** Durations of requests: their count, total and spread (decision `server-metrics`). */
+export interface Durations {
+  /** How many. */
+  count: number;
+  /** All of them added up, in milliseconds. */
+  totalMs: number;
+  /** How many took at most each bound of {@link ServerMetrics.bucketBoundsMs},
+   * not cumulative; one more entry counts those above every bound. */
+  buckets: number[];
+}
+
+/** One kind of request: how its requests ended and how long they took. */
+export interface RequestMetrics extends Durations {
+  /** As {@link ServerLogEntry.request} names it: `Execute`, `Login`. */
+  request: string;
+  ok: number;
+  error: number;
+  cancelled: number;
+  disconnected: number;
+}
+
+/** What the server has counted since it started (protocol 1.3). */
+export interface ServerMetrics {
+  /** When these were read. */
+  read: Date;
+  serverVersion: string;
+  uptimeMs: number;
+  /** Connections per transport: `ratatoskr`, and `http` for HTTP and WebSocket. */
+  connections: { transport: string; open: number; total: number }[];
+  /** Upper bounds of the duration buckets, in milliseconds. */
+  bucketBoundsMs: number[];
+  /** Per kind of request, logins too. */
+  requests: RequestMetrics[];
+  /** HTTP API requests by status code. */
+  httpStatuses: { status: number; count: number }[];
+  /** HTTP API request durations. */
+  http: Durations;
+  /** Each database's size on disk, by its folder name. */
+  databases: { database: string; bytes: number }[];
+}
+
+function metricsFromWire(m: v1.Metrics): ServerMetrics {
+  const httpCount = m.httpStatuses.reduce((n, s) => n + Number(s.count), 0);
+  return {
+    read: new Date(),
+    serverVersion: m.serverVersion,
+    uptimeMs: Number(m.uptimeMillis),
+    connections: m.connections.map((c) => ({ transport: c.transport, open: Number(c.open), total: Number(c.total) })),
+    bucketBoundsMs: m.bucketBoundsSeconds.map((s) => s * 1000),
+    requests: m.requests.map((r) => {
+      const [ok, error, cancelled, disconnected] = [r.ok, r.error, r.cancelled, r.disconnected].map(Number);
+      return {
+        request: requestName(r.request),
+        ok,
+        error,
+        cancelled,
+        disconnected,
+        count: ok + error + cancelled + disconnected,
+        totalMs: Number(r.totalMicros) / 1000,
+        buckets: r.buckets.map(Number),
+      };
+    }),
+    httpStatuses: m.httpStatuses.map((s) => ({ status: s.status, count: Number(s.count) })),
+    http: { count: httpCount, totalMs: Number(m.httpTotalMicros) / 1000, buckets: m.httpBuckets.map(Number) },
+    databases: m.databases.map((d) => ({ database: d.database, bytes: Number(d.bytes) })),
   };
 }
 
@@ -1276,6 +1345,43 @@ export class Client {
             }
             if (f.type === v1.FrameType.RESOURCE_DONE) {
               resolve({ entries, lastId });
+              return true;
+            }
+            return false;
+          },
+          onError: reject,
+        },
+      );
+    });
+  }
+
+  /**
+   * Reads what the server has counted since it started (protocol 1.3,
+   * decision `server-metrics`): connections, requests and logins by outcome
+   * with their durations, HTTP API requests, database sizes. Only
+   * administrators may; a successful read is not logged, so polling is fine.
+   */
+  readMetrics(): Promise<ServerMetrics> {
+    const v = this.welcome?.version;
+    if (v && v.major === 1 && v.minor < METRICS_MINOR) {
+      return Promise.reject(
+        new Error(`the server speaks protocol ${v.major}.${v.minor}, which has no metrics; they need 1.${METRICS_MINOR}`),
+      );
+    }
+    return new Promise((resolve, reject) => {
+      let metrics: ServerMetrics | undefined;
+      this.request(
+        v1.FrameType.READ_METRICS,
+        {},
+        {
+          onFrame: (f) => {
+            if (f.type === v1.FrameType.METRICS) {
+              metrics = metricsFromWire(f.message);
+              return false;
+            }
+            if (f.type === v1.FrameType.RESOURCE_DONE) {
+              if (metrics) resolve(metrics);
+              else reject(new Error("the server sent no metrics"));
               return true;
             }
             return false;

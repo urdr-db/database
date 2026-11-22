@@ -1,13 +1,14 @@
 // Logs: the requests Studio sent to the server since the page opened, with
 // how long each took and how it ended (lib/requests.ts); and, for an
 // administrator, the server's own log of every session's requests
-// (lib/serverlog.ts).
+// (lib/serverlog.ts) and its metrics (screens/Metrics.tsx).
 import { useEffect, useState } from "react";
 import type { Client, DocumentRef } from "@urdr/client";
 import { Icon } from "../components/Icon";
 import { useContextMenu } from "../components/Menu";
 import { clearRequests, KEEP, onRequests, requests, type RequestEntry } from "../lib/requests";
 import { SERVER_KEEP, useServerLog, type ServerRow } from "../lib/serverlog";
+import { Metrics } from "./Metrics";
 
 export interface LogsProps {
   client: Client;
@@ -30,11 +31,12 @@ export function entryText(e: RequestEntry | ServerRow): string {
 
 export function Logs({ client, canReadServer, onQuery }: LogsProps) {
   const [own, setOwn] = useState(requests);
-  const [source, setSource] = useState<"studio" | "server">("studio");
+  const [source, setSource] = useState<"studio" | "server" | "metrics">("studio");
   const [errorsOnly, setErrorsOnly] = useState(false);
   const contextMenu = useContextMenu();
   useEffect(() => onRequests(setOwn), []);
   const onServer = source === "server" && canReadServer;
+  const onMetrics = source === "metrics" && canReadServer;
   const server = useServerLog(client, onServer);
 
   const list: (RequestEntry | ServerRow)[] = onServer ? server.rows : own;
@@ -56,24 +58,31 @@ export function Logs({ client, canReadServer, onQuery }: LogsProps) {
         <div className="listing-head">
           <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
             <h1 className="section-title">Logs</h1>
-            <span className="meta">
-              {onServer ? "Every session's logins and requests, kept by the server" : "Requests Studio sent since this page opened"} · {list.length}{" "}
-              {list.length === 1 ? "request" : "requests"}
-              {errors > 0 && `, ${errors} failed`}
-            </span>
+            {onMetrics ? (
+              <span className="meta">What the server has counted since it started</span>
+            ) : (
+              <span className="meta">
+                {onServer ? "Every session's logins and requests, kept by the server" : "Requests Studio sent since this page opened"} · {list.length}{" "}
+                {list.length === 1 ? "request" : "requests"}
+                {errors > 0 && `, ${errors} failed`}
+              </span>
+            )}
           </div>
           <span className="actions">
             {canReadServer && (
               <span className="segmented" role="radiogroup" aria-label="Log">
-                <button type="button" role="radio" aria-checked={!onServer} onClick={() => setSource("studio")}>
+                <button type="button" role="radio" aria-checked={source === "studio"} onClick={() => setSource("studio")}>
                   Studio
                 </button>
                 <button type="button" role="radio" aria-checked={onServer} onClick={() => setSource("server")}>
                   Server
                 </button>
+                <button type="button" role="radio" aria-checked={onMetrics} onClick={() => setSource("metrics")}>
+                  Metrics
+                </button>
               </span>
             )}
-            <span className="segmented" role="radiogroup" aria-label="Show">
+            <span className="segmented" role="radiogroup" aria-label="Show" hidden={onMetrics}>
               <button type="button" role="radio" aria-checked={!errorsOnly} onClick={() => setErrorsOnly(false)}>
                 All
               </button>
@@ -81,16 +90,21 @@ export function Logs({ client, canReadServer, onQuery }: LogsProps) {
                 Failed
               </button>
             </span>
-            <button type="button" className="btn" disabled={list.length === 0} onClick={download}>
+            <button type="button" className="btn" hidden={onMetrics} disabled={list.length === 0} onClick={download}>
               <Icon name="download" size={14} />
               Download
             </button>
-            <button type="button" className="btn" disabled={list.length === 0} onClick={onServer ? server.clear : clearRequests}>
+            <button type="button" className="btn" hidden={onMetrics} disabled={list.length === 0} onClick={onServer ? server.clear : clearRequests}>
               Clear
             </button>
           </span>
         </div>
-        <div className="table-wrap">
+        {onMetrics && (
+          <div className="table-wrap">
+            <Metrics client={client} />
+          </div>
+        )}
+        <div className="table-wrap" hidden={onMetrics}>
           <table className="table logs">
             <thead>
               <tr>

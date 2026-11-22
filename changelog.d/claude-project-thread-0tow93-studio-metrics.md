@@ -1,0 +1,4 @@
+- `urdr-protocol`: protocol 1.3 adds `ReadMetrics` and `Metrics` (frame types 93 and 94), which give administrators the server's counters (PR-03, decision `server-metrics`).
+- `urdr-server`: answer `ReadMetrics` for administrators, and leave successful reads out of the request log (PR-03).
+- `@urdr/client`: `readMetrics()` (PR-03).
+- `urdr-studio`: the Logs page shows the server's metrics to administrators under Metrics (PR-03).

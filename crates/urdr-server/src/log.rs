@@ -312,9 +312,11 @@ impl Journal {
         let Some((started, mut entry)) = self.running().remove(&rid) else {
             return;
         };
-        // A ReadServerLog that succeeds is not logged, so a client that
-        // polls does not fill the log; a refused one is.
-        if entry.request == FrameType::ReadServerLog as i32 && outcome == ServerLogOutcome::Ok {
+        // A ReadServerLog or ReadMetrics that succeeds is not logged, so a
+        // client that polls does not fill the log; a refused one is.
+        let polled = entry.request == FrameType::ReadServerLog as i32
+            || entry.request == FrameType::ReadMetrics as i32;
+        if polled && outcome == ServerLogOutcome::Ok {
             return;
         }
         entry.outcome = outcome as i32;

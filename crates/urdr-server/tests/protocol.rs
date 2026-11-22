@@ -2136,7 +2136,7 @@ async fn dict(server: &TestServer) -> Client {
 }
 
 #[tokio::test]
-async fn welcome_offers_protocol_1_2_and_update_queries() {
+async fn welcome_offers_protocol_1_3_and_update_queries() {
     let server = start().await;
     let mut c = Client::connect(&server).await;
     c.send(
@@ -2150,7 +2150,7 @@ async fn welcome_offers_protocol_1_2_and_update_queries() {
     let Message::Welcome(w) = c.recv().await.unwrap().message else {
         panic!("expected Welcome");
     };
-    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 2 }));
+    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 3 }));
     assert!(
         w.languages.iter().any(|l| l == "XQUF30"),
         "{:?}",
@@ -2413,4 +2413,74 @@ async fn closing_the_connection_rolls_its_transactions_back() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(fetch(&mut d, 999, "c/a.xml", 0).await.unwrap(), "<kept/>");
+}
+
+#[tokio::test]
+async fn administrators_read_the_metrics() {
+    let server = start().await;
+    let mut admin = Client::ready(&server, 0).await;
+    let ada = "ada's long password";
+    let created = admin
+        .request(
+            1,
+            Message::CreateUser(v1::CreateUser {
+                name: "ada".into(),
+                credential: Some(wire_credential(ada)),
+            }),
+        )
+        .await;
+    assert!(matches!(created, Message::ResourceDone(_)), "{created:?}");
+    admin
+        .send(
+            2,
+            Message::Execute(v1::Execute {
+                query: "1 to 3".into(),
+                ..v1::Execute::default()
+            }),
+        )
+        .await;
+    while !matches!(admin.recv().await.unwrap().message, Message::ResultEnd(_)) {}
+
+    let mut c = Client::connect(&server).await;
+    c.hello(0).await;
+    assert!(matches!(c.login("ada", ada, true).await, Message::Ready(_)));
+    let denied = c
+        .request(1, Message::ReadMetrics(v1::ReadMetrics::default()))
+        .await;
+    assert_eq!(error_code(&denied), "urdr:PERM0001");
+
+    admin
+        .send(3, Message::ReadMetrics(v1::ReadMetrics::default()))
+        .await;
+    let Message::Metrics(m) = admin.recv().await.unwrap().message else {
+        panic!("expected Metrics");
+    };
+    assert!(matches!(
+        admin.recv().await.unwrap().message,
+        Message::ResourceDone(_)
+    ));
+    assert_eq!(m.server_version, env!("CARGO_PKG_VERSION"));
+    let execute = m
+        .requests
+        .iter()
+        .find(|r| r.request() == v1::FrameType::Execute)
+        .unwrap();
+    assert_eq!(execute.ok, 1);
+    assert_eq!(execute.buckets.iter().sum::<u64>(), 1);
+    let logins = m
+        .requests
+        .iter()
+        .find(|r| r.request() == v1::FrameType::AuthStart)
+        .unwrap();
+    assert_eq!(logins.ok, 2);
+    // ada's refused ReadMetrics is counted; the admin's is still running.
+    let read = m
+        .requests
+        .iter()
+        .find(|r| r.request() == v1::FrameType::ReadMetrics)
+        .unwrap();
+    assert_eq!((read.ok, read.error), (0, 1));
+    let ratatoskr = &m.connections[0];
+    assert_eq!(ratatoskr.transport, "ratatoskr");
+    assert_eq!(ratatoskr.open, 2);
 }

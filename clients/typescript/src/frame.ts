@@ -20,9 +20,10 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
 /**
  * The highest protocol version this client implements. Minor 1 added
  * document versions (decision `conditional-store`) and `Validate`
- * (decision `validate-request`); minor 2 added transactions.
+ * (decision `validate-request`); minor 2 added transactions; minor 3
+ * added `ReadMetrics` (decision `server-metrics`).
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 2 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 3 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.
@@ -43,6 +44,11 @@ export const VALIDATE_MINOR = 1;
  * field, so the client uses neither there.
  */
 export const TRANSACTIONS_MINOR = 2;
+/**
+ * The first minor version of major 1 whose servers know `ReadMetrics`. An
+ * older server ends the connection over a frame type it does not know.
+ */
+export const METRICS_MINOR = 3;
 
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {
@@ -106,6 +112,8 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.INDEX_LIST]: v1.IndexListSchema,
   [v1.FrameType.READ_SERVER_LOG]: v1.ReadServerLogSchema,
   [v1.FrameType.SERVER_LOG]: v1.ServerLogSchema,
+  [v1.FrameType.READ_METRICS]: v1.ReadMetricsSchema,
+  [v1.FrameType.METRICS]: v1.MetricsSchema,
   [v1.FrameType.VALIDATE]: v1.ValidateSchema,
   [v1.FrameType.VALIDATION_REPORT]: v1.ValidationReportSchema,
   [v1.FrameType.ERROR]: v1.ErrorSchema,
