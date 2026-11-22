@@ -43,6 +43,10 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// The highest protocol version this crate implements.
 pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 1 };
 
+/// The minor version of protocol 1 that added `Validate` and
+/// `ValidationReport`; a client sends `Validate` only from it on.
+pub const VALIDATE_MINOR: u32 = 1;
+
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {

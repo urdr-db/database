@@ -9,6 +9,7 @@ import {
   HANDSHAKE_MAX_FRAME_SIZE,
   MESSAGE_SCHEMAS,
   PROTOCOL_VERSION,
+  VALIDATE_MINOR,
   ProtocolError,
   decodeFrame,
   encodeFrame,
@@ -831,7 +832,7 @@ export class Client {
   ): Promise<ValidationReport> {
     // Validate came with protocol 1.1; an older server would end the
     // connection over a frame type it does not know.
-    if ((this.welcome?.version?.minor ?? 0) < 1) {
+    if ((this.welcome?.version?.minor ?? 0) < VALIDATE_MINOR) {
       return Promise.reject(new Error("this server does not offer Validate (it needs protocol 1.1)"));
     }
     const data = typeof content === "string" ? new TextEncoder().encode(content) : content;

@@ -19,6 +19,9 @@ export const DEFAULT_MAX_FRAME_SIZE = 16 * 1024 * 1024;
 export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
 /** The highest protocol version this client implements. */
 export const PROTOCOL_VERSION = { major: 1, minor: 1 } as const;
+/** The minor version of protocol 1 that added `Validate`; the client sends
+ * it only from this version on. */
+export const VALIDATE_MINOR = 1;
 
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {

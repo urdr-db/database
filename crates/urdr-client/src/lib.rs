@@ -41,7 +41,9 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
-use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message};
+use urdr_protocol::{
+    DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message, VALIDATE_MINOR,
+};
 use urdr_security::scram::{
     ChannelBinding, DEFAULT_ITERATIONS, ScramClient, ScramCredential, TLS_EXPORTER_LABEL,
     TLS_EXPORTER_LEN,
@@ -694,7 +696,7 @@ impl Client {
     ) -> Result<v1::ValidationReport, ClientError> {
         // Validate came with protocol 1.1; an older server would end the
         // connection over a frame type it does not know.
-        if self.welcome.version.as_ref().map_or(0, |v| v.minor) < 1 {
+        if self.welcome.version.as_ref().map_or(0, |v| v.minor) < VALIDATE_MINOR {
             return Err(ClientError::Config(
                 "this server does not offer Validate (it needs protocol 1.1)".into(),
             ));
