@@ -20,7 +20,9 @@ pub mod backend;
 pub mod config;
 pub mod connection;
 pub mod datadir;
+pub mod diagnostics;
 pub mod log;
+pub mod metrics;
 pub mod tls;
 pub mod web;
 pub mod websocket;
@@ -105,10 +107,14 @@ impl<B: Backend> Server<B> {
     /// Accepts connections until the task is dropped.
     pub async fn run(self) {
         loop {
-            let Ok((tcp, peer)) = self.listener.accept().await else {
-                // Out of file descriptors or similar: back off briefly.
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                continue;
+            let (tcp, peer) = match self.listener.accept().await {
+                Ok(accepted) => accepted,
+                Err(e) => {
+                    // Out of file descriptors or similar: back off briefly.
+                    tracing::warn!("cannot accept a connection: {e}");
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    continue;
+                }
             };
             let _ = tcp.set_nodelay(true);
             let acceptor = self.acceptor.clone();
@@ -120,9 +126,11 @@ impl<B: Backend> Server<B> {
                 else {
                     return;
                 };
+                let counters = Arc::clone(shared.log.metrics());
                 if stream.get_ref().1.alpn_protocol() != Some(tls::ALPN) {
                     // `http/1.1` or no ALPN: HTTP, so far only the
                     // WebSocket upgrade.
+                    let _open = counters.connection(metrics::Transport::Http);
                     websocket::serve(stream, peer.ip(), shared).await;
                     return;
                 }
@@ -135,6 +143,7 @@ impl<B: Backend> Server<B> {
                     Ok(_) => ChannelBinding::TlsExporter(exporter.to_vec()),
                     Err(_) => ChannelBinding::None,
                 };
+                let _open = counters.connection(metrics::Transport::Ratatoskr);
                 connection::serve_connection(stream, binding, Some(peer.ip()), shared).await;
             });
         }

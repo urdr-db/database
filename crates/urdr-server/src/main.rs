@@ -16,9 +16,10 @@ use clap::{Parser, Subcommand};
 use urdr_engine::{Engine, QueryLimits, Sandbox, SandboxConfig};
 use urdr_http_api::Api;
 use urdr_security::users::ADMIN_PASSWORD_ENV;
-use urdr_server::config::{self, Overrides, parse_size};
+use urdr_server::config::{self, LogFormat, LogLevel, Overrides, parse_size};
 use urdr_server::datadir::{self, InitOptions};
 use urdr_server::log::ServerLog;
+use urdr_server::metrics::{self, Metrics};
 use urdr_server::web::{Studio, Web};
 use urdr_server::{Limits, Server, Shared, tls};
 
@@ -120,6 +121,20 @@ enum Command {
         /// ReadServerLog, as Studio's Logs page does.
         #[arg(long, value_name = "FILE")]
         log_file: Option<PathBuf>,
+        /// How the server writes its own diagnostic log (start, stop,
+        /// failures) to standard error: text, or json for log collectors
+        /// [default: text].
+        #[arg(long, value_name = "FORMAT")]
+        log_format: Option<LogFormat>,
+        /// The least severe diagnostic events written: error, warn, info,
+        /// debug or trace [default: info].
+        #[arg(long, value_name = "LEVEL")]
+        log_level: Option<LogLevel>,
+        /// Serve metrics for Prometheus at http://ADDR/metrics, in plain
+        /// HTTP and without a login, so choose an address only your
+        /// monitoring can reach, such as 127.0.0.1:9187. Off by default.
+        #[arg(long, value_name = "ADDR")]
+        metrics_listen: Option<SocketAddr>,
     },
     /// Connect to a server and run queries and commands.
     ///
@@ -162,7 +177,11 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("urdr: {e}");
+            if tracing::dispatcher::has_been_set() {
+                tracing::error!("{e}");
+            } else {
+                eprintln!("urdr: {e}");
+            }
             ExitCode::FAILURE
         }
     }
@@ -220,8 +239,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             studio,
             allow_origins,
             log_file,
+            log_format,
+            log_level,
+            metrics_listen,
         } => {
-            let loaded = datadir::load(&data_dir)?;
             let settings = config::load(
                 &data_dir,
                 config.as_deref(),
@@ -239,8 +260,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     studio,
                     origins: allow_origins,
                     log_file,
+                    log_format,
+                    log_level,
+                    metrics_listen,
                 },
             )?;
+            urdr_server::diagnostics::init(settings.log_format, settings.log_level);
+            let loaded = datadir::load(&data_dir)?;
             let studio = settings
                 .studio
                 .as_deref()
@@ -260,6 +286,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let (max_query_memory, max_result_size) = (settings.query_memory, settings.result_size);
             let listen = settings.listen;
             let sandbox_summary = sandbox.to_string();
+            let databases = datadir::databases_dir(&data_dir);
+            let opening = std::time::Instant::now();
             let engine = Engine::open_with_cache(
                 datadir::databases_dir(&data_dir),
                 loaded.users.clone(),
@@ -273,6 +301,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 result_size: (max_result_size > 0).then_some(max_result_size),
             })
             .with_implicit_timezone(settings.timezone)?;
+            tracing::info!(
+                "opened the databases in {} in {:.1} s",
+                databases.display(),
+                opening.elapsed().as_secs_f64()
+            );
+            let metrics = std::sync::Arc::new(Metrics::new(Some(databases.clone())));
             let limits = Limits::default();
             // The HTTP API takes request bodies up to the size of a stored
             // document (decision 75).
@@ -282,7 +316,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 loaded.login_secret.clone(),
                 limits.max_document_size,
             )
-            .service();
+            .service()
+            .observed({
+                let metrics = std::sync::Arc::clone(&metrics);
+                std::sync::Arc::new(move |status, elapsed| metrics.record_http(status, elapsed))
+            });
             let shared = Shared {
                 backend: std::sync::Arc::new(engine),
                 users: loaded.users,
@@ -293,17 +331,20 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     origins: settings.origins.clone(),
                     studio,
                 },
-                log: std::sync::Arc::new(match &settings.log_file {
-                    Some(file) => {
-                        ServerLog::with_file(urdr_server::log::KEEP, file).map_err(|e| {
-                            urdr_server::ServerError::Io(format!(
-                                "cannot open the log file {}: {e}",
-                                file.display()
-                            ))
-                        })?
+                log: std::sync::Arc::new(
+                    match &settings.log_file {
+                        Some(file) => {
+                            ServerLog::with_file(urdr_server::log::KEEP, file).map_err(|e| {
+                                urdr_server::ServerError::Io(format!(
+                                    "cannot open the log file {}: {e}",
+                                    file.display()
+                                ))
+                            })?
+                        }
+                        None => ServerLog::default(),
                     }
-                    None => ServerLog::default(),
-                }),
+                    .with_metrics(std::sync::Arc::clone(&metrics)),
+                ),
             };
             // Queries run on the runtime's blocking threads. Their default
             // 2 MiB stack fits the deepest query the parser accepts only
@@ -314,35 +355,55 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 .build()?;
             runtime.block_on(async {
                 let server = Server::bind(listen, tls, shared).await?;
-                println!(
-                    "urdr {} listening on {}",
-                    env!("CARGO_PKG_VERSION"),
-                    server.local_addr()?
-                );
+                // Also on standard output, as before, where scripts and
+                // tests look for the port.
+                let addr = server.local_addr()?;
+                println!("urdr {} listening on {addr}", env!("CARGO_PKG_VERSION"));
+                tracing::info!("urdr {} listening on {addr}", env!("CARGO_PKG_VERSION"));
                 if let Some(file) = &settings.file {
-                    eprintln!("configuration: {}", file.display());
+                    tracing::info!("configuration: {}", file.display());
                 }
-                eprintln!("sandbox: {sandbox_summary}");
+                tracing::info!("sandbox: {sandbox_summary}");
                 if let Some(file) = &settings.log_file {
-                    eprintln!("server log: also written to {}", file.display());
+                    tracing::info!("request log: also written to {}", file.display());
                 }
                 if let Some(dir) = &settings.studio {
-                    eprintln!("studio: {} served under /studio/", dir.display());
+                    tracing::info!("studio: {} served under /studio/", dir.display());
                 }
                 if !settings.origins.is_empty() {
-                    eprintln!(
+                    tracing::info!(
                         "web pages may also connect from: {}",
                         settings.origins.join(", ")
                     );
                 }
-                eprintln!(
+                tracing::info!(
                     "query limits: memory {}, results {}",
                     shown(max_query_memory),
                     shown(max_result_size)
                 );
+                let metrics_task = match settings.metrics_listen {
+                    Some(addr) => {
+                        let listener = metrics::bind(addr).await.map_err(|e| {
+                            urdr_server::ServerError::Io(format!(
+                                "cannot serve metrics on {addr}: {e}"
+                            ))
+                        })?;
+                        if !addr.ip().is_loopback() {
+                            tracing::warn!(
+                                "metrics are served without a login on {addr}, which other machines may reach"
+                            );
+                        }
+                        tracing::info!("metrics: http://{addr}/metrics");
+                        Some(tokio::spawn(metrics::serve(listener, metrics)))
+                    }
+                    None => None,
+                };
                 tokio::select! {
                     () = server.run() => {}
-                    _ = tokio::signal::ctrl_c() => println!("shutting down"),
+                    _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
+                }
+                if let Some(task) = metrics_task {
+                    task.abort();
                 }
                 Ok::<(), Box<dyn std::error::Error>>(())
             })

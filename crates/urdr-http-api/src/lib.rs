@@ -133,7 +133,7 @@ impl Api {
 
     /// The API as a service that serves connections.
     pub fn service(self: &Arc<Self>) -> HttpService {
-        HttpService(self.router())
+        HttpService(self.router(), None)
     }
 }
 
@@ -146,8 +146,21 @@ pub const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 pub const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Serves HTTP/1.1 connections with the API's routes.
-#[derive(Clone, Debug)]
-pub struct HttpService(Router);
+#[derive(Clone)]
+pub struct HttpService(Router, Option<Observer>);
+
+/// Called once for every API request answered, with the answer's status
+/// code and how long the request took, so the server can count them
+/// (decision `server-metrics`). Requests for [`Pages`] are not counted.
+pub type Observer = Arc<dyn Fn(u16, std::time::Duration) + Send + Sync>;
+
+impl std::fmt::Debug for HttpService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("HttpService")
+            .field(&self.0)
+            .finish_non_exhaustive()
+    }
+}
 
 /// Pages that the server serves on the same port as the API, such as
 /// Urðr Studio. A browser sends any request on a connection it keeps
@@ -198,6 +211,13 @@ impl Page {
 }
 
 impl HttpService {
+    /// The service, calling `observer` as each API request is answered.
+    #[must_use]
+    pub fn observed(mut self, observer: Observer) -> Self {
+        self.1 = Some(observer);
+        self
+    }
+
     /// Serves one HTTP/1.1 connection until it closes; `io` is usually
     /// the TLS stream and `peer` the client's address, which counts its
     /// failed logins. Requests for `pages` get their answers rather than
@@ -207,6 +227,7 @@ impl HttpService {
         I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let router = self.0.clone();
+        let observer = self.1.clone();
         let service = hyper::service::service_fn(move |mut request: Request<_>| {
             let page = pages
                 .as_deref()
@@ -215,10 +236,18 @@ impl HttpService {
                 request.extensions_mut().insert(Peer(ip));
             }
             let router = router.clone();
+            let observer = observer.clone();
             async move {
                 match page {
                     Some(page) => Ok(page.into_response()),
-                    None => router.oneshot(request).await,
+                    None => {
+                        let started = std::time::Instant::now();
+                        let answer = router.oneshot(request).await;
+                        if let (Some(observe), Ok(response)) = (&observer, &answer) {
+                            observe(response.status().as_u16(), started.elapsed());
+                        }
+                        answer
+                    }
                 }
             }
         });

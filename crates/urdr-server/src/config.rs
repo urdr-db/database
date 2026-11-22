@@ -32,6 +32,11 @@
 //!
 //! [log]
 //! file = "/var/log/urdr/requests.jsonl"
+//! format = "text"      # the server's own diagnostic log: "text" or "json"
+//! level = "info"       # "error", "warn", "info", "debug" or "trace"
+//!
+//! [metrics]
+//! listen = "127.0.0.1:9187"
 //! ```
 //!
 //! Unknown keys are refused, so a misspelled setting is not silently
@@ -74,12 +79,78 @@ struct File {
     websocket: FileWebSocket,
     #[serde(default)]
     log: FileLog,
+    #[serde(default)]
+    metrics: FileMetrics,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileLog {
     file: Option<PathBuf>,
+    format: Option<String>,
+    level: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileMetrics {
+    listen: Option<String>,
+}
+
+/// How the server writes its diagnostic log to standard error (decision
+/// `diagnostic-log`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LogFormat {
+    /// One line of text per event, for people.
+    #[default]
+    Text,
+    /// One JSON object per line, for log collectors.
+    Json,
+}
+
+impl std::str::FromStr for LogFormat {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "text" => Ok(Self::Text),
+            "json" => Ok(Self::Json),
+            _ => Err(format!("`{s}` is not a log format; use text or json")),
+        }
+    }
+}
+
+/// The least severe events the diagnostic log keeps.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LogLevel {
+    /// Only errors.
+    Error,
+    /// Errors and warnings.
+    Warn,
+    /// Also what the server does: start, stop, databases opened.
+    #[default]
+    Info,
+    /// Also details for finding a fault.
+    Debug,
+    /// Everything.
+    Trace,
+}
+
+impl std::str::FromStr for LogLevel {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "error" => Ok(Self::Error),
+            "warn" => Ok(Self::Warn),
+            "info" => Ok(Self::Info),
+            "debug" => Ok(Self::Debug),
+            "trace" => Ok(Self::Trace),
+            _ => Err(format!(
+                "`{s}` is not a log level; use error, warn, info, debug or trace"
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -161,6 +232,12 @@ pub struct Overrides {
     pub origins: Vec<String>,
     /// `--log-file`.
     pub log_file: Option<PathBuf>,
+    /// `--log-format`.
+    pub log_format: Option<LogFormat>,
+    /// `--log-level`.
+    pub log_level: Option<LogLevel>,
+    /// `--metrics-listen`.
+    pub metrics_listen: Option<SocketAddr>,
 }
 
 /// The settings `urdr serve` runs with.
@@ -196,6 +273,13 @@ pub struct Config {
     /// The file the server log is also appended to (decision
     /// `server-log`); `None` keeps it in memory only.
     pub log_file: Option<PathBuf>,
+    /// How the diagnostic log is written.
+    pub log_format: LogFormat,
+    /// The least severe events the diagnostic log keeps.
+    pub log_level: LogLevel,
+    /// Address of the metrics listener (decision `server-metrics`);
+    /// `None`, the default, serves no metrics.
+    pub metrics_listen: Option<SocketAddr>,
     /// The file the settings came from, if any.
     pub file: Option<PathBuf>,
 }
@@ -300,6 +384,24 @@ pub fn load(
     };
     let studio = overrides.studio.or_else(|| file.studio.dir.map(relative));
     let log_file = overrides.log_file.or_else(|| file.log.file.map(relative));
+    let log_format = match (overrides.log_format, &file.log.format) {
+        (Some(f), _) => f,
+        (None, Some(text)) => text.parse().map_err(|e| bad("log.format", e))?,
+        (None, None) => LogFormat::default(),
+    };
+    let log_level = match (overrides.log_level, &file.log.level) {
+        (Some(l), _) => l,
+        (None, Some(text)) => text.parse().map_err(|e| bad("log.level", e))?,
+        (None, None) => LogLevel::default(),
+    };
+    let metrics_listen = match (overrides.metrics_listen, &file.metrics.listen) {
+        (Some(a), _) => Some(a),
+        (None, Some(text)) => Some(
+            text.parse()
+                .map_err(|e: std::net::AddrParseError| bad("metrics.listen", e.to_string()))?,
+        ),
+        (None, None) => None,
+    };
     let origins = if overrides.origins.is_empty() {
         file.websocket.origins.unwrap_or_default()
     } else {
@@ -324,6 +426,9 @@ pub fn load(
         studio,
         origins,
         log_file,
+        log_format,
+        log_level,
+        metrics_listen,
         file: path,
     })
 }
@@ -383,6 +488,11 @@ mod tests {
         assert!(c.folders.is_empty() && c.hosts.is_empty() && c.file.is_none());
         assert!(c.studio.is_none() && c.origins.is_empty());
         assert!(c.log_file.is_none());
+        assert_eq!(
+            (c.log_format, c.log_level),
+            (LogFormat::Text, LogLevel::Info)
+        );
+        assert!(c.metrics_listen.is_none());
     }
 
     #[test]
@@ -419,6 +529,11 @@ origins = ["https://Studio.Example.org"]
 
 [log]
 file = "logs/requests.jsonl"
+format = "json"
+level = "warn"
+
+[metrics]
+listen = "127.0.0.1:9187"
 "#,
                 key.display()
             ),
@@ -437,6 +552,11 @@ file = "logs/requests.jsonl"
         assert_eq!(c.origins, ["https://studio.example.org"]);
         assert_eq!(c.log_file, Some(dir.path().join("logs/requests.jsonl")));
         assert_eq!(c.file, Some(dir.path().join(FILE_NAME)));
+        assert_eq!(
+            (c.log_format, c.log_level),
+            (LogFormat::Json, LogLevel::Warn)
+        );
+        assert_eq!(c.metrics_listen, Some("127.0.0.1:9187".parse().unwrap()));
 
         let c = load(
             dir.path(),
@@ -449,6 +569,8 @@ file = "logs/requests.jsonl"
                 hosts: vec!["api.test".into()],
                 origins: vec!["http://localhost:5173".into()],
                 log_file: Some("/tmp/requests.jsonl".into()),
+                log_level: Some(LogLevel::Debug),
+                metrics_listen: Some("127.0.0.1:1234".parse().unwrap()),
                 ..Overrides::default()
             },
         )
@@ -460,6 +582,9 @@ file = "logs/requests.jsonl"
         assert_eq!(c.hosts, ["api.test"]);
         assert_eq!(c.origins, ["http://localhost:5173"]);
         assert_eq!(c.log_file, Some("/tmp/requests.jsonl".into()));
+        assert_eq!(c.log_level, LogLevel::Debug);
+        assert_eq!(c.metrics_listen, Some("127.0.0.1:1234".parse().unwrap()));
+        assert_eq!(c.log_format, LogFormat::Json);
         // Not overridden: still the file's.
         assert_eq!(c.folders, [dir.path().join("import")]);
         assert_eq!(c.studio, Some(dir.path().join("studio")));
@@ -481,6 +606,9 @@ file = "logs/requests.jsonl"
                 "websocket.origins",
             ),
             ("[studio]\nfolder = \"x\"", "unknown field"),
+            ("[log]\nformat = \"xml\"", "log.format"),
+            ("[log]\nlevel = \"loud\"", "log.level"),
+            ("[metrics]\nlisten = \"here\"", "metrics.listen"),
         ] {
             std::fs::write(&path, text).unwrap();
             let e = load(dir.path(), Some(&path), Overrides::default())
