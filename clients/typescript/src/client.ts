@@ -9,6 +9,7 @@ import {
   HANDSHAKE_MAX_FRAME_SIZE,
   MESSAGE_SCHEMAS,
   PROTOCOL_VERSION,
+  CONDITIONAL_STORE_MINOR,
   VALIDATE_MINOR,
   ProtocolError,
   decodeFrame,
@@ -307,6 +308,11 @@ export interface ResourceEntry {
   size: number;
   created: Date;
   changed: Date;
+  /**
+   * Its version, an opaque token: pass it as `expectedVersion` to store
+   * or delete only if nobody changed the document since this listing.
+   */
+  version: string;
 }
 
 /** One level of a database (decision `listing-requests`). */
@@ -324,6 +330,7 @@ function resourceFromWire(r: v1.ResourceEntry): ResourceEntry {
     size: Number(r.size),
     created: new Date(Number(r.createdUnixMicros / 1000n)),
     changed: new Date(Number(r.changedUnixMicros / 1000n)),
+    version: r.version,
   };
 }
 
@@ -763,21 +770,67 @@ export class Client {
     return this.resource(v1.FrameType.BUILD_VALUE_INDEXES, { database, collection });
   }
 
-  deleteDocument(database: string, path: string): Promise<void> {
-    return this.resource(v1.FrameType.DELETE_DOCUMENT, { database, path });
+  /**
+   * Deletes a document. With `expectedVersion`, only if it is still at that
+   * version; otherwise rejects with `urdr:RES0004`
+   * ({@link UrdrError.isVersionConflict}), also if it no longer exists.
+   */
+  deleteDocument(
+    database: string,
+    path: string,
+    options: { expectedVersion?: string } = {},
+  ): Promise<void> {
+    try {
+      this.checkConditional(options.expectedVersion);
+    } catch (e) {
+      return Promise.reject(e as Error);
+    }
+    return this.resource(v1.FrameType.DELETE_DOCUMENT, {
+      database,
+      path,
+      expectedVersion: options.expectedVersion ?? "",
+    });
+  }
+
+  /**
+   * Throws if `expected` is given but empty, or the server is too old to
+   * check it: such a server ignores the field and would store or delete
+   * unchecked.
+   */
+  private checkConditional(expected: string | undefined): void {
+    if (expected === undefined) return;
+    if (expected === "") throw new Error("an expected version may not be empty");
+    const v = this.welcome?.version;
+    if (v && v.major === 1 && v.minor < CONDITIONAL_STORE_MINOR) {
+      throw new Error(
+        `the server speaks protocol ${v.major}.${v.minor}, which cannot check an expected version; it needs 1.${CONDITIONAL_STORE_MINOR}`,
+      );
+    }
   }
 
   /**
    * Stores an XML document. A string is sent as UTF-8; pass bytes to store
    * a document exactly as it is in a file. Large documents are sent in
-   * pieces.
+   * pieces. Resolves with the document's new version.
+   *
+   * With `expectedVersion` (from {@link retrieveDocumentVersioned}, a
+   * listing or an earlier store), the document is stored only if it is
+   * still at that version: nobody stored, deleted or created it since.
+   * Otherwise nothing is stored and the promise rejects with
+   * `urdr:RES0004` ({@link UrdrError.isVersionConflict}). `mode` is checked
+   * first (decision `conditional-store`).
    */
   storeDocument(
     database: string,
     path: string,
     content: string | Uint8Array,
-    options: { mode?: StoreMode } = {},
-  ): Promise<void> {
+    options: { mode?: StoreMode; expectedVersion?: string } = {},
+  ): Promise<string> {
+    try {
+      this.checkConditional(options.expectedVersion);
+    } catch (e) {
+      return Promise.reject(e as Error);
+    }
     const data = typeof content === "string" ? new TextEncoder().encode(content) : content;
     const piece = Math.max(1024, this.serverMaxFrame - PIECE_OVERHEAD);
     return new Promise((resolve, reject) => {
@@ -789,11 +842,12 @@ export class Client {
           mode: STORE_MODE[options.mode ?? "upsert"],
           data: data.subarray(0, piece),
           continued: data.length > piece,
+          expectedVersion: options.expectedVersion ?? "",
         },
         {
           onFrame: (f) => {
             if (f.type === v1.FrameType.RESOURCE_DONE) {
-              resolve();
+              resolve((f.message as v1.ResourceDone).version);
               return true;
             }
             return false;
@@ -886,7 +940,20 @@ export class Client {
    * entity references, CDATA sections and the DOCTYPE come back as written;
    * whitespace inside tags and between top-level nodes may differ.
    */
-  retrieveDocument(database: string, path: string): Promise<Uint8Array> {
+  async retrieveDocument(database: string, path: string): Promise<Uint8Array> {
+    return (await this.retrieveDocumentVersioned(database, path)).data;
+  }
+
+  /**
+   * Like {@link retrieveDocument}, with the document's version, read in the
+   * same snapshot as the bytes: pass it as `expectedVersion` to
+   * {@link storeDocument} to save only if nobody changed the document
+   * meanwhile. A server older than conditional stores gives `""`.
+   */
+  retrieveDocumentVersioned(
+    database: string,
+    path: string,
+  ): Promise<{ data: Uint8Array; version: string }> {
     return new Promise((resolve, reject) => {
       const pieces: Uint8Array[] = [];
       this.request(
@@ -899,7 +966,7 @@ export class Client {
               return false;
             }
             if (f.type === v1.FrameType.RESOURCE_DONE) {
-              resolve(concat(pieces));
+              resolve({ data: concat(pieces), version: (f.message as v1.ResourceDone).version });
               return true;
             }
             return false;
@@ -1145,6 +1212,15 @@ export class Client {
   /** Fetches a document and decodes it as UTF-8. */
   async retrieveDocumentText(database: string, path: string): Promise<string> {
     return utf8.decode(await this.retrieveDocument(database, path));
+  }
+
+  /** Like {@link retrieveDocumentVersioned}, decoded as UTF-8. */
+  async retrieveDocumentTextVersioned(
+    database: string,
+    path: string,
+  ): Promise<{ text: string; version: string }> {
+    const { data, version } = await this.retrieveDocumentVersioned(database, path);
+    return { text: utf8.decode(data), version };
   }
 
   /** Runs a query and collects all result items. */

@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc;
-use urdr_engine::{CancelToken, EngineError, ErrorCode, FullTextSpec, QueryRequest, StoreMode};
+use urdr_engine::{
+    CancelToken, EngineError, ErrorCode, FullTextSpec, QueryRequest, StoreMode, Version,
+};
 use urdr_protocol::v1::{self, FrameType};
 use urdr_protocol::{
     DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message, PROTOCOL_VERSION,
@@ -287,6 +289,8 @@ struct Upload {
     /// What to do with the document once it is all here.
     then: Then,
     data: Vec<u8>,
+    /// The version the document must be at, if any.
+    expected: Option<Version>,
     started: Instant,
 }
 
@@ -686,7 +690,12 @@ async fn dispatch<B: Backend>(
             b.drop_collection(u, &m.database, &m.path)
         }),
         Message::DeleteDocument(m) => spawn_resource(rid, started, ctx, move |b, u| {
-            b.delete_document(u, &m.database, &m.path)
+            b.delete_document(
+                u,
+                &m.database,
+                &m.path,
+                expected(m.expected_version).as_ref(),
+            )
         }),
         Message::RetrieveDocument(m) => spawn_retrieve(rid, m, started, ctx),
         Message::CompactDatabase(m) => spawn_compact(rid, m.name, started, ctx),
@@ -742,6 +751,7 @@ async fn dispatch<B: Backend>(
                 path: m.path,
                 then: Then::Store(store_mode(m.mode)),
                 data: m.data,
+                expected: expected(m.expected_version),
                 started,
             };
             start_upload(rid, upload, m.continued, ctx, limits).await;
@@ -752,6 +762,7 @@ async fn dispatch<B: Backend>(
                 path: m.path,
                 then: Then::Validate(m.schema),
                 data: m.data,
+                expected: None,
                 started,
             };
             start_upload(rid, upload, m.continued, ctx, limits).await;
@@ -923,12 +934,27 @@ async fn continue_upload<B: Backend>(
     Ok(())
 }
 
+/// The version a request expects; none if its field is empty.
+fn expected(token: String) -> Option<Version> {
+    (!token.is_empty()).then(|| Version::new(token))
+}
+
 /// Ends a resource request with `ResourceDone` or `Error`.
 async fn finish<B>(rid: u32, ctx: &RequestContext<B>, result: Result<Instant, EngineError>) {
+    finish_versioned(rid, ctx, result.map(|started| (started, None))).await;
+}
+
+/// Like [`finish`], with the version `ResourceDone` reports.
+async fn finish_versioned<B>(
+    rid: u32,
+    ctx: &RequestContext<B>,
+    result: Result<(Instant, Option<Version>), EngineError>,
+) {
     lock(&ctx.requests).remove(&rid);
     let message = match result {
-        Ok(started) => Message::ResourceDone(v1::ResourceDone {
+        Ok((started, version)) => Message::ResourceDone(v1::ResourceDone {
             elapsed_micros: micros(started),
+            version: version.map(|v| v.as_str().to_owned()).unwrap_or_default(),
         }),
         Err(e) => Message::Error(engine_error(&e)),
     };
@@ -1034,13 +1060,31 @@ fn spawn_list<B: Backend>(
     });
 }
 
-/// Stores or checks an uploaded document once all of it is here.
+/// Stores or checks an uploaded document once all of it is here. A store
+/// answers with `ResourceDone` carrying the document's new version.
 fn spawn_store<B: Backend>(rid: u32, upload: Upload, ctx: &RequestContext<B>) {
     let started = upload.started;
     match upload.then {
-        Then::Store(mode) => spawn_resource(rid, started, ctx, move |b, u| {
-            b.store_document(u, &upload.database, &upload.path, mode, upload.data)
-        }),
+        Then::Store(mode) => {
+            let backend = Arc::clone(&ctx.backend);
+            let user = Arc::clone(&ctx.user);
+            let ctx = ctx.detach();
+            tokio::spawn(async move {
+                let result = tokio::task::spawn_blocking(move || {
+                    backend.store_document(
+                        &user,
+                        &upload.database,
+                        &upload.path,
+                        mode,
+                        upload.data,
+                        upload.expected.as_ref(),
+                    )
+                })
+                .await
+                .unwrap_or_else(|_| Err(internal()));
+                finish_versioned(rid, &ctx, result.map(|v| (started, Some(v)))).await;
+            });
+        }
         Then::Validate(schema) => spawn_list(rid, started, ctx, move |b, u, budget| {
             b.validate(u, &upload.database, &upload.path, &upload.data, &schema)
                 .map(|r| admin::validation_reports(&r, budget))
@@ -1084,7 +1128,7 @@ fn spawn_retrieve<B: Backend>(
         })
         .await
         .unwrap_or_else(|_| Err(internal()));
-        let data = match fetched {
+        let (data, version) = match fetched {
             Ok(d) => d,
             Err(e) => return finish(rid, &ctx, Err(e)).await,
         };
@@ -1107,7 +1151,7 @@ fn spawn_retrieve<B: Backend>(
                 return;
             }
         }
-        finish(rid, &ctx, Ok(started)).await;
+        finish_versioned(rid, &ctx, Ok((started, Some(version)))).await;
     });
 }
 

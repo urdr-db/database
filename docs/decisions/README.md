@@ -18,6 +18,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`collection-reads`](collection-reads.md) | 2026-11-20 | Queries over collections read only the documents the path and value indexes find; other calls read whole documents within the memory limit |
 | [`collection-uris`](collection-uris.md) | 2026-11-20 | `collection("db/path")` and `doc("db/path/name.xml")` name the database first; collections include sub-collections |
 | [`compaction-schedule`](compaction-schedule.md) | 2026-11-20 | Compact on request and after imports of 16 MB of XML or more |
+| [`conditional-store`](conditional-store.md) | 2026-11-21 | Every document has an opaque version; stores and deletes may require it and fail with `urdr:RES0004` (HTTP 412) when it changed |
 | [`database-backup`](database-backup.md) | 2026-11-20 | Backups are packed server-side copies; restore creates a new database and needs `MANAGE_USERS` |
 | [`database-comparison`](database-comparison.md) | 2026-11-20 | Speed and size are compared with eXist-db and BaseX weekly at 100 MB, over each server's network interface, with matching indexes |
 | [`decision-files`](decision-files.md) | 2026-11-20 | New decisions are one file each, named by slug |

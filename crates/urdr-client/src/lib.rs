@@ -42,7 +42,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_protocol::{
-    DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message, VALIDATE_MINOR,
+    CONDITIONAL_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message,
+    VALIDATE_MINOR,
 };
 use urdr_security::scram::{
     ChannelBinding, DEFAULT_ITERATIONS, ScramClient, ScramCredential, TLS_EXPORTER_LABEL,
@@ -667,18 +668,46 @@ impl Client {
         Ok((entries, last_id))
     }
 
-    /// Stores a document, in pieces if it is larger than a frame.
+    /// Stores a document, in pieces if it is larger than a frame. Returns
+    /// its new version, an opaque token for
+    /// [`store_document_if`](Self::store_document_if).
     pub async fn store_document(
         &mut self,
         database: &str,
         path: &str,
         mode: v1::StoreMode,
         data: &[u8],
-    ) -> Result<(), ClientError> {
-        let id = self.send_store(database, path, mode, data).await?;
-        self.finish(id, &mut |m| Err(unexpected("ResourceDone", &m)))
+    ) -> Result<String, ClientError> {
+        self.store_document_if(database, path, mode, data, None)
             .await
-            .map(drop)
+    }
+
+    /// Like [`store_document`](Self::store_document), but with `expected`
+    /// only if the document is still at that version, as
+    /// [`retrieve_document_versioned`](Self::retrieve_document_versioned),
+    /// a listing or an earlier store gave it: nobody stored, deleted or
+    /// created it since. Otherwise the server stores nothing and answers
+    /// `urdr:RES0004` ([`ServerError::is_version_conflict`]). `mode` is
+    /// checked first (decision `conditional-store`).
+    pub async fn store_document_if(
+        &mut self,
+        database: &str,
+        path: &str,
+        mode: v1::StoreMode,
+        data: &[u8],
+        expected: Option<&str>,
+    ) -> Result<String, ClientError> {
+        self.check_conditional(expected)?;
+        let id = self
+            .send_store(database, path, mode, data, expected.unwrap_or_default())
+            .await?;
+        match self
+            .finish(id, &mut |m| Err(unexpected("ResourceDone", &m)))
+            .await?
+        {
+            Message::ResourceDone(d) => Ok(d.version),
+            m => Err(unexpected("ResourceDone", &m)),
+        }
     }
 
     /// Checks `data` against XML Schema as the document `path` of
@@ -754,6 +783,7 @@ impl Client {
         path: &str,
         mode: v1::StoreMode,
         data: &[u8],
+        expected_version: &str,
     ) -> Result<u32, ClientError> {
         let piece = self.piece_size();
         let mut pieces = data.chunks(piece).peekable();
@@ -767,6 +797,7 @@ impl Client {
                 mode: mode.into(),
                 data: first.to_vec(),
                 continued: pieces.peek().is_some(),
+                expected_version: expected_version.into(),
             }),
         )
         .await?;
@@ -813,31 +844,80 @@ impl Client {
         database: &str,
         path: &str,
     ) -> Result<Vec<u8>, ClientError> {
+        Ok(self.retrieve_document_versioned(database, path).await?.0)
+    }
+
+    /// Fetches a stored document with its version, for a later
+    /// [`store_document_if`](Self::store_document_if). Both come from one
+    /// snapshot, so the version is that of the bytes returned. A server
+    /// older than conditional stores gives an empty version.
+    pub async fn retrieve_document_versioned(
+        &mut self,
+        database: &str,
+        path: &str,
+    ) -> Result<(Vec<u8>, String), ClientError> {
         let mut data = Vec::new();
-        self.request(
-            Message::RetrieveDocument(v1::RetrieveDocument {
-                database: database.into(),
-                path: path.into(),
-            }),
-            |m| match m {
-                Message::DocumentData(d) => {
-                    data.extend_from_slice(&d.data);
-                    Ok(())
-                }
-                m => Err(unexpected("DocumentData", &m)),
-            },
-        )
-        .await?;
-        Ok(data)
+        let done = self
+            .request(
+                Message::RetrieveDocument(v1::RetrieveDocument {
+                    database: database.into(),
+                    path: path.into(),
+                }),
+                |m| match m {
+                    Message::DocumentData(d) => {
+                        data.extend_from_slice(&d.data);
+                        Ok(())
+                    }
+                    m => Err(unexpected("DocumentData", &m)),
+                },
+            )
+            .await?;
+        match done {
+            Message::ResourceDone(d) => Ok((data, d.version)),
+            m => Err(unexpected("ResourceDone", &m)),
+        }
     }
 
     /// Deletes a document.
     pub async fn delete_document(&mut self, database: &str, path: &str) -> Result<(), ClientError> {
+        self.delete_document_if(database, path, None).await
+    }
+
+    /// Like [`delete_document`](Self::delete_document), but with
+    /// `expected` only if the document is still at that version;
+    /// `urdr:RES0004` otherwise, also if it no longer exists.
+    pub async fn delete_document_if(
+        &mut self,
+        database: &str,
+        path: &str,
+        expected: Option<&str>,
+    ) -> Result<(), ClientError> {
+        self.check_conditional(expected)?;
         self.resource(Message::DeleteDocument(v1::DeleteDocument {
             database: database.into(),
             path: path.into(),
+            expected_version: expected.unwrap_or_default().into(),
         }))
         .await
+    }
+
+    /// Refuses an expected version a server too old to check it would
+    /// ignore, storing or deleting unchecked.
+    fn check_conditional(&self, expected: Option<&str>) -> Result<(), ClientError> {
+        let negotiated = self.welcome.version.unwrap_or_default();
+        match expected {
+            Some("") => Err(ClientError::Config(
+                "an expected version may not be empty".into(),
+            )),
+            Some(_) if negotiated.major == 1 && negotiated.minor < CONDITIONAL_STORE_MINOR => {
+                Err(ClientError::Config(format!(
+                    "the server speaks protocol {}.{}, which cannot check an expected version; \
+                     it needs 1.{CONDITIONAL_STORE_MINOR}",
+                    negotiated.major, negotiated.minor
+                )))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn piece_size(&self) -> usize {

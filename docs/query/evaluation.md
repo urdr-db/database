@@ -715,6 +715,13 @@ functions; a position outside an array is `FOAY0001`. The `map:` and
 `urdr-xq-functions`. `map(K, V)` and `array(T)` type tests check every
 key, value and member.
 
+Maps keep insertion order. A map of up to 32 entries is a hash table,
+copied when a shared map changes. A larger one is a persistent hash
+array mapped trie (`rpds`), so `map:put` and `map:remove` on a map that
+is still in use copy only the trie nodes on the key's path, and building
+a large map with `map:put` in a fold takes time proportional to its size
+times the trie's depth, not to the square of its size.
+
 ### Node constructors
 
 Direct (`<a x="{1}">{$e}</a>`, `<!--c-->`, `<?p d?>`) and computed

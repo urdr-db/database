@@ -14,7 +14,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_engine::{
     BackupInfo, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError, FullTextSpec,
-    Grant, ItemKind, QueryRequest, ResourceInfo, SerializedItem, StoreMode, UserInfo,
+    Grant, ItemKind, QueryRequest, ResourceInfo, SerializedItem, StoreMode, UserInfo, Version,
 };
 use urdr_protocol::v1;
 use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, Message};
@@ -55,8 +55,9 @@ impl Backend for TestBackend {
         p: &str,
         m: StoreMode,
         data: Vec<u8>,
-    ) -> Result<(), EngineError> {
-        self.0.store_document(u, d, p, m, data)
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError> {
+        self.0.store_document(u, d, p, m, data, expected)
     }
     fn validate(
         &self,
@@ -68,11 +69,22 @@ impl Backend for TestBackend {
     ) -> Result<urdr_engine::ValidationReport, EngineError> {
         self.0.validate(u, d, p, data, schema)
     }
-    fn retrieve_document(&self, u: &str, d: &str, p: &str) -> Result<Arc<[u8]>, EngineError> {
+    fn retrieve_document(
+        &self,
+        u: &str,
+        d: &str,
+        p: &str,
+    ) -> Result<(Arc<[u8]>, Version), EngineError> {
         self.0.retrieve_document(u, d, p)
     }
-    fn delete_document(&self, u: &str, d: &str, p: &str) -> Result<(), EngineError> {
-        self.0.delete_document(u, d, p)
+    fn delete_document(
+        &self,
+        u: &str,
+        d: &str,
+        p: &str,
+        expected: Option<&Version>,
+    ) -> Result<(), EngineError> {
+        self.0.delete_document(u, d, p, expected)
     }
     fn compact_database(&self, u: &str, n: &str) -> Result<CompactReport, EngineError> {
         self.0.compact_database(u, n)
@@ -488,6 +500,7 @@ async fn store_and_retrieve_the_haller_fixture_in_pieces() {
             mode: v1::StoreMode::Create as i32,
             data: pieces[0].to_vec(),
             continued: true,
+            ..Default::default()
         }),
     )
     .await;
@@ -1024,6 +1037,7 @@ async fn listing_shows_only_what_a_user_may_read() {
             mode: v1::StoreMode::Create as i32,
             data: data.as_bytes().to_vec(),
             continued: false,
+            ..Default::default()
         });
         done(admin.request(next(), m).await);
     }
@@ -1779,4 +1793,56 @@ async fn validate_checks_a_text_against_its_schema() {
         panic!("expected Error, got {broken:?}");
     };
     assert_eq!(e.local_name, "DOC0001");
+}
+
+#[tokio::test]
+async fn stores_and_deletes_check_the_expected_version() {
+    let server = start().await;
+    let mut c = Client::ready(&server, 0).await;
+    let m = Message::CreateDatabase(v1::CreateDatabase { name: "d".into() });
+    assert!(matches!(c.request(1, m).await, Message::ResourceDone(_)));
+    let m = Message::CreateCollection(v1::CreateCollection {
+        database: "d".into(),
+        path: "a".into(),
+    });
+    assert!(matches!(c.request(2, m).await, Message::ResourceDone(_)));
+    let store = |expected: &str, data: &str| {
+        Message::StoreDocument(v1::StoreDocument {
+            database: "d".into(),
+            path: "a/1.xml".into(),
+            data: data.as_bytes().to_vec(),
+            expected_version: expected.into(),
+            ..Default::default()
+        })
+    };
+    let version = |m: Message| match m {
+        Message::ResourceDone(d) => d.version,
+        other => panic!("expected ResourceDone, got {other:?}"),
+    };
+    let first = version(c.request(3, store("", "<a/>")).await);
+    assert!(!first.is_empty());
+    let second = version(c.request(4, store(&first, "<b/>")).await);
+    assert_ne!(second, first);
+    let stale = c.request(5, store(&first, "<c/>")).await;
+    assert_eq!(error_code(&stale), "urdr:RES0004");
+
+    let delete = |expected: &str| {
+        Message::DeleteDocument(v1::DeleteDocument {
+            database: "d".into(),
+            path: "a/1.xml".into(),
+            expected_version: expected.into(),
+        })
+    };
+    assert_eq!(
+        error_code(&c.request(6, delete(&first)).await),
+        "urdr:RES0004"
+    );
+    let deleted = c.request(7, delete(&second)).await;
+    assert!(matches!(deleted, Message::ResourceDone(_)), "{deleted:?}");
+    // Other resource requests carry no version.
+    let m = Message::DropCollection(v1::DropCollection {
+        database: "d".into(),
+        path: "a".into(),
+    });
+    assert_eq!(version(c.request(8, m).await), "");
 }

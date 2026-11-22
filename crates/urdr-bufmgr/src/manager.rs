@@ -370,7 +370,14 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
         }
         self.region.release(id.0)?;
         let mut inner = self.inner.borrow_mut();
-        if let Some(pos) = inner.resident.iter().position(|&p| p == id.0) {
+        // The clock evicts the page just behind its hand: look there
+        // before searching every resident page, which took a third of the
+        // database thread's time while compacting a large database.
+        let at_hand = inner
+            .hand
+            .checked_sub(1)
+            .filter(|&p| inner.resident.get(p) == Some(&id.0));
+        if let Some(pos) = at_hand.or_else(|| inner.resident.iter().position(|&p| p == id.0)) {
             inner.resident.swap_remove(pos);
             if inner.hand > pos {
                 inner.hand -= 1;

@@ -408,26 +408,37 @@ enum StoreMode {
 // the server's frame limit is sent in pieces: this frame carries the first
 // piece with `continued = true`, and DocumentData frames with the same
 // request id carry the rest, the last with `continued = false`.
+//
+// With `expected_version` set, the document is stored only if it is still
+// at that version (a version from ResourceDone or ResourceEntry): nobody
+// stored, deleted or created it since. Otherwise the request fails with
+// urdr:RES0004 and nothing is stored. `mode` is checked first. Empty means
+// no check. On success ResourceDone carries the document's new version.
 message StoreDocument {
   string database = 1;
   string path = 2;
   StoreMode mode = 3;
   bytes data = 4;
   bool continued = 5;
+  string expected_version = 6;
 }
 
 // Fetches a stored document exactly as stored (architecture invariant 21).
 // The server answers with one or more DocumentData frames, the last with
-// `continued = false`, then ResourceDone.
+// `continued = false`, then ResourceDone carrying the version of the
+// document sent.
 message RetrieveDocument {
   string database = 1;
   string path = 2;
 }
 
-// Deletes a document. Fails with urdr:RES0001 if it does not exist.
+// Deletes a document. Fails with urdr:RES0001 if it does not exist. With
+// `expected_version` set, deletes it only if it is still at that version,
+// and fails with urdr:RES0004 otherwise, also if it no longer exists.
 message DeleteDocument {
   string database = 1;
   string path = 2;
+  string expected_version = 3;
 }
 
 // Checks `data` against XML Schema as the document `path` of `database`
@@ -503,6 +514,10 @@ message DocumentData {
 message ResourceDone {
   // Server-side execution time in microseconds.
   uint64 elapsed_micros = 1;
+  // For StoreDocument, the document's new version; for RetrieveDocument,
+  // the version of the document sent. Empty for other requests. A version
+  // is an opaque token: compare it for equality only.
+  string version = 2;
 }
 
 // Compacts a database: copies the newest version of every record, packed,
@@ -562,6 +577,8 @@ message ResourceEntry {
   int64 created_unix_micros = 4;
   // When its content or name last changed, likewise.
   int64 changed_unix_micros = 5;
+  // Its version, as StoreDocument.expected_version takes it.
+  string version = 6;
 }
 
 // Part of the answer to ListDatabases or ListCollection. Names come in name

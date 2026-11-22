@@ -56,15 +56,19 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "store",
-        "DB PATH FILE",
-        "store a file as a document, replacing one that exists",
+        "DB PATH FILE [VERSION]",
+        "store a file as a document, replacing one that exists; with VERSION (see ls), only if it is still at that version",
     ),
     (
         "get",
         "DB PATH [FILE]",
         "print a stored document, or save it to FILE",
     ),
-    ("delete", "DB PATH", "delete a document"),
+    (
+        "delete",
+        "DB PATH [VERSION]",
+        "delete a document; with VERSION, only if it is still at that version",
+    ),
     (
         "import",
         "SOURCE DB COLLECTION",
@@ -200,10 +204,11 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         ("drop-database", [n]) => rt.block_on(client.drop_database(n))?,
         ("create-collection", [d, p]) => rt.block_on(client.create_collection(d, p))?,
         ("drop-collection", [d, p]) => rt.block_on(client.drop_collection(d, p))?,
-        ("store", [d, p, file]) => {
+        ("store", [d, p, file, version @ ..]) if version.len() <= 1 => {
             let data =
                 std::fs::read(file).map_err(|e| ClientError::Config(format!("{file}: {e}")))?;
-            rt.block_on(client.store_document(d, p, v1::StoreMode::Upsert, &data))?;
+            let expected = version.first().copied();
+            rt.block_on(client.store_document_if(d, p, v1::StoreMode::Upsert, &data, expected))?;
         }
         ("get", [d, p]) => {
             let data = rt.block_on(client.retrieve_document(d, p))?;
@@ -217,6 +222,9 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
             std::fs::write(file, data).map_err(|e| ClientError::Config(format!("{file}: {e}")))?;
         }
         ("delete", [d, p]) => rt.block_on(client.delete_document(d, p))?,
+        ("delete", [d, p, version]) => {
+            rt.block_on(client.delete_document_if(d, p, Some(version)))?;
+        }
         ("import", [source, d, c]) => {
             let report = rt.block_on(client.import(std::path::Path::new(source), d, c))?;
             crate::print_report(&report, out)?;
@@ -315,7 +323,9 @@ fn print_listing(l: &Listing, path: &str, out: &mut dyn Write) -> Result<(), Cli
             v1::ResourceKind::Binary => " (binary)",
             _ => "",
         };
-        writeln!(out, "{full}  {} bytes{kind}", r.size)?;
+        // The version comes before the size, so a line still ends with
+        // its size and kind, as scripts read it.
+        writeln!(out, "{full}  version {}  {} bytes{kind}", r.version, r.size)?;
     }
     Ok(())
 }

@@ -84,7 +84,7 @@ pub use query::{
     CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest,
     SerializedItem, Value, parse_timezone,
 };
-pub use resources::{ResourceInfo, ResourceKind, StoreMode};
+pub use resources::{ResourceInfo, ResourceKind, StoreMode, Version};
 pub use urdr_fulltext::{FullTextDef, Language as FullTextLanguage};
 pub use urdr_index::{KeyField, KeyType};
 pub use urdr_security::access::{AccessControl, Grant, Privilege, ServerPrivilege, UserInfo};
@@ -379,16 +379,39 @@ impl Session {
     /// Stores an XML document, after checking that it is well-formed under
     /// the parser's security limits (`urdr:DOC0001` otherwise). Replacing
     /// a document is atomic: queries see the old one or the new one.
+    ///
+    /// Returns the document's new [`Version`].
     pub fn store_document(
         &self,
         database: &str,
         path: &str,
         mode: StoreMode,
         data: Vec<u8>,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Version, EngineError> {
         self.engine
             .resources
-            .store_document(&self.user, database, path, mode, data)
+            .store_document(&self.user, database, path, mode, data, None)
+    }
+
+    /// Like [`Session::store_document`], but with `expected` only if the
+    /// document at `path` is still at that version: nobody stored,
+    /// deleted or created it since the version was read. Otherwise fails
+    /// with `urdr:RES0004` and stores nothing (decision
+    /// `conditional-store`). `mode` is checked first, so
+    /// [`StoreMode::Create`] still fails with `urdr:RES0002` and
+    /// [`StoreMode::Replace`] with `urdr:RES0001`. With `expected` `None`,
+    /// the same as [`Session::store_document`].
+    pub fn store_document_if(
+        &self,
+        database: &str,
+        path: &str,
+        mode: StoreMode,
+        data: Vec<u8>,
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError> {
+        self.engine
+            .resources
+            .store_document(&self.user, database, path, mode, data, expected)
     }
 
     /// A stored document as UTF-8 XML, as stored in the sense of
@@ -433,36 +456,79 @@ impl Session {
         )
     }
 
+    /// Like [`Session::retrieve_document`], with the document's version,
+    /// read in the same snapshot, for a later
+    /// [`Session::store_document_if`].
+    pub fn retrieve_document_versioned(
+        &self,
+        database: &str,
+        path: &str,
+    ) -> Result<(Arc<[u8]>, Version), EngineError> {
+        match self.retrieve_versioned(database, path)? {
+            (Resource::Xml(data), version) => Ok((data, version)),
+            (Resource::Binary(_), _) => Err(EngineError::new(
+                ErrorCode::RES0001,
+                format!("{path:?} is a binary resource, not an XML document"),
+            )),
+        }
+    }
+
     /// Stores a binary resource: any bytes, kept exactly as given
     /// (architecture invariant 7). Binary resources and XML documents
     /// share one name space in a collection, so storing either replaces
     /// the other in [`StoreMode::Upsert`] and [`StoreMode::Replace`].
     /// Queries do not see binary resources yet.
+    /// Returns its new [`Version`].
     pub fn store_binary(
         &self,
         database: &str,
         path: &str,
         mode: StoreMode,
         data: Vec<u8>,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Version, EngineError> {
         self.engine
             .resources
-            .store_binary(&self.user, database, path, mode, data)
+            .store_binary(&self.user, database, path, mode, data, None)
+    }
+
+    /// Like [`Session::store_binary`], with the version check of
+    /// [`Session::store_document_if`].
+    pub fn store_binary_if(
+        &self,
+        database: &str,
+        path: &str,
+        mode: StoreMode,
+        data: Vec<u8>,
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError> {
+        self.engine
+            .resources
+            .store_binary(&self.user, database, path, mode, data, expected)
     }
 
     /// A stored XML document, as [`Session::retrieve_document`] gives it,
     /// or a binary resource, as stored.
     pub fn retrieve(&self, database: &str, path: &str) -> Result<Resource, EngineError> {
-        Ok(
-            match self.engine.resources.resource(&self.user, database, path)? {
-                resources::Found::Xml(doc) => Resource::Xml(
-                    urdr_xml_serialize::write_events(&doc.events())
-                        .into_bytes()
-                        .into(),
-                ),
-                resources::Found::Binary(data) => Resource::Binary(data),
-            },
-        )
+        Ok(self.retrieve_versioned(database, path)?.0)
+    }
+
+    /// Like [`Session::retrieve`], with the version of what it returns,
+    /// for a later [`Session::store_document_if`].
+    pub fn retrieve_versioned(
+        &self,
+        database: &str,
+        path: &str,
+    ) -> Result<(Resource, Version), EngineError> {
+        let (found, version) = self.engine.resources.resource(&self.user, database, path)?;
+        let resource = match found {
+            resources::Found::Xml(doc) => Resource::Xml(
+                urdr_xml_serialize::write_events(&doc.events())
+                    .into_bytes()
+                    .into(),
+            ),
+            resources::Found::Binary(data) => Resource::Binary(data),
+        };
+        Ok((resource, version))
     }
 
     /// The databases this user can see, by name: those they may drop, or
@@ -493,7 +559,21 @@ impl Session {
     pub fn delete_document(&self, database: &str, path: &str) -> Result<(), EngineError> {
         self.engine
             .resources
-            .delete_document(&self.user, database, path)
+            .delete_document(&self.user, database, path, None)
+    }
+
+    /// Like [`Session::delete_document`], but with `expected` only if the
+    /// document is still at that version; `urdr:RES0004` otherwise,
+    /// also when it no longer exists.
+    pub fn delete_document_if(
+        &self,
+        database: &str,
+        path: &str,
+        expected: Option<&Version>,
+    ) -> Result<(), EngineError> {
+        self.engine
+            .resources
+            .delete_document(&self.user, database, path, expected)
     }
 
     /// Runs a query and returns its result items one at a time, each

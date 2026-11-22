@@ -143,6 +143,35 @@ test("large documents travel in pieces", async () => {
   }
 });
 
+test("saves only if nobody changed the document since it was read", async () => {
+  const path = "haller/edited.xml";
+  const first = await db.storeDocument("dict", path, "<e>1</e>");
+  const read = await db.retrieveDocumentTextVersioned("dict", path);
+  assert.equal(read.version, first);
+
+  // Someone else saves meanwhile: the stale save is refused.
+  const theirs = await db.storeDocument("dict", path, "<e>theirs</e>");
+  assert.notEqual(theirs, first);
+  await assert.rejects(
+    db.storeDocument("dict", path, "<e>mine</e>", { expectedVersion: read.version }),
+    (e: unknown) => e instanceof UrdrError && e.isVersionConflict,
+  );
+  assert.equal(await db.retrieveDocumentText("dict", path), "<e>theirs</e>");
+
+  // With the current version, the save goes through and gives a new one.
+  const mine = await db.storeDocument("dict", path, "<e>mine</e>", { expectedVersion: theirs });
+  assert.notEqual(mine, theirs);
+  const listed = (await db.listCollection("dict", "haller")).resources.find((r) => r.name === "edited.xml");
+  assert.equal(listed?.version, mine);
+
+  // Deletes check too.
+  await assert.rejects(
+    db.deleteDocument("dict", path, { expectedVersion: theirs }),
+    (e: unknown) => e instanceof UrdrError && e.code === "urdr:RES0004",
+  );
+  await db.deleteDocument("dict", path, { expectedVersion: mine });
+});
+
 test("manages users, roles and grants", async () => {
   await db.createDatabase("notes");
   await db.createUser("ada", "ada's long password");

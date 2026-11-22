@@ -51,17 +51,28 @@ curl --cacert $CA -H "Authorization: Bearer $TOKEN" https://localhost:7878/v1/da
 
 **Fetching.** An XML document comes back as `application/xml`, as stored in the sense of architecture invariant 21; a binary resource as `application/octet-stream`.
 
+**Saving only if unchanged** (decision `conditional-store`). Every document and binary resource has a version. `GET` answers with it as an `ETag` header, a token in double quotes such as `"1f40"`, and so does a successful `PUT`; listings give the same token, without quotes, as `version`. Send it back as `If-Match` on `PUT` or `DELETE` to change the document only if nobody stored, deleted or created it since you read it. If someone did, the answer is `412` with `urdr:RES0004` and nothing changes. This is how an editor avoids overwriting someone else's work:
+
+```sh
+curl -sD - https://localhost:7878/v1/databases/dict/documents/haller/1.xml -u admin   # ETag: "1f40"
+curl -X PUT -H 'Content-Type: application/xml' -H 'If-Match: "1f40"' --data-binary @1.xml \
+  https://localhost:7878/v1/databases/dict/documents/haller/1.xml -u admin            # 204, or 412
+```
+
+`If-Match: *` stores only if the document exists and `If-None-Match: *` only if it does not, both answering `412` otherwise. Weak tags (`W/"…"`), lists of tags and `If-None-Match` with a tag are refused with `400` rather than ignored, so a request is never taken as guarded when it is not. A `?mode=` that contradicts the header, such as `?mode=create` with `If-Match: *`, is refused with `400`. The mode is checked before the tag: `?mode=create` on an existing document still answers `409`.
+
 **Listings** answer in JSON, or in XML with `Accept: application/xml`:
 
 ```json
 {"path": "haller",
  "collections": ["haller/1750"],
  "resources": [{"name": "1.xml", "kind": "xml", "size": 120,
-                "created": "2026-11-19T23:40:49.123456Z", "changed": "2026-11-19T23:40:49.123456Z"}]}
+                "created": "2026-11-19T23:40:49.123456Z", "changed": "2026-11-19T23:40:49.123456Z",
+                "version": "1f40"}]}
 ```
 
 ```xml
-<collection path="haller"><collection path="haller/1750"/><resource name="1.xml" kind="xml" size="120" created="…" changed="…"/></collection>
+<collection path="haller"><collection path="haller/1750"/><resource name="1.xml" kind="xml" size="120" created="…" changed="…" version="1f40"/></collection>
 ```
 
 ## Queries
@@ -119,6 +130,7 @@ Errors answer with a status and a JSON body: `{"code": "urdr:RES0001", "message"
 | `406` | `urdr:HTTP0002`: neither JSON nor XML is acceptable |
 | `408` | `urdr:HTTP0008`: the request body stopped arriving |
 | `409` | `urdr:RES0002` |
+| `412` | `urdr:RES0004`: the document changed since the version in `If-Match` was read, or an `If-Match: *` or `If-None-Match: *` did not hold |
 | `413` | `urdr:HTTP0009`: the request body is larger than the server accepts |
 | `415` | `urdr:HTTP0004`: a query not sent as `application/json` |
 | `422` | `urdr:LIMT0001`, `urdr:LIMT0002`: the query hit a server limit |

@@ -31,6 +31,15 @@ export class UrdrError extends Error {
     this.name = "UrdrError";
     this.code = `${prefix}:${localName}`;
   }
+
+  /**
+   * True for `urdr:RES0004`: a store or delete given an expected version
+   * found the document changed, deleted or created since that version was
+   * read, and did nothing (decision `conditional-store`).
+   */
+  get isVersionConflict(): boolean {
+    return this.code === "urdr:RES0004";
+  }
 }
 
 /** The connection is closed or failed; pending requests end with this. */

@@ -344,6 +344,7 @@ pub(crate) fn resource_to_wire(r: &ResourceInfo) -> v1::ResourceEntry {
         size: r.size,
         created_unix_micros: r.created,
         changed_unix_micros: r.changed,
+        version: r.version.as_str().to_owned(),
     }
 }
 
@@ -409,6 +410,7 @@ mod tests {
             size: 1,
             created: 2,
             changed: 3,
+            version: urdr_engine::Version::new("4"),
         }
     }
 

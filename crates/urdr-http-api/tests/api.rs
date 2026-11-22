@@ -48,6 +48,7 @@ struct Answer {
     status: StatusCode,
     content_type: String,
     retry_after: Option<String>,
+    etag: Option<String>,
     body: Vec<u8>,
 }
 
@@ -107,6 +108,10 @@ async fn call_from(
         .headers()
         .get(header::RETRY_AFTER)
         .map(|v| v.to_str().unwrap().to_owned());
+    let etag = response
+        .headers()
+        .get(header::ETAG)
+        .map(|v| v.to_str().unwrap().to_owned());
     let body = response
         .into_body()
         .collect()
@@ -118,6 +123,7 @@ async fn call_from(
         status,
         content_type,
         retry_after,
+        etag,
         body,
     }
 }
@@ -420,6 +426,103 @@ async fn resources() {
     );
     assert_eq!(get("/v1/databases").await.json(), serde_json::json!([]));
     assert_eq!(get("/v1/nothing").await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn saves_only_if_unchanged() {
+    let s = setup();
+    let a = admin();
+    let doc = "/v1/databases/dict/documents/c/1.xml";
+    call(&s, "PUT", "/v1/databases/dict", &a, &[], vec![]).await;
+    call(
+        &s,
+        "PUT",
+        "/v1/databases/dict/collections/c",
+        &a,
+        &[],
+        vec![],
+    )
+    .await;
+    let ct = (header::CONTENT_TYPE.as_str(), "application/xml");
+    let put = async |headers: &[(&str, &str)], body: &[u8]| {
+        let mut all = vec![ct];
+        all.extend_from_slice(headers);
+        call(&s, "PUT", doc, &a, &all, body.to_vec()).await
+    };
+
+    // If-None-Match: * creates only.
+    let created = put(&[("if-none-match", "*")], b"<a>1</a>").await;
+    assert_eq!(created.status, StatusCode::NO_CONTENT);
+    let first = created.etag.unwrap();
+    assert!(first.starts_with('"') && first.ends_with('"'), "{first}");
+    let again = put(&[("if-none-match", "*")], b"<a>1</a>").await;
+    assert_eq!(again.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(again.json()["code"], "urdr:RES0004");
+
+    // GET gives the same ETag.
+    let got = call(&s, "GET", doc, &a, &[], vec![]).await;
+    assert_eq!(got.etag.as_deref(), Some(first.as_str()));
+
+    // Someone else saves; the save with the old tag is refused.
+    let theirs = put(&[], b"<a>theirs</a>").await.etag.unwrap();
+    assert_ne!(theirs, first);
+    let stale = put(&[("if-match", &first)], b"<a>mine</a>").await;
+    assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(stale.json()["code"], "urdr:RES0004");
+    let now = call(&s, "GET", doc, &a, &[], vec![]).await;
+    assert_eq!(now.text(), "<a>theirs</a>");
+
+    // With the current tag it goes through.
+    let mine = put(&[("if-match", &theirs)], b"<a>mine</a>").await;
+    assert_eq!(mine.status, StatusCode::NO_CONTENT);
+    let mine = mine.etag.unwrap();
+
+    // The listing shows the version inside the tag.
+    let listing = call(
+        &s,
+        "GET",
+        "/v1/databases/dict/collections/c",
+        &a,
+        &[],
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        format!(
+            "\"{}\"",
+            listing.json()["resources"][0]["version"].as_str().unwrap()
+        ),
+        mine
+    );
+
+    // Forms that cannot be honoured are refused, never ignored.
+    for bad in [
+        ("if-match", "W/\"1\""),
+        ("if-match", "\"1\", \"2\""),
+        ("if-match", "1"),
+        ("if-none-match", "\"1\""),
+    ] {
+        let r = put(&[bad], b"<a/>").await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad:?}");
+    }
+
+    // If-Match: * replaces only.
+    let missing = call(
+        &s,
+        "PUT",
+        "/v1/databases/dict/documents/c/2.xml",
+        &a,
+        &[ct, ("if-match", "*")],
+        b"<a/>".to_vec(),
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::PRECONDITION_FAILED);
+
+    // Deletes check the tag too.
+    let stale = call(&s, "DELETE", doc, &a, &[("if-match", &theirs)], vec![]).await;
+    assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED);
+    let gone = call(&s, "DELETE", doc, &a, &[("if-match", &mine)], vec![]).await;
+    assert_eq!(gone.status, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]

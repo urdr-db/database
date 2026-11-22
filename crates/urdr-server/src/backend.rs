@@ -9,7 +9,7 @@ use std::sync::Arc;
 use urdr_engine::{
     BackupInfo, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError, FullTextSpec,
     Grant, QueryRequest, ResourceInfo, ScramCredential, SerializedItem, StoreMode, UserInfo,
-    ValidationReport,
+    ValidationReport, Version,
 };
 
 /// Result items of a query, produced one at a time.
@@ -65,6 +65,8 @@ pub trait Backend: Send + Sync + 'static {
     fn drop_database(&self, user: &str, name: &str) -> Result<(), EngineError>;
     fn create_collection(&self, user: &str, database: &str, path: &str) -> Result<(), EngineError>;
     fn drop_collection(&self, user: &str, database: &str, path: &str) -> Result<(), EngineError>;
+    /// Stores a document; with `expected`, only if it is at that version
+    /// (decision `conditional-store`). Returns the new version.
     fn store_document(
         &self,
         user: &str,
@@ -72,7 +74,8 @@ pub trait Backend: Send + Sync + 'static {
         path: &str,
         mode: StoreMode,
         data: Vec<u8>,
-    ) -> Result<(), EngineError>;
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError>;
     /// Checks `data` against its schema as the document `path` would be
     /// stored, without storing it (decision `validate-request`).
     fn validate(
@@ -83,13 +86,21 @@ pub trait Backend: Send + Sync + 'static {
         data: &[u8],
         schema: &str,
     ) -> Result<ValidationReport, EngineError>;
+    /// A document with its version.
     fn retrieve_document(
         &self,
         user: &str,
         database: &str,
         path: &str,
-    ) -> Result<Arc<[u8]>, EngineError>;
-    fn delete_document(&self, user: &str, database: &str, path: &str) -> Result<(), EngineError>;
+    ) -> Result<(Arc<[u8]>, Version), EngineError>;
+    /// Deletes a document; with `expected`, only if it is at that version.
+    fn delete_document(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+        expected: Option<&Version>,
+    ) -> Result<(), EngineError>;
     /// Compacts a database (decision 77).
     fn compact_database(&self, user: &str, name: &str) -> Result<CompactReport, EngineError>;
     /// Declares a full-text index on a collection (FT-03).
@@ -236,9 +247,10 @@ impl Backend for Engine {
         path: &str,
         mode: StoreMode,
         data: Vec<u8>,
-    ) -> Result<(), EngineError> {
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError> {
         self.session(user)
-            .store_document(database, path, mode, data)
+            .store_document_if(database, path, mode, data, expected)
     }
 
     fn validate(
@@ -257,12 +269,20 @@ impl Backend for Engine {
         user: &str,
         database: &str,
         path: &str,
-    ) -> Result<Arc<[u8]>, EngineError> {
-        self.session(user).retrieve_document(database, path)
+    ) -> Result<(Arc<[u8]>, Version), EngineError> {
+        self.session(user)
+            .retrieve_document_versioned(database, path)
     }
 
-    fn delete_document(&self, user: &str, database: &str, path: &str) -> Result<(), EngineError> {
-        self.session(user).delete_document(database, path)
+    fn delete_document(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+        expected: Option<&Version>,
+    ) -> Result<(), EngineError> {
+        self.session(user)
+            .delete_document_if(database, path, expected)
     }
 
     fn compact_database(&self, user: &str, name: &str) -> Result<CompactReport, EngineError> {

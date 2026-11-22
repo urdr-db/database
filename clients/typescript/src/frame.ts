@@ -17,8 +17,17 @@ export const LENGTH_PREFIX_LEN = 4;
 export const DEFAULT_MAX_FRAME_SIZE = 16 * 1024 * 1024;
 /** Payload limit before the handshake has negotiated one: 64 KiB. */
 export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
-/** The highest protocol version this client implements. */
+/**
+ * The highest protocol version this client implements. Minor 1 added
+ * document versions (decision `conditional-store`) and `Validate`
+ * (decision `validate-request`).
+ */
 export const PROTOCOL_VERSION = { major: 1, minor: 1 } as const;
+/**
+ * The first minor version whose servers honour `expectedVersion`; an older
+ * server ignores it, so the client refuses to send it there.
+ */
+export const CONDITIONAL_STORE_MINOR = 1;
 /** The minor version of protocol 1 that added `Validate`; the client sends
  * it only from this version on. */
 export const VALIDATE_MINOR = 1;

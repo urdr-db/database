@@ -20,6 +20,7 @@ Urdr as a Rust library can use it.
 | Show a query's plan (`explain`) | `\explain` | no | yes | yes |
 | Create and drop databases and collections | yes | yes | yes | yes |
 | Store, fetch and delete documents | yes | yes | yes | yes |
+| Save or delete only if unchanged since read | yes | `If-Match` | yes | yes |
 | Store binary files (images, PDFs) | no | yes | yes | yes |
 | Import a folder tree | `urdr import`, `\import` | no | no | yes |
 | Users, roles and grants | yes | no | yes | yes |
@@ -48,7 +49,9 @@ filled as the tools catch up. The shell reference
   supported yet.
 - **XQuery Update** (`insert node`, `replace value of node`,
   `delete node`) is not supported yet: such a query is a syntax error.
-  To change a document, store it again.
+  To change a document, store it again, with the version you read so
+  that you never overwrite someone else's save (decision
+  `conditional-store`).
 - **XSLT** (`fn:transform`) is not supported yet: it answers
   `urdr:NIMP0001`.
 - **Schema validation** (XSD, RELAX NG, Schematron, DTD) is being built.

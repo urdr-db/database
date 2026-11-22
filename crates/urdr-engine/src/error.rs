@@ -33,6 +33,9 @@ impl ErrorCode {
     pub const RES0002: ErrorCode = urdr("RES0002");
     /// Invalid database, collection or document name.
     pub const RES0003: ErrorCode = urdr("RES0003");
+    /// The document is not at the version the request expected: it was
+    /// changed, deleted or created since that version was read.
+    pub const RES0004: ErrorCode = urdr("RES0004");
     /// Document is not well-formed XML or breaks a parser limit.
     pub const DOC0001: ErrorCode = urdr("DOC0001");
     /// The user lacks the permission for this operation.
