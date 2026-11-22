@@ -2864,6 +2864,7 @@ dependencies = [
  "rpassword",
  "rustyline",
  "serde_json",
+ "tempfile",
  "tokio",
  "urdr-client",
 ]

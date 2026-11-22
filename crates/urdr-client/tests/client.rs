@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use urdr_client::{
     Bulk, Client, ClientError, Compaction, ConnectOptions, Grant, Holder, ImportOptions, Privilege,
-    Query, v1,
+    Query, Transform, v1,
 };
 use urdr_engine::{AccessControl, Engine, ScramCredential};
 use urdr_server::{Limits, Server, Shared, tls};
@@ -717,4 +717,47 @@ async fn saves_only_if_unchanged() {
     db.delete_document_if("dict", "c/1.xml", Some(&mine))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn stylesheets_run_on_the_server() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    db.create_collection("dict", "c").await.unwrap();
+    db.store_document(
+        "dict",
+        "c/1.xml",
+        v1::StoreMode::Create,
+        b"<r><e>a</e><e>b</e></r>",
+    )
+    .await
+    .unwrap();
+    let sheet = br#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+        <xsl:param name="sep" select="','"/>
+        <xsl:output method="text"/>
+        <xsl:template match="/">
+          <xsl:value-of select="string-join(//e, $sep)"/>
+          <xsl:result-document href="count.txt" method="text"><xsl:value-of select="count(//e)"/></xsl:result-document>
+        </xsl:template>
+      </xsl:stylesheet>"#;
+    db.store_document("dict", "c/s.xsl", v1::StoreMode::Create, sheet)
+        .await
+        .unwrap();
+
+    let stored = Transform::stored("dict", "c/s.xsl")
+        .source("dict", "c/1.xml")
+        .param("sep", vec![v1::value_item::Kind::String("+".into())]);
+    let results = db.transform(&stored).await.unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].text(), "a+b");
+    assert_eq!(results[0].media_type, "text/plain");
+    assert_eq!(
+        (results[1].href.as_str(), results[1].text().as_str()),
+        ("count.txt", "2")
+    );
+
+    // A stylesheet sent with the request, over a sent source.
+    let sent = Transform::sent("dict", "c/draft.xsl", sheet).source_text(b"<r><e>x</e></r>");
+    assert_eq!(db.transform(&sent).await.unwrap()[0].text(), "x");
 }

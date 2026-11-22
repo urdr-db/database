@@ -31,6 +31,9 @@ you want the full detail, but you should not need to.
   - [Full-text search](full-text.md): how text becomes searchable words,
     and the options per index: units, inline elements, skipped elements,
     TEI `choice`, languages, Latin spelling rules and stop words.
+  - [Running XSLT stylesheets](xslt.md): turning stored XML into HTML,
+    text or other XML with a stored or sent stylesheet, and getting back
+    every file it writes.
 - Running a server
   - [Configuration reference](configuration.md): every server setting,
     flag, config-file key and environment variable, with defaults.

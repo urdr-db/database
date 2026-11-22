@@ -56,6 +56,8 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\get DB PATH [FILE]` | print a document, or save it to FILE |
 | `\delete DB PATH [VERSION]` | delete a document; with VERSION, only if it is still at that version |
 | `\import SOURCE DB COLLECTION` | import a file or a folder tree (see below) |
+| `\transform DB STYLESHEET [SOURCE] [NAME=VALUE ...]` | run the XSLT stylesheet stored at STYLESHEET over the document SOURCE of the same database and print the result; `NAME=VALUE` words set stylesheet parameters as strings. Result documents of `xsl:result-document` are listed, not printed. Uses `\timeout` (decision `transform-request`, guide page [Running XSLT stylesheets](guide/xslt.md)) |
+| `\transform-save FOLDER DB STYLESHEET [SOURCE] [NAME=VALUE ...]` | like `\transform`, and save each result document in FOLDER under its `href`, creating sub-folders; an `href` outside the folder (absolute, `..`, another scheme) is refused |
 | `\compact DB` | compact a database (see below) |
 | `\indexes DB [COLLECTION]` | list each collection you may read, or COLLECTION, with its value index (on, off, or deferred until `\reindex`) and its full-text indexes as they were declared: unit paths, then what differs from the defaults (decision `list-indexes`) |
 | `\reindex DB COLLECTION` | build the value indexes an import cut short left off; needs `manage` on the database (see below) |

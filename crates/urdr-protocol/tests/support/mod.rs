@@ -34,6 +34,8 @@ pub fn message_from_json(type_name: &str, json: &Value) -> Message {
         v1::FrameType::ResultChunk => Message::ResultChunk(de(json)),
         v1::FrameType::ResultEnd => Message::ResultEnd(de(json)),
         v1::FrameType::Cancel => Message::Cancel(de(json)),
+        v1::FrameType::Transform => Message::Transform(de(json)),
+        v1::FrameType::TransformOutput => Message::TransformOutput(de(json)),
         v1::FrameType::CreateDatabase => Message::CreateDatabase(de(json)),
         v1::FrameType::DropDatabase => Message::DropDatabase(de(json)),
         v1::FrameType::CreateCollection => Message::CreateCollection(de(json)),

@@ -151,7 +151,12 @@ fn imports_and_documents_resolve_in_the_database() {
              </xsl:template>
            </xsl:stylesheet>"#,
     );
-    let out = run(&engine, "admin", &request("xsl/main.xsl", Some("entries/e1.xml"))).unwrap();
+    let out = run(
+        &engine,
+        "admin",
+        &request("xsl/main.xsl", Some("entries/e1.xml")),
+    )
+    .unwrap();
     assert_eq!(text(&out).trim(), "noun/1");
 }
 
@@ -206,7 +211,12 @@ fn whitespace_stripping_applies_to_stored_sources() {
              <xsl:template match="/"><xsl:value-of select="count(entry/node())"/></xsl:template>
            </xsl:stylesheet>"#,
     );
-    let out = run(&engine, "admin", &request("xsl/count.xsl", Some("entries/e1.xml"))).unwrap();
+    let out = run(
+        &engine,
+        "admin",
+        &request("xsl/count.xsl", Some("entries/e1.xml")),
+    )
+    .unwrap();
     assert_eq!(text(&out), "2");
 }
 
@@ -236,7 +246,12 @@ fn errors_carry_xslt_codes() {
              <xsl:template match="/"><xsl:frobnicate/></xsl:template>
            </xsl:stylesheet>"#,
     );
-    let e = run(&engine, "admin", &request("xsl/bad.xsl", Some("entries/e1.xml"))).unwrap_err();
+    let e = run(
+        &engine,
+        "admin",
+        &request("xsl/bad.xsl", Some("entries/e1.xml")),
+    )
+    .unwrap_err();
     assert_eq!(e.code.to_string(), "err:XTSE0010", "{e}");
     assert!(e.message.contains("urdr:/dict/xsl/bad.xsl"), "{e}");
 

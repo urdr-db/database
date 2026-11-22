@@ -37,7 +37,11 @@ enum FrameType {
   FRAME_TYPE_RESULT_END = 18;     // server -> client
   FRAME_TYPE_CANCEL = 19;         // client -> server
 
-  // 20-31 reserved for Prepare, Cursor and other query messages.
+  // Running an XSLT stylesheet (protocol 1.1, request id chosen by the
+  // client).
+  FRAME_TYPE_TRANSFORM = 20;         // client -> server
+  FRAME_TYPE_TRANSFORM_OUTPUT = 21;  // server -> client
+  // 22-31 reserved for Prepare, Cursor and other query messages.
   // 32-47 reserved for transactions (Begin, Commit, Rollback).
 
   // Resources (request id chosen by the client).
@@ -343,6 +347,67 @@ message ResultEnd {
   uint64 item_count = 1;
   // Server-side execution time in microseconds.
   uint64 elapsed_micros = 2;
+}
+
+// Runs an XSLT stylesheet (protocol 1.1, decision `transform-request`).
+// The stylesheet is the stored document `stylesheet_path` of
+// `stylesheet_database`, or `stylesheet_text` as if it were stored there:
+// xsl:import, xsl:include and relative fn:doc URIs resolve against that
+// path, and "/database/path" names a document of any database. The source
+// document, the global context item and initial match selection, is the
+// stored document `source_path` of `source_database`, or `source_text`
+// read as if stored there; with neither, the stylesheet runs without one,
+// which needs an initial template. The whole request travels in one
+// frame.
+//
+// Needs `read` on the stylesheet, its modules and the source document.
+// The server answers with one or more TransformOutput frames, then
+// ResultEnd; or Error: an XSLT error with its W3C code (err:XTSE0010,
+// err:XTDE0050...), urdr:DOC0001 if a sent text is not well-formed,
+// urdr:RES0001 if a document is missing, urdr:PERM0001 without `read`, and
+// the time, memory and size limits of queries.
+message Transform {
+  string stylesheet_database = 1;
+  string stylesheet_path = 2;
+  // The stylesheet's text, when it is sent rather than stored.
+  bytes stylesheet_text = 3;
+  string source_database = 4;
+  string source_path = 5;
+  // The source document's text, when it is sent rather than stored.
+  bytes source_text = 6;
+  // Values of the stylesheet's top-level xsl:param elements.
+  repeated ExternalVariable parameters = 7;
+  // The named template to call, as "local" or "Q{uri}local"; empty calls
+  // xsl:initial-template if the stylesheet has one, and otherwise applies
+  // templates to the source document.
+  string initial_template = 8;
+  // The mode to apply templates in, as "local" or "Q{uri}local"; empty is
+  // the default mode. Not together with `initial_template`.
+  string initial_mode = 9;
+  // Server-side time limit in milliseconds; 0 means the server default.
+  uint32 timeout_ms = 10;
+}
+
+// One result of a Transform, or a piece of one. The principal result
+// comes first, with an empty `href`; then each xsl:result-document, in
+// the order the stylesheet made them. Nothing is stored: the client
+// decides what to do with them.
+message TransformOutput {
+  // The href of the xsl:result-document, as the stylesheet wrote it;
+  // empty for the principal result.
+  string href = 1;
+  // The output method: "xml", "html", "xhtml", "text", "json" or
+  // "adaptive".
+  string method = 2;
+  // The media type, from the output definition or the method's usual one.
+  string media_type = 3;
+  // The result serialized as its output definition says.
+  bytes data = 4;
+  // True if the next TransformOutput frame continues this result's data;
+  // only its first piece carries href, method, media type and encoding.
+  bool continued = 5;
+  // The character encoding of `data`, such as "UTF-8".
+  string encoding = 6;
 }
 
 // Asks the server to stop the request whose id is in this frame's header.

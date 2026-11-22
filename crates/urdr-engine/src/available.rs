@@ -354,8 +354,7 @@ impl Plan {
             HashMap::new()
         };
         for s in fulltext_scans(plan) {
-            let Some((db, over)) = source_over(s.source, out.default.as_ref(), values, base)
-            else {
+            let Some((db, over)) = source_over(s.source, out.default.as_ref(), values, base) else {
                 continue;
             };
             out.wanted(&db).searches.push(Search {
@@ -403,15 +402,12 @@ impl Plan {
                 Some((db, _)) => (db.clone(), Over::Context),
                 None => return,
             },
-            Some(source) => match source_over(
-                source,
-                self.default.as_ref(),
-                values,
-                self.base.as_deref(),
-            ) {
-                Some(found) => found,
-                None => return,
-            },
+            Some(source) => {
+                match source_over(source, self.default.as_ref(), values, self.base.as_deref()) {
+                    Some(found) => found,
+                    None => return,
+                }
+            }
         };
         self.wanted(&db).scans.push(Scan {
             id: scan.id,

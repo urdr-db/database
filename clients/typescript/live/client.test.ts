@@ -351,3 +351,35 @@ test("reads the server log", async () => {
   const newest = await db.readServerLog(0, 1);
   assert.deepEqual(newest.entries.map((e) => e.id), [lastId]);
 });
+
+test("runs a stylesheet and returns every result", async () => {
+  await db.createDatabase("xslt");
+  await db.createCollection("xslt", "c");
+  await db.storeDocument("xslt", "c/e.xml", "<entry><form>water</form></entry>");
+  await db.storeDocument(
+    "xslt",
+    "c/s.xsl",
+    `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+       <xsl:param name="title" select="'Entry'"/>
+       <xsl:output method="text"/>
+       <xsl:template match="/"><xsl:value-of select="$title"/>: <xsl:value-of select="entry/form"/>
+         <xsl:result-document href="form.txt" method="text"><xsl:value-of select="entry/form"/></xsl:result-document>
+       </xsl:template>
+     </xsl:stylesheet>`,
+  );
+  const results = await db.transform(
+    { database: "xslt", path: "c/s.xsl" },
+    { source: { database: "xslt", path: "c/e.xml" }, parameters: { title: "Headword" } },
+  );
+  assert.equal(results.length, 2);
+  assert.equal(results[0]!.href, "");
+  assert.equal(results[0]!.mediaType, "text/plain");
+  assert.equal(results[0]!.text().trim(), "Headword: water");
+  assert.equal(results[1]!.href, "form.txt");
+  assert.equal(results[1]!.text(), "water");
+
+  await assert.rejects(
+    db.transform({ database: "xslt", path: "c/missing.xsl" }, { source: { text: "<r/>" } }),
+    (e: unknown) => e instanceof UrdrError && e.code === "urdr:RES0001",
+  );
+});

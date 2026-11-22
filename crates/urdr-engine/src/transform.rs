@@ -86,6 +86,9 @@ pub struct OutputDocument {
     /// The media type of the result, from `media-type` or the method's
     /// usual one.
     pub media_type: String,
+    /// The character encoding of [`data`](Self::data), from `encoding`:
+    /// `UTF-8` unless the output definition names another.
+    pub encoding: String,
 }
 
 /// Runs `request` for `user`: see [`crate::Session::transform`].
@@ -241,6 +244,7 @@ fn output(href: String, data: Vec<u8>, params: &Params) -> OutputDocument {
             .media_type
             .clone()
             .unwrap_or_else(|| usual.to_owned()),
+        encoding: params.encoding.clone(),
     }
 }
 
@@ -303,11 +307,7 @@ fn read_stored(
 
 /// Builds the source tree, leaving out the whitespace the stylesheet
 /// strips.
-fn parse_source(
-    text: &[u8],
-    base: Option<&str>,
-    space: &SpaceRules,
-) -> Result<Item, EngineError> {
+fn parse_source(text: &[u8], base: Option<&str>, space: &SpaceRules) -> Result<Item, EngineError> {
     let tree = urdr_xslt::parse_source(
         text,
         ParseOptions {
@@ -386,9 +386,7 @@ fn xslt_error(e: XsltError) -> EngineError {
 const MAX_CODES: usize = 1024;
 
 /// Codes the evaluator raises in Urdr's own namespace.
-const URDR_CODES: &[&str] = &[
-    "TIME0001", "CANC0001", "LIMT0001", "LIMT0002", "NIMP0001",
-];
+const URDR_CODES: &[&str] = &["TIME0001", "CANC0001", "LIMT0001", "LIMT0002", "NIMP0001"];
 
 /// Error codes as `'static` strings, as [`ErrorCode`] holds them. XSLT
 /// error codes are a small fixed set, so each is kept once. `fn:error`

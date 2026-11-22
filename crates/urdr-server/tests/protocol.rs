@@ -14,7 +14,8 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_engine::{
     BackupInfo, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError, FullTextSpec,
-    Grant, ItemKind, QueryRequest, ResourceInfo, SerializedItem, StoreMode, UserInfo, Version,
+    Grant, ItemKind, QueryRequest, ResourceInfo, SerializedItem, StoreMode, TransformOutput,
+    TransformRequest, UserInfo, Version,
 };
 use urdr_protocol::v1;
 use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, Message};
@@ -148,6 +149,14 @@ impl Backend for TestBackend {
     }
     fn explain(&self, u: &str, r: &QueryRequest) -> Result<String, EngineError> {
         self.0.explain(u, r)
+    }
+    fn transform(
+        &self,
+        u: &str,
+        r: &TransformRequest,
+        cancel: &CancelToken,
+    ) -> Result<TransformOutput, EngineError> {
+        self.0.transform(u, r, cancel)
     }
     fn list_roles(&self, u: &str) -> Result<Vec<(String, Vec<Grant>)>, EngineError> {
         self.0.list_roles(u)
@@ -1730,4 +1739,160 @@ async fn stores_and_deletes_check_the_expected_version() {
         path: "a".into(),
     });
     assert_eq!(version(c.request(8, m).await), "");
+}
+
+/// Stores `text` at `path` of database `dict`, which must exist.
+async fn store(c: &mut Client, rid: u32, path: &str, text: &str) {
+    let done = c
+        .request(
+            rid,
+            Message::StoreDocument(v1::StoreDocument {
+                database: "dict".into(),
+                path: path.into(),
+                data: text.as_bytes().to_vec(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    assert!(matches!(done, Message::ResourceDone(_)), "{done:?}");
+}
+
+/// Sends a Transform and collects its outputs, joining pieces; returns
+/// them with the final frame.
+async fn transform(
+    c: &mut Client,
+    rid: u32,
+    m: v1::Transform,
+) -> (Vec<v1::TransformOutput>, Message) {
+    c.send(rid, Message::Transform(m)).await;
+    let mut outputs: Vec<v1::TransformOutput> = Vec::new();
+    let mut open = false;
+    loop {
+        let frame = c.recv().await.unwrap();
+        assert_eq!(frame.request_id, rid);
+        match frame.message {
+            Message::TransformOutput(o) => {
+                if open {
+                    let last = outputs.last_mut().unwrap();
+                    assert!(o.href.is_empty() && o.method.is_empty(), "{o:?}");
+                    last.data.extend(o.data);
+                    last.continued = o.continued;
+                } else {
+                    outputs.push(o);
+                }
+                open = outputs.last().unwrap().continued;
+            }
+            other => {
+                assert!(!open, "the last output was not finished");
+                return (outputs, other);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn transform_runs_a_stored_stylesheet_and_returns_every_result() {
+    let server = start().await;
+    let mut c = Client::ready(&server, 0).await;
+    let done = c
+        .request(
+            1,
+            Message::CreateDatabase(v1::CreateDatabase {
+                name: "dict".into(),
+            }),
+        )
+        .await;
+    assert!(matches!(done, Message::ResourceDone(_)), "{done:?}");
+    for (rid, coll) in [(2, "entries"), (3, "xsl")] {
+        let done = c
+            .request(
+                rid,
+                Message::CreateCollection(v1::CreateCollection {
+                    database: "dict".into(),
+                    path: coll.into(),
+                }),
+            )
+            .await;
+        assert!(matches!(done, Message::ResourceDone(_)), "{done:?}");
+    }
+    store(
+        &mut c,
+        4,
+        "entries/water.xml",
+        "<entry><form>water</form></entry>",
+    )
+    .await;
+    store(
+        &mut c,
+        5,
+        "xsl/entry.xsl",
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:param name="n" select="1"/>
+             <xsl:output method="text"/>
+             <xsl:template match="/">
+               <xsl:value-of select="string-join(for $i in 1 to $n return string(entry/form))"/>
+               <xsl:result-document href="page.html" method="html">
+                 <p><xsl:value-of select="entry/form"/></p>
+               </xsl:result-document>
+             </xsl:template>
+           </xsl:stylesheet>"#,
+    )
+    .await;
+
+    // 20,000 repetitions make a 100 KB principal result, sent in pieces
+    // of the server's 64 KiB chunk size.
+    let (outputs, end) = transform(
+        &mut c,
+        6,
+        v1::Transform {
+            stylesheet_database: "dict".into(),
+            stylesheet_path: "xsl/entry.xsl".into(),
+            source_database: "dict".into(),
+            source_path: "entries/water.xml".into(),
+            parameters: vec![v1::ExternalVariable {
+                local_name: "n".into(),
+                value: Some(v1::Value {
+                    items: vec![v1::ValueItem {
+                        kind: Some(v1::value_item::Kind::Integer(20_000)),
+                    }],
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await;
+    let Message::ResultEnd(end) = end else {
+        panic!("expected ResultEnd, got {end:?}");
+    };
+    assert_eq!(end.item_count, 2);
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(outputs[0].href, "");
+    assert_eq!(outputs[0].method, "text");
+    assert_eq!(outputs[0].media_type, "text/plain");
+    assert_eq!(outputs[0].data, "water".repeat(20_000).into_bytes());
+    assert_eq!(outputs[1].href, "page.html");
+    assert_eq!(outputs[1].method, "html");
+    assert_eq!(
+        String::from_utf8_lossy(&outputs[1].data).trim(),
+        "<p>water</p>"
+    );
+
+    // A stylesheet sent with the request, and an XSLT error.
+    let (_, end) = transform(
+        &mut c,
+        7,
+        v1::Transform {
+            stylesheet_database: "dict".into(),
+            stylesheet_path: "xsl/draft.xsl".into(),
+            stylesheet_text:
+                br#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                <xsl:param name="p" required="yes"/></xsl:stylesheet>"#
+                    .to_vec(),
+            source_text: b"<r/>".to_vec(),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(error_code(&end), "err:XTDE0050");
 }

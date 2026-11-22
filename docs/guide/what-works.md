@@ -18,6 +18,7 @@ Urdr as a Rust library can use it.
 | Results as XML, JSON, text, HTML | yes | XML or JSON | yes | yes |
 | External variables (safe user input) | no | yes | yes | yes |
 | Show a query's plan (`explain`) | `\explain` | no | yes | yes |
+| Run an XSLT stylesheet ([guide](xslt.md)) | `\transform` | `/v1/transform` | yes | yes |
 | Create and drop databases and collections | yes | yes | yes | yes |
 | Store, fetch and delete documents | yes | yes | yes | yes |
 | Save or delete only if unchanged since read | yes | `If-Match` | yes | yes |
@@ -60,7 +61,10 @@ filled as the tools catch up. The shell reference
   To change a document, store it again, with the version you read so
   that you never overwrite someone else's save (decision
   `conditional-store`).
-- **XSLT** (`fn:transform`) is not supported yet: it answers
+- **XSLT 3.0** stylesheets run on the server from every tool, over a
+  stored or sent document, and every `xsl:result-document` comes back
+  with the result ([Running XSLT stylesheets](xslt.md)). Calling
+  `fn:transform` inside a query is not supported yet: it answers
   `urdr:NIMP0001`.
 - **Schema validation** (XSD, RELAX NG, Schematron, DTD) is being built.
   Parts of it work in the Rust API (see

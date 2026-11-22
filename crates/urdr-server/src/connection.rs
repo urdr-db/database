@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 use urdr_engine::{
-    CancelToken, EngineError, ErrorCode, FullTextSpec, QueryRequest, StoreMode, Version,
+    CancelToken, DocumentRef, EngineError, ErrorCode, FullTextSpec, QueryRequest, StoreMode,
+    TransformRequest, Value, Version,
 };
 use urdr_protocol::v1::{self, FrameType};
 use urdr_protocol::{
@@ -670,6 +671,7 @@ async fn dispatch<B: Backend>(
     let started = Instant::now();
     match frame.message {
         Message::Execute(exec) => spawn_query(rid, exec, cancel_token, ctx),
+        Message::Transform(m) => spawn_transform(rid, m, cancel_token, ctx),
         Message::CreateDatabase(m) => {
             spawn_resource(rid, started, ctx, move |b, u| b.create_database(u, &m.name));
         }
@@ -801,6 +803,7 @@ fn is_request(ty: FrameType) -> bool {
     matches!(
         ty,
         FrameType::Execute
+            | FrameType::Transform
             | FrameType::CreateDatabase
             | FrameType::DropDatabase
             | FrameType::CreateCollection
@@ -1139,7 +1142,7 @@ impl<B> RequestContext<B> {
 }
 
 fn query_request(exec: v1::Execute) -> Result<QueryRequest, EngineError> {
-    use urdr_engine::{OutputMethod, QueryLanguage, Value};
+    use urdr_engine::{OutputMethod, QueryLanguage};
     let language = match exec.language() {
         v1::QueryLanguage::Unspecified | v1::QueryLanguage::Xquery => QueryLanguage::XQuery,
         v1::QueryLanguage::Xpath => QueryLanguage::XPath,
@@ -1162,8 +1165,33 @@ fn query_request(exec: v1::Execute) -> Result<QueryRequest, EngineError> {
         v1::OutputMethod::Html => Some(OutputMethod::Html),
         v1::OutputMethod::Xhtml => Some(OutputMethod::Xhtml),
     };
-    let variables = exec
-        .variables
+    let variables = variables(exec.variables);
+    Ok(QueryRequest {
+        query: exec.query,
+        language,
+        language_version: exec.language_version,
+        variables,
+        output_method,
+        output_parameters: output
+            .parameters
+            .into_iter()
+            .map(|p| (p.name, p.value))
+            .collect(),
+        timeout_ms: exec.timeout_ms,
+        context: (!exec.context_database.is_empty() || !exec.context_path.is_empty()).then_some({
+            urdr_engine::DocumentRef {
+                database: exec.context_database,
+                path: exec.context_path,
+            }
+        }),
+        // The protocol has no field for it yet: the server's setting holds.
+        implicit_timezone: None,
+    })
+}
+
+/// External variables or stylesheet parameters, as the engine takes them.
+fn variables(variables: Vec<v1::ExternalVariable>) -> Vec<(String, String, Vec<Value>)> {
+    variables
         .into_iter()
         .map(|v| {
             let items = v
@@ -1189,28 +1217,92 @@ fn query_request(exec: v1::Execute) -> Result<QueryRequest, EngineError> {
                 .collect();
             (v.namespace_uri, v.local_name, items)
         })
-        .collect();
-    Ok(QueryRequest {
-        query: exec.query,
-        language,
-        language_version: exec.language_version,
-        variables,
-        output_method,
-        output_parameters: output
-            .parameters
-            .into_iter()
-            .map(|p| (p.name, p.value))
-            .collect(),
-        timeout_ms: exec.timeout_ms,
-        context: (!exec.context_database.is_empty() || !exec.context_path.is_empty()).then_some({
-            urdr_engine::DocumentRef {
-                database: exec.context_database,
-                path: exec.context_path,
+        .collect()
+}
+
+/// A `Transform` as the engine takes it (decision `transform-request`).
+fn transform_request(m: v1::Transform) -> TransformRequest {
+    let doc = |database: String, path: String| {
+        (!database.is_empty() || !path.is_empty()).then_some(DocumentRef { database, path })
+    };
+    let text = |t: Vec<u8>| (!t.is_empty()).then_some(t);
+    let name = |n: String| (!n.is_empty()).then_some(n);
+    TransformRequest {
+        stylesheet: DocumentRef {
+            database: m.stylesheet_database,
+            path: m.stylesheet_path,
+        },
+        stylesheet_text: text(m.stylesheet_text),
+        source: doc(m.source_database, m.source_path),
+        source_text: text(m.source_text),
+        parameters: variables(m.parameters),
+        initial_template: name(m.initial_template),
+        initial_mode: name(m.initial_mode),
+        timeout_ms: m.timeout_ms,
+    }
+}
+
+/// Runs a stylesheet on a blocking thread and answers with its results as
+/// `TransformOutput` frames, then `ResultEnd`.
+fn spawn_transform<B: Backend>(
+    rid: u32,
+    m: v1::Transform,
+    cancel: CancelToken,
+    ctx: &RequestContext<B>,
+) {
+    let backend = Arc::clone(&ctx.backend);
+    let user = Arc::clone(&ctx.user);
+    let piece_size = ctx.piece_size();
+    let out = ctx.out.clone();
+    let ctx = ctx.detach();
+    tokio::spawn(async move {
+        let started = Instant::now();
+        let result = tokio::task::spawn_blocking(move || {
+            let output = backend.transform(&user, &transform_request(m), &cancel)?;
+            let outputs = std::iter::once(output.principal).chain(output.result_documents);
+            let mut count = 0u64;
+            for doc in outputs {
+                count += 1;
+                let mut pieces = doc.data.chunks(piece_size).peekable();
+                let mut first = Some((doc.href, doc.method, doc.media_type, doc.encoding));
+                loop {
+                    if cancel.is_cancelled() {
+                        return Err(cancelled());
+                    }
+                    let piece = pieces.next().unwrap_or_default();
+                    let (href, method, media_type, encoding) = first.take().unwrap_or_default();
+                    let message = Message::TransformOutput(v1::TransformOutput {
+                        href,
+                        method: method.to_owned(),
+                        media_type,
+                        encoding,
+                        data: piece.to_vec(),
+                        continued: pieces.peek().is_some(),
+                    });
+                    if !out.blocking_send(rid, message) {
+                        return Ok(None);
+                    }
+                    if pieces.peek().is_none() {
+                        break;
+                    }
+                }
             }
-        }),
-        // The protocol has no field for it yet: the server's setting holds.
-        implicit_timezone: None,
-    })
+            Ok(Some(count))
+        })
+        .await
+        .unwrap_or_else(|_| Err(internal()));
+        lock(&ctx.requests).remove(&rid);
+        let message = match result {
+            Ok(Some(item_count)) => Message::ResultEnd(v1::ResultEnd {
+                item_count,
+                elapsed_micros: micros(started),
+            }),
+            // The connection is gone.
+            Ok(None) => return,
+            Err(e) => Message::Error(query_error(&e, None)),
+        };
+        ctx.out.send(rid, message).await;
+    });
 }
 
 fn item_kind(kind: urdr_engine::ItemKind) -> v1::ItemKind {

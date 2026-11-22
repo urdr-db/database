@@ -43,6 +43,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_protocol::{
     CONDITIONAL_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message,
+    TRANSFORM_MINOR,
 };
 use urdr_security::scram::{
     ChannelBinding, DEFAULT_ITERATIONS, ScramClient, ScramCredential, TLS_EXPORTER_LABEL,
@@ -178,6 +179,110 @@ impl Query {
             }),
         });
         self
+    }
+}
+
+/// A stylesheet run (decision `transform-request`). Build with
+/// [`Transform::stored`] or [`Transform::sent`] and set the source.
+#[derive(Clone, Debug, Default)]
+pub struct Transform {
+    /// The protocol message; every field of `Transform` is available.
+    pub message: v1::Transform,
+}
+
+impl Transform {
+    /// Runs the stylesheet stored at `path` of `database`.
+    pub fn stored(database: &str, path: &str) -> Self {
+        Self {
+            message: v1::Transform {
+                stylesheet_database: database.into(),
+                stylesheet_path: path.into(),
+                ..v1::Transform::default()
+            },
+        }
+    }
+
+    /// Runs the stylesheet `text`, as if stored at `path` of `database`:
+    /// its imports resolve against that path.
+    pub fn sent(database: &str, path: &str, text: &[u8]) -> Self {
+        let mut t = Self::stored(database, path);
+        t.message.stylesheet_text = text.to_vec();
+        t
+    }
+
+    /// Runs over the stored document `path` of `database`.
+    #[must_use]
+    pub fn source(mut self, database: &str, path: &str) -> Self {
+        self.message.source_database = database.into();
+        self.message.source_path = path.into();
+        self
+    }
+
+    /// Runs over the document `text`, sent with the request.
+    #[must_use]
+    pub fn source_text(mut self, text: &[u8]) -> Self {
+        self.message.source_text = text.to_vec();
+        self
+    }
+
+    /// Sets a stylesheet parameter with no namespace.
+    #[must_use]
+    pub fn param(mut self, name: &str, items: Vec<v1::value_item::Kind>) -> Self {
+        self.message.parameters.push(v1::ExternalVariable {
+            namespace_uri: String::new(),
+            local_name: name.into(),
+            value: Some(v1::Value {
+                items: items
+                    .into_iter()
+                    .map(|k| v1::ValueItem { kind: Some(k) })
+                    .collect(),
+            }),
+        });
+        self
+    }
+
+    /// Calls the named template `name` (`local` or `Q{uri}local`).
+    #[must_use]
+    pub fn initial_template(mut self, name: &str) -> Self {
+        self.message.initial_template = name.into();
+        self
+    }
+
+    /// Applies templates in mode `name` (`local` or `Q{uri}local`).
+    #[must_use]
+    pub fn initial_mode(mut self, name: &str) -> Self {
+        self.message.initial_mode = name.into();
+        self
+    }
+
+    /// Stops the transformation on the server after `ms` milliseconds.
+    #[must_use]
+    pub fn timeout_ms(mut self, ms: u32) -> Self {
+        self.message.timeout_ms = ms;
+        self
+    }
+}
+
+/// One result of a transformation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TransformResult {
+    /// The `href` of its `xsl:result-document`; empty for the principal
+    /// result.
+    pub href: String,
+    /// The output method, such as `html`.
+    pub method: String,
+    /// The media type, such as `text/html`.
+    pub media_type: String,
+    /// The character encoding of `data`, such as `UTF-8`.
+    pub encoding: String,
+    /// The serialized result.
+    pub data: Vec<u8>,
+}
+
+impl TransformResult {
+    /// The result as text (lossy for bytes that are not UTF-8).
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.data).into_owned()
     }
 }
 
@@ -497,6 +602,46 @@ impl Client {
             items,
             elapsed_micros,
         })
+    }
+
+    /// Runs an XSLT stylesheet and collects its results: the principal
+    /// result first, then each `xsl:result-document` (decision
+    /// `transform-request`). Nothing is stored.
+    pub async fn transform(
+        &mut self,
+        transform: &Transform,
+    ) -> Result<Vec<TransformResult>, ClientError> {
+        // Transform came with protocol 1.1; an older server would end the
+        // connection over a frame type it does not know.
+        let negotiated = self.welcome.version.unwrap_or_default();
+        if negotiated.major == 1 && negotiated.minor < TRANSFORM_MINOR {
+            return Err(ClientError::Config(format!(
+                "the server speaks protocol {}.{}, which cannot run stylesheets; \
+                 it needs 1.{TRANSFORM_MINOR}",
+                negotiated.major, negotiated.minor
+            )));
+        }
+        let mut results: Vec<TransformResult> = Vec::new();
+        let mut open = false;
+        self.request(Message::Transform(transform.message.clone()), |m| {
+            let Message::TransformOutput(o) = m else {
+                return Err(unexpected("TransformOutput", &m));
+            };
+            match results.last_mut() {
+                Some(last) if open => last.data.extend_from_slice(&o.data),
+                _ => results.push(TransformResult {
+                    href: o.href,
+                    method: o.method,
+                    media_type: o.media_type,
+                    encoding: o.encoding,
+                    data: o.data,
+                }),
+            }
+            open = o.continued;
+            Ok(())
+        })
+        .await?;
+        Ok(results)
     }
 
     /// Creates a database.

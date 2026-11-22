@@ -44,6 +44,7 @@ curl --cacert $CA -H "Authorization: Bearer $TOKEN" https://localhost:7878/v1/da
 | `PUT /v1/databases/{database}/documents/{path}` | Store one | `204` |
 | `DELETE /v1/databases/{database}/documents/{path}` | Delete one | `204` |
 | `POST /v1/query` | Run a query | `200` |
+| `POST /v1/transform` | Run an XSLT stylesheet | `200` |
 
 `{path}` may contain `/`: `haller/1750` is a collection, `haller/1750/12.xml` a document in it.
 
@@ -117,6 +118,28 @@ The answer depends on `Accept`:
 
 The whole result is computed before the answer starts, under the server's memory and result-size limits (`docs/server.md`, "Limits").
 
+## Stylesheets
+
+`POST /v1/transform` runs an XSLT stylesheet (decision `transform-request`; guide page [Running XSLT stylesheets](guide/xslt.md)). Like a query, it takes a JSON body sent with `Content-Type: application/json`:
+
+```json
+{"stylesheet": {"database": "dict", "path": "xsl/entry.xsl"},
+ "source": {"database": "dict", "path": "entries/water.xml"},
+ "parameters": {"title": "Headword"},
+ "timeout_ms": 5000}
+```
+
+Only `stylesheet`, with `database` and `path`, is required. Either object may add `"text"`: the document's text, sent instead of stored and read as if stored at its path, so the stylesheet's imports and includes resolve as they would for the stored one. A source may also be only `{"text": "…"}`. Without a source the stylesheet needs an initial template: `initial_template` names one (`main` or `Q{uri}main`), and `initial_mode` picks the mode templates are applied in. `parameters` sets the stylesheet's top-level `xsl:param`s, written as query variables are. Imports, includes and relative `doc()` URIs resolve against the stylesheet's path; `/database/path` names a document of any database. Running needs `read` on the stylesheet, its modules and the source.
+
+The answer is the principal result as the stylesheet's output definition writes it, with its media type: `text/html; charset=utf-8` for the `html` method, `application/xml` for `xml`, `text/plain` for `text`. Nothing is stored. A stylesheet that writes more results with `xsl:result-document` gets the header `Urdr-Result-Documents` with their number. `?results=all` answers with every result in JSON instead, the principal one first with an empty `href`:
+
+```json
+{"results": [{"href": "", "method": "html", "media_type": "text/html", "encoding": "UTF-8", "data": "<section>…</section>"},
+             {"href": "entries/water.html", "method": "html", "media_type": "text/html", "encoding": "UTF-8", "data": "<p>water</p>"}]}
+```
+
+`data` is the result as text; a stylesheet whose output names an encoding other than UTF-8 should be run without `results=all`. XSLT errors answer `400` with their W3C code (`err:XTSE0010`) and the place in the stylesheet in the message; the other errors are those of queries.
+
 ## Errors
 
 Errors answer with a status and a JSON body: `{"code": "urdr:RES0001", "message": "…"}`.
@@ -132,7 +155,7 @@ Errors answer with a status and a JSON body: `{"code": "urdr:RES0001", "message"
 | `409` | `urdr:RES0002` |
 | `412` | `urdr:RES0004`: the document changed since the version in `If-Match` was read, or an `If-Match: *` or `If-None-Match: *` did not hold |
 | `413` | `urdr:HTTP0009`: the request body is larger than the server accepts |
-| `415` | `urdr:HTTP0004`: a query not sent as `application/json` |
+| `415` | `urdr:HTTP0004`: a query or transformation not sent as `application/json` |
 | `422` | `urdr:LIMT0001`, `urdr:LIMT0002`: the query hit a server limit |
 | `429` | `urdr:HTTP0006` (too many failed logins from this address), `urdr:HTTP0007` (too many logins at once), with `Retry-After` |
 | `500` | `urdr:STOR0001` |

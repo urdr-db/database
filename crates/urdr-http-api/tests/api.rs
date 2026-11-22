@@ -675,3 +675,135 @@ async fn queries_may_set_their_timezone() {
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.json()["code"], "urdr:HTTP0001");
 }
+
+#[tokio::test]
+async fn stylesheets_run_over_stored_documents() {
+    let s = setup();
+    let a = admin();
+    let session = s.engine.session("admin");
+    session.create_database("dict").unwrap();
+    session.create_collection("dict", "e").unwrap();
+    session
+        .store_document(
+            "dict",
+            "e/1.xml",
+            urdr_engine::StoreMode::Create,
+            b"<entry><form>water</form></entry>".to_vec(),
+        )
+        .unwrap();
+    session
+        .store_document(
+            "dict",
+            "e/html.xsl",
+            urdr_engine::StoreMode::Create,
+            br#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                 <xsl:param name="title" select="'Entry'"/>
+                 <xsl:output method="html" indent="no"/>
+                 <xsl:template match="/"><h1><xsl:value-of select="$title"/>: <xsl:value-of select="entry/form"/></h1>
+                   <xsl:result-document href="form.txt" method="text"><xsl:value-of select="entry/form"/></xsl:result-document>
+                 </xsl:template>
+               </xsl:stylesheet>"#
+                .to_vec(),
+        )
+        .unwrap();
+    let body = serde_json::json!({
+        "stylesheet": {"database": "dict", "path": "e/html.xsl"},
+        "source": {"database": "dict", "path": "e/1.xml"},
+        "parameters": {"title": "Headword"},
+    });
+    let json = [("content-type", "application/json")];
+
+    // The principal result as it is, with its media type.
+    let r = call(
+        &s,
+        "POST",
+        "/v1/transform",
+        &a,
+        &json,
+        body.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.content_type, "text/html; charset=utf-8");
+    assert!(
+        r.text().contains("<h1>Headword: water</h1>"),
+        "{}",
+        r.text()
+    );
+
+    // Every result.
+    let r = call(
+        &s,
+        "POST",
+        "/v1/transform?results=all",
+        &a,
+        &json,
+        body.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let results = r.json()["results"].as_array().unwrap().clone();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["href"], "");
+    assert_eq!(results[1]["href"], "form.txt");
+    assert_eq!(results[1]["method"], "text");
+    assert_eq!(results[1]["data"], "water");
+
+    // A sent stylesheet over a sent source; errors as for queries.
+    let r = call(
+        &s,
+        "POST",
+        "/v1/transform",
+        &a,
+        &json,
+        serde_json::json!({
+            "stylesheet": {"database": "dict", "path": "e/draft.xsl", "text":
+                "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output method='text'/><xsl:template match='/'><xsl:value-of select='count(//x)'/></xsl:template></xsl:stylesheet>"},
+            "source": {"text": "<r><x/><x/></r>"},
+        })
+        .to_string()
+        .into_bytes(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.content_type, "text/plain; charset=utf-8");
+    assert_eq!(r.text(), "2");
+
+    let r = call(
+        &s,
+        "POST",
+        "/v1/transform",
+        &a,
+        &json,
+        serde_json::json!({"stylesheet": {"database": "dict", "path": "e/missing.xsl"}})
+            .to_string()
+            .into_bytes(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text());
+    assert_eq!(r.json()["code"], "urdr:RES0001");
+
+    // Not JSON: refused, as for queries.
+    let r = call(
+        &s,
+        "POST",
+        "/v1/transform",
+        &a,
+        &[("content-type", "text/plain")],
+        body.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // A reader without grants may not read the stylesheet.
+    let r = call(
+        &s,
+        "POST",
+        "/v1/transform",
+        &basic("reader", PASSWORD),
+        &json,
+        body.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+}

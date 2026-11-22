@@ -1,0 +1,4 @@
+- `urdr-engine`: run XSLT stylesheets on the server with `Session::transform`: a stored or sent stylesheet over a stored or sent document, with imports and `fn:doc` resolved in the database and every `xsl:result-document` returned (X-03, decision `transform-request`).
+- `urdr-protocol`: `Transform` and `TransformOutput` in protocol 1.1; `urdr-server` answers them, and `urdr-client` and `@urdr/client` gain `transform`.
+- `urdr-http-api`: `POST /v1/transform` answers with the principal result and its media type, or every result with `?results=all`.
+- `urdr-shell`: `\transform` and `\transform-save`.

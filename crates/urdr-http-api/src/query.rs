@@ -151,7 +151,7 @@ fn output_parameters(format: Format, options: &Options) -> Result<Vec<(String, S
 }
 
 /// `name` or `Q{uri}local` as namespace URI and local name.
-fn split_name(name: &str) -> Result<(String, String), ApiError> {
+pub(crate) fn split_name(name: &str) -> Result<(String, String), ApiError> {
     let (namespace, local) = match name.strip_prefix("Q{") {
         Some(rest) => rest
             .split_once('}')
@@ -169,7 +169,7 @@ fn split_name(name: &str) -> Result<(String, String), ApiError> {
 /// A variable's JSON value as a sequence: an array is a sequence of its
 /// members; `{"type": "xs:date", "value": "…"}` is a typed atomic value;
 /// `{"xml": "…"}` a document and `{"json": "…"}` parsed JSON.
-fn values(name: &str, value: JsonValue) -> Result<Vec<Value>, ApiError> {
+pub(crate) fn values(name: &str, value: JsonValue) -> Result<Vec<Value>, ApiError> {
     match value {
         JsonValue::Array(members) => members
             .into_iter()
@@ -298,7 +298,7 @@ fn strip_declaration(text: &str) -> &str {
 
 /// Whether `Content-Type` is `application/json`, with or without
 /// parameters.
-fn is_json(headers: &HeaderMap) -> bool {
+pub(crate) fn is_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())

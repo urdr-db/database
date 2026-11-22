@@ -1071,6 +1071,44 @@
         "lastId": "43"
       },
       "frame": "000000d95a000000001b0a62082a1080bcd9f29e341a10396632633461316237653364356336302206656469746f722a093139322e302e322e3730103a076c6962726172794211626f6f6b732f636174616c6f672e786d6c520d636f756e74282f2f626f6f6b29600168a60e70010a6b082b10fabdd9f29e34220567756573742a093139322e302e322e3930034a0d534352414d2d5348412d32353660026880287a380a0f75726e3a757264723a6572726f72731204757264721a084155544830303031221561757468656e7469636174696f6e206661696c6564102b"
+    },
+    {
+      "name": "transform",
+      "requestId": 28,
+      "type": "FRAME_TYPE_TRANSFORM",
+      "message": {
+        "stylesheetDatabase": "dict",
+        "stylesheetPath": "xsl/entry.xsl",
+        "sourceDatabase": "dict",
+        "sourcePath": "entries/water.xml",
+        "parameters": [
+          {
+            "localName": "title",
+            "value": {
+              "items": [
+                {
+                  "string": "Headword"
+                }
+              ]
+            }
+          }
+        ],
+        "timeoutMs": 5000
+      },
+      "frame": "0000004e14000000001c0a0464696374120d78736c2f656e7472792e78736c2204646963742a11656e74726965732f77617465722e786d6c3a1512057469746c651a0c0a0a0a0848656164776f7264508827"
+    },
+    {
+      "name": "transform-output",
+      "requestId": 28,
+      "type": "FRAME_TYPE_TRANSFORM_OUTPUT",
+      "message": {
+        "href": "entries/water.html",
+        "method": "html",
+        "mediaType": "text/html",
+        "data": "PHA+d2F0ZXI8L3A+",
+        "encoding": "UTF-8"
+      },
+      "frame": "0000004015000000001c0a12656e74726965732f77617465722e68746d6c120468746d6c1a09746578742f68746d6c220c3c703e77617465723c2f703e32055554462d38"
     }
   ]
 }

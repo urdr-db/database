@@ -64,6 +64,8 @@ Frame types:
 | 17 | `ResultChunk` | server → client | that of the `Execute` |
 | 18 | `ResultEnd` | server → client | that of the `Execute` |
 | 19 | `Cancel` | client → server | that of the request to cancel |
+| 20 | `Transform` | client → server | client-chosen, non-zero |
+| 21 | `TransformOutput` | server → client | that of the `Transform` |
 | 48 | `CreateDatabase` | client → server | client-chosen, non-zero |
 | 49 | `DropDatabase` | client → server | client-chosen, non-zero |
 | 50 | `CreateCollection` | client → server | client-chosen, non-zero |
@@ -109,7 +111,7 @@ Frame types:
 | 90 | `ServerLog` | server → client | that of the `ReadServerLog` |
 | 127 | `Error` | server → client | that of the failed request, or 0 |
 
-Ranges 20–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 91–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
+Ranges 22–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 91–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
 
 A receiver MUST treat these as protocol errors: a length below 6, an unknown type, a set flag, a payload that does not decode as the message for its type, and a payload larger than the limit it announced.
 
@@ -177,6 +179,21 @@ An item larger than the frame limit is split: every piece but the last has `cont
 ### Cancellation
 
 `Cancel` carries the request id of the request to stop in its frame header. The server stops that request and ends it with `Error` `urdr:CANC0001`. If the request has already finished, the server ignores the `Cancel`. `Cancel` gets no reply of its own.
+
+### Stylesheets
+
+`Transform` (protocol 1.1, decision `transform-request`) runs an XSLT 3.0 stylesheet; 1.0 and 2.0 stylesheets run unchanged. Its request id follows the rules of `Execute`, and `Cancel` works on it.
+
+- **Stylesheet.** `stylesheet_database` and `stylesheet_path` name a stored document (§4a). With `stylesheet_text`, that text is the stylesheet, read as if it were stored at that path. Its base URI is `urdr:/database/path`: `xsl:import`, `xsl:include` and relative `fn:doc` URIs resolve against it, and `/database/path` names a document of any database. Other schemes are not read.
+- **Source.** `source_database` and `source_path` name the stored source document, or `source_text` carries it, read as if stored at that path when one is given. It is the global context item and the initial match selection. Without a source the stylesheet needs an initial template.
+- **Entry.** `initial_template` names the template to call and `initial_mode` the mode to apply templates in, each as `local` or `Q{uri}local`; not both. With neither, `xsl:initial-template` is called if the stylesheet has one, and templates are applied in the default mode otherwise.
+- **Parameters.** `parameters` binds the stylesheet's top-level `xsl:param`s, with values as for external variables. A required parameter that is missing fails with `err:XTDE0050`.
+- **Permissions and limits.** The server needs `read` on the stylesheet, its modules and the source document; a document named in `fn:doc` that the user may not read is not available (`FODC0002`). `timeout_ms` and the server's limits apply as for queries.
+- **Size.** The whole request travels in one frame, so sent texts must fit the server's frame limit.
+
+The server answers with one or more `TransformOutput` frames, then `ResultEnd`, whose `item_count` is the number of results; or with `Error`. The principal result comes first, with an empty `href`, then the result of each `xsl:result-document`, in the order the stylesheet made them, with its `href` as written. Nothing is stored. Each result is serialized as its output definition says and carries its output method, media type and encoding. A result larger than the frame limit is split: every piece but the last has `continued = true`, the next `TransformOutput` carries the next piece, and only the first piece carries `href`, `method`, `media_type` and `encoding`. Errors carry XSLT's W3C codes (`err:XTSE0010`, `err:XTDE0050`), with the place in the stylesheet in the message.
+
+A 1.0 server does not know these frame types and ends the connection over them (§7), so a client MUST NOT send `Transform` unless the negotiated version is 1.1 or later.
 
 ## 4a. Resources
 
@@ -314,4 +331,4 @@ Within major version 1, the following are allowed in a minor version: new fields
 | Version | Adds |
 | --- | --- |
 | 1.0 | Everything not listed below |
-| 1.1 | Document versions: `StoreDocument.expected_version`, `DeleteDocument.expected_version`, `ResourceDone.version`, `ResourceEntry.version` and the error `urdr:RES0004` (decision `conditional-store`) |
+| 1.1 | Document versions: `StoreDocument.expected_version`, `DeleteDocument.expected_version`, `ResourceDone.version`, `ResourceEntry.version` and the error `urdr:RES0004` (decision `conditional-store`). Stylesheets: `Transform` and `TransformOutput` (§4, decision `transform-request`) |
