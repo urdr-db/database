@@ -156,6 +156,7 @@ fn evaluate(
             values,
             settings.limits.memory,
             best_first,
+            None,
         )?;
         plan = rewritten;
         let mut context = None;

@@ -28,6 +28,11 @@ export const PROTOCOL_VERSION = { major: 1, minor: 1 } as const;
  * server ignores it, so the client refuses to send it there.
  */
 export const CONDITIONAL_STORE_MINOR = 1;
+/**
+ * The first minor version of major 1 whose servers know `Transform`. An
+ * older server ends the connection over a frame type it does not know.
+ */
+export const TRANSFORM_MINOR = 1;
 /** The minor version of protocol 1 that added `Validate`; the client sends
  * it only from this version on. */
 export const VALIDATE_MINOR = 1;
@@ -45,6 +50,8 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.RESULT_CHUNK]: v1.ResultChunkSchema,
   [v1.FrameType.RESULT_END]: v1.ResultEndSchema,
   [v1.FrameType.CANCEL]: v1.CancelSchema,
+  [v1.FrameType.TRANSFORM]: v1.TransformSchema,
+  [v1.FrameType.TRANSFORM_OUTPUT]: v1.TransformOutputSchema,
   [v1.FrameType.CREATE_DATABASE]: v1.CreateDatabaseSchema,
   [v1.FrameType.DROP_DATABASE]: v1.DropDatabaseSchema,
   [v1.FrameType.CREATE_COLLECTION]: v1.CreateCollectionSchema,

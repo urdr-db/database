@@ -14,6 +14,8 @@ pub mod auth;
 pub mod error;
 pub mod format;
 mod query;
+pub mod transform;
+mod validate;
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -55,6 +57,8 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("PUT", "/v1/databases/{database}/documents/{path}"),
     ("DELETE", "/v1/databases/{database}/documents/{path}"),
     ("POST", "/v1/query"),
+    ("POST", "/v1/transform"),
+    ("POST", "/v1/validate"),
 ];
 
 /// The API's state: the engine, the users and the tokens handed out.
@@ -112,6 +116,8 @@ impl Api {
             )
             .route(&r(9), get(retrieve).put(store).delete(delete_document))
             .route(&r(12), post(query::run))
+            .route(&r(13), post(transform::run))
+            .route(&r(14), post(validate::run))
             .fallback(not_found)
             .with_state(Arc::clone(self))
     }

@@ -10,6 +10,7 @@ import {
   MESSAGE_SCHEMAS,
   PROTOCOL_VERSION,
   CONDITIONAL_STORE_MINOR,
+  TRANSFORM_MINOR,
   VALIDATE_MINOR,
   ProtocolError,
   decodeFrame,
@@ -82,6 +83,47 @@ export interface QueryOptions {
   context?: DocumentRef;
   /** Cancels the query on the server when aborted. */
   signal?: AbortSignal;
+}
+
+/**
+ * A stylesheet or source document for {@link Client.transform}: stored at
+ * `path` of `database`, or `text` sent with the request as if stored there.
+ */
+export interface TransformDocument {
+  database?: string;
+  path?: string;
+  text?: string | Uint8Array;
+}
+
+export interface TransformOptions {
+  /** The source document; without it the stylesheet needs an initial template. */
+  source?: TransformDocument;
+  /** Values of the stylesheet's top-level `xsl:param`s, by local name. */
+  parameters?: Record<string, VariableValue>;
+  /** The named template to call, as `main` or `Q{uri}main`. */
+  initialTemplate?: string;
+  /** The mode to apply templates in, as `m` or `Q{uri}m`. */
+  initialMode?: string;
+  /** Time limit on the server in milliseconds; `urdr:TIME0001` past it. */
+  timeoutMs?: number;
+  /** Cancels the transformation on the server when aborted. */
+  signal?: AbortSignal;
+}
+
+/** One result of a transformation. */
+export interface TransformResult {
+  /** The `href` of its `xsl:result-document`; `""` for the principal result. */
+  href: string;
+  /** The output method, such as `"html"`. */
+  method: string;
+  /** The media type, such as `"text/html"`. */
+  mediaType: string;
+  /** The character encoding of `data`, such as `"UTF-8"`. */
+  encoding: string;
+  /** The serialized result. */
+  data: Uint8Array;
+  /** The result as text (decoded as UTF-8). */
+  text(): string;
 }
 
 export type ItemKind =
@@ -1325,6 +1367,90 @@ export class Client {
           if (this.handlers.has(id) && !this.closedWith) this.send(id, v1.FrameType.CANCEL, {});
         };
         options.signal.addEventListener("abort", onAbort, { once: true });
+      }
+    });
+  }
+
+  /**
+   * Runs an XSLT stylesheet on the server and collects its results: the
+   * principal result first, then each `xsl:result-document`. Nothing is
+   * stored (decision `transform-request`). Needs protocol 1.1.
+   */
+  transform(stylesheet: TransformDocument, options: TransformOptions = {}): Promise<TransformResult[]> {
+    const v = this.welcome?.version;
+    if (v && v.major === 1 && v.minor < TRANSFORM_MINOR) {
+      return Promise.reject(
+        new Error(`the server speaks protocol ${v.major}.${v.minor}, which cannot run stylesheets; it needs 1.${TRANSFORM_MINOR}`),
+      );
+    }
+    const signal = options.signal;
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      const results: TransformResult[] = [];
+      let pending: { head: v1.TransformOutput; parts: Uint8Array[] } | undefined;
+      let onAbort: (() => void) | undefined;
+      const cleanup = () => {
+        if (onAbort) signal?.removeEventListener("abort", onAbort);
+      };
+      const bytes = (t: string | Uint8Array | undefined) =>
+        t === undefined ? new Uint8Array() : typeof t === "string" ? new TextEncoder().encode(t) : t;
+      const source = options.source ?? {};
+      const id = this.request(
+        v1.FrameType.TRANSFORM,
+        {
+          stylesheetDatabase: stylesheet.database ?? "",
+          stylesheetPath: stylesheet.path ?? "",
+          stylesheetText: bytes(stylesheet.text),
+          sourceDatabase: source.database ?? "",
+          sourcePath: source.path ?? "",
+          sourceText: bytes(source.text),
+          parameters: Object.entries(options.parameters ?? {}).map(([localName, value]) => ({
+            localName,
+            value: { items: (Array.isArray(value) ? value : [value]).map(valueItem) },
+          })),
+          initialTemplate: options.initialTemplate ?? "",
+          initialMode: options.initialMode ?? "",
+          timeoutMs: options.timeoutMs ?? 0,
+        },
+        {
+          onFrame: (f) => {
+            if (f.type === v1.FrameType.TRANSFORM_OUTPUT) {
+              const o = f.message as v1.TransformOutput;
+              pending ??= { head: o, parts: [] };
+              pending.parts.push(o.data);
+              if (!o.continued) {
+                const data = concat(pending.parts);
+                const h = pending.head;
+                results.push({
+                  href: h.href,
+                  method: h.method,
+                  mediaType: h.mediaType,
+                  encoding: h.encoding,
+                  data,
+                  text: () => utf8.decode(data),
+                });
+                pending = undefined;
+              }
+              return false;
+            }
+            if (f.type === v1.FrameType.RESULT_END) {
+              cleanup();
+              resolve(results);
+              return true;
+            }
+            return false;
+          },
+          onError: (e) => {
+            cleanup();
+            reject(e);
+          },
+        },
+      );
+      if (signal) {
+        onAbort = () => {
+          if (this.handlers.has(id) && !this.closedWith) this.send(id, v1.FrameType.CANCEL, {});
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
       }
     });
   }

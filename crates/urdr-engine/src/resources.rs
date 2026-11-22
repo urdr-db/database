@@ -970,7 +970,7 @@ impl Resources {
         }
         let mut readable: HashMap<String, std::collections::BTreeSet<String>> = HashMap::new();
         for (i, c) in candidates.iter().enumerate() {
-            let Some((db, over)) = available::source_over(c.source, default.as_ref(), values)
+            let Some((db, over)) = available::source_over(c.source, default.as_ref(), values, None)
             else {
                 continue;
             };
@@ -1044,6 +1044,10 @@ impl Resources {
     /// hits, and only their documents are read (decision
     /// `best-hits-first`); the caller runs the query again without it if
     /// the query runs past them.
+    ///
+    /// Relative URIs of document functions resolve against `base`, the
+    /// static base URI, when there is one (a stylesheet's).
+    #[allow(clippy::too_many_arguments)] // Two call sites, each with its own settings.
     pub(crate) fn prepare(
         &self,
         user: &str,
@@ -1052,6 +1056,7 @@ impl Resources {
         values: HashMap<VarName, AtomicValue>,
         memory: Option<usize>,
         best_first: bool,
+        base: Option<&str>,
     ) -> Result<(Op, Available), EngineError> {
         let context = match context {
             Some(doc) => {
@@ -1068,7 +1073,7 @@ impl Resources {
             }
             None => None,
         };
-        let wanted = available::Plan::of(&plan, context.as_ref(), &values, best_first);
+        let wanted = available::Plan::of(&plan, context.as_ref(), &values, best_first, base);
         let mut out = Available {
             default: wanted.default.clone(),
             ..Available::default()

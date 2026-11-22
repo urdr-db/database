@@ -63,6 +63,7 @@ mod query;
 mod resources;
 mod run;
 mod topn;
+mod transform;
 mod validation;
 mod vars;
 mod worker;
@@ -85,6 +86,7 @@ pub use query::{
     SerializedItem, Value, parse_timezone,
 };
 pub use resources::{ResourceInfo, ResourceKind, StoreMode, Version};
+pub use transform::{OutputDocument, TransformOutput, TransformRequest};
 pub use urdr_fulltext::{FullTextDef, Language as FullTextLanguage};
 pub use urdr_index::{KeyField, KeyType};
 pub use urdr_security::access::{AccessControl, Grant, Privilege, ServerPrivilege, UserInfo};
@@ -597,6 +599,40 @@ impl Session {
             request,
             self.engine.limits,
             self.engine.implicit_timezone,
+            cancel,
+        )
+    }
+
+    /// Runs an XSLT stylesheet (decision `transform-request`): the stored
+    /// stylesheet [`TransformRequest::stylesheet`], or the text sent with
+    /// the request as if stored there, over the source document, with
+    /// the request's stylesheet parameters. Returns the principal result
+    /// and the result documents of `xsl:result-document`, serialized as
+    /// the stylesheet's output definitions say; nothing is stored.
+    ///
+    /// `xsl:import`, `xsl:include` and relative `fn:doc` URIs resolve
+    /// against the stylesheet's path; `/database/path` names a document of
+    /// any database. Needs `read` on the stylesheet, its modules and the
+    /// source document. Runs under the engine's limits and
+    /// [`TransformRequest::timeout_ms`], like a query.
+    ///
+    /// # Errors
+    /// Static and dynamic XSLT errors with their W3C codes (`XTSE0010`,
+    /// `XTDE0050`...), with the place in the stylesheet in the message;
+    /// `urdr:DOC0001` for a source text that is not well-formed;
+    /// `urdr:RES0001` for a missing document; `urdr:PERM0001` without
+    /// `read`; `urdr:TIME0001`, `urdr:CANC0001`, `urdr:LIMT0001` and
+    /// `urdr:LIMT0002` as for queries.
+    pub fn transform(
+        &self,
+        request: &TransformRequest,
+        cancel: &CancelToken,
+    ) -> Result<TransformOutput, EngineError> {
+        transform::transform(
+            &self.engine.resources,
+            &self.user,
+            request,
+            self.engine.limits,
             cancel,
         )
     }

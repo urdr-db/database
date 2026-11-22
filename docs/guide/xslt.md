@@ -1,0 +1,111 @@
+# Running XSLT stylesheets
+
+XSLT is a language for turning XML into something else: an HTML page, a
+different XML layout, plain text. A **stylesheet** is the recipe, and the
+**source document** is what it cooks. Urdr runs stylesheets inside the
+server, next to the data, so rendering a dictionary entry as a web page
+is one request instead of "fetch the entry, then transform it on your own
+computer".
+
+Stylesheets are stored in the database like any other XML document, or
+sent with the request. Urdr runs XSLT 3.0, and 1.0 and 2.0 stylesheets
+run unchanged (decision 69).
+
+## Running a stored stylesheet
+
+Store the stylesheet, then run it over a stored document. In the shell:
+
+```text
+urdr> \store dict xsl/entry.xsl entry.xsl
+urdr> \transform dict xsl/entry.xsl entries/water.xml
+<section id="water"><h1>water</h1> ...
+```
+
+`\transform DB STYLESHEET [SOURCE] [NAME=VALUE ...]` prints the result.
+Words with `=` set the stylesheet's parameters (its top-level
+`xsl:param`s) to text: `\transform dict xsl/entry.xsl entries/water.xml
+title=Headword`. The stylesheet and the source are in the same database.
+
+Over HTTP, send a JSON body to `POST /v1/transform`:
+
+```sh
+curl -u admin -H 'Content-Type: application/json' https://localhost:7878/v1/transform -d '{
+  "stylesheet": {"database": "dict", "path": "xsl/entry.xsl"},
+  "source": {"database": "dict", "path": "entries/water.xml"},
+  "parameters": {"title": "Headword"}
+}'
+```
+
+The answer is the result itself, with its media type (`text/html` for the
+`html` output method), so a browser shows it as a page. From the
+TypeScript client:
+
+```ts
+const [page] = await db.transform(
+  { database: "dict", path: "xsl/entry.xsl" },
+  { source: { database: "dict", path: "entries/water.xml" }, parameters: { title: "Headword" } },
+);
+page.text(); // "<section id=..."
+```
+
+The Rust client has `Client::transform` with `Transform::stored(...)`.
+
+## Sending a stylesheet or source with the request
+
+While you are writing a stylesheet you may not want to store each draft.
+Send its text instead, with the path it *would* have: its `xsl:import`
+and `xsl:include` still find their neighbours there. Over HTTP, add
+`"text"` beside `database` and `path`; in TypeScript, `text` in the same
+object; in Rust, `Transform::sent`. A source document can be sent the
+same way, for example the unsaved text in an editor.
+
+## Imports, includes and other documents
+
+A stylesheet's address in the database is `urdr:/database/path`. Relative
+references resolve from there, like links between web pages: in
+`/dict/xsl/entry.xsl`, `<xsl:import href="common.xsl"/>` reads
+`/dict/xsl/common.xsl`, and `doc('../lookup/labels.xml')` reads
+`/dict/lookup/labels.xml`. `/otherdb/path` names a document in another
+database. Files on disk and web addresses are never read.
+
+A stylesheet reads only what its user may read: running it needs `read`
+on the stylesheet, its imported modules and the source document. A
+document named in `doc()` that you may not read is simply not there
+(`FODC0002`), as in queries.
+
+## Several output files (`xsl:result-document`)
+
+A stylesheet can write more than one result, for example one page per
+entry, with `xsl:result-document href="..."`. Urdr does not store these:
+it hands every result back, and you decide where they go (decision
+`transform-request`).
+
+- **Shell:** `\transform` prints the main result and lists the others;
+  `\transform-save FOLDER DB STYLESHEET [SOURCE] [NAME=VALUE ...]` saves
+  each one in FOLDER under its `href`. An `href` that would leave the
+  folder, such as `../x` or `/etc/x`, is refused.
+- **HTTP:** the main result comes back as usual, and the header
+  `Urdr-Result-Documents` says how many others there are. Ask with
+  `?results=all` to get them all in one JSON object:
+  `{"results": [{"href": "", "method": "html", "media_type": "text/html",
+  "encoding": "UTF-8", "data": "..."}, ...]}`. The main result is first,
+  with an empty `href`.
+- **Clients:** `transform` returns a list, main result first.
+
+## Limits and errors
+
+A transformation runs under the same limits as a query: the server's
+memory and result-size limits, and a time limit you can set
+(`\timeout` in the shell, `timeout_ms` over HTTP, `timeoutMs` in
+TypeScript). Errors carry XSLT's own codes, with the place in the
+stylesheet: `err:XTSE0010` for an element XSLT does not know,
+`err:XTDE0050` for a required parameter that was not given. Over HTTP
+they answer `400`; a missing stylesheet or source answers `404`
+(`urdr:RES0001`).
+
+## Not yet
+
+- Calling `fn:transform` from inside a query.
+- Running a stylesheet from Studio.
+- Stylesheets are compiled on every run; there is no cache yet.
+- Streaming (`xsl:stream`) and schema-aware XSLT.

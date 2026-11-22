@@ -43,14 +43,20 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// The highest protocol version this crate implements. Minor 1 added
 /// document versions: `expected_version` on `StoreDocument` and
 /// `DeleteDocument`, `ResourceDone.version` and `ResourceEntry.version`
-/// (decision `conditional-store`); and `Validate` with `ValidationReport`
-/// (decision `validate-request`).
+/// (decision `conditional-store`); `Validate` with `ValidationReport`
+/// (decision `validate-request`); and `Transform` with `TransformOutput`
+/// (decision `transform-request`).
 pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 1 };
 
 /// The first minor version of major 1 whose servers honour
 /// `expected_version`. A server before it ignores the field, so a client
 /// must not send it there: the store would happen unchecked.
 pub const CONDITIONAL_STORE_MINOR: u32 = 1;
+
+/// The first minor version of major 1 whose servers know `Transform`. A
+/// server before it ends the connection over a frame type it does not
+/// know (spec §7), so a client must not send it there.
+pub const TRANSFORM_MINOR: u32 = 1;
 
 /// The minor version of protocol 1 that added `Validate` and
 /// `ValidationReport`; a client sends `Validate` only from it on.
@@ -81,6 +87,10 @@ pub enum Message {
     ResultEnd(v1::ResultEnd),
     /// `FRAME_TYPE_CANCEL`
     Cancel(v1::Cancel),
+    /// `FRAME_TYPE_TRANSFORM` (protocol 1.1)
+    Transform(v1::Transform),
+    /// `FRAME_TYPE_TRANSFORM_OUTPUT` (protocol 1.1)
+    TransformOutput(v1::TransformOutput),
     /// `FRAME_TYPE_CREATE_DATABASE`
     CreateDatabase(v1::CreateDatabase),
     /// `FRAME_TYPE_DROP_DATABASE`
@@ -190,6 +200,8 @@ impl Message {
             Message::ResultChunk(_) => FrameType::ResultChunk,
             Message::ResultEnd(_) => FrameType::ResultEnd,
             Message::Cancel(_) => FrameType::Cancel,
+            Message::Transform(_) => FrameType::Transform,
+            Message::TransformOutput(_) => FrameType::TransformOutput,
             Message::CreateDatabase(_) => FrameType::CreateDatabase,
             Message::DropDatabase(_) => FrameType::DropDatabase,
             Message::CreateCollection(_) => FrameType::CreateCollection,
@@ -255,6 +267,8 @@ impl Message {
             Message::ResultChunk(m) => m.encode_raw(buf),
             Message::ResultEnd(m) => m.encode_raw(buf),
             Message::Cancel(m) => m.encode_raw(buf),
+            Message::Transform(m) => m.encode_raw(buf),
+            Message::TransformOutput(m) => m.encode_raw(buf),
             Message::CreateDatabase(m) => m.encode_raw(buf),
             Message::DropDatabase(m) => m.encode_raw(buf),
             Message::CreateCollection(m) => m.encode_raw(buf),
@@ -318,6 +332,8 @@ impl Message {
             Message::ResultChunk(m) => m.encoded_len(),
             Message::ResultEnd(m) => m.encoded_len(),
             Message::Cancel(m) => m.encoded_len(),
+            Message::Transform(m) => m.encoded_len(),
+            Message::TransformOutput(m) => m.encoded_len(),
             Message::CreateDatabase(m) => m.encoded_len(),
             Message::DropDatabase(m) => m.encoded_len(),
             Message::CreateCollection(m) => m.encoded_len(),
@@ -398,6 +414,12 @@ impl Message {
                 Message::ResultEnd(v1::ResultEnd::decode(payload).map_err(bad)?)
             }
             FrameType::Cancel => Message::Cancel(v1::Cancel::decode(payload).map_err(bad)?),
+            FrameType::Transform => {
+                Message::Transform(v1::Transform::decode(payload).map_err(bad)?)
+            }
+            FrameType::TransformOutput => {
+                Message::TransformOutput(v1::TransformOutput::decode(payload).map_err(bad)?)
+            }
             FrameType::CreateDatabase => {
                 Message::CreateDatabase(v1::CreateDatabase::decode(payload).map_err(bad)?)
             }

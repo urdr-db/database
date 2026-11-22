@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use urdr_engine::{
     BackupInfo, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError, FullTextSpec,
-    Grant, QueryRequest, ResourceInfo, ScramCredential, SerializedItem, StoreMode, UserInfo,
-    ValidationReport, Version,
+    Grant, QueryRequest, ResourceInfo, ScramCredential, SerializedItem, StoreMode, TransformOutput,
+    TransformRequest, UserInfo, ValidationReport, Version,
 };
 
 /// Result items of a query, produced one at a time.
@@ -149,6 +149,13 @@ pub trait Backend: Send + Sync + 'static {
         request: &QueryRequest,
         cancel: &CancelToken,
     ) -> Result<ItemStream, EngineError>;
+    /// Runs an XSLT stylesheet (decision `transform-request`).
+    fn transform(
+        &self,
+        user: &str,
+        request: &TransformRequest,
+        cancel: &CancelToken,
+    ) -> Result<TransformOutput, EngineError>;
     /// The query's plan as text, without running it (decision 58).
     fn explain(&self, user: &str, request: &QueryRequest) -> Result<String, EngineError>;
     fn manage_users(&self, user: &str, command: UserCommand) -> Result<(), EngineError>;
@@ -352,6 +359,15 @@ impl Backend for Engine {
 
     fn explain(&self, user: &str, request: &QueryRequest) -> Result<String, EngineError> {
         self.session(user).explain(request)
+    }
+
+    fn transform(
+        &self,
+        user: &str,
+        request: &TransformRequest,
+        cancel: &CancelToken,
+    ) -> Result<TransformOutput, EngineError> {
+        self.session(user).transform(request, cancel)
     }
 
     fn manage_users(&self, user: &str, command: UserCommand) -> Result<(), EngineError> {
