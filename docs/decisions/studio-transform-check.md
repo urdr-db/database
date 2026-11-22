@@ -1,8 +1,6 @@
 # Studio runs XSLT in workbench tabs and checks stored documents from Browse
 
-Proposed on 22 Nov 2026, for work package ST-09; Martin has the choice
-on two decision cards and this records the recommended options, which
-are what is built.
+Taken on 22 Nov 2026 by Martin, for work package ST-09.
 
 **Stylesheets.** A stylesheet tab is a third kind of workbench tab,
 beside query tabs and document tabs (ST-D8). Its editor is the document

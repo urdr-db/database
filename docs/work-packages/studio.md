@@ -14,7 +14,7 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 | ST-D6 | How Studio shows the server's own log | Decided (decision `server-log`): the server keeps its newest requests in memory, and in a file if asked; administrators read them with `ReadServerLog` |
 | ST-D7 | How Studio checks XML while editing | Decided (21 Nov 2026): well-formedness in the browser as the user types; schema validation through a new `Validate` request to the server (ST-08 part 2, needs review), not a copy of the validator in the browser and not only when a store is refused |
 | ST-D8 | Where documents are edited | Decided (21 Nov 2026): in document tabs of the query workbench, opened from Browse's "Edit as XML", beside the query tabs |
-| ST-D9 | Where Studio runs XSLT and checks stored documents | Proposed (decision `studio-transform-check`, awaiting Martin): stylesheet tabs in the workbench; "Check against schema…" in Browse, one `Validate` per document, no new request |
+| ST-D9 | Where Studio runs XSLT and checks stored documents | Decided (decision `studio-transform-check`): stylesheet tabs in the workbench; "Check against schema…" in Browse, one `Validate` per document, no new request |
 
 ## Packages
 
