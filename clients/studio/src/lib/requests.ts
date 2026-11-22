@@ -1,7 +1,7 @@
 // Studio's own request log: every request Studio sends to the server, with
 // how long it took and how it ended, kept in memory while the page is open.
 // The Logs page lists it; Home shows the latest.
-import { UrdrError, type Client, type DocumentRef, type QueryOptions } from "@urdr/client";
+import { UrdrError, type Client, type DocumentRef, type QueryOptions, type QuerySummary, type Transaction } from "@urdr/client";
 
 /** How a request ended; "disconnected" only in the server's log. */
 export type Outcome = "running" | "ok" | "error" | "cancelled" | "disconnected";
@@ -20,6 +20,8 @@ export interface RequestEntry {
   ms?: number;
   /** Items a query returned. */
   items?: number;
+  /** Stored documents an update query changed. */
+  changed?: number;
   /** The error code, such as `XPST0003`, and its message. */
   code?: string;
   error?: string;
@@ -132,7 +134,20 @@ export function logged(client: Client): Client {
       if (typeof value !== "function" || typeof prop !== "string") return value;
       const fn = value as (...a: unknown[]) => unknown;
       if (prop === "stream") {
-        return (query: string, options: QueryOptions = {}) => logStream(fn.call(target, query, options) as AsyncGenerator<unknown>, query, options);
+        return (query: string, options: QueryOptions = {}) => logStream(fn.call(target, query, options) as AsyncGenerator<unknown, QuerySummary>, query, options);
+      }
+      if (prop === "begin") {
+        return async (database: string) => {
+          const end = begin({ action: "Begin transaction", detail: database });
+          try {
+            const tx = (await fn.call(target, database)) as Transaction;
+            end({ outcome: "ok" });
+            return loggedTransaction(tx);
+          } catch (e) {
+            end(failure(e));
+            throw e;
+          }
+        };
       }
       if (prop === "explain" || prop === "query" || prop === "queryJson") {
         return async (query: string, options: QueryOptions = {}) => {
@@ -165,17 +180,54 @@ export function logged(client: Client): Client {
   });
 }
 
-async function* logStream<T>(items: AsyncGenerator<T>, query: string, options: QueryOptions): AsyncGenerator<T> {
-  const end = begin({ action: "Run query", detail: firstLine(query), query, context: options.context ?? null });
+/** A transaction whose runs, commit and rollback are written to the log. */
+function loggedTransaction(tx: Transaction): Transaction {
+  const where = tx.database;
+  return new Proxy(tx, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver) as unknown;
+      if (typeof value !== "function") return value;
+      const fn = value as (...a: unknown[]) => unknown;
+      if (prop === "stream") {
+        return (query: string, options: QueryOptions = {}) =>
+          logStream(fn.call(target, query, options) as AsyncGenerator<unknown, QuerySummary>, query, options, "Run query in transaction");
+      }
+      if (prop === "commit" || prop === "rollback") {
+        return async () => {
+          const end = begin({ action: prop === "commit" ? "Commit transaction" : "Roll back transaction", detail: where });
+          try {
+            await fn.call(target);
+            end({ outcome: "ok" });
+          } catch (e) {
+            end(failure(e));
+            throw e;
+          }
+        };
+      }
+      return fn.bind(target);
+    },
+  });
+}
+
+async function* logStream<T>(
+  items: AsyncGenerator<T, QuerySummary>,
+  query: string,
+  options: QueryOptions,
+  action = "Run query",
+): AsyncGenerator<T, QuerySummary> {
+  const end = begin({ action, detail: firstLine(query), query, context: options.context ?? null });
   let n = 0;
   let done = false;
   try {
-    for await (const item of items) {
+    // Read by hand, not with for-await, to keep the summary it returns.
+    let next = await items.next();
+    for (; !next.done; next = await items.next()) {
       n++;
-      yield item;
+      yield next.value;
     }
     done = true;
-    end({ outcome: "ok", items: n });
+    end({ outcome: "ok", items: n, ...(next.value.documentsChanged ? { changed: next.value.documentsChanged } : {}) });
+    return next.value;
   } catch (e) {
     done = true;
     end({ ...failure(e, options.signal), items: n });
