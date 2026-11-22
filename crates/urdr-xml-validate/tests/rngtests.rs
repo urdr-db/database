@@ -18,13 +18,14 @@ use std::path::PathBuf;
 
 use urdr_xdm::{NodeHandle, NodeKind};
 use urdr_xml_parse::{ParseOptions, parse_tree};
+use urdr_xml_validate::rng;
 
 /// Share of schema cases (is the schema correct?) that must give the
-/// expected verdict. SA-11 raises it to 0.95.
-const REQUIRED_SCHEMA: f64 = 0.0;
+/// expected verdict (SA-11).
+const REQUIRED_SCHEMA: f64 = 0.95;
 /// Share of instance cases (is the document valid?) that must give the
-/// expected verdict. SA-11 raises it to 0.95.
-const REQUIRED_INSTANCE: f64 = 0.0;
+/// expected verdict (SA-11).
+const REQUIRED_INSTANCE: f64 = 0.95;
 
 /// The base URI the suite is read with. Resources of a test case live
 /// under it: a `resource name="x"` inside `dir name="sub"` is
@@ -236,25 +237,43 @@ trait Processor {
     fn validate(&mut self, schema: &Self::Schema, instance: &NodeHandle) -> Verdict;
 }
 
-/// Urdr's validator. SA-11 builds it; until then it supports nothing.
+/// Urdr's validator (SA-11).
 struct Urdr;
 
+/// Finds a case's files among its resources.
+struct Resources<'a>(&'a HashMap<String, NodeHandle>);
+
+impl rng::Resolver for Resources<'_> {
+    fn resolve(&self, uri: &str) -> Result<Option<NodeHandle>, String> {
+        Ok(self.0.get(uri).cloned())
+    }
+}
+
 impl Processor for Urdr {
-    type Schema = ();
+    type Schema = rng::Schema;
 
     fn load(
         &mut self,
-        _schema: &NodeHandle,
-        _resources: &HashMap<String, NodeHandle>,
-    ) -> (Verdict, Option<()>) {
-        (
-            Verdict::NotSupported("no RELAX NG validator yet (SA-11)".into()),
-            None,
-        )
+        schema: &NodeHandle,
+        resources: &HashMap<String, NodeHandle>,
+    ) -> (Verdict, Option<rng::Schema>) {
+        match rng::load_with(schema, &Resources(resources)) {
+            Ok(s) => (Verdict::Valid, Some(s)),
+            Err(e) => (Verdict::Invalid(e.to_string()), None),
+        }
     }
 
-    fn validate(&mut self, _schema: &(), _instance: &NodeHandle) -> Verdict {
-        Verdict::NotSupported("no RELAX NG validator yet (SA-11)".into())
+    fn validate(&mut self, schema: &rng::Schema, instance: &NodeHandle) -> Verdict {
+        match rng::validate(schema, instance) {
+            Ok(()) => Verdict::Valid,
+            Err(errors) => Verdict::Invalid(
+                errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            ),
+        }
     }
 }
 
