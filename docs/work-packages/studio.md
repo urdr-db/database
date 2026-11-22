@@ -14,7 +14,7 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 | ST-D6 | How Studio shows the server's own log | Decided (decision `server-log`): the server keeps its newest requests in memory, and in a file if asked; administrators read them with `ReadServerLog` |
 | ST-D7 | How Studio checks XML while editing | Decided (21 Nov 2026): well-formedness in the browser as the user types; schema validation through a new `Validate` request to the server (ST-08 part 2, needs review), not a copy of the validator in the browser and not only when a store is refused |
 | ST-D8 | Where documents are edited | Decided (21 Nov 2026): in document tabs of the query workbench, opened from Browse's "Edit as XML", beside the query tabs |
-| ST-D9 | What Run does with an update query outside a transaction | Proposed, waiting for the maintainer: save at once and show how many documents changed, as the shell and HTTP API do; a transaction is one click away for trying changes first. The other option, always running in a transaction and asking Commit or Roll back, needs a database named before every run |
+| ST-D9 | What Run does with an update query outside a transaction | Decided (22 Nov 2026): save at once and show how many documents changed, as the shell and HTTP API do; a transaction is one click away for trying changes first. The other option, always running in a transaction and asking Commit or Roll back, needs a database named before every run |
 | ST-D10 | Where an open transaction lives | Proposed, waiting for the maintainer: in one query tab, marked on the tab, rolled back when the tab closes. The other option, one transaction for all of Studio, lets other tabs silently see changes that are not saved |
 
 ## Packages
