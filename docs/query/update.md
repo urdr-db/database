@@ -55,6 +55,7 @@ Every XQuery query the engine runs may update stored documents (`Session::execut
 1. The query reads one snapshot of the database, as any query does, and builds its pending update list there. Other reads and writes on the database go on meanwhile (Martin's choice over running update queries alone on the database).
 2. When it has finished, the list is checked, and each stored document it changes is rebuilt in memory as its next version, as events with, for each node, the node it was (`urdr_xq_update::document_version`). Nodes the updates renamed or gave a new value keep their identity; inserted nodes, copies and new element content are new.
 3. All changed documents are saved in one transaction on the database's thread (`Catalog::update_xml`, `NodeStore::store_version`). Each becomes a new version with a new version token: kept nodes keep their node IDs, new nodes get IDs between their neighbours that no earlier version used (decision U-D5), and unchanged nodes keep their entity references and CDATA sections. The path, value, range and full-text index entries of the old version are removed and those of the new one added in the same transaction (invariant 9).
+   A crash test (`an_update_cut_off_by_a_crash_is_all_or_nothing` in `urdr-catalog`) cuts such a transaction off at random moments and finds it wholly there or wholly absent, index entries included.
 4. If any of the documents changed after the query read it, the save fails with `urdr:TXN0001` and nothing changes; the query can be run again. If anything else fails (a range index key that fails on the new content, `urdr:INDX0001`, or a full disk), nothing changes either.
 
 Rules:
@@ -86,7 +87,6 @@ A document is named as `fn:doc` names it (decision `collection-uris`): `database
 
 ## Not yet
 
-- The crash suite for update queries (U-04).
 - The HTTP API and the wire protocol do not report how many documents a query changed, nor map `urdr:TXN0001` to its own status (U-06).
 - `copy-namespaces no-inherit` does not yet stop inserted, replacing or renamed nodes from inheriting the namespaces of their new parent, and namespace propagation after a rename (`upd:propagateNamespace`) is incomplete.
 - `invoke updating` of a function item that is not updating is accepted.
