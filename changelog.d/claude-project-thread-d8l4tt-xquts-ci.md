@@ -1,0 +1,1 @@
+- `urdr-qt3-runner`: CI fetches the XQuery Update Test Suite and fails a pull request that drops the engine below 85% of its applicable tests (U-00, U-02).
