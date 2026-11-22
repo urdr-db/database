@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use urdr_xdm::{Item, NodeHandle, NodeKind, QName, Sequence};
-use urdr_xml_parse::{ParseOptions, TreeBuilder, parse_tree};
+use urdr_xml_parse::{ParseOptions, TreeBuilder, parse_to_events, parse_tree};
 use urdr_xml_serialize::{Params, serialize};
-use urdr_xq_update::{InsertPlace, PendingUpdates, Primitive, apply};
+use urdr_xq_update::{InsertPlace, PendingUpdates, Primitive, apply, document_version};
 
 fn doc(xml: &str) -> NodeHandle {
     parse_tree(xml.as_bytes(), ParseOptions::default())
@@ -409,4 +409,69 @@ fn detached_elements_are_checked_and_stored_nodes_followed() {
     .unwrap();
     assert_eq!(show(applied.new_node(&a).unwrap()), "<a><b/></a>");
     assert_eq!(show(applied.new_node(&d).unwrap()), "<r><a><b/></a></r>");
+}
+
+#[test]
+fn document_versions_as_events_with_origins() {
+    let root = doc(r#"<r xmlns:p="u"><a x="1">one</a><b/><c>t</c></r>"#);
+    let (r, a, b, c) = (
+        find(&root, "r"),
+        find(&root, "a"),
+        find(&root, "b"),
+        find(&root, "c"),
+    );
+    let x = attribute(&a, "x");
+    let one = a.children().next().unwrap();
+    let pul = list([
+        Primitive::Rename {
+            target: a.clone(),
+            name: QName::local("z"),
+        },
+        Primitive::ReplaceValue {
+            target: one.clone(),
+            value: "ONE".into(),
+        },
+        Primitive::ReplaceValue {
+            target: x.clone(),
+            value: "9".into(),
+        },
+        Primitive::InsertAttributes {
+            target: b.clone(),
+            attributes: vec![attr("y", "2")],
+        },
+        Primitive::Insert {
+            target: b.clone(),
+            place: InsertPlace::After,
+            content: vec![fragment("<n/>")],
+        },
+        Primitive::Delete { target: c },
+    ]);
+    pul.check().unwrap();
+    let edits = pul.edits();
+    assert_eq!(edits.len(), 1);
+    let v = document_version(&edits[0]).unwrap();
+    let want = parse_to_events(
+        br#"<r xmlns:p="u"><z x="9">ONE</z><b y="2"/><n/></r>"#,
+        ParseOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(v.events, want);
+    let keys = |ns: &[&NodeHandle]| ns.iter().map(|n| Some(n.key())).collect::<Vec<_>>();
+    let mut origins = keys(&[&r, &a, &x, &one, &b]);
+    origins.extend([None, None]);
+    assert_eq!(v.origins, origins);
+
+    // Only documents become versions.
+    let mut builder = TreeBuilder::fragment();
+    builder
+        .start_element(QName::local("e"), Vec::new())
+        .unwrap();
+    builder.end().unwrap();
+    let e = builder.finish().unwrap().root_handle();
+    let edits = list([Primitive::Rename {
+        target: e,
+        name: QName::local("f"),
+    }])
+    .edits();
+    assert!(document_version(&edits[0]).is_err());
 }

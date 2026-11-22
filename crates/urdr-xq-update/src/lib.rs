@@ -24,6 +24,6 @@ mod apply;
 mod error;
 mod pul;
 
-pub use apply::{Applied, apply, rebuild};
+pub use apply::{Applied, DocumentVersion, apply, document_version, rebuild};
 pub use error::UpdateError;
 pub use pul::{InsertPlace, NodeEdits, PendingUpdates, Primitive, TreeEdits};
