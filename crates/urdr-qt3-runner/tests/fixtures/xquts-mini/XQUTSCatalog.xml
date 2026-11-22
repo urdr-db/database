@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<test-suite xmlns="http://www.w3.org/2005/02/query-test-update" version="toy"
+   SourceOffsetPath="./" ResultOffsetPath="ExpectedTestResults/"
+   XQueryQueryOffsetPath="Queries/XQuery/" XQueryXQueryOffsetPath="Queries/XQueryX/"
+   XQueryFileExtension=".xq" XQueryXFileExtension=".xqx">
+   <sources>
+      <source ID="doc" FileName="TestSources/doc.xml" Creator="toy"/>
+   </sources>
+   <test-group name="Toy">
+      <GroupInfo><title>Toy</title><description/></GroupInfo>
+      <test-case name="toy-insert" FilePath="T/" scenario="standard" Creator="toy">
+         <description>Insert, then read the changed document.</description>
+         <state time="0">
+            <query name="insert" date="2026-11-22"/>
+            <input-file role="principal-data" variable="input-context">doc</input-file>
+         </state>
+         <state time="1">
+            <query name="read" date="2026-11-22"/>
+            <input-file role="principal-data" variable="input-context">doc</input-file>
+            <output-file role="principal" compare="Fragment">insert.xml</output-file>
+         </state>
+      </test-case>
+      <test-case name="toy-error" FilePath="T/" scenario="runtime-error" Creator="toy">
+         <description>An empty target.</description>
+         <state time="0">
+            <query name="error" date="2026-11-22"/>
+            <input-file role="principal-data" variable="input-context">doc</input-file>
+            <expected-error>XUDY0027</expected-error>
+         </state>
+      </test-case>
+      <test-case name="toy-wrong" FilePath="T/" scenario="standard" Creator="toy">
+         <description>A result that does not match.</description>
+         <state time="0">
+            <query name="read" date="2026-11-22"/>
+            <input-file role="principal-data" variable="input-context">doc</input-file>
+            <output-file role="principal" compare="Fragment">insert.xml</output-file>
+         </state>
+      </test-case>
+      <test-case name="toy-schema" FilePath="T/" scenario="standard" Creator="toy">
+         <description>Needs schema awareness.</description>
+         <state time="0">
+            <query name="schema" date="2026-11-22"/>
+         </state>
+      </test-case>
+      <test-group name="Strict">
+         <GroupInfo>
+            <title>Strict</title>
+            <description/>
+            <depends-on>
+               <feature supported="true">revalidation:strict</feature>
+            </depends-on>
+         </GroupInfo>
+         <test-case name="toy-strict" FilePath="T/" scenario="standard" Creator="toy">
+            <description>Needs revalidation strict.</description>
+            <state time="0">
+               <query name="read" date="2026-11-22"/>
+               <input-file role="principal-data" variable="input-context">doc</input-file>
+            </state>
+         </test-case>
+      </test-group>
+   </test-group>
+</test-suite>

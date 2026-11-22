@@ -1,0 +1,39 @@
+# XQuery Update Test Suite (`urdr-xquts`)
+
+The XQuery Update Test Suite (XQUTS) is the conformance measure for the update track (`docs/work-packages/update.md`, U-00). The W3C no longer hosts it in a repository, so Urdr uses the [LeoWoerteler/XQUTS](https://github.com/LeoWoerteler/XQUTS) mirror. It is never committed.
+
+## Getting the suite
+
+```sh
+scripts/fetch-xquts.sh
+```
+
+This downloads the suite at the commit pinned in `crates/urdr-qt3-runner/xquts-commit.txt` into `testdata/xquts/` (ignored by git) and writes the commit to `testdata/xquts/.urdr-commit`. Only the catalog, the XQuery queries, the expected results and the source documents are checked out, about 8 MB. Running it again is a no-op until the pin changes. Set `URDR_XQUTS_DIR` to keep the suite elsewhere; the tests read the same variable.
+
+`scripts/fetch-testdata.sh` does not fetch it yet, so CI does not run the tests that need it (adding it changes CI and needs the maintainer's review).
+
+Pinned now: `00ab16bf152d0c9a6e6e531ce297a51b0a84a58b`. Its catalog (XQUTS 1.0.1) has 815 test cases in 49 groups that hold test cases.
+
+## How a test works
+
+A test case has one or more *states*, run in order on the same documents. State 0 is usually an updating query; its pending update list is applied to the documents, and state 1 runs a query that reads the changed documents and is compared with an expected result. A state may instead expect an error, and then changes nothing. Documents stored with `fn:put` can be read with `fn:doc` in later states.
+
+External variables (`<input-file>`) are bound to the test case's copy of a source document, in its latest version; `<input-URI>` variables hold a source's `file:` URI. Every test case starts again from the files on disk.
+
+Results are compared as XML: the serialized result and the expected file are both parsed as the content of a wrapper element and compared node by node, for the `XML`, `Fragment` and `Text` comparisons alike. `Ignore` and `Inspect` only need the query to succeed.
+
+## Running the suite
+
+```sh
+cargo run --release -p urdr-qt3-runner --bin urdr-xquts -- --out target/xquts-report
+```
+
+Options as for the XSLT 3.0 runner: `--out`, `--suite`, `--set PREFIX` (test groups by the start of their name, such as `Minimal Conformance / InsertExpressions`), `--select all|visible|holdout` (the QT3 holdout rule and seed), `--budget SECS` and `--stub`. Reports are written per test group, in the QT3 format.
+
+### Which tests apply
+
+A group may depend on an optional feature. Urdr offers `revalidation:skip` and `full-axis`; not `revalidation:strict` or `revalidation:lax` (Urdr is not schema-aware), not the update static typing feature, and `fn:put` only of documents and elements, so the `put:comment`, `put:text`, `put:attribute` and `put:processing-instruction` groups do not apply and their `-fail` counterparts do. A test whose query imports a schema or uses `validate` needs schema awareness and does not apply either, as QT3's `schemaImport` tests do not.
+
+### Where Urdr stands
+
+On the pinned suite, with the in-memory update engine of U-02: 672 of 712 applicable tests pass (94.4%), 103 do not apply. The remaining failures: `fn:put`, which is not implemented yet (16); namespaces of copied and inserted nodes (15); duplicate attributes from one list, `XUDY0021` (3); a few tests that expect a type error (`XPTY0004`, `*`).

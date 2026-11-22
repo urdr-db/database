@@ -2811,6 +2811,7 @@ dependencies = [
  "urdr-xq-functions",
  "urdr-xq-plan",
  "urdr-xq-syntax",
+ "urdr-xq-update",
  "urdr-xsd-regex",
  "urdr-xsd-types",
  "urdr-xslt",

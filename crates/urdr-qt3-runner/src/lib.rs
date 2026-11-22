@@ -1,6 +1,7 @@
 //! Runner for the W3C QT3 conformance suite and other spec suites.
 //!
-//! The [`xslt`] module runs the W3C XSLT 3.0 test suite the same way.
+//! The [`xslt`] module runs the W3C XSLT 3.0 test suite the same way, and
+//! [`xquts`] the XQuery Update Test Suite.
 //!
 //! Layer: test. See `ARCHITECTURE.md` for what this crate may depend on.
 //!
@@ -20,6 +21,7 @@ pub mod run;
 pub mod spec;
 pub mod urdr;
 mod xml;
+pub mod xquts;
 pub mod xslt;
 
 use std::path::PathBuf;
