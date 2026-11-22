@@ -70,6 +70,33 @@ A step with steps under it folds when you click it. **Show as text**
 shows the plan as the server writes it. **Messages** shows errors; an
 error with a position is also marked in the editor.
 
+### Changing documents with a query
+
+A query may change stored documents with XQuery Update (`insert node`,
+`delete node`, `replace value of node`, `rename node`), `fn:put`,
+`urdr:delete-document` and `urdr:rename-document`. **Run** saves its
+changes at once, all of them or none, and **Results** says how many
+documents it changed. Messages keeps a line for each such run.
+
+To try changes before saving them, click **Begin transaction** and name
+the database. A copper bar under the toolbar then shows that the tab's
+runs go into the transaction: each run sees the changes of the runs
+before it, but nobody else sees them, and the bar counts the steps and
+the documents changed. **Commit** saves them all at once; **Roll back**
+throws them all away. A transaction changes only its own database, but
+its queries may read others. Each tab has its own transaction, and a dot
+on the tab marks it. Closing the tab asks first, then rolls it back.
+
+The server rolls a transaction back when it has had no run for five
+minutes, or when the connection drops, so commit soon after you are
+done.
+
+When two people change the same document at the same time, the second
+gets a **write conflict** (`urdr:TXN0001`). Without a transaction,
+nothing was changed and you can simply run the query again. In a
+transaction, the whole transaction was rolled back: begin a new one and
+run its steps again. Messages explains which of the two happened.
+
 **History**, on the left, keeps the last 50 queries you ran, each with
 how its last run went: how many items, how long it took and when. Click
 one to open it in a new tab.

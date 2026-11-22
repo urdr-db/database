@@ -21,10 +21,17 @@ export const formatTime = (d: Date) => d.toLocaleTimeString(undefined, { hour: "
 
 const took = (ms?: number) => (ms === undefined ? "" : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`);
 
+/** "3 items", and how many documents an update query changed. */
+function itemsText(e: RequestEntry | ServerRow): string {
+  const items = `${e.items} ${e.items === 1 ? "item" : "items"}`;
+  const changed = "changed" in e ? e.changed : undefined;
+  return changed ? `${items} · ${changed} ${changed === 1 ? "document" : "documents"} changed` : items;
+}
+
 /** One entry as a line of text, for copying and downloading. */
 export function entryText(e: RequestEntry | ServerRow): string {
   const result =
-    e.outcome === "ok" ? (e.items !== undefined ? `${e.items} ${e.items === 1 ? "item" : "items"}` : "ok") : e.outcome === "error" ? [e.code, e.error].filter(Boolean).join(" ") : e.outcome;
+    e.outcome === "ok" ? (e.items !== undefined ? itemsText(e) : "ok") : e.outcome === "error" ? [e.code, e.error].filter(Boolean).join(" ") : e.outcome;
   const who = "user" in e ? [e.user, e.address] : [];
   return [e.at.toISOString(), ...who, e.action, e.detail, took(e.ms), result].filter(Boolean).join("\t");
 }
@@ -173,7 +180,7 @@ export function Outcome({ e }: { e: RequestEntry }) {
         <span className="mark" aria-hidden="true">
           ✓
         </span>
-        {e.items !== undefined ? `${e.items} ${e.items === 1 ? "item" : "items"}` : "Done"}
+        {e.items !== undefined ? itemsText(e) : "Done"}
       </span>
     );
   return (

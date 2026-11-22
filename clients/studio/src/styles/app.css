@@ -2857,3 +2857,37 @@ textarea.input.mono {
 .check-result .issues .more {
   color: var(--faint);
 }
+
+/* ---------- update queries and transactions (ST-09) ---------- */
+/* A query tab's open transaction: a copper strip under its toolbar, so
+   that it is plain that the runs are not saved yet. */
+.transaction-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 5px 10px 5px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--accent-2-tint);
+}
+
+.transaction-bar .state {
+  color: var(--accent-2);
+  font-weight: 600;
+}
+
+.transaction-bar .meta {
+  color: var(--muted);
+  font-size: var(--sm);
+}
+
+.transaction-bar .tools {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+
+.message .hint {
+  color: var(--text);
+}

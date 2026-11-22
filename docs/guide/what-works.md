@@ -58,10 +58,11 @@ filled as the tools catch up. The shell reference
   or without an index. The W3C Full Text syntax (`contains text`) is not
   supported yet.
 - **XQuery Update** (`insert node`, `replace value of node`,
-  `delete node`) is not supported yet: such a query is a syntax error.
-  To change a document, store it again, with the version you read so
-  that you never overwrite someone else's save (decision
-  `conditional-store`).
+  `delete node`, `rename node`, `copy … modify`) changes stored
+  documents from every tool, Studio included, either at once or as a
+  step of a transaction that you commit or roll back. Two writers of
+  the same document get a write conflict (`urdr:TXN0001`) rather than
+  overwriting each other.
 - **XSLT 3.0** stylesheets run on the server from every tool, over a
   stored or sent document, and every `xsl:result-document` comes back
   with the result ([Running XSLT stylesheets](xslt.md)). Queries can

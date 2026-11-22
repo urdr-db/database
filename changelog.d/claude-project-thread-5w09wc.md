@@ -1,0 +1,2 @@
+- `clients/studio`: run update queries in the workbench and see how many documents each run changed; begin a transaction in a query tab, then commit or roll back its runs; write conflicts and other transaction errors explained in plain words (ST-09).
+- `clients/typescript`: `Client.stream` returns the run's summary when it ends, with `documentsChanged`; `Transaction.stream` streams a step; `Client.supportsUpdates` says whether the server runs update queries (ST-09).

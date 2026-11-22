@@ -4,6 +4,11 @@
 // keeps its last results and its last plan until it is closed, and is named
 // from its query until the user renames it (double-click the tab).
 //
+// A query tab may also run update queries: the results say how many stored
+// documents a run changed. It can open a transaction on one database
+// (ST-09): its runs then join the transaction, the bar under the toolbar
+// counts its steps and changes, and nothing is saved until Commit.
+//
 // A document tab edits a stored XML document instead (Browse's "Edit as
 // XML"): its toolbar has Format and Save, its problems are marked as the
 // user types, and the lower panel lists them.
@@ -17,7 +22,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { createPortal } from "react-dom";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SourceSpan, type TransformOptions } from "@urdr/client";
+import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SourceSpan, type Transaction, type TransformOptions } from "@urdr/client";
 import { ConfirmDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
@@ -66,6 +71,8 @@ interface Message {
   text: string;
   code?: string;
   span?: SourceSpan;
+  /** What the error means for the user's data, in plain words. */
+  hint?: string;
 }
 
 type Status = "idle" | "running" | "done" | "failed" | "cancelled";
@@ -76,6 +83,22 @@ interface Run {
   items: Item[];
   elapsedMs?: number;
   showAll: boolean;
+  /** How many stored documents it created, changed, renamed or deleted. */
+  changed?: number;
+  /** It ran in the tab's transaction, so its changes are not saved yet. */
+  inTransaction?: boolean;
+}
+
+/** A query tab's open transaction (ST-09). */
+interface OpenTransaction {
+  tx: Transaction;
+  database: string;
+  /** Runs that went into it. */
+  steps: number;
+  /** Document changes its runs reported, summed. */
+  changed: number;
+  /** Committing or rolling back. */
+  ending?: boolean;
 }
 
 /** The last explanation of the query: its plan. */
@@ -99,6 +122,7 @@ interface Tab extends Omit<StoredTab, "text"> {
   saving?: boolean;
   /** A stylesheet tab's outputs from its last run. */
   outputs?: Output[];
+  tx?: OpenTransaction;
 }
 
 /** The server's schema check (decision `validate-request`): valid or
@@ -148,6 +172,51 @@ function runMeta(r: PastRun): string {
   return `${r.items} ${r.items === 1 ? "item" : "items"} · ${formatMs(r.ms)} · ${time}`;
 }
 
+function documents(n: number): string {
+  return `${n} ${n === 1 ? "document" : "documents"}`;
+}
+
+function steps(n: number): string {
+  return `${n} ${n === 1 ? "step" : "steps"}`;
+}
+
+/** Whether an error means the transaction it was a step of is over: a
+ * write conflict rolled it back, or it was over already. */
+function endsTransaction(err: Error): boolean {
+  return err instanceof UrdrError && (err.isWriteConflict || err.code === "urdr:TXN0003");
+}
+
+/** What an error of an update query or transaction means, in plain words. */
+function hintFor(err: Error, tx: OpenTransaction | undefined): string | undefined {
+  if (err.name === "ConnectionClosedError") {
+    return tx ? "The connection dropped, so the server rolled the transaction back. None of its steps were saved." : undefined;
+  }
+  if (!(err instanceof UrdrError)) return undefined;
+  switch (err.code) {
+    case "urdr:TXN0001":
+      return tx
+        ? "Write conflict: someone else changed one of these documents first. The whole transaction was rolled back and none of its steps were saved. Begin a new transaction and run the steps again."
+        : "Write conflict: someone else changed one of these documents while the query ran. Nothing was changed, so it is safe to run the query again.";
+    case "urdr:TXN0002":
+      return tx
+        ? `This transaction is on ${tx.database}, and its queries may change only that database. They may still read others. The transaction is still open.`
+        : "An update query may change documents in only one database. Nothing was changed.";
+    case "urdr:TXN0003":
+      return "The transaction is over: it was rolled back, perhaps by the server after five minutes without a step. None of its steps were saved.";
+    case "urdr:UPD0001":
+      return "The query names one document in more than one of fn:put, urdr:delete-document and urdr:rename-document. Nothing was changed.";
+    default:
+      return undefined;
+  }
+}
+
+function errorMessage(err: Error, tx: OpenTransaction | undefined): Message {
+  const hint = hintFor(err, tx);
+  return err instanceof UrdrError
+    ? { kind: "error", code: err.code, text: err.message.replace(`${err.code}: `, ""), span: err.span, hint }
+    : { kind: "error", text: err.message, hint };
+}
+
 function spanText(s: SourceSpan): string {
   return `line ${s.startLine}, column ${s.startColumn}`;
 }
@@ -191,6 +260,10 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   const saved = useRef(new Map<number, string>());
   const [closing, setClosing] = useState<number>();
   const [conflict, setConflict] = useState<number>();
+  /** A tab with an open transaction that the user asked to close. */
+  const [closingTx, setClosingTx] = useState<number>();
+  const [beginOpen, setBeginOpen] = useState(false);
+  const beginButton = useRef<HTMLButtonElement>(null);
 
   const [tabs, setTabs] = useState<Tab[]>(() =>
     loadTabs().map((t) => {
@@ -246,6 +319,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     setEditorState(states.current.get(id)!);
     setContextOpen(false);
     setParametersOpen(false);
+    setBeginOpen(false);
   };
 
   const addTab = (text = "", context?: StoredTab["context"]) => {
@@ -371,12 +445,19 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
       setClosing(id);
       return;
     }
+    if (tab?.tx && !discard) {
+      setClosingTx(id);
+      return;
+    }
+    // Closing a tab rolls its transaction back; the server would anyway
+    // after its idle timeout, but other work should not wait for that.
+    if (tab?.tx) void tab.tx.tx.rollback().catch(() => {});
     saved.current.delete(id);
     aborts.current.get(id)?.abort();
     if (tabs.length === 1) {
       // The last tab is emptied, not closed; a document tab becomes a query.
       states.current.set(id, newState("", extensions));
-      patch(id, () => ({ run: IDLE, explained: UNEXPLAINED, messages: [], document: undefined, stylesheet: undefined, outputs: undefined, problems: undefined, loading: undefined, view: "results", title: "Query 1", named: false }));
+      patch(id, () => ({ run: IDLE, explained: UNEXPLAINED, messages: [], document: undefined, stylesheet: undefined, outputs: undefined, problems: undefined, loading: undefined, tx: undefined, view: "results", title: "Query 1", named: false }));
       setEditorState(states.current.get(id)!);
       return;
     }
@@ -393,8 +474,8 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
 
   const closeOthers = (id: number) => {
     if (view.current) states.current.set(activeId, view.current.state);
-    // Documents with unsaved changes stay open.
-    const kept = (t: Tab) => t.id === id || !!t.document?.dirty;
+    // Documents with unsaved changes and open transactions stay open.
+    const kept = (t: Tab) => t.id === id || !!t.document?.dirty || !!t.tx;
     for (const t of tabs) {
       if (kept(t)) continue;
       aborts.current.get(t.id)?.abort();
@@ -493,8 +574,11 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     if (tab.timeoutMs > 0) options.timeoutMs = tab.timeoutMs;
     setHistory(pushHistory(text));
     const title = tab.named ? tab.title : tabName(text) || tab.title;
+    // Explain runs nothing, so it does not need the transaction.
+    const inTx = mode === "run" ? tab.tx : undefined;
+    if (inTx?.ending) return;
     if (mode === "explain") patch(id, () => ({ title, explained: { status: "running" }, view: "plan" }));
-    else patch(id, () => ({ title, run: { ...IDLE, status: "running" }, view: "results" }));
+    else patch(id, () => ({ title, run: { ...IDLE, status: "running", inTransaction: !!inTx }, view: "results" }));
     onStatus(mode === "explain" ? "Explaining…" : "Running…");
     const started = performance.now();
     try {
@@ -513,17 +597,38 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
           const add = buffer.splice(0);
           patch(id, (t) => ({ run: { ...t.run, items: t.run.items.concat(add) } }));
         };
-        for await (const item of client.stream(text, options)) {
+        const stream = inTx ? inTx.tx.stream(text, options) : client.stream(text, options);
+        let next = await stream.next();
+        for (; !next.done; next = await stream.next()) {
+          const item = next.value;
           buffer.push({ text: item.text(), kind: itemKind(item, tab.output) });
           count++;
           if (!frame) frame = requestAnimationFrame(flush);
         }
+        const changed = next.value.documentsChanged;
         if (frame) cancelAnimationFrame(frame);
         flush();
         const elapsedMs = performance.now() - started;
-        patch(id, (t) => ({ run: { ...t.run, status: "done", elapsedMs } }));
+        patch(id, (t) => ({
+          run: { ...t.run, status: "done", elapsedMs, changed },
+          // The tab's transaction counts every run, also those that
+          // changed nothing: each is a step that read its snapshot.
+          ...(inTx && t.tx?.tx === inTx.tx ? { tx: { ...t.tx, steps: t.tx.steps + 1, changed: t.tx.changed + changed } } : {}),
+        }));
+        if (changed > 0) {
+          note(id, {
+            kind: "info",
+            text: inTx
+              ? `Changed ${documents(changed)} in the transaction at ${clock()}. Commit to save the changes.`
+              : `Changed ${documents(changed)} at ${clock()}. The changes are saved.`,
+          });
+        }
         finishRun(text, count, elapsedMs);
-        onStatus(`Done in ${formatMs(elapsedMs)}`);
+        onStatus(
+          changed > 0
+            ? `${inTx ? "Changed" : "Saved changes to"} ${documents(changed)} in ${formatMs(elapsedMs)}${inTx ? ", not committed yet" : ""}`
+            : `Done in ${formatMs(elapsedMs)}`,
+        );
       }
     } catch (e) {
       const elapsedMs = performance.now() - started;
@@ -536,16 +641,23 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
         return;
       }
       const err = e instanceof Error ? e : new Error(String(e));
-      const m: Message =
-        err instanceof UrdrError
-          ? { kind: "error", code: err.code, text: err.message.replace(`${err.code}: `, ""), span: err.span }
-          : { kind: "error", text: err.message };
+      const m = errorMessage(err, inTx);
+      const over = !!inTx && (endsTransaction(err) || err.name === "ConnectionClosedError");
       patch(id, (t) => ({
         ...(mode === "explain" ? { explained: { status: "failed", elapsedMs } } : { run: { ...t.run, status: "failed", elapsedMs } }),
+        ...(over && t.tx?.tx === inTx!.tx ? { tx: undefined } : {}),
         view: "messages",
         messages: [m, ...t.messages],
       }));
-      onStatus(m.code ? `Failed: ${m.code}` : "Failed");
+      onStatus(
+        err instanceof UrdrError && err.isWriteConflict
+          ? inTx
+            ? "Write conflict: the transaction was rolled back"
+            : "Write conflict: nothing was changed"
+          : m.code
+            ? `Failed: ${m.code}`
+            : "Failed",
+      );
       if (m.span && view.current && !m.span.moduleUri) showError(view.current, m.span, m.text);
       if (err.name === "ConnectionClosedError" || (err instanceof UrdrError && err.fatal)) onDisconnected();
     } finally {
@@ -604,6 +716,68 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
 
   const cancel = () => aborts.current.get(active.id)?.abort();
 
+  /** Opens a transaction on `database` for the active query tab. */
+  const begin = async (database: string) => {
+    const id = active.id;
+    onStatus("Beginning a transaction…");
+    try {
+      const tx = await client.begin(database);
+      patch(id, () => ({ tx: { tx, database, steps: 0, changed: 0 } }));
+      note(id, { kind: "info", text: `Began a transaction on ${database} at ${clock()}. Runs in this tab join it until you commit or roll back.` });
+      onStatus(`Transaction open on ${database}`);
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e));
+      note(id, errorMessage(err, undefined), true);
+      onStatus("No transaction");
+      if (err.name === "ConnectionClosedError" || (err instanceof UrdrError && err.fatal)) onDisconnected();
+    }
+  };
+
+  /** Commits or rolls back tab `id`'s transaction. */
+  const endTransaction = async (id: number, commit: boolean) => {
+    const open = tabs.find((t) => t.id === id)?.tx;
+    if (!open || open.ending) return;
+    // A run still going in the tab is a step: let it end first.
+    if (aborts.current.has(id)) return;
+    patch(id, (t) => ({ tx: t.tx && { ...t.tx, ending: true } }));
+    onStatus(commit ? "Committing…" : "Rolling back…");
+    try {
+      if (commit) await open.tx.commit();
+      else await open.tx.rollback();
+      const what = `${steps(open.steps)}, ${documents(open.changed)} changed`;
+      note(id, {
+        kind: "info",
+        text: commit
+          ? `Committed the transaction on ${open.database} at ${clock()} (${what}). The changes are saved.`
+          : `Rolled back the transaction on ${open.database} at ${clock()} (${what}). Nothing of it was saved.`,
+      });
+      onStatus(commit ? "Committed" : "Rolled back");
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e));
+      note(id, errorMessage(err, open), true);
+      onStatus(commit ? "Not committed" : "Not rolled back");
+      if (err.name === "ConnectionClosedError" || (err instanceof UrdrError && err.fatal)) onDisconnected();
+    } finally {
+      // Commit and Rollback end the transaction whatever they answer.
+      patch(id, (t) => (t.tx?.tx === open.tx ? { tx: undefined } : {}));
+    }
+  };
+
+  // A new connection has none of the old one's transactions: the server
+  // rolled them back when the old connection closed.
+  const firstClient = useRef(client);
+  useEffect(() => {
+    if (client === firstClient.current) return;
+    firstClient.current = client;
+    setTabs((all) =>
+      all.map((t) =>
+        t.tx
+          ? { ...t, tx: undefined, messages: [{ kind: "error", text: `The transaction on ${t.tx.database} is over.`, hint: "The connection dropped, so the server rolled the transaction back. None of its steps were saved." }, ...t.messages] }
+          : t,
+      ),
+    );
+  }, [client]);
+
   docHandlers.current = {
     onSave: () => void saveDocument(),
     onFormat: formatDocument,
@@ -658,7 +832,8 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   // Leaving the page with unsaved text Studio cannot keep asks first.
   useEffect(() => {
     const onUnload = (e: BeforeUnloadEvent) => {
-      if (tabs.some((t) => t.document?.dirty && tabText(t.id).length > KEEP_UNSAVED)) e.preventDefault();
+      // Leaving drops the connection, which rolls back open transactions.
+      if (tabs.some((t) => (t.document?.dirty && tabText(t.id).length > KEEP_UNSAVED) || t.tx)) e.preventDefault();
     };
     window.addEventListener("beforeunload", onUnload);
     return () => window.removeEventListener("beforeunload", onUnload);
@@ -790,6 +965,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
                   )}
                   {(t.run.status === "running" || t.explained.status === "running") && <span className="dirty" title="Running" />}
                   {t.document?.dirty && <span className="dirty unsaved" title="Unsaved changes" aria-label="Unsaved changes" />}
+                  {t.tx && <span className="dirty unsaved" title={`Transaction open on ${t.tx.database}`} aria-label="Transaction open" />}
                   <span
                     role="button"
                     tabIndex={-1}
@@ -914,6 +1090,31 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
               onChange={(timeoutMs) => patch(active.id, () => ({ timeoutMs }))}
             />
             <span className="tools">
+              {client.supportsUpdates && !active.tx && (
+                <span style={{ position: "relative" }}>
+                  <button
+                    ref={beginButton}
+                    type="button"
+                    className="btn"
+                    title="Run the next queries as one transaction, saved only when you commit"
+                    aria-expanded={beginOpen}
+                    disabled={running}
+                    onClick={() => setBeginOpen((o) => !o)}
+                  >
+                    Begin transaction
+                  </button>
+                  {beginOpen && (
+                    <BeginForm
+                      trigger={beginButton}
+                      database={active.context?.database ?? ""}
+                      onDone={(database) => {
+                        setBeginOpen(false);
+                        if (database) void begin(database);
+                      }}
+                    />
+                  )}
+                </span>
+              )}
               <button type="button" className="btn" title="Explain (Shift+Ctrl+Enter)" disabled={running} onClick={() => void execute("explain")}>
                 Explain
               </button>
@@ -930,6 +1131,14 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
               )}
             </span>
           </div>
+          )}
+          {!active.document && active.tx && (
+            <TransactionBar
+              tx={active.tx}
+              running={running}
+              onCommit={() => void endTransaction(active.id, true)}
+              onRollback={() => void endTransaction(active.id, false)}
+            />
           )}
           <QueryEditor state={editorState} onView={(v) => (view.current = v)} />
         </section>
@@ -974,8 +1183,14 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
                 </span>
               </span>
             )}
+            {active.view === "results" && run.status === "done" && !!run.changed && run.items.length === 0 && (
+              <span className="info">
+                <ChangedChip run={run} />
+              </span>
+            )}
             {active.view === "results" && run.items.length > 0 && (
               <span className="info">
+                {run.status === "done" && !!run.changed && <ChangedChip run={run} />}
                 <span>
                   {shown.length < run.items.length ? `Showing ${shown.length} of ${run.items.length}` : `${run.items.length} ${run.items.length === 1 ? "item" : "items"}`}
                   {running && " so far"}
@@ -1030,7 +1245,17 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
               !active.stylesheet &&
               (run.items.length === 0 ? (
                 <div className="placeholder">
-                  {run.status === "running" ? "Running…" : run.status === "done" ? "The query returned an empty sequence." : run.status === "failed" ? "The query failed; see Messages." : "Run a query to see its results."}
+                  {run.status === "running"
+                    ? "Running…"
+                    : run.status === "done"
+                      ? run.changed
+                        ? run.inTransaction
+                          ? `The query changed ${documents(run.changed)} in the transaction. Nothing is saved until you commit.`
+                          : `The query changed ${documents(run.changed)}. The changes are saved.`
+                        : "The query returned an empty sequence."
+                      : run.status === "failed"
+                        ? "The query failed; see Messages."
+                        : "Run a query to see its results."}
                 </div>
               ) : (
                 <ol style={{ listStyle: "none", margin: 0, padding: 0 }}>
@@ -1061,6 +1286,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
                 active.messages.map((m, i) => (
                   <div key={i} className="message" role={i === 0 && m.kind === "error" ? "alert" : undefined}>
                     {m.code && <span className="code-name">{m.code}</span>}
+                    {m.hint && <span className="hint">{m.hint}</span>}
                     <pre>{m.text}</pre>
                     {m.span &&
                       (m.span.moduleUri ? (
@@ -1088,6 +1314,16 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
           onConfirm={async () => closeTab(closing, true)}
         >
           Its changes are not saved. Closing the tab drops them.
+        </ConfirmDialog>
+      )}
+      {closingTx !== undefined && (
+        <ConfirmDialog
+          title={`Close ${tabs.find((t) => t.id === closingTx)?.title ?? "the query"}?`}
+          action="Roll back and close"
+          onClose={() => setClosingTx(undefined)}
+          onConfirm={async () => closeTab(closingTx, true)}
+        >
+          Its transaction on {tabs.find((t) => t.id === closingTx)?.tx?.database} is still open. Closing the tab rolls it back, so none of its steps are saved. To keep them, commit first.
         </ConfirmDialog>
       )}
       {conflict !== undefined && (
@@ -1209,6 +1445,84 @@ function DocumentBar({
         {run}
       </span>
     </div>
+  );
+}
+
+/** How many documents a run changed, and whether that is saved yet. */
+function ChangedChip({ run }: { run: Run }) {
+  return (
+    <span className={run.inTransaction ? "chip copper" : "chip"} title={run.inTransaction ? "In the transaction: saved when you commit" : "Saved"}>
+      Changed {documents(run.changed ?? 0)}
+      {run.inTransaction && " · not committed"}
+    </span>
+  );
+}
+
+/** The strip under a query tab's toolbar while its transaction is open:
+ * what it holds, then Roll back and Commit. */
+function TransactionBar({ tx, running, onCommit, onRollback }: { tx: OpenTransaction; running: boolean; onCommit(): void; onRollback(): void }) {
+  return (
+    <div className="transaction-bar" role="status" aria-label="Transaction">
+      <span className="state">
+        Transaction on <span className="mono">{tx.database}</span>
+      </span>
+      <span className="meta">
+        {steps(tx.steps)} · {documents(tx.changed)} changed · nothing is saved until you commit
+      </span>
+      <span className="tools">
+        <button type="button" className="btn" disabled={running || tx.ending} onClick={onRollback}>
+          Roll back
+        </button>
+        <button type="button" className="btn primary" disabled={running || tx.ending} onClick={onCommit}>
+          Commit
+        </button>
+      </span>
+    </div>
+  );
+}
+
+/** Asks which database a transaction is on; the context's by default. */
+function BeginForm({
+  trigger,
+  database: initial,
+  onDone,
+}: {
+  trigger: RefObject<HTMLButtonElement | null>;
+  database: string;
+  onDone: (database: string | undefined) => void;
+}) {
+  const [database, setDatabase] = useState(initial);
+  const form = useRef<HTMLFormElement>(null);
+  useDismiss([form, trigger], () => onDone(undefined));
+  const [at] = useState(() => (trigger.current ? below(trigger.current, 6, POPOVER_WIDTH) : undefined));
+  return createPortal(
+    <form
+      ref={form}
+      className="popover"
+      aria-label="Begin a transaction"
+      style={at && { left: at.left, top: at.top, width: at.width }}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (database.trim()) onDone(database.trim());
+      }}
+    >
+      <span style={{ color: "var(--muted)" }}>
+        The queries you run in this tab then change one database together. Nobody else sees the changes until you commit, and rolling back throws them all away.
+      </span>
+      <label className="field">
+        <span>Database</span>
+        <input className="input small" value={database} onChange={(e) => setDatabase(e.target.value)} autoFocus spellCheck={false} />
+      </label>
+      <div className="buttons">
+        <button type="button" className="btn ghost" onClick={() => onDone(undefined)}>
+          Cancel
+        </button>
+        <button type="submit" className="btn primary" disabled={!database.trim()}>
+          Begin
+        </button>
+      </div>
+    </form>,
+    document.body,
   );
 }
 

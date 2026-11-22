@@ -29,6 +29,7 @@ export {
   type Privileges,
   type QueryOptions,
   type QueryResult,
+  type QuerySummary,
   type ResourceEntry,
   type RoleInfo,
   type Durations,

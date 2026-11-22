@@ -186,8 +186,8 @@ export class ResultItem {
   }
 }
 
-export interface QueryResult {
-  items: ResultItem[];
+/** How a query run went, without its items. */
+export interface QuerySummary {
   itemCount: number;
   /** Server execution time in microseconds. */
   elapsedMicros: number;
@@ -196,6 +196,10 @@ export interface QueryResult {
    * or deleted; 0 for other queries and from servers before protocol 1.2.
    */
   documentsChanged: number;
+}
+
+export interface QueryResult extends QuerySummary {
+  items: ResultItem[];
 }
 
 /**
@@ -1393,6 +1397,15 @@ export class Client {
   }
 
   /**
+   * Whether the server runs update queries and transactions: it lists
+   * `XQUF30` in its languages (protocol 1.2). Without it, update syntax
+   * fails with `err:XPST0003` and {@link begin} rejects.
+   */
+  get supportsUpdates(): boolean {
+    return this.welcome?.languages.includes("XQUF30") ?? false;
+  }
+
+  /**
    * Begins a transaction on `database` (protocol 1.2): its steps see each
    * other's changes, and nobody else sees them until
    * {@link Transaction.commit} saves them all at once. It belongs to this
@@ -1432,6 +1445,7 @@ export class Client {
   transaction(id: bigint, database: string): Transaction {
     return new Transaction(this, id, database, {
       query: (q, o) => this.queryIn(q, o, id),
+      stream: (q, o) => this.streamIn(q, o, id),
       store: (p, c, o) => this.storeIn(database, p, c, o, id),
       retrieve: (p) => this.retrieveIn(database, p, id),
       remove: (p, o) => this.deleteIn(database, p, o, id),
@@ -1485,8 +1499,17 @@ export class Client {
     return result.items.map((i) => i.json());
   }
 
-  /** Runs a query and yields result items as they arrive. */
-  async *stream(query: string, options: QueryOptions = {}): AsyncGenerator<ResultItem> {
+  /**
+   * Runs a query and yields result items as they arrive. When the query is
+   * done, the generator returns its {@link QuerySummary}: `for await`
+   * ignores it; call `next()` yourself to read how many documents an
+   * update query changed.
+   */
+  stream(query: string, options: QueryOptions = {}): AsyncGenerator<ResultItem, QuerySummary> {
+    return this.streamIn(query, options, 0n);
+  }
+
+  private async *streamIn(query: string, options: QueryOptions, transaction: bigint): AsyncGenerator<ResultItem, QuerySummary> {
     const queue: ResultItem[] = [];
     let wake: (() => void) | undefined;
     let finished = false;
@@ -1494,10 +1517,11 @@ export class Client {
     const done = this.run(query, options, (item) => {
       queue.push(item);
       wake?.();
-    }).then(
-      () => {
+    }, false, transaction).then(
+      (summary) => {
         finished = true;
         wake?.();
+        return summary;
       },
       (e: Error) => {
         failure = e;
@@ -1515,7 +1539,7 @@ export class Client {
       await new Promise<void>((r) => (wake = r));
       wake = undefined;
     }
-    await done;
+    return (await done)!;
   }
 
   private run(
@@ -1524,7 +1548,7 @@ export class Client {
     onItem: (item: ResultItem) => void,
     explain = false,
     transaction = 0n,
-  ): Promise<{ itemCount: number; elapsedMicros: number; documentsChanged: number }> {
+  ): Promise<QuerySummary> {
     return new Promise((resolve, reject) => {
       if (options.signal?.aborted) return reject(options.signal.reason);
       let pending: { kind: number; typeName: string; parts: Uint8Array[] } | undefined;
@@ -1720,6 +1744,7 @@ function executeInit(query: string, o: QueryOptions): MessageInitShape<typeof v1
 /** What a {@link Transaction} asks its client to do, with its id. */
 interface TransactionSteps {
   query(query: string, options: QueryOptions): Promise<QueryResult>;
+  stream(query: string, options: QueryOptions): AsyncGenerator<ResultItem, QuerySummary>;
   store(path: string, content: string | Uint8Array, options: { mode?: StoreMode; expectedVersion?: string }): Promise<string>;
   retrieve(path: string): Promise<{ data: Uint8Array; version: string }>;
   remove(path: string, options: { expectedVersion?: string }): Promise<void>;
@@ -1767,6 +1792,14 @@ export class Transaction {
    */
   query(query: string, options: QueryOptions = {}): Promise<QueryResult> {
     return this.steps.query(query, options);
+  }
+
+  /**
+   * Runs a query in the transaction and yields its items as they arrive,
+   * like {@link Client.stream}; the generator returns the run's summary.
+   */
+  stream(query: string, options: QueryOptions = {}): AsyncGenerator<ResultItem, QuerySummary> {
+    return this.steps.stream(query, options);
   }
 
   /** Runs a query with JSON output in the transaction; each item parsed. */
