@@ -14,7 +14,7 @@
 //! [`Query::pending`]: crate::eval::Query
 
 use urdr_xdm::{Item, NodeHandle, NodeKind, Sequence};
-use urdr_xq_plan::{InsertPosition, LocalVar, Namespaces, Op, Span};
+use urdr_xq_plan::{CopyNamespaces, InsertPosition, LocalVar, Namespaces, Op, Span};
 use urdr_xq_update::{InsertPlace, PendingUpdates, Primitive, UpdateError};
 
 use crate::DynamicError;
@@ -317,9 +317,9 @@ fn modify_copies(pul: &PendingUpdates, copies: &[NodeHandle], span: Span) -> R<V
 }
 
 /// The single node a copy source gives, copied (`XUTY0013` otherwise).
-fn copy_source(items: Vec<Item>, cx: &Cx<'_>, span: Span) -> R<NodeHandle> {
+fn copy_source(items: Vec<Item>, copy: CopyNamespaces, cx: &Cx<'_>, span: Span) -> R<NodeHandle> {
     match items.as_slice() {
-        [Item::Node(n)] => deep_copy(n, cx, span),
+        [Item::Node(n)] => deep_copy(n, copy, cx, span),
         _ => Err(DynamicError::w3c(
             "XUTY0013",
             "a copy source must be exactly one node",
@@ -334,6 +334,7 @@ fn copy_source(items: Vec<Item>, cx: &Cx<'_>, span: Span) -> R<NodeHandle> {
 pub(crate) fn copy_modify(
     copies: &[(LocalVar, Op)],
     modify: &Op,
+    mode: CopyNamespaces,
     cx: &Cx<'_>,
     span: Span,
 ) -> R<Env> {
@@ -341,7 +342,7 @@ pub(crate) fn copy_modify(
     let mut roots = Vec::with_capacity(copies.len());
     for (var, source) in copies {
         let items = values(source, &cx.with_env(env.clone()))?;
-        let copy = copy_source(items, cx, source.span)?;
+        let copy = copy_source(items, mode, cx, source.span)?;
         env = env.bind(var.id, Sequence::one(Item::Node(copy.clone())));
         roots.push(copy);
     }
@@ -358,12 +359,18 @@ pub(crate) fn copy_modify(
 
 /// `base transform with { modify }`: each item of `base` copied, and the
 /// copy changed by `modify` with it as the context item (section 5.7).
-pub(crate) fn transform_with(base: &Op, modify: &Op, cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+pub(crate) fn transform_with(
+    base: &Op,
+    modify: &Op,
+    mode: CopyNamespaces,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Vec<Item>> {
     let items = values(base, cx)?;
     let size = items.len();
     let mut out = Vec::with_capacity(size);
     for (i, item) in items.into_iter().enumerate() {
-        let copy = copy_source(vec![item], cx, base.span)?;
+        let copy = copy_source(vec![item], mode, cx, base.span)?;
         let inner = cx.with_focus(Focus::sized(Item::Node(copy.clone()), i + 1, size));
         let ((), pul) = isolated(cx, || values(modify, &inner).map(|_| ()))?;
         let changed = modify_copies(&pul, std::slice::from_ref(&copy), span)?;
@@ -386,4 +393,41 @@ pub(crate) fn invoke_updating(function: &Op, args: &[Op], cx: &Cx<'_>, span: Spa
     let f = f.remove(0);
     let args = args.iter().map(|a| values(a, cx)).collect::<R<Vec<_>>>()?;
     crate::functions::apply(&f, args, cx, span)
+}
+
+/// `fn:put(node, uri)` (XQuery Update 3.0, section 6.1): records that
+/// `node` is to be stored under `uri`, resolved against the static base
+/// URI. Urdr stores document and element nodes only (`FOUP0001`); an
+/// invalid URI raises `FOUP0002`.
+pub(crate) fn put(node: &Op, uri: &Op, cx: &Cx<'_>, span: Span) -> R<()> {
+    let node = match values(node, cx)?.as_slice() {
+        [Item::Node(n)] if matches!(n.kind(), NodeKind::Document | NodeKind::Element) => n.clone(),
+        _ => {
+            return Err(DynamicError::w3c(
+                "FOUP0001",
+                "fn:put stores a single document or element node",
+                span,
+            ));
+        }
+    };
+    let text = update_text(uri, cx)?;
+    let resolved = match cx.base_uri() {
+        Some(base) => urdr_xq_functions::builtins::resolve_uri(&text, base),
+        None => urdr_xq_functions::builtins::resolve_uri(&text, &text),
+    }
+    .map_err(|e| {
+        DynamicError::w3c(
+            "FOUP0002",
+            format!("'{text}' is not a valid URI: {}", e.message()),
+            span,
+        )
+    })?;
+    push(
+        cx,
+        Primitive::Put {
+            node,
+            uri: resolved,
+        },
+    );
+    Ok(())
 }

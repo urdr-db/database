@@ -248,3 +248,36 @@ fn dynamic_errors() {
         "err:XQDY0072"
     );
 }
+
+#[test]
+fn put() {
+    let (_, pul) = run("fn:put(<a/>, 'http://example.org/a.xml')").unwrap();
+    let puts: Vec<(String, &str)> = pul
+        .puts()
+        .map(|(n, u)| (n.name().unwrap().local_name().to_owned(), u))
+        .collect();
+    assert_eq!(puts, [("a".to_owned(), "http://example.org/a.xml")]);
+    assert_eq!(
+        error("fn:put(text { 'x' }, 'http://example.org/a.xml')"),
+        "err:FOUP0001"
+    );
+    assert_eq!(error("fn:put(<a/>, ':')"), "err:FOUP0002");
+    assert_eq!(
+        error("copy $c := <a/> modify fn:put($c, 'http://example.org/a.xml') return $c"),
+        "err:XUDY0037"
+    );
+    // fn:put is updating, so it cannot be an operand.
+    assert_eq!(
+        error("count(fn:put(<a/>, 'http://example.org/a.xml'))"),
+        "err:XUST0001"
+    );
+}
+
+#[test]
+fn copies_follow_copy_namespaces() {
+    assert_eq!(
+        xml(r#"declare copy-namespaces no-preserve, inherit;
+            copy $c := (<r xmlns:q="urn:q"><e/></r>)/e modify () return $c"#),
+        "<e/>"
+    );
+}

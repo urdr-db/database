@@ -199,17 +199,20 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
         | OpKind::TransformWith {
             base: target,
             modify: other,
+            ..
         } => vec![target, other],
         OpKind::CopyModify {
             copies,
             modify,
             ret,
+            ..
         } => {
             let mut out: Vec<&Op> = copies.iter().map(|(_, e)| e).collect();
             out.push(modify);
             out.push(ret);
             out
         }
+        OpKind::Put { node, uri } => vec![node, uri],
         OpKind::InvokeUpdating { function, args } => {
             let mut out = vec![function.as_ref()];
             out.extend(args);
@@ -540,14 +543,21 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
             copies,
             modify,
             ret,
+            copy,
         } => OpKind::CopyModify {
             copies: copies.into_iter().map(|(v, e)| (v, f(e))).collect(),
             modify: r!(modify),
             ret: r!(ret),
+            copy,
         },
-        OpKind::TransformWith { base, modify } => OpKind::TransformWith {
+        OpKind::TransformWith { base, modify, copy } => OpKind::TransformWith {
             base: r!(base),
             modify: r!(modify),
+            copy,
+        },
+        OpKind::Put { node, uri } => OpKind::Put {
+            node: r!(node),
+            uri: r!(uri),
         },
         OpKind::InvokeUpdating { function, args } => OpKind::InvokeUpdating {
             function: r!(function),
