@@ -449,6 +449,28 @@ fn transactions_in_the_shell() {
     assert_eq!(stdout(&o), "transaction begun on d\nrolled back\n");
     stdout(&run(&["\\begin d", "\\delete d c/b.xml"]));
     assert_eq!(stdout(&run(&["\\get d c/b.xml"])), "<b/>\n");
+    // A write conflict with another open transaction ends the shell's.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut client = rt
+        .block_on(urdr_client::Client::connect(&urdr_client::ConnectOptions {
+            ca_pem: Some(std::fs::read(data.join("tls").join("server.crt")).unwrap()),
+            ..urdr_client::ConnectOptions::new(
+                &format!("localhost:{}", live.port),
+                "admin",
+                PASSWORD,
+            )
+        }))
+        .unwrap();
+    let mut tx = rt.block_on(client.begin("d")).unwrap();
+    rt.block_on(tx.store_document("c/b.xml", urdr_client::v1::StoreMode::Upsert, b"<first/>"))
+        .unwrap();
+    let o = run(&["\\begin d", &format!("\\store d c/b.xml {doc}")]);
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("urdr:TXN0001"), "{err}");
+    assert!(err.contains("the transaction is over"), "{err}");
+    rt.block_on(tx.commit()).unwrap();
+    assert_eq!(stdout(&run(&["\\get d c/b.xml"])), "<first/>\n");
     // Steps stay on the transaction's database.
     let o = run(&["\\begin d", "\\get other c/b.xml"]);
     assert!(!o.status.success());
