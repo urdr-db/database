@@ -67,6 +67,9 @@ impl ErrorCode {
     /// `urdr:delete-document` and `urdr:rename-document` (decision U-D6).
     /// Nothing was changed.
     pub const UPD0001: ErrorCode = urdr("UPD0001");
+    /// The transaction is not open: it was committed or rolled back, or
+    /// its idle timeout rolled it back (U-05).
+    pub const TXN0003: ErrorCode = urdr("TXN0003");
 }
 
 impl fmt::Display for ErrorCode {
