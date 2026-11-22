@@ -926,3 +926,103 @@ fn long_repeated_values_and_deep_nodes_fit_in_index_entries() {
     })
     .unwrap();
 }
+
+/// An update (U-04) stores a new version: kept nodes keep their labels,
+/// the version token changes, and the path and value indexes hold the new
+/// content and nothing of the old. A stale version is refused.
+#[test]
+fn new_versions_replace_content_and_index_entries() {
+    let sim = Sim::new(21);
+    let fs = sim.fs();
+    let h = sim.handle();
+    let step = |name: &str| {
+        [Step {
+            axis: StepAxis::Descendant,
+            kind: NodeTest::Element,
+            name: NameTest::local(name),
+        }]
+    };
+    h.block_on(async {
+        let (db, cat) = open(&fs, true).await;
+        let t = db.begin().await.unwrap();
+        cat.create_collection(&t, "c", CollectionSettings::default())
+            .await
+            .unwrap();
+        let first = cat
+            .store_xml(&t, "c", "d", b"<r><e>a</e><f>b</f></r>")
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        let old = cat
+            .read_xml(&db.snapshot(), "c", "d")
+            .await
+            .unwrap()
+            .unwrap();
+        let labels: Vec<_> = old
+            .records()
+            .iter()
+            .filter_map(|r| r.label.clone())
+            .collect();
+        // /, r, e, its text, f, its text.
+        let (r, e, a) = (labels[1].clone(), labels[2].clone(), labels[3].clone());
+        let events = parse_to_events(b"<r><e>a</e><g>z</g></r>", ParseOptions::default()).unwrap();
+        let kept = [Some(r.clone()), Some(e.clone()), Some(a), None, None];
+        let t = db.begin().await.unwrap();
+        let info = cat
+            .update_xml(&t, "c", "d", &old, &events, &kept)
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        assert_ne!(info.id, first.id);
+        assert_eq!(info.created, first.created);
+        let s = db.snapshot();
+        let entry = cat.document(&s, "c", "d").await.unwrap().unwrap();
+        assert_eq!(entry, info);
+        let new = cat.read_xml(&s, "c", "d").await.unwrap().unwrap();
+        assert_eq!(new.events(), events);
+        let paths = |name: &str| {
+            let (cat, s) = (&cat, &s);
+            let steps = step(name);
+            async move {
+                cat.paths()
+                    .find(s, &steps, None)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|p| (p.doc, p.label))
+                    .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(paths("r").await, [(info.id, r)]);
+        assert_eq!(paths("e").await, [(info.id, e)]);
+        assert!(paths("f").await.is_empty());
+        let g = paths("g").await;
+        assert_eq!(g.len(), 1);
+        assert_eq!(
+            new.find(&g[0].1).map(|k| new.string_value(k)).as_deref(),
+            Some("z")
+        );
+        let value = |name: &str, v: &str| {
+            let (cat, s) = (&cat, &s);
+            let (steps, v) = (step(name), v.to_owned());
+            async move {
+                cat.values()
+                    .find_eq(s, cat.paths(), &steps, &v, KeyForm::Exact, None)
+                    .await
+                    .unwrap()
+                    .len()
+            }
+        };
+        assert_eq!(value("g", "z").await, 1);
+        assert_eq!(value("f", "b").await, 0);
+        assert_eq!(value("e", "a").await, 1);
+        // The old version is gone, so an update of it is refused.
+        let t = db.begin().await.unwrap();
+        assert!(matches!(
+            cat.update_xml(&t, "c", "d", &old, &events, &kept).await,
+            Err(CatalogError::Changed(_))
+        ));
+        t.abort().await.unwrap();
+    })
+    .unwrap();
+}

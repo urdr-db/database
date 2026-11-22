@@ -47,8 +47,26 @@ Order of application, when one list changes the same node in several ways (XQuer
 
 Dynamic errors raised while the query runs: `XUDY0027` (empty target), `XUTY0004`–`XUTY0008`, `XUTY0010`–`XUTY0013`, `XUTY0022`, `XUDY0009`, `XUDY0014` (`modify` changed something that is not its copy), `XUDY0025`, `XUDY0029`, `XUDY0030`, `XUDY0037`, `XUDY0038`, and the constructor errors `XQDY0026`, `XQDY0064`, `XQDY0072`, `XQDY0074`, `XQDY0096`. Raised when the list is checked or applied: `XUDY0015`, `XUDY0016`, `XUDY0017` (two renames, two replacements or two value changes of one node), `XUDY0021` (duplicate attributes), `XUDY0023`, `XUDY0024` (namespace conflicts), `XUDY0031`.
 
+## Updating stored documents (U-04)
+
+Every XQuery query the engine runs may update stored documents (`Session::execute`; `Session::execute_update` also says how many documents changed). It works like saving a file you edited in a shared folder, with a check that nobody else saved it in the meantime:
+
+1. The query reads one snapshot of the database, as any query does, and builds its pending update list there. Other reads and writes on the database go on meanwhile (Martin's choice over running update queries alone on the database).
+2. When it has finished, the list is checked, and each stored document it changes is rebuilt in memory as its next version, as events with, for each node, the node it was (`urdr_xq_update::document_version`). Nodes the updates renamed or gave a new value keep their identity; inserted nodes, copies and new element content are new.
+3. All changed documents are saved in one transaction on the database's thread (`Catalog::update_xml`, `NodeStore::store_version`). Each becomes a new version with a new version token: kept nodes keep their node IDs, new nodes get IDs between their neighbours that no earlier version used (decision U-D5), and unchanged nodes keep their entity references and CDATA sections. The path, value, range and full-text index entries of the old version are removed and those of the new one added in the same transaction (invariant 9).
+4. If any of the documents changed after the query read it, the save fails with `urdr:TXN0001` and nothing changes; the query can be run again. If anything else fails (a range index key that fails on the new content, `urdr:INDX0001`, or a full disk), nothing changes either.
+
+Rules:
+
+- Saving needs `write` on the collection of every changed document (`urdr:PERM0001`); reading needs `read` as usual.
+- One query changes documents of one database only (`urdr:TXN0002`, decision U-D3).
+- Updates of nodes the query made itself (constructed elements, `copy` results) are checked and then dropped: they change nothing stored.
+- XQuery Update 3.0 does not let one expression both return values and update (`XUST0001`), so an updating query returns the empty sequence.
+- Index key expressions cannot update (`urdr:INDX0001`), and `EXPLAIN` plans an update without running it.
+
 ## Not yet
 
-- Updates of stored documents (U-03, U-04), `urdr:delete-document` and `urdr:rename-document` come later; the engine does not yet accept updating queries.
+- `fn:put` into a database, `urdr:delete-document` and `urdr:rename-document` (U-04, next part): an updating query that calls `fn:put` fails with `urdr:NIMP0001`.
+- The HTTP API and the wire protocol do not report how many documents a query changed, nor map `urdr:TXN0001` to its own status (U-06).
 - `copy-namespaces no-inherit` does not yet stop inserted, replacing or renamed nodes from inheriting the namespaces of their new parent, and namespace propagation after a rename (`upd:propagateNamespace`) is incomplete.
 - `invoke updating` of a function item that is not updating is accepted.
