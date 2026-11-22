@@ -157,7 +157,11 @@ committed version of each record, read from one snapshot, and writes it
 settled, with a 1-byte header (see Records). Other
 named trees (the catalog's ID counters, the path summary, the name
 dictionary) are copied byte for byte. The copy carries no old versions,
-undo pages or free pages, and its clock starts afresh.
+undo pages or free pages, and its clock starts afresh. The copy never
+reads its pages again, so the engine gives it a small cache (128 MiB),
+and whenever half of that cache holds pages not yet written, they are
+written back together, in runs of neighbours (`flush_all`), instead of
+one at a time as the cache evicts them.
 
 **Writes pause.** `compact_into` fails with `TxnError::Busy` while a
 transaction runs. From its start, the handle refuses new transactions with
