@@ -332,6 +332,18 @@ fn describe(message: &Message, e: &mut ServerLogEntry) {
             e.explain = m.explain;
             return;
         }
+        Message::Transform(m) => {
+            at(&m.source_database, &m.source_path);
+            let sent = if m.stylesheet_text.is_empty() {
+                ""
+            } else {
+                " (sent)"
+            };
+            format!(
+                "stylesheet {}/{}{sent}",
+                m.stylesheet_database, m.stylesheet_path
+            )
+        }
         Message::CreateDatabase(m) => return at(&m.name, ""),
         Message::DropDatabase(m) => return at(&m.name, ""),
         Message::CompactDatabase(m) => return at(&m.name, ""),

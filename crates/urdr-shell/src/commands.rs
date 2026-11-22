@@ -70,6 +70,26 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "delete a document; with VERSION, only if it is still at that version",
     ),
     (
+        "transform",
+        "DB STYLESHEET [SOURCE] [NAME=VALUE ...]",
+        "run a stored XSLT stylesheet over a stored document and print the result",
+    ),
+    (
+        "transform-save",
+        "FOLDER DB STYLESHEET [SOURCE] [NAME=VALUE ...]",
+        "like transform, and save the stylesheet's result documents in FOLDER",
+    ),
+    (
+        "validate",
+        "DB PATH [SCHEMA]",
+        "check a stored document against the XML Schema it names, or SCHEMA",
+    ),
+    (
+        "validate-file",
+        "FILE DB PATH [SCHEMA]",
+        "check a local file as if stored at PATH, without storing it",
+    ),
+    (
         "import",
         "SOURCE DB COLLECTION",
         "store a file, or a folder's .xml files with sub-folders as sub-collections",
@@ -225,6 +245,27 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         ("delete", [d, p, version]) => {
             rt.block_on(client.delete_document_if(d, p, Some(version)))?;
         }
+        ("transform", [d, sheet, rest @ ..]) => {
+            let results = rt.block_on(client.transform(&transform_args(d, sheet, rest, s)))?;
+            print_transform(&results, None, out)?;
+        }
+        ("transform-save", [folder, d, sheet, rest @ ..]) => {
+            let results = rt.block_on(client.transform(&transform_args(d, sheet, rest, s)))?;
+            print_transform(&results, Some(std::path::Path::new(folder)), out)?;
+        }
+        ("validate", [d, p, schema @ ..]) if schema.len() <= 1 => {
+            let p = p.trim_matches('/');
+            let data = rt.block_on(client.retrieve_document(d, p))?;
+            let schema = schema.first().copied().unwrap_or("");
+            print_report(&rt.block_on(client.validate(d, p, &data, schema))?, out)?;
+        }
+        ("validate-file", [file, d, p, schema @ ..]) if schema.len() <= 1 => {
+            let data =
+                std::fs::read(file).map_err(|e| ClientError::Config(format!("{file}: {e}")))?;
+            let schema = schema.first().copied().unwrap_or("");
+            let p = p.trim_matches('/');
+            print_report(&rt.block_on(client.validate(d, p, &data, schema))?, out)?;
+        }
         ("import", [source, d, c]) => {
             let report = rt.block_on(client.import(std::path::Path::new(source), d, c))?;
             crate::print_report(&report, out)?;
@@ -305,6 +346,113 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         }
     }
     Ok(Next::Continue)
+}
+
+/// A validation report: `valid`, `invalid` with one line per issue, or
+/// `not checked` with the reason, then the schemas read.
+fn print_report(r: &v1::ValidationReport, out: &mut dyn Write) -> Result<(), ClientError> {
+    match r.status() {
+        v1::ValidationStatus::Valid => writeln!(out, "valid")?,
+        v1::ValidationStatus::Invalid => {
+            let n = r.issues.len();
+            writeln!(out, "invalid: {n} problem{}", if n == 1 { "" } else { "s" })?;
+            for i in &r.issues {
+                let constraint = if i.constraint.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", i.constraint)
+                };
+                writeln!(out, "  {}: {}{constraint}", i.path, i.message)?;
+            }
+        }
+        _ => writeln!(out, "not checked: {}", r.note)?,
+    }
+    if !r.schemas.is_empty() {
+        writeln!(out, "schemas: {}", r.schemas.join(", "))?;
+    }
+    Ok(())
+}
+
+/// The request for `\transform DB STYLESHEET [SOURCE] [NAME=VALUE ...]`:
+/// words with `=` are string parameters, the one without is the source
+/// document in the same database.
+fn transform_args(
+    database: &str,
+    stylesheet: &str,
+    rest: &[&str],
+    settings: &crate::Settings,
+) -> urdr_client::Transform {
+    let mut t = urdr_client::Transform::stored(database, stylesheet.trim_matches('/'))
+        .timeout_ms(settings.timeout_ms);
+    for word in rest {
+        t = match word.split_once('=') {
+            Some((name, value)) => t.param(name, vec![v1::value_item::Kind::String(value.into())]),
+            None => t.source(database, word.trim_matches('/')),
+        };
+    }
+    t
+}
+
+/// Prints the principal result, and lists the result documents; with
+/// `folder`, saves them there under their `href`.
+fn print_transform(
+    results: &[urdr_client::TransformResult],
+    folder: Option<&std::path::Path>,
+    out: &mut dyn Write,
+) -> Result<(), ClientError> {
+    let Some((principal, others)) = results.split_first() else {
+        return Ok(());
+    };
+    out.write_all(&principal.data)?;
+    if !principal.data.is_empty() && !principal.data.ends_with(b"\n") {
+        writeln!(out)?;
+    }
+    for r in others {
+        let size = r.data.len();
+        match folder {
+            Some(folder) => {
+                let file = folder.join(save_path(&r.href)?);
+                if let Some(parent) = file.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| ClientError::Config(format!("{}: {e}", parent.display())))?;
+                }
+                std::fs::write(&file, &r.data)
+                    .map_err(|e| ClientError::Config(format!("{}: {e}", file.display())))?;
+                writeln!(out, "saved {} ({size} bytes, {})", file.display(), r.method)?;
+            }
+            None => writeln!(
+                out,
+                "result document {} ({size} bytes, {}); \\transform-save keeps it",
+                r.href, r.method
+            )?,
+        }
+    }
+    Ok(())
+}
+
+/// Where in the folder a result document goes: its `href` as a relative
+/// path. A `file:` URI's path is taken as relative to the folder; an
+/// absolute path, `..` or another scheme would leave it and is refused.
+fn save_path(href: &str) -> Result<std::path::PathBuf, ClientError> {
+    let path = href.strip_prefix("file://").unwrap_or(href);
+    let refused = || {
+        ClientError::Config(format!(
+            "will not save the result document {href:?} outside the folder"
+        ))
+    };
+    let mut out = std::path::PathBuf::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => return Err(refused()),
+            s if s.contains(':') || s.contains('\\') => return Err(refused()),
+            s => out.push(s),
+        }
+    }
+    if out.as_os_str().is_empty() || href.starts_with('/') {
+        return Err(refused());
+    }
+    Ok(out)
 }
 
 /// Collections first, as `PATH/`, then documents and binary resources with
@@ -416,6 +564,131 @@ fn new_password(user: &str) -> Result<String, ClientError> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn transform_words_are_parameters_or_the_source() {
+        let settings = crate::Settings {
+            method: v1::OutputMethod::Unspecified,
+            context: None,
+            timing: false,
+            timeout_ms: 500,
+            raw: false,
+        };
+        let t = transform_args(
+            "dict",
+            "/xsl/a.xsl",
+            &["e/1.xml", "title=Big Words"],
+            &settings,
+        );
+        let m = &t.message;
+        assert_eq!(
+            (m.stylesheet_database.as_str(), m.stylesheet_path.as_str()),
+            ("dict", "xsl/a.xsl")
+        );
+        assert_eq!(
+            (m.source_database.as_str(), m.source_path.as_str()),
+            ("dict", "e/1.xml")
+        );
+        assert_eq!(m.timeout_ms, 500);
+        assert_eq!(m.parameters[0].local_name, "title");
+        assert_eq!(
+            m.parameters[0].value.as_ref().unwrap().items[0].kind,
+            Some(v1::value_item::Kind::String("Big Words".into()))
+        );
+    }
+
+    #[test]
+    fn result_documents_stay_inside_the_folder() {
+        assert_eq!(
+            save_path("a/b.html").unwrap(),
+            std::path::Path::new("a").join("b.html")
+        );
+        assert_eq!(
+            save_path("./b.html").unwrap(),
+            std::path::Path::new("b.html")
+        );
+        assert_eq!(
+            save_path("file:///out/b.html").unwrap(),
+            std::path::Path::new("out").join("b.html")
+        );
+        for bad in [
+            "/etc/passwd",
+            "../b.html",
+            "a/../../b",
+            "http://x/y",
+            "C:/x",
+            "a\\..\\b",
+            "",
+        ] {
+            assert!(save_path(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn transform_results_print_and_save() {
+        let results = [
+            urdr_client::TransformResult {
+                data: b"<p>main</p>".to_vec(),
+                method: "html".into(),
+                ..Default::default()
+            },
+            urdr_client::TransformResult {
+                href: "pages/e1.html".into(),
+                method: "html".into(),
+                media_type: "text/html".into(),
+                encoding: "UTF-8".into(),
+                data: b"<p>e1</p>".to_vec(),
+            },
+        ];
+        let mut out = Vec::new();
+        print_transform(&results, None, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with("<p>main</p>\n"), "{text}");
+        assert!(
+            text.contains("result document pages/e1.html (9 bytes, html)"),
+            "{text}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        print_transform(&results, Some(dir.path()), &mut out).unwrap();
+        let saved = std::fs::read(dir.path().join("pages").join("e1.html")).unwrap();
+        assert_eq!(saved, b"<p>e1</p>");
+    }
+
+    #[test]
+    fn validation_reports() {
+        let print = |r: v1::ValidationReport| {
+            let mut out = Vec::new();
+            print_report(&r, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let valid = v1::ValidationReport {
+            status: v1::ValidationStatus::Valid.into(),
+            schemas: vec!["/a/s.xsd".into()],
+            ..Default::default()
+        };
+        assert_eq!(print(valid), "valid\nschemas: /a/s.xsd\n");
+        let invalid = v1::ValidationReport {
+            status: v1::ValidationStatus::Invalid.into(),
+            issues: vec![v1::ValidationIssue {
+                constraint: "cvc-datatype-valid.1.2.1".into(),
+                path: "/list[1]/n[2]".into(),
+                message: "'x' is not an xs:integer".into(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            print(invalid),
+            "invalid: 1 problem\n  /list[1]/n[2]: 'x' is not an xs:integer [cvc-datatype-valid.1.2.1]\n"
+        );
+        let none = v1::ValidationReport {
+            status: v1::ValidationStatus::NoSchema.into(),
+            note: "the document names no schema".into(),
+            ..Default::default()
+        };
+        assert_eq!(print(none), "not checked: the document names no schema\n");
+    }
 
     #[test]
     fn formats() {

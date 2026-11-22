@@ -1102,6 +1102,44 @@
         ]
       },
       "frame": "0000006c5c000000001c0802121c2f617263686976652f736368656d61732f6c6574746572732e7873641a440a166376632d6d696e496e636c75736976652d76616c696412182f6c6574746572735b315d2f6c65747465725b325d2f406e1a1030206973206c657373207468616e2031"
+    },
+    {
+      "name": "transform",
+      "requestId": 29,
+      "type": "FRAME_TYPE_TRANSFORM",
+      "message": {
+        "stylesheetDatabase": "dict",
+        "stylesheetPath": "xsl/entry.xsl",
+        "sourceDatabase": "dict",
+        "sourcePath": "entries/water.xml",
+        "parameters": [
+          {
+            "localName": "title",
+            "value": {
+              "items": [
+                {
+                  "string": "Headword"
+                }
+              ]
+            }
+          }
+        ],
+        "timeoutMs": 5000
+      },
+      "frame": "0000004e14000000001d0a0464696374120d78736c2f656e7472792e78736c2204646963742a11656e74726965732f77617465722e786d6c3a1512057469746c651a0c0a0a0a0848656164776f7264508827"
+    },
+    {
+      "name": "transform-output",
+      "requestId": 29,
+      "type": "FRAME_TYPE_TRANSFORM_OUTPUT",
+      "message": {
+        "href": "entries/water.html",
+        "method": "html",
+        "mediaType": "text/html",
+        "data": "PHA+d2F0ZXI8L3A+",
+        "encoding": "UTF-8"
+      },
+      "frame": "0000004015000000001d0a12656e74726965732f77617465722e68746d6c120468746d6c1a09746578742f68746d6c220c3c703e77617465723c2f703e32055554462d38"
     }
   ]
 }

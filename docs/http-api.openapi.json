@@ -610,6 +610,218 @@
           }
         }
       }
+    },
+    "/v1/transform": {
+      "post": {
+        "operationId": "transform",
+        "summary": "Run an XSLT stylesheet",
+        "description": "Runs a stored stylesheet, or one sent in the body as if stored at its path, over a stored or sent source document (decision `transform-request`). Imports, includes and relative `fn:doc` URIs resolve against the stylesheet's path; `/database/path` names a document of any database. Needs `read` on the stylesheet, its modules and the source. Nothing is stored.",
+        "parameters": [
+          {
+            "name": "results",
+            "in": "query",
+            "required": false,
+            "description": "`principal` (the default): the principal result as it is, with its media type; the header Urdr-Result-Documents counts the xsl:result-document results it leaves out. `all`: every result in a JSON object.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "principal",
+                "all"
+              ],
+              "default": "principal"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Transform"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The principal result with its media type, or with `results=all` every result: the principal one first (empty href), then each xsl:result-document.",
+            "headers": {
+              "Urdr-Result-Documents": {
+                "description": "How many xsl:result-document results a principal-only answer leaves out; absent when there are none.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "results"
+                  ],
+                  "properties": {
+                    "results": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TransformResult"
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "results": [
+                    {
+                      "href": "",
+                      "method": "html",
+                      "media_type": "text/html",
+                      "encoding": "UTF-8",
+                      "data": "<section>…</section>"
+                    },
+                    {
+                      "href": "entries/e1.html",
+                      "method": "html",
+                      "media_type": "text/html",
+                      "encoding": "UTF-8",
+                      "data": "<p>water</p>"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "406": {
+            "$ref": "#/components/responses/Error"
+          },
+          "408": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/validate": {
+      "post": {
+        "operationId": "validate",
+        "summary": "Check a document against XML Schema",
+        "description": "Checks a stored document, or a text sent as if stored at its path, against the XML Schema the request names or the document's location hints name (decision `validate-request`). Nothing is stored. Needs `read` on the document's collection and on each schema.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Validate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The report: valid, invalid with each issue, or no-schema with a note saying why nothing was checked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationReport"
+                },
+                "example": {
+                  "status": "invalid",
+                  "schemas": [
+                    "/archive/schemas/letters.xsd"
+                  ],
+                  "issues": [
+                    {
+                      "constraint": "cvc-datatype-valid.1.2.1",
+                      "path": "/letters[1]/letter[2]/@n",
+                      "message": "'x' is not a valid xs:integer"
+                    }
+                  ],
+                  "note": ""
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "406": {
+            "$ref": "#/components/responses/Error"
+          },
+          "408": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -779,6 +991,183 @@
           "timezone": {
             "type": "string",
             "description": "The implicit timezone for this query: an offset such as +01:00, -05:00 or Z. Without it, the server's setting holds (UTC unless configured)."
+          }
+        }
+      },
+      "Transform": {
+        "type": "object",
+        "required": [
+          "stylesheet"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "stylesheet": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "database": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string",
+                "description": "The document's text, sent instead of stored; read as if stored at database and path."
+              }
+            },
+            "required": [
+              "database",
+              "path"
+            ]
+          },
+          "source": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "database": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string",
+                "description": "The document's text, sent instead of stored; read as if stored at database and path."
+              }
+            },
+            "description": "The source document: the global context item and initial match selection. Without it the stylesheet needs an initial template."
+          },
+          "parameters": {
+            "type": "object",
+            "description": "Values of the stylesheet's top-level xsl:param elements by name (`title` or `Q{uri}title`), written as query variables are."
+          },
+          "initial_template": {
+            "type": "string",
+            "description": "The named template to call, as `main` or `Q{uri}main`. Without it and initial_mode, xsl:initial-template is called if there is one."
+          },
+          "initial_mode": {
+            "type": "string",
+            "description": "The mode to apply templates in. Not together with initial_template."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0 for no limit."
+          }
+        }
+      },
+      "TransformResult": {
+        "type": "object",
+        "required": [
+          "href",
+          "method",
+          "media_type",
+          "encoding",
+          "data"
+        ],
+        "properties": {
+          "href": {
+            "type": "string",
+            "description": "The href of the xsl:result-document, as written; empty for the principal result."
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "xml",
+              "html",
+              "xhtml",
+              "text",
+              "json",
+              "adaptive"
+            ]
+          },
+          "media_type": {
+            "type": "string"
+          },
+          "encoding": {
+            "type": "string"
+          },
+          "data": {
+            "type": "string"
+          }
+        }
+      },
+      "Validate": {
+        "type": "object",
+        "required": [
+          "database",
+          "path"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "database": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "The document's path; schema locations resolve against it."
+          },
+          "text": {
+            "type": "string",
+            "description": "The document's text, checked as if stored at path. Without it the stored document is checked."
+          },
+          "schema": {
+            "type": "string",
+            "description": "The schema, as /database/path or a path relative to the document's. Without it, the one the document's xsi:schemaLocation, xsi:noNamespaceSchemaLocation or xml-model hint names."
+          }
+        }
+      },
+      "ValidationReport": {
+        "type": "object",
+        "required": [
+          "status",
+          "schemas",
+          "issues",
+          "note"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "valid",
+              "invalid",
+              "no-schema"
+            ]
+          },
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The schema documents read, as /database/path."
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "constraint",
+                "path",
+                "message"
+              ],
+              "properties": {
+                "constraint": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string",
+                  "description": "The element or attribute, with each element's position among same-named siblings: /letters[1]/letter[2]/@n."
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "note": {
+            "type": "string",
+            "description": "Why nothing was checked, for no-schema."
           }
         }
       }
