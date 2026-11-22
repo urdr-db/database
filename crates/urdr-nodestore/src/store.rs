@@ -31,9 +31,9 @@ use urdr_io::Fs;
 use urdr_txn::{Database, Snapshot, Txn, VTree, prefix_end};
 use urdr_xml_parse::{Event, ParseOptions, parse_to_events};
 
-use crate::build::{build, names_in};
+use crate::build::{build, names_in, relabel};
 use crate::doc::StoredDocument;
-use crate::error::{Result, corrupt};
+use crate::error::{NodeStoreError, Result, corrupt};
 use crate::names::{Name, Names};
 use crate::ordpath::{self, AFTER_ALL, OrdPath};
 use crate::record::{Body, Decoded, Reader, Record, encode};
@@ -207,6 +207,10 @@ impl<F: Fs + Clone> std::fmt::Debug for NodeStore<F> {
     }
 }
 
+fn bad_events(what: String) -> NodeStoreError {
+    NodeStoreError::BadEvents(what)
+}
+
 fn doc_key(doc: u64) -> [u8; 8] {
     doc.to_be_bytes()
 }
@@ -265,12 +269,82 @@ impl<F: Fs + Clone> NodeStore<F> {
         events: &[Event],
     ) -> Result<(DocStats, StoredDocument)> {
         self.delete(txn, doc).await?;
+        let ids = self.intern(events).await?;
+        let records = build(events, &ids)?;
+        self.write_records(txn, doc, records, ids).await
+    }
+
+    /// Stores an edited document as a new version, document `doc`, made
+    /// of `events` (U-03). Nodes that were in `old` keep their labels:
+    /// `kept` has one entry per node of the new document after the
+    /// document node, in document order, holding the node's label in
+    /// `old` or `None` for a new node. The order counts an element, then
+    /// its attributes, then its content; a text node is a run of character
+    /// data inside an element, as the parser reports it.
+    ///
+    /// New nodes get labels between their kept neighbours, ending with the
+    /// stamp `doc` (see [`OrdPath::between`]), so no label of an earlier
+    /// version is ever reused, even one whose node was deleted since. `doc`
+    /// must therefore be greater than `old`'s ID, as the catalog's IDs
+    /// are, and greater than the IDs of all versions before it. `old` is
+    /// left in place; deleting it in the same transaction makes the swap
+    /// all or nothing.
+    ///
+    /// A kept label that is not a node of `old`, belongs to a node of
+    /// another kind, or is not where its new parent and siblings allow
+    /// fails with [`NodeStoreError::BadEvents`](crate::NodeStoreError).
+    pub async fn store_version(
+        &self,
+        txn: &Txn<F>,
+        old: &StoredDocument,
+        doc: u64,
+        events: &[Event],
+        kept: &[Option<OrdPath>],
+    ) -> Result<(DocStats, StoredDocument)> {
+        if doc <= old.doc_id() {
+            return Err(bad_events(format!(
+                "new version {doc} is not after version {}",
+                old.doc_id()
+            )));
+        }
+        let ids = self.intern(events).await?;
+        let mut records = build(events, &ids)?;
+        relabel(&mut records, kept, doc)?;
+        // A kept node must have been in `old`, as a node of the same kind.
+        let nodes = records.iter().filter(|r| r.label.is_some()).skip(1);
+        for (r, k) in nodes.zip(kept) {
+            let Some(k) = k else { continue };
+            let same = old.record(k).is_some_and(|o| {
+                std::mem::discriminant(&o.body) == std::mem::discriminant(&r.body)
+            });
+            if !same {
+                return Err(bad_events(format!(
+                    "kept label {k} is not a node of the same kind in the old version"
+                )));
+            }
+        }
+        self.delete(txn, doc).await?;
+        self.write_records(txn, doc, records, ids).await
+    }
+
+    /// Interns every name in `events`.
+    async fn intern(&self, events: &[Event]) -> Result<HashMap<Name, u32>> {
         let mut ids = HashMap::new();
         for n in names_in(events) {
             let id = self.names.intern(&n).await?;
             ids.insert(n, id);
         }
-        let records = build(events, &ids)?;
+        Ok(ids)
+    }
+
+    /// Writes `records` as document `doc`, in chunks in key order.
+    async fn write_records(
+        &self,
+        txn: &Txn<F>,
+        doc: u64,
+        records: Vec<Record>,
+        ids: HashMap<Name, u32>,
+    ) -> Result<(DocStats, StoredDocument)> {
         let mut stats = DocStats {
             nodes: records.iter().filter(|r| r.label.is_some()).count(),
             ..DocStats::default()

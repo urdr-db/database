@@ -159,6 +159,13 @@ impl StoredDocument {
             .map(|i| NodeKey(i as u64))
     }
 
+    /// The record of the node labeled `label`.
+    pub(crate) fn record(&self, label: &OrdPath) -> Option<&Record> {
+        let NodeKey(n) = self.find(label)?;
+        let links = self.nodes.get(usize::try_from(n).ok()?)?;
+        self.records.get(links.rec)
+    }
+
     fn links(&self, node: NodeKey) -> Option<&Links> {
         self.nodes.get(usize::try_from(node.0).ok()?)
     }
