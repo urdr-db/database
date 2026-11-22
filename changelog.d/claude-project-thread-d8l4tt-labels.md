@@ -1,1 +1,2 @@
 - `urdr-nodestore`: store an edited document as a new version whose surviving nodes keep their labels; inserted nodes get careted labels stamped with the version, so no label is ever reused (U-03).
+- `urdr-nodestore`: unchanged nodes of a new version keep their entity references, CDATA sections and written forms, and the document keeps its declarations and outer whitespace (U-03, invariant 21).

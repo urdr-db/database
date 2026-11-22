@@ -155,6 +155,18 @@ kept one; otherwise the store fails with `BadEvents` and writes nothing.
 The whole document is written again (decision U-D2); the caller deletes
 `old` in the same transaction, so readers see either version, never a mix.
 
+The events of an edited document usually come from a tree, which knows
+nothing of entity references, CDATA sections, how attributes were written,
+`<a></a>` against `<a/>`, or the XML declaration, document type and
+whitespace outside the document element. Where a kept node did not change,
+the new version keeps that markup from the old one (invariant 21): a text
+node with the same characters keeps its segments, an attribute with the
+same value its written form, an element with the same declarations their
+order, and an element that had and has no content its tag form. When the
+new events have nothing outside the document element, the old top-level
+markup comes back: what came before the first node stays first, the rest
+stays in front of the node it preceded, or at the end.
+
 ## Not yet (when P1-12 widens)
 
 - Edits that rewrite, split and merge single chunks instead of the whole

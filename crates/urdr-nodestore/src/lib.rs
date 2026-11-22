@@ -19,6 +19,7 @@ mod names;
 pub mod ordpath;
 pub mod record;
 mod store;
+mod version;
 
 pub use doc::StoredDocument;
 pub use error::{NodeStoreError, Result};
