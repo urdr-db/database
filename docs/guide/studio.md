@@ -172,6 +172,16 @@ write them to a file (see
 [`docs/server.md`](../server.md#request-log)). Your browser keeps
 nothing of it.
 
+**Metrics**, also for administrators, shows what the server has counted
+since it started: how long it has run, how many connections are open,
+how many requests came in and how many failed, and how much disk each
+database takes. A table lists each kind of request with how many there
+were, how many failed, and how long they took: on average, for half of
+them (the median) and for 95 in 100 (the 95th percentile). The figures
+refresh every few seconds while the page shows. The same figures can go
+to a monitoring system such as Prometheus (see
+[`docs/server.md`](../server.md#metrics)).
+
 ## Right-click and the browser's menu
 
 Studio's right-click menus replace the browser's own, everywhere in

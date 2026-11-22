@@ -1,4 +1,4 @@
-# Ratatoskr wire protocol, version 1.2
+# Ratatoskr wire protocol, version 1.3
 
 Status: **draft for maintainer review** (work package P0-19). Nothing here is stable until the maintainer approves it.
 
@@ -115,9 +115,11 @@ Frame types:
 | 90 | `ServerLog` | server → client | that of the `ReadServerLog` |
 | 91 | `Validate` | client → server, from 1.1 | client-chosen, non-zero |
 | 92 | `ValidationReport` | server → client, from 1.1 | that of the `Validate` |
+| 93 | `ReadMetrics` | client → server, from 1.3 | client-chosen, non-zero |
+| 94 | `Metrics` | server → client, from 1.3 | that of the `ReadMetrics` |
 | 127 | `Error` | server → client | that of the failed request, or 0 |
 
-Ranges 22–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 93–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
+Ranges 22–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
 
 A receiver MUST treat these as protocol errors: a length below 6, an unknown type, a set flag, a payload that does not decode as the message for its type, and a payload larger than the limit it announced.
 
@@ -293,6 +295,16 @@ The server keeps an entry for every login attempt and every request of a Ratatos
 - **Who may read it.** Only administrators: the built-in `admin` user and users with the `admin` role. The log shows every user's queries, so `MANAGE_USERS` alone is not enough. Anyone else gets `urdr:PERM0001`.
 - **A file.** A server MAY also write the entries to a file its administrator names. Urdr appends one JSON object per line, in the proto3 JSON mapping of `ServerLogEntry`. The file is not part of the protocol.
 
+### Metrics
+
+From 1.3 an administrator can also read what the server has counted since it started (decision `server-metrics`). `ReadMetrics` is answered with one `Metrics` frame, then `ResourceDone`; anyone but the built-in `admin` user and users with the `admin` role gets `urdr:PERM0001`.
+
+| Request | Needs | Answer on success |
+| --- | --- | --- |
+| `ReadMetrics` | the `admin` role | `Metrics`, then `ResourceDone` |
+
+`Metrics` gives the server's version and uptime; for each transport (`ratatoskr`, and `http` for HTTP/1.1 and WebSocket) the connections open now and accepted since the start; for each kind of request the server log counts, logins included as `AUTH_START`, how many ended with each outcome, their durations added up, and how many fell in each duration bucket; HTTP API requests by status code with the same duration figures; and each database's size on disk, named by its folder in the data directory. Buckets are not cumulative: entry *i* counts durations above bound *i*−1 and at most bound *i* of `bucket_bounds_seconds`, and one more entry counts those above every bound. Like `ReadServerLog`, a `ReadMetrics` that succeeds is not logged, so a client may poll. A client MUST NOT send `ReadMetrics` unless the negotiated version is 1.3 or later.
+
 ## 4e. Transactions
 
 From 1.2, a client can group several steps on one database into a transaction that is saved all together or not at all, and that sees its own changes before they are saved. `Begin` opens one on a database and is answered with `TransactionBegun`, whose `transaction` id the steps then carry. `Execute`, `StoreDocument`, `RetrieveDocument` and `DeleteDocument` are steps when their `transaction` field is set; with it 0 they run in their own transaction as before. `Commit` saves the changes and `Rollback` throws them away; each is answered with `ResourceDone`, `Commit` once the changes are durable.
@@ -377,3 +389,4 @@ Within major version 1, the following are allowed in a minor version: new fields
 | 1.0 | Everything not listed below |
 | 1.1 | Document versions: `StoreDocument.expected_version`, `DeleteDocument.expected_version`, `ResourceDone.version`, `ResourceEntry.version` and the error `urdr:RES0004` (decision `conditional-store`); `Validate` and `ValidationReport` (frame types 91 and 92) and the error `urdr:SCHM0001` (decision `validate-request`). Stylesheets: `Transform` and `TransformOutput` (frame types 20 and 21, §4, decision `transform-request`) |
 | 1.2 | Transactions (§4e, work package U-06): `Begin`, `TransactionBegun`, `Commit` and `Rollback` (frame types 32 to 35), the `transaction` field of `Execute`, `StoreDocument`, `RetrieveDocument` and `DeleteDocument`, and the errors `urdr:TXN0001`, `urdr:TXN0002` and `urdr:TXN0003`. Updates (§4): `XQUF30` in `Welcome.languages`, `ResultEnd.documents_changed` and the error `urdr:UPD0001` |
+| 1.3 | Metrics (§4d, decision `server-metrics`): `ReadMetrics` and `Metrics` (frame types 93 and 94) |

@@ -110,7 +110,11 @@ enum FrameType {
   // chosen by the client).
   FRAME_TYPE_VALIDATE = 91;           // client -> server
   FRAME_TYPE_VALIDATION_REPORT = 92;  // server -> client
-  // 93-95 reserved for other admin commands.
+
+  // The server's metrics, from 1.3 (request id chosen by the client).
+  FRAME_TYPE_READ_METRICS = 93;  // client -> server
+  FRAME_TYPE_METRICS = 94;       // server -> client
+  // 95 reserved for other admin commands.
   // 96-111 reserved for change streams (Subscribe, Event).
 
   FRAME_TYPE_ERROR = 127;         // server -> client
@@ -1075,6 +1079,83 @@ message Privileges {
   // Every grant that applies to the user, each once: their own and their
   // roles'.
   repeated PermissionGrant grants = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Metrics (from 1.3)
+// ---------------------------------------------------------------------------
+//
+// What the server has counted since it started (decision `server-metrics`):
+// connections, requests and logins by outcome with their durations, HTTP API
+// requests by status, and each database's size on disk.
+
+// Asks for the metrics. Only administrators may read them: the built-in
+// "admin" user and users with the "admin" role. Answered with one Metrics
+// frame, then ResourceDone; or Error: urdr:PERM0001 for anyone else. A
+// ReadMetrics that succeeds is not written to the server log, so a client
+// that polls does not fill it.
+message ReadMetrics {}
+
+// Connections over one transport.
+message ConnectionMetrics {
+  // "ratatoskr" for the raw protocol over TLS; "http" for HTTP/1.1 over
+  // TLS: the HTTP API, Studio's files and WebSocket.
+  string transport = 1;
+  // Open now.
+  uint64 open = 2;
+  // Accepted since the server started, after the TLS handshake.
+  uint64 total = 3;
+}
+
+// Requests of one kind that ended, as the server log counts them.
+message RequestMetrics {
+  // The request's frame type; FRAME_TYPE_AUTH_START for logins.
+  FrameType request = 1;
+  // How many ended with each ServerLogOutcome.
+  uint64 ok = 2;
+  uint64 error = 3;
+  uint64 cancelled = 4;
+  uint64 disconnected = 5;
+  // Their durations added up, in microseconds.
+  uint64 total_micros = 6;
+  // How many took at most each of Metrics.bucket_bounds_seconds, not
+  // cumulative: entry i counts those above bound i-1 and at most bound i.
+  // One more entry at the end counts those above every bound.
+  repeated uint64 buckets = 7;
+}
+
+// HTTP API requests answered with one status code.
+message HttpStatusCount {
+  uint32 status = 1;
+  uint64 count = 2;
+}
+
+// One database's size.
+message DatabaseSize {
+  // The database's folder name in the data directory, which is its name
+  // unless that needs escaping for the file system.
+  string database = 1;
+  // Bytes of its files.
+  uint64 bytes = 2;
+}
+
+message Metrics {
+  // The server's version, such as "0.1.2".
+  string server_version = 1;
+  // Time since the server started, in milliseconds.
+  uint64 uptime_millis = 2;
+  repeated ConnectionMetrics connections = 3;
+  // The upper bounds of the duration buckets, in seconds, ascending; the
+  // same for every histogram of the frame.
+  repeated double bucket_bounds_seconds = 4;
+  // One entry per kind of request seen since the start.
+  repeated RequestMetrics requests = 5;
+  repeated HttpStatusCount http_statuses = 6;
+  // HTTP API request durations: added up in microseconds, and per bucket
+  // as RequestMetrics.buckets.
+  uint64 http_total_micros = 7;
+  repeated uint64 http_buckets = 8;
+  repeated DatabaseSize databases = 9;
 }
 
 // ---------------------------------------------------------------------------

@@ -825,6 +825,25 @@ async fn dispatch<B: Backend>(
                 finish(rid, ctx, Err(error)).await;
             }
         }
+        Message::ReadMetrics(_) => {
+            // Only administrators, like the server log (decision
+            // `server-metrics`).
+            if ctx.users.holds_all_of_role(&ctx.user, ADMIN_ROLE) {
+                let log = Arc::clone(&ctx.log);
+                spawn_list(rid, started, ctx, move |_, _, _| {
+                    Ok(vec![Message::Metrics(log.metrics().snapshot())])
+                });
+            } else {
+                let error = EngineError::new(
+                    ErrorCode::PERM0001,
+                    format!(
+                        "user {} may not read the server's metrics: that needs the admin role",
+                        ctx.user
+                    ),
+                );
+                finish(rid, ctx, Err(error)).await;
+            }
+        }
         Message::ListCollection(m) => spawn_list(rid, started, ctx, move |b, u, budget| {
             b.list_collection(u, &m.database, &m.path)
                 .map(|(c, r)| admin::collection_lists(c, &r, budget))
@@ -881,6 +900,7 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::ListRoles
             | FrameType::ShowPrivileges
             | FrameType::ReadServerLog
+            | FrameType::ReadMetrics
     )
 }
 

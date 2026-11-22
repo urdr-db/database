@@ -91,3 +91,23 @@ test("shows the server's own log to administrators", async ({ page }) => {
   await page.getByRole("menu").getByRole("menuitem", { name: "Open in a new query" }).click();
   await expect(page.getByRole("textbox", { name: "Query" })).toHaveText("count((1 to 5)[. > 2])");
 });
+
+test("shows the server's metrics to administrators", async ({ page }) => {
+  await login(page);
+  await run(page, "count((1 to 9)[. > 4])");
+  await expect(page.locator(".result pre")).toHaveText("5");
+
+  await rail(page, "Logs").click();
+  await page.getByRole("radio", { name: "Metrics" }).click();
+  await expect(page.getByText("What the server has counted since it started")).toBeVisible();
+  const summary = page.getByLabel("Summary");
+  await expect(summary).toContainText(/Urdr \d+\.\d+\.\d+, up/);
+  await expect(summary).toContainText(/\d+ open now/);
+  const kinds = page.getByRole("table", { name: "Requests by kind" }).getByRole("row");
+  await expect(kinds.filter({ hasText: "Run query" })).toBeVisible();
+  await expect(kinds.filter({ hasText: "Log in" })).toBeVisible();
+  // The log's own controls hide meanwhile.
+  await expect(page.getByRole("button", { name: "Download" })).toBeHidden();
+  await page.getByRole("radio", { name: "Studio" }).click();
+  await expect(page.getByRole("button", { name: "Download" })).toBeVisible();
+});

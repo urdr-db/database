@@ -131,7 +131,7 @@ The server counts, from its start (decision `server-metrics`):
 | `urdr_http_requests_total{status}`, `urdr_http_request_duration_seconds` | HTTP API requests by status code, and how long they took |
 | `urdr_database_size_bytes{database}` | Bytes each database's folder takes on disk |
 
-To let Prometheus read them, start the server with `--metrics-listen 127.0.0.1:9187` (or `listen` under `[metrics]`). The server then answers `GET http://127.0.0.1:9187/metrics` in the Prometheus text format. That listener speaks plain HTTP and asks for no login, so it is off by default; give it an address only your monitoring can reach. The server warns at start if the address is not a loopback one. The page holds no query, document or user name, only database names.
+Administrators see them in Studio, on the Logs page under Metrics, and any client can read them with `ReadMetrics` (spec/protocol §4d). To let Prometheus read them, start the server with `--metrics-listen 127.0.0.1:9187` (or `listen` under `[metrics]`). The server then answers `GET http://127.0.0.1:9187/metrics` in the Prometheus text format. That listener speaks plain HTTP and asks for no login, so it is off by default; give it an address only your monitoring can reach. The server warns at start if the address is not a loopback one. The page holds no query, document or user name, only database names.
 
 ```yaml
 # prometheus.yml

@@ -4,8 +4,9 @@ Taken on 22 Nov 2026, for production readiness (work package PR-03).
 
 The server counts connections, Ratatoskr requests and logins by kind and
 outcome with their durations, HTTP API requests by status with their
-durations, and each database's size on disk. Studio shows these to
-administrators (a later change of the same package). With
+durations, and each database's size on disk. Administrators read them
+with `ReadMetrics` (spec/protocol §4d, protocol 1.3), which Studio's Logs
+page shows under Metrics. With
 `--metrics-listen ADDR` (`[metrics] listen`) the server also answers
 `GET /metrics` on that address in the Prometheus text format, in plain
 HTTP and without a login. It is off by default, and the server warns at

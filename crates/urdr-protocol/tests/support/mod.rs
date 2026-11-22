@@ -76,6 +76,8 @@ pub fn message_from_json(type_name: &str, json: &Value) -> Message {
         v1::FrameType::Validate => Message::Validate(de(json)),
         v1::FrameType::ValidationReport => Message::ValidationReport(de(json)),
         v1::FrameType::ReadServerLog => Message::ReadServerLog(de(json)),
+        v1::FrameType::ReadMetrics => Message::ReadMetrics(de(json)),
+        v1::FrameType::Metrics => Message::Metrics(de(json)),
         v1::FrameType::ServerLog => Message::ServerLog(de(json)),
         v1::FrameType::BackupDatabase => Message::BackupDatabase(de(json)),
         v1::FrameType::DatabaseBackedUp => Message::DatabaseBackedUp(de(json)),
