@@ -92,6 +92,19 @@ Restoring creates a new database from a backup, under a name that must be free: 
 
 Backups sit on the same disk as the databases, so they protect against mistakes, not against losing the disk: copy `backups/` somewhere else as well. A backup directory is complete once it has its id as its name; directories starting with `~` are unfinished and are removed at start.
 
+## Upgrading
+
+Each database records the *data format* it is stored in, a number that a new build of Urdr raises whenever it changes how anything is stored (decision `format-upgrade`). A server whose build has a newer format than a database refuses to start, with `urdr:STOR0002` and a message saying to upgrade; one whose build is older than a database refuses too, saying a newer Urdr wrote it.
+
+```sh
+urdr upgrade --data-dir /srv/urdr --check   # which databases need it; changes nothing
+urdr upgrade --data-dir /srv/urdr           # do it, with the server stopped
+```
+
+For each database in an older format, `urdr upgrade` first makes a backup in `backups/` (see Backups), then writes an upgraded copy and swaps it in, one format step at a time. It needs free disk space for one more copy of the largest database. If it is stopped or crashes, every database is still whole, in the old format or the new one, and running it again carries on. Databases already current are left alone. If something goes wrong after an upgrade, restore the backup with an Urdr of the earlier version.
+
+Containers that start the server unattended can use `urdr serve --upgrade`, which does the same before it starts serving. Without the flag the server never changes a database's format by itself.
+
 ## Request log
 
 The server logs every login attempt and every request of a Ratatoskr session, over TCP or WebSocket: when it came, the user and their address, what it asked for, a query's first 4 KB, how long it took and how it ended (decision `server-log`). It never logs a document's contents, a password or the value of a query's variables. It keeps the newest 10,000 entries in memory, which administrators read with `ReadServerLog` (spec/protocol §4d) or on Studio's Logs page, and loses them when it stops.

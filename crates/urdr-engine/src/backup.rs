@@ -166,6 +166,76 @@ pub(crate) fn clean(dir: &Path) -> Result<(), EngineError> {
     Ok(())
 }
 
+/// Makes a backup of database `name` in `parent`, its folder in the
+/// backups folder: `copy` writes the database into the directory it is
+/// given and returns the records it copied. The backup gets its id only
+/// once it is durable; if anything fails, nothing is left behind.
+pub(crate) fn store_backup(
+    parent: &Path,
+    name: &str,
+    copy: impl FnOnce(&Path) -> Result<u64, EngineError>,
+) -> Result<BackupInfo, EngineError> {
+    fs::create_dir_all(parent).map_err(|e| io_error("create", parent, &e))?;
+    let now = SystemTime::now();
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|e| storage_error(format!("no random name: {e}")))?;
+    let temp = parent.join(format!(
+        "{TEMP_PREFIX}backup-{}",
+        u64::from_le_bytes(random)
+    ));
+    let target = temp.join(DATABASE);
+    let made = fs::create_dir_all(&target)
+        .map_err(|e| io_error("create", &target, &e))
+        .and_then(|()| copy(&target))
+        .and_then(|records| write_manifest(&temp, now, records).map(|()| records));
+    let finished = made.and_then(|records| {
+        // The first free id of this second; ids sort by time.
+        let base = backup_id(now);
+        let mut id = base.clone();
+        let mut n = 1;
+        while parent.join(&id).exists() {
+            n += 1;
+            id = format!("{base}-{n}");
+        }
+        let dir = parent.join(&id);
+        fs::rename(&temp, &dir).map_err(|e| io_error("rename", &temp, &e))?;
+        sync_dir(parent)?;
+        Ok(BackupInfo {
+            database: name.to_owned(),
+            id,
+            created_unix_millis: i64::try_from(
+                now.duration_since(UNIX_EPOCH)
+                    .unwrap_or(Duration::ZERO)
+                    .as_millis(),
+            )
+            .unwrap_or(i64::MAX),
+            records,
+            bytes: size_of(&dir),
+        })
+    });
+    if finished.is_err() {
+        let _ = fs::remove_dir_all(&temp);
+    }
+    finished
+}
+
+/// Writes the manifest of a backup made at `now` into `temp`.
+fn write_manifest(temp: &Path, now: SystemTime, records: u64) -> Result<(), EngineError> {
+    let millis = now
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_millis();
+    let manifest = json!({
+        "created_unix_millis": u64::try_from(millis).unwrap_or(u64::MAX),
+        "records": records,
+    });
+    let path = temp.join(MANIFEST);
+    fs::write(&path, manifest.to_string().as_bytes())
+        .and_then(|()| fs::File::open(&path)?.sync_all())
+        .map_err(|e| io_error("write", &path, &e))?;
+    sync_dir(temp)
+}
+
 impl Resources {
     fn backups_dir(&self) -> Result<&Path, EngineError> {
         self.backups
@@ -204,81 +274,19 @@ impl Resources {
         }
         let worker = self.worker(name)?;
         let parent = self.backups_dir()?.join(names::directory(name)?);
-        fs::create_dir_all(&parent).map_err(|e| io_error("create", &parent, &e))?;
-        let now = SystemTime::now();
-        let mut random = [0u8; 8];
-        getrandom::fill(&mut random).map_err(|e| storage_error(format!("no random name: {e}")))?;
-        let temp = parent.join(format!(
-            "{TEMP_PREFIX}backup-{}",
-            u64::from_le_bytes(random)
-        ));
-        let target = temp.join(DATABASE);
-        fs::create_dir_all(&target).map_err(|e| io_error("create", &target, &e))?;
-        let made = self.copy_into_backup(&worker, &target, now, &temp);
-        let finished = made.and_then(|records| {
-            // The first free id of this second; ids sort by time.
-            let base = backup_id(now);
-            let mut id = base.clone();
-            let mut n = 1;
-            while parent.join(&id).exists() {
-                n += 1;
-                id = format!("{base}-{n}");
-            }
-            let dir = parent.join(&id);
-            fs::rename(&temp, &dir).map_err(|e| io_error("rename", &temp, &e))?;
-            sync_dir(&parent)?;
-            Ok(BackupInfo {
-                database: name.to_owned(),
-                id,
-                created_unix_millis: i64::try_from(
-                    now.duration_since(UNIX_EPOCH)
-                        .unwrap_or(Duration::ZERO)
-                        .as_millis(),
-                )
-                .unwrap_or(i64::MAX),
-                records,
-                bytes: size_of(&dir),
-            })
-        });
-        if finished.is_err() {
-            let _ = fs::remove_dir_all(&temp);
-        }
-        finished
-    }
-
-    /// Copies the database of `worker` into `target` and writes the
-    /// manifest into `temp`; returns the records copied.
-    fn copy_into_backup(
-        &self,
-        worker: &crate::worker::Worker,
-        target: &Path,
-        now: SystemTime,
-        temp: &Path,
-    ) -> Result<u64, EngineError> {
         let fs_handle = self.fs.clone();
-        let into = target.to_path_buf();
-        let stats = worker.call(move |ctx| {
-            Box::pin(async move {
-                ctx.db
-                    .backup_into(&fs_handle, &into, DbConfig::default())
-                    .await
-                    .map_err(txn_error)
-            })
-        })?;
-        let millis = now
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or(Duration::ZERO)
-            .as_millis();
-        let manifest = json!({
-            "created_unix_millis": u64::try_from(millis).unwrap_or(u64::MAX),
-            "records": stats.records,
-        });
-        let path = temp.join(MANIFEST);
-        fs::write(&path, manifest.to_string().as_bytes())
-            .and_then(|()| fs::File::open(&path)?.sync_all())
-            .map_err(|e| io_error("write", &path, &e))?;
-        sync_dir(temp)?;
-        Ok(stats.records)
+        store_backup(&parent, name, move |into| {
+            let into = into.to_path_buf();
+            let stats = worker.call(move |ctx| {
+                Box::pin(async move {
+                    ctx.db
+                        .backup_into(&fs_handle, &into, DbConfig::default())
+                        .await
+                        .map_err(txn_error)
+                })
+            })?;
+            Ok(stats.records)
+        })
     }
 
     pub(crate) fn list_backups(

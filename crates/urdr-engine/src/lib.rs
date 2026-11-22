@@ -54,6 +54,7 @@ mod backup;
 mod bulk;
 mod compact;
 mod error;
+mod format;
 mod fulltext;
 mod import;
 mod index_list;
@@ -74,6 +75,7 @@ mod worker;
 pub use backup::BackupInfo;
 pub use compact::CompactReport;
 pub use error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
+pub use format::{DATA_FORMAT_VERSION, RecordStep, UpgradeReport, UpgradeStep};
 /// How much of each database's pages the engine keeps in memory unless
 /// told otherwise: 1 GiB (decision `page-cache-size`). A bulk load builds
 /// its value index all over the tree, so a cache smaller than the
@@ -164,6 +166,65 @@ impl Engine {
             limits: QueryLimits::default(),
             implicit_timezone: 0,
             txn_idle: txns::DEFAULT_IDLE_TIMEOUT,
+        })
+    }
+
+    /// Brings every database under `root` to this build's data-format
+    /// version ([`DATA_FORMAT_VERSION`], decision `format-upgrade`), one
+    /// after another, and reports what it did. No engine may have `root`
+    /// open meanwhile. With `backups`, the backups folder, each database
+    /// that needs an upgrade is first backed up there, as
+    /// [`Session::backup_database`] would. With `check`, nothing changes:
+    /// the reports say what an upgrade would do.
+    ///
+    /// Each step copies the database with its records changed and swaps
+    /// the copy in, so it needs free disk space for one more copy of the
+    /// largest database, and a crash leaves each database whole, at the
+    /// version before or after the step; running the upgrade again
+    /// carries on.
+    ///
+    /// # Errors
+    /// `urdr:STOR0002` for a database written by a newer build, or of a
+    /// version this build has no steps from; `urdr:STOR0001` if the
+    /// storage fails. Databases before the one that failed stay upgraded.
+    pub fn upgrade(
+        root: impl AsRef<Path>,
+        backups: Option<&Path>,
+        cache_bytes: u64,
+        check: bool,
+    ) -> Result<Vec<UpgradeReport>, EngineError> {
+        Self::upgrade_with(
+            root,
+            backups,
+            cache_bytes,
+            check,
+            format::STEPS,
+            DATA_FORMAT_VERSION,
+        )
+    }
+
+    /// [`upgrade`](Self::upgrade) with other steps and another target
+    /// version than this build's, for testing upgrade steps before they
+    /// ship. A database upgraded past [`DATA_FORMAT_VERSION`] cannot be
+    /// opened by this build.
+    ///
+    /// # Errors
+    /// As for [`upgrade`](Self::upgrade).
+    pub fn upgrade_with(
+        root: impl AsRef<Path>,
+        backups: Option<&Path>,
+        cache_bytes: u64,
+        check: bool,
+        steps: &[UpgradeStep],
+        target: u32,
+    ) -> Result<Vec<UpgradeReport>, EngineError> {
+        format::upgrade(&format::Plan {
+            root: root.as_ref(),
+            backups,
+            cache_pages: resources::cache_pages(cache_bytes),
+            check,
+            steps,
+            current: target,
         })
     }
 

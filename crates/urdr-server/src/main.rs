@@ -135,6 +135,26 @@ enum Command {
         /// monitoring can reach, such as 127.0.0.1:9187. Off by default.
         #[arg(long, value_name = "ADDR")]
         metrics_listen: Option<SocketAddr>,
+        /// Before serving, upgrade databases written in an older data
+        /// format, as `urdr upgrade` does, instead of refusing to start.
+        #[arg(long)]
+        upgrade: bool,
+    },
+    /// Bring every database to this build's data format.
+    ///
+    /// An update of Urdr that changes how data is stored refuses to open
+    /// databases in the older format until they are upgraded. Each such
+    /// database is first backed up into <data-dir>/backups, then rewritten
+    /// into a new copy that replaces it; that needs free disk space for one
+    /// more copy of the largest database. Stop the server first. A crash
+    /// leaves every database whole; run the command again to carry on.
+    Upgrade {
+        /// The data directory.
+        #[arg(long, default_value = "urdr-data")]
+        data_dir: PathBuf,
+        /// Only report which databases need an upgrade; change nothing.
+        #[arg(long)]
+        check: bool,
     },
     /// Connect to a server and run queries and commands.
     ///
@@ -242,6 +262,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             log_format,
             log_level,
             metrics_listen,
+            upgrade,
         } => {
             let settings = config::load(
                 &data_dir,
@@ -286,6 +307,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let (max_query_memory, max_result_size) = (settings.query_memory, settings.result_size);
             let listen = settings.listen;
             let sandbox_summary = sandbox.to_string();
+            if upgrade {
+                upgrade_databases(&data_dir, false)?;
+            }
             let databases = datadir::databases_dir(&data_dir);
             let opening = std::time::Instant::now();
             let engine = Engine::open_with_cache(
@@ -408,8 +432,61 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 Ok::<(), Box<dyn std::error::Error>>(())
             })
         }
+        Command::Upgrade { data_dir, check } => {
+            if !data_dir.is_dir() {
+                return Err(format!("{} is not a directory", data_dir.display()).into());
+            }
+            upgrade_databases(&data_dir, check)
+        }
         Command::Shell(_) | Command::Import(_) | Command::Compact(_) => Ok(()),
     }
+}
+
+/// Upgrades, or with `check` reports on, the databases of `data_dir`, and
+/// says what it did on standard output.
+fn upgrade_databases(
+    data_dir: &std::path::Path,
+    check: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let reports = Engine::upgrade(
+        datadir::databases_dir(data_dir),
+        Some(&datadir::backups_dir(data_dir)),
+        urdr_engine::DEFAULT_CACHE_BYTES,
+        check,
+    )?;
+    let current = urdr_engine::DATA_FORMAT_VERSION;
+    let mut pending = 0;
+    for r in &reports {
+        if r.from == r.to {
+            if !check {
+                continue;
+            }
+            println!("{}: data format {}, current", r.database, r.from);
+        } else if check {
+            pending += 1;
+            println!(
+                "{}: data format {}, needs an upgrade to {}",
+                r.database, r.from, r.to
+            );
+        } else {
+            let backup = r
+                .backup
+                .as_ref()
+                .map_or(String::new(), |b| format!("; backup {}", b.id));
+            println!(
+                "{}: upgraded from data format {} to {}{backup}",
+                r.database, r.from, r.to
+            );
+        }
+    }
+    if check {
+        println!(
+            "{} of {} databases need an upgrade to data format {current}",
+            pending,
+            reports.len()
+        );
+    }
+    Ok(())
 }
 
 /// A size limit for people: `256 MiB`, or `none` for 0.

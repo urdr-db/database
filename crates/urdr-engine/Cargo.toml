@@ -37,4 +37,5 @@ urdr-xsd-types = { path = "../urdr-xsd-types" }
 urdr-xslt = { path = "../urdr-xslt" }
 
 [dev-dependencies]
+flate2 = "1"
 tempfile = "3"

@@ -8,6 +8,13 @@ test (ARCHITECTURE.md invariant 3), and the maintainer's review.
 
 All multi-byte fields are little-endian on every platform.
 
+The version here is the page format's. What the records inside the pages
+mean (nodes, catalog, indexes) is versioned separately, by the data-format
+version each database records in its `urdr.format` tree (decision
+`format-upgrade`). A change to either raises its version and adds an
+upgrade step that `urdr upgrade` runs; a change of the page format also
+needs a step that can still read the old pages.
+
 ## Pages
 
 - Page size: 8192 bytes. Format version 1 accepts no other size. The size is

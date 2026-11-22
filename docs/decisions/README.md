@@ -27,6 +27,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`fold-collation`](fold-collation.md) | 2026-11-20 | Accent- and case-insensitive matching is an Urdr collation equal to the value index's fold |
 | [`fn-transform`](fn-transform.md) | 2026-11-22 | `fn:transform` in a query reads its stylesheet and the documents it names when the call runs |
 | [`format-date-languages`](format-date-languages.md) | 2026-11-20 | Dates are formatted with English, Czech and German names; other languages fall back to English |
+| [`format-upgrade`](format-upgrade.md) | 2026-11-22 | Each database records a data-format version; old ones are refused until `urdr upgrade` backs them up and copies them into the new format |
 | [`fulltext-choice-readings`](fulltext-choice-readings.md) | 2026-11-20 | Full-text units read one reading of a TEI choice, the editor's by default |
 | [`fulltext-default-inline`](fulltext-default-inline.md) | 2026-11-20 | Full-text indexes start with TEI elements that sit inside words as inline, in the TEI namespace or none |
 | [`fulltext-functions`](fulltext-functions.md) | 2026-11-21 | Queries search full text with `ft:search`, `ft:score` and `ft:snippet` in `urn:urdr:ft` and a search-box syntax, searching the nodes directly when no index covers them |
