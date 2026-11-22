@@ -1,0 +1,3 @@
+- `urdr-engine`: update queries create, replace, delete and move whole stored documents with `fn:put`, `urdr:delete-document` and `urdr:rename-document`, in the same transaction as their other changes; naming one document in two of them fails with `urdr:UPD0001` (U-04, decisions U-D4 and U-D6).
+- `urdr-catalog`: `Catalog::move_document` moves a document to another name or collection, keeping its ID and moving its index entries (U-04).
+- `urdr-xq-analyze`, `urdr-xq-plan`, `urdr-xq-exec`, `urdr-xq-update`: the updating functions `urdr:delete-document` and `urdr:rename-document` in namespace `urn:urdr`, prefix `urdr`; without a static base URI, `fn:put` keeps its URI as written (U-04).

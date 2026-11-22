@@ -37,7 +37,7 @@ mod time_zones;
 mod tree;
 mod uri;
 
-pub use uri::resolve_uri;
+pub use uri::{resolve_uri, valid_reference};
 
 use std::sync::Arc;
 

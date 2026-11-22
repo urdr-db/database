@@ -720,6 +720,22 @@ pub enum OpKind {
         /// Where.
         uri: Box<Op>,
     },
+    /// `urdr:delete-document(uri)` (decision U-D4): records that the
+    /// stored document `uri` is to be deleted once the updates are
+    /// applied.
+    DeleteDocument {
+        /// The document's URI.
+        uri: Box<Op>,
+    },
+    /// `urdr:rename-document(uri, to)` (decision U-D4): records that the
+    /// stored document `uri` is to move to `to` once the updates are
+    /// applied.
+    RenameDocument {
+        /// The document's URI.
+        uri: Box<Op>,
+        /// Its new URI.
+        to: Box<Op>,
+    },
     /// `invoke updating f(args)` (XQuery Update 3.0).
     InvokeUpdating {
         /// The function.

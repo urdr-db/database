@@ -277,9 +277,233 @@ fn updates_stay_in_one_database_and_out_of_explain() {
         .unwrap();
     assert!(!plan.is_empty());
     assert_eq!(version(&s, "c/1.xml"), v);
-    // fn:put to a database comes later.
-    let r = run(&s, "put(<a/>, 'urdr:/d/c/2.xml')", None);
-    assert_eq!(code(r), "urdr:NIMP0001");
+    // Documents of a second database, also by fn:put or the document
+    // functions.
+    for q in [
+        "insert node <a/> into doc('/d/c/1.xml')/r, put(<a/>, 'e/c/2.xml')",
+        "urdr:delete-document('e/c/1.xml'), put(<a/>, 'd/c/2.xml')",
+        "urdr:rename-document('d/c/1.xml', 'e/c/2.xml')",
+    ] {
+        assert_eq!(code(run(&s, q, None)), "urdr:TXN0002", "{q}");
+    }
+    assert_eq!(text(&s, "c/1.xml"), "<r/>");
+}
+
+fn missing(s: &Session, path: &str) -> String {
+    code(s.retrieve_document("d", path))
+}
+
+#[test]
+fn put_stores_documents() {
+    let (_dir, engine) = engine();
+    let s = engine.session("admin");
+    store(
+        &s,
+        "c/1.xml",
+        r#"<r xmlns:p="urn:p"><p:e n="1">a</p:e></r>"#,
+    );
+    // A new document, from a node the query made; every way of naming it.
+    for (i, uri) in ["d/c/n1.xml", "/d/c/n2.xml", "urdr:/d/c/n3.xml"]
+        .iter()
+        .enumerate()
+    {
+        let q = format!("put(<a n='{i}'>new</a>, '{uri}')");
+        assert_eq!(run(&s, &q, None).unwrap(), (vec![], 1));
+        let path = format!("c/n{}.xml", i + 1);
+        assert_eq!(text(&s, &path), format!(r#"<a n="{i}">new</a>"#));
+    }
+    // A stored node as the updates leave it, while its own document
+    // changes too; an element keeps the namespaces it uses.
+    let (_, changed) = run(
+        &s,
+        "insert node <x/> into /r,
+         put(/r/*:e, 'd/c/e.xml'),
+         put(/, 'd/c/copy.xml')",
+        Some("c/1.xml"),
+    )
+    .unwrap();
+    assert_eq!(changed, 3);
+    assert_eq!(
+        text(&s, "c/1.xml"),
+        r#"<r xmlns:p="urn:p"><p:e n="1">a</p:e><x/></r>"#
+    );
+    assert_eq!(text(&s, "c/copy.xml"), text(&s, "c/1.xml"));
+    assert_eq!(text(&s, "c/e.xml"), r#"<p:e xmlns:p="urn:p" n="1">a</p:e>"#);
+    // Over an existing document: a new document in its place.
+    let v = version(&s, "c/n1.xml");
+    run(&s, "put(document { <b/> }, 'd/c/n1.xml')", None).unwrap();
+    assert_eq!(text(&s, "c/n1.xml"), "<b/>");
+    assert_ne!(version(&s, "c/n1.xml"), v);
+    // The new document is indexed like any other.
+    assert_eq!(
+        run(&s, "count(collection('d/c')//b)", None).unwrap().0,
+        ["1"]
+    );
+
+    s.create_collection("d", "c/sub").unwrap();
+    let v1 = version(&s, "c/1.xml");
+    for (q, want) in [
+        // No such collection; changes nothing else either.
+        (
+            "insert node <y/> into /r, put(<a/>, 'd/none/a.xml')",
+            "urdr:RES0001",
+        ),
+        // Not a document's name.
+        ("put(<a/>, 'd')", "err:FOUP0002"),
+        ("put(<a/>, 'd/c')", "err:FOUP0002"),
+        // A collection's name.
+        ("put(<a/>, 'd/c/sub')", "urdr:RES0002"),
+        ("put(<a/>, 'a b')", "err:FOUP0002"),
+        // One document, named twice.
+        (
+            "put(<a/>, 'd/c/t.xml'), put(<b/>, '/d/c/t.xml')",
+            "err:XUDY0031",
+        ),
+        // Only document and element nodes.
+        ("put(text { 'x' }, 'd/c/t.xml')", "err:FOUP0001"),
+    ] {
+        assert_eq!(code(run(&s, q, Some("c/1.xml"))), want, "{q}");
+    }
+    assert_eq!(version(&s, "c/1.xml"), v1);
+    assert_eq!(missing(&s, "c/t.xml"), "urdr:RES0001");
+}
+
+#[test]
+fn documents_are_deleted_and_renamed() {
+    let (_dir, engine) = engine();
+    let s = engine.session("admin");
+    s.create_collection("d", "other").unwrap();
+    let num = vec![KeyField {
+        expr: "@n".into(),
+        ty: KeyType::Double,
+    }];
+    s.create_index("d", "other", "num", "//e", num).unwrap();
+    for i in 1..=4 {
+        store(
+            &s,
+            &format!("c/{i}.xml"),
+            &format!(r#"<r><e n="{i}"/></r>"#),
+        );
+    }
+    let (v2, v3) = (version(&s, "c/2.xml"), version(&s, "c/3.xml"));
+    let (_, changed) = run(
+        &s,
+        "urdr:delete-document('d/c/1.xml'),
+         urdr:rename-document('/d/c/2.xml', 'd/c/two.xml'),
+         urdr:rename-document('d/c/3.xml', 'd/other/three.xml')",
+        None,
+    )
+    .unwrap();
+    assert_eq!(changed, 3);
+    assert_eq!(missing(&s, "c/1.xml"), "urdr:RES0001");
+    assert_eq!(missing(&s, "c/2.xml"), "urdr:RES0001");
+    assert_eq!(missing(&s, "c/3.xml"), "urdr:RES0001");
+    // A renamed document keeps its version, and its new collection's
+    // indexes find it.
+    assert_eq!(version(&s, "c/two.xml"), v2);
+    assert_eq!(version(&s, "other/three.xml"), v3);
+    assert_eq!(text(&s, "other/three.xml"), r#"<r><e n="3"/></r>"#);
+    for (q, want) in [
+        ("count(collection('d/c')//e)", "2"),
+        ("count(collection('d/other')//e[@n > 2])", "1"),
+        ("count(collection('d/c')//e[@n = 3])", "0"),
+    ] {
+        assert_eq!(run(&s, q, None).unwrap().0, [want], "{q}");
+    }
+
+    // Edits inside a document go with renaming or deleting it.
+    let (_, changed) = run(
+        &s,
+        "insert node <new/> into doc('d/c/4.xml')/r,
+         urdr:rename-document('d/c/4.xml', 'd/c/four.xml'),
+         delete node doc('d/c/two.xml')//e,
+         urdr:delete-document('d/c/two.xml')",
+        None,
+    )
+    .unwrap();
+    assert_eq!(changed, 2);
+    assert_eq!(text(&s, "c/four.xml"), r#"<r><e n="4"/><new/></r>"#);
+    assert_eq!(missing(&s, "c/two.xml"), "urdr:RES0001");
+
+    // Failures change nothing.
+    store(&s, "c/5.xml", "<r/>");
+    let v5 = version(&s, "c/5.xml");
+    for (q, want) in [
+        ("urdr:delete-document('d/c/none.xml')", "urdr:RES0001"),
+        (
+            "urdr:rename-document('d/c/none.xml', 'd/c/x.xml')",
+            "urdr:RES0001",
+        ),
+        (
+            "urdr:rename-document('d/c/5.xml', 'd/c/four.xml')",
+            "urdr:RES0002",
+        ),
+        (
+            "urdr:rename-document('d/c/5.xml', 'd/none/5.xml')",
+            "urdr:RES0001",
+        ),
+        ("urdr:delete-document('d/c')", "urdr:RES0003"),
+        // One document in two document operations (decision U-D6).
+        (
+            "urdr:delete-document('d/c/5.xml'), urdr:rename-document('d/c/5.xml', 'd/c/6.xml')",
+            "urdr:UPD0001",
+        ),
+        (
+            "urdr:delete-document('d/c/5.xml'), put(<a/>, '/d/c/5.xml')",
+            "urdr:UPD0001",
+        ),
+        (
+            "urdr:rename-document('d/c/four.xml', 'd/c/6.xml'), put(<a/>, 'd/c/6.xml')",
+            "urdr:UPD0001",
+        ),
+        // Not inside copy ... modify.
+        (
+            "copy $c := <a/> modify urdr:delete-document('d/c/5.xml') return $c",
+            "err:XUDY0037",
+        ),
+    ] {
+        let r = run(
+            &s,
+            &format!("insert node <z/> into doc('d/c/5.xml')/r, {q}"),
+            None,
+        );
+        let r = if want == "err:XUDY0037" {
+            run(&s, q, None)
+        } else {
+            r
+        };
+        assert_eq!(code(r), want, "{q}");
+        assert_eq!(version(&s, "c/5.xml"), v5, "{q}");
+    }
+    assert_eq!(text(&s, "c/four.xml"), r#"<r><e n="4"/><new/></r>"#);
+}
+
+#[test]
+fn document_operations_need_write() {
+    let (_dir, engine) = engine();
+    let a = engine.session("admin");
+    store(&a, "c/1.xml", "<r/>");
+    a.create_user("u", PASSWORD).unwrap();
+    a.create_role("readers").unwrap();
+    a.add_role("u", "readers").unwrap();
+    a.grant(
+        "readers",
+        Grant::Database {
+            database: "d".into(),
+            privilege: Privilege::Read,
+        },
+    )
+    .unwrap();
+    let u = engine.session("u");
+    for q in [
+        "put(<a/>, 'd/c/2.xml')",
+        "urdr:delete-document('d/c/1.xml')",
+        "urdr:rename-document('d/c/1.xml', 'd/c/2.xml')",
+    ] {
+        assert_eq!(code(run(&u, q, None)), "urdr:PERM0001", "{q}");
+    }
+    assert_eq!(text(&a, "c/1.xml"), "<r/>");
+    assert_eq!(missing(&a, "c/2.xml"), "urdr:RES0001");
 }
 
 #[test]
