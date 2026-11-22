@@ -989,6 +989,14 @@ async fn transactions_group_requests_until_they_commit() {
     // Queries outside transactions report their changes too.
     let read = step(&s, "POST", "/v1/query", "", &query_body("1")).await;
     assert_eq!(read.documents_changed.as_deref(), Some("0"));
+    let put = query_body("fn:put(<p/>, 'dict/c/p.xml'), urdr:delete-document('dict/c/b.xml')");
+    let saved = step(&s, "POST", "/v1/query", "", &put).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text());
+    assert_eq!(saved.documents_changed.as_deref(), Some("2"));
+    assert_eq!(
+        step(&s, "GET", &doc_uri("p.xml"), "", b"").await.text(),
+        "<p/>"
+    );
 }
 
 #[tokio::test]
