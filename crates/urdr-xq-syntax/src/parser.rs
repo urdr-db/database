@@ -27,6 +27,13 @@ pub struct ParseOptions {
     /// Follow XML 1.1 rather than XML 1.0 for end-of-line handling and
     /// character references (the XML version of the static context).
     pub xml11: bool,
+    /// Accept the XQuery Update Facility 3.0 syntax (the optional Update
+    /// feature): `insert`, `delete`, `replace`, `rename`, `copy … modify …
+    /// return`, `transform with`, `invoke updating`, `declare revalidation`
+    /// and the `updating` compatibility annotation. None of these is a valid
+    /// expression without it, so turning it on changes the meaning of no
+    /// query. Ignored for XPath.
+    pub update: bool,
 }
 
 impl Default for ParseOptions {
@@ -35,6 +42,7 @@ impl Default for ParseOptions {
             language: Language::XQuery,
             version: Version::V3_1,
             xml11: false,
+            update: false,
         }
     }
 }
@@ -67,6 +75,7 @@ pub fn parse(src: &str, options: ParseOptions) -> Result<Module, SyntaxError> {
         src,
         xquery: options.language == Language::XQuery,
         xml11: options.xml11,
+        update: options.update && options.language == Language::XQuery,
         version: options.version,
         depth: 0,
     };
@@ -151,6 +160,8 @@ struct Parser<'s> {
     src: &'s str,
     xquery: bool,
     xml11: bool,
+    /// XQuery Update syntax is on (and the language is XQuery).
+    update: bool,
     /// The language version grammar rules are checked against.
     version: Version,
     depth: u32,
@@ -183,6 +194,7 @@ impl<'s> Parser<'s> {
             xquery: options.language == Language::XQuery,
             depth: 0,
             xml11: options.xml11,
+            update: options.update && options.language == Language::XQuery,
             version: options.version,
         })
     }
@@ -571,6 +583,8 @@ impl<'s> Parser<'s> {
                     "boundary-space" | "base-uri" | "construction" | "ordering"
                     | "copy-namespaces" | "decimal-format" | "namespace" => true,
                     "variable" | "function" | "context" | "option" => false,
+                    "updating" if self.update => false,
+                    "revalidation" if self.update => true,
                     _ if b.kind == K::Percent => false,
                     _ => break,
                 }
@@ -599,9 +613,8 @@ impl<'s> Parser<'s> {
         }
         // `declare`
         let t = self.peek_op()?;
-        if t.kind == K::Percent {
-            self.require(Version::V3_0, t.span, "an annotation")?;
-            let annotations = self.annotations()?;
+        if t.kind == K::Percent || (self.update && self.is_kw(t, "updating")) {
+            let annotations = self.decl_annotations()?;
             return self.annotated_decl(s, annotations);
         }
         let kw_tok = self.bump_in(Mode::Operator)?;
@@ -716,6 +729,17 @@ impl<'s> Parser<'s> {
             "variable" | "function" => {
                 self.lx.reset(self.lx.position() - kw.len());
                 self.annotated_decl(s, Vec::new())
+            }
+            "revalidation" if self.update => {
+                let mode = match self.one_of(&["strict", "lax", "skip"])? {
+                    "strict" => Revalidation::Strict,
+                    "lax" => Revalidation::Lax,
+                    _ => Revalidation::Skip,
+                };
+                Ok(PrologDecl::Revalidation {
+                    mode,
+                    span: self.span_from(s),
+                })
             }
             "option" => {
                 let name = self.eqname()?;
@@ -855,6 +879,33 @@ impl<'s> Parser<'s> {
             out.push(Annotation { name, values });
         }
         Ok(out)
+    }
+
+    /// The annotations of a variable or function declaration: `%name(...)`
+    /// annotations and, with Update, the compatibility annotation
+    /// `updating`, which stands for `%updating`.
+    fn decl_annotations(&mut self) -> PResult<Vec<Annotation>> {
+        let mut out = Vec::new();
+        loop {
+            let t = self.peek()?;
+            if t.kind == K::Percent {
+                self.require(Version::V3_0, t.span, "an annotation")?;
+                out.extend(self.annotations()?);
+            } else if self.update && self.is_kw(t, "updating") {
+                self.bump()?;
+                out.push(Annotation {
+                    name: Name {
+                        prefix: None,
+                        uri: None,
+                        local: "updating".to_string(),
+                        span: t.span,
+                    },
+                    values: Vec::new(),
+                });
+            } else {
+                return Ok(out);
+            }
+        }
     }
 
     fn literal_for_annotation(&mut self) -> PResult<Literal> {
@@ -1052,6 +1103,11 @@ impl<'s> Parser<'s> {
                     return self.try_catch();
                 }
                 _ => {}
+            }
+            if self.update {
+                if let Some(e) = self.update_expr(a, b)? {
+                    return Ok(e);
+                }
             }
         }
         // Released whether or not the operand parsed, like `leave`.
@@ -1485,6 +1541,164 @@ impl<'s> Parser<'s> {
         ))
     }
 
+    /// The XQuery Update expressions that start an `ExprSingle`: `insert`,
+    /// `delete`, `replace`, `rename` and `copy`. `None` when `a b` starts
+    /// none of them, so a path such as `delete/node` still parses.
+    fn update_expr(&mut self, a: Token, b: Token) -> PResult<Option<Expr>> {
+        let node_kw = |p: &Self, t: Token| p.is_kw(t, "node") || p.is_kw(t, "nodes");
+        let e = match self.text(a) {
+            "insert" if node_kw(self, b) => self.insert_expr()?,
+            "delete" if node_kw(self, b) => self.delete_expr()?,
+            "replace" if self.is_kw(b, "node") || self.is_kw(b, "value") => {
+                if self.is_kw(b, "value") {
+                    let [_, _, c] = self.peek_n::<3>()?;
+                    if !self.is_kw(c, "of") {
+                        return Ok(None);
+                    }
+                }
+                self.replace_expr()?
+            }
+            "rename" if self.is_kw(b, "node") => self.rename_expr()?,
+            "copy" if b.kind == K::Dollar => self.copy_modify()?,
+            _ => return Ok(None),
+        };
+        Ok(Some(e))
+    }
+
+    /// `insert (node|nodes) SourceExpr InsertExprTargetChoice TargetExpr`
+    fn insert_expr(&mut self) -> PResult<Expr> {
+        let start = self.bump()?.span;
+        let kw = self.bump_in(Mode::Operator)?;
+        let plural = self.text(kw) == "nodes";
+        let source = Box::new(self.expr_single()?);
+        let t = self.bump_in(Mode::Operator)?;
+        let position = match (t.kind, self.text(t)) {
+            (K::Name, "into") => InsertPosition::Into,
+            (K::Name, "after") => InsertPosition::After,
+            (K::Name, "before") => InsertPosition::Before,
+            (K::Name, "as") => {
+                let first = self.one_of(&["first", "last"])? == "first";
+                self.expect_kw("into")?;
+                if first {
+                    InsertPosition::AsFirstInto
+                } else {
+                    InsertPosition::AsLastInto
+                }
+            }
+            _ => {
+                return Err(self.unexpected(
+                    t,
+                    "'into', 'as first into', 'as last into', 'after' or 'before'",
+                ));
+            }
+        };
+        let target = Box::new(self.expr_single()?);
+        Ok(Expr::new(
+            ExprKind::Insert {
+                source,
+                position,
+                target,
+                plural,
+            },
+            self.span_from(start),
+        ))
+    }
+
+    /// `delete (node|nodes) TargetExpr`
+    fn delete_expr(&mut self) -> PResult<Expr> {
+        let start = self.bump()?.span;
+        let kw = self.bump_in(Mode::Operator)?;
+        let plural = self.text(kw) == "nodes";
+        let target = Box::new(self.expr_single()?);
+        Ok(Expr::new(
+            ExprKind::Delete { target, plural },
+            self.span_from(start),
+        ))
+    }
+
+    /// `replace ("value" "of")? "node" TargetExpr "with" ExprSingle`
+    fn replace_expr(&mut self) -> PResult<Expr> {
+        let start = self.bump()?.span;
+        let value_of = self.eat_kw("value")?;
+        if value_of {
+            self.expect_kw("of")?;
+        }
+        self.expect_kw("node")?;
+        let target = Box::new(self.expr_single()?);
+        self.expect_kw("with")?;
+        let replacement = Box::new(self.expr_single()?);
+        Ok(Expr::new(
+            ExprKind::Replace {
+                value_of,
+                target,
+                replacement,
+            },
+            self.span_from(start),
+        ))
+    }
+
+    /// `rename node TargetExpr as NewNameExpr`
+    fn rename_expr(&mut self) -> PResult<Expr> {
+        let start = self.bump()?.span;
+        self.expect_kw("node")?;
+        let target = Box::new(self.expr_single()?);
+        self.expect_kw("as")?;
+        let name = Box::new(self.expr_single()?);
+        Ok(Expr::new(
+            ExprKind::Rename { target, name },
+            self.span_from(start),
+        ))
+    }
+
+    /// `copy $v := ExprSingle ("," $v := ExprSingle)* modify ExprSingle
+    /// return ExprSingle`
+    fn copy_modify(&mut self) -> PResult<Expr> {
+        let start = self.bump()?.span;
+        let mut bindings = Vec::new();
+        loop {
+            let var = self.var_name()?;
+            self.expect(K::Assign, "':='")?;
+            bindings.push((var, self.expr_single()?));
+            if self.eat(K::Comma)?.is_none() {
+                break;
+            }
+        }
+        self.expect_kw("modify")?;
+        let modify = Box::new(self.expr_single()?);
+        self.expect_kw("return")?;
+        let ret = Box::new(self.expr_single()?);
+        Ok(Expr::new(
+            ExprKind::CopyModify {
+                bindings,
+                modify,
+                ret,
+            },
+            self.span_from(start),
+        ))
+    }
+
+    /// `invoke updating PrimaryExpr "(" (ExprSingle ("," ExprSingle)*)? ")"`
+    fn invoke_updating(&mut self) -> PResult<Expr> {
+        let start = self.bump()?.span;
+        self.bump_in(Mode::Operator)?;
+        let function = Box::new(self.primary()?);
+        self.expect(K::LParen, "'('")?;
+        let mut args = Vec::new();
+        if self.eat(K::RParen)?.is_none() {
+            loop {
+                args.push(self.expr_single()?);
+                if self.eat(K::Comma)?.is_none() {
+                    break;
+                }
+            }
+            self.expect(K::RParen, "')'")?;
+        }
+        Ok(Expr::new(
+            ExprKind::InvokeUpdating { function, args },
+            self.span_from(start),
+        ))
+    }
+
     fn binary(&self, op: BinaryOp, lhs: Expr, rhs: Expr) -> Expr {
         let span = lhs.span.to(rhs.span);
         Expr::new(
@@ -1682,7 +1896,7 @@ impl<'s> Parser<'s> {
     }
 
     fn cast(&mut self) -> PResult<Expr> {
-        let e = self.arrow()?;
+        let e = self.transform_with()?;
         if self.at_two_kw("cast", "as")? {
             self.bump_in(Mode::Operator)?;
             self.bump_in(Mode::Operator)?;
@@ -1697,6 +1911,26 @@ impl<'s> Parser<'s> {
         let name = self.eqname()?;
         let optional = self.eat(K::Question)?.is_some();
         Ok(SingleType { name, optional })
+    }
+
+    /// `TransformWithExpr ::= ArrowExpr ("transform" "with" "{" Expr? "}")?`
+    /// (XQuery Update Facility 3.0).
+    fn transform_with(&mut self) -> PResult<Expr> {
+        let e = self.arrow()?;
+        if self.update && self.at_two_kw("transform", "with")? {
+            self.bump_in(Mode::Operator)?;
+            self.bump_in(Mode::Operator)?;
+            let modify = self.enclosed_opt()?;
+            let span = self.span_from(e.span);
+            return Ok(Expr::new(
+                ExprKind::TransformWith {
+                    base: Box::new(e),
+                    modify,
+                },
+                span,
+            ));
+        }
+        Ok(e)
     }
 
     fn arrow(&mut self) -> PResult<Expr> {
@@ -2037,6 +2271,9 @@ impl<'s> Parser<'s> {
     /// function reference, constructor, ...) rather than a name test.
     fn name_starts_primary(&self, a: Token, b: Token, c: Token) -> bool {
         let text = self.text(a);
+        if self.update && text == "invoke" && self.is_kw(b, "updating") {
+            return true;
+        }
         match b.kind {
             K::LParen | K::Hash => return true,
             K::LBrace => {
@@ -2300,6 +2537,9 @@ impl<'s> Parser<'s> {
     fn name_primary(&mut self, a: Token, b: Token, c: Token) -> PResult<Expr> {
         let start = a.span;
         let text = self.text(a);
+        if self.update && a.kind == K::Name && text == "invoke" && self.is_kw(b, "updating") {
+            return self.invoke_updating();
+        }
         if a.kind == K::Name {
             let v30 = self.version >= Version::V3_0;
             let v31 = self.version >= Version::V3_1;

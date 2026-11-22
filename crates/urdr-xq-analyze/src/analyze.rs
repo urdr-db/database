@@ -56,6 +56,7 @@ pub fn analyze_program(
             language: ctx.language,
             version: ctx.version,
             xml11: ctx.xml11,
+            update: ctx.update,
         },
     )?;
     let libraries = analyze_with_libraries(&mut main, ctx, resolver)?;
@@ -101,6 +102,16 @@ pub fn analyze_with_libraries(
     if ctx.language == Language::XQuery && ctx.version < Version::V3_0 {
         circular_declarations(&global.declarations)?;
         circular_modules(&global.declarations)?;
+    }
+    if ctx.update && ctx.language == Language::XQuery {
+        let updating = crate::update::updating_functions(global.libraries.iter().chain([&*module]));
+        for lib in &global.libraries {
+            crate::update::check_module(lib, &updating).map_err(|e| match &lib.module_decl {
+                Some(d) => e.in_module(&d.uri),
+                None => e,
+            })?;
+        }
+        crate::update::check_module(module, &updating)?;
     }
     Ok(global.libraries)
 }
@@ -620,6 +631,12 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                 PrologDecl::SchemaImport { span, .. } => {
                     return err("XQST0009", *span, "schema import is not supported");
                 }
+                PrologDecl::Revalidation { mode, span } => {
+                    once("revalidation", "XUST0003", *span)?;
+                    if *mode != Revalidation::Skip {
+                        return err("XUST0026", *span, "only revalidation skip is supported");
+                    }
+                }
                 _ => {}
             }
         }
@@ -632,6 +649,8 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
 
     fn annotations(&self, annotations: &mut [Annotation], on: Annotated) -> R {
         let mut visibility = 0;
+        let mut updating = 0;
+        let update = self.ctx().update;
         for a in annotations {
             let n = self.resolve(&mut a.name, ns::XQUERY)?;
             if RESERVED_NAMESPACES.contains(&n.ns.as_str()) {
@@ -654,6 +673,23 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                             );
                         }
                         visibility += 1;
+                    }
+                    "updating" | "simple" if update => {
+                        if on == Annotated::Variable {
+                            return err(
+                                "XUST0032",
+                                a.name.span,
+                                format!("a variable cannot be %{}", n.local),
+                            );
+                        }
+                        updating += 1;
+                        if updating > 1 {
+                            return err(
+                                "XUST0033",
+                                a.name.span,
+                                "more than one %updating or %simple annotation",
+                            );
+                        }
                     }
                     _ => {
                         return err(
@@ -1444,6 +1480,46 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                 }
                 self.opt(body)
             }
+            ExprKind::Insert { source, target, .. } => {
+                self.expr(source)?;
+                self.expr(target)
+            }
+            ExprKind::Delete { target, .. } => self.expr(target),
+            ExprKind::Replace {
+                target,
+                replacement,
+                ..
+            } => {
+                self.expr(target)?;
+                self.expr(replacement)
+            }
+            ExprKind::Rename { target, name } => {
+                self.expr(target)?;
+                self.expr(name)
+            }
+            ExprKind::CopyModify {
+                bindings,
+                modify,
+                ret,
+            } => self.scoped(|a| {
+                // Each copy is in scope in the copies after it, in `modify`
+                // and in `return`.
+                for (v, x) in bindings.iter_mut() {
+                    a.expr(x)?;
+                    let n = a.plain_name(v)?;
+                    a.locals.push(n);
+                }
+                a.expr(modify)?;
+                a.expr(ret)
+            }),
+            ExprKind::TransformWith { base, modify } => {
+                self.expr(base)?;
+                self.opt(modify)
+            }
+            ExprKind::InvokeUpdating { function, args } => {
+                self.expr(function)?;
+                self.exprs(args)
+            }
         }
     }
 
@@ -1842,6 +1918,7 @@ fn load_library(
             language: Language::XQuery,
             version: g.ctx.version,
             xml11: g.ctx.xml11,
+            update: g.ctx.update,
         };
         let module = parse(&src, options).map_err(|e| StaticError::from(e).in_module(namespace))?;
         let Some(decl) = &module.module_decl else {

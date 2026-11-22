@@ -9,7 +9,9 @@
 //! typing: unknown functions, variables, types and prefixes, duplicate
 //! declarations, misplaced or repeated prolog settings, invalid direct
 //! constructors and so on. Library modules named by `import module` are
-//! fetched through a [`ModuleResolver`], parsed and analyzed too.
+//! fetched through a [`ModuleResolver`], parsed and analyzed too. With
+//! [`StaticContext::update`], it also checks the static rules of the XQuery
+//! Update Facility 3.0 (`XUST0001` and the rest).
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -19,6 +21,7 @@ mod error;
 mod names;
 mod output;
 mod types;
+mod update;
 
 pub use analyze::{Program, analyze, analyze_program, analyze_query, analyze_with_libraries};
 pub use context::{ModuleResolver, NoModules, StaticContext};

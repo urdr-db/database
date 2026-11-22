@@ -53,12 +53,14 @@ mod level {
     pub const TREAT: u8 = 12;
     pub const CASTABLE: u8 = 13;
     pub const CAST: u8 = 14;
-    pub const ARROW: u8 = 15;
-    pub const UNARY: u8 = 16;
-    pub const VALUE: u8 = 17;
-    pub const PATH: u8 = 18;
-    pub const POSTFIX: u8 = 19;
-    pub const PRIMARY: u8 = 20;
+    /// `transform with` (XQuery Update Facility 3.0).
+    pub const TRANSFORM_WITH: u8 = 15;
+    pub const ARROW: u8 = 16;
+    pub const UNARY: u8 = 17;
+    pub const VALUE: u8 = 18;
+    pub const PATH: u8 = 19;
+    pub const POSTFIX: u8 = 20;
+    pub const PRIMARY: u8 = 21;
 }
 
 fn binary_level(op: BinaryOp) -> u8 {
@@ -87,7 +89,13 @@ fn expr_level(e: &Expr) -> u8 {
         | Switch { .. }
         | Typeswitch { .. }
         | If { .. }
-        | TryCatch { .. } => level::EXPR_SINGLE,
+        | TryCatch { .. }
+        | Insert { .. }
+        | Delete { .. }
+        | Replace { .. }
+        | Rename { .. }
+        | CopyModify { .. } => level::EXPR_SINGLE,
+        TransformWith { .. } => level::TRANSFORM_WITH,
         Binary { op, .. } => binary_level(*op),
         InstanceOf(..) => level::INSTANCE_OF,
         TreatAs(..) => level::TREAT,
@@ -280,6 +288,11 @@ impl Printer {
                     self.string_lit(v);
                 }
             }
+            Revalidation { mode, .. } => self.w(match mode {
+                crate::ast::Revalidation::Strict => "declare revalidation strict",
+                crate::ast::Revalidation::Lax => "declare revalidation lax",
+                crate::ast::Revalidation::Skip => "declare revalidation skip",
+            }),
             Namespace { prefix, uri, .. } => {
                 let _ = write!(self.out, "declare namespace {prefix} = ");
                 self.string_lit(uri);
@@ -623,7 +636,7 @@ impl Printer {
                 self.single_type(t);
             }
             CastAs(x, t) => {
-                self.operand(x, level::ARROW);
+                self.operand(x, level::TRANSFORM_WITH);
                 self.w(" cast as ");
                 self.single_type(t);
             }
@@ -819,6 +832,91 @@ impl Printer {
             CompAttribute(n, b) => self.computed("attribute", n, b),
             CompNamespace(n, b) => self.computed("namespace", n, b),
             CompPi(n, b) => self.computed("processing-instruction", n, b),
+            Insert {
+                source,
+                position,
+                target,
+                plural,
+            } => {
+                self.w(if *plural {
+                    "insert nodes "
+                } else {
+                    "insert node "
+                });
+                self.child(source);
+                self.w(match position {
+                    InsertPosition::Into => " into ",
+                    InsertPosition::AsFirstInto => " as first into ",
+                    InsertPosition::AsLastInto => " as last into ",
+                    InsertPosition::After => " after ",
+                    InsertPosition::Before => " before ",
+                });
+                self.child(target);
+            }
+            Delete { target, plural } => {
+                self.w(if *plural {
+                    "delete nodes "
+                } else {
+                    "delete node "
+                });
+                self.child(target);
+            }
+            Replace {
+                value_of,
+                target,
+                replacement,
+            } => {
+                self.w(if *value_of {
+                    "replace value of node "
+                } else {
+                    "replace node "
+                });
+                self.child(target);
+                self.w(" with ");
+                self.child(replacement);
+            }
+            Rename { target, name } => {
+                self.w("rename node ");
+                self.child(target);
+                self.w(" as ");
+                self.child(name);
+            }
+            CopyModify {
+                bindings,
+                modify,
+                ret,
+            } => {
+                self.w("copy ");
+                for (i, (v, x)) in bindings.iter().enumerate() {
+                    if i > 0 {
+                        self.w(", ");
+                    }
+                    self.var(v);
+                    self.w(" := ");
+                    self.child(x);
+                }
+                self.w(" modify ");
+                self.child(modify);
+                self.w(" return ");
+                self.child(ret);
+            }
+            TransformWith { base, modify } => {
+                self.operand(base, level::ARROW);
+                self.w(" transform with ");
+                self.enclosed_box(modify);
+            }
+            InvokeUpdating { function, args } => {
+                self.w("invoke updating ");
+                self.operand(function, level::PRIMARY);
+                self.w("(");
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        self.w(", ");
+                    }
+                    self.child(a);
+                }
+                self.w(")");
+            }
         }
     }
 

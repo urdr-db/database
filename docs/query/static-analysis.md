@@ -207,3 +207,10 @@ XQuery 3.1 and XPath 3.1 test through the parser and analyzer:
 
 Tests whose environment needs a schema (299) are skipped, and 21 tests
 whose expected static error is raised by `fn:error` are counted separately.
+
+## XQuery Update
+
+With `StaticContext::update`, the analyzer also checks the static rules of
+the XQuery Update Facility 3.0: which expressions are updating, simple or
+vacuous and where each may stand (`XUST0001` and the rest). See
+[update.md](update.md).

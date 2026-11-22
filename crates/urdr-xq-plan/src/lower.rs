@@ -450,6 +450,8 @@ impl<'m> Lower<'m> {
             | PrologDecl::DecimalFormat { .. }
             | PrologDecl::Option { .. }
             | PrologDecl::BaseUri { .. } => Ok(()),
+            // Analysis accepts only `skip`, which validates nothing.
+            PrologDecl::Revalidation { .. } => Ok(()),
             PrologDecl::EmptyOrder { greatest, .. } => {
                 self.empty_greatest = *greatest;
                 Ok(())
@@ -2132,6 +2134,7 @@ fn prolog_span(decl: &PrologDecl) -> Span {
         | PrologDecl::ContextItem { span, .. }
         | PrologDecl::Variable { span, .. }
         | PrologDecl::Function { span, .. }
+        | PrologDecl::Revalidation { span, .. }
         | PrologDecl::Option { span, .. } => *span,
     }
 }

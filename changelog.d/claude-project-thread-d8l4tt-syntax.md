@@ -1,0 +1,1 @@
+- `urdr-xq-syntax`, `urdr-xq-analyze`: parse the XQuery Update Facility 3.0 syntax (`insert`, `delete`, `replace`, `rename`, `copy … modify … return`, `transform with`, `invoke updating`, `%updating`, `declare revalidation`) when the Update feature is on, and check its static rules (`XUST0001`, `XUST0002`, `XUST0003`, `XUST0026`, `XUST0028`, `XUST0032`, `XUST0033`) (U-01).

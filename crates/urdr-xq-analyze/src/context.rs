@@ -35,6 +35,10 @@ pub struct StaticContext {
     /// query text, and allow namespace undeclarations (`xmlns:p=""`) in
     /// direct constructors. Off by default: queries follow XML 1.0.
     pub xml11: bool,
+    /// Offer the XQuery Update Facility 3.0 (the optional Update feature):
+    /// its syntax, the `%updating` and `%simple` annotations and its static
+    /// rules. Off by default; XPath ignores it.
+    pub update: bool,
 }
 
 /// URIs of the collations every query can use.
@@ -81,6 +85,7 @@ impl StaticContext {
             default_collation: None,
             decimal_formats: Vec::new(),
             xml11: false,
+            update: false,
         }
     }
 }
