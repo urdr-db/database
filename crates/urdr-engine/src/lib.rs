@@ -242,6 +242,13 @@ impl Engine {
         self
     }
 
+    /// How long a [`Transaction`] may stay unused before it is rolled
+    /// back (see [`Engine::with_transaction_timeout`]).
+    #[must_use]
+    pub fn transaction_timeout(&self) -> std::time::Duration {
+        self.txn_idle
+    }
+
     pub fn session(&self, user: &str) -> Session {
         Session {
             engine: self.clone(),

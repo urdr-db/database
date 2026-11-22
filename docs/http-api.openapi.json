@@ -400,8 +400,16 @@
           },
           "429": {
             "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Transaction"
+          }
+        ]
       },
       "put": {
         "operationId": "store",
@@ -427,6 +435,9 @@
           },
           {
             "$ref": "#/components/parameters/IfNoneMatch"
+          },
+          {
+            "$ref": "#/components/parameters/Transaction"
           }
         ],
         "requestBody": {
@@ -507,11 +518,17 @@
           },
           "429": {
             "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
           }
         },
         "parameters": [
           {
             "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/Transaction"
           }
         ]
       }
@@ -543,6 +560,9 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/Transaction"
           }
         ],
         "requestBody": {
@@ -569,6 +589,11 @@
                   "type": "string"
                 },
                 "example": "<r:results xmlns:r=\"urn:urdr:results\"><r:item kind=\"element\"><lemma>všemír</lemma></r:item><r:item kind=\"atomic\" type=\"xs:integer\">3</r:item></r:results>"
+              }
+            },
+            "headers": {
+              "Urdr-Documents-Changed": {
+                "$ref": "#/components/headers/DocumentsChanged"
               }
             }
           },
@@ -606,6 +631,9 @@
             "$ref": "#/components/responses/Error"
           },
           "504": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
             "$ref": "#/components/responses/Error"
           }
         }
@@ -818,6 +846,123 @@
             "$ref": "#/components/responses/Error"
           },
           "504": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/databases/{database}/transactions": {
+      "parameters": [
+        {
+          "name": "database",
+          "in": "path",
+          "required": true,
+          "description": "Database name.",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "beginTransaction",
+        "summary": "Begin a transaction on a database",
+        "description": "Opens a transaction that stays open across requests until it is committed or rolled back, or until it is idle for the server's transaction timeout (five minutes by default). Requests that carry its id in Urdr-Transaction are its steps. Only the user who began it can use it. At most 16 per user.",
+        "responses": {
+          "201": {
+            "description": "Begun. The body gives its id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "<transaction id=\"kq3…\"/>"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/transactions/{id}/commit": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "The transaction's id, as begin gave it.",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "commitTransaction",
+        "summary": "Commit a transaction",
+        "description": "Saves every step of the transaction at once. Either way the transaction is over.",
+        "responses": {
+          "204": {
+            "description": "Committed and durable."
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/transactions/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "The transaction's id, as begin gave it.",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "delete": {
+        "operationId": "rollbackTransaction",
+        "summary": "Roll back a transaction",
+        "description": "Throws away every step of the transaction. Also 204 when there is nothing to roll back any more.",
+        "responses": {
+          "204": {
+            "description": "Rolled back."
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
             "$ref": "#/components/responses/Error"
           }
         }
@@ -1178,6 +1323,13 @@
         "schema": {
           "type": "string"
         }
+      },
+      "DocumentsChanged": {
+        "description": "How many stored documents the query created, changed, renamed or deleted.",
+        "schema": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
     "parameters": {
@@ -1200,6 +1352,15 @@
           "enum": [
             "*"
           ]
+        }
+      },
+      "Transaction": {
+        "name": "Urdr-Transaction",
+        "in": "header",
+        "required": false,
+        "description": "The id of an open transaction from POST /v1/databases/{database}/transactions: the request becomes one of its steps, sees its earlier steps and is saved only when it commits. Unknown, ended or another user's: 404 with urdr:TXN0003. Another database: 400 with urdr:TXN0002.",
+        "schema": {
+          "type": "string"
         }
       }
     }
