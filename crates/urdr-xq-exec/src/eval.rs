@@ -788,16 +788,18 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             copies,
             modify,
             ret,
-        } => match crate::update::copy_modify(copies, modify, &cx, span) {
+            copy,
+        } => match crate::update::copy_modify(copies, modify, *copy, &cx, span) {
             Ok(env) => eval(ret, cx.with_env(env)),
             Err(e) => fail(e),
         },
-        OpKind::TransformWith { base, modify } => {
-            result(crate::update::transform_with(base, modify, &cx, span))
-        }
+        OpKind::TransformWith { base, modify, copy } => result(crate::update::transform_with(
+            base, modify, *copy, &cx, span,
+        )),
         OpKind::InvokeUpdating { function, args } => {
             result(crate::update::invoke_updating(function, args, &cx, span))
         }
+        OpKind::Put { node, uri } => vacuous(crate::update::put(node, uri, &cx, span)),
         OpKind::PartialApply { function, args } => {
             match crate::functions::partial(function, args, &cx, span) {
                 Ok(f) => one(f),

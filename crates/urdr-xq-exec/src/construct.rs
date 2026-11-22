@@ -932,9 +932,15 @@ fn checked_attribute_name(q: QName, span: Span) -> R<QName> {
 }
 
 /// A parentless deep copy of `node`, as `copy $v := node` makes (XQuery
-/// Update 3.0, section 5.6): an element keeps its in-scope namespaces, a
-/// document node its children.
-pub(crate) fn deep_copy(node: &NodeHandle, cx: &Cx<'_>, span: Span) -> R<NodeHandle> {
+/// Update 3.0, section 5.6): an element keeps its in-scope namespaces
+/// under `copy-namespaces preserve`, only those its names use under
+/// `no-preserve`; a document node keeps its children.
+pub(crate) fn deep_copy(
+    node: &NodeHandle,
+    copy: CopyNamespaces,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<NodeHandle> {
     let mut b = Builder::new(cx, span)?;
     let tree = node.tree().as_ref();
     let key = node.key();
@@ -942,11 +948,11 @@ pub(crate) fn deep_copy(node: &NodeHandle, cx: &Cx<'_>, span: Span) -> R<NodeHan
         NodeKind::Document => {
             b.tree.start_document().map_err(|e| xml_error(&e, span))?;
             b.frames.push(Frame::document());
-            b.copy(tree, key, CopyNamespaces::default(), span)?;
+            b.copy(tree, key, copy, span)?;
             b.end(span)?;
         }
         NodeKind::Element | NodeKind::Comment | NodeKind::ProcessingInstruction => {
-            b.copy(tree, key, CopyNamespaces::default(), span)?;
+            b.copy(tree, key, copy, span)?;
         }
         NodeKind::Attribute => {
             let Some(name) = node.name() else {
@@ -999,7 +1005,7 @@ pub(crate) fn update_content(items: Vec<Item>, cx: &Cx<'_>, span: Span) -> R<Upd
         match item {
             Item::Node(n) if n.kind() == NodeKind::Attribute => {
                 attribute_after_other |= !others.is_empty();
-                attributes.push(deep_copy(&n, cx, span)?);
+                attributes.push(deep_copy(&n, CopyNamespaces::default(), cx, span)?);
             }
             other => others.push(other),
         }

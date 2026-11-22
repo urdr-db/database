@@ -166,14 +166,40 @@ fn run_state(catalog: &XqutsCatalog, state: &XqutsState, docs: &mut Documents) -
         }
     }
     for (node, uri) in pul.puts() {
-        let node = applied.new_root(node).unwrap_or(node).clone();
-        docs.stored.insert(uri.to_owned(), node);
+        let node = applied.new_node(node).unwrap_or(node).clone();
+        match stored_document(&node, uri) {
+            Ok(doc) => {
+                docs.stored.insert(uri.to_owned(), doc);
+            }
+            Err(e) => return Execution::Unsupported(e),
+        }
     }
     let params = Params {
         omit_xml_declaration: true,
         ..Params::default()
     };
     Execution::Value(Box::new(UrdrValue(result, Ok(params))))
+}
+
+/// What `fn:doc(uri)` reads after `fn:put(node, uri)`: the node written
+/// out and read back, as a file would be, so an element becomes the
+/// document element of a new document.
+fn stored_document(node: &NodeHandle, uri: &str) -> Result<NodeHandle, String> {
+    let params = Params {
+        omit_xml_declaration: true,
+        ..Params::default()
+    };
+    let text = urdr_xml_serialize::serialize(&Sequence::one(Item::Node(node.clone())), &params)
+        .map_err(|e| format!("cannot store a node: err:{}", e.code()))?;
+    parse_tree(
+        text.as_bytes(),
+        ParseOptions {
+            base_uri: Some(uri),
+            ..ParseOptions::default()
+        },
+    )
+    .map(|t| t.root_handle())
+    .map_err(|e| format!("cannot read a stored node back: {e}"))
 }
 
 impl XqutsProcessor for UrdrXqutsProcessor {

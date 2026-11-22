@@ -658,6 +658,7 @@ impl Checker {
             | OpKind::ReplaceNode { .. }
             | OpKind::ReplaceValue { .. }
             | OpKind::Rename { .. }
+            | OpKind::Put { .. }
             | OpKind::InvokeUpdating { .. } => {
                 for c in children(op) {
                     self.infer(c, focus)?;
@@ -668,6 +669,7 @@ impl Checker {
                 copies,
                 modify,
                 ret,
+                ..
             } => {
                 for (var, input) in copies {
                     let t = self.infer(input, focus)?;
@@ -676,7 +678,7 @@ impl Checker {
                 self.infer(modify, focus)?;
                 self.infer(ret, focus)?
             }
-            OpKind::TransformWith { base, modify } => {
+            OpKind::TransformWith { base, modify, .. } => {
                 let t = self.infer(base, focus)?;
                 self.infer(modify, &t.item())?;
                 t
