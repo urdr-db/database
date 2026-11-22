@@ -213,6 +213,8 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
             out
         }
         OpKind::Put { node, uri } => vec![node, uri],
+        OpKind::DeleteDocument { uri } => vec![uri],
+        OpKind::RenameDocument { uri, to } => vec![uri, to],
         OpKind::InvokeUpdating { function, args } => {
             let mut out = vec![function.as_ref()];
             out.extend(args);
@@ -558,6 +560,11 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
         OpKind::Put { node, uri } => OpKind::Put {
             node: r!(node),
             uri: r!(uri),
+        },
+        OpKind::DeleteDocument { uri } => OpKind::DeleteDocument { uri: r!(uri) },
+        OpKind::RenameDocument { uri, to } => OpKind::RenameDocument {
+            uri: r!(uri),
+            to: r!(to),
         },
         OpKind::InvokeUpdating { function, args } => OpKind::InvokeUpdating {
             function: r!(function),

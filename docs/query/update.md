@@ -37,6 +37,7 @@ Without the feature, `%updating` is an unknown annotation in a reserved namespac
 An updating query changes nothing while it runs. Each updating expression checks its operands, copies the nodes it inserts, and adds *update primitives* ("insert these nodes after that node", "rename this one") to a *pending update list*; then it returns the empty sequence. Only when the whole query has finished is the list checked and applied, all at once. This is like a shopping list: you write down everything first and go to the shop once, so the query never sees half of its own changes, and a list that fails its checks changes nothing at all.
 
 - `urdr-xq-update` holds the list (`PendingUpdates`), its checks and `apply`, which applies a list to in-memory trees. In-memory trees are immutable, so applying builds a new version of each touched tree and reports which new root replaces which old one.
+- `fn:put` and Urdr's document functions without a static base URI keep their URI as written, for the host to read; Urdr's engine reads it as `database/path` (see below).
 - `urdr_xq_exec::evaluate_updating` runs a query and returns its result with the list, unapplied; the host decides what to apply it to. `evaluate` runs the same query and drops the list.
 - `copy … modify … return` and `transform with` keep the updates of their `modify` clause in a list of their own and apply it to the copies straight away, so `return` sees the changed copies. Those updates never reach the query's list. Copies keep the in-scope namespaces of what they copy.
 - `fn:put($node, $uri)` (and the 3.0 form with a third, unused parameters argument) records that `$node` is to be stored under `$uri`, resolved against the static base URI; the host stores it when it applies the list, after the other updates, so the stored node includes them. Urdr stores document and element nodes only (`FOUP0001` otherwise); an invalid URI raises `FOUP0002`, two puts to one URI `XUDY0031`. `fn:put` exists only with the Update feature.
@@ -54,6 +55,7 @@ Every XQuery query the engine runs may update stored documents (`Session::execut
 1. The query reads one snapshot of the database, as any query does, and builds its pending update list there. Other reads and writes on the database go on meanwhile (Martin's choice over running update queries alone on the database).
 2. When it has finished, the list is checked, and each stored document it changes is rebuilt in memory as its next version, as events with, for each node, the node it was (`urdr_xq_update::document_version`). Nodes the updates renamed or gave a new value keep their identity; inserted nodes, copies and new element content are new.
 3. All changed documents are saved in one transaction on the database's thread (`Catalog::update_xml`, `NodeStore::store_version`). Each becomes a new version with a new version token: kept nodes keep their node IDs, new nodes get IDs between their neighbours that no earlier version used (decision U-D5), and unchanged nodes keep their entity references and CDATA sections. The path, value, range and full-text index entries of the old version are removed and those of the new one added in the same transaction (invariant 9).
+   A crash test (`an_update_cut_off_by_a_crash_is_all_or_nothing` in `urdr-catalog`) cuts such a transaction off at random moments and finds it wholly there or wholly absent, index entries included.
 4. If any of the documents changed after the query read it, the save fails with `urdr:TXN0001` and nothing changes; the query can be run again. If anything else fails (a range index key that fails on the new content, `urdr:INDX0001`, or a full disk), nothing changes either.
 
 Rules:
@@ -64,9 +66,27 @@ Rules:
 - XQuery Update 3.0 does not let one expression both return values and update (`XUST0001`), so an updating query returns the empty sequence.
 - Index key expressions cannot update (`urdr:INDX0001`), and `EXPLAIN` plans an update without running it.
 
+### Whole documents (decision U-D4)
+
+A query can also create, replace, delete and move whole documents, in the same transaction as its other changes:
+
+| Call | Does |
+| --- | --- |
+| `put($node, $uri)` | Stores `$node` as the document `$uri`, replacing any document there. An element becomes the document element of a new document. The node is stored as the query's other updates leave it, written out and read back as a file would be. |
+| `urdr:delete-document($uri)` | Deletes the document `$uri`. |
+| `urdr:rename-document($uri, $to)` | Moves the document `$uri` to `$to`, in its collection or another one of the same database. It keeps its version token and node IDs; its old collection's indexes drop it and its new collection's indexes take it in. |
+
+The prefix `urdr` (namespace `urn:urdr`) is known to every query, like `fn` and `ft`, and a query cannot declare functions in it (`XQST0045`). The functions exist only with the Update feature.
+
+A document is named as `fn:doc` names it (decision `collection-uris`): `database/path`, with or without a leading `/`, or as `urdr:/database/path`. Each is saved after the edits inside documents: renames, then deletions, then `fn:put`.
+
+- A name that is not `database/collection/name` raises `FOUP0002` for `fn:put` and `urdr:RES0003` for the others. A missing document or collection raises `urdr:RES0001`, a rename onto an existing document or a `fn:put` onto a collection `urdr:RES0002`. Nothing changes then.
+- One document may be named by only one of these operations in a query (decision U-D6): otherwise `urdr:UPD0001` (`XUDY0031` for two `fn:put`), and nothing changes. Edits inside a document go along with renaming it (the moved document has them) or deleting it.
+- A document the query read must still be at that version when it is replaced, deleted or moved (`urdr:TXN0001`, as for edits). A document the query did not read is taken as it is when the query saves.
+- They need `write` on every collection they change, including both collections of a move (`urdr:PERM0001`). They may not appear in `copy … modify` (`XUDY0037`).
+
 ## Not yet
 
-- `fn:put` into a database, `urdr:delete-document` and `urdr:rename-document` (U-04, next part): an updating query that calls `fn:put` fails with `urdr:NIMP0001`.
 - The HTTP API and the wire protocol do not report how many documents a query changed, nor map `urdr:TXN0001` to its own status (U-06).
 - `copy-namespaces no-inherit` does not yet stop inserted, replacing or renamed nodes from inheriting the namespaces of their new parent, and namespace propagation after a rename (`upd:propagateNamespace`) is incomplete.
 - `invoke updating` of a function item that is not updating is accepted.

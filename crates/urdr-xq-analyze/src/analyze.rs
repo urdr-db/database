@@ -160,6 +160,7 @@ const RESERVED_NAMESPACES: &[&str] = &[
     ns::MATH,
     ns::MAP,
     ns::ARRAY,
+    ns::URDR,
 ];
 
 /// Valid serialization parameter names for `declare option output:*`.
@@ -1120,9 +1121,9 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             .is_some_and(|f| f.accepts_in(arity, self.ctx().version))
         {
             return Ok(());
-        } else if self.ctx().update && n.ns == ns::FN && n.local == "put" && matches!(arity, 2 | 3)
-        {
-            // `fn:put` (XQuery Update) exists only with the feature.
+        } else if self.ctx().update && crate::update::updating_builtin(n, arity) {
+            // `fn:put` (XQuery Update) and Urdr's document functions exist
+            // only with the feature.
             return Ok(());
         }
         err(

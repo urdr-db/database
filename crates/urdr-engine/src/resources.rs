@@ -30,6 +30,7 @@ use crate::available::{self, Available};
 use crate::error::{EngineError, ErrorCode};
 use crate::keys;
 use crate::names;
+use crate::txns::{Scope, in_scope};
 use crate::worker::{Ctx, LocalFuture, Open, Worker};
 
 /// What [`crate::Session::store_document`] does when the document exists
@@ -265,6 +266,9 @@ pub(crate) fn catalog_error(e: CatalogError) -> EngineError {
             EngineError::new(ErrorCode::RES0003, format!("invalid name {name:?}"))
         }
         CatalogError::Store(NodeStoreError::Xml(e)) => xml_error(&e),
+        CatalogError::Txn(TxnError::WriteConflict)
+        | CatalogError::Store(NodeStoreError::Txn(TxnError::WriteConflict))
+        | CatalogError::Index(IndexError::Txn(TxnError::WriteConflict)) => write_conflict(),
         CatalogError::Index(e @ (IndexError::Definition(_) | IndexError::Evaluation(_))) => {
             EngineError::new(ErrorCode::INDX0001, e.to_string())
         }
@@ -273,10 +277,21 @@ pub(crate) fn catalog_error(e: CatalogError) -> EngineError {
 }
 
 /// A document that is not well-formed XML.
-fn xml_error(e: &XmlError) -> EngineError {
+pub(crate) fn xml_error(e: &XmlError) -> EngineError {
     EngineError::new(
         ErrorCode::DOC0001,
         format!("{} (at byte {})", e.message(), e.offset()),
+    )
+}
+
+/// `urdr:TXN0001`: `what` changed after an update query read it.
+fn conflict(what: &str) -> EngineError {
+    EngineError::new(
+        ErrorCode::TXN0001,
+        format!(
+            "{what} was changed by someone else after the update read it; nothing was \
+             changed, and the update can be run again"
+        ),
     )
 }
 
@@ -300,7 +315,19 @@ pub(crate) fn access_error(e: AccessError) -> EngineError {
 }
 
 pub(crate) fn txn_error(e: TxnError) -> EngineError {
-    storage_error(e.to_string())
+    match e {
+        TxnError::WriteConflict => write_conflict(),
+        e => storage_error(e.to_string()),
+    }
+}
+
+/// `urdr:TXN0001` for a record another open transaction holds (U-05).
+fn write_conflict() -> EngineError {
+    EngineError::new(
+        ErrorCode::TXN0001,
+        "write conflict: another transaction that has not ended changed the same data; \
+         nothing was changed, and the change can be made again once it has ended",
+    )
 }
 
 /// The parent collection of a path, if it has one.
@@ -328,7 +355,7 @@ pub(crate) fn split_document(path: &str) -> Result<(String, String), EngineError
 }
 
 /// Runs `body` in a new transaction and commits it; aborts it on error.
-async fn in_txn<'a, T>(
+pub(crate) async fn in_txn<'a, T>(
     ctx: &'a Ctx,
     body: impl AsyncFnOnce(&Txn<PoolFs>) -> Result<T, EngineError>,
 ) -> Result<T, EngineError> {
@@ -622,6 +649,7 @@ impl Resources {
             data,
             DocumentKind::Xml,
             expected,
+            Scope::Auto,
         )
     }
 
@@ -645,6 +673,31 @@ impl Resources {
             data,
             DocumentKind::Binary,
             expected,
+            Scope::Auto,
+        )
+    }
+
+    /// [`Resources::store_document`] in `scope` (U-05).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn store_document_in(
+        &self,
+        user: &str,
+        scope: Scope,
+        database: &str,
+        path: &str,
+        mode: StoreMode,
+        data: Vec<u8>,
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError> {
+        self.store(
+            user,
+            database,
+            path,
+            mode,
+            data,
+            DocumentKind::Xml,
+            expected,
+            scope,
         )
     }
 
@@ -662,6 +715,7 @@ impl Resources {
         data: Vec<u8>,
         kind: DocumentKind,
         expected: Option<&Version>,
+        scope: Scope,
     ) -> Result<Version, EngineError> {
         let (collection, name) = split_document(path)?;
         names::database(database)?;
@@ -683,8 +737,9 @@ impl Resources {
             DocumentKind::Xml => Content::Xml(parse_to_events(&data, ParseOptions::default())),
             DocumentKind::Binary => Content::Binary(data),
         };
+        let user = user.to_owned();
         self.call(database, move |ctx| {
-            Box::pin(in_txn(ctx, async move |txn| {
+            Box::pin(in_scope(ctx, scope, user, async move |txn| {
                 let snapshot = txn.snapshot();
                 let coll = ctx.catalog.collection(snapshot, &collection).await;
                 if coll.map_err(catalog_error)?.is_none() {
@@ -703,6 +758,10 @@ impl Resources {
                     _ => {}
                 }
                 check_version(&path, current, expected.as_ref())?;
+                if let Content::Xml(Err(e)) = &content {
+                    return Err(xml_error(e));
+                }
+                ctx.txns.writing();
                 let info = match &content {
                     Content::Xml(Ok(events)) => {
                         ctx.catalog
@@ -722,24 +781,35 @@ impl Resources {
         })
     }
 
-    /// Saves the new versions an update query made (U-04), in one
-    /// transaction on the database's thread; returns how many documents
-    /// changed. Needs `write` on each document's collection.
+    /// Saves what an update query changed (U-04), in one transaction on
+    /// the database's thread: new versions of documents, then renames,
+    /// deletions and the documents `fn:put` stores; returns how many
+    /// documents changed. Needs `write` on the collection of each
+    /// document it changes, and of each it creates, moves or deletes.
     ///
     /// # Errors
-    /// `urdr:PERM0001` without `write`; `urdr:TXN0001` if a document is
-    /// not at the version the query read any more, and then nothing
-    /// changes; what storing fails with.
+    /// `urdr:PERM0001` without `write`; `urdr:TXN0001` if a document the
+    /// query read is not at that version any more, and then nothing
+    /// changes; `urdr:RES0001` for a missing document or collection,
+    /// `urdr:RES0002` for a rename onto a document that exists; what
+    /// storing fails with.
     pub(crate) fn save_versions(
         &self,
         user: &str,
+        scope: Scope,
         changes: crate::update::Changes,
     ) -> Result<u64, EngineError> {
-        let database = changes.database;
+        let database = changes.database.clone();
         names::database(&database)?;
-        let mut documents = Vec::with_capacity(changes.documents.len());
-        for c in changes.documents {
-            let (collection, name) = split_document(&c.path)?;
+        let mut paths: Vec<&str> = changes.documents.iter().map(|c| c.path.as_str()).collect();
+        paths.extend(changes.deletes.iter().map(String::as_str));
+        paths.extend(changes.puts.iter().map(|(p, _)| p.as_str()));
+        for (from, to) in &changes.renames {
+            paths.push(from);
+            paths.push(to);
+        }
+        for path in paths {
+            let (collection, _) = split_document(path)?;
             self.check(
                 user,
                 &Action::Write {
@@ -747,32 +817,65 @@ impl Resources {
                     collection: &collection,
                 },
             )?;
-            documents.push((collection, name, c));
         }
+        let user = user.to_owned();
         self.call(&database, move |ctx| {
-            Box::pin(in_txn(ctx, async move |txn| {
-                let mut changed = 0;
-                for (collection, name, c) in &documents {
+            Box::pin(in_scope(ctx, scope, user, async move |txn| {
+                let snapshot = txn.snapshot();
+                for (path, old) in &changes.unchanged {
+                    let (collection, name) = split_document(path)?;
+                    let now = ctx.catalog.document(snapshot, &collection, &name).await;
+                    if now.map_err(catalog_error)?.map(|d| d.id) != Some(old.doc_id()) {
+                        return Err(conflict(&format!("document {path}")));
+                    }
+                }
+                ctx.txns.writing();
+                for c in &changes.documents {
+                    let (collection, name) = split_document(&c.path)?;
                     let saved = ctx
                         .catalog
-                        .update_xml(txn, collection, name, &c.old, &c.events, &c.kept)
+                        .update_xml(txn, &collection, &name, &c.old, &c.events, &c.kept)
                         .await;
                     match saved {
-                        Ok(_) => changed += 1,
+                        Ok(_) => {}
                         Err(CatalogError::Changed(what) | CatalogError::NotFound(what)) => {
-                            return Err(EngineError::new(
-                                ErrorCode::TXN0001,
-                                format!(
-                                    "{what} was changed by someone else after the update \
-                                     read it; nothing was changed, and the update can be \
-                                     run again"
-                                ),
-                            ));
+                            return Err(conflict(&what));
                         }
                         Err(e) => return Err(catalog_error(e)),
                     }
                 }
-                Ok(changed)
+                for (from, to) in &changes.renames {
+                    let from = split_document(from)?;
+                    let to = split_document(to)?;
+                    ctx.catalog
+                        .move_document(txn, (&from.0, &from.1), (&to.0, &to.1))
+                        .await
+                        .map_err(catalog_error)?;
+                }
+                for path in &changes.deletes {
+                    let (collection, name) = split_document(path)?;
+                    let deleted = ctx.catalog.delete_document(txn, &collection, &name).await;
+                    if !deleted.map_err(catalog_error)? {
+                        return Err(not_found("document", path));
+                    }
+                }
+                for (path, events) in &changes.puts {
+                    let (collection, name) = split_document(path)?;
+                    if ctx
+                        .catalog
+                        .collection(snapshot, path)
+                        .await
+                        .map_err(catalog_error)?
+                        .is_some()
+                    {
+                        return Err(exists("collection", path));
+                    }
+                    ctx.catalog
+                        .store_events(txn, &collection, &name, events)
+                        .await
+                        .map_err(catalog_error)?;
+                }
+                Ok(changes.count)
             }))
         })
     }
@@ -781,6 +884,18 @@ impl Resources {
     pub(crate) fn document(
         &self,
         user: &str,
+        database: &str,
+        path: &str,
+    ) -> Result<Arc<StoredDocument>, EngineError> {
+        self.document_in(user, Scope::Auto, database, path)
+    }
+
+    /// [`Resources::document`] in `scope`: in an open transaction, as the
+    /// transaction sees it (U-05).
+    pub(crate) fn document_in(
+        &self,
+        user: &str,
+        scope: Scope,
         database: &str,
         path: &str,
     ) -> Result<Arc<StoredDocument>, EngineError> {
@@ -794,9 +909,10 @@ impl Resources {
             },
         )?;
         let path = path.to_owned();
+        let user = user.to_owned();
         self.call(database, move |ctx| {
             Box::pin(async move {
-                let snapshot = ctx.db.snapshot();
+                let snapshot = crate::txns::snapshot(ctx, scope, &user)?;
                 match ctx.catalog.read_xml(&snapshot, &collection, &name).await {
                     Ok(Some(doc)) => Ok(doc),
                     Ok(None) => Err(not_xml(ctx, &snapshot, &collection, &name, &path).await),
@@ -1112,6 +1228,7 @@ impl Resources {
         memory: Option<usize>,
         best_first: bool,
         base: Option<&str>,
+        txn: Option<(&str, u64)>,
     ) -> Result<(Op, Available), EngineError> {
         let context = match context {
             Some(doc) => {
@@ -1149,10 +1266,15 @@ impl Resources {
             let job_plan = if is_context { plan.take() } else { None };
             let values = Arc::clone(&values);
             let name = db.clone();
+            let scope = match txn {
+                Some((d, id)) if d == db => Scope::Open(id),
+                _ => Scope::Auto,
+            };
+            let user = user.to_owned();
             let result = self.call(&db, move |ctx| {
                 Box::pin(async move {
                     let p = job_plan.map(|p| (p, &*values));
-                    available::read(ctx, &name, &w, memory, p).await
+                    available::read(ctx, &name, &w, memory, p, (scope, &user)).await
                 })
             });
             match result {
@@ -1299,6 +1421,18 @@ impl Resources {
         path: &str,
         expected: Option<&Version>,
     ) -> Result<(), EngineError> {
+        self.delete_document_in(user, Scope::Auto, database, path, expected)
+    }
+
+    /// [`Resources::delete_document`] in `scope` (U-05).
+    pub(crate) fn delete_document_in(
+        &self,
+        user: &str,
+        scope: Scope,
+        database: &str,
+        path: &str,
+        expected: Option<&Version>,
+    ) -> Result<(), EngineError> {
         let (collection, name) = split_document(path)?;
         names::database(database)?;
         self.check(
@@ -1310,8 +1444,9 @@ impl Resources {
         )?;
         let path = path.to_owned();
         let expected = expected.cloned();
+        let user = user.to_owned();
         self.call(database, move |ctx| {
-            Box::pin(in_txn(ctx, async move |txn| {
+            Box::pin(in_scope(ctx, scope, user, async move |txn| {
                 let coll = ctx.catalog.collection(txn.snapshot(), &collection).await;
                 if coll.map_err(catalog_error)?.is_none() {
                     return Err(not_found("document", &path));
@@ -1324,6 +1459,14 @@ impl Resources {
                     let current = doc.map_err(catalog_error)?.map(|d| d.id);
                     check_version(&path, current, expected.as_ref())?;
                 }
+                let present = ctx
+                    .catalog
+                    .document(txn.snapshot(), &collection, &name)
+                    .await;
+                if present.map_err(catalog_error)?.is_none() {
+                    return Err(not_found("document", &path));
+                }
+                ctx.txns.writing();
                 let deleted = ctx.catalog.delete_document(txn, &collection, &name).await;
                 if deleted.map_err(catalog_error)? {
                     Ok(())
@@ -1398,22 +1541,64 @@ mod tests {
         let read = r.document(A, "d", "c/1.xml").unwrap();
         r.store_document(A, "d", "c/1.xml", StoreMode::Upsert, b"<b/>".to_vec(), None)
             .unwrap();
-        let change = |old: Arc<StoredDocument>| crate::update::Changes {
+        let changes = || crate::update::Changes {
             database: "d".into(),
+            unchanged: Vec::new(),
+            documents: Vec::new(),
+            renames: Vec::new(),
+            deletes: Vec::new(),
+            puts: Vec::new(),
+            count: 1,
+        };
+        let change = |old: Arc<StoredDocument>| crate::update::Changes {
             documents: vec![crate::update::Change {
                 path: "c/1.xml".into(),
                 old,
                 events: parse_to_events(b"<a><new/></a>", ParseOptions::default()).unwrap(),
                 kept: vec![None, None],
             }],
+            ..changes()
         };
-        let e = r.save_versions(A, change(read)).unwrap_err();
+        let e = r
+            .save_versions(A, Scope::Auto, change(Arc::clone(&read)))
+            .unwrap_err();
         assert_eq!(e.code, ErrorCode::TXN0001);
         assert!(e.message.contains("c/1.xml"), "{}", e.message);
         assert_eq!(text(&r, "c/1.xml"), "<b/>");
+        // So is deleting, renaming or replacing a document the update read
+        // at an older version; one it did not read is not checked.
+        let events = parse_to_events(b"<p/>", ParseOptions::default()).unwrap();
+        let stale = |c: crate::update::Changes| crate::update::Changes {
+            unchanged: vec![("c/1.xml".into(), Arc::clone(&read))],
+            ..c
+        };
+        for c in [
+            crate::update::Changes {
+                deletes: vec!["c/1.xml".into()],
+                ..changes()
+            },
+            crate::update::Changes {
+                renames: vec![("c/1.xml".into(), "c/2.xml".into())],
+                ..changes()
+            },
+            crate::update::Changes {
+                puts: vec![("c/1.xml".into(), events.clone())],
+                ..changes()
+            },
+        ] {
+            let e = r.save_versions(A, Scope::Auto, stale(c)).unwrap_err();
+            assert_eq!(e.code, ErrorCode::TXN0001);
+            assert_eq!(text(&r, "c/1.xml"), "<b/>");
+        }
+        let put = crate::update::Changes {
+            puts: vec![("c/1.xml".into(), events)],
+            ..changes()
+        };
+        assert_eq!(r.save_versions(A, Scope::Auto, put).unwrap(), 1);
+        assert_eq!(text(&r, "c/1.xml"), "<p/>");
         // With the version that is there, it is saved.
         let current = r.document(A, "d", "c/1.xml").unwrap();
-        assert_eq!(r.save_versions(A, change(current)).unwrap(), 1);
+        assert_eq!(r.save_versions(A, Scope::Auto, change(current)).unwrap(), 1);
         assert_eq!(text(&r, "c/1.xml"), "<a><new/></a>");
     }
 

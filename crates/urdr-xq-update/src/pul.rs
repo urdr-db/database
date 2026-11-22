@@ -94,12 +94,28 @@ pub enum Primitive {
         /// The absolute URI.
         uri: String,
     },
+    /// Deletes the stored document `uri` once the updates are applied
+    /// (`urdr:delete-document`). The host decides what the URI means.
+    DeleteDocument {
+        /// The document's URI.
+        uri: String,
+    },
+    /// Moves the stored document `uri` to `to` once the updates are
+    /// applied (`urdr:rename-document`). The host decides what the URIs
+    /// mean.
+    RenameDocument {
+        /// The document's URI.
+        uri: String,
+        /// Its new URI.
+        to: String,
+    },
 }
 
 impl Primitive {
-    /// The node the primitive changes; for `put`, the node it stores.
+    /// The node the primitive changes; for `put`, the node it stores;
+    /// `None` for the primitives that act on whole stored documents.
     #[must_use]
-    pub fn target(&self) -> &NodeHandle {
+    pub fn target(&self) -> Option<&NodeHandle> {
         match self {
             Self::Insert { target, .. }
             | Self::InsertAttributes { target, .. }
@@ -107,8 +123,20 @@ impl Primitive {
             | Self::ReplaceNode { target, .. }
             | Self::ReplaceValue { target, .. }
             | Self::ReplaceElementContent { target, .. }
-            | Self::Rename { target, .. } => target,
-            Self::Put { node, .. } => node,
+            | Self::Rename { target, .. } => Some(target),
+            Self::Put { node, .. } => Some(node),
+            Self::DeleteDocument { .. } | Self::RenameDocument { .. } => None,
+        }
+    }
+
+    /// The node the primitive changes, for the primitives that change
+    /// nodes: `None` for `fn:put` and the document primitives, which the
+    /// host applies after the others.
+    #[must_use]
+    pub fn node_target(&self) -> Option<&NodeHandle> {
+        match self {
+            Self::Put { .. } | Self::DeleteDocument { .. } | Self::RenameDocument { .. } => None,
+            _ => self.target(),
         }
     }
 }
@@ -202,17 +230,18 @@ impl PendingUpdates {
         })
     }
 
-    /// The root of every tree the list changes (`fn:put` aside), each
+    /// The root of every tree the list changes (`fn:put` and the document
+    /// primitives aside), each
     /// once, in the order first touched.
     #[must_use]
     pub fn roots(&self) -> Vec<NodeHandle> {
         let mut seen: Vec<TreeId> = Vec::new();
         let mut out = Vec::new();
         for p in &self.primitives {
-            if matches!(p, Primitive::Put { .. }) {
+            let Some(target) = p.node_target() else {
                 continue;
-            }
-            let root = p.target().root();
+            };
+            let root = target.root();
             let id = root.tree().tree_id();
             if !seen.contains(&id) {
                 seen.push(id);
@@ -255,7 +284,9 @@ impl PendingUpdates {
                 }
                 _ => continue,
             };
-            let target = p.target();
+            let Some(target) = p.target() else {
+                continue;
+            };
             if list.contains(&target) {
                 return Err(UpdateError::new(
                     code,
@@ -350,17 +381,17 @@ impl PendingUpdates {
         Ok(())
     }
 
-    /// Groups the primitives (`fn:put` aside) by tree and by target node,
+    /// Groups the primitives (`fn:put` and the document primitives aside)
+    /// by tree and by target node,
     /// as `upd:applyUpdates` applies them. Call [`check`](Self::check)
     /// first.
     #[must_use]
     pub fn edits(&self) -> Vec<TreeEdits> {
         let mut trees: Vec<TreeEdits> = Vec::new();
         for p in &self.primitives {
-            if matches!(p, Primitive::Put { .. }) {
+            let Some(target) = p.node_target() else {
                 continue;
-            }
-            let target = p.target();
+            };
             let root = target.root();
             let id = root.tree().tree_id();
             let index = match trees.iter().position(|t| t.root.tree().tree_id() == id) {
@@ -398,7 +429,9 @@ impl PendingUpdates {
                 Primitive::ReplaceValue { value, .. } => e.value = Some(value.clone()),
                 Primitive::ReplaceElementContent { text, .. } => e.content = Some(text.clone()),
                 Primitive::Rename { name, .. } => e.rename = Some(name.clone()),
-                Primitive::Put { .. } => {}
+                Primitive::Put { .. }
+                | Primitive::DeleteDocument { .. }
+                | Primitive::RenameDocument { .. } => {}
             }
         }
         trees
@@ -411,14 +444,13 @@ impl PendingUpdates {
 fn own_prefixes(element: &NodeHandle, pul: &PendingUpdates) -> Vec<Arc<str>> {
     let mut out = Vec::new();
     for p in &pul.primitives {
-        let target = p.target();
         let changes_name = matches!(
             p,
             Primitive::Rename { .. } | Primitive::ReplaceNode { .. } | Primitive::Delete { .. }
         );
-        if !changes_name {
+        let Some(target) = p.node_target().filter(|_| changes_name) else {
             continue;
-        }
+        };
         let mine = target == element
             || (target.kind() == NodeKind::Attribute && target.parent().as_ref() == Some(element));
         if mine && let Some(n) = target.name() {

@@ -315,8 +315,9 @@ struct Settings {
     empty_greatest: bool,
 }
 
-/// Prefixes every query knows (XQuery 3.1, section C.2), and Urdr's `ft`.
-pub(crate) const PREDECLARED: [(&str, &str); 10] = [
+/// Prefixes every query knows (XQuery 3.1, section C.2), and Urdr's `ft`
+/// and `urdr`.
+pub(crate) const PREDECLARED: [(&str, &str); 11] = [
     ("xml", "http://www.w3.org/XML/1998/namespace"),
     ("xs", XS),
     ("xsi", "http://www.w3.org/2001/XMLSchema-instance"),
@@ -327,6 +328,7 @@ pub(crate) const PREDECLARED: [(&str, &str); 10] = [
     ("array", "http://www.w3.org/2005/xpath-functions/array"),
     ("err", ERR),
     ("ft", urdr_xq_functions::FT_NAMESPACE),
+    ("urdr", urdr_xq_functions::URDR_NAMESPACE),
 ];
 
 /// A dynamic call, or a partial application if an argument is `?`.
@@ -889,6 +891,24 @@ impl<'m> Lower<'m> {
                 node: Box::new(args.remove(0)),
                 uri,
             });
+        }
+        // So do Urdr's document functions (decision U-D4).
+        if uri == urdr_xq_functions::URDR_NAMESPACE {
+            match (name.local.as_str(), args.len()) {
+                ("delete-document", 1) => {
+                    return Ok(OpKind::DeleteDocument {
+                        uri: Box::new(args.remove(0)),
+                    });
+                }
+                ("rename-document", 2) => {
+                    let to = Box::new(args.remove(1));
+                    return Ok(OpKind::RenameDocument {
+                        uri: Box::new(args.remove(0)),
+                        to,
+                    });
+                }
+                _ => {}
+            }
         }
         let Some(function) = urdr_xq_functions::lookup(uri, &name.local, Version::V4_0)
             .filter(|f| f.accepts(args.len()))

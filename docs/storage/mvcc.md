@@ -250,6 +250,53 @@ A rebuild that sorts more records than fit in memory, such as the value
 index's (`docs/storage/indexes.md`), keeps its sorted runs in files next
 to the database, through `Database::fs` and `Database::dir`.
 
+## Transactions open across requests (`urdr-engine`, U-05)
+
+Until U-05 every request ran in a transaction of its own, begun and
+committed in one job on its database's thread. `Session::begin(database)`
+now gives a `Transaction` that stays open between calls (decision U-D1),
+like a shopping basket: the client adds stores, deletions and queries one
+at a time, then pays for all of them together (`commit`) or puts the
+basket back (`rollback`).
+
+- **Where it lives.** A `Txn` cannot leave its database's thread, so the
+  thread keeps the open ones by ID (`urdr-engine/src/txns.rs`). Each step
+  is a job that finds its transaction there and works in it; jobs of
+  other requests run in between.
+- **What a step sees.** The transaction's snapshot, which includes its
+  own earlier steps: retrievals, queries (`fn:doc`, `fn:collection`,
+  index scans) and updating queries, whose changes join the transaction.
+  Other requests see nothing of it until the commit.
+- **Conflicts.** First writer wins, as for every transaction: a step that
+  writes a record another unfinished transaction wrote, or one committed
+  after this transaction's snapshot, fails with `urdr:TXN0001`; so does a
+  single request that writes it. Different documents of one collection,
+  with their path, value, range and full-text index entries, do not
+  conflict.
+- **A failing step.** One that fails before it wrote anything (a query
+  error, a missing document, a name already taken, a parse error) leaves
+  the transaction open. One that fails while writing, such as a write
+  conflict, rolls the whole transaction back, because a transaction cannot
+  undo half a step; later calls get `urdr:TXN0003`. (Decision U-D7, open,
+  built with the recommended option.)
+- **Ending.** `commit`, `rollback`, or dropping the handle, which rolls
+  back. A transaction nobody touched for the idle timeout
+  (`Engine::with_transaction_timeout`, five minutes by default) is rolled
+  back by the thread, which wakes up for it; otherwise a client that went
+  away would hold back garbage collection for ever. While a transaction
+  is open the database cannot be compacted or backed up.
+- **Crashes.** A crash loses open transactions and keeps committed ones,
+  as for any transaction: `interleaved_open_transactions_survive_a_crash_whole_or_not_at_all`
+  in `urdr-catalog` takes the steps of two transactions in turns with
+  pauses and crashes at random moments.
+
+`crates/urdr-engine/tests/transactions.rs` shows commit and rollback,
+reading one's own writes, snapshot isolation between two open
+transactions, write conflicts, failing steps, the idle timeout, and a
+test in which threads move amounts between documents in multi-step
+transactions while readers check that every snapshot holds the same
+total.
+
 ## Not yet (when P1-10 widens)
 
 - Serializable isolation (SSI).
