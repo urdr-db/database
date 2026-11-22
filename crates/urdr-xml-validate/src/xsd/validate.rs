@@ -260,13 +260,25 @@ fn show(node: &NodeHandle) -> String {
     node.name().map(|n| n.to_string()).unwrap_or_default()
 }
 
-/// The path of a node, for error messages: `/a/b/@c`.
+/// The path of a node, for error messages: `/a[1]/b[2]/@c`. Each element
+/// step has its position among the siblings of the same name, so that an
+/// editor can find the node in the text.
 fn path(node: &NodeHandle) -> String {
     let mut steps = Vec::new();
     let mut n = Some(node.clone());
     while let Some(cur) = n {
         match cur.kind() {
-            NodeKind::Element => steps.push(show(&cur)),
+            NodeKind::Element => {
+                let name = cur.name();
+                let position = cur.parent().map_or(1, |p| {
+                    p.children()
+                        .take_while(|c| *c != cur)
+                        .filter(|c| c.kind() == NodeKind::Element && c.name() == name)
+                        .count()
+                        + 1
+                });
+                steps.push(format!("{}[{position}]", show(&cur)));
+            }
             NodeKind::Attribute => steps.push(format!("@{}", show(&cur))),
             _ => {}
         }

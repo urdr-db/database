@@ -11,6 +11,7 @@ import {
   PROTOCOL_VERSION,
   CONDITIONAL_STORE_MINOR,
   TRANSFORM_MINOR,
+  VALIDATE_MINOR,
   ProtocolError,
   decodeFrame,
   encodeFrame,
@@ -214,6 +215,35 @@ export interface FullTextIndex {
  * The indexes of one collection, as {@link Client.listIndexes} returns
  * them (decision `list-indexes`).
  */
+/** One way a document breaks its schema (decision `validate-request`). */
+export interface ValidationIssue {
+  /** The XSD constraint broken, such as `cvc-complex-type.2.4`; empty for what the validator cannot check yet. */
+  constraint: string;
+  /**
+   * The element or attribute, with each element's position among its
+   * siblings of the same name: `/letters[1]/letter[2]/@n`. Names in a
+   * namespace without a prefix are written `Q{uri}local`.
+   */
+  path: string;
+  message: string;
+}
+
+/** What {@link Client.validate} found. */
+export interface ValidationReport {
+  /** `no-schema` when no schema was named or found, so nothing was checked; `note` says why. */
+  status: "valid" | "invalid" | "no-schema";
+  /** The schema documents used, such as `/archive/letters.xsd`. */
+  schemas: string[];
+  issues: ValidationIssue[];
+  note: string;
+}
+
+const VALIDATION_STATUS: Record<number, ValidationReport["status"]> = {
+  [v1.ValidationStatus.VALID]: "valid",
+  [v1.ValidationStatus.INVALID]: "invalid",
+  [v1.ValidationStatus.NO_SCHEMA]: "no-schema",
+};
+
 export interface CollectionIndexes {
   /** The collection's path, such as `letters/1750`. */
   collection: string;
@@ -860,6 +890,72 @@ export class Client {
           onFrame: (f) => {
             if (f.type === v1.FrameType.RESOURCE_DONE) {
               resolve((f.message as v1.ResourceDone).version);
+              return true;
+            }
+            return false;
+          },
+          onError: reject,
+        },
+      );
+      try {
+        for (let at = piece; at < data.length; at += piece) {
+          this.send(id, v1.FrameType.DOCUMENT_DATA, {
+            data: data.subarray(at, at + piece),
+            continued: at + piece < data.length,
+          });
+        }
+      } catch (e) {
+        reject(e as Error);
+      }
+    });
+  }
+
+  /**
+   * Checks `content` against XML Schema as the document `path` of
+   * `database` would be stored, without storing it (decision
+   * `validate-request`). `schema` names the schema, such as
+   * `/archive/letters.xsd` or a path relative to `path`; without it the
+   * server uses the one the document's location hints name. Needs `read`
+   * on `path`'s collection and on the schema. A text that is not
+   * well-formed fails with `urdr:DOC0001`, an unusable schema with
+   * `urdr:SCHM0001`.
+   */
+  validate(
+    database: string,
+    path: string,
+    content: string | Uint8Array,
+    options: { schema?: string } = {},
+  ): Promise<ValidationReport> {
+    // Validate came with protocol 1.1; an older server would end the
+    // connection over a frame type it does not know.
+    if ((this.welcome?.version?.minor ?? 0) < VALIDATE_MINOR) {
+      return Promise.reject(new Error("this server does not offer Validate (it needs protocol 1.1)"));
+    }
+    const data = typeof content === "string" ? new TextEncoder().encode(content) : content;
+    const piece = Math.max(1024, this.serverMaxFrame - PIECE_OVERHEAD);
+    return new Promise((resolve, reject) => {
+      let report: ValidationReport | undefined;
+      const id = this.request(
+        v1.FrameType.VALIDATE,
+        {
+          database,
+          path,
+          schema: options.schema ?? "",
+          data: data.subarray(0, piece),
+          continued: data.length > piece,
+        },
+        {
+          onFrame: (f) => {
+            if (f.type === v1.FrameType.VALIDATION_REPORT) {
+              const r = f.message as v1.ValidationReport;
+              const issues = r.issues.map((i) => ({ constraint: i.constraint, path: i.path, message: i.message }));
+              if (report) report.issues.push(...issues);
+              else report = { status: VALIDATION_STATUS[r.status] ?? "no-schema", schemas: [...r.schemas], issues, note: r.note };
+              return false;
+            }
+            if (f.type === v1.FrameType.RESOURCE_DONE) {
+              if (report) resolve(report);
+              else reject(new Error("the server answered Validate without a report"));
               return true;
             }
             return false;

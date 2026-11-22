@@ -60,6 +60,16 @@ impl Backend for TestBackend {
     ) -> Result<Version, EngineError> {
         self.0.store_document(u, d, p, m, data, expected)
     }
+    fn validate(
+        &self,
+        u: &str,
+        d: &str,
+        p: &str,
+        data: &[u8],
+        schema: &str,
+    ) -> Result<urdr_engine::ValidationReport, EngineError> {
+        self.0.validate(u, d, p, data, schema)
+    }
     fn retrieve_document(
         &self,
         u: &str,
@@ -1687,6 +1697,111 @@ async fn the_server_log_records_logins_and_requests() {
         assert!(std::time::Instant::now() < deadline, "{after:?}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// `Validate` checks a text against the schema its hints name, in pieces
+/// like `StoreDocument`, and stores nothing (decision `validate-request`).
+#[tokio::test]
+async fn validate_checks_a_text_against_its_schema() {
+    let server = start().await;
+    let mut c = Client::ready(&server, 64 << 10).await;
+    for (rid, m) in [
+        (
+            1,
+            Message::CreateDatabase(v1::CreateDatabase {
+                name: "archive".into(),
+            }),
+        ),
+        (
+            2,
+            Message::CreateCollection(v1::CreateCollection {
+                database: "archive".into(),
+                path: "letters".into(),
+            }),
+        ),
+        (
+            3,
+            Message::StoreDocument(v1::StoreDocument {
+                database: "archive".into(),
+                path: "letters/letters.xsd".into(),
+                data: br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                    <xs:element name="letter"><xs:complexType>
+                      <xs:attribute name="n" type="xs:positiveInteger"/>
+                    </xs:complexType></xs:element></xs:schema>"#
+                    .to_vec(),
+                ..v1::StoreDocument::default()
+            }),
+        ),
+    ] {
+        let done = c.request(rid, m).await;
+        assert!(matches!(done, Message::ResourceDone(_)), "{done:?}");
+    }
+
+    let text = br#"<letter xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="letters.xsd" n="0"/>"#;
+    let (first, rest) = text.split_at(20);
+    c.send(
+        4,
+        Message::Validate(v1::Validate {
+            database: "archive".into(),
+            path: "letters/new.xml".into(),
+            data: first.to_vec(),
+            continued: true,
+            schema: String::new(),
+        }),
+    )
+    .await;
+    c.send(
+        4,
+        Message::DocumentData(v1::DocumentData {
+            data: rest.to_vec(),
+            continued: false,
+        }),
+    )
+    .await;
+    let report = c.recv().await.unwrap();
+    assert_eq!(report.request_id, 4);
+    let Message::ValidationReport(r) = report.message else {
+        panic!("expected ValidationReport, got {report:?}");
+    };
+    assert_eq!(r.status, v1::ValidationStatus::Invalid as i32);
+    assert_eq!(r.schemas, ["/archive/letters/letters.xsd"]);
+    assert_eq!(r.issues.len(), 1, "{r:?}");
+    assert_eq!(r.issues[0].path, "/letter[1]/@n");
+    assert!(matches!(
+        c.recv().await.unwrap().message,
+        Message::ResourceDone(_)
+    ));
+
+    // Nothing was stored, and a text that is not well-formed is an error.
+    let none = c
+        .request(
+            5,
+            Message::RetrieveDocument(v1::RetrieveDocument {
+                database: "archive".into(),
+                path: "letters/new.xml".into(),
+            }),
+        )
+        .await;
+    let Message::Error(e) = none else {
+        panic!("expected Error, got {none:?}");
+    };
+    assert_eq!(e.local_name, "RES0001");
+    let broken = c
+        .request(
+            6,
+            Message::Validate(v1::Validate {
+                database: "archive".into(),
+                path: "letters/new.xml".into(),
+                data: b"<letter>".to_vec(),
+                ..v1::Validate::default()
+            }),
+        )
+        .await;
+    let Message::Error(e) = broken else {
+        panic!("expected Error, got {broken:?}");
+    };
+    assert_eq!(e.local_name, "DOC0001");
 }
 
 #[tokio::test]

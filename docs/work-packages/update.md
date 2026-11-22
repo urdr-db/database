@@ -1,0 +1,65 @@
+# Track: XQuery Update and multi-step transactions
+
+Today a client can only replace a whole document. This track lets a query change documents in place ("rename every `persName` in this collection", "add a `<note>` to entry 17") with the XQuery Update Facility, and lets a client group several changes so that they all land or none do.
+
+Every change already runs in a `urdr-txn` transaction (P1-10): snapshot isolation, first writer wins, crash-safe commit and rollback. What is missing is above it: a query language that can describe changes, a way to apply them to stored documents without losing node identity (invariant 6), and a way for a client to keep one transaction open across several requests.
+
+## Design decisions
+
+| ID | Question | Status |
+| --- | --- | --- |
+| U-D1 | How clients group several changes into one transaction | Decided by Martin (22 Nov 2026): explicit begin, steps and commit or rollback across requests, like SQL, with an idle timeout that rolls back a transaction nobody uses. Chosen over one request carrying every step (no reading and deciding mid-transaction) and over update queries only (no way to combine saving files with edits) |
+| U-D2 | How an update is written to a stored document | Decided by Martin (22 Nov 2026): rewrite the document as a new version that keeps every untouched node's label; rewrite only touched chunks later, if a benchmark shows large documents need it. Chosen over touched chunks now (much more new storage code, riskier review) and over whole documents for ever |
+| U-D3 | Whether one transaction may span several databases | Decided by Martin (22 Nov 2026): one database per transaction; touching another fails with an error. Spanning databases would need two-phase commit across their separate logs (decision 38) |
+| U-D4 | Whether update queries may create, delete and rename whole documents | Decided by Martin (22 Nov 2026): `fn:put` plus the updating functions `urdr:delete-document` and `urdr:rename-document`, so one query can reorganise files all or nothing. Chosen over `fn:put` alone and over editing existing documents only |
+
+Settled earlier and binding here: snapshot isolation by default (decision 7, invariant 8); readers never block writers (invariant 10); indexes change in the same transaction as the data (invariant 9); Update is an optional feature named in the handshake (invariant 12); every stored document has a version token that changes on every write (decision `conditional-store`).
+
+**Which specification.** XQuery Update Facility 3.0 stayed a W3C Working Group Note (2017); 1.0 is the last Recommendation. Urdr implements the 3.0 Note, as BaseX and Saxon do, because it is 1.0 plus what 3.0 queries need (`updating` annotations on function items, `invoke updating`, `copy ... modify ... return` as "transform with", `fn:put` with parameters). The W3C XQuery Update Test Suite (XQUTS) covers 1.0; a pinned mirror (`LeoWoerteler/XQUTS` on GitHub) is fetched like QT3, since w3.org is not reachable from CI.
+
+## How a write works (all packages)
+
+1. An updating query reads one snapshot and builds a *pending update list* (PUL): the changes it asks for, not yet applied (the XQUF model). Nothing the query reads sees its own changes.
+2. At the end of the query, the PUL is checked (`XUDY0015`, `XUDY0016`, `XUDY0017`, `XUDY0024` and the rest) and applied to copies of the touched documents, in memory.
+3. Each touched document is written back as a new version in the same `urdr-txn` transaction (U-D2), with its index entries, and gets a new version token. Untouched nodes keep their labels; inserted nodes get careted labels between their neighbours (P1-11).
+4. The transaction commits, or with U-D1, stays open for the client's next step.
+
+A write that touches a record an unfinished transaction holds fails at once with a new error code `urdr:TXN0001` (write conflict; safe to retry). Before U-D1 this cannot happen, because each request runs alone on its database's thread.
+
+## Packages
+
+### U-00 Test-suite runner
+- **Crate:** `urdr-qt3-runner` (test layer).
+- **Do:** fetch XQUTS at a pinned commit; read its catalog; run each test's query (and its state checks, which run follow-up queries on the updated documents) through the evaluator; report like QT3, with the holdout rule.
+- **Done when:** the whole catalog loads and a stub run covers every test case without a harness error.
+
+### U-01 Update syntax and static rules
+- **Crates:** `urdr-xq-syntax`, `urdr-xq-analyze`.
+- **Do:** parse `insert node(s) … (as first|as last)? into|after|before`, `delete node(s)`, `replace (value of)? node … with`, `rename node … as`, `copy … modify … return`, the `updating` function annotation, `%updating` function types, `invoke updating`, `declare revalidation`; only when the Update feature is on, so queries without it keep their meaning (invariant 11). Classify each expression as simple, updating or vacuous and raise `XUST0001`, `XUST0002`, `XUST0003`, `XUST0028` and `XUST0026` (revalidation other than `skip` before schema-aware updates).
+- **Done when:** every XQUTS query either parses and analyzes or fails with its expected static error; the printer round-trips the new syntax; QT3 results do not change.
+
+### U-02 Pending update lists and copy-modify
+- **Crates:** `urdr-xq-update`, `urdr-xq-exec`. **Depends on:** U-01.
+- **Do:** the update primitives and `upd:mergeUpdates`, `upd:applyUpdates` with its checks, on in-memory trees; `copy … modify … return` (a deep copy that the modify clause may change, all in memory); updating function calls and dynamic `invoke updating`; `fn:put` recorded in the PUL.
+- **Done when:** XQUTS reaches 85% of applicable tests on in-memory documents; a property test applies random PULs and compares the tree with a reference implementation that rebuilds the document from scratch.
+
+### U-03 New versions of stored documents
+- **Crate:** `urdr-nodestore`. **Depends on:** P1-11. **Review.**
+- **Do:** store an edited document as a new version from a tree whose nodes carry their old labels, giving inserted nodes careted labels between their neighbours (U-D2); never reuse a deleted node's label in the same document.
+- **Done when:** a property test shows that after random inserts, deletes, renames and replacements, every surviving node keeps its label, byte order of labels equals document order, and the document round-trips canonical-equal (invariant 21); a crash suite shows a crash mid-write leaves the old or the new version, never a mix.
+- **Must not touch:** the page format or log record kinds (invariant 3).
+
+### U-04 Update queries on stored documents
+- **Crates:** `urdr-catalog`, `urdr-engine`. **Depends on:** U-02, U-03.
+- **Do:** run an updating query in one write transaction on its database's thread; apply its PUL to the stored documents it targets; update the path, value, range and full-text indexes in the same transaction (invariant 9); give each changed document a new version token; check `write` on each touched collection in the access path (invariant 14); `fn:put` to database URIs (decision `collection-uris`) and the document functions of U-D4; `urdr:TXN0001` for write conflicts. Updating queries need the Update feature, are refused in read-only places (index key expressions, `EXPLAIN` runs nothing) and report how many documents they changed.
+- **Done when:** engine tests show an update query changes exactly the targeted nodes, keeps the other nodes' labels, keeps every index equal to a full rebuild, changes the version token, rolls back completely when any part fails, and is refused without `write`; a crash suite crashes at random moments of update queries and finds each one wholly applied or wholly absent.
+
+### U-05 Multi-step transactions in the engine
+- **Crate:** `urdr-engine`. **Depends on:** U-04, U-D1, U-D3.
+- **Do:** `Session::begin(database)` returns a transaction handle with the same store, delete, retrieve and query calls as a session, plus `commit` and `rollback`. Each step runs as a job on the database's thread; the `urdr-txn` transaction lives there between steps. Every step sees the transaction's own earlier changes. An idle timeout rolls back a transaction nobody touched for a while, so a lost client cannot hold back garbage collection, compaction or backups for ever.
+- **Done when:** engine tests show all-or-nothing commit and rollback, reading one's own writes, snapshot isolation between two open transactions, `urdr:TXN0001` for the second writer of a record, rollback on timeout and on drop; a crash suite shows committed transactions survive and open ones vanish; the Elle-style checker of P1-10 runs over multi-step transactions.
+
+### U-06 Transactions over the wire
+- **Crates:** `urdr-protocol`, `urdr-server`, `urdr-http-api`, `urdr-client`, `urdr-shell`; `clients/typescript`. **Depends on:** U-05. **Review** (`spec/protocol`).
+- **Do:** transaction messages in the reserved frame range 32–47 (spec first, in its own pull request); a transaction id on store, delete, retrieve and `Execute`; the HTTP API's equivalent; `\begin`, `\commit` and `\rollback` in the shell; the same in both clients; the handshake reports the Update feature.
+- **Done when:** the shared scenario suite runs an update query and a multi-step transaction through each interface, including a rollback and a write conflict.

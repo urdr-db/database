@@ -119,14 +119,26 @@ your query tabs. If it is open already, Studio switches to its tab.
   closed and nested right, attributes quoted. The first mistake is
   underlined, and **Problems** below the editor says what and where;
   click the line to jump to it.
+- Once the text is well-formed, the server checks it against its XML
+  Schema, if it names one: an `xsi:schemaLocation` or
+  `xsi:noNamespaceSchemaLocation` attribute, or an `xml-model`
+  processing instruction, pointing at a schema stored in Urðr. A path
+  such as `../schemas/letters.xsd` is relative to the document, and
+  `/archive/schemas/letters.xsd` names a schema in any database. Schema
+  errors are listed in **Problems** with the rule they break, and the
+  state above the editor reads **Valid** when there are none. If no
+  schema was checked, it reads **Well-formed** and says why, for example
+  that the document names no schema or that the schema is on the web,
+  which Urðr does not fetch yet.
 - **Format** (Shift+Alt+F) puts each element of element-only content on
   its own line, indented. Text, mixed content such as
   `<p>Dear <name>Ada</name>,</p>` and elements with
   `xml:space="preserve"` keep every character, since a line break there
   would change the text. Undo takes it back.
 - **Save** (Ctrl+S) stores the text. Studio does not save a document that
-  is not well-formed. If someone saved the document since you opened it,
-  Studio asks before it replaces their version.
+  is not well-formed. If someone saved or deleted the document since you
+  opened it, the server refuses the save, and Studio asks before it
+  replaces their version.
 - A copper dot on the tab marks unsaved changes. They stay in your
   browser between visits, for documents up to 1 MB, and closing the tab
   asks first.

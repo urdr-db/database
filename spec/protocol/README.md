@@ -45,7 +45,7 @@ Every message travels in one frame. All integers in the header are big-endian.
 | --- | --- | --- | --- |
 | 0 | length | u32 | Bytes that follow this field: `6 + payload length` |
 | 4 | type | u8 | Which message the payload holds (`FrameType` in the schema) |
-| 5 | flags | u8 | Reserved. MUST be 0 in 1.0; a receiver MUST reject a frame with any flag set |
+| 5 | flags | u8 | Reserved. MUST be 0 in 1.x; a receiver MUST reject a frame with any flag set |
 | 6 | request id | u32 | 0 for session frames; otherwise correlates a request with its responses |
 | 10 | payload | length - 6 | The message body, encoded as the Protocol Buffers message for `type` |
 
@@ -73,7 +73,7 @@ Frame types:
 | 52 | `StoreDocument` | client → server | client-chosen, non-zero |
 | 53 | `RetrieveDocument` | client → server | client-chosen, non-zero |
 | 54 | `DeleteDocument` | client → server | client-chosen, non-zero |
-| 55 | `DocumentData` | either | that of the `StoreDocument` or `RetrieveDocument` |
+| 55 | `DocumentData` | either | that of the `StoreDocument`, `RetrieveDocument` or `Validate` |
 | 56 | `ResourceDone` | server → client | that of the resource request |
 | 57 | `CompactDatabase` | client → server | client-chosen, non-zero |
 | 58 | `DatabaseCompacted` | server → client | that of the `CompactDatabase` |
@@ -109,9 +109,11 @@ Frame types:
 | 88 | `IndexList` | server → client | that of the `ListIndexes` |
 | 89 | `ReadServerLog` | client → server | client-chosen, non-zero |
 | 90 | `ServerLog` | server → client | that of the `ReadServerLog` |
+| 91 | `Validate` | client → server, from 1.1 | client-chosen, non-zero |
+| 92 | `ValidationReport` | server → client, from 1.1 | that of the `Validate` |
 | 127 | `Error` | server → client | that of the failed request, or 0 |
 
-Ranges 22–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 91–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
+Ranges 22–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 93–95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
 
 A receiver MUST treat these as protocol errors: a length below 6, an unknown type, a set flag, a payload that does not decode as the message for its type, and a payload larger than the limit it announced.
 
@@ -211,6 +213,7 @@ Each resource request runs in its own transaction, committed before the server a
 | `CompactDatabase` | `DatabaseCompacted` |
 | `ListDatabases`, `ListCollection` | one or more `ResourceList`, then `ResourceDone` |
 | `ListIndexes` | one or more `IndexList`, then `ResourceDone` |
+| `Validate` | one or more `ValidationReport`, then `ResourceDone` |
 
 - **Storing.** `StoreDocument.data` carries the document's bytes exactly as they are to be stored. `mode` chooses between create only, replace only, and create-or-replace (the default). If the document does not fit in one frame, `StoreDocument` carries the first piece with `continued = true`, and `DocumentData` frames with the same request id carry the rest, the last one with `continued = false`. The client MUST NOT send other frames for that request id in between. The server parses the whole document under the same security limits as any stored document (architecture invariant 16) and stores nothing if it is not well-formed.
 - **Retrieving.** The server sends the document exactly as stored (architecture invariant 21), in `DocumentData` pieces no larger than the client's frame limit, the last with `continued = false`.
@@ -219,6 +222,7 @@ Each resource request runs in its own transaction, committed before the server a
 - **Bulk imports.** `DeferValueIndex` turns off the value index of a collection for an import (decision `bulk-import`): the documents stored next are stored without value entries, several times faster, and each is visible as soon as it is stored. Until the index is built, queries in the collection give the same answers but do not use it. `BuildValueIndexes` builds every deferred value index of the database from its documents in one step; writes to the whole database wait meanwhile. `DeferValueIndex` needs `write` on the collection named. `BuildValueIndexes` needs `manage` on the database, as `CompactDatabase` does, because the pause it causes does not depend on the collection named; a client that may only write leaves the build to the server. The server also builds deferred indexes when the database has been idle for five minutes and when it opens the database, so an import cut short leaves no index off for long. `DeferValueIndex` does nothing for a collection whose value index is off.
 - **Listing.** `ListDatabases` lists the databases the user can see: those they may manage, or read at least one collection of. `ListCollection` lists what is directly in one collection, its sub-collections and its documents, not those of the collections inside it; with `path` empty it lists the database's top-level collections. It needs `read` on the collection, or for a database's top level `manage` on the database or `read` on any of its collections, and it lists only the collections the user may read. Without that access, it fails with `urdr:PERM0001` whether or not the database exists, so names are not revealed; otherwise a missing database or collection fails with `urdr:RES0001`. Names come in name order, collections as paths within the database, and each document or binary resource with its kind, size and creation and change times (decision `listing-requests`). A long listing may be split over several `ResourceList` frames, and the client concatenates each list in order.
 - **Listing indexes.** `ListIndexes` reports the indexes of one collection, or with `collection` empty those of every collection of the database the user may read, in path order (decision `list-indexes`). For each collection it gives whether the collection keeps a value index, whether `DeferValueIndex` turned that index off until it is built, and its full-text indexes by name, each with the definition `CreateFullTextIndex` gave: `inline` holds what was added to the default list, or the whole list when `replace_inline` is true. It needs `read` on the collection; for a whole database, the same access as `ListCollection` with `path` empty, and a user without it gets `urdr:PERM0001` whether or not the database exists. Otherwise a missing database or collection fails with `urdr:RES0001`. A long answer may be split over several `IndexList` frames, and the client concatenates `collections` in order.
+- **Validating.** `Validate` (protocol 1.1) checks a text against XML Schema as the document `path` would be stored, and stores nothing (decision `validate-request`). Its text arrives like `StoreDocument`'s, with `continued` and `DocumentData` pieces. `schema` names the schema; when it is empty, the server takes the one the text's `xsi:schemaLocation` or `xsi:noNamespaceSchemaLocation` attribute or `xml-model` processing instruction names. A location is resolved against `path`, and `/db/path` names a stored document of any database. `ValidationReport` gives `status`: `VALID`, `INVALID`, or `NO_SCHEMA` when nothing was checked, with `note` saying why (the text names no schema, names one on the web, which is not fetched yet, or names one that is not stored). `schemas` lists the paths of the schema documents read, includes and imports too. Each issue gives the constraint broken (such as `cvc-datatype-valid.1.2.1`; empty for a part of the schema the server cannot check yet), the node's path with each step's position among same-named siblings (`/Q{urn:example:letters}letters[1]/Q{urn:example:letters}letter[2]/@n`) and a message. A long report may be split over several frames; `status`, `schemas` and `note` are on the first, and the client concatenates `issues` in order. It needs `read` on `path`'s collection and on each schema. A text that is not well-formed fails with `urdr:DOC0001`, a schema that does not load with `urdr:SCHM0001`.
 - **Compacting.** `CompactDatabase` copies the newest version of every record of a database, packed, into fresh files that replace the old ones, so the files shrink to what the data needs (decision 77). It needs `manage` on the database. Writes to that database wait until it finishes; reads go on. `DatabaseCompacted` reports the records copied and the data file's size before and after. A failed compaction leaves the database as it was. `Cancel` does not stop a compaction once it has started.
 
 ## 4b. Users, roles and grants
@@ -244,7 +248,7 @@ Every message below needs the `MANAGE_USERS` privilege, except `SetCredential` f
 | `ListRoles` | one or more `RoleList`, then `ResourceDone` |
 | `ShowPrivileges` | one or more `Privileges`, then `ResourceDone` |
 
-- **Passwords never travel.** `CreateUser` and `SetCredential` carry a `ScramCredential`: the salt, iteration count, `StoredKey` and `ServerKey` that the client derives from the new password, exactly as RFC 5802 defines them, from the password prepared as at login (in 1.0, its UTF-8 bytes, without SASLprep). The server stores these and never sees the password (decision 50). The server refuses, with `urdr:RES0003`, fewer than 4096 iterations, a salt of fewer than 16 or more than 1024 bytes, or keys that are not 32 bytes. Clients SHOULD use a fresh random salt of at least 16 bytes and SHOULD refuse passwords shorter than 8 characters. The server cannot check password length itself.
+- **Passwords never travel.** `CreateUser` and `SetCredential` carry a `ScramCredential`: the salt, iteration count, `StoredKey` and `ServerKey` that the client derives from the new password, exactly as RFC 5802 defines them, from the password prepared as at login (in 1.x, its UTF-8 bytes, without SASLprep). The server stores these and never sees the password (decision 50). The server refuses, with `urdr:RES0003`, fewer than 4096 iterations, a salt of fewer than 16 or more than 1024 bytes, or keys that are not 32 bytes. Clients SHOULD use a fresh random salt of at least 16 bytes and SHOULD refuse passwords shorter than 8 characters. The server cannot check password length itself.
 - **Grants** go to a role or, with `holder` set to `user`, to a user directly. Granting what the holder already has, or revoking what it does not have, is not an error.
 - **Names** of users and roles are 1–64 bytes of letters, digits, `_`, `-`, `.` and `@`. Any other name is refused with `urdr:RES0003`, as is an attempt to change the built-in `admin` user or role.
 - **Own privileges.** `ShowPrivileges` answers with the caller's name, roles and every grant that applies to them, their own and their roles', each once, so that a client can offer only what the user may do (decision `own-privileges`). The built-in `admin` role allows everything and lists no grants; a client treats a user with it as allowed everything. The answer reports; the server still checks every request.
@@ -306,6 +310,7 @@ The server keeps an entry for every login attempt and every request of a Ratatos
 | `urdr:RES0003` | Invalid name or credential, or an attempt to change the built-in administrator | no |
 | `urdr:RES0004` | The document is not at the expected version: it was stored, deleted or created since that version was read; nothing was changed | no |
 | `urdr:DOC0001` | Document is not well-formed XML or breaks a parser limit | no |
+| `urdr:SCHM0001` | A schema named for validation does not load: not well-formed, or not a valid schema | no |
 | `urdr:PERM0001` | The user lacks the permission for this operation | no |
 | `urdr:INDX0001` | An index definition is invalid, or a store was refused because an index key expression failed on it | no |
 | `urdr:FTQY0001` | A full-text query given to `ft:search` or `ft:snippet` is invalid | no |
@@ -331,4 +336,4 @@ Within major version 1, the following are allowed in a minor version: new fields
 | Version | Adds |
 | --- | --- |
 | 1.0 | Everything not listed below |
-| 1.1 | Document versions: `StoreDocument.expected_version`, `DeleteDocument.expected_version`, `ResourceDone.version`, `ResourceEntry.version` and the error `urdr:RES0004` (decision `conditional-store`). Stylesheets: `Transform` and `TransformOutput` (§4, decision `transform-request`) |
+| 1.1 | Document versions: `StoreDocument.expected_version`, `DeleteDocument.expected_version`, `ResourceDone.version`, `ResourceEntry.version` and the error `urdr:RES0004` (decision `conditional-store`); `Validate` and `ValidationReport` (frame types 91 and 92) and the error `urdr:SCHM0001` (decision `validate-request`). Stylesheets: `Transform` and `TransformOutput` (frame types 20 and 21, §4, decision `transform-request`) |

@@ -287,11 +287,20 @@ struct InFlight {
 struct Upload {
     database: String,
     path: String,
-    mode: StoreMode,
+    /// What to do with the document once it is all here.
+    then: Then,
     data: Vec<u8>,
     /// The version the document must be at, if any.
     expected: Option<Version>,
     started: Instant,
+}
+
+/// What an upload is for.
+enum Then {
+    /// `StoreDocument`, in this mode.
+    Store(StoreMode),
+    /// `Validate`, against this schema (empty: the one the document names).
+    Validate(String),
 }
 
 type Requests = Arc<Mutex<HashMap<u32, InFlight>>>;
@@ -491,12 +500,10 @@ async fn handshake<R: AsyncRead + Unpin, B: Backend>(
     else {
         return Err(protocol_fatal(
             "PROT0001",
-            "no common protocol version; this server speaks 1.0",
+            "no common protocol version; this server speaks 1.1",
         ));
     };
-    // The lower of the two minors; written out so it stays right when the
-    // server gains minor versions.
-    #[allow(clippy::unnecessary_min_or_max)]
+    // The lower of the two minors.
     let minor = version.minor.min(PROTOCOL_VERSION.minor);
     let client_max = match hello.max_frame_size {
         0 => DEFAULT_MAX_FRAME_SIZE,
@@ -744,20 +751,23 @@ async fn dispatch<B: Backend>(
             let upload = Upload {
                 database: m.database,
                 path: m.path,
-                mode: store_mode(m.mode),
+                then: Then::Store(store_mode(m.mode)),
                 data: m.data,
                 expected: expected(m.expected_version),
                 started,
             };
-            if upload.data.len() > limits.max_document_size {
-                finish(rid, ctx, Err(too_large(limits))).await;
-            } else if m.continued {
-                if let Some(r) = lock(&ctx.requests).get_mut(&rid) {
-                    r.upload = Some(upload);
-                }
-            } else {
-                spawn_store(rid, upload, ctx);
-            }
+            start_upload(rid, upload, m.continued, ctx, limits).await;
+        }
+        Message::Validate(m) => {
+            let upload = Upload {
+                database: m.database,
+                path: m.path,
+                then: Then::Validate(m.schema),
+                data: m.data,
+                expected: None,
+                started,
+            };
+            start_upload(rid, upload, m.continued, ctx, limits).await;
         }
         Message::ListDatabases(_) => spawn_list(rid, started, ctx, |b, u, budget| {
             b.list_databases(u)
@@ -809,6 +819,7 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::CreateCollection
             | FrameType::DropCollection
             | FrameType::StoreDocument
+            | FrameType::Validate
             | FrameType::RetrieveDocument
             | FrameType::DeleteDocument
             | FrameType::CompactDatabase
@@ -1052,28 +1063,56 @@ fn spawn_list<B: Backend>(
     });
 }
 
-/// Stores a document on a blocking thread and answers with
-/// `ResourceDone` carrying its new version.
+/// Stores or checks an uploaded document once all of it is here. A store
+/// answers with `ResourceDone` carrying the document's new version.
 fn spawn_store<B: Backend>(rid: u32, upload: Upload, ctx: &RequestContext<B>) {
     let started = upload.started;
-    let backend = Arc::clone(&ctx.backend);
-    let user = Arc::clone(&ctx.user);
-    let ctx = ctx.detach();
-    tokio::spawn(async move {
-        let result = tokio::task::spawn_blocking(move || {
-            backend.store_document(
-                &user,
-                &upload.database,
-                &upload.path,
-                upload.mode,
-                upload.data,
-                upload.expected.as_ref(),
-            )
-        })
-        .await
-        .unwrap_or_else(|_| Err(internal()));
-        finish_versioned(rid, &ctx, result.map(|v| (started, Some(v)))).await;
-    });
+    match upload.then {
+        Then::Store(mode) => {
+            let backend = Arc::clone(&ctx.backend);
+            let user = Arc::clone(&ctx.user);
+            let ctx = ctx.detach();
+            tokio::spawn(async move {
+                let result = tokio::task::spawn_blocking(move || {
+                    backend.store_document(
+                        &user,
+                        &upload.database,
+                        &upload.path,
+                        mode,
+                        upload.data,
+                        upload.expected.as_ref(),
+                    )
+                })
+                .await
+                .unwrap_or_else(|_| Err(internal()));
+                finish_versioned(rid, &ctx, result.map(|v| (started, Some(v)))).await;
+            });
+        }
+        Then::Validate(schema) => spawn_list(rid, started, ctx, move |b, u, budget| {
+            b.validate(u, &upload.database, &upload.path, &upload.data, &schema)
+                .map(|r| admin::validation_reports(&r, budget))
+        }),
+    }
+}
+
+/// The first piece of a `StoreDocument` or `Validate`: the whole document,
+/// or the start of one whose other pieces follow as `DocumentData`.
+async fn start_upload<B: Backend>(
+    rid: u32,
+    upload: Upload,
+    continued: bool,
+    ctx: &RequestContext<B>,
+    limits: &Limits,
+) {
+    if upload.data.len() > limits.max_document_size {
+        finish(rid, ctx, Err(too_large(limits))).await;
+    } else if continued {
+        if let Some(r) = lock(&ctx.requests).get_mut(&rid) {
+            r.upload = Some(upload);
+        }
+    } else {
+        spawn_store(rid, upload, ctx);
+    }
 }
 
 fn spawn_retrieve<B: Backend>(

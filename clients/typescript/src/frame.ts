@@ -19,7 +19,8 @@ export const DEFAULT_MAX_FRAME_SIZE = 16 * 1024 * 1024;
 export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
 /**
  * The highest protocol version this client implements. Minor 1 added
- * document versions (decision `conditional-store`).
+ * document versions (decision `conditional-store`) and `Validate`
+ * (decision `validate-request`).
  */
 export const PROTOCOL_VERSION = { major: 1, minor: 1 } as const;
 /**
@@ -32,6 +33,9 @@ export const CONDITIONAL_STORE_MINOR = 1;
  * older server ends the connection over a frame type it does not know.
  */
 export const TRANSFORM_MINOR = 1;
+/** The minor version of protocol 1 that added `Validate`; the client sends
+ * it only from this version on. */
+export const VALIDATE_MINOR = 1;
 
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {
@@ -91,6 +95,8 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.INDEX_LIST]: v1.IndexListSchema,
   [v1.FrameType.READ_SERVER_LOG]: v1.ReadServerLogSchema,
   [v1.FrameType.SERVER_LOG]: v1.ServerLogSchema,
+  [v1.FrameType.VALIDATE]: v1.ValidateSchema,
+  [v1.FrameType.VALIDATION_REPORT]: v1.ValidationReportSchema,
   [v1.FrameType.ERROR]: v1.ErrorSchema,
 } as const;
 

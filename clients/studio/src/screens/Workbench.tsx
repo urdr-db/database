@@ -21,7 +21,7 @@ import { Select } from "../components/Select";
 import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
 import { documentExtensions, goToProblem, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
-import { checkWellFormed, formatXml, type Problem } from "../editor/xmlcheck";
+import { checkWellFormed, formatXml, locate, type Problem } from "../editor/xmlcheck";
 import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
 import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
@@ -85,9 +85,19 @@ interface Tab extends Omit<StoredTab, "text"> {
   messages: Message[];
   /** A document tab's problems as last checked; none while checking. */
   problems?: Problem[];
+  /** What the last schema check of a well-formed text found. */
+  schema?: SchemaCheck;
   /** A document tab whose document is being read, or could not be. */
   loading?: "loading" | "failed";
   saving?: boolean;
+}
+
+/** The server's schema check (decision `validate-request`): valid or
+ * invalid against `schemas`, or not checked, with `note` saying why. */
+interface SchemaCheck {
+  status: "valid" | "invalid" | "unchecked";
+  schemas: string[];
+  note: string;
 }
 
 function basename(path: string): string {
@@ -98,13 +108,6 @@ function sameDocument(a: DocumentRef, b: DocumentRef): boolean {
   return a.database === b.database && a.path === b.path;
 }
 
-/** When the server last changed a document, from its collection's listing;
- * undefined when it is not there (any more). */
-async function changedAt(client: Client, ref: DocumentRef): Promise<number | undefined> {
-  const cut = ref.path.lastIndexOf("/");
-  const listing = await client.listCollection(ref.database, cut < 0 ? "" : ref.path.slice(0, cut));
-  return listing.resources.find((r) => r.name === basename(ref.path))?.changed.getTime();
-}
 
 function clock(): string {
   return new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -261,9 +264,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   const load = async (id: number, ref: DocumentRef, keep = false) => {
     patch(id, () => ({ loading: "loading", problems: undefined }));
     try {
-      const changed = await changedAt(client, ref);
-      if (changed === undefined) throw new Error(`${ref.path} is not in ${ref.database} any more.`);
-      const text = await client.retrieveDocumentText(ref.database, ref.path);
+      const { text, version } = await client.retrieveDocumentTextVersioned(ref.database, ref.path);
       saved.current.set(id, text);
       const current = (id === activeRef.current && view.current ? view.current.state : states.current.get(id))?.doc.toString();
       if (!keep || current === undefined) {
@@ -272,7 +273,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
         if (id === activeRef.current) setEditorState(state);
       }
       const dirty = keep && current !== undefined && current !== text;
-      patch(id, (t) => ({ loading: undefined, document: { ...t.document!, changed, dirty } }));
+      patch(id, (t) => ({ loading: undefined, document: { ...t.document!, version, dirty } }));
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));
       patch(id, (t) => ({ loading: "failed", view: "messages", messages: [{ kind: "error", code: err instanceof UrdrError ? err.code : undefined, text: err.message }, ...t.messages] }));
@@ -362,7 +363,8 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   const note = (id: number, m: Message, show = false) => patch(id, (t) => ({ messages: [m, ...t.messages], ...(show ? { view: "messages" as const } : {}) }));
 
   /** Saves the active document tab. Without `force`, it stops when the
-   * stored document changed since Studio read it, and asks first. */
+   * stored document changed since Studio read it (the server checks its
+   * version), and asks first. */
   const saveDocument = async (force = false) => {
     const tab = active;
     const ref = tab.document;
@@ -378,23 +380,23 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     patch(id, () => ({ saving: true }));
     onStatus("Saving…");
     try {
-      const now = await changedAt(client, ref);
-      if (!force && ref.changed !== undefined && now !== undefined && now !== ref.changed) {
-        patch(id, () => ({ saving: false }));
-        onStatus("Not saved yet");
-        setConflict(id);
-        return;
-      }
-      await client.storeDocument(ref.database, ref.path, text);
+      // The server stores it only if nobody stored or deleted it since
+      // Studio read it; a server without versions stores it regardless.
+      const check = !force && ref.version ? { expectedVersion: ref.version } : {};
+      const version = await client.storeDocument(ref.database, ref.path, text, check);
       saved.current.set(id, text);
-      const changed = await changedAt(client, ref);
       const dirty = tabText(id) !== text;
-      patch(id, (t) => ({ saving: false, document: { ...t.document!, changed, dirty } }));
+      patch(id, (t) => ({ saving: false, document: { ...t.document!, version, dirty } }));
       note(id, { kind: "info", text: `Saved at ${clock()}.` });
       onStatus("Saved");
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));
       patch(id, () => ({ saving: false }));
+      if (err instanceof UrdrError && err.isVersionConflict) {
+        onStatus("Not saved yet");
+        setConflict(id);
+        return;
+      }
       note(id, err instanceof UrdrError ? { kind: "error", code: err.code, text: err.message.replace(`${err.code}: `, "") } : { kind: "error", text: err.message }, true);
       onStatus(err instanceof UrdrError ? `Not saved: ${err.code}` : "Not saved");
       if (err.name === "ConnectionClosedError" || (err instanceof UrdrError && err.fatal)) onDisconnected();
@@ -512,7 +514,33 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
       save(tabs);
     },
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
-    onProblems: (id, problems) => patch(id, () => ({ problems })),
+    onProblems: (id, problems) => patch(id, (t) => ({ problems, schema: problems.some((p) => p.source === "well-formedness") ? undefined : t.schema })),
+    validate: async (id, text) => {
+      const ref = tabs.find((t) => t.id === id)?.document;
+      if (!ref) return [];
+      let schema: SchemaCheck;
+      let problems: Problem[] = [];
+      try {
+        const report = await client.validate(ref.database, ref.path, text);
+        schema = { status: report.status === "no-schema" ? "unchecked" : report.status, schemas: report.schemas, note: report.note };
+        problems = report.issues.map((i) => ({
+          // An issue without a constraint is a part of the schema the
+          // server could not check.
+          severity: i.constraint ? "error" : "warning",
+          message: i.message,
+          constraint: i.constraint || undefined,
+          source: "schema",
+          ...(locate(text, i.path) ?? { line: 1, column: 1 }),
+        }));
+      } catch (e) {
+        // A schema that does not load or may not be read, or a server
+        // without Validate: the text is still well-formed, so say why
+        // nothing more was checked.
+        schema = { status: "unchecked", schemas: [], note: e instanceof Error ? e.message : String(e) };
+      }
+      patch(id, () => ({ schema }));
+      return problems;
+    },
   };
 
   const isDocument = !!active.document;
@@ -795,12 +823,17 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
               ) : active.problems.length === 0 ? (
                 <div className="placeholder ok">
                   <Icon name="check" size={14} />
-                  The document is well-formed.
+                  {active.schema?.status === "valid"
+                    ? `The document is valid against ${active.schema.schemas.map(basename).join(", ")}.`
+                    : active.schema?.note
+                      ? `The document is well-formed. Not checked against a schema: ${active.schema.note}`
+                      : "The document is well-formed."}
                 </div>
               ) : (
                 active.problems.map((p, i) => (
                   <div key={i} className="message problem">
                     <span className={`code-name ${p.severity}`}>{p.source === "schema" ? "Schema" : "Well-formedness"}</span>
+                    {p.constraint && <span className="constraint mono">{p.constraint}</span>}
                     <pre>{p.message}</pre>
                     <button type="button" className="where" onClick={() => view.current && goToProblem(view.current, p)}>
                       line {p.line}, column {p.column}
@@ -880,7 +913,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
             if (conflict === activeId) await saveDocument(true);
           }}
         >
-          Someone saved{" "}
+          Someone saved or deleted{" "}
           <span className="mono" style={{ color: "var(--text)" }}>
             {tabs.find((t) => t.id === conflict)?.title}
           </span>{" "}
@@ -927,6 +960,7 @@ function DocumentBar({
   onProblems(): void;
 }) {
   const problems = tab.problems;
+  const valid = tab.schema?.status === "valid";
   const mac = navigator.platform.startsWith("Mac");
   return (
     <div className="pickers document-bar">
@@ -938,10 +972,19 @@ function DocumentBar({
           type="button"
           className={`quiet check-state ${problems === undefined ? "checking" : problems.length ? "bad" : "good"}`}
           aria-label="Problems"
+          title={
+            problems?.length === 0
+              ? valid
+                ? `Valid against ${tab.schema!.schemas.join(", ")}`
+                : tab.schema?.note
+                  ? `Not checked against a schema: ${tab.schema.note}`
+                  : undefined
+              : undefined
+          }
           onClick={onProblems}
         >
           <Icon name={problems?.length ? "alert" : "check"} size={14} />
-          {problems === undefined ? "Checking…" : problems.length ? `${problems.length} ${problems.length === 1 ? "problem" : "problems"}` : "Well-formed"}
+          {problems === undefined ? "Checking…" : problems.length ? `${problems.length} ${problems.length === 1 ? "problem" : "problems"}` : valid ? "Valid" : "Well-formed"}
         </button>
       )}
       {readOnly && tab.loading === undefined && <span className="chip">Read only</span>}

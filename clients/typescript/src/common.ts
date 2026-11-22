@@ -40,6 +40,8 @@ export {
   type TransformResult,
   type Transport,
   type UserInfo,
+  type ValidationIssue,
+  type ValidationReport,
   type VariableItem,
   type VariableValue,
 } from "./client.js";

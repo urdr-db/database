@@ -15,6 +15,8 @@ export interface Problem {
   /** Where the problem was found: the browser's parser or the server's
    * schema validator. */
   source: "well-formedness" | "schema";
+  /** The schema constraint broken, such as `cvc-datatype-valid.1.2.1`. */
+  constraint?: string;
 }
 
 const PARSERERROR_NS = ["http://www.w3.org/1999/xhtml", "http://www.mozilla.org/newlayout/xml/parsererror.xml"];
@@ -207,4 +209,75 @@ export function formatXml(text: string): { text: string } | { error: string } {
   // No line break after the document element: the server does not keep
   // whitespace outside it, so the saved text matches the stored one.
   return { text: lines.join("\n") };
+}
+
+/** One step of a validator path: an element with its position among the
+ * siblings of the same name, or an attribute. */
+interface Step {
+  attribute: boolean;
+  local: string;
+  position: number;
+}
+
+/** The steps of a path such as `/Q{urn:x}letters[1]/p:letter[2]/@n`. */
+export function pathSteps(path: string): Step[] {
+  const steps: Step[] = [];
+  const re = /\/(@)?(?:Q\{[^}]*\})?(?:[^/:[\]{}@]+:)?([^/[\]{}@]+)(?:\[(\d+)\])?/gy;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(path))) steps.push({ attribute: !!m[1], local: m[2]!, position: Number(m[3] ?? 1) });
+  return steps;
+}
+
+function localName(qname: string): string {
+  return qname.slice(qname.indexOf(":") + 1);
+}
+
+/** Where the node a validator path names starts in `text`: its start tag,
+ * or its attribute's name. Elements are matched by local name, which is
+ * how the text writes them whatever their namespace. */
+export function locate(text: string, path: string): { line: number; column: number } | undefined {
+  const steps = pathSteps(path);
+  const elements = steps.filter((s) => !s.attribute);
+  const attribute = steps.find((s) => s.attribute);
+  if (!elements.length) return undefined;
+  // For each open element: how many children of each name it has had.
+  const seen: Map<string, number>[] = [new Map()];
+  // How many open elements match the path so far, in order.
+  let matched = 0;
+  let depth = 0;
+  let offset = 0;
+  for (const t of tokens(text)) {
+    const at = offset;
+    offset += t.text.length;
+    if (t.kind === "end") {
+      seen.pop();
+      if (matched === depth) matched--;
+      depth--;
+      continue;
+    }
+    if (t.kind !== "start") continue;
+    const name = localName(/^<([^\s/>]+)/.exec(t.text)?.[1] ?? "");
+    const counts = seen[seen.length - 1]!;
+    const n = (counts.get(name) ?? 0) + 1;
+    counts.set(name, n);
+    const step = elements[depth];
+    const hit = matched === depth && step !== undefined && step.local === name && step.position === n;
+    if (hit && depth + 1 === elements.length) {
+      let found = at;
+      if (attribute) {
+        const a = new RegExp(`\\s((?:[^\\s=:]+:)?${attribute.local.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})\\s*=`).exec(t.text);
+        if (a) found = at + a.index + 1;
+      }
+      const before = text.slice(0, found);
+      const line = before.split("\n").length;
+      return { line, column: found - before.lastIndexOf("\n") };
+    }
+    if (t.empty) {
+      continue;
+    }
+    depth++;
+    seen.push(new Map());
+    if (hit) matched++;
+  }
+  return undefined;
 }
