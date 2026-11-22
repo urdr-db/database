@@ -382,6 +382,11 @@
                   "contentMediaType": "application/octet-stream"
                 }
               }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
             }
           },
           "401": {
@@ -416,6 +421,12 @@
               ],
               "default": "upsert"
             }
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          },
+          {
+            "$ref": "#/components/parameters/IfNoneMatch"
           }
         ],
         "requestBody": {
@@ -436,7 +447,12 @@
         },
         "responses": {
           "204": {
-            "description": "Stored."
+            "description": "Stored.",
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/Error"
@@ -456,6 +472,9 @@
           "409": {
             "$ref": "#/components/responses/Error"
           },
+          "412": {
+            "$ref": "#/components/responses/Error"
+          },
           "413": {
             "$ref": "#/components/responses/Error"
           },
@@ -471,6 +490,9 @@
           "204": {
             "description": "Deleted."
           },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
           "401": {
             "$ref": "#/components/responses/Error"
           },
@@ -480,10 +502,18 @@
           "404": {
             "$ref": "#/components/responses/Error"
           },
+          "412": {
+            "$ref": "#/components/responses/Error"
+          },
           "429": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ]
       }
     },
     "/v1/query": {
@@ -672,7 +702,8 @@
           "kind",
           "size",
           "created",
-          "changed"
+          "changed",
+          "version"
         ],
         "properties": {
           "name": {
@@ -695,6 +726,10 @@
           "changed": {
             "type": "string",
             "format": "date-time"
+          },
+          "version": {
+            "type": "string",
+            "description": "Opaque version token; the document's ETag is this token in double quotes. Compare for equality only."
           }
         }
       },
@@ -745,6 +780,37 @@
             "type": "string",
             "description": "The implicit timezone for this query: an offset such as +01:00, -05:00 or Z. Without it, the server's setting holds (UTC unless configured)."
           }
+        }
+      }
+    },
+    "headers": {
+      "ETag": {
+        "description": "The document's version as a strong entity tag, for If-Match.",
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "parameters": {
+      "IfMatch": {
+        "name": "If-Match",
+        "in": "header",
+        "required": false,
+        "description": "One strong entity tag from ETag: act only if the document is still at that version, otherwise 412 with urdr:RES0004. `*`: only if it exists. Weak tags and lists are refused with 400.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "IfNoneMatch": {
+        "name": "If-None-Match",
+        "in": "header",
+        "required": false,
+        "description": "Only `*`: store only if the document does not exist, otherwise 412 with urdr:RES0004.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "*"
+          ]
         }
       }
     }

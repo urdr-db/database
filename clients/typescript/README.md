@@ -43,6 +43,18 @@ db.close();
 - Runs queries with `query` (all items), `queryJson` (items parsed as JSON) or `stream` (items as they arrive). Each item carries its kind and, for atomic values, its type. Options: language, output method and serialization parameters, external variables (strings, numbers, `bigint`, booleans, `{ type: "xs:date", lexical: "2026-11-19" }`, `{ xml }`, `{ json }`, or an array of these for a sequence; a whole `number` is sent as `xs:integer`, any other as `xs:double`), time limit, context document, and an `AbortSignal` that cancels the query on the server.
 - `explain(query, options)` returns the plan the server would run the query with, as text, without running it.
 - Creates and drops databases and collections; stores, fetches and deletes documents. Large documents travel in pieces both ways.
+- Saves only if nobody changed a document since it was read (decision `conditional-store`): `retrieveDocumentVersioned` (or `retrieveDocumentTextVersioned`) gives the document with its version, `storeDocument(..., { expectedVersion })` stores only if the document is still at that version and resolves with the new one, and `deleteDocument(..., { expectedVersion })` likewise. A conflict rejects with an `UrdrError` whose `isVersionConflict` is true (`urdr:RES0004`). Listings carry each document's `version` too. Versions are opaque strings: compare them for equality only. Against a server older than protocol 1.1, which would ignore the check, the client refuses to send an expected version.
+
+```ts
+const { text, version } = await db.retrieveDocumentTextVersioned("dict", "haller/1.xml");
+try {
+  await db.storeDocument("dict", "haller/1.xml", edit(text), { expectedVersion: version });
+} catch (e) {
+  if (e instanceof UrdrError && e.isVersionConflict) {
+    // Someone else saved meanwhile: reload, merge or ask the user.
+  } else throw e;
+}
+```
 - Lists what the user may read: `listDatabases()`, and `listCollection(database, path)` for a collection's sub-collections and documents with their kind, size and times (`path` empty for the top level; decision `listing-requests`).
 - Declares and drops full-text indexes (`createFullTextIndex("dict", "haller", "entries", { units: ["//entry"], language: "cs" })`, `dropFullTextIndex`), which `ft:search` in queries then uses ([full-text guide](../../docs/guide/full-text.md)).
 - Lists the indexes of a collection, or of every collection a user may read: `listIndexes("dict")` gives each collection's value index state and its full-text indexes as they were declared (decision `list-indexes`).

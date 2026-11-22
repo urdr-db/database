@@ -56,8 +56,12 @@ fn run(s: &Session, op: usize, root: &Path) -> Result<(), EngineError> {
         2 => s.create_collection("dict", "a/new"),
         3 => s.create_collection("dict", "b/new"),
         4 => s.drop_collection("dict", "a/sub"),
-        5 => s.store_document("dict", "a/2.xml", StoreMode::Create, doc()),
-        6 => s.store_document("dict", "b/2.xml", StoreMode::Create, doc()),
+        5 => s
+            .store_document("dict", "a/2.xml", StoreMode::Create, doc())
+            .map(drop),
+        6 => s
+            .store_document("dict", "b/2.xml", StoreMode::Create, doc())
+            .map(drop),
         7 => s.retrieve_document("dict", "a/1.xml").map(drop),
         8 => s.retrieve_document("dict", "b/1.xml").map(drop),
         9 => s.delete_document("dict", "a/1.xml"),

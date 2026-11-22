@@ -58,6 +58,7 @@ impl From<EngineError> for ApiError {
             match e.code.local_name {
                 "RES0001" => StatusCode::NOT_FOUND,
                 "RES0002" => StatusCode::CONFLICT,
+                "RES0004" => StatusCode::PRECONDITION_FAILED,
                 "PERM0001" => StatusCode::FORBIDDEN,
                 "NIMP0001" => StatusCode::NOT_IMPLEMENTED,
                 "STOR0001" => StatusCode::INTERNAL_SERVER_ERROR,

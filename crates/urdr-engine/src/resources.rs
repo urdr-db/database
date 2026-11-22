@@ -68,6 +68,70 @@ pub struct ResourceInfo {
     pub created: i64,
     /// When its content or name last changed, likewise.
     pub changed: i64,
+    /// Its version: changes whenever its content is stored again.
+    pub version: Version,
+}
+
+/// The version of a stored document or binary resource, for saving only
+/// if nobody changed it since it was read (optimistic concurrency,
+/// decision `conditional-store`).
+///
+/// A version is an opaque token. Compare two for equality only: their
+/// order and form mean nothing, and may change between releases. Every
+/// store gives the document a new version, never one it or any other
+/// document of the database had before, so a document deleted and stored
+/// again does not get its old version back. A rename keeps the version.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Version(String);
+
+impl Version {
+    /// A version from its token, as [`Version::as_str`] gave it. Any text
+    /// is accepted: one that is no document's version never matches.
+    pub fn new(token: impl Into<String>) -> Self {
+        Self(token.into())
+    }
+
+    /// The version of a document with catalog ID `id`. The catalog gives
+    /// every stored content a new ID, never reused within the database.
+    pub(crate) fn of_id(id: u64) -> Self {
+        Self(format!("{id:x}"))
+    }
+
+    /// The token, as clients send it back.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// `urdr:RES0004` unless `current`, the version of the document at
+/// `path` (`None` if there is none), is `expected`.
+fn check_version(
+    path: &str,
+    current: Option<u64>,
+    expected: Option<&Version>,
+) -> Result<(), EngineError> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    match current.map(Version::of_id) {
+        Some(v) if v == *expected => Ok(()),
+        Some(v) => Err(EngineError::new(
+            ErrorCode::RES0004,
+            format!(
+                "document {path} changed since version {expected} was read: it is now version {v}"
+            ),
+        )),
+        None => Err(EngineError::new(
+            ErrorCode::RES0004,
+            format!("document {path} was expected at version {expected} but does not exist"),
+        )),
+    }
 }
 
 /// What [`Resources::resource`] found.
@@ -548,8 +612,17 @@ impl Resources {
         path: &str,
         mode: StoreMode,
         data: Vec<u8>,
-    ) -> Result<(), EngineError> {
-        self.store(user, database, path, mode, data, DocumentKind::Xml)
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError> {
+        self.store(
+            user,
+            database,
+            path,
+            mode,
+            data,
+            DocumentKind::Xml,
+            expected,
+        )
     }
 
     /// Stores a binary resource (architecture invariant 7): any bytes,
@@ -562,10 +635,24 @@ impl Resources {
         path: &str,
         mode: StoreMode,
         data: Vec<u8>,
-    ) -> Result<(), EngineError> {
-        self.store(user, database, path, mode, data, DocumentKind::Binary)
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError> {
+        self.store(
+            user,
+            database,
+            path,
+            mode,
+            data,
+            DocumentKind::Binary,
+            expected,
+        )
     }
 
+    /// Stores `data` at `path`; with `expected`, only if the document there
+    /// has that version (`urdr:RES0004` otherwise). The check and the
+    /// store run in one job on the database's thread, so no other store
+    /// comes between them. Returns the new version.
+    #[allow(clippy::too_many_arguments)]
     fn store(
         &self,
         user: &str,
@@ -574,7 +661,8 @@ impl Resources {
         mode: StoreMode,
         data: Vec<u8>,
         kind: DocumentKind,
-    ) -> Result<(), EngineError> {
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError> {
         let (collection, name) = split_document(path)?;
         names::database(database)?;
         self.check(
@@ -585,6 +673,7 @@ impl Resources {
             },
         )?;
         let path = path.to_owned();
+        let expected = expected.cloned();
         // XML is parsed here, on the caller's thread, so the database
         // thread only stores it: a client with several documents in flight
         // has the next one parsed while the last one is stored. A parse
@@ -606,13 +695,15 @@ impl Resources {
                     return Err(exists("collection", &path));
                 }
                 let present = ctx.catalog.document(snapshot, &collection, &name).await;
-                let present = present.map_err(catalog_error)?.is_some();
+                let current = present.map_err(catalog_error)?.map(|d| d.id);
+                let present = current.is_some();
                 match mode {
                     StoreMode::Create if present => return Err(exists("document", &path)),
                     StoreMode::Replace if !present => return Err(not_found("document", &path)),
                     _ => {}
                 }
-                match &content {
+                check_version(&path, current, expected.as_ref())?;
+                let info = match &content {
                     Content::Xml(Ok(events)) => {
                         ctx.catalog
                             .store_events(txn, &collection, &name, events)
@@ -626,7 +717,7 @@ impl Resources {
                     }
                 }
                 .map_err(catalog_error)?;
-                Ok(())
+                Ok(Version::of_id(info.id))
             }))
         })
     }
@@ -660,13 +751,14 @@ impl Resources {
         })
     }
 
-    /// A stored XML document or binary resource, whichever `path` names.
+    /// A stored XML document or binary resource, whichever `path` names,
+    /// with its version, both read in one snapshot.
     pub(crate) fn resource(
         &self,
         user: &str,
         database: &str,
         path: &str,
-    ) -> Result<Found, EngineError> {
+    ) -> Result<(Found, Version), EngineError> {
         let (collection, name) = split_document(path)?;
         names::database(database)?;
         self.check(
@@ -681,10 +773,10 @@ impl Resources {
             Box::pin(async move {
                 let snapshot = ctx.db.snapshot();
                 let info = ctx.catalog.document(&snapshot, &collection, &name).await;
-                let kind = info
+                let info = info
                     .map_err(catalog_error)?
-                    .ok_or_else(|| not_found("document", &path))?
-                    .kind;
+                    .ok_or_else(|| not_found("document", &path))?;
+                let kind = info.kind;
                 let found = match kind {
                     DocumentKind::Xml => ctx
                         .catalog
@@ -699,7 +791,8 @@ impl Resources {
                         .map_err(catalog_error)?
                         .map(Found::Binary),
                 };
-                found.ok_or_else(|| not_found("document", &path))
+                let found = found.ok_or_else(|| not_found("document", &path))?;
+                Ok((found, Version::of_id(info.id)))
             })
         })
     }
@@ -799,6 +892,7 @@ impl Resources {
                     .map_err(catalog_error)?
                     .into_iter()
                     .map(|d| ResourceInfo {
+                        version: Version::of_id(d.id),
                         name: d.name,
                         kind: match d.kind {
                             DocumentKind::Xml => ResourceKind::Xml,
@@ -1136,11 +1230,14 @@ impl Resources {
         })
     }
 
+    /// Deletes a document; with `expected`, only if it has that version
+    /// (`urdr:RES0004` otherwise).
     pub(crate) fn delete_document(
         &self,
         user: &str,
         database: &str,
         path: &str,
+        expected: Option<&Version>,
     ) -> Result<(), EngineError> {
         let (collection, name) = split_document(path)?;
         names::database(database)?;
@@ -1152,11 +1249,20 @@ impl Resources {
             },
         )?;
         let path = path.to_owned();
+        let expected = expected.cloned();
         self.call(database, move |ctx| {
             Box::pin(in_txn(ctx, async move |txn| {
                 let coll = ctx.catalog.collection(txn.snapshot(), &collection).await;
                 if coll.map_err(catalog_error)?.is_none() {
                     return Err(not_found("document", &path));
+                }
+                if expected.is_some() {
+                    let doc = ctx
+                        .catalog
+                        .document(txn.snapshot(), &collection, &name)
+                        .await;
+                    let current = doc.map_err(catalog_error)?.map(|d| d.id);
+                    check_version(&path, current, expected.as_ref())?;
                 }
                 let deleted = ctx.catalog.delete_document(txn, &collection, &name).await;
                 if deleted.map_err(catalog_error)? {
@@ -1226,40 +1332,47 @@ mod tests {
     fn documents_round_trip() {
         let (_dir, r) = setup();
         let doc = "<?xml version=\"1.0\"?>\n<!-- c -->\n<a>&#233;<![CDATA[x]]></a>";
-        r.store_document(A, "d", "c/1.xml", StoreMode::Create, doc.into())
+        r.store_document(A, "d", "c/1.xml", StoreMode::Create, doc.into(), None)
             .unwrap();
         // Character references are resolved; CDATA and the rest stay.
         assert_eq!(text(&r, "c/1.xml"), doc.replace("&#233;", "é"));
         assert_eq!(
-            code(r.store_document(A, "d", "c/1.xml", StoreMode::Create, doc.into())),
+            code(r.store_document(A, "d", "c/1.xml", StoreMode::Create, doc.into(), None)),
             "RES0002"
         );
         assert_eq!(
-            code(r.store_document(A, "d", "c/2.xml", StoreMode::Replace, doc.into())),
+            code(r.store_document(A, "d", "c/2.xml", StoreMode::Replace, doc.into(), None)),
             "RES0001"
         );
-        r.store_document(A, "d", "c/1.xml", StoreMode::Replace, b"<b/>".to_vec())
-            .unwrap();
+        r.store_document(
+            A,
+            "d",
+            "c/1.xml",
+            StoreMode::Replace,
+            b"<b/>".to_vec(),
+            None,
+        )
+        .unwrap();
         assert_eq!(text(&r, "c/1.xml"), "<b/>");
-        r.delete_document(A, "d", "c/1.xml").unwrap();
+        r.delete_document(A, "d", "c/1.xml", None).unwrap();
         assert_eq!(code(r.document(A, "d", "c/1.xml")), "RES0001");
-        assert_eq!(code(r.delete_document(A, "d", "c/1.xml")), "RES0001");
+        assert_eq!(code(r.delete_document(A, "d", "c/1.xml", None)), "RES0001");
     }
 
     #[test]
     fn bad_documents_are_refused() {
         let (_dir, r) = setup();
         assert_eq!(
-            code(r.store_document(A, "d", "c/1.xml", StoreMode::Upsert, b"<a>".to_vec())),
+            code(r.store_document(A, "d", "c/1.xml", StoreMode::Upsert, b"<a>".to_vec(), None)),
             "DOC0001"
         );
         assert_eq!(code(r.document(A, "d", "c/1.xml")), "RES0001");
         assert_eq!(
-            code(r.store_document(A, "d", "1.xml", StoreMode::Upsert, b"<a/>".to_vec())),
+            code(r.store_document(A, "d", "1.xml", StoreMode::Upsert, b"<a/>".to_vec(), None)),
             "RES0003"
         );
         assert_eq!(
-            code(r.store_document(A, "d", "x/1.xml", StoreMode::Upsert, b"<a/>".to_vec())),
+            code(r.store_document(A, "d", "x/1.xml", StoreMode::Upsert, b"<a/>".to_vec(), None)),
             "RES0001"
         );
     }
@@ -1269,10 +1382,10 @@ mod tests {
         let (_dir, r) = setup();
         r.create_collection(A, "d", "c/x").unwrap();
         assert_eq!(
-            code(r.store_document(A, "d", "c/x", StoreMode::Upsert, b"<a/>".to_vec())),
+            code(r.store_document(A, "d", "c/x", StoreMode::Upsert, b"<a/>".to_vec(), None)),
             "RES0002"
         );
-        r.store_document(A, "d", "c/y", StoreMode::Upsert, b"<a/>".to_vec())
+        r.store_document(A, "d", "c/y", StoreMode::Upsert, b"<a/>".to_vec(), None)
             .unwrap();
         assert_eq!(code(r.create_collection(A, "d", "c/y")), "RES0002");
     }
@@ -1282,10 +1395,24 @@ mod tests {
         let (_dir, r) = setup();
         r.create_collection(A, "d", "c/sub").unwrap();
         r.create_collection(A, "d", "cc").unwrap();
-        r.store_document(A, "d", "c/sub/1.xml", StoreMode::Upsert, b"<a/>".to_vec())
-            .unwrap();
-        r.store_document(A, "d", "cc/1.xml", StoreMode::Upsert, b"<a/>".to_vec())
-            .unwrap();
+        r.store_document(
+            A,
+            "d",
+            "c/sub/1.xml",
+            StoreMode::Upsert,
+            b"<a/>".to_vec(),
+            None,
+        )
+        .unwrap();
+        r.store_document(
+            A,
+            "d",
+            "cc/1.xml",
+            StoreMode::Upsert,
+            b"<a/>".to_vec(),
+            None,
+        )
+        .unwrap();
         r.drop_collection(A, "d", "c").unwrap();
         assert_eq!(code(r.document(A, "d", "c/sub/1.xml")), "RES0001");
         assert!(r.document(A, "d", "cc/1.xml").is_ok());
@@ -1307,8 +1434,15 @@ mod tests {
     fn data_survives_reopening() {
         let (dir, r) = setup();
         r.create_database(A, "Other").unwrap();
-        r.store_document(A, "d", "c/1.xml", StoreMode::Upsert, b"<a>1</a>".to_vec())
-            .unwrap();
+        r.store_document(
+            A,
+            "d",
+            "c/1.xml",
+            StoreMode::Upsert,
+            b"<a>1</a>".to_vec(),
+            None,
+        )
+        .unwrap();
         drop(r);
         // Unfinished creates and drops are cleaned up on open.
         fs::create_dir(dir.path().join("~creating-x")).unwrap();
