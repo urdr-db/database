@@ -1199,3 +1199,81 @@ fn an_update_cut_off_by_a_crash_is_all_or_nothing() {
             .map_err(|e| e.to_string())?
         });
 }
+
+/// Two transactions open side by side, taking their steps in turns with
+/// pauses between them, as clients' requests do (U-05), cut off by a
+/// crash at a random moment. Each is wholly there or wholly gone after
+/// the crash, and there if its commit returned.
+#[test]
+fn interleaved_open_transactions_survive_a_crash_whole_or_not_at_all() {
+    Runner::new("catalog-open-txns-crash")
+        .faults(FaultConfig::default())
+        .run(|sim| {
+            let fs = sim.fs();
+            let h = sim.handle();
+            h.block_on(async {
+                let (db, cat) = open(&fs, true).await;
+                let t = db.begin().await.unwrap();
+                cat.create_collection(&t, "c", CollectionSettings::default())
+                    .await
+                    .unwrap();
+                cat.store_xml(&t, "c", "base", b"<r>base</r>")
+                    .await
+                    .unwrap();
+                t.commit().await.unwrap();
+            })
+            .map_err(|e| e.to_string())?;
+            sim.crash();
+            let committed = Rc::new([Cell::new(false), Cell::new(false)]);
+            let (fs2, h2, done) = (fs.clone(), h.clone(), Rc::clone(&committed));
+            let task = h.spawn(async move {
+                let pause = || h2.sleep(std::time::Duration::from_micros(500));
+                let (db, cat) = open(&fs2, false).await;
+                let a = db.begin().await.unwrap();
+                let b = db.begin().await.unwrap();
+                cat.store_xml(&a, "c", "a1", b"<r>a1</r>").await.unwrap();
+                pause().await;
+                cat.store_xml(&b, "c", "b1", b"<r>b1</r>").await.unwrap();
+                pause().await;
+                cat.store_xml(&a, "c", "a2", b"<r>a2</r>").await.unwrap();
+                pause().await;
+                a.commit().await.unwrap();
+                done[0].set(true);
+                pause().await;
+                cat.store_xml(&b, "c", "b2", b"<r>b2</r>").await.unwrap();
+                pause().await;
+                assert!(cat.delete_document(&b, "c", "base").await.unwrap());
+                pause().await;
+                b.commit().await.unwrap();
+                done[1].set(true);
+            });
+            let wait = h.random_below(12_000_000);
+            h.block_on(h.sleep(std::time::Duration::from_nanos(wait)))
+                .map_err(|e| e.to_string())?;
+            drop(task);
+            let (a_done, b_done) = (committed[0].get(), committed[1].get());
+            sim.crash();
+            h.block_on(async {
+                let (db, cat) = open(&fs, false).await;
+                let have = names(&cat, &db.snapshot(), "c").await;
+                let has = |n: &str| have.iter().any(|h| h == n);
+                let a = match (has("a1"), has("a2")) {
+                    (true, true) => true,
+                    (false, false) => false,
+                    _ => return Err(format!("half of a: {have:?}")),
+                };
+                let b = match (has("b1"), has("b2"), has("base")) {
+                    (true, true, false) => true,
+                    (false, false, true) => false,
+                    _ => return Err(format!("half of b: {have:?}")),
+                };
+                if (a_done && !a) || (b_done && !b) || (b && !a) {
+                    return Err(format!(
+                        "committed a {a_done}, b {b_done}; after the crash {have:?}"
+                    ));
+                }
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?
+        });
+}

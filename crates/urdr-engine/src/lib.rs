@@ -63,7 +63,9 @@ mod query;
 mod resources;
 mod run;
 mod topn;
+mod transaction;
 mod transform;
+mod txns;
 mod update;
 mod validation;
 mod vars;
@@ -87,7 +89,9 @@ pub use query::{
     SerializedItem, Value, parse_timezone,
 };
 pub use resources::{ResourceInfo, ResourceKind, StoreMode, Version};
+pub use transaction::Transaction;
 pub use transform::{OutputDocument, TransformOutput, TransformRequest};
+pub use txns::DEFAULT_IDLE_TIMEOUT;
 pub use urdr_fulltext::{FullTextDef, Language as FullTextLanguage};
 pub use urdr_index::{KeyField, KeyType};
 pub use urdr_security::access::{AccessControl, Grant, Privilege, ServerPrivilege, UserInfo};
@@ -124,6 +128,8 @@ pub struct Engine {
     sandbox: Arc<Sandbox>,
     limits: QueryLimits,
     implicit_timezone: i16,
+    /// How long an open [`Transaction`] may go untouched.
+    txn_idle: std::time::Duration,
 }
 
 impl Engine {
@@ -157,6 +163,7 @@ impl Engine {
             sandbox: Arc::new(Sandbox::deny_all()),
             limits: QueryLimits::default(),
             implicit_timezone: 0,
+            txn_idle: txns::DEFAULT_IDLE_TIMEOUT,
         })
     }
 
@@ -224,6 +231,17 @@ impl Engine {
     /// operation of the session is checked against the user's grants in
     /// the storage access path (architecture invariant 14) and fails with
     /// `urdr:PERM0001` if they do not allow it.
+    /// Rolls back a [`Transaction`] once nobody used it for `idle`
+    /// ([`DEFAULT_IDLE_TIMEOUT`] unless set), so a client that went away
+    /// cannot keep its database from being compacted or backed up, nor
+    /// hold back the cleanup of old versions. Applies to transactions
+    /// begun afterwards.
+    #[must_use]
+    pub fn with_transaction_timeout(mut self, idle: std::time::Duration) -> Self {
+        self.txn_idle = idle;
+        self
+    }
+
     pub fn session(&self, user: &str) -> Session {
         Session {
             engine: self.clone(),
@@ -258,6 +276,16 @@ pub struct Session {
 }
 
 impl Session {
+    /// Begins a [`Transaction`] on `database` that stays open across
+    /// calls until it is committed or rolled back (U-05).
+    ///
+    /// # Errors
+    /// `urdr:RES0001` if the database does not exist; a storage error,
+    /// such as while the database is being backed up.
+    pub fn begin(&self, database: &str) -> Result<Transaction, EngineError> {
+        Transaction::begin(&self.engine, &self.user, database)
+    }
+
     /// The user this session acts for.
     pub fn user(&self) -> &str {
         &self.user
@@ -634,7 +662,9 @@ impl Session {
     /// on a changed document's collection; `urdr:TXN0001` if someone else
     /// changed one of the documents after the query read it (nothing is
     /// changed, and the query can be run again); `urdr:TXN0002` for
-    /// changes in more than one database; `urdr:NIMP0001` for `fn:put`.
+    /// changes in more than one database; `urdr:UPD0001` when it names
+    /// one document in two of `fn:put`, `urdr:delete-document` and
+    /// `urdr:rename-document`.
     pub fn execute_update(
         &self,
         request: &QueryRequest,
@@ -647,6 +677,7 @@ impl Session {
             self.engine.limits,
             self.engine.implicit_timezone,
             cancel,
+            None,
         )?;
         Ok(Executed {
             items,

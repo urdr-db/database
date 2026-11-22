@@ -135,6 +135,7 @@ pub(crate) fn transform(
         limits.memory,
         false,
         Some(&base),
+        None,
     )?;
     let space = SpaceRules::of(&stylesheet);
     let context_item = match (&request.source, &request.source_text) {
@@ -398,6 +399,7 @@ impl urdr_xslt::TransformHost for QueryTransformer {
                 self.memory,
                 false,
                 Some(base),
+                None,
             )
             .map_err(|e| {
                 let mut d = DynamicError::w3c(e.code.local_name, e.message, Span::default());

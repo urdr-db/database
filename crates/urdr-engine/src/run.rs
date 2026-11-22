@@ -32,6 +32,10 @@ pub(crate) type ItemIter = Box<dyn Iterator<Item = Result<SerializedItem, Engine
 
 /// Runs a query; an updating query saves the documents it changes before
 /// any result item is returned. Also returns how many documents changed.
+///
+/// In the open transaction `txn` (database and ID, U-05), the query reads
+/// that database as the transaction sees it, and saves its changes in the
+/// transaction.
 pub(crate) fn execute(
     resources: &Arc<Resources>,
     user: &str,
@@ -39,6 +43,7 @@ pub(crate) fn execute(
     limits: QueryLimits,
     implicit_timezone: i16,
     cancel: &CancelToken,
+    txn: Option<(&str, u64)>,
 ) -> Result<(ItemIter, u64), EngineError> {
     let implicit_timezone = match request.implicit_timezone {
         Some(minutes) => crate::query::check_timezone(minutes)?,
@@ -67,6 +72,7 @@ pub(crate) fn execute(
             },
             cancel,
             best_first,
+            txn,
         )
     };
     // A query that uses a full-text search only through its first few
@@ -90,7 +96,21 @@ pub(crate) fn execute(
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
-        changed = resources.save_versions(user, changes)?;
+        let scope = match txn {
+            Some((db, _)) if db != changes.database => {
+                return Err(EngineError::new(
+                    ErrorCode::TXN0002,
+                    format!(
+                        "a transaction on database {db:?} cannot change documents of \
+                         database {:?}",
+                        changes.database
+                    ),
+                ));
+            }
+            Some((_, id)) => crate::txns::Scope::Open(id),
+            None => crate::txns::Scope::Auto,
+        };
+        changed = resources.save_versions(user, scope, changes)?;
     }
     let items: Vec<Item> = sequence.iter().cloned().collect();
     let cancel = cancel.clone();
@@ -152,6 +172,7 @@ fn evaluate(
     settings: Settings,
     cancel: &CancelToken,
     best_first: bool,
+    txn: Option<(&str, u64)>,
 ) -> Result<Ran, EngineError> {
     let mut index = None;
     let mut documents = None;
@@ -171,6 +192,7 @@ fn evaluate(
             settings.limits.memory,
             best_first,
             None,
+            txn,
         )?;
         plan = rewritten;
         let mut context = None;
