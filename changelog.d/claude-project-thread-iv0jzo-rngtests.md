@@ -1,0 +1,1 @@
+- `urdr-xml-validate`: fetch James Clark's RELAX NG test suite (`spectest.xml`, `compacttest.xml`) at a pinned commit and run `spectest.xml` in a harness that reports per section (SA-00).
