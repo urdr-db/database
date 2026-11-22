@@ -1,0 +1,1 @@
+- `urdr-xq-update`: pending update lists, their checks and applying them to in-memory trees; `urdr-xq-exec` runs XQuery Update expressions, `copy … modify … return`, `transform with`, updating functions and `invoke updating`, and returns the list from `evaluate_updating` (U-02).

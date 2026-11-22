@@ -12,3 +12,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+urdr-xdm = { path = "../urdr-xdm" }
+urdr-xml-parse = { path = "../urdr-xml-parse" }
+
+[dev-dependencies]
+proptest = "1.11.0"
+urdr-xml-serialize = { path = "../urdr-xml-serialize" }

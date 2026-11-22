@@ -20,6 +20,7 @@ use urdr_xq_plan::{
     Axis, Catch, Comparison, ContextItemDecl, ItemTest, NodeOrder, NodeTest, Op, OpKind, SeqType,
     SetOp, Span, StaticScope, TypeCase, VarName, VarSource,
 };
+use urdr_xq_update::PendingUpdates;
 use urdr_xsd_types::NoPrefixes;
 
 use crate::{DynamicContext, DynamicError, ERR_NAMESPACE, Items, Reservation, axis, item_size};
@@ -98,6 +99,9 @@ pub(crate) struct Query<'a> {
     /// For a loaded module, the values of its external variables (the
     /// `variables` option); `None` reads the host's.
     externals: Option<Rc<HashMap<VarName, Sequence>>>,
+    /// The pending update list the run's updating expressions add to
+    /// (XQuery Update), shared by every program of the run.
+    pub(crate) pending: Rc<RefCell<PendingUpdates>>,
 }
 
 /// One program of a run: what [`Query`] holds that differs between
@@ -157,6 +161,7 @@ impl<'a> Query<'a> {
             programs: Rc::clone(&self.programs),
             host_item: program.host_item,
             externals: program.externals,
+            pending: Rc::clone(&self.pending),
         }
     }
 }
@@ -297,7 +302,7 @@ impl Focus {
         }
     }
 
-    fn sized(item: Item, position: usize, size: usize) -> Self {
+    pub(crate) fn sized(item: Item, position: usize, size: usize) -> Self {
         Self {
             item,
             position,
@@ -438,7 +443,7 @@ impl<'a> Cx<'a> {
         Prefixes(&self.scope().namespaces)
     }
 
-    fn with_focus(&self, focus: Focus) -> Cx<'a> {
+    pub(crate) fn with_focus(&self, focus: Focus) -> Cx<'a> {
         Cx {
             q: Rc::clone(&self.q),
             focus: Some(focus),
@@ -447,7 +452,7 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn with_env(&self, env: Env) -> Cx<'a> {
+    pub(crate) fn with_env(&self, env: Env) -> Cx<'a> {
         Cx {
             q: Rc::clone(&self.q),
             focus: self.focus.clone(),
@@ -474,6 +479,15 @@ impl<'a> Cx<'a> {
 }
 
 pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
+    run_updating(op, ctx, Rc::default())
+}
+
+/// Like [`run`], with updating expressions adding to `pending`.
+pub(crate) fn run_updating<'a>(
+    op: &'a Op,
+    ctx: &'a DynamicContext,
+    pending: Rc<RefCell<PendingUpdates>>,
+) -> Items<'a> {
     let parts = Parts::of(op);
     let program = Program::new(&parts, ctx.context_item.clone(), None);
     let q = Query {
@@ -493,6 +507,7 @@ pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
         programs: Rc::new(RefCell::new(vec![program.clone()])),
         host_item: None,
         externals: None,
+        pending,
     };
     let cx = Cx {
         q: Rc::new(q.view(0, program)),
@@ -625,6 +640,14 @@ fn from_vec<'a>(items: Vec<Item>) -> Items<'a> {
     Box::new(items.into_iter().map(Ok))
 }
 
+/// The empty result of an updating expression, or its error.
+fn vacuous<'a>(r: R<()>) -> Items<'a> {
+    match r {
+        Ok(()) => empty(),
+        Err(e) => fail(e),
+    }
+}
+
 fn result<'a>(r: R<Vec<Item>>) -> Items<'a> {
     match r {
         Ok(v) => from_vec(v),
@@ -742,6 +765,38 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
         }
         OpKind::DynamicCall { function, args } => {
             result(crate::functions::dynamic_call(function, args, &cx, span))
+        }
+        OpKind::Insert {
+            source,
+            position,
+            target,
+        } => vacuous(crate::update::insert(source, *position, target, &cx, span)),
+        OpKind::Delete(target) => vacuous(crate::update::delete(target, &cx)),
+        OpKind::ReplaceNode {
+            target,
+            replacement,
+        } => vacuous(crate::update::replace_node(target, replacement, &cx, span)),
+        OpKind::ReplaceValue { target, value } => {
+            vacuous(crate::update::replace_value(target, value, &cx, span))
+        }
+        OpKind::Rename {
+            target,
+            name,
+            namespaces,
+        } => vacuous(crate::update::rename(target, name, namespaces, &cx, span)),
+        OpKind::CopyModify {
+            copies,
+            modify,
+            ret,
+        } => match crate::update::copy_modify(copies, modify, &cx, span) {
+            Ok(env) => eval(ret, cx.with_env(env)),
+            Err(e) => fail(e),
+        },
+        OpKind::TransformWith { base, modify } => {
+            result(crate::update::transform_with(base, modify, &cx, span))
+        }
+        OpKind::InvokeUpdating { function, args } => {
+            result(crate::update::invoke_updating(function, args, &cx, span))
         }
         OpKind::PartialApply { function, args } => {
             match crate::functions::partial(function, args, &cx, span) {

@@ -12,9 +12,10 @@ use urdr_xsd_types::{Comparison, NoPrefixes};
 
 use crate::{
     ArithOp, Axis, CATCH_VARIABLES, Catch, Clause, ContextItemDecl, CopyNamespaces,
-    DecimalFormatDecl, ErrorTest, FunctionRef, InlineFunction, ItemTest, LocalVar, LookupKey,
-    NodeName, NodeOrder, NodeTest, Occurrence, Op, OpKind, OrderSpec, Param, PlanError, SeqType,
-    SetOp, Span, StaticScope, TypeCase, UserFunction, VarName, VarSource, Window, WindowCondition,
+    DecimalFormatDecl, ErrorTest, FunctionRef, InlineFunction, InsertPosition, ItemTest, LocalVar,
+    LookupKey, NodeName, NodeOrder, NodeTest, Occurrence, Op, OpKind, OrderSpec, Param, PlanError,
+    SeqType, SetOp, Span, StaticScope, TypeCase, UserFunction, VarName, VarSource, Window,
+    WindowCondition,
 };
 
 type R<T = Op> = Result<T, PlanError>;
@@ -674,9 +675,7 @@ impl<'m> Lower<'m> {
                 prolog_span(decl),
             ));
         };
-        if annotations.iter().any(|a| a.name.local == "updating") {
-            return Err(PlanError::not_implemented("updating functions", *span));
-        }
+        let updating = is_updating(annotations);
         let scope = std::mem::take(&mut self.scope);
         let result = self.params(params, *span).and_then(|params| {
             let ret = ret.as_ref().map(|t| seq_type(t, *span)).transpose()?;
@@ -703,6 +702,7 @@ impl<'m> Lower<'m> {
                 params,
                 ret,
                 body,
+                updating,
             })
         });
         self.scope = scope;
@@ -725,6 +725,7 @@ impl<'m> Lower<'m> {
 
     fn inline_function(
         &mut self,
+        updating: bool,
         params: &[ast::Param],
         ret: Option<&ast::SequenceType>,
         body: Option<&Expr>,
@@ -741,6 +742,7 @@ impl<'m> Lower<'m> {
                 params,
                 ret,
                 body: Arc::new(self.scoped(body)),
+                updating,
             })))
         });
         self.scope.truncate(depth);
@@ -1002,8 +1004,17 @@ impl<'m> Lower<'m> {
             }
             ExprKind::NamedFunctionRef { name, arity } => self.function_ref(name, arity, e.span)?,
             ExprKind::InlineFunction {
-                params, ret, body, ..
-            } => self.inline_function(params, ret.as_deref(), body.as_deref(), e.span)?,
+                annotations,
+                params,
+                ret,
+                body,
+            } => self.inline_function(
+                is_updating(annotations),
+                params,
+                ret.as_deref(),
+                body.as_deref(),
+                e.span,
+            )?,
             ExprKind::Map(entries) => OpKind::MapConstructor(
                 entries
                     .iter()
@@ -1271,6 +1282,80 @@ impl<'m> Lower<'m> {
                 // No pragma is recognized, so the body runs as written.
                 return self.optional(body.as_deref(), e.span);
             }
+            ExprKind::Insert {
+                source,
+                position,
+                target,
+                ..
+            } => OpKind::Insert {
+                source: self.boxed(source)?,
+                position: match position {
+                    ast::InsertPosition::Into => InsertPosition::Into,
+                    ast::InsertPosition::AsFirstInto => InsertPosition::AsFirstInto,
+                    ast::InsertPosition::AsLastInto => InsertPosition::AsLastInto,
+                    ast::InsertPosition::After => InsertPosition::After,
+                    ast::InsertPosition::Before => InsertPosition::Before,
+                },
+                target: self.boxed(target)?,
+            },
+            ExprKind::Delete { target, .. } => OpKind::Delete(self.boxed(target)?),
+            ExprKind::Replace {
+                value_of: false,
+                target,
+                replacement,
+            } => OpKind::ReplaceNode {
+                target: self.boxed(target)?,
+                replacement: self.boxed(replacement)?,
+            },
+            ExprKind::Replace {
+                value_of: true,
+                target,
+                replacement,
+            } => OpKind::ReplaceValue {
+                target: self.boxed(target)?,
+                value: self.boxed(replacement)?,
+            },
+            ExprKind::Rename { target, name } => {
+                let NodeName::Computed { expr, namespaces } =
+                    self.node_name(&ast::CompName::Expr(name.clone()), true)?
+                else {
+                    return Err(PlanError::not_implemented("this new name", e.span));
+                };
+                OpKind::Rename {
+                    target: self.boxed(target)?,
+                    name: expr,
+                    namespaces,
+                }
+            }
+            ExprKind::CopyModify {
+                bindings,
+                modify,
+                ret,
+            } => {
+                let mark = self.scope.len();
+                let mut copies = Vec::new();
+                for (name, input) in bindings {
+                    let input = self.expr(input)?;
+                    copies.push((self.bind(name), input));
+                }
+                let modify = self.boxed(modify);
+                let ret = modify.and_then(|m| Ok((m, self.boxed(ret)?)));
+                self.scope.truncate(mark);
+                let (modify, ret) = ret?;
+                OpKind::CopyModify {
+                    copies,
+                    modify,
+                    ret,
+                }
+            }
+            ExprKind::TransformWith { base, modify } => OpKind::TransformWith {
+                base: self.boxed(base)?,
+                modify: Box::new(self.optional(modify.as_deref(), e.span)?),
+            },
+            ExprKind::InvokeUpdating { function, args } => OpKind::InvokeUpdating {
+                function: self.boxed(function)?,
+                args: self.exprs(args)?,
+            },
             _ => {
                 return Err(PlanError::not_implemented(
                     "this kind of expression",
@@ -2116,6 +2201,13 @@ const XS: &str = "http://www.w3.org/2001/XMLSchema";
 
 /// The namespace of the built-in functions.
 const FN: &str = "http://www.w3.org/2005/xpath-functions";
+
+/// Whether `annotations` include `%updating` (XQuery Update).
+fn is_updating(annotations: &[ast::Annotation]) -> bool {
+    annotations.iter().any(|a| {
+        a.name.local == "updating" && a.name.uri.as_deref() == Some("http://www.w3.org/2012/xquery")
+    })
+}
 
 fn prolog_span(decl: &PrologDecl) -> Span {
     match decl {

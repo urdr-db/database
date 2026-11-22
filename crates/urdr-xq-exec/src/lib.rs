@@ -17,6 +17,10 @@
 //! Nodes come from any [`urdr_xdm::TreeSource`]; the evaluator never waits
 //! for storage while it navigates (the node store loads a document before
 //! the query runs).
+//!
+//! Updating expressions (XQuery Update) change nothing while the query
+//! runs: they add primitives to a pending update list, which
+//! [`evaluate_updating`] hands to the host to check and apply.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -31,6 +35,7 @@ mod functions;
 mod load;
 mod random;
 mod resources;
+mod update;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -619,6 +624,24 @@ pub fn evaluate_atomized(
     context: &DynamicContext,
 ) -> Result<Vec<urdr_xdm::AtomicValue>, DynamicError> {
     eval::atomize_all(evaluate(plan, context), plan.span)
+}
+
+/// Runs an updating query (XQuery Update) to completion: returns its
+/// result and the pending update list its updating expressions made. The
+/// list is not applied: the host checks and applies it
+/// ([`urdr_xq_update::apply`] for in-memory trees), so a query that fails
+/// changes nothing. [`evaluate`] runs the same plan but drops the list.
+///
+/// # Errors
+/// The first dynamic error.
+pub fn evaluate_updating(
+    plan: &Op,
+    context: &DynamicContext,
+) -> Result<(Sequence, urdr_xq_update::PendingUpdates), DynamicError> {
+    let pending = std::rc::Rc::default();
+    let items = eval::run_updating(plan, context, std::rc::Rc::clone(&pending));
+    let (items, _held) = eval::collect(items, context, plan.span)?;
+    Ok((Sequence::from(items), pending.take()))
 }
 
 /// Runs a plan to completion and collects the result.

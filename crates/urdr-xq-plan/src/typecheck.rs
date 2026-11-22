@@ -652,6 +652,35 @@ impl Checker {
                 }
                 SType::unknown()
             }
+            // XQuery Update: updating expressions return `()`.
+            OpKind::Insert { .. }
+            | OpKind::Delete(_)
+            | OpKind::ReplaceNode { .. }
+            | OpKind::ReplaceValue { .. }
+            | OpKind::Rename { .. }
+            | OpKind::InvokeUpdating { .. } => {
+                for c in children(op) {
+                    self.infer(c, focus)?;
+                }
+                SType::empty()
+            }
+            OpKind::CopyModify {
+                copies,
+                modify,
+                ret,
+            } => {
+                for (var, input) in copies {
+                    let t = self.infer(input, focus)?;
+                    self.locals.insert(var.id, t);
+                }
+                self.infer(modify, focus)?;
+                self.infer(ret, focus)?
+            }
+            OpKind::TransformWith { base, modify } => {
+                let t = self.infer(base, focus)?;
+                self.infer(modify, &t.item())?;
+                t
+            }
         })
     }
 

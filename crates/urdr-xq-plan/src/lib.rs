@@ -650,6 +650,70 @@ pub enum OpKind {
         /// The namespace URI.
         uri: Box<Op>,
     },
+    /// `insert node(s) source <position> target` (XQuery Update): adds
+    /// insert primitives to the pending update list and returns `()`.
+    Insert {
+        /// The nodes to insert.
+        source: Box<Op>,
+        /// Where.
+        position: InsertPosition,
+        /// The target node.
+        target: Box<Op>,
+    },
+    /// `delete node(s) target` (XQuery Update).
+    Delete(Box<Op>),
+    /// `replace node target with replacement` (XQuery Update).
+    ReplaceNode {
+        /// The node to replace.
+        target: Box<Op>,
+        /// The replacement.
+        replacement: Box<Op>,
+    },
+    /// `replace value of node target with value` (XQuery Update).
+    ReplaceValue {
+        /// The node whose value changes.
+        target: Box<Op>,
+        /// The new value.
+        value: Box<Op>,
+    },
+    /// `rename node target as name` (XQuery Update).
+    Rename {
+        /// The node to rename.
+        target: Box<Op>,
+        /// The new name.
+        name: Box<Op>,
+        /// The statically known namespaces as `(prefix, uri)`, for a
+        /// lexical QName; an empty prefix is the default element
+        /// namespace, which only an element's new name uses.
+        namespaces: Namespaces,
+    },
+    /// `copy $v := e, … modify m return r` (XQuery Update): binds deep
+    /// copies, applies the updates `modify` makes to them, then evaluates
+    /// `ret`.
+    CopyModify {
+        /// The copied variables and what they copy.
+        copies: Vec<(LocalVar, Op)>,
+        /// The updating expression.
+        modify: Box<Op>,
+        /// The result.
+        ret: Box<Op>,
+    },
+    /// `base transform with { modify }` (XQuery Update 3.0): each item of
+    /// `base` copied and changed by `modify`, with the copy as context
+    /// item.
+    TransformWith {
+        /// The nodes to copy.
+        base: Box<Op>,
+        /// The updating expression.
+        modify: Box<Op>,
+    },
+    /// `invoke updating f(args)` (XQuery Update 3.0).
+    InvokeUpdating {
+        /// The function.
+        function: Box<Op>,
+        /// The arguments.
+        args: Vec<Op>,
+    },
 }
 
 /// The name of a constructed node.
@@ -776,6 +840,8 @@ pub struct UserFunction {
     pub ret: Option<SeqType>,
     /// The body; `None` for an external function.
     pub body: Option<Arc<Op>>,
+    /// Declared `%updating` (XQuery Update): calls produce updates.
+    pub updating: bool,
 }
 
 /// An inline function expression.
@@ -787,6 +853,23 @@ pub struct InlineFunction {
     pub ret: Option<SeqType>,
     /// The body.
     pub body: Arc<Op>,
+    /// Declared `%updating` (XQuery Update).
+    pub updating: bool,
+}
+
+/// Where an `insert` expression puts its nodes (XQuery Update).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsertPosition {
+    /// `into`
+    Into,
+    /// `as first into`
+    AsFirstInto,
+    /// `as last into`
+    AsLastInto,
+    /// `after`
+    After,
+    /// `before`
+    Before,
 }
 
 /// What a named function reference names.
