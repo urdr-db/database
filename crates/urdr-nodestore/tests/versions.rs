@@ -572,3 +572,95 @@ fn a_crash_while_a_version_is_written_leaves_one_version() {
             .map_err(|e| e.to_string())?
         });
 }
+
+/// A new version made from a tree, as an update query makes it, has no
+/// entity references, CDATA sections or markup outside the document
+/// element. Where the nodes did not change, the old markup comes back.
+#[test]
+fn markup_of_unchanged_nodes_stays() {
+    let old_xml = "<?xml version=\"1.0\"?>\n<!DOCTYPE r [<!ENTITY e \"\u{e9}\">]>\n\
+        <r a=\"x&amp;y\"><t>caf&e;</t><c><![CDATA[<b>]]></c><z></z><u>old</u></r>\n<!--end-->\n";
+    let want_xml = "<?xml version=\"1.0\"?>\n<!DOCTYPE r [<!ENTITY e \"\u{e9}\">]>\n\
+        <r a=\"x&amp;y\"><t>caf&e;</t><c><![CDATA[<b>]]></c><z></z><u>new</u><n/></r>\n<!--end-->\n";
+    // What a tree gives: plain text, no written forms, `empty` wherever
+    // an element has no content, nothing outside the document element.
+    let tree_events = vec![
+        start("r", &[("a", "x&y")], false),
+        start("t", &[], false),
+        Event::Text("caf\u{e9}".into()),
+        Event::EndElement(qname("t")),
+        start("c", &[], false),
+        Event::Text("<b>".into()),
+        Event::EndElement(qname("c")),
+        start("z", &[], true),
+        Event::EndElement(qname("z")),
+        start("u", &[], false),
+        Event::Text("new".into()),
+        Event::EndElement(qname("u")),
+        start("n", &[], true),
+        Event::EndElement(qname("n")),
+        Event::EndElement(qname("r")),
+        Event::Comment("end".into()),
+    ];
+    let sim = Sim::new(9);
+    let fs: SimFs = sim.fs();
+    let h = sim.handle();
+    h.block_on(async {
+        let db = Database::create(&fs, Path::new(DIR), ID, config())
+            .await
+            .unwrap();
+        let store = NodeStore::open(&db).await.unwrap();
+        let txn = db.begin().await.unwrap();
+        store.store_xml(&txn, 1, old_xml.as_bytes()).await.unwrap();
+        let old = store.read(txn.snapshot(), 1).await.unwrap().unwrap();
+        // r, @a, t, its text, c, its text, z, u, its text, comment.
+        let labels = stored_labels(&old);
+        assert_eq!(labels.len(), 10);
+        let l = |i: usize| Some(labels[i].clone());
+        let kept = [
+            l(0),
+            l(1),
+            l(2),
+            l(3),
+            l(4),
+            l(5),
+            l(6),
+            l(7),
+            l(8),
+            None,
+            l(9),
+        ];
+        let (_, doc) = store
+            .store_version(&txn, &old, 2, &tree_events, &kept)
+            .await
+            .unwrap();
+        assert_eq!(doc.events(), events(want_xml));
+    })
+    .unwrap();
+}
+
+fn qname(local: &str) -> urdr_xml_parse::QName {
+    urdr_xml_parse::QName {
+        prefix: None,
+        local: local.into(),
+        uri: None,
+    }
+}
+
+fn start(name: &str, attributes: &[(&str, &str)], empty: bool) -> Event {
+    Event::StartElement(urdr_xml_parse::StartElement {
+        name: qname(name),
+        attributes: attributes
+            .iter()
+            .map(|(n, v)| urdr_xml_parse::Attribute {
+                name: qname(n),
+                value: (*v).into(),
+                raw: None,
+                specified: true,
+                declared: urdr_xml_parse::AttributeType::Cdata,
+            })
+            .collect(),
+        namespaces: Vec::new(),
+        empty,
+    })
+}

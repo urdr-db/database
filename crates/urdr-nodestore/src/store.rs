@@ -37,6 +37,7 @@ use crate::error::{NodeStoreError, Result, corrupt};
 use crate::names::{Name, Names};
 use crate::ordpath::{self, AFTER_ALL, OrdPath};
 use crate::record::{Body, Decoded, Reader, Record, encode};
+use crate::version::keep_markup;
 
 /// The size a chunk is cut at, in bytes.
 pub const CHUNK_TARGET: usize = 16 * 1024;
@@ -290,6 +291,11 @@ impl<F: Fs + Clone> NodeStore<F> {
     /// left in place; deleting it in the same transaction makes the swap
     /// all or nothing.
     ///
+    /// Unchanged kept nodes keep the markup they had in `old` (entity
+    /// references, CDATA sections, written attribute values, tag forms),
+    /// and so does the document outside its element when `events` have
+    /// nothing there: see `docs/storage/nodestore.md`.
+    ///
     /// A kept label that is not a node of `old`, belongs to a node of
     /// another kind, or is not where its new parent and siblings allow
     /// fails with [`NodeStoreError::BadEvents`](crate::NodeStoreError).
@@ -323,6 +329,7 @@ impl<F: Fs + Clone> NodeStore<F> {
                 )));
             }
         }
+        keep_markup(&mut records, old);
         self.delete(txn, doc).await?;
         self.write_records(txn, doc, records, ids).await
     }
