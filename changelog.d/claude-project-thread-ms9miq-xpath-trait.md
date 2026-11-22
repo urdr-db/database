@@ -1,0 +1,1 @@
+- `urdr-xml-validate`: add the `xpath::XPathCompiler` trait that validators use to run XPath in schemas, for XSD assertions and Schematron (SA-09).
