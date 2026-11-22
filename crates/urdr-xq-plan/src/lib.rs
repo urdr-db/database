@@ -697,6 +697,8 @@ pub enum OpKind {
         modify: Box<Op>,
         /// The result.
         ret: Box<Op>,
+        /// The prolog's `copy-namespaces` mode, which the copies follow.
+        copy: CopyNamespaces,
     },
     /// `base transform with { modify }` (XQuery Update 3.0): each item of
     /// `base` copied and changed by `modify`, with the copy as context
@@ -706,6 +708,17 @@ pub enum OpKind {
         base: Box<Op>,
         /// The updating expression.
         modify: Box<Op>,
+        /// The prolog's `copy-namespaces` mode, which the copies follow.
+        copy: CopyNamespaces,
+    },
+    /// `fn:put(node, uri)` (XQuery Update): records that `node` is to be
+    /// stored under `uri` once the updates are applied. The parameters
+    /// argument of the 3.0 form is not used.
+    Put {
+        /// The node to store.
+        node: Box<Op>,
+        /// Where.
+        uri: Box<Op>,
     },
     /// `invoke updating f(args)` (XQuery Update 3.0).
     InvokeUpdating {

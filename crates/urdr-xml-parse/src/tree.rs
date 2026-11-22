@@ -420,6 +420,16 @@ impl TreeBuilder {
         self.leaf_attribute(a)
     }
 
+    /// The key that the innermost open document or element node has in
+    /// the finished tree, or `None` if no node is open.
+    #[must_use]
+    pub fn open_key(&self) -> Option<NodeKey> {
+        self.open
+            .last()
+            .filter(|i| **i != NONE)
+            .map(|i| NodeKey(u64::from(*i)))
+    }
+
     /// Gives the element just opened another name, before its children:
     /// namespace fixup may have to choose another prefix for it.
     ///
