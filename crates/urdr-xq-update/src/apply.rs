@@ -12,6 +12,9 @@ use crate::pul::{NodeEdits, PendingUpdates, TreeEdits};
 /// A namespace binding, `(prefix, uri)`.
 type Binding = (Arc<str>, Arc<str>);
 
+/// Old and new keys of elements followed through a rebuild.
+type Moved = Vec<(NodeKey, NodeKey)>;
+
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// The outcome of [`apply`]: the next version of every changed tree.
@@ -20,6 +23,9 @@ pub struct Applied {
     /// `(old root, new root)` for each changed tree, in the order the list
     /// first touched them.
     pub trees: Vec<(NodeHandle, NodeHandle)>,
+    /// `(old node, new node)` for the nodes `fn:put` stores that are not
+    /// roots, in changed trees, where the node survived.
+    pub stored: Vec<(NodeHandle, NodeHandle)>,
 }
 
 impl Applied {
@@ -27,6 +33,15 @@ impl Applied {
     #[must_use]
     pub fn new_root(&self, old: &NodeHandle) -> Option<&NodeHandle> {
         self.trees.iter().find(|(o, _)| o == old).map(|(_, n)| n)
+    }
+
+    /// The new version of a node that `fn:put` stores: the node as the
+    /// updates left it, or `None` if its tree did not change. A node the
+    /// updates removed has no new version either.
+    #[must_use]
+    pub fn new_node(&self, old: &NodeHandle) -> Option<&NodeHandle> {
+        self.new_root(old)
+            .or_else(|| self.stored.iter().find(|(o, _)| o == old).map(|(_, n)| n))
     }
 }
 
@@ -39,10 +54,22 @@ impl Applied {
 pub fn apply(pul: &PendingUpdates) -> Result<Applied, UpdateError> {
     pul.check()?;
     let mut out = Applied::default();
+    let stored: Vec<&NodeHandle> = pul.puts().map(|(n, _)| n).collect();
     for edits in pul.edits() {
-        let tree = rebuild(&edits)?;
-        let root = tree.root_handle();
-        out.trees.push((edits.root, root));
+        let wanted: HashSet<NodeKey> = stored
+            .iter()
+            .filter(|n| n.root() == edits.root && **n != &edits.root)
+            .map(|n| n.key())
+            .collect();
+        let (tree, moved) = rebuild_keeping(&edits, &wanted)?;
+        let new_tree: Arc<dyn TreeSource> = tree.clone();
+        for (old, new) in moved {
+            out.stored.push((
+                NodeHandle::new(Arc::clone(edits.root.tree()), old),
+                NodeHandle::new(Arc::clone(&new_tree), new),
+            ));
+        }
+        out.trees.push((edits.root, tree.root_handle()));
     }
     Ok(out)
 }
@@ -53,6 +80,15 @@ pub fn apply(pul: &PendingUpdates) -> Result<Applied, UpdateError> {
 /// `XUDY0021` for two attributes of one name on an element, or `XUDY0021`
 /// if the tree grows past the in-memory limit.
 pub fn rebuild(edits: &TreeEdits) -> Result<Arc<Tree>, UpdateError> {
+    rebuild_keeping(edits, &HashSet::new()).map(|(t, _)| t)
+}
+
+/// [`rebuild`], also giving the new keys of the `wanted` elements that
+/// survive, as `(old key, new key)`.
+fn rebuild_keeping(
+    edits: &TreeEdits,
+    wanted: &HashSet<NodeKey>,
+) -> Result<(Arc<Tree>, Moved), UpdateError> {
     let src: &dyn TreeSource = &**edits.root.tree();
     let root = edits.root.key();
     let builder = match src.document_uri(root) {
@@ -64,9 +100,25 @@ pub fn rebuild(edits: &TreeEdits) -> Result<Arc<Tree>, UpdateError> {
         edits: &edits.nodes,
         b: builder,
         scopes: vec![Scope::default()],
+        wanted,
+        moved: Vec::new(),
     };
+    // An element the updates detach (by deleting or replacing it, or an
+    // ancestor) still exists, so its attributes are checked too.
+    let mut elements: Vec<NodeKey> = Vec::new();
+    for (k, e) in r.edits {
+        match src.kind(*k) {
+            NodeKind::Element if !e.attributes.is_empty() => elements.push(*k),
+            NodeKind::Attribute => elements.extend(src.parent(*k)),
+            _ => {}
+        }
+    }
+    for k in elements {
+        r.final_attributes(k)?;
+    }
     r.root(root)?;
-    r.b.finish().map_err(xml)
+    let moved = std::mem::take(&mut r.moved);
+    Ok((r.b.finish().map_err(xml)?, moved))
 }
 
 fn xml(e: XmlError) -> UpdateError {
@@ -136,6 +188,9 @@ struct Rebuild<'a> {
     edits: &'a HashMap<NodeKey, NodeEdits>,
     b: TreeBuilder,
     scopes: Vec<Scope>,
+    /// Elements whose new key is wanted, and the keys found.
+    wanted: &'a HashSet<NodeKey>,
+    moved: Moved,
 }
 
 impl Rebuild<'_> {
@@ -253,12 +308,11 @@ impl Rebuild<'_> {
         self.copies(&e.last)
     }
 
-    fn element(&mut self, key: NodeKey) -> Result<(), UpdateError> {
+    /// The attributes an element ends up with, as `(name, value, is ID)`:
+    /// `XUDY0021` if two have one name.
+    fn final_attributes(&self, key: NodeKey) -> Result<Vec<(QName, String, bool)>, UpdateError> {
         let src = self.src;
         let e = self.edits(key).cloned().unwrap_or_default();
-        let name = self.name(key).unwrap_or_else(|| QName::local("_"));
-        // The attributes the element ends up with, and the bindings their
-        // names and the element's need.
         let mut attributes: Vec<(QName, String, bool)> = Vec::new();
         let mut attr = src.first_attribute(key);
         while let Some(a) = attr {
@@ -296,6 +350,16 @@ impl Rebuild<'_> {
                 ));
             }
         }
+        Ok(attributes)
+    }
+
+    fn element(&mut self, key: NodeKey) -> Result<(), UpdateError> {
+        let src = self.src;
+        let e = self.edits(key).cloned().unwrap_or_default();
+        let name = self.name(key).unwrap_or_else(|| QName::local("_"));
+        // The attributes the element ends up with, and the bindings their
+        // names and the element's need.
+        let attributes = self.final_attributes(key)?;
         let mut wanted = Scope::of(src.in_scope_namespaces(key));
         if e.rename.is_some() {
             if let Some(old) = src.name(key) {
@@ -317,6 +381,11 @@ impl Rebuild<'_> {
         }
         let (decls, scope) = wanted.declarations(self.parent_scope());
         self.b.start_element(name, decls).map_err(xml)?;
+        if self.wanted.contains(&key)
+            && let Some(new) = self.b.open_key()
+        {
+            self.moved.push((key, new));
+        }
         for (n, v, id) in attributes {
             let declared = if id {
                 AttributeType::Id

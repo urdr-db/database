@@ -373,3 +373,40 @@ fn several_trees_and_document_uri() {
     assert_eq!(show(applied.new_root(&two).unwrap()), "");
     let _ = Arc::strong_count(two.tree());
 }
+
+#[test]
+fn detached_elements_are_checked_and_stored_nodes_followed() {
+    // The element is deleted, but it still exists with two attributes of
+    // one name.
+    let d = doc("<r><a/></r>");
+    let a = find(&d, "a");
+    assert_eq!(
+        code(list([
+            Primitive::InsertAttributes {
+                target: a.clone(),
+                attributes: vec![attr("x", "1")],
+            },
+            Primitive::InsertAttributes {
+                target: a.clone(),
+                attributes: vec![attr("x", "2")],
+            },
+            Primitive::Delete { target: a.clone() },
+        ])),
+        "XUDY0021"
+    );
+    // A node that fn:put stores is followed into the new tree.
+    let applied = apply(&list([
+        Primitive::Put {
+            node: a.clone(),
+            uri: "urn:a".into(),
+        },
+        Primitive::Insert {
+            target: a.clone(),
+            place: InsertPlace::Into,
+            content: vec![fragment("<b/>")],
+        },
+    ]))
+    .unwrap();
+    assert_eq!(show(applied.new_node(&a).unwrap()), "<a><b/></a>");
+    assert_eq!(show(applied.new_node(&d).unwrap()), "<r><a><b/></a></r>");
+}
