@@ -1,4 +1,4 @@
-//! ORDPATH node labels (P1-11).
+//! ORDPATH node labels (P1-11, U-03).
 //!
 //! A label names one node for the node's whole life (invariant 6). It is the
 //! path of ordinals from the document node down to the node: the document
@@ -6,6 +6,20 @@
 //! children `1.1`, `1.3`, and so on. Ordinals given at load time are odd;
 //! the even numbers between them are kept free for *careting*, which lets a
 //! later insert land between two siblings without renaming either.
+//!
+//! # Carets
+//!
+//! A label is a list of *steps*, one per level: each step is zero or more
+//! even ordinals (carets) followed by one odd ordinal. A load-time step is a
+//! single odd ordinal. A node inserted between siblings `1` and `3` gets a
+//! step such as `2.7`: the caret `2` sorts between the neighbours, and
+//! the odd ordinal after it closes the step, so `2.7` is one level, not
+//! two. The parent of `5.2.7` is `5`, and its depth is 2.
+//!
+//! [`OrdPath::between`] makes such steps. The odd ordinal that closes an
+//! inserted step is `2 * stamp + 1`, where the stamp names the document
+//! version that made it, so a later version never makes a label that an
+//! earlier version used, even for a node deleted since (U-03).
 //!
 //! An element's attributes take the first ordinals of its child list, before
 //! its children, so attributes come before children in document order as
@@ -164,17 +178,117 @@ pub(crate) fn check(bytes: &[u8]) -> Result<(), OrdPathError> {
     Ok(())
 }
 
+/// The start of each step of the checked label `bytes`, in order. A step
+/// ends after an odd ordinal; trailing even ordinals, which no node label
+/// has, count as one more, unfinished step. An ordinal is odd exactly when
+/// the last byte of its code is: every code range starts at an even value
+/// and the following bytes are big-endian.
+fn steps(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let start = at;
+        while let Ok(len) = ordinal_len(&bytes[at..]) {
+            at += len;
+            if bytes[at - 1] & 1 == 1 {
+                return Some(start);
+            }
+        }
+        (at > start).then_some(start)
+    })
+}
+
 /// The length of the parent's part of the label `bytes`, or `None` for
 /// the document node's: see [`OrdPath::parent_len`]. `bytes` must be a
 /// checked label.
 pub(crate) fn parent_len(bytes: &[u8]) -> Option<usize> {
-    let mut at = 0;
-    let mut last = None;
-    while let Ok(len) = ordinal_len(&bytes[at..]) {
-        last = Some(at);
-        at += len;
+    steps(bytes).last()
+}
+
+/// Whether the checked label `bytes` ends at the end of a step: the
+/// document node's label, or one whose last ordinal is odd.
+fn whole(bytes: &[u8]) -> bool {
+    bytes.last().is_none_or(|b| b & 1 == 1)
+}
+
+/// The carets of a new step between the steps `left` and `right` of two
+/// siblings (`None` for no sibling on that side), as ordinal lists. Any
+/// odd ordinal after the carets gives a step strictly between the two,
+/// sorting after everything under `left` and before everything under
+/// `right`: the carets differ from each neighbour within both their
+/// lengths, in the right direction. `None` when the ordinals run out of
+/// room, which needs ordinals near the ends of `i64`.
+fn carets(left: Option<&[i64]>, right: Option<&[i64]>) -> Option<Vec<i64>> {
+    fn tail(s: Option<&[i64]>) -> Option<&[i64]> {
+        s.map(|s| &s[1..])
     }
-    last
+    let even_after = |a: i64| a.checked_add(if a & 1 == 0 { 2 } else { 1 });
+    let even_before = |b: i64| b.checked_sub(if b & 1 == 0 { 2 } else { 1 });
+    let mut out = Vec::new();
+    let (mut left, mut right) = (left, right);
+    loop {
+        let a = left.and_then(|l| l.first().copied());
+        let b = right.and_then(|r| r.first().copied());
+        match (a, b) {
+            (None, None) => {
+                out.push(2);
+                return Some(out);
+            }
+            (Some(a), None) => match even_after(a) {
+                Some(e) => {
+                    out.push(e);
+                    return Some(out);
+                }
+                // `a` is i64::MAX - 1 (even) or i64::MAX (odd, no room).
+                None if a & 1 == 0 => {
+                    out.push(a);
+                    left = tail(left);
+                }
+                None => return None,
+            },
+            (None, Some(b)) => match even_before(b) {
+                Some(e) => {
+                    out.push(e);
+                    return Some(out);
+                }
+                // `b` is i64::MIN, which is even.
+                None => {
+                    out.push(b);
+                    right = tail(right);
+                }
+            },
+            (Some(a), Some(b)) => {
+                if let Some(e) = even_after(a).filter(|&e| e < b) {
+                    out.push(e);
+                    return Some(out);
+                }
+                if a == b {
+                    // A shared caret: both go on below it.
+                    out.push(a);
+                    left = tail(left);
+                    right = tail(right);
+                } else if a > b {
+                    return None;
+                } else if a & 1 == 0 {
+                    // b = a + 1 closes the right step: go on after
+                    // the left one, under the caret `a`.
+                    out.push(a);
+                    left = tail(left);
+                    right = None;
+                } else {
+                    // b = a + 1 is a caret of the right step: go on before
+                    // the rest of it.
+                    out.push(b);
+                    left = None;
+                    right = tail(right);
+                }
+            }
+        }
+        // A caret was taken from a side whose step had ended: the sides
+        // were not two steps in order.
+        if left.is_some_and(<[i64]>::is_empty) || right.is_some_and(<[i64]>::is_empty) {
+            return None;
+        }
+    }
 }
 
 /// A node label: the ordinals from the document node down to the node,
@@ -310,19 +424,15 @@ impl OrdPath {
         out
     }
 
-    /// The number of ordinals: 0 for the document node.
+    /// The number of steps, which is the node's depth: 0 for the document
+    /// node, 1 for its children.
     #[must_use]
     pub fn depth(&self) -> usize {
-        let mut at = 0;
-        let mut n = 0;
-        while let Ok(len) = ordinal_len(&self.0[at..]) {
-            at += len;
-            n += 1;
-        }
-        n
+        steps(&self.0).count()
     }
 
-    /// The label of the child with ordinal `ordinal`.
+    /// The label with `ordinal` appended: the child with that ordinal when
+    /// it is odd, a caret otherwise.
     #[must_use]
     pub fn child(&self, ordinal: i64) -> Self {
         let mut out = self.0.to_vec();
@@ -344,18 +454,76 @@ impl OrdPath {
         parent_len(&self.0)
     }
 
-    /// Whether `self` is a proper ancestor of `other`.
+    /// Whether `self` is a proper ancestor of `other`. For node labels,
+    /// which end at the end of a step, that is a byte prefix.
     #[must_use]
     pub fn is_ancestor_of(&self, other: &Self) -> bool {
-        other.0.len() > self.0.len() && other.0.starts_with(&self.0[..])
+        other.0.len() > self.0.len() && other.0.starts_with(&self.0[..]) && whole(&self.0)
     }
 
     /// Whether `self` is the parent of `other`.
     #[must_use]
     pub fn is_parent_of(&self, other: &Self) -> bool {
-        self.is_ancestor_of(other)
-            && ordinal_len(&other.0[self.0.len()..])
-                .is_ok_and(|l| self.0.len() + l == other.0.len())
+        self.is_ancestor_of(other) && other.parent_len() == Some(self.0.len())
+    }
+
+    /// Labels for `count` new children of `self`, in order, between the
+    /// children `left` and `right` (`None` for no child on that side): each
+    /// sorts after `left` and everything under it, and before `right`.
+    /// Each label's last step is carets closed by the odd ordinal
+    /// `2 * stamp + 1`, so labels made with different stamps never meet.
+    ///
+    /// `None` when `left` or `right` is not a child of `self`, `left` is
+    /// not before `right`, or the ordinals run out of room.
+    #[must_use]
+    pub fn between(
+        &self,
+        left: Option<&Self>,
+        right: Option<&Self>,
+        stamp: u64,
+        count: usize,
+    ) -> Option<Vec<Self>> {
+        let local = |l: Option<&Self>| -> Option<Option<Vec<i64>>> {
+            match l {
+                None => Some(None),
+                Some(l) if self.is_parent_of(l) => {
+                    let mut ords = Vec::new();
+                    let mut at = self.0.len();
+                    while let Ok((v, len)) = decode_ordinal(&l.0[at..]) {
+                        ords.push(v);
+                        at += len;
+                    }
+                    Some(Some(ords))
+                }
+                Some(_) => None,
+            }
+        };
+        let (left, right) = (local(left)?, local(right)?);
+        if let (Some(l), Some(r)) = (&left, &right)
+            && l >= r
+        {
+            return None;
+        }
+        let last = i64::try_from(stamp).ok()?.checked_mul(2)?.checked_add(1)?;
+        let carets = carets(left.as_deref(), right.as_deref())?;
+        let mut prefix = self.0.to_vec();
+        for c in carets {
+            encode_ordinal(c, &mut prefix);
+        }
+        if count == 1 {
+            encode_ordinal(last, &mut prefix);
+            return Some(vec![Self(Bytes::new(&prefix))]);
+        }
+        // Several new siblings share the carets and take one more caret
+        // each, 2, 4, 6, ..., so they stay in order.
+        (1..=count)
+            .map(|i| {
+                let mut out = prefix.clone();
+                encode_ordinal(i64::try_from(i).ok()?.checked_mul(2)?, &mut out);
+                encode_ordinal(last, &mut out);
+                Some(Self(Bytes::new(&out)))
+            })
+            .collect()
     }
 
     /// Compares in document order (the same as [`Ord`]).
@@ -418,7 +586,7 @@ mod tests {
             BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(l)
         };
         assert_eq!(hash(&again), hash(&long));
-        let big = OrdPath::from_ordinals(&[1_000_000_000; 5]);
+        let big = OrdPath::from_ordinals(&[1_000_000_001; 5]);
         assert_eq!(big.child(3).parent(), Some(big.clone()));
     }
 
@@ -511,11 +679,102 @@ mod tests {
             if let Ok(l) = OrdPath::from_bytes(&bytes) {
                 let ords = l.ordinals();
                 prop_assert_eq!(&OrdPath::from_ordinals(&ords), &l);
-                prop_assert_eq!(l.depth(), ords.len());
-                let parent = ords.split_last().map(|(_, p)| OrdPath::from_ordinals(p));
+                let steps = steps_of(&ords);
+                prop_assert_eq!(l.depth(), steps.len());
+                let parent = steps
+                    .split_last()
+                    .map(|(_, p)| OrdPath::from_ordinals(&p.concat()));
                 prop_assert_eq!(l.parent(), parent.clone());
                 prop_assert_eq!(parent.is_some_and(|p| p.is_parent_of(&l)), !ords.is_empty());
             }
         }
+
+        #[test]
+        fn inserted_labels_stay_in_order(
+            start in 0usize..4,
+            inserts in proptest::collection::vec((any::<usize>(), 1usize..4), 0..40),
+        ) {
+            let parent = OrdPath::from_ordinals(&[3]);
+            let mut kids: Vec<OrdPath> = (0..start).map(|i| parent.child(2 * i as i64 + 1)).collect();
+            let mut seen: std::collections::HashSet<OrdPath> = kids.iter().cloned().collect();
+            // Each insert is a new version, with a stamp of its own.
+            for (stamp, (at, count)) in inserts.into_iter().enumerate() {
+                let stamp = stamp as u64 * 37;
+                let at = at % (kids.len() + 1);
+                let left = at.checked_sub(1).map(|i| &kids[i]);
+                let new = parent.between(left, kids.get(at), stamp, count).unwrap();
+                prop_assert_eq!(new.len(), count);
+                for n in &new {
+                    prop_assert!(parent.is_parent_of(n), "{} under {}", n, parent);
+                    prop_assert_eq!(n.depth(), 2);
+                    prop_assert_eq!(n.ordinals().last().copied(), Some(2 * stamp as i64 + 1));
+                    // A grandchild of the new node stays below the next sibling.
+                    let deep = n.child(1).child(1);
+                    if let Some(r) = kids.get(at) {
+                        prop_assert!(&deep < r);
+                    }
+                    if let Some(l) = left {
+                        prop_assert!(n > &l.child(1).child(1));
+                    }
+                }
+                kids.splice(at..at, new);
+                for w in kids.windows(2) {
+                    prop_assert!(w[0] < w[1], "{} !< {}", w[0], w[1]);
+                }
+                // Labels with distinct stamps never meet; within one batch
+                // they differ. Deleted labels are kept in `seen`.
+                for n in &kids[at..at + count] {
+                    prop_assert!(seen.insert(n.clone()), "{} reused", n);
+                }
+                if kids.len() > 6 {
+                    kids.remove(at % kids.len());
+                }
+            }
+        }
+    }
+
+    /// The steps of an ordinal list: each up to and including an odd one,
+    /// plus any trailing even ordinals as a last step.
+    fn steps_of(ords: &[i64]) -> Vec<Vec<i64>> {
+        let mut out = Vec::new();
+        let mut cur = Vec::new();
+        for &o in ords {
+            cur.push(o);
+            if o & 1 == 1 {
+                out.push(std::mem::take(&mut cur));
+            }
+        }
+        if !cur.is_empty() {
+            out.push(cur);
+        }
+        out
+    }
+
+    #[test]
+    fn carets_make_one_step() {
+        let p = OrdPath::from_ordinals(&[5]);
+        let (a, b) = (p.child(1), p.child(3));
+        let n = p.between(Some(&a), Some(&b), 3, 1).unwrap().remove(0);
+        assert_eq!(n.to_string(), "5.2.7");
+        assert_eq!(n.parent(), Some(p.clone()));
+        assert_eq!(n.depth(), 2);
+        assert!(p.is_parent_of(&n) && a < n && n < b);
+        // Before the first child, after the last, and into no children.
+        let first = p.between(None, Some(&a), 3, 1).unwrap().remove(0);
+        assert_eq!(first.to_string(), "5.0.7");
+        let last = p.between(Some(&b), None, 3, 1).unwrap().remove(0);
+        assert_eq!(last.to_string(), "5.4.7");
+        let only = p.between(None, None, 0, 2).unwrap();
+        assert_eq!(only[0].to_string(), "5.2.2.1");
+        assert_eq!(only[1].to_string(), "5.2.4.1");
+        // Between a node and a careted neighbour right after it.
+        let squeezed = p.between(Some(&a), Some(&n), 4, 1).unwrap().remove(0);
+        assert!(a < squeezed && squeezed < n && p.is_parent_of(&squeezed));
+        // A caret alone is not a node label: it has no children.
+        assert!(!p.child(2).is_parent_of(&p.child(2).child(7)));
+        // Wrong order or a non-child neighbour.
+        assert_eq!(p.between(Some(&b), Some(&a), 1, 1), None);
+        assert_eq!(p.between(Some(&n.child(1)), None, 1, 1), None);
+        assert_eq!(p.between(None, None, u64::MAX, 1), None);
     }
 }

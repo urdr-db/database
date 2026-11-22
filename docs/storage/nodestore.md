@@ -1,4 +1,4 @@
-# Node store (`urdr-nodestore`, P1-11 and P1-12)
+# Node store (`urdr-nodestore`, P1-11, P1-12 and U-03)
 
 ## ORDPATH labels (P1-11)
 
@@ -15,6 +15,24 @@ ORDPATH paper). -64 to 63 take one byte; larger values take a tag byte
 saying how many bytes follow. So comparing two labels byte by byte gives
 document order, and a parent's label is a prefix of its children's. The
 table is in `crates/urdr-nodestore/src/ordpath.rs`.
+
+### Carets and stamps (U-03)
+
+A label is a list of *steps*, one per level. A step is zero or more even
+ordinals (carets) closed by one odd ordinal; a load-time step is a single
+odd ordinal. A node inserted between siblings `1.1` and `1.3` gets the step
+`2.7`, so its label is `1.2.7`: the caret `2` sorts between the
+neighbours, and the odd `7` closes the step, so the node is one level below
+`1`, not two. Its parent is `1`, its depth 2, and its own children are
+`1.2.7.1`, `1.2.7.3`, and so on. Repeated inserts at the same place go
+deeper in carets (`1.2.2.9`, ...) without renaming anyone.
+
+The odd ordinal that closes an inserted step is `2 * stamp + 1`, where the
+stamp is the ID of the document version that made it. So no version ever
+makes a label an earlier version used, even for a node deleted since: two
+inserted steps with the same carets differ in their stamp, and an inserted
+step always has a caret, which a load-time step never has (Martin's choice
+over keeping a list of deleted labels, or allowing reuse).
 
 ## Documents as chunks (P1-12, decision 25)
 
@@ -119,10 +137,40 @@ table read after the build's snapshot was taken has every name the
 documents it reads use. A document using a name the table lacks fails to
 decode with a corruption error rather than getting a wrong name.
 
+## New versions of a document (U-03)
+
+`NodeStore::store_version(txn, old, doc, events, kept)` stores an edited
+document as a new version under the new ID `doc`, which must be greater
+than `old`'s (catalog IDs only grow, decision `conditional-store`). `kept`
+gives, for each node of the new document in document order (an element,
+then its attributes, then its content; the document node not counted), the
+label the node had in `old`, or `None` for a new node. Kept nodes keep
+their labels; new nodes get careted labels between their kept neighbours,
+stamped with `doc`; the children of a new node get fresh odd ordinals, as
+at load time.
+
+A kept label must be a node of `old` of the same kind, a child of its new
+parent's label and after its kept siblings, and a new node cannot hold a
+kept one; otherwise the store fails with `BadEvents` and writes nothing.
+The whole document is written again (decision U-D2); the caller deletes
+`old` in the same transaction, so readers see either version, never a mix.
+
+The events of an edited document usually come from a tree, which knows
+nothing of entity references, CDATA sections, how attributes were written,
+`<a></a>` against `<a/>`, or the XML declaration, document type and
+whitespace outside the document element. Where a kept node did not change,
+the new version keeps that markup from the old one (invariant 21): a text
+node with the same characters keeps its segments, an attribute with the
+same value its written form, an element with the same declarations their
+order, and an element that had and has no content its tag form. When the
+new events have nothing outside the document element, the old top-level
+markup comes back: what came before the first node stays first, the rest
+stays in front of the node it preceded, or at the end.
+
 ## Not yet (when P1-12 widens)
 
-- Careting for inserts between siblings, and edits that rewrite, split and
-  merge chunks.
+- Edits that rewrite, split and merge single chunks instead of the whole
+  document.
 - The XML conformance suite round trip, the comparison with P1-01's
   in-memory tree, the concurrent simulation suite, and the 1 GB bulk-load
   benchmark.

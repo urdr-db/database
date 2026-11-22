@@ -187,3 +187,109 @@ pub(crate) fn build(events: &[Event], ids: &HashMap<Name, u32>) -> Result<Vec<Re
     }
     Ok(out)
 }
+
+/// Gives the records of a new version of a document their labels (U-03).
+/// `records` come from [`build`], whose fresh labels only give the tree's
+/// shape here. `kept` has one entry per node after the document node, in
+/// document order: the label the node keeps from the old version, or
+/// `None` for a new node.
+///
+/// A kept node must be a child of its parent's label, after its kept
+/// siblings; a new node's children are new as well. New nodes take
+/// [`OrdPath::between`] labels stamped with `stamp` among kept siblings,
+/// and fresh odd ordinals under a new parent, as at load time.
+pub(crate) fn relabel(records: &mut [Record], kept: &[Option<OrdPath>], stamp: u64) -> Result<()> {
+    // Record index of each node, its parent node and its children, read
+    // from the fresh labels.
+    let mut recs: Vec<usize> = Vec::new();
+    let mut children: Vec<Vec<usize>> = Vec::new();
+    let mut stack: Vec<(usize, &OrdPath)> = Vec::new();
+    for (i, r) in records.iter().enumerate() {
+        let Some(l) = &r.label else { continue };
+        let n = recs.len();
+        recs.push(i);
+        children.push(Vec::new());
+        while stack.last().is_some_and(|(_, p)| !p.is_parent_of(l)) {
+            stack.pop();
+        }
+        if let Some(&(p, _)) = stack.last() {
+            children[p].push(n);
+        } else if n > 0 {
+            return Err(bad("a node outside the document"));
+        }
+        stack.push((n, l));
+    }
+    if recs.len() != kept.len() + 1 {
+        return Err(bad(&format!(
+            "{} kept labels for {} nodes",
+            kept.len(),
+            recs.len().saturating_sub(1)
+        )));
+    }
+    let keeps = |n: usize| {
+        if n == 0 {
+            Some(OrdPath::root())
+        } else {
+            kept[n - 1].clone()
+        }
+    };
+    let mut labels: Vec<Option<OrdPath>> = vec![None; recs.len()];
+    labels[0] = Some(OrdPath::root());
+    let no_room = || bad("no room for a new label");
+    for n in 0..recs.len() {
+        let Some(parent) = labels[n].clone() else {
+            return Err(bad("a node without a label"));
+        };
+        if keeps(n).is_none() {
+            let mut ord = 1i64;
+            for &c in &children[n] {
+                if kept[c - 1].is_some() {
+                    return Err(bad("a kept node inside a new one"));
+                }
+                labels[c] = Some(parent.child(ord));
+                ord = ord.checked_add(2).ok_or_else(no_room)?;
+            }
+            continue;
+        }
+        let mut left: Option<OrdPath> = None;
+        let mut run: Vec<usize> = Vec::new();
+        let place = |run: &mut Vec<usize>,
+                     left: Option<&OrdPath>,
+                     right: Option<&OrdPath>,
+                     labels: &mut [Option<OrdPath>]|
+         -> Result<()> {
+            if run.is_empty() {
+                return Ok(());
+            }
+            let new = parent
+                .between(left, right, stamp, run.len())
+                .ok_or_else(no_room)?;
+            for (&c, l) in run.iter().zip(new) {
+                labels[c] = Some(l);
+            }
+            run.clear();
+            Ok(())
+        };
+        for &c in &children[n] {
+            match &kept[c - 1] {
+                None => run.push(c),
+                Some(k) => {
+                    if !parent.is_parent_of(k) {
+                        return Err(bad(&format!("kept label {k} is not a child of {parent}")));
+                    }
+                    if left.as_ref().is_some_and(|l| l >= k) {
+                        return Err(bad(&format!("kept label {k} is out of order")));
+                    }
+                    place(&mut run, left.as_ref(), Some(k), &mut labels)?;
+                    labels[c] = Some(k.clone());
+                    left = Some(k.clone());
+                }
+            }
+        }
+        place(&mut run, left.as_ref(), None, &mut labels)?;
+    }
+    for (n, l) in labels.into_iter().enumerate() {
+        records[recs[n]].label = l;
+    }
+    Ok(())
+}
