@@ -8,10 +8,10 @@ Every change already runs in a `urdr-txn` transaction (P1-10): snapshot isolatio
 
 | ID | Question | Status |
 | --- | --- | --- |
-| U-D1 | How clients group several changes into one transaction | Open (proposed: explicit begin, commit and rollback across requests, with an idle timeout) |
-| U-D2 | How an update is written to a stored document | Open (proposed: rewrite the document as a new version that keeps every untouched node's label; rewrite only touched chunks later, if a benchmark needs it) |
-| U-D3 | Whether one transaction may span several databases | Open (proposed: one database per transaction) |
-| U-D4 | Whether update queries may create, delete and rename whole documents | Open (proposed: `fn:put` plus `urdr:delete-document` and `urdr:rename-document`) |
+| U-D1 | How clients group several changes into one transaction | Decided by Martin (22 Nov 2026): explicit begin, steps and commit or rollback across requests, like SQL, with an idle timeout that rolls back a transaction nobody uses. Chosen over one request carrying every step (no reading and deciding mid-transaction) and over update queries only (no way to combine saving files with edits) |
+| U-D2 | How an update is written to a stored document | Decided by Martin (22 Nov 2026): rewrite the document as a new version that keeps every untouched node's label; rewrite only touched chunks later, if a benchmark shows large documents need it. Chosen over touched chunks now (much more new storage code, riskier review) and over whole documents for ever |
+| U-D3 | Whether one transaction may span several databases | Decided by Martin (22 Nov 2026): one database per transaction; touching another fails with an error. Spanning databases would need two-phase commit across their separate logs (decision 38) |
+| U-D4 | Whether update queries may create, delete and rename whole documents | Decided by Martin (22 Nov 2026): `fn:put` plus the updating functions `urdr:delete-document` and `urdr:rename-document`, so one query can reorganise files all or nothing. Chosen over `fn:put` alone and over editing existing documents only |
 
 Settled earlier and binding here: snapshot isolation by default (decision 7, invariant 8); readers never block writers (invariant 10); indexes change in the same transaction as the data (invariant 9); Update is an optional feature named in the handshake (invariant 12); every stored document has a version token that changes on every write (decision `conditional-store`).
 
