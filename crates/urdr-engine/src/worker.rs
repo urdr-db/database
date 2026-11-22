@@ -281,6 +281,15 @@ fn remove_copy(dir: &Path) -> Result<(), EngineError> {
     }
 }
 
+/// Most pages the copy that a compaction writes keeps in memory: as many
+/// as a backup's copy keeps, the buffer manager's default (128 MiB). The
+/// copy fills each page once, in key order, and never reads it again, so
+/// a small cache is enough; with the database's own cache it would hold
+/// two full caches at once.
+fn copy_pages(cache_pages: usize) -> usize {
+    cache_pages.min(DbConfig::default().buffer.capacity)
+}
+
 /// Copies the database into [`COMPACT_DIR`], closes it and opens it
 /// again, which swaps the copy in. Returns the database to go on with,
 /// or `None` if it could not be opened again, and the outcome.
@@ -300,7 +309,7 @@ async fn compact(
     }
     let copied = ctx
         .db
-        .compact_into(fs, &target, db_config(cache_pages))
+        .compact_into(fs, &target, db_config(copy_pages(cache_pages)))
         .await
         .map_err(|e| storage_error(format!("compacting {}: {e}", dir.display())));
     let stats = match copied {
@@ -343,5 +352,19 @@ fn block_on<F: Future>(future: F) -> F::Output {
             return v;
         }
         thread::park();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_compaction_copy_keeps_no_more_pages_than_a_backup_copy() {
+        let backup = DbConfig::default().buffer.capacity;
+        assert_eq!(copy_pages(backup * 8), backup);
+        assert_eq!(copy_pages(backup), backup);
+        // A database told to keep fewer pages keeps its copy as small.
+        assert_eq!(copy_pages(64), 64);
     }
 }

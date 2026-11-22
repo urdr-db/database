@@ -344,6 +344,15 @@ impl<F: Fs + Clone> Database<F> {
                     load.push(copy.trees(), k, &stored).await?;
                     stats.records += 1;
                 }
+                // The copy never reads its pages again. Write them back in
+                // runs of neighbours, several runs at once, while half the
+                // cache is still free: a full cache evicts them one page
+                // and one wait at a time, which made compacting the 1 GB
+                // dictionary with a 128 MiB cache for the copy 15 s slower.
+                let pages = copy.trees().buffers();
+                if pages.dirty_pages() >= config.buffer.capacity / 2 {
+                    pages.flush_all().await?;
+                }
                 copy.checkpoint_if_due(CHECKPOINT_LOG_BYTES).await?;
                 if batch.len() < BATCH {
                     break;

@@ -37,6 +37,9 @@ URDR_PASSWORD=... urdr compact --ca server.crt library
 
 - **Needs** `manage` on the database, and free disk space for the copy
   while it is made (up to the size of the compacted database).
+- **Memory**: up to 128 MiB for the copy's pages, on top of the
+  database's own page cache (`--cache-size`). The copy fills each page
+  once and never reads it again, so it needs no larger cache.
 - **Writes wait** until it finishes; **queries go on**.
 - Exit code 0 on success, 2 with the error on standard error.
 
