@@ -98,6 +98,9 @@ pub(crate) struct Settings {
     pub(crate) timing: bool,
     pub(crate) timeout_ms: u32,
     pub(crate) raw: bool,
+    /// The open transaction, from `\begin`: its id and database.
+    /// Queries, `\store`, `\get` and `\delete` are its steps.
+    pub(crate) txn: Option<(u64, String)>,
 }
 
 /// What a statement asks the shell to do next.
@@ -132,6 +135,25 @@ impl Shell {
         Ok(Next::Continue)
     }
 
+    /// Passes on a step's result; if the step failed in a way that ended
+    /// the transaction (a write conflict, or it was over already), forgets
+    /// the transaction and says so in the error.
+    pub(crate) fn step_ended<T>(
+        &mut self,
+        result: Result<T, ClientError>,
+    ) -> Result<T, ClientError> {
+        if let Err(ClientError::Server(e)) = &result
+            && matches!(e.code.as_str(), "urdr:TXN0001" | "urdr:TXN0003")
+        {
+            self.settings.txn = None;
+            let mut e = e.clone();
+            e.message
+                .push_str(" (the transaction is over; \\begin a new one)");
+            return Err(ClientError::Server(e));
+        }
+        result
+    }
+
     /// `text` as a query with the session's settings.
     pub(crate) fn query_for(&self, text: &str) -> Query {
         let mut query = Query::new(text)
@@ -146,7 +168,15 @@ impl Shell {
     fn query(&mut self, text: &str, out: &mut dyn std::io::Write) -> Result<(), ClientError> {
         let query = self.query_for(text);
         let started = std::time::Instant::now();
-        let result = self.runtime.block_on(self.client.query(&query))?;
+        let result = match self.settings.txn.clone() {
+            Some((id, db)) => {
+                let ran = self
+                    .runtime
+                    .block_on(self.client.transaction(id, &db).query(&query));
+                self.step_ended(ran)?
+            }
+            None => self.runtime.block_on(self.client.query(&query))?,
+        };
         for item in &result.items {
             let text = item.text();
             let shown = if self.settings.raw {
@@ -165,6 +195,19 @@ impl Shell {
                 }
             };
             writeln!(out, "{shown}")?;
+        }
+        if result.documents_changed > 0 {
+            let n = result.documents_changed;
+            let saved = if self.settings.txn.is_some() {
+                "in the transaction"
+            } else {
+                "saved"
+            };
+            writeln!(
+                out,
+                "({n} document{} changed, {saved})",
+                if n == 1 { "" } else { "s" }
+            )?;
         }
         if self.settings.timing {
             writeln!(
@@ -245,6 +288,7 @@ fn start(args: &ShellArgs) -> Result<i32, ClientError> {
             timing: false,
             timeout_ms: 0,
             raw: args.raw,
+            txn: None,
         },
     };
     if !one_shot {

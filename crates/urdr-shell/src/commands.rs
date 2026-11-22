@@ -70,6 +70,13 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "delete a document; with VERSION, only if it is still at that version",
     ),
     (
+        "begin",
+        "DB",
+        "begin a transaction: queries, store, get and delete then run in it",
+    ),
+    ("commit", "", "save everything the transaction did, at once"),
+    ("rollback", "", "throw away everything the transaction did"),
+    (
         "transform",
         "DB STYLESHEET [SOURCE] [NAME=VALUE ...]",
         "run a stored XSLT stylesheet over a stored document and print the result",
@@ -157,6 +164,96 @@ fn on_off(name: &str, arg: Option<&str>, current: bool) -> Result<bool, ClientEr
 }
 
 /// Runs `line`, the text after the backslash.
+/// `\begin`, `\commit` and `\rollback`, and while a transaction is open,
+/// `\store`, `\get` and `\delete` as its steps. `None` for every other
+/// command.
+fn transaction_command(
+    shell: &mut Shell,
+    name: &str,
+    args: &[&str],
+    out: &mut dyn Write,
+) -> Result<Option<Next>, ClientError> {
+    let open = shell.settings.txn.clone();
+    let rt = &shell.runtime;
+    match (name, args, open) {
+        ("begin", [db], None) => {
+            let id = rt.block_on(shell.client.begin(db))?.id();
+            shell.settings.txn = Some((id, (*db).to_owned()));
+            writeln!(out, "transaction begun on {db}")?;
+        }
+        ("begin", [_], Some((_, db))) => {
+            return Err(ClientError::Config(format!(
+                "a transaction on {db} is open; \\commit or \\rollback it first"
+            )));
+        }
+        ("commit" | "rollback", [], None) => {
+            return Err(ClientError::Config("no transaction is open".into()));
+        }
+        ("commit", [], Some((id, db))) => {
+            shell.settings.txn = None;
+            rt.block_on(shell.client.transaction(id, &db).commit())?;
+            writeln!(out, "committed")?;
+        }
+        ("rollback", [], Some((id, db))) => {
+            shell.settings.txn = None;
+            rt.block_on(shell.client.transaction(id, &db).rollback())?;
+            writeln!(out, "rolled back")?;
+        }
+        ("store", [d, p, file, version @ ..], Some((id, db))) if version.len() <= 1 => {
+            let data =
+                std::fs::read(file).map_err(|e| ClientError::Config(format!("{file}: {e}")))?;
+            same_database(d, &db)?;
+            let expected = version.first().copied();
+            let stored = rt.block_on(shell.client.transaction(id, &db).store_document_if(
+                p,
+                v1::StoreMode::Upsert,
+                &data,
+                expected,
+            ));
+            shell.step_ended(stored)?;
+        }
+        ("get", [d, p, file @ ..], Some((id, db))) if file.len() <= 1 => {
+            same_database(d, &db)?;
+            let got = rt.block_on(shell.client.transaction(id, &db).retrieve_document(p));
+            let data = shell.step_ended(got)?;
+            match file.first() {
+                Some(file) => std::fs::write(file, data)
+                    .map_err(|e| ClientError::Config(format!("{file}: {e}")))?,
+                None => {
+                    out.write_all(&data)?;
+                    if !data.ends_with(b"\n") {
+                        writeln!(out)?;
+                    }
+                }
+            }
+        }
+        ("delete", [d, p, version @ ..], Some((id, db))) if version.len() <= 1 => {
+            same_database(d, &db)?;
+            let expected = version.first().copied();
+            let deleted = rt.block_on(
+                shell
+                    .client
+                    .transaction(id, &db)
+                    .delete_document_if(p, expected),
+            );
+            shell.step_ended(deleted)?;
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(Next::Continue))
+}
+
+/// Refuses a step on another database than the open transaction's.
+fn same_database(named: &str, open: &str) -> Result<(), ClientError> {
+    if named == open {
+        Ok(())
+    } else {
+        Err(ClientError::Config(format!(
+            "the open transaction is on {open}, not {named}; \\commit or \\rollback it first"
+        )))
+    }
+}
+
 pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<Next, ClientError> {
     let words: Vec<&str> = line.split_whitespace().collect();
     let Some((&name, args)) = words.split_first() else {
@@ -174,6 +271,9 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
             .block_on(shell.client.explain(&shell.query_for(query)))?;
         writeln!(out, "{}", plan.trim_end())?;
         return Ok(Next::Continue);
+    }
+    if let Some(next) = transaction_command(shell, name, args, out)? {
+        return Ok(next);
     }
     let rt = &shell.runtime;
     let client = &mut shell.client;
@@ -573,6 +673,7 @@ mod tests {
             timing: false,
             timeout_ms: 500,
             raw: false,
+            txn: None,
         };
         let t = transform_args(
             "dict",
