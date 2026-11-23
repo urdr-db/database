@@ -30,16 +30,16 @@ export const editorTheme = EditorView.theme({
   ".cm-content": { padding: "6px 0", caretColor: "var(--text)" },
   ".cm-gutters": { backgroundColor: "var(--surface)", border: "0", color: "var(--faint)" },
   ".cm-lineNumbers .cm-gutterElement": { minWidth: "36px", padding: "0 12px 0 8px" },
-  ".cm-activeLine": { backgroundColor: "var(--line)" },
+  ".cm-activeLine": { backgroundColor: "var(--active-line)" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--accent-2)" },
   "&.cm-focused": { outline: "none" },
   "&.cm-focused .cm-cursor": { borderLeftColor: "var(--text)" }, // square: the caret is a line, not a box
   ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection": {
     backgroundColor: "var(--text-selection) !important",
   },
-  // The active line's background would hide the selection drawn under it,
-  // so the selection layer sits above the text; its colour is see-through.
-  ".cm-selectionLayer": { zIndex: "1 !important" },
+  // The selection is drawn under the text, so a selected word stays as
+  // crisp as the rest; the active line's fill is see-through, so that the
+  // selection under it still shows.
   // The tag (or bracket) matching the one at the cursor, and the other
   // places of the selected word, are tinted in their own syntax colour
   // (docs/studio/design.md, "Syntax colours"), by a fill and never an

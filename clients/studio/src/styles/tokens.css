@@ -16,7 +16,10 @@
   /* The selected row or tree node: clearly stronger than hover. */
   --tint: rgba(15, 92, 76, 0.13);
   /* Selected text in the editor. */
-  --text-selection: rgba(15, 92, 76, 0.26);
+  --text-selection: rgba(15, 92, 76, 0.3);
+  /* The editor's current line: --line, see-through so the selection drawn
+     under the text shows on it. */
+  --active-line: rgba(14, 25, 21, 0.035);
   /* The other places of the selected word, and the tag or bracket matching
      the one at the cursor, tinted in the token's own syntax colour. */
   --match-tint: 14%;
@@ -73,7 +76,8 @@
   --faint: #82958d;
   --selected: rgba(255, 255, 255, 0.06);
   --tint: rgba(23, 120, 95, 0.3);
-  --text-selection: rgba(76, 201, 164, 0.3);
+  --text-selection: rgba(76, 201, 164, 0.36);
+  --active-line: rgba(255, 255, 255, 0.025);
   --match-tint: 22%;
   --match-strong: 38%;
   --accent: #17785f;
