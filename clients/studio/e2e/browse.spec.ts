@@ -56,7 +56,7 @@ test("creates, browses, previews, uploads and deletes", async ({ page }) => {
   await expect(rows.nth(2)).toContainText("b.xml");
   await expect(page.getByText("2 documents · 0 sub-collections")).toBeVisible();
   await page.getByLabel("Upload documents").setInputFiles([{ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("x") }]);
-  await expect(page.getByRole("alert")).toContainText("only XML documents can be uploaded");
+  await expect(page.getByRole("alert")).toContainText("only XML documents, schemas, stylesheets and XQuery or XPath files can be uploaded");
 
   // The preview shows the source, highlighted.
   await rows.nth(1).click();

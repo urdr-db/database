@@ -6,6 +6,7 @@
 // with it.
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import type { Client, DocumentRef, Listing, ResourceEntry } from "@urdr/client";
+import type { StoredDocument } from "../lib/storage";
 import { ConfirmDialog, NameDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
@@ -18,12 +19,25 @@ import { EXPLORER, explorerName, PREVIEW, useStoredSize } from "../lib/layout";
 import type { Permissions } from "../lib/perms";
 import { addBookmark, createFile, fileKind, getProject, listEntries, setLink, type Bookmark, type FileRef } from "../lib/projects";
 
-/** An XQuery or XPath file stored as a binary resource, which a project can
- * hold (decision `binary-store`). */
+/** Whether a name is an XQuery or XPath file's, which a project stores as
+ * a binary resource (decision `binary-store`). */
 function queryFile(name: string): boolean {
   const kind = fileKind(name);
   return kind === "xquery" || kind === "xpath";
 }
+
+/** Whether a stored resource opens in the editor: an XML document, or a
+ * binary resource named as an XQuery or XPath file. The stored kind says
+ * XML or not; for a binary resource, which has no content type, the name
+ * says what it holds (decision `binary-store`). */
+function editable(r: ResourceEntry): boolean {
+  return (r.kind === "xml" || queryFile(r.name)) && r.size <= EDIT_LIMIT;
+}
+
+/** What Upload takes: XML documents, schemas and stylesheets, which are
+ * stored as XML, and XQuery and XPath files, stored byte for byte. */
+const UPLOAD_EXTENSIONS = ["xml", "xsd", "rng", "sch", "xsl", "xslt", "xq", "xqy", "xquery", "xql", "xqm", "xpath", "xp"];
+const UPLOADS = new RegExp(`\\.(${UPLOAD_EXTENSIONS.join("|")})$`, "i");
 
 /** Previews show at most this many bytes of a document. */
 export const PREVIEW_BYTES = 512 * 1024;
@@ -73,8 +87,9 @@ export interface BrowseProps {
   onQuery(text: string, context: DocumentRef | null): void;
   /** Makes a document the context of the current query tab. */
   onContext(ref: DocumentRef): void;
-  /** Opens a document in a document tab of the workbench. */
-  onEdit(ref: DocumentRef): void;
+  /** Opens a document in a document tab of the workbench; a stored query
+   * file (`binary`) in a tab that runs it. */
+  onEdit(ref: StoredDocument): void;
   /** Opens a new stylesheet tab over a source document. */
   onTransform(source: DocumentRef): void;
   /** A database or collection to show, such as Home's Browse button or the
@@ -206,12 +221,15 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
     let stored = 0;
     const failed: string[] = [];
     for (const f of Array.from(files)) {
-      if (!/\.xml$/i.test(f.name)) {
-        failed.push(`${f.name}: only XML documents can be uploaded`);
+      if (!UPLOADS.test(f.name)) {
+        failed.push(`${f.name}: only XML documents, schemas, stylesheets and XQuery or XPath files can be uploaded`);
         continue;
       }
       try {
-        await client.storeDocument(place.database, join(place.path, f.name), new Uint8Array(await f.arrayBuffer()), { mode: "upsert" });
+        // Query files are stored byte for byte, as a project saves them.
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        if (queryFile(f.name)) await client.storeBinary(place.database, join(place.path, f.name), bytes, { mode: "upsert" });
+        else await client.storeDocument(place.database, join(place.path, f.name), bytes, { mode: "upsert" });
         stored++;
       } catch (e) {
         failed.push(`${f.name}: ${message(e)}`);
@@ -315,6 +333,12 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
         hint: r.size > EDIT_LIMIT ? "Too large" : undefined,
         onSelect: () => onEdit(ref),
       },
+      !xml && queryFile(r.name) && {
+        label: "Open in editor",
+        disabled: r.size > EDIT_LIMIT,
+        hint: r.size > EDIT_LIMIT ? "Too large" : undefined,
+        onSelect: () => onEdit({ ...ref, binary: true }),
+      },
       xml && !xsl && { label: "Transform with XSLT", onSelect: () => onTransform(ref) },
       xml && { label: "Check against schema…", onSelect: () => setChecking({ ...ref, document: true }) },
       "-",
@@ -382,7 +406,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       <input
         ref={upload}
         type="file"
-        accept=".xml,application/xml,text/xml"
+        accept={`${UPLOAD_EXTENSIONS.map((e) => `.${e}`).join(",")},application/xml,text/xml`}
         multiple
         hidden
         aria-label="Upload documents"
@@ -509,7 +533,11 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                           className="clickable"
                           aria-selected={doc?.name === r.name}
                           onClick={() => setDoc(r)}
-                          onDoubleClick={() => r.kind === "xml" && onQuery("/*\n", { database: at.database, path: join(at.path, r.name) })}
+                          onDoubleClick={() => {
+                            const ref = { database: at.database, path: join(at.path, r.name) };
+                            if (r.kind === "xml") onQuery("/*\n", ref);
+                            else if (editable(r)) onEdit({ ...ref, binary: true });
+                          }}
                           onContextMenu={(e) => {
                             setDoc(r);
                             documentMenu(e, at, r);
@@ -517,11 +545,11 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                         >
                           <td>
                             <button type="button" className="cell-name">
-                              <Icon name="xml" size={15} />
+                              <Icon name={r.kind === "xml" ? "xml" : queryFile(r.name) ? "query" : "file"} size={15} />
                               <span>{r.name}</span>
                             </button>
                           </td>
-                          <td>{r.kind === "xml" ? "XML" : "Binary"}</td>
+                          <td>{r.kind === "xml" ? "XML" : queryFile(r.name) ? (fileKind(r.name) === "xpath" ? "XPath" : "XQuery") : "Binary"}</td>
                           <td className="num">{formatSize(r.size)}</td>
                           <td>{formatDate(r.changed)}</td>
                         </tr>
@@ -680,10 +708,11 @@ function Preview({
   const ref: DocumentRef = { database: place.database, path: join(place.path, entry.name) };
   const [text, setText] = useState<string>();
   const [error, setError] = useState<string>();
+  const query = entry.kind !== "xml" && queryFile(entry.name);
   useEffect(() => {
-    if (entry.kind !== "xml") return;
+    if (entry.kind !== "xml" && !query) return;
     let live = true;
-    client.retrieveDocument(ref.database, ref.path).then(
+    (query ? client.retrieve(ref.database, ref.path).then((r) => r.data) : client.retrieveDocument(ref.database, ref.path)).then(
       (bytes) => live && setText(new TextDecoder().decode(bytes.subarray(0, PREVIEW_BYTES))),
       (e) => live && setError(message(e)),
     );
@@ -697,7 +726,7 @@ function Preview({
   return (
     <section className="panel preview" aria-label="Preview" style={{ flex: `0 1 ${width}px` }}>
       <div className="preview-head">
-        <Icon name="xml" size={16} />
+        <Icon name={query ? "query" : "xml"} size={16} />
         <span className="title">{entry.name}</span>
         <span className="tools">
           {entry.kind === "xml" && (
@@ -707,6 +736,11 @@ function Preview({
           )}
           {entry.kind === "xml" && entry.size <= EDIT_LIMIT && (
             <button type="button" className="btn ghost icon" aria-label="Edit as XML" title="Edit as XML" onClick={() => onEdit(ref)}>
+              <Icon name="edit" />
+            </button>
+          )}
+          {query && entry.size <= EDIT_LIMIT && (
+            <button type="button" className="btn ghost icon" aria-label="Open in editor" title="Open in editor" onClick={() => onEdit({ ...ref, binary: true })}>
               <Icon name="edit" />
             </button>
           )}
@@ -733,7 +767,7 @@ function Preview({
         <dd>{formatDate(entry.changed)}</dd>
       </dl>
       <div className="preview-body">
-        {entry.kind !== "xml" ? (
+        {entry.kind !== "xml" && !query ? (
           <div className="placeholder">A binary resource has no preview. Download it to open it.</div>
         ) : error ? (
           <div className="notice error inline" role="alert">
@@ -744,7 +778,7 @@ function Preview({
         ) : (
           <>
             <pre className="source" aria-label="Source">
-              {highlighted(text, "xml")}
+              {highlighted(text, query ? "xquery" : "xml")}
             </pre>
             {entry.size > PREVIEW_BYTES && <div className="placeholder">Showing the first {formatSize(PREVIEW_BYTES)}. Download it to see all of it.</div>}
           </>

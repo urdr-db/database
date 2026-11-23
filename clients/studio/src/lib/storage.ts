@@ -35,6 +35,10 @@ export interface StoredDocument extends DocumentRef {
   version?: string;
   /** The tab's text differs from the stored document. */
   dirty?: boolean;
+  /** A stored XQuery or XPath file, kept as a binary resource (decision
+   * `binary-store`): the tab runs it like a query, and Save stores it
+   * back byte for byte. */
+  binary?: boolean;
 }
 
 /** Unsaved document text longer than this is not kept in the browser;
