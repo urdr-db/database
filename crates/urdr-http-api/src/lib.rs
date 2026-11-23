@@ -66,7 +66,12 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/databases/{database}/transactions"),
     ("POST", "/v1/transactions/{id}/commit"),
     ("DELETE", "/v1/transactions/{id}"),
+    ("GET", "/v1/health"),
 ];
+
+/// The health check's path: it needs no login, and is neither logged nor
+/// counted, since load balancers ask for it every few seconds.
+pub const HEALTH_PATH: &str = "/v1/health";
 
 /// The API's state: the engine, the users and the tokens handed out.
 pub struct Api {
@@ -146,6 +151,7 @@ impl Api {
             .route(&r(15), post(txn::begin))
             .route(&r(16), post(txn::commit))
             .route(&r(17), axum::routing::delete(txn::rollback))
+            .route(&r(18), get(health))
             .fallback(not_found)
             .with_state(Arc::clone(self))
     }
@@ -261,8 +267,9 @@ impl HttpService {
                     Some(page) => Ok(page.into_response()),
                     None => {
                         let started = std::time::Instant::now();
+                        let health = request.uri().path() == HEALTH_PATH;
                         let answer = router.oneshot(request).await;
-                        if let (Some(observe), Ok(response)) = (&observer, &answer) {
+                        if let (Some(observe), Ok(response), false) = (&observer, &answer, health) {
                             observe(response.status().as_u16(), started.elapsed());
                         }
                         answer
@@ -349,6 +356,21 @@ fn answer(format: Format, json: String, xml: String) -> Response {
 
 fn json_list(items: &[String]) -> String {
     serde_json::Value::from(items.to_vec()).to_string()
+}
+
+/// `GET /v1/health`: the server is up and answering (decision
+/// `http-scope`). It needs no login and says nothing else, not even the
+/// server's version, so it tells someone who reaches the port nothing
+/// they could use.
+async fn health() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        r#"{"status":"ok"}"#,
+    )
+        .into_response()
 }
 
 async fn not_found() -> ApiError {
@@ -534,10 +556,7 @@ async fn retrieve(
     let step = api.txns.step(&caller.user, &headers, Some(&database))?;
     let session = api.engine.session(&caller.user);
     let (found, version) = blocking(move || match step {
-        Some((id, open)) => open.run(&id, |txn| {
-            txn.retrieve_document_versioned(&path)
-                .map(|(xml, version)| (Resource::Xml(xml), version))
-        }),
+        Some((id, open)) => open.run(&id, |txn| txn.retrieve_versioned(&path)),
         None => session.retrieve_versioned(&database, &path),
     })
     .await?;
@@ -705,19 +724,15 @@ async fn store(
     };
     let xml = is_xml(&headers);
     let step = api.txns.step(&caller.user, &headers, Some(&database))?;
-    if step.is_some() && !xml {
-        return Err(EngineError::new(
-            ErrorCode::NIMP0001,
-            "binary resources cannot be stored in a transaction yet",
-        )
-        .into());
-    }
     let session = api.engine.session(&caller.user);
     let data = body.to_vec();
     let version = blocking(move || {
         let stored = match step {
-            Some((id, open)) => open.run(&id, |txn| {
+            Some((id, open)) if xml => open.run(&id, |txn| {
                 txn.store_document_if(&path, mode, data, expected.as_ref())
+            }),
+            Some((id, open)) => open.run(&id, |txn| {
+                txn.store_binary_if(&path, mode, data, expected.as_ref())
             }),
             None if xml => {
                 session.store_document_if(&database, &path, mode, data, expected.as_ref())

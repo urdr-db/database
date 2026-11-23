@@ -16,7 +16,7 @@ Urdr as a Rust library can use it.
 | --- | --- | --- | --- | --- |
 | Run XQuery and XPath queries | yes | yes | yes | yes |
 | Results as XML, JSON, text, HTML | yes | XML or JSON | yes | yes |
-| External variables (safe user input) | no | yes | yes | yes |
+| External variables (safe user input) | `\bind` | yes | yes | yes |
 | Show a query's plan (`explain`) | `\explain` | no | yes | yes |
 | Run an XSLT stylesheet ([guide](xslt.md)) | `\transform` | `/v1/transform` | yes | yes |
 | Check a document against XML Schema ([guide](validation.md)) | `\validate` | `/v1/validate` | yes | yes |

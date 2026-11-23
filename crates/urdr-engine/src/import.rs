@@ -50,12 +50,12 @@ impl From<Compaction> for ImportOptions {
 pub struct ImportReport {
     /// Documents stored.
     pub stored: usize,
-    /// Bytes of XML stored.
+    /// Bytes stored.
     pub bytes: u64,
     /// Collections created for folders (ones that existed are reused).
     pub collections: usize,
-    /// Files left out because their names do not end in `.xml`, and
-    /// symbolic links, which are never followed.
+    /// Files left out because [`import_kind`] skips them, and symbolic
+    /// links, which are never followed.
     pub skipped: Vec<PathBuf>,
     /// Files and folders that could not be imported, and why. The import
     /// goes on after each of these.
@@ -71,9 +71,48 @@ fn io_error(path: &Path, e: &std::io::Error) -> EngineError {
     EngineError::new(ErrorCode::RES0001, format!("{}: {e}", path.display()))
 }
 
-pub(crate) fn is_xml(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("xml"))
+/// Files an import stores as XML documents, by extension, case ignored:
+/// XML documents, schemas (XSD, RELAX NG, Schematron) and XSLT stylesheets
+/// (decision `folder-import`).
+pub const IMPORT_XML_EXTENSIONS: &[&str] = &["xml", "xsd", "rng", "sch", "xsl", "xslt"];
+
+/// Files an import stores byte for byte as binary resources, by extension,
+/// case ignored: XQuery and XPath files (decisions `binary-store` and
+/// `folder-import`).
+pub const IMPORT_BINARY_EXTENSIONS: &[&str] = &["xq", "xqy", "xquery", "xql", "xqm", "xpath", "xp"];
+
+/// How an import stores a file found in a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportKind {
+    /// As an XML document.
+    Xml,
+    /// Byte for byte, as a binary resource.
+    Binary,
+    /// Not at all: it is listed as skipped.
+    Skip,
+}
+
+/// How an import stores a file found in a folder, by its name's extension:
+/// see [`IMPORT_XML_EXTENSIONS`] and [`IMPORT_BINARY_EXTENSIONS`]. The
+/// TypeScript client's `importKind` gives the same answers.
+#[must_use]
+pub fn import_kind(path: &Path) -> ImportKind {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return ImportKind::Skip;
+    };
+    if IMPORT_XML_EXTENSIONS
+        .iter()
+        .any(|x| x.eq_ignore_ascii_case(ext))
+    {
+        ImportKind::Xml
+    } else if IMPORT_BINARY_EXTENSIONS
+        .iter()
+        .any(|x| x.eq_ignore_ascii_case(ext))
+    {
+        ImportKind::Binary
+    } else {
+        ImportKind::Skip
+    }
 }
 
 /// A storage failure ends the import; anything else is one file's problem.
@@ -85,10 +124,13 @@ impl Session {
     /// Imports `source` into `collection` of `database`, as the session's
     /// user.
     ///
-    /// A file is stored as `collection/NAME`. A folder's `.xml` files are
-    /// stored the same way, and each sub-folder becomes a sub-collection
-    /// of the same name, recursively; other files and symbolic links are
-    /// skipped. `collection` is created if it does not exist (its parent
+    /// A file is stored as `collection/NAME`. A folder's files are stored
+    /// the same way, and each sub-folder becomes a sub-collection of the
+    /// same name, recursively. XML documents, schemas and stylesheets are
+    /// stored as XML, XQuery and XPath files byte for byte, and other
+    /// files and symbolic links are skipped ([`import_kind`], decision
+    /// `folder-import`). A file named as the source is stored as XML
+    /// unless its name says it is a query file. `collection` is created if it does not exist (its parent
     /// must), and so are the sub-collections. Documents that exist are
     /// replaced. A file that cannot be read or stored is listed in
     /// [`ImportReport::failed`] and the import goes on.
@@ -158,7 +200,11 @@ impl Session {
         if meta.is_dir() {
             self.import_folder(source, database, collection, &mut report)?;
         } else if meta.is_file() {
-            self.import_file(source, database, collection, &mut report)?;
+            let kind = match import_kind(source) {
+                ImportKind::Binary => ImportKind::Binary,
+                _ => ImportKind::Xml,
+            };
+            self.import_file(source, kind, database, collection, &mut report)?;
         } else {
             report.skipped.push(source.to_owned());
         }
@@ -216,6 +262,7 @@ impl Session {
     fn import_file(
         &self,
         file: &Path,
+        kind: ImportKind,
         database: &str,
         collection: &str,
         report: &mut ImportReport,
@@ -235,12 +282,13 @@ impl Session {
             }
         };
         let bytes = data.len() as u64;
-        match self.store_document(
-            database,
-            &format!("{collection}/{name}"),
-            StoreMode::Upsert,
-            data,
-        ) {
+        let path = format!("{collection}/{name}");
+        let stored = if kind == ImportKind::Binary {
+            self.store_binary(database, &path, StoreMode::Upsert, data)
+        } else {
+            self.store_document(database, &path, StoreMode::Upsert, data)
+        };
+        match stored {
             Ok(_) => {
                 report.stored += 1;
                 report.bytes += bytes;
@@ -275,8 +323,8 @@ impl Session {
                 let path = entry.path();
                 match entry.file_type() {
                     Ok(t) if t.is_dir() => folders.push(path),
-                    Ok(t) if t.is_file() && is_xml(&path) => {
-                        self.import_file(&path, database, &collection, report)?;
+                    Ok(t) if t.is_file() && import_kind(&path) != ImportKind::Skip => {
+                        self.import_file(&path, import_kind(&path), database, &collection, report)?;
                     }
                     Ok(_) => report.skipped.push(path),
                     Err(e) => {

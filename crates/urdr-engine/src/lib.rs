@@ -92,7 +92,10 @@ pub const DEFAULT_CACHE_BYTES: u64 = 1 << 30;
 
 pub use bulk::{BULK_IMPORT_BYTES, Bulk};
 pub use fulltext::FullTextSpec;
-pub use import::{COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportOptions, ImportReport};
+pub use import::{
+    COMPACT_AFTER_IMPORT_BYTES, Compaction, IMPORT_BINARY_EXTENSIONS, IMPORT_XML_EXTENSIONS,
+    ImportKind, ImportOptions, ImportReport, import_kind,
+};
 pub use index_list::CollectionIndexes;
 pub use outline::SchemaDescription;
 pub use query::{
@@ -1003,6 +1006,38 @@ impl Session {
             items,
             documents_changed,
         })
+    }
+
+    /// Runs a query like [`Session::execute_update`], and serializes its
+    /// whole result as one document, as Serialization 3.1 serializes a
+    /// query's output (decision `http-scope`): with the output method and
+    /// parameters the query declares (`declare option output:method
+    /// "html"`), or the request's, which win. Unlike the items of
+    /// [`Session::execute`], adjacent atomic values are joined by a space
+    /// (or `item-separator`) and the document is encoded as `encoding`
+    /// says. The [`OutputDocument`] has an empty `href`, and the media
+    /// type from `output:media-type` or the method's usual one. Also
+    /// returns how many stored documents the query changed.
+    ///
+    /// # Errors
+    /// As for [`Session::execute_update`]; a serialization error such as
+    /// `err:SENR0001`; `urdr:LIMT0002` if the document is larger than the
+    /// engine's result-size limit.
+    pub fn execute_document(
+        &self,
+        request: &QueryRequest,
+        cancel: &CancelToken,
+    ) -> Result<(OutputDocument, u64), EngineError> {
+        run::execute_document(
+            &self.engine.resources,
+            &self.engine.web,
+            &self.user,
+            request,
+            self.engine.limits,
+            self.engine.implicit_timezone,
+            cancel,
+            run::Place::Line(&self.engine.running),
+        )
     }
 
     /// Runs an XSLT stylesheet (decision `transform-request`): the stored

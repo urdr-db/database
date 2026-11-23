@@ -1,0 +1,1 @@
+- `urdr-client`, `urdr-engine`, `urdr-shell`: `urdr import`, `\import` and `import` store schemas and stylesheets as XML and XQuery and XPath files byte for byte, not only `.xml` files, as Studio and the TypeScript client do (decision `folder-import`).

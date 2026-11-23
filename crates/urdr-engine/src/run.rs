@@ -7,7 +7,9 @@ use std::time::Instant;
 use std::collections::HashMap;
 
 use urdr_xdm::{AtomicValue, Item, NodeHandle, NodeKey, NodeKind, Sequence, TreeSource};
-use urdr_xml_serialize::{JsonNodes, Method, Params, URDR_SERIALIZATION_NAMESPACE, serialize};
+use urdr_xml_serialize::{
+    JsonNodes, Method, Params, URDR_SERIALIZATION_NAMESPACE, serialize, serialize_to_bytes,
+};
 use urdr_xq_analyze::{
     ExpandedName, OutputDeclarations, StaticContext, analyze_program, output_declarations,
 };
@@ -61,6 +63,104 @@ pub(crate) fn execute(
     cancel: &CancelToken,
     place: Place<'_>,
 ) -> Result<(ItemIter, u64), EngineError> {
+    let (sequence, params, changed) = evaluate_and_save(
+        resources,
+        web,
+        user,
+        request,
+        limits,
+        implicit_timezone,
+        cancel,
+        place,
+    )?;
+    let items: Vec<Item> = sequence.iter().cloned().collect();
+    let cancel = cancel.clone();
+    let params = Arc::new(params);
+    let mut returned: u64 = 0;
+    let mut over = false;
+    let items: ItemIter = Box::new(items.into_iter().map_while(move |item| {
+        if over {
+            return None;
+        }
+        if cancel.is_cancelled() {
+            over = true;
+            return Some(Err(cancelled()));
+        }
+        let serialized = serialize_item(item, &params);
+        if let (Ok(s), Some(max)) = (&serialized, limits.result_size) {
+            returned = returned.saturating_add(s.data.len() as u64);
+            if returned > max {
+                over = true;
+                return Some(Err(too_large(max)));
+            }
+        }
+        Some(serialized)
+    }));
+    Ok((items, changed))
+}
+
+/// Runs a query like [`execute`], and serializes its whole result as one
+/// document, as Serialization 3.1 serializes a query's result: with the
+/// method and parameters the query declares, or those of the request.
+/// Also returns how many documents changed.
+#[allow(clippy::too_many_arguments)] // Two call sites, the session's and the transaction's.
+pub(crate) fn execute_document(
+    resources: &Arc<Resources>,
+    web: &Web,
+    user: &str,
+    request: &QueryRequest,
+    limits: QueryLimits,
+    implicit_timezone: i16,
+    cancel: &CancelToken,
+    place: Place<'_>,
+) -> Result<(crate::OutputDocument, u64), EngineError> {
+    let (sequence, params, changed) = evaluate_and_save(
+        resources,
+        web,
+        user,
+        request,
+        limits,
+        implicit_timezone,
+        cancel,
+        place,
+    )?;
+    if cancel.is_cancelled() {
+        return Err(cancelled());
+    }
+    let data = serialize_to_bytes(&sequence, &params).map_err(serialization_error)?;
+    if let Some(max) = limits.result_size
+        && data.len() as u64 > max
+    {
+        return Err(too_large(max));
+    }
+    Ok((
+        crate::transform::output(String::new(), data, &params),
+        changed,
+    ))
+}
+
+fn too_large(max: u64) -> EngineError {
+    EngineError::new(
+        ErrorCode::LIMT0002,
+        format!("the query's results exceed the limit of {max} bytes"),
+    )
+}
+
+/// Evaluates a query, saves what an updating query changed, and returns
+/// the result, the serialization parameters for it, and how
+/// many documents changed. Waits for a slot first at [`Place::Line`],
+/// and holds it until the changes are saved.
+#[allow(clippy::too_many_arguments)] // Called by `execute` and `execute_document`.
+fn evaluate_and_save(
+    resources: &Arc<Resources>,
+    web: &Web,
+    user: &str,
+    request: &QueryRequest,
+    limits: QueryLimits,
+    implicit_timezone: i16,
+    cancel: &CancelToken,
+    place: Place<'_>,
+) -> Result<(Sequence, Params, u64), EngineError> {
     let deadline = limits.deadline(Instant::now(), request.timeout_ms);
     // Held until the query has evaluated and saved its changes; its
     // results are sent after the slot is free again.
@@ -133,33 +233,7 @@ pub(crate) fn execute(
         };
         changed = resources.save_versions(user, scope, changes)?;
     }
-    let items: Vec<Item> = sequence.iter().cloned().collect();
-    let cancel = cancel.clone();
-    let params = Arc::new(params);
-    let mut returned: u64 = 0;
-    let mut over = false;
-    let items: ItemIter = Box::new(items.into_iter().map_while(move |item| {
-        if over {
-            return None;
-        }
-        if cancel.is_cancelled() {
-            over = true;
-            return Some(Err(cancelled()));
-        }
-        let serialized = serialize_item(item, &params);
-        if let (Ok(s), Some(max)) = (&serialized, limits.result_size) {
-            returned = returned.saturating_add(s.data.len() as u64);
-            if returned > max {
-                over = true;
-                return Some(Err(EngineError::new(
-                    ErrorCode::LIMT0002,
-                    format!("the query's results exceed the limit of {max} bytes"),
-                )));
-            }
-        }
-        Some(serialized)
-    }));
-    Ok((items, changed))
+    Ok((sequence, params, changed))
 }
 
 /// What [`evaluate`] needs besides the query.
