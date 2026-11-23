@@ -16,12 +16,12 @@ mod simple;
 mod validate;
 
 pub use components::{
-    AttributeDecl, AttributeId, AttributeUse, Category, ComplexType, ConstraintId, Content,
-    Derivation, ElementDecl, ElementId, IdentityConstraint, Name, Namespaces, Particle, Process,
-    Schema, SimpleType, Term, TypeDef, TypeId, TypeKind, TypeRef, ValueConstraint, Variety,
-    Wildcard, WildcardId,
+    Assertion, AttributeDecl, AttributeId, AttributeUse, Category, ComplexType, ConstraintId,
+    Content, Derivation, ElementDecl, ElementId, IdentityConstraint, Name, Namespaces, OpenContent,
+    Particle, Process, Schema, SimpleType, Term, TypeDef, TypeId, TypeKind, TypeRef,
+    ValueConstraint, Variety, Wildcard, WildcardId,
 };
 pub use error::{SchemaError, SchemaErrorKind, ValidationError, ValidationErrorKind};
 pub use identity::{NameTest, Path, Paths, Step};
-pub use read::{NoDocuments, SchemaResolver, load, load_with};
+pub use read::{NoDocuments, SchemaResolver, load, load_with, load_with_xpath};
 pub use validate::validate;

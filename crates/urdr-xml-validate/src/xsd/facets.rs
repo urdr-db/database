@@ -233,7 +233,8 @@ pub(super) fn restrict(
             "totalDigits" => "totalDigits",
             "fractionDigits" => "fractionDigits",
             "explicitTimezone" => "explicitTimezone",
-            "assertion" => return Err(unsupported("xs:assertion is not supported yet")),
+            // The reader compiles assertions; they need its static context.
+            "assertion" => continue,
             other => {
                 return Err(invalid(
                     "s4s-elt-invalid-content",
@@ -445,12 +446,20 @@ pub(super) fn restrict(
         facets.enumeration = Some(e);
     }
     consistent(&facets)?;
+    let assertions = match base {
+        TypeRef::Defined(id) => match &schema.type_def(id).kind {
+            TypeKind::Simple(st) => st.assertions.clone(),
+            TypeKind::Complex(_) => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
     Ok(SimpleType {
         variety,
         facets: Box::new(facets),
         fixed,
         final_derivations,
         value_type: None,
+        assertions,
     })
 }
 

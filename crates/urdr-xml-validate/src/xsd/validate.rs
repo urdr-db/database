@@ -3,7 +3,8 @@
 //! This first part validates elements and attributes against the
 //! declarations [`load`](super::load) reads, content models of sequences,
 //! choices, all groups and wildcards, simple values, `xsi:nil`, ID and
-//! IDREF, identity constraints, `xsi:type` and substitution groups. A
+//! IDREF, identity constraints, `xsi:type`, substitution groups and
+//! assertions (through the schema's compiled XPath, SA-09). A
 //! construct an instance uses that this version cannot check (schema
 //! location hints, for one) is reported as
 //! [`ValidationErrorKind::Unsupported`], never silently skipped.
@@ -20,14 +21,14 @@ use std::fmt;
 use std::sync::Arc;
 
 use urdr_xdm::{
-    AtomicType, AtomicValue, NodeHandle, NodeKey, NodeKind, QName, TreeId, TreeSource,
-    TypeAnnotation,
+    AtomicType, AtomicValue, Item, NodeHandle, NodeKey, NodeKind, QName, Sequence, TreeId,
+    TreeSource, TypeAnnotation,
 };
 
 use super::components::{
     AttributeUse, Category, ComplexType, ConstraintId, Content, Derivation, ElementId,
-    IdentityConstraint, Name, Particle, Process, Schema, SimpleType, Term, TypeKind, TypeRef,
-    ValueConstraint, Variety, Wildcard, WildcardId,
+    IdentityConstraint, Name, Particle, Process, Schema, SimpleType, Term, TypeId, TypeKind,
+    TypeRef, ValueConstraint, Variety, Wildcard, WildcardId,
 };
 use super::content::{Matched, Nfa, all_group};
 use super::error::{ValidationError, ValidationErrorKind};
@@ -59,6 +60,7 @@ pub fn validate(schema: &Schema, node: &NodeHandle) -> Result<NodeHandle, Vec<Va
         element_kinds: HashMap::new(),
         skipped_nodes: HashSet::new(),
         tables: Vec::new(),
+        asserted: Vec::new(),
         referenced: schema
             .identity_constraints
             .iter()
@@ -117,14 +119,144 @@ pub fn validate(schema: &Schema, node: &NodeHandle) -> Result<NodeHandle, Vec<Va
         return Err(v.errors);
     }
     let inner = Arc::clone(node.tree());
-    let added = Added::new(&inner, v.defaulted);
-    let tree = Arc::new(ValidatedTree {
+    let added = Added::new(&inner, std::mem::take(&mut v.defaulted));
+    let tree: Arc<dyn TreeSource> = Arc::new(ValidatedTree {
         id: TreeId::fresh(),
         inner,
-        info: v.info,
+        info: std::mem::take(&mut v.info),
         added,
     });
+    v.assertions(&tree);
+    if !v.errors.is_empty() {
+        return Err(v.errors);
+    }
     Ok(NodeHandle::new(tree, node.key()))
+}
+
+/// The tree an assertion sees (§3.13.4.1): an element of a validated
+/// tree with its attributes and descendants, as a tree of its own whose
+/// root is the element. It has no parent, no siblings and no document.
+/// The element itself, whose validation the assertion is part of, has the
+/// type `xs:anyType` and an untyped value; its attributes and descendants
+/// keep their types. Comments and processing instructions are left out, as
+/// by default (bug 13935).
+struct Subtree {
+    id: TreeId,
+    inner: Arc<dyn TreeSource>,
+    root: NodeKey,
+}
+
+impl fmt::Debug for Subtree {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Subtree({:?})", self.id)
+    }
+}
+
+impl Subtree {
+    /// `node` or its first following sibling that is neither a comment
+    /// nor a processing instruction.
+    fn visible(&self, mut node: Option<NodeKey>) -> Option<NodeKey> {
+        while let Some(n) = node {
+            if !matches!(
+                self.inner.kind(n),
+                NodeKind::Comment | NodeKind::ProcessingInstruction
+            ) {
+                return Some(n);
+            }
+            node = self.inner.next_sibling(n);
+        }
+        None
+    }
+}
+
+impl TreeSource for Subtree {
+    fn tree_id(&self) -> TreeId {
+        self.id
+    }
+
+    fn root(&self) -> NodeKey {
+        self.root
+    }
+
+    fn kind(&self, node: NodeKey) -> NodeKind {
+        self.inner.kind(node)
+    }
+
+    fn name(&self, node: NodeKey) -> Option<QName> {
+        self.inner.name(node)
+    }
+
+    fn parent(&self, node: NodeKey) -> Option<NodeKey> {
+        if node == self.root {
+            return None;
+        }
+        self.inner.parent(node)
+    }
+
+    fn first_child(&self, node: NodeKey) -> Option<NodeKey> {
+        self.visible(self.inner.first_child(node))
+    }
+
+    fn next_sibling(&self, node: NodeKey) -> Option<NodeKey> {
+        if node == self.root {
+            return None;
+        }
+        self.visible(self.inner.next_sibling(node))
+    }
+
+    fn first_attribute(&self, node: NodeKey) -> Option<NodeKey> {
+        self.inner.first_attribute(node)
+    }
+
+    fn next_attribute(&self, node: NodeKey) -> Option<NodeKey> {
+        self.inner.next_attribute(node)
+    }
+
+    fn in_scope_namespaces(&self, node: NodeKey) -> Vec<(Arc<str>, Arc<str>)> {
+        self.inner.in_scope_namespaces(node)
+    }
+
+    fn string_value(&self, node: NodeKey) -> String {
+        self.inner.string_value(node)
+    }
+
+    fn base_uri(&self, node: NodeKey) -> Option<Arc<str>> {
+        self.inner.base_uri(node)
+    }
+
+    fn document_uri(&self, _node: NodeKey) -> Option<Arc<str>> {
+        None
+    }
+
+    fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
+        self.inner.compare(a, b)
+    }
+
+    fn type_annotation(&self, node: NodeKey) -> Option<TypeAnnotation> {
+        if node == self.root {
+            return Some(TypeAnnotation::AnyType);
+        }
+        self.inner.type_annotation(node)
+    }
+
+    fn typed_value(&self, node: NodeKey) -> Option<Vec<AtomicValue>> {
+        if node == self.root {
+            return Some(vec![AtomicValue::untyped(self.inner.string_value(node))]);
+        }
+        self.inner.typed_value(node)
+    }
+
+    fn nilled(&self, node: NodeKey) -> Option<bool> {
+        self.inner.nilled(node)
+    }
+
+    fn is_id(&self, node: NodeKey) -> bool {
+        node != self.root && self.inner.is_id(node)
+    }
+
+    fn is_idrefs(&self, node: NodeKey) -> bool {
+        node != self.root && self.inner.is_idrefs(node)
+    }
 }
 
 /// What validation found about one node.
@@ -163,6 +295,9 @@ struct Validator<'s> {
     tables: Vec<Tables>,
     /// The constraints some keyref refers to, whose tables go up the tree.
     referenced: HashSet<ConstraintId>,
+    /// Elements whose type has assertions, with the type and `$value`
+    /// (§3.13.4.1): checked on the validated tree once it is built.
+    asserted: Vec<(NodeHandle, TypeId, Sequence)>,
 }
 
 /// Key and unique constraint tables, by constraint.
@@ -288,6 +423,32 @@ fn path(node: &NodeHandle) -> String {
 }
 
 impl Validator<'_> {
+    /// Runs the assertions of complex types (cvc-assertion): each on a
+    /// tree of the element's validated subtree alone, so it sees the
+    /// element's typed descendants and nothing outside them.
+    fn assertions(&mut self, tree: &Arc<dyn TreeSource>) {
+        for (node, t, value) in std::mem::take(&mut self.asserted) {
+            let TypeKind::Complex(ct) = &self.schema.type_def(t).kind else {
+                continue;
+            };
+            let root: Arc<dyn TreeSource> = Arc::new(Subtree {
+                id: TreeId::fresh(),
+                inner: Arc::clone(tree),
+                root: node.key(),
+            });
+            let item = Item::Node(NodeHandle::new(root, node.key()));
+            for a in &ct.assertions {
+                if !simple::assertion_holds(a, Some(&item), value.clone()) {
+                    self.error(
+                        &node,
+                        "cvc-assertion",
+                        format!("{} fails the assertion {}", show(&node), a.test),
+                    );
+                }
+            }
+        }
+    }
+
     fn error(&mut self, node: &NodeHandle, constraint: &'static str, message: impl Into<String>) {
         self.errors.push(ValidationError {
             kind: ValidationErrorKind::Invalid(constraint),
@@ -577,6 +738,16 @@ impl Validator<'_> {
         if !nil && let Some(values) = &typed {
             self.entities(node, values);
             self.ids_and_refs(node, values);
+        }
+        if let TypeRef::Defined(id) = t
+            && let TypeKind::Complex(ct) = &self.schema.type_def(id).kind
+            && !ct.assertions.is_empty()
+        {
+            let value = match (&ct.content, &typed) {
+                (Content::Simple(_), Some(values)) if !nil => simple::values_sequence(values),
+                _ => Sequence::empty(),
+            };
+            self.asserted.push((node.clone(), id, value));
         }
         self.info.insert(
             node.key(),
@@ -1093,9 +1264,9 @@ impl Validator<'_> {
         let names: Vec<Name> = kids.iter().map(expanded).collect();
         let matched = match &particle.term {
             // An all group is always a whole content model.
-            Term::All(ps) => all_group(self.schema, particle, ps, &names),
+            Term::All(ps) => all_group(self.schema, particle, ps, &names, ct.open_content),
             _ => match Nfa::build(self.schema, particle) {
-                Some(nfa) => nfa.run(self.schema, &names),
+                Some(nfa) => nfa.run(self.schema, &names, ct.open_content),
                 None => {
                     self.unsupported(
                         node,
