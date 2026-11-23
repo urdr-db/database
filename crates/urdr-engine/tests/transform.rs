@@ -399,3 +399,82 @@ fn a_kept_stylesheet_still_needs_read_on_its_modules() {
     let e = run(&engine, "u", &r).unwrap_err();
     assert!(e.to_string().contains("PERM0001"), "{e}");
 }
+
+fn labels_package(version: &str, label: &str) -> String {
+    format!(
+        r#"<xsl:package name="http://example.org/labels" package-version="{version}" version="3.0"
+             xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+           <xsl:template name="label" visibility="public">{label}</xsl:template>
+         </xsl:package>"#
+    )
+}
+
+const USES_LABELS: &str = r#"<xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:output method="text"/>
+  <xsl:use-package name="http://example.org/labels" package-version="1.*"/>
+  <xsl:template name="xsl:initial-template"><xsl:call-template name="label"/></xsl:template>
+</xsl:stylesheet>"#;
+
+#[test]
+fn use_package_finds_packages_in_the_packages_folder() {
+    let (_dir, engine) = engine();
+    let a = engine.session("admin");
+    a.create_collection("dict", "packages").unwrap();
+    a.create_collection("dict", "packages/old").unwrap();
+    store(
+        &engine,
+        "packages/labels.xsl",
+        &labels_package("1.2", "one-two"),
+    );
+    store(
+        &engine,
+        "packages/old/labels.xsl",
+        &labels_package("1.0", "one"),
+    );
+    store(&engine, "packages/next.xsl", &labels_package("2.0", "two"));
+    store(&engine, "packages/notes.xml", "<notes/>");
+    store(&engine, "xsl/uses.xsl", USES_LABELS);
+    let r = request("xsl/uses.xsl", None);
+    // The highest version in the range.
+    assert_eq!(text(&run(&engine, "admin", &r).unwrap()), "one-two");
+
+    // A changed package is noticed by the kept stylesheet.
+    store(
+        &engine,
+        "packages/labels.xsl",
+        &labels_package("1.2", "changed"),
+    );
+    assert_eq!(text(&run(&engine, "admin", &r).unwrap()), "changed");
+
+    // A package the user may not read is not found.
+    a.create_user("u", PASSWORD).unwrap();
+    a.create_role("r").unwrap();
+    a.add_role("u", "r").unwrap();
+    for collection in ["xsl", "packages/old"] {
+        a.grant(
+            "r",
+            Grant::Collection {
+                database: "dict".into(),
+                collection: collection.into(),
+                privilege: Privilege::Read,
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(text(&run(&engine, "u", &r).unwrap()), "one");
+
+    // Without a package in the range, the compile fails.
+    a.delete_document("dict", "packages/old/labels.xsl")
+        .unwrap();
+    let e = run(&engine, "u", &r).unwrap_err();
+    assert!(e.to_string().contains("XTSE3000"), "{e}");
+}
+
+#[test]
+fn a_database_without_a_packages_folder_has_no_packages() {
+    let (_dir, engine) = engine();
+    store(&engine, "xsl/uses.xsl", USES_LABELS);
+    let e = run(&engine, "admin", &request("xsl/uses.xsl", None)).unwrap_err();
+    assert!(e.to_string().contains("XTSE3000"), "{e}");
+}

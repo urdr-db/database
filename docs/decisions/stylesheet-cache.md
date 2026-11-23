@@ -12,7 +12,10 @@ with the caller's permissions, and uses the kept compiled form only when
 every text is unchanged; otherwise it compiles again and keeps the new
 form. The entry points made ready to run (initial template or mode) are
 kept with it. Stylesheets compiled with static parameters
-(`fn:transform`'s `static-params`) are not kept.
+(`fn:transform`'s `static-params`) are not kept. A stylesheet that uses
+packages (decision `stylesheet-packages`) is kept too: it remembers the
+versions offered for each package name and the digest of each package
+it read, and is compiled again when either changes.
 
 **Alternative.** Knowing a stored stylesheet by its path and the version
 of each module (decision `conditional-store`). That skips reading the

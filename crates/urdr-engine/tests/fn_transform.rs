@@ -350,3 +350,41 @@ fn a_kept_stylesheet_sees_changed_imports() {
         assert_eq!(out, expected);
     }
 }
+
+#[test]
+fn use_package_finds_packages_in_the_packages_folder() {
+    let (_dir, engine) = engine();
+    let a = engine.session("admin");
+    a.create_collection("dict", "packages").unwrap();
+    for (path, text) in [
+        (
+            "packages/labels.xsl",
+            r#"<xsl:package name="urn:labels" package-version="1.0" version="3.0"
+                 xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+               <xsl:template name="label" visibility="public">from a package</xsl:template>
+             </xsl:package>"#,
+        ),
+        (
+            "xsl/uses.xsl",
+            r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                 <xsl:output method="text"/>
+                 <xsl:use-package name="urn:labels"/>
+                 <xsl:template name="xsl:initial-template"><xsl:call-template name="label"/></xsl:template>
+               </xsl:stylesheet>"#,
+        ),
+    ] {
+        a.store_document("dict", path, StoreMode::Upsert, text.as_bytes().to_vec())
+            .unwrap();
+    }
+    let out = query(
+        &engine,
+        "admin",
+        r#"fn:transform(map {
+             "stylesheet-location": "/dict/xsl/uses.xsl",
+             "initial-template": QName("http://www.w3.org/1999/XSL/Transform", "initial-template"),
+             "delivery-format": "serialized"
+           })?output"#,
+    )
+    .unwrap();
+    assert_eq!(out, vec!["from a package".to_owned()]);
+}

@@ -109,6 +109,7 @@ pub(crate) fn transform(
     let _slot = slots.take(deadline, cancel)?;
     let base = stored_uri(&request.stylesheet);
     let loader = StoredLoader { resources, user };
+    let packages = DatabasePackages::for_base(resources, user, &base);
     let text = match &request.stylesheet_text {
         Some(t) => t.clone(),
         None => read_stored(resources, user, &request.stylesheet)?,
@@ -123,6 +124,9 @@ pub(crate) fn transform(
             &base,
             &CompileOptions {
                 loader: Some(&loader),
+                packages: packages
+                    .as_ref()
+                    .map(|p| p as &dyn urdr_xslt::PackageLoader),
                 ..CompileOptions::default()
             },
         )
@@ -373,6 +377,119 @@ impl ModuleLoader for StoredLoader<'_> {
     }
 }
 
+/// The collection, in each database, where `xsl:use-package` finds
+/// packages (decision `stylesheet-packages`).
+pub const PACKAGES_COLLECTION: &str = "packages";
+
+/// Finds the packages `xsl:use-package` names among the documents in
+/// `packages/` of the stylesheet's database, and its sub-collections,
+/// that the user may read (decision `stylesheet-packages`). A document
+/// counts when its element is `xsl:package` with a `name`; its version is
+/// its `package-version`, `1` without one. The folder is looked through
+/// once, the first time a stylesheet asks.
+struct DatabasePackages<'a> {
+    resources: &'a Resources,
+    user: &'a str,
+    database: String,
+    /// Package name to versions and paths, once looked up.
+    found: std::sync::OnceLock<HashMap<String, Vec<(String, String)>>>,
+}
+
+impl<'a> DatabasePackages<'a> {
+    /// The package loader for a stylesheet whose base URI is `base`:
+    /// `None` when it is not stored in a database.
+    fn for_base(resources: &'a Resources, user: &'a str, base: &str) -> Option<Self> {
+        let rest = base.strip_prefix(STORED_SCHEME)?.trim_start_matches('/');
+        let (database, _) = rest.split_once('/')?;
+        (!database.is_empty()).then(|| Self {
+            resources,
+            user,
+            database: database.to_owned(),
+            found: std::sync::OnceLock::new(),
+        })
+    }
+
+    fn found(&self) -> &HashMap<String, Vec<(String, String)>> {
+        self.found.get_or_init(|| {
+            let mut found: HashMap<String, Vec<(String, String)>> = HashMap::new();
+            // Collections the user cannot read are left out by the
+            // listing; a database without the folder has no packages.
+            let collections = self
+                .resources
+                .collections(self.user, &self.database)
+                .unwrap_or_default();
+            let prefix = format!("{PACKAGES_COLLECTION}/");
+            for c in collections
+                .iter()
+                .filter(|c| *c == PACKAGES_COLLECTION || c.starts_with(&prefix))
+            {
+                let Ok(contents) = self.resources.contents(self.user, &self.database, c) else {
+                    continue;
+                };
+                for d in contents
+                    .into_iter()
+                    .filter(|d| d.kind == crate::ResourceKind::Xml)
+                {
+                    let path = format!("{c}/{}", d.name);
+                    if let Some((name, version)) = self.package_of(&path) {
+                        found.entry(name).or_default().push((version, path));
+                    }
+                }
+            }
+            found
+        })
+    }
+
+    /// The name and version of the package stored at `path`, if it is one.
+    fn package_of(&self, path: &str) -> Option<(String, String)> {
+        let stored = self
+            .resources
+            .document(self.user, &self.database, path)
+            .ok()?;
+        let events = stored.events();
+        let root = events.iter().find_map(|e| match e {
+            urdr_xml_parse::Event::StartElement(s) => Some(s),
+            _ => None,
+        })?;
+        if root.name.local != "package"
+            || root.name.uri.as_deref() != Some(urdr_xslt::names::XSLT_NS)
+        {
+            return None;
+        }
+        let attr = |n: &str| {
+            root.attributes
+                .iter()
+                .find(|a| a.name.uri.is_none() && a.name.local == n)
+                .map(|a| a.value.trim().to_owned())
+        };
+        let name = attr("name").filter(|n| !n.is_empty())?;
+        Some((name, attr("package-version").unwrap_or_else(|| "1".into())))
+    }
+}
+
+impl urdr_xslt::PackageLoader for DatabasePackages<'_> {
+    fn versions(&self, name: &str) -> Vec<String> {
+        self.found()
+            .get(name)
+            .map(|all| all.iter().map(|(v, _)| v.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    fn load(&self, name: &str, version: &str) -> Result<(String, Vec<u8>), String> {
+        let (_, path) = self
+            .found()
+            .get(name)
+            .and_then(|all| all.iter().find(|(v, _)| v == version))
+            .ok_or_else(|| format!("no package {name} {version} in {PACKAGES_COLLECTION}/"))?;
+        let doc = DocumentRef {
+            database: self.database.clone(),
+            path: path.clone(),
+        };
+        let text = read_stored(self.resources, self.user, &doc).map_err(|e| e.to_string())?;
+        Ok((stored_uri(&doc), text))
+    }
+}
+
 /// Runs `fn:transform` inside a query for its user (decision
 /// `fn-transform`): the stylesheet, its modules and the documents it
 /// names are read when the call runs, with the user's permissions, and
@@ -397,6 +514,11 @@ impl ModuleLoader for QueryTransformer {
 impl urdr_xslt::TransformHost for QueryTransformer {
     fn stylesheets(&self) -> Option<&urdr_xslt::StylesheetCache> {
         Some(&self.resources.stylesheets)
+    }
+
+    fn packages(&self, base: &str) -> Option<Box<dyn urdr_xslt::PackageLoader + '_>> {
+        DatabasePackages::for_base(&self.resources, &self.user, base)
+            .map(|p| Box::new(p) as Box<dyn urdr_xslt::PackageLoader + '_>)
     }
 
     fn documents(
