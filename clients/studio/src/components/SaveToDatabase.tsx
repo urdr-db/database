@@ -1,5 +1,7 @@
 // Saving a project file to the database (work package ST-13 part 2,
-// decision `studio-projects`, ST-D16). A file is linked to a stored
+// decision `studio-projects`, ST-D16). XML and XSLT files are stored as
+// XML documents, XQuery and XPath files as binary resources, byte for
+// byte (protocol 1.6, decision `binary-store`). A file is linked to a stored
 // document: the first save asks where, and creates the document only if
 // nothing is there yet; later saves go to the link, checked against the
 // version Studio last read or saved, so another user's change is never
@@ -10,13 +12,15 @@ import { UrdrError, type Client } from "@urdr/client";
 import { ConfirmDialog, FormDialog } from "./Dialog";
 import { Select } from "./Select";
 import { checkWellFormed } from "../editor/xmlcheck";
-import { readFile, setLink, type FileLink, type FileRef } from "../lib/projects";
+import { fileKind, readFile, setLink, type FileLink, type FileRef } from "../lib/projects";
 
 const LAST = "urdr-studio.save-database";
 
-/** Whether a project file of this kind can be stored in a database. */
-export function storable(path: string): boolean {
-  return /\.(xml|xsl|xslt)$/i.test(path) || !/\.[^./]+$/.test(path);
+/** Whether a project file is stored as a binary resource: XQuery and
+ * XPath files are; XML and XSLT files are XML documents. */
+export function storedAsBinary(path: string): boolean {
+  const kind = fileKind(path);
+  return kind === "xquery" || kind === "xpath";
 }
 
 interface Pending {
@@ -39,7 +43,9 @@ export function useSaveToDatabase(client: Client, canWrite: (database: string, p
     if (!canWrite(target.database, target.path)) throw new Error(`You may not write to ${target.database} / ${target.path}.`);
     onStatus("Saving to the database…");
     try {
-      const version = await client.storeDocument(target.database, target.path, p.text, check);
+      const version = storedAsBinary(p.ref.path)
+        ? await client.storeBinary(target.database, target.path, p.text, check)
+        : await client.storeDocument(target.database, target.path, p.text, check);
       const link = { database: target.database, path: target.path, version };
       await setLink(p.ref, link);
       localStorage.setItem(LAST, target.database);
@@ -58,7 +64,7 @@ export function useSaveToDatabase(client: Client, canWrite: (database: string, p
   };
 
   const save = async (ref: FileRef, text: string) => {
-    const wrong = checkWellFormed(text);
+    const wrong = storedAsBinary(ref.path) ? [] : checkWellFormed(text);
     if (wrong.length) {
       onStatus("Not saved: the file is not well-formed XML");
       return;

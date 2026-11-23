@@ -153,18 +153,21 @@ sees it; it only sees what you later choose to save into it.
   opens it, and a database's or collection's opens it in Browse.
   Right-click one to remove it. A bookmark only points at the database;
   nothing is copied.
-- **Copy into the project.** Right-click an XML document in Browse and
-  choose **Copy into** the open project. The copy is a project file
+- **Copy into the project.** Right-click an XML document, or a stored
+  XQuery or XPath file, in Browse and choose **Copy into** the open
+  project. The copy is a project file
   linked to the stored document.
-- **Save to database.** An XML or XSLT file can be saved into a database
+- **Save to database.** Any project file can be saved into a database
   you may write to: **Save to database** on its tab bar, its tab menu or
-  its right-click menu. The first save asks for the database and path,
+  its right-click menu. XML and XSLT files are stored as XML documents;
+  XQuery and XPath files are stored exactly as written, as binary
+  resources, which queries do not see. The first save asks for the database and path,
   and does not replace a document already there without asking. After
   that the file is linked (a small database mark shows it), and later
   saves go to the same place. If someone saved or deleted the stored
   document since you last read or saved it, Studio asks before replacing
   it. **Unlink from the database** forgets the link; the stored document
-  stays. XQuery and XPath files cannot be saved to a database yet.
+  stays.
 
 Projects are kept in this browser, for the address Studio is opened
 from, and belong to the browser profile, not to an Urdr user: anyone using
