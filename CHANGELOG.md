@@ -4,6 +4,42 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.2.1
+
+- `studio`: the page no longer grows a window's height of empty space below the
+  app once an editor opens, so it never scrolls as a whole (ST-08).
+- `ci`: the Release workflow builds its tests with line tables only, as CI does, so the Linux test job no longer runs out of disk while linking (P1-26).
+- `urdr-engine`: download schemas named by an `https:` location hint from the
+  sites an administrator lists, once, and keep the copy for every later check;
+  unlisted sites, plain `http:` and addresses inside the server's network are
+  refused with `urdr:PERM0001`, downloads have size and time limits (SA-08).
+- `urdr-security`: the list of schema sites and the public-address check (SA-08).
+- `urdr-server`: `[schemas] hosts`, `--allow-schema-host` and
+  `--max-schema-size` (SA-08).
+- `urdr-engine`: administrators add and remove schema sites while the server
+  runs; the server keeps them, and the configuration's stay fixed (SA-08).
+- `urdr-protocol`: protocol 1.4 adds `ManageSchemas` and `SchemaState` (frame
+  types 95 and 112) to list the schema sites and downloaded copies, add and
+  remove sites, and refresh or remove copies (SA-08).
+- `urdr-studio`: **Admin › Schema sites** for administrators (SA-08).
+- `docs`: move the guide's maintenance notes and sync marker out of
+  `docs/guide/` to `docs/user-guide-maintenance.md`, so Studio's Guides
+  page no longer shows them.
+- `urdr-studio`: VS Code's editing keys in the editor: brackets and quotes
+  in pairs that wrap a selection, Emmet abbreviations on Ctrl/⌘E, tag pairs
+  renamed together, comment toggling, line moves and copies, several cursors,
+  find and replace and go to line (ST-12, decision ST-D14).
+- `urdr-studio`: suggestions while typing in the editor, as a drop-down with
+  the highlighted entry previewed as ghost text: keywords, the server's
+  built-in functions, the query's variables and functions, and databases,
+  collections and documents inside `collection()` and `doc()` in query tabs;
+  element, attribute and value names the document already uses in document
+  tabs (ST-11).
+- `urdr-xq-functions`: `BuiltinFunction::arities_in`, `variadic_from` and
+  `Namespace::prefix`, and a test that keeps Studio's list of functions
+  current (ST-11).
+
+
 ## 0.2.0
 
 - `urdr-protocol`: protocol 1.3 adds `ReadMetrics` and `Metrics` (frame types 93 and 94), which give administrators the server's counters (PR-03, decision `server-metrics`).
