@@ -562,6 +562,18 @@
             }
           },
           {
+            "name": "output",
+            "in": "query",
+            "required": false,
+            "description": "`raw`: answer with the whole result serialized as the query declares (`declare option output:method`, `output:media-type` and the other serialization options), as one document with the matching media type, instead of a JSON array or wrapped XML; `Accept`, `json` and `arrays` do not apply. Adjacent atomic values are joined by a space or `output:item-separator`; JSON output holds one item (`err:SERE0023` otherwise). The answer carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox` (decision `http-scope`).",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "raw"
+              ]
+            }
+          },
+          {
             "$ref": "#/components/parameters/Transaction"
           }
         ],
@@ -577,7 +589,7 @@
         },
         "responses": {
           "200": {
-            "description": "The result items: a JSON array, or one XML document wrapping them.",
+            "description": "The result items: a JSON array, or one XML document wrapping them. With `output=raw`, the query's own serialization, with its media type, such as `text/html; charset=UTF-8`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -589,6 +601,12 @@
                   "type": "string"
                 },
                 "example": "<r:results xmlns:r=\"urn:urdr:results\"><r:item kind=\"element\"><lemma>všemír</lemma></r:item><r:item kind=\"atomic\" type=\"xs:integer\">3</r:item></r:results>"
+              },
+              "*/*": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "<!DOCTYPE html><html><body><p>všemír</p></body></html>"
               }
             },
             "headers": {
@@ -970,6 +988,38 @@
           },
           "429": {
             "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/health": {
+      "get": {
+        "operationId": "health",
+        "summary": "Whether the server is up, for containers and load balancers",
+        "description": "Needs no login and reveals nothing else. Not written to the request log and not counted in the metrics (decision `http-scope`). `HEAD` works too.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The server is up.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "const": "ok"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
+                },
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
           }
         }
       }
