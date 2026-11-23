@@ -1,1 +1,0 @@
-- `urdr-xq-exec`: add `SchemaXPath`, the query engine's implementation of the XPath-in-schemas trait, so validators can run XSD assertions, type alternatives and Schematron rules with full XPath (SA-09).

@@ -1,1 +1,2 @@
 - `urdr-xml-validate`: read and check XSD 1.1 assertions (`xs:assert` and the `xs:assertion` facet) through `xsd::load_with_xpath` and the query engine's XPath (SA-09).
+- `urdr-xq-exec`: add `SchemaXPath`, the query engine's implementation of the XPath-in-schemas trait, so validators can run XSD assertions, type alternatives and Schematron rules with full XPath (SA-09).
