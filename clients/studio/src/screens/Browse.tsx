@@ -552,10 +552,12 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                           className="clickable"
                           aria-selected={doc?.name === r.name}
                           onClick={() => setDoc(r)}
+                          // A double-click opens what the editor can open; a
+                          // file it cannot stays in the preview.
                           onDoubleClick={() => {
+                            if (!editable(r)) return;
                             const ref = { database: at.database, path: join(at.path, r.name) };
-                            if (r.kind === "xml") onQuery("/*\n", ref);
-                            else if (editable(r)) onEdit({ ...ref, binary: true });
+                            onEdit(r.kind === "xml" ? ref : { ...ref, binary: true });
                           }}
                           onContextMenu={(e) => {
                             setDoc(r);
