@@ -16,7 +16,7 @@
 //! query_memory = "1GiB"
 //! result_size = "256MiB"
 //! query_time = "5m"
-//! running_queries = 16
+//! running_queries = 32
 //! connections = 512
 //! connections_per_address = 64
 //! requests_per_connection = 64
@@ -84,11 +84,11 @@ pub const MAX_BUILD_THREADS: usize = 64;
 /// Default longest time a query may evaluate (security report M2).
 pub const DEFAULT_QUERY_TIME: Duration = Duration::from_secs(5 * 60);
 
-/// Default cap on queries evaluating at once: two per processor core
+/// Default cap on queries evaluating at once: four per processor core
 /// (security report M2).
 #[must_use]
 pub fn default_running_queries() -> usize {
-    std::thread::available_parallelism().map_or(1, std::num::NonZero::get) * 2
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get) * 4
 }
 
 /// The file as written.
@@ -762,7 +762,7 @@ mod tests {
         assert_eq!(c.result_size, DEFAULT_RESULT_SIZE);
         assert_eq!(c.query_time, Duration::from_secs(300));
         assert_eq!(c.running_queries, default_running_queries());
-        assert!(c.running_queries >= 2);
+        assert!(c.running_queries >= 4);
         assert_eq!(
             (
                 c.connections,

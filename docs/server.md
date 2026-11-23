@@ -155,7 +155,7 @@ timezone = "+01:00"                # --timezone; Z (UTC) by default
 query_memory = "1GiB"              # --max-query-memory; 0 for no limit
 result_size = "256MiB"             # --max-result-size; 0 for no limit
 query_time = "5m"                  # --max-query-time; 0 for no limit
-running_queries = 16               # --max-running-queries; 2 per core by default
+running_queries = 32               # --max-running-queries; 4 per core by default
 connections = 512                  # --max-connections
 connections_per_address = 64       # --max-connections-per-address
 requests_per_connection = 64       # --max-requests-per-connection
@@ -203,7 +203,7 @@ keep = 10000                               # --log-keep; entries kept in memory
 | Time an open transaction may go unused (`--transaction-idle-time`) | 5 minutes |
 | Time from connect to login | 30 s |
 | Time a query may run (`--max-query-time`) | 5 minutes, or less if the client asks (decision `server-limits`) |
-| Queries running at once, all users together (`--max-running-queries`) | 2 per processor core |
+| Queries running at once, all users together (`--max-running-queries`) | 4 per processor core |
 | Memory a query may hold (`--max-query-memory`) | 1 GiB |
 | Results a query may return (`--max-result-size`) | 256 MiB |
 | Connections open at once (`--max-connections`) | 512 |
