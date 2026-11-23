@@ -62,6 +62,8 @@ export interface AdminProps {
 
 export function Admin({ client, perms, onChanged }: AdminProps) {
   const manager = perms.canManageUsers();
+  // Restoring and deleting backups need the admin role (decision `database-backup`).
+  const admin = perms.isAdmin();
   const [section, setSection] = useState<Section>("account");
   const [modal, setModal] = useState<Modal>();
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string }>();
@@ -243,7 +245,7 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
                       <th>Taken</th>
                       <th className="num">Records</th>
                       <th className="num">Size</th>
-                      {manager && <th aria-label="Actions" />}
+                      {admin && <th aria-label="Actions" />}
                     </tr>
                   </thead>
                   <tbody>
@@ -258,7 +260,7 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
                         <td>{formatDate(b.created)}</td>
                         <td className="num">{b.records.toLocaleString()}</td>
                         <td className="num">{formatSize(b.bytes)}</td>
-                        {manager && (
+                        {admin && (
                           <td>
                             <span className="row-actions">
                             <button type="button" className="btn compact" onClick={() => setModal({ kind: "restore", backup: b })}>
@@ -281,7 +283,7 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
                   </tbody>
                 </table>
                 {backups.length === 0 && (
-                  <div className="placeholder">{manager ? "No backups yet." : "No backups of the databases you manage."}</div>
+                  <div className="placeholder">{admin ? "No backups yet." : "No backups of the databases you manage."}</div>
                 )}
               </div>
             )}

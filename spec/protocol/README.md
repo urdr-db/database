@@ -272,13 +272,13 @@ A **backup** is a packed copy of one database's newest committed data, taken at 
 | --- | --- | --- |
 | `BackupDatabase` | `MANAGE` on the database | `DatabaseBackedUp` |
 | `ListBackups` | nothing; see below | one or more `BackupList`, then `ResourceDone` |
-| `RestoreDatabase` | `MANAGE_USERS` | `ResourceDone` |
-| `DeleteBackup` | `MANAGE_USERS` | `ResourceDone` |
+| `RestoreDatabase` | the `admin` role | `ResourceDone` |
+| `DeleteBackup` | the `admin` role | `ResourceDone` |
 
 - **Backing up.** Writes to the database wait while the copy is made; reads go on. `DatabaseBackedUp` is sent once the backup is durable and carries its `BackupInfo`. A failed backup leaves nothing behind and the database as it was. `Cancel` does not stop a backup once it has started.
 - **Ids.** The server names each backup with an `id` that is unique among the backups of that database and sorts in the order they were made. Clients treat it as opaque. A backup is addressed by the database name and its id.
-- **Listing.** A user with `MANAGE_USERS` sees every backup; any other user sees the backups of the databases they may currently manage. With `ListBackups.database` set, only that database's backups are listed. The list is ordered by database name, then id; a long list may be split over several frames, and the client concatenates them.
-- **Restoring** creates the database `RestoreDatabase.name` from the backup, as it was when the copy was taken. The name must not exist (`urdr:RES0002`): a restore never replaces a database, so to put a backup in place of a database, drop the database first. Grants are not part of a backup: the caller gets `MANAGE` on the restored database, as on any database they create, and nobody else gets anything. Only `MANAGE_USERS` may restore or delete backups, because a backup can hold data whose grants were since removed.
+- **Listing.** An administrator (the `admin` role) sees every backup; any other user sees the backups of the databases they may currently manage. With `ListBackups.database` set, only that database's backups are listed. The list is ordered by database name, then id; a long list may be split over several frames, and the client concatenates them.
+- **Restoring** creates the database `RestoreDatabase.name` from the backup, as it was when the copy was taken. The name must not exist (`urdr:RES0002`): a restore never replaces a database, so to put a backup in place of a database, drop the database first. Grants are not part of a backup: the caller gets `MANAGE` on the restored database, as on any database they create, and nobody else gets anything. Only administrators may restore or delete backups, because a backup can hold data whose grants were since removed, and `MANAGE_USERS` alone must not reach data its holder was never granted.
 - **Errors.** An unknown database or backup id fails with `urdr:RES0001`, a malformed name with `urdr:RES0003`.
 
 ## 4d. Server log

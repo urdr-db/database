@@ -21,10 +21,19 @@ database when asked to, where one wrong call wipes current data.
 
 **Who.** Anyone with `manage` on a database may back it up, as they may
 compact it, and list its backups. Restoring and deleting backups needs
-`MANAGE_USERS`, because a backup can hold data whose grants were removed
+the `admin` role, because a backup can hold data whose grants were removed
 since: after a drop, a new manager of a database by the same name must not
 get the old one's data back. Grants are not part of a backup; whoever
 restores gets `manage` on the new database, as on any database they
 create (decision 49). Chosen over leaving everything to administrators
 (owners would have to ask for every backup) and over letting managers
 restore too (the leak above).
+
+**Changed on 23 Nov 2026** (security review finding M5): restoring,
+deleting and listing every backup first needed `MANAGE_USERS`. Since the
+restorer gets `manage` on the copy, a user manager without any grant on a
+database could read it by restoring its backup, which goes around
+decision 76 (a manager hands out only what they hold). Chosen, with the
+maintainer, over letting user managers restore databases they may read
+(more rules, and a dropped database's readers cannot be checked) and over
+documenting that `MANAGE_USERS` reaches all data.

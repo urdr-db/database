@@ -38,9 +38,9 @@ backup is named by its database and its id.
 | Action | Who may do it | What happens |
 | --- | --- | --- |
 | Back up a database | `manage` on the database | Writes to that database wait while the copy is made; queries go on. When it answers, the backup is safely on disk. A failed backup leaves nothing behind. Cancelling does not stop a backup once it has started. |
-| List backups | anyone | `manage-users` sees every backup; anyone else sees the backups of the databases they may manage now. You can list one database's backups only. |
-| Restore a backup | `manage-users` | Creates a **new** database from the backup, as it was when the copy was taken. The name must be free (`urdr:RES0002` otherwise). |
-| Delete a backup | `manage-users` | Removes the backup's files. |
+| List backups | anyone | an administrator sees every backup; anyone else sees the backups of the databases they may manage now. You can list one database's backups only. |
+| Restore a backup | the `admin` role | Creates a **new** database from the backup, as it was when the copy was taken. The name must be free (`urdr:RES0002` otherwise). |
+| Delete a backup | the `admin` role | Removes the backup's files. |
 
 **Restore never overwrites.** To put a backup in place of a database,
 drop the database first, then restore under its name. This is on purpose,
@@ -48,9 +48,11 @@ so that one wrong call cannot wipe current data.
 
 **Grants are not part of a backup.** Whoever restores gets `manage` on the
 restored database, as on any database they create, and nobody else gets
-anything. That is also why only `manage-users` may restore: a backup can
+anything. That is also why only administrators may restore: a backup can
 hold data whose access was taken away since, and a new manager of a
-database with the same name must not get the old data back.
+database with the same name must not get the old data back. Managing
+users is not enough either, because it would let a user manager read any
+database by restoring it (decision `database-backup`).
 
 Errors: an unknown database or backup id is `urdr:RES0001`, a malformed
 name `urdr:RES0003`.
