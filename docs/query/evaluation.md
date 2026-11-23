@@ -193,6 +193,19 @@ than one path, such as `for $d in collection(...) return ft:search($d//x,
 the path from the collection instead. Updates are not special: a query
 that changes stored nodes in place still reads its documents whole.
 
+None of this makes a query slower than before. A source used on its own
+where it would be evaluated again and again (`for $i in 1 to 1000 return
+count($c)`) stays in its variable, which holds the documents once; only
+the paths from it are rewritten. A path from a variable is put in only
+when it runs no more often than the variable did.
+
+Two engine choices keep index scans from losing to a plain walk (measured
+on 300 documents of 100 entries). A document with more than 24 scan hits
+is read whole rather than in part (decision `partial-reads`). A scan of
+`//*` or `//@*` without a value lookup finds every element or attribute,
+which the index cannot narrow: the engine reads the documents and lets the
+scan walk them instead of listing every node from the index.
+
 To know which documents a collection holds, the engine lists them in the
 catalog. Each database keeps those lists from query to query, so a lookup
 in a collection of thousands of documents does not list them all each

@@ -512,3 +512,22 @@ fn tied_hits_keep_document_order_when_only_the_best_are_read() {
         assert_eq!(run(&a, &q.replace("UNITS", units)).unwrap(), want, "{q}");
     }
 }
+
+/// `//*` from a collection finds every element: the engine walks the
+/// documents for it instead of listing every element from the path
+/// index, with the same answer.
+#[test]
+fn every_element_of_a_collection() {
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    for q in [
+        "count(collection('db/dict')//*)",
+        "let $c := collection('db/dict') return count($c//*)",
+    ] {
+        assert_eq!(run(&a, q).unwrap(), ["24"], "{q}");
+    }
+    assert_eq!(
+        run(&a, "collection('db/dict')//*[. = 'pes'] ! local-name()").unwrap(),
+        ["lemma"]
+    );
+}

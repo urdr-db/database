@@ -79,6 +79,33 @@ fn functions_get_a_copy_per_source() {
     assert_eq!(scans(q), ["//lemma", "//lemma"]);
 }
 
+/// A source used on its own where it would be evaluated again and again
+/// stays in its variable, which holds the documents once; the paths
+/// from it still use the index.
+#[test]
+fn sources_used_on_their_own_in_loops_stay() {
+    for q in [
+        "let $c := collection('db/c') for $i in 1 to 3 return (count($c), $c//lemma)",
+        "declare variable $c := collection('db/c'); \
+         for $i in 1 to 3 return (count($c), $c//lemma)",
+        "declare function local:f($c) { for $i in 1 to 3 return (count($c), $c//lemma) }; \
+         local:f(collection('db/c'))",
+    ] {
+        let p = explain(&plan(q));
+        assert_eq!(scans(q), ["//lemma"], "{q}\n{p}");
+        assert!(p.contains("Call fn:count#1\n"), "{q}\n{p}");
+        assert!(
+            !p.contains("Call fn:count#1\n          Call fn:collection"),
+            "{q}\n{p}"
+        );
+    }
+    // Used on its own once, outside a loop, the source goes in.
+    let p = explain(&plan(
+        "let $c := collection('db/c') return (count($c), $c//lemma)",
+    ));
+    assert!(!p.contains("Let $c"), "{p}");
+}
+
 #[test]
 fn bindings_that_must_stay_stay() {
     for (q, kept) in [

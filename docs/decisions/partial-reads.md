@@ -48,3 +48,11 @@ read kept, losing the rest of the document. Changes to copies keep
 partial reads, since their targets are copies of whole subtrees. As a
 second guard, the engine refuses with `urdr:NIMP0001`, and changes
 nothing, should a change to a document read in part ever reach it.
+
+**Many hits (2026-11-23).** A document with more than 24 scan hits is
+read whole even when the query stays inside its hits. Reading in part
+checks each record it reads against each hit, so with many hits it is
+slower than reading the document whole: on documents of 100 entries,
+11 hits read in part about 2.5 times faster than whole, 100 hits about
+3.5 times slower. `PARTIAL_READ_MAX_HITS` in `urdr-engine` holds the
+limit.

@@ -85,7 +85,7 @@ pub fn inline_document_sources(op: Op) -> Op {
     } = op.kind
     else {
         let mut cx = Inliner::new(Vec::new());
-        return cx.walk(op, &mut HashMap::new());
+        return cx.walk(op, &mut Subst::new());
     };
     let span = op.span;
     let mut cx = Inliner::new(functions.to_vec());
@@ -127,16 +127,23 @@ pub fn inline_document_sources(op: Op) -> Op {
 /// (by position) fixed to a call.
 struct Copy {
     original: usize,
-    fixed: Vec<(usize, Op)>,
+    fixed: Vec<(usize, Op, bool)>,
     index: usize,
 }
+
+/// The values of local variables, by number, and whether each replaces
+/// every use of its variable (`true`) or only the uses that start a path
+/// (`false`): a document source used on its own where it would be
+/// evaluated again and again (`for $i in 1 to 1000 return count($c)`)
+/// stays in its variable, which holds the documents once.
+type Subst = HashMap<u32, (Op, bool)>;
 
 struct Inliner {
     functions: Vec<UserFunction>,
     copies: Vec<Copy>,
     /// Copies whose bodies still need the substitution: the copy's index
     /// and its parameters' values, by variable number.
-    pending: Vec<(usize, HashMap<u32, Op>)>,
+    pending: Vec<(usize, Subst)>,
 }
 
 impl Inliner {
@@ -150,12 +157,30 @@ impl Inliner {
 
     /// Rewrites `op`, replacing the local variables in `subst` (by
     /// number) by their calls.
-    fn walk(&mut self, op: Op, subst: &mut HashMap<u32, Op>) -> Op {
+    fn walk(&mut self, op: Op, subst: &mut Subst) -> Op {
         match op.kind {
             OpKind::LocalVariable(v) => match subst.get(&v.id) {
-                Some(source) => source.clone(),
-                None => Op::new(OpKind::LocalVariable(v), op.span),
+                Some((value, true)) => value.clone(),
+                _ => Op::new(OpKind::LocalVariable(v), op.span),
             },
+            OpKind::Path { input, step } => {
+                let input = match &input.kind {
+                    OpKind::LocalVariable(v) if subst.contains_key(&v.id) => subst[&v.id].0.clone(),
+                    OpKind::Variable {
+                        source: VarSource::Declared { ty, value },
+                        ..
+                    } if is_source(value) && accepts(ty.as_ref(), value) => (**value).clone(),
+                    _ => self.walk(*input, subst),
+                };
+                let step = self.walk(*step, subst);
+                Op::new(
+                    OpKind::Path {
+                        input: Box::new(input),
+                        step: Box::new(step),
+                    },
+                    op.span,
+                )
+            }
             // A library module's code resolves relative URIs against its
             // own base URI: nothing from outside goes in.
             OpKind::Scope { scope, body } => Op::new(
@@ -170,7 +195,9 @@ impl Inliner {
                 source: VarSource::Declared { ty, value },
             } => {
                 let value = self.walk(*value, &mut HashMap::new());
-                if inlinable(ty.as_ref(), &value) {
+                // A source goes only where it starts a path (above): used
+                // on its own, the variable holds the documents once.
+                if ty.is_none() && crate::index::is_host_value(&value) {
                     // Keep where the variable is used, for messages.
                     Op::new(value.kind, op.span)
                 } else {
@@ -197,8 +224,12 @@ impl Inliner {
                                 && is_document_path(value)
                                 && used_once(&clauses[i + 1..], &ret, var.id))
                     {
-                        subst.insert(var.id, value.clone());
-                        continue;
+                        let everywhere = !is_source(value)
+                            || !bare_use_repeated(&clauses[i + 1..], &ret, var.id);
+                        subst.insert(var.id, (value.clone(), everywhere));
+                        if everywhere {
+                            continue;
+                        }
                     }
                     kept.push(clause);
                 }
@@ -237,26 +268,38 @@ impl Inliner {
             .body
             .as_deref()
             .is_some_and(|b| !matches!(b.kind, OpKind::Scope { .. }));
-        let fixed: Vec<(usize, Op)> = args
+        // Each fixed parameter, with whether it goes away (`true`), or
+        // stays for a source used on its own where it would be evaluated
+        // again and again, with only the paths from it replaced.
+        let fixed: Vec<(usize, Op, bool)> = args
             .iter()
             .enumerate()
-            .filter(|(i, a)| {
-                f.params
-                    .get(*i)
-                    .is_some_and(|p| inlinable(p.ty.as_ref(), a))
+            .filter_map(|(i, a)| {
+                let p = f.params.get(i)?;
+                inlinable(p.ty.as_ref(), a).then(|| {
+                    let repeated = is_source(a)
+                        && f.body
+                            .as_deref()
+                            .is_some_and(|b| bare_repeated(b, p.var.id, false));
+                    (i, a.clone(), !repeated)
+                })
             })
-            .map(|(i, a)| (i, a.clone()))
             .collect();
         // Only a document source makes a copy worth it; host values go
         // along with one, so that `ft:search($c//x, $q)` sees its query.
-        if !local || !fixed.iter().any(|(_, a)| is_source(a)) || f.params.len() != args.len() {
+        if !local || !fixed.iter().any(|(_, a, _)| is_source(a)) || f.params.len() != args.len() {
             return call(function, args);
         }
+        let gone = |i: usize| {
+            fixed
+                .iter()
+                .any(|(j, _, everywhere)| *j == i && *everywhere)
+        };
         let rest: Vec<Op> = args
-            .into_iter()
+            .iter()
             .enumerate()
-            .filter(|(i, _)| !fixed.iter().any(|(j, _)| j == i))
-            .map(|(_, a)| a)
+            .filter(|(i, _)| !gone(*i))
+            .map(|(_, a)| a.clone())
             .collect();
         let known = self.copies.iter().find(|c| {
             c.original == function
@@ -264,28 +307,24 @@ impl Inliner {
                 && c.fixed
                     .iter()
                     .zip(&fixed)
-                    .all(|((i, a), (j, b))| i == j && same_expression(a, b))
+                    .all(|((i, a, x), (j, b, y))| i == j && x == y && same_expression(a, b))
         });
         if let Some(c) = known {
             return call(c.index, rest);
         }
         if self.copies.len() >= MAX_SPECIALIZED {
-            let mut args = rest;
-            for (i, a) in &fixed {
-                args.insert(*i, a.clone());
-            }
             return call(function, args);
         }
         let mut copy = f.clone();
-        let subst: HashMap<u32, Op> = fixed
+        let subst: Subst = fixed
             .iter()
-            .map(|(i, a)| (copy.params[*i].var.id, a.clone()))
+            .map(|(i, a, everywhere)| (copy.params[*i].var.id, (a.clone(), *everywhere)))
             .collect();
         copy.params = copy
             .params
             .into_iter()
             .enumerate()
-            .filter(|(i, _)| !fixed.iter().any(|(j, _)| j == i))
+            .filter(|(i, _)| !gone(*i))
             .map(|(_, p)| p)
             .collect();
         let index = self.functions.len();
@@ -404,6 +443,59 @@ fn used_once(clauses: &[Clause], ret: &Op, id: u32) -> bool {
         }
     }
     count_uses(ret, id, repeated, &mut uses) && uses <= 1
+}
+
+/// Whether the clauses after a `let` clause and the `return` expression
+/// use its variable `id` other than as the start of a path where it may
+/// be evaluated more often than the `let` clause (see [`used_once`]).
+fn bare_use_repeated(clauses: &[Clause], ret: &Op, id: u32) -> bool {
+    let mut repeated = false;
+    for c in clauses {
+        if !matches!(c, Clause::Let { .. } | Clause::Where(_)) {
+            repeated = true;
+        }
+        if clause_children(c)
+            .into_iter()
+            .any(|o| bare_repeated(o, id, repeated))
+        {
+            return true;
+        }
+    }
+    bare_repeated(ret, id, repeated)
+}
+
+/// Whether `op` uses variable `id` other than as the start of a path
+/// where the use may be evaluated more than once per evaluation of `op`
+/// (or `repeated` says `op` itself may be).
+fn bare_repeated(op: &Op, id: u32, repeated: bool) -> bool {
+    match &op.kind {
+        OpKind::LocalVariable(v) => v.id == id && repeated,
+        OpKind::Path { input, step } if matches!(&input.kind, OpKind::LocalVariable(v) if v.id == id) => {
+            bare_repeated(step, id, true)
+        }
+        OpKind::Flwor { clauses, ret } => {
+            let mut again = repeated;
+            for c in clauses {
+                if !matches!(c, Clause::Let { .. } | Clause::Where(_)) {
+                    again = true;
+                }
+                if clause_children(c)
+                    .into_iter()
+                    .any(|o| bare_repeated(o, id, again))
+                {
+                    return true;
+                }
+            }
+            bare_repeated(ret, id, again)
+        }
+        _ => {
+            let once = once_operands(op);
+            children(op).into_iter().any(|c| {
+                let here = repeated || !once.iter().any(|o| std::ptr::eq(*o, c));
+                bare_repeated(c, id, here)
+            })
+        }
+    }
 }
 
 /// Adds the uses of variable `id` in `op` to `uses`; `false` if one of
