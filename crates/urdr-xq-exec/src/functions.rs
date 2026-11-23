@@ -841,7 +841,50 @@ pub(crate) fn builtin(
         &FunctionContext(&cx.q, cx.base_uri().cloned()),
     )
     .map_err(|e| xdm_error(&e, span))?;
-    Ok(out.iter().cloned().collect())
+    let out: Vec<Item> = out.iter().cloned().collect();
+    if f.namespace == Namespace::Fn && f.local == "analyze-string" {
+        return typed_analyze_string(out, cx, span);
+    }
+    Ok(out)
+}
+
+/// The result of `fn:analyze-string`, validated against the schema for
+/// it (Functions and Operators 3.1, section C.1), so that its elements
+/// have the types `fn:analyze-string-result-type` and so on and `@nr` is
+/// an `xs:positiveInteger`.
+fn typed_analyze_string(items: Vec<Item>, cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    let Some(schema) = fn_schema(cx, "analyze-string-result", FnSchema::AnalyzeString) else {
+        return Ok(items);
+    };
+    items
+        .into_iter()
+        .map(|item| validate_result(item, &schema, "analyze-string", span))
+        .collect()
+}
+
+/// Validates a node that a function made against `schema`.
+fn validate_result(
+    item: Item,
+    schema: &urdr_xml_validate::xsd::Schema,
+    function: &str,
+    span: Span,
+) -> R<Item> {
+    match item {
+        Item::Node(n) => urdr_xml_validate::xsd::validate(schema, &n)
+            .map(Item::Node)
+            .map_err(|errors| {
+                let first = errors.first().map(ToString::to_string);
+                DynamicError::w3c(
+                    "XQDY0027",
+                    format!(
+                        "the result of {function} is not valid: {}",
+                        first.unwrap_or_default()
+                    ),
+                    span,
+                )
+            }),
+        other => Ok(other),
+    }
 }
 
 /// The function conversion rules for untyped values (XPath 3.1, section
@@ -1097,7 +1140,11 @@ fn json_with_fallback(
                 (Some(Item::Atomic(a)), 1) => *a == AtomicValue::boolean(true),
                 _ => false,
             });
-    let schema = if validating { json_schema(cx) } else { None };
+    let schema = if validating {
+        fn_schema(cx, "map", FnSchema::Json)
+    } else {
+        None
+    };
     if f.is_none() && schema.is_none() {
         return None;
     }
@@ -1154,22 +1201,7 @@ fn json_with_fallback(
         (Ok(v), None) => match &schema {
             Some(schema) => v
                 .iter()
-                .map(|item| match item {
-                    Item::Node(doc) => urdr_xml_validate::xsd::validate(schema, doc)
-                        .map(Item::Node)
-                        .map_err(|errors| {
-                            let first = errors.first().map(ToString::to_string);
-                            DynamicError::w3c(
-                                "XQDY0027",
-                                format!(
-                                    "the result of json-to-xml is not valid: {}",
-                                    first.unwrap_or_default()
-                                ),
-                                span,
-                            )
-                        }),
-                    other => Ok(other.clone()),
-                })
+                .map(|item| validate_result(item.clone(), schema, "json-to-xml", span))
                 .collect(),
             None => Ok(v.iter().cloned().collect()),
         },
@@ -1177,40 +1209,61 @@ fn json_with_fallback(
     })
 }
 
-/// The schema for the XML representation of JSON (Functions and
-/// Operators 3.1, section C.2) that `fn:json-to-xml` validates against:
-/// the in-scope schema that declares `fn:map`, so that its types are the
-/// ones the query names, or else the copy built into Urdr.
-fn json_schema(cx: &Cx<'_>) -> Option<Arc<urdr_xml_validate::xsd::Schema>> {
+/// The schemas for the results of functions that Urdr builds in (see
+/// `fn-schemas.NOTICE`).
+#[derive(Clone, Copy)]
+enum FnSchema {
+    /// The XML representation of JSON (Functions and Operators 3.1,
+    /// section C.2).
+    Json,
+    /// The result of `fn:analyze-string` (section C.1).
+    AnalyzeString,
+}
+
+/// The schema a function's result in the `fn` namespace is validated
+/// against: the in-scope schema that declares the element `fn:{element}`,
+/// so that its types are the ones the query names, or else the copy
+/// built into Urdr.
+fn fn_schema(
+    cx: &Cx<'_>,
+    element: &str,
+    builtin: FnSchema,
+) -> Option<Arc<urdr_xml_validate::xsd::Schema>> {
     let fn_ns = urdr_xq_functions::builtins::FN_NAMESPACE;
     cx.scope()
         .schemas
         .0
         .iter()
-        .find(|s| s.element(fn_ns, "map").is_some())
+        .find(|s| s.element(fn_ns, element).is_some())
         .cloned()
-        .or_else(builtin_json_schema)
+        .or_else(|| {
+            cx.scope()
+                .builtin_schemas
+                .then(|| builtin_fn_schema(builtin))
+                .flatten()
+        })
 }
 
-/// W3C's schema for JSON, built in (see `schema-for-json.NOTICE`). `None`
-/// only if it failed to load, which would make `validate: true()` raise
-/// `FOJS0004` again.
-fn builtin_json_schema() -> Option<Arc<urdr_xml_validate::xsd::Schema>> {
-    static SCHEMA: std::sync::OnceLock<Option<Arc<urdr_xml_validate::xsd::Schema>>> =
-        std::sync::OnceLock::new();
-    SCHEMA
-        .get_or_init(|| {
-            let text = include_str!("schema-for-json.xsd");
-            let doc = urdr_xml_parse::parse_tree(
-                text.as_bytes(),
-                urdr_xml_parse::ParseOptions::default(),
-            )
-            .ok()?;
-            urdr_xml_validate::xsd::load(&[doc.root_handle()])
-                .ok()
-                .map(Arc::new)
-        })
-        .clone()
+/// A built-in schema. `None` only if it failed to load, in which case
+/// `json-to-xml` with `validate: true()` raises `FOJS0004` and
+/// `analyze-string` gives untyped results.
+fn builtin_fn_schema(which: FnSchema) -> Option<Arc<urdr_xml_validate::xsd::Schema>> {
+    type Cell = std::sync::OnceLock<Option<Arc<urdr_xml_validate::xsd::Schema>>>;
+    static JSON: Cell = Cell::new();
+    static ANALYZE_STRING: Cell = Cell::new();
+    let (cell, text) = match which {
+        FnSchema::Json => (&JSON, include_str!("schema-for-json.xsd")),
+        FnSchema::AnalyzeString => (&ANALYZE_STRING, include_str!("analyze-string.xsd")),
+    };
+    cell.get_or_init(|| {
+        let doc =
+            urdr_xml_parse::parse_tree(text.as_bytes(), urdr_xml_parse::ParseOptions::default())
+                .ok()?;
+        urdr_xml_validate::xsd::load(&[doc.root_handle()])
+            .ok()
+            .map(Arc::new)
+    })
+    .clone()
 }
 
 /// `fn:error`: an error with any QName as its code (`err:FOER0000` by

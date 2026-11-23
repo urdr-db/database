@@ -64,6 +64,7 @@ pub fn lower_with_base(
             libraries: &[],
             collations: &[],
             schemas: &[],
+            no_builtin_schemas: false,
         },
     )
 }
@@ -94,6 +95,11 @@ pub struct LowerOptions<'a> {
     /// `schemas`): the types and declarations sequence types, casts and
     /// constructor functions name.
     pub schemas: &'a [Arc<xsd::Schema>],
+    /// The host is not schema-aware (an XSLT stylesheet): the evaluator
+    /// uses no built-in schemas, so `fn:json-to-xml` with `validate:
+    /// true()` raises `FOJS0004` and `fn:analyze-string` results stay
+    /// untyped unless a schema in [`LowerOptions::schemas`] declares them.
+    pub no_builtin_schemas: bool,
 }
 
 /// Lowers a main module with the host's static context.
@@ -208,6 +214,7 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
             decimal_formats: decimal_formats.into(),
             base_uri: settings.base_uri.clone(),
             schemas: crate::Schemas(Arc::clone(&l.schemas)),
+            builtin_schemas: !options.no_builtin_schemas,
             construction_strip: module.prolog.iter().any(|d| {
                 matches!(
                     d,

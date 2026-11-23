@@ -594,7 +594,15 @@ at its root (`FODC0001` otherwise).
 
 `analyze-string` splits a string into `fn:match` and `fn:non-match`
 elements, with `fn:group nr="N"` elements nested as the pattern's
-parentheses are (`urdr_xsd_regex::Regex::parent_group`). `parse-xml` and
+parentheses are (`urdr_xsd_regex::Regex::parent_group`). The evaluator
+validates the result against the schema of Functions and Operators 3.1,
+section C.1 (the in-scope one that declares `fn:analyze-string-result`,
+else W3C's built into `urdr-xq-exec`, see `fn-schemas.NOTICE`), so the
+elements are of types such as `fn:match-type` and `@nr` is an
+`xs:positiveInteger`. Stylesheets are not schema-aware
+(`LowerOptions::no_builtin_schemas`): there the built-in schemas are not
+used, so `fn:json-to-xml` with `validate: true()` raises `FOJS0004` and
+`fn:analyze-string` results are untyped. `parse-xml` and
 `parse-xml-fragment` parse a string into a new document whose base URI is
 the static base URI; the parser loads no external entities and no
 external DTD subset, so a query cannot make the server read a file or
@@ -642,7 +650,7 @@ that declares `fn:map` when the query imports one (`import schema
 "http://www.w3.org/2005/xpath-functions"`), so that `schema-element(fn:map)`
 names the same declaration, and otherwise W3C's schema built into
 `urdr-xq-exec` (`src/schema-for-json.xsd`, under the W3C Software
-Notice and License, see `schema-for-json.NOTICE`). Duplicate keys are
+Notice and License, see `fn-schemas.NOTICE`). Duplicate keys are
 then rejected (`FOJS0003`) unless `duplicates` says otherwise, and
 `duplicates: 'retain'` with it is `FOJS0005`. The library function
 alone (`builtins::json_to_xml` with `can_validate` false) still raises

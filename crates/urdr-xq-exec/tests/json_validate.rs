@@ -118,3 +118,15 @@ fn without_a_schema_in_scope_the_built_in_one_is_used() {
     let q = format!("json-to-xml('{{\"a\": 1, \"a\": 2}}', {VALIDATE})");
     assert_eq!(run(&q, false), "FOJS0003");
 }
+
+#[test]
+fn analyze_string_results_are_typed() {
+    // Functions and Operators 3.1, section 5.6.6: the result has the
+    // types of the schema in section C.1, built in.
+    let q = "analyze-string('banana', '(b)(anana)')//@nr ! (. instance of attribute(nr, xs:positiveInteger))";
+    assert_eq!(run(q, false), "true true");
+    let q = "analyze-string('banana', 'a') instance of element(*, xs:untyped)";
+    assert_eq!(run(q, false), "false");
+    let q = "string(analyze-string('banana', 'n'))";
+    assert_eq!(run(q, false), "banana");
+}
