@@ -29,10 +29,16 @@ fn setup() -> (tempfile::TempDir, Session) {
 }
 
 fn limited(limits: QueryLimits) -> (tempfile::TempDir, Session) {
+    capped(limits, 0)
+}
+
+/// With at most `running` queries evaluating at once; 0 for no cap.
+fn capped(limits: QueryLimits, running: usize) -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
     let session = Engine::open(dir.path(), admin_only())
         .unwrap()
         .with_limits(limits)
+        .with_max_running(running)
         .session("admin");
     session.create_database("dict").unwrap();
     session.create_collection("dict", "haller").unwrap();
@@ -154,4 +160,83 @@ fn a_result_size_limit_ends_the_results() {
     assert!(!ok.is_empty() && ok.iter().all(Result::is_ok));
     let returned: usize = ok.iter().map(|r| r.as_ref().unwrap().data.len()).sum();
     assert!(returned <= 10_000, "{returned}");
+}
+
+#[test]
+fn the_engine_time_limit_stops_a_query_without_one() {
+    let (_dir, s) = limited(QueryLimits {
+        time: Some(Duration::from_millis(100)),
+        ..QueryLimits::default()
+    });
+    // No limit of its own, and one longer than the engine's: both stop
+    // at the engine's.
+    for timeout_ms in [0, 60_000] {
+        let started = Instant::now();
+        let err = s
+            .execute(&request(ENDLESS, timeout_ms), &CancelToken::new())
+            .err()
+            .unwrap();
+        assert_eq!(err.code.to_string(), "urdr:TIME0001");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+    // A shorter limit of its own still holds.
+    let (_dir, s) = limited(QueryLimits {
+        time: Some(Duration::from_secs(3600)),
+        ..QueryLimits::default()
+    });
+    let started = Instant::now();
+    let err = s
+        .execute(&request(ENDLESS, 100), &CancelToken::new())
+        .err()
+        .unwrap();
+    assert_eq!(err.code.to_string(), "urdr:TIME0001");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn queries_beyond_the_running_cap_wait_their_turn() {
+    let (_dir, s) = capped(QueryLimits::default(), 1);
+    // One endless query takes the only place.
+    let cancel = CancelToken::new();
+    let busy = {
+        let (s, cancel) = (s.clone(), cancel.clone());
+        std::thread::spawn(move || s.execute(&request(ENDLESS, 0), &cancel).err().unwrap())
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    // A quick query waits, and runs out of time waiting.
+    let started = Instant::now();
+    let err = s
+        .execute(&request("1", 200), &CancelToken::new())
+        .err()
+        .unwrap();
+    assert_eq!(err.code.to_string(), "urdr:TIME0001");
+    assert!(err.message.contains("waiting to start"), "{}", err.message);
+    assert!(started.elapsed() >= Duration::from_millis(150));
+    // A query in an open transaction does not wait.
+    let txn = s.begin("dict").unwrap();
+    let items = txn
+        .execute(
+            &request("//lemma[. = 'všemír']", 5_000),
+            &CancelToken::new(),
+        )
+        .unwrap()
+        .items
+        .count();
+    assert_eq!(items, 1);
+    txn.rollback().unwrap();
+    // Once the place is free, the next query runs.
+    cancel.cancel();
+    assert_eq!(busy.join().unwrap().code.to_string(), "urdr:CANC0001");
+    let items = s
+        .execute(
+            &request("//lemma[. = 'všemír']", 5_000),
+            &CancelToken::new(),
+        )
+        .unwrap()
+        .count();
+    assert_eq!(items, 1);
 }

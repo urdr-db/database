@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// The language a query is written in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -79,7 +80,8 @@ pub struct QueryRequest {
     /// Time limit for evaluating the query, in milliseconds; 0 for none
     /// (decision 45). A query that runs longer fails with `urdr:TIME0001`.
     /// Serializing results, and waiting for the caller to pull them, does
-    /// not count.
+    /// not count. The engine's [`QueryLimits::time`] still applies: a
+    /// request can only shorten it.
     pub timeout_ms: u32,
     /// The stored document that is the query's initial context item, if
     /// any: `//lemma` then searches that document.
@@ -209,4 +211,22 @@ pub struct QueryLimits {
     /// Most bytes of serialized results a query may return. The item that
     /// would take the total over it fails with `urdr:LIMT0002` instead.
     pub result_size: Option<u64>,
+    /// Longest a query or transformation may evaluate (security report
+    /// M2). A request's own `timeout_ms` can shorten it, never lengthen
+    /// it; one that runs longer fails with `urdr:TIME0001`.
+    pub time: Option<Duration>,
+}
+
+impl QueryLimits {
+    /// When a request started at `started` with `timeout_ms` (0 for none)
+    /// must stop: the earlier of its own limit and [`QueryLimits::time`].
+    #[must_use]
+    pub fn deadline(&self, started: Instant, timeout_ms: u32) -> Option<Instant> {
+        let asked = (timeout_ms > 0).then(|| Duration::from_millis(u64::from(timeout_ms)));
+        let limit = match (asked, self.time) {
+            (Some(a), Some(t)) => a.min(t),
+            (a, t) => a.or(t)?,
+        };
+        Some(started + limit)
+    }
 }

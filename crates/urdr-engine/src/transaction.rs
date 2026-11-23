@@ -186,7 +186,7 @@ impl Transaction {
             self.engine.limits,
             self.engine.implicit_timezone,
             cancel,
-            Some((&self.database, self.id)),
+            crate::run::Place::Transaction(&self.database, self.id),
         )?;
         Ok(Executed {
             items,

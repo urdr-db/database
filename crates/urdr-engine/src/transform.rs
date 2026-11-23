@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use urdr_xdm::{Item, NodeHandle, Sequence, TreeSource};
 use urdr_xml_parse::ParseOptions;
@@ -27,6 +27,7 @@ use crate::available::STORED_SCHEME;
 use crate::error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
 use crate::query::{CancelToken, DocumentRef, QueryLimits, Value};
 use crate::resources::Resources;
+use crate::slots::Slots;
 
 /// A stylesheet to run, and what to run it on.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -57,7 +58,9 @@ pub struct TransformRequest {
     /// `None` is the default mode.
     pub initial_mode: Option<String>,
     /// Time limit in milliseconds; 0 for none. A transformation that runs
-    /// longer fails with `urdr:TIME0001`.
+    /// longer fails with `urdr:TIME0001`. The engine's
+    /// [`crate::QueryLimits::time`] still applies: a request can only
+    /// shorten it.
     pub timeout_ms: u32,
 }
 
@@ -97,11 +100,13 @@ pub(crate) fn transform(
     user: &str,
     request: &TransformRequest,
     limits: QueryLimits,
+    slots: &Slots,
     cancel: &CancelToken,
 ) -> Result<TransformOutput, EngineError> {
     let started = Instant::now();
-    let deadline = (request.timeout_ms > 0)
-        .then(|| started + Duration::from_millis(u64::from(request.timeout_ms)));
+    let deadline = limits.deadline(started, request.timeout_ms);
+    // Held while the stylesheet runs (see `crate::slots`).
+    let _slot = slots.take(deadline, cancel)?;
     let base = stored_uri(&request.stylesheet);
     let loader = StoredLoader { resources, user };
     let text = match &request.stylesheet_text {

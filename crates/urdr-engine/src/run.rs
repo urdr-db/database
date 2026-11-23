@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use std::collections::HashMap;
 
@@ -26,6 +26,7 @@ use crate::query::{
     CancelToken, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest, SerializedItem,
 };
 use crate::resources::Resources;
+use crate::slots::Slots;
 
 /// Result items, serialized one at a time as the caller pulls them.
 pub(crate) type ItemIter = Box<dyn Iterator<Item = Result<SerializedItem, EngineError>> + Send>;
@@ -33,9 +34,20 @@ pub(crate) type ItemIter = Box<dyn Iterator<Item = Result<SerializedItem, Engine
 /// Runs a query; an updating query saves the documents it changes before
 /// any result item is returned. Also returns how many documents changed.
 ///
-/// In the open transaction `txn` (database and ID, U-05), the query reads
-/// that database as the transaction sees it, and saves its changes in the
-/// transaction.
+/// Where a query runs: on its own, after waiting in line for a free slot
+/// ([`crate::Engine::with_max_running`]), or in an open transaction.
+pub(crate) enum Place<'a> {
+    /// On its own, in line for one of these slots.
+    Line(&'a Slots),
+    /// In the open transaction with this database and ID (U-05): the
+    /// query reads that database as the transaction sees it, and saves
+    /// its changes in the transaction. It does not wait for a slot, since
+    /// queries in line may wait for what the transaction holds.
+    Transaction(&'a str, u64),
+}
+
+/// Runs a query, at `place`. The query's time limit counts from the call,
+/// so waiting for a slot uses it up too.
 pub(crate) fn execute(
     resources: &Arc<Resources>,
     user: &str,
@@ -43,8 +55,15 @@ pub(crate) fn execute(
     limits: QueryLimits,
     implicit_timezone: i16,
     cancel: &CancelToken,
-    txn: Option<(&str, u64)>,
+    place: Place<'_>,
 ) -> Result<(ItemIter, u64), EngineError> {
+    let deadline = limits.deadline(Instant::now(), request.timeout_ms);
+    // Held until the query has evaluated and saved its changes; its
+    // results are sent after the slot is free again.
+    let (_slot, txn) = match place {
+        Place::Line(slots) => (Some(slots.take(deadline, cancel)?), None),
+        Place::Transaction(database, id) => (None, Some((database, id))),
+    };
     let implicit_timezone = match request.implicit_timezone {
         Some(minutes) => crate::query::check_timezone(minutes)?,
         None => implicit_timezone,
@@ -55,8 +74,6 @@ pub(crate) fn execute(
     let params = params(request, &outputs)?;
     let values = single_values(&variables);
     let plan = resources.use_fulltext(user, request.context.as_ref(), plan, &values)?;
-    let deadline = (request.timeout_ms > 0)
-        .then(|| Instant::now() + Duration::from_millis(u64::from(request.timeout_ms)));
     let run = |plan: Op, values, variables, best_first: bool| {
         evaluate(
             resources,

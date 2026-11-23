@@ -67,6 +67,7 @@ mod resources;
 mod run;
 mod schema_store;
 mod schemas;
+mod slots;
 mod topn;
 mod transaction;
 mod transform;
@@ -154,6 +155,8 @@ pub struct Engine {
     /// Schemas on the web: the sites, the downloader and the kept copies.
     web: Arc<schemas::Web>,
     limits: QueryLimits,
+    /// The cap on queries and transformations evaluating at once.
+    running: Arc<slots::Slots>,
     implicit_timezone: i16,
     /// How long an open [`Transaction`] may go untouched.
     txn_idle: std::time::Duration,
@@ -190,6 +193,7 @@ impl Engine {
             sandbox: Arc::new(Sandbox::deny_all()),
             web: Arc::new(schemas::Web::new(root.as_ref(), SchemaSites::none(), None)),
             limits: QueryLimits::default(),
+            running: Arc::default(),
             implicit_timezone: 0,
             txn_idle: txns::DEFAULT_IDLE_TIMEOUT,
         })
@@ -305,6 +309,26 @@ impl Engine {
     #[must_use]
     pub fn limits(&self) -> QueryLimits {
         self.limits
+    }
+
+    /// Lets at most `max` queries and transformations evaluate at once,
+    /// in all sessions together; 0, and the default, for no cap (security
+    /// report M2). One beyond the cap waits for another to finish, and
+    /// the wait counts against its time limit ([`QueryLimits::time`] and
+    /// the request's own): one that runs out of time waiting fails with
+    /// `urdr:TIME0001`. Queries in an open [`Transaction`] never wait,
+    /// since queries in line may be waiting for what they hold. Sending
+    /// results does not hold a place.
+    #[must_use]
+    pub fn with_max_running(mut self, max: usize) -> Self {
+        self.running = Arc::new(slots::Slots::new(max));
+        self
+    }
+
+    /// The cap on queries evaluating at once; 0 for none.
+    #[must_use]
+    pub fn max_running(&self) -> usize {
+        self.running.max()
     }
 
     /// Sets the implicit timezone of queries that do not ask for their own
@@ -924,7 +948,7 @@ impl Session {
             self.engine.limits,
             self.engine.implicit_timezone,
             cancel,
-            None,
+            run::Place::Line(&self.engine.running),
         )?;
         Ok(Executed {
             items,
@@ -962,6 +986,7 @@ impl Session {
             &self.user,
             request,
             self.engine.limits,
+            &self.engine.running,
             cancel,
         )
     }
