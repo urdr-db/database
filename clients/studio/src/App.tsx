@@ -64,7 +64,12 @@ export function App() {
   useEffect(() => {
     if (!resuming) return;
     void resumeSession().then((s) => {
-      if (s) setSession(s);
+      if (s) {
+        setSession(s);
+        // A reload reopens the place its address names.
+        if (start) goRef.current(start);
+        start = undefined;
+      }
       setResuming(false);
     });
     // Runs once, on the first render.
