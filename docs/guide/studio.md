@@ -117,6 +117,33 @@ run its steps again. Messages explains which of the two happened.
 how its last run went: how many items, how long it took and when. Click
 one to open it in a new tab.
 
+## Projects: your own files
+
+A **project** keeps your own working files, apart from any database:
+XQuery (`.xq`), XPath (`.xpath`), XML (`.xml`) and XSLT (`.xsl`) files,
+in folders. Think of it as a drawer on your workbench. The database never
+sees it; it only sees what you later choose to save into it.
+
+The **Projects** panel sits above History on the Query page.
+
+- **New project** (the + button) makes one. **New file** and **New
+  folder** add to the project or folder you last clicked; right-click a
+  project, folder or file for the same, and for **Rename** and **Delete**.
+- A new file's **Kind** gives it an extension if its name has none. The
+  extension decides how its tab works: an XQuery or XPath file runs with
+  **Run** (an XPath file as XPath), an XML file is checked as you type and
+  can be formatted, and an XSLT file runs as a stylesheet.
+- Click a file to open it in a tab. What you type is kept in the project
+  a moment later; Ctrl+S (⌘S) keeps it at once. Renaming a file renames
+  its tab, and deleting it closes the tab.
+
+Projects are kept in this browser, for the address Studio is opened
+from, and belong to the browser profile, not to an Urdr user: anyone using
+the same profile sees them, and logging in does not protect them. Studio
+asks the browser not to clear them when space runs low, but clearing the
+browser's site data deletes them. Saving project files into a database,
+bookmarks, zip export and folders on disk come next.
+
 ## Opening the guide's examples
 
 The list of pages under **Guides** keeps its groups folded until you

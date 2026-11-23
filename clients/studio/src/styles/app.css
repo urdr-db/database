@@ -746,6 +746,20 @@ button:disabled {
   overflow: auto;
 }
 
+/* The query workbench's explorer holds two parts, Projects above History
+   (ST-13), each with its own head. */
+.explorer-part {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.explorer-part + .explorer-part {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
 /* The same head on every page (PanelHead): the label, then small text or
    icon buttons of one height on the right. */
 .explorer .head {
