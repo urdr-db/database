@@ -1,0 +1,97 @@
+{
+  "cache_mb": 1024,
+  "checkpoint_mb": 256,
+  "checkpoints": 18,
+  "commit": "9dc863b44ffe5a17d477d06039e05896d47df901",
+  "compact_seconds": 34.178669433,
+  "corpus_bytes": 100000941,
+  "database_bytes": 312963072,
+  "database_bytes_loaded": 600453120,
+  "files": 584,
+  "load_seconds": 135.829636369,
+  "log_written_bytes": 5045655336,
+  "parts": [
+    {
+      "bytes": 57200008,
+      "name": "documents"
+    },
+    {
+      "bytes": 12645413,
+      "name": "path index"
+    },
+    {
+      "bytes": 119307600,
+      "name": "value index"
+    },
+    {
+      "bytes": 61377794,
+      "name": "range index"
+    },
+    {
+      "bytes": 31320582,
+      "name": "full-text index"
+    },
+    {
+      "bytes": 41471,
+      "name": "catalog"
+    },
+    {
+      "bytes": 14288892,
+      "name": "page slack and old versions"
+    },
+    {
+      "bytes": 16781312,
+      "name": "log file"
+    }
+  ],
+  "peak_resident_mb": 1030.1875,
+  "queries": [
+    {
+      "hits_per_query": 0.54,
+      "index_p50_ms": 0.045757000000000006,
+      "index_p99_ms": 0.057893,
+      "name": "exact lemma, accent- and case-insensitive",
+      "p50_ms": 0.082092,
+      "p95_ms": 0.141943,
+      "p99_ms": 0.161219,
+      "samples": 1000,
+      "target_ms": 5.0
+    },
+    {
+      "hits_per_query": 46.053,
+      "index_p50_ms": 0.040231,
+      "index_p99_ms": 0.054666,
+      "name": "lemma prefix, first 50 in Czech order",
+      "p50_ms": 3.63307,
+      "p95_ms": 3.97649,
+      "p99_ms": 4.177339000000001,
+      "samples": 1000,
+      "target_ms": 20.0
+    },
+    {
+      "hits_per_query": 1.0,
+      "index_p50_ms": 0.048095,
+      "index_p99_ms": 0.058385,
+      "name": "undeclared path: //subEntry/@search = value",
+      "p50_ms": 0.110127,
+      "p95_ms": 0.15130100000000002,
+      "p99_ms": 0.165873,
+      "samples": 1000,
+      "target_ms": 50.0
+    },
+    {
+      "hits_per_query": 2.025,
+      "index_p50_ms": 0.177501,
+      "index_p99_ms": 2.003949,
+      "name": "phrase in lemmas and examples, top 20 with snippets",
+      "p50_ms": 0.264669,
+      "p95_ms": 1.3862729999999999,
+      "p99_ms": 3.63327,
+      "samples": 1000,
+      "target_ms": 50.0
+    }
+  ],
+  "resident_mb": 337.7265625,
+  "runner": "Linux",
+  "size": "100MB"
+}
