@@ -1,4 +1,4 @@
-# Ratatoskr wire protocol, version 1.8
+# Ratatoskr wire protocol, version 1.10
 
 Status: **draft for maintainer review** (work package P0-19). Nothing here is stable until the maintainer approves it.
 
@@ -303,7 +303,7 @@ A **backup** is a packed copy of one database's newest committed data, taken at 
 
 ## 4d. Server log
 
-The server keeps an entry for every login attempt and every request of a Ratatoskr session, over TCP or WebSocket, in memory (decision `server-log`). It keeps the newest entries, at least 1,000 of them (Urdr keeps 10,000), and forgets them when it stops. An entry is written when its request ends, or for a login when the login succeeds or fails, and gets the next `id`, counted from 1 when the server starts.
+The server keeps an entry for every login attempt and every request of a Ratatoskr session, over TCP or WebSocket, and from 1.10 for every HTTP API request (decision `http-scope`), in memory (decision `server-log`). It keeps the newest entries, at least 1,000 of them (Urdr keeps 10,000), and forgets them when it stops. An entry is written when its request ends, or for a login when the login succeeds or fails, and gets the next `id`, counted from 1 when the server starts.
 
 | Request | Needs | Answer on success |
 | --- | --- | --- |
@@ -311,7 +311,8 @@ The server keeps an entry for every login attempt and every request of a Ratatos
 
 - **Reading.** `ReadServerLog` asks for the entries whose `id` is greater than `after`: at most `limit` of them, the newest, in `id` order. `after` 0 and `limit` 0 ask for every entry the server keeps. Every `ServerLog` frame carries `last_id`, the `id` of the newest entry the server has. A client polls by asking again with `after` set to the last `id` it has; when `last_id` comes back lower than that, the server has restarted, and the client asks again with `after` 0. A long answer may be split over several frames, and the client concatenates `entries` in order.
 - **What an entry holds.** When the request arrived; the session id from `Ready` (empty for a failed login); the user (for a login, the name the client gave); the client's IP address; the request's frame type (`AUTH_START` for a login); the database and path it named, or those of an `Execute`'s context document; in `detail`, what else it named, in words for people (a user, a role, a privilege granted, a full-text index, a backup id, a login's mechanism), whose wording may change between server versions; the first 4096 bytes of an `Execute`'s query and its `explain` flag; how it ended (`OK`, `ERROR` with the error, `CANCELLED`, or `DISCONNECTED` when the connection closed first); how long it took; and the items an `Execute` returned. An entry never holds a document's bytes, a credential or an external variable's value.
-- **Not logged.** A `ReadServerLog` that succeeds is not logged, so a client that polls does not fill the log; a refused one is. A login is logged once it succeeds or fails; a client that leaves before that, or never sends `AuthStart`, is not. Requests to the HTTP API are not logged.
+- **Not logged.** A `ReadServerLog` that succeeds is not logged, so a client that polls does not fill the log; a refused one is. A login is logged once it succeeds or fails; a client that leaves before that, or never sends `AuthStart`, is not. The HTTP API's health check is not logged.
+- **HTTP API requests** (from 1.10). Each HTTP API request gets one entry when it is answered, also when its login fails. `transport` is `http`, `http_method`, `http_path` and `http_status` say what was asked and answered, and `session` is empty. `request` is the request that does the same: `EXECUTE` for `POST /v1/query`, `STORE_DOCUMENT`, `RETRIEVE_DOCUMENT` and `DELETE_DOCUMENT` for a document, `LIST_DATABASES`, `CREATE_DATABASE`, `DROP_DATABASE`, `LIST_COLLECTION`, `CREATE_COLLECTION` and `DROP_COLLECTION`, `TRANSFORM`, `VALIDATE`, `BEGIN`, `COMMIT` and `ROLLBACK` for transactions, `CREATE_TOKEN` and `REVOKE_TOKEN` for tokens, and `UNSPECIFIED` for a path that is no route. The database, path, query and error are filled in as for that request. A client that does not know `transport` shows the entry as that request. Entries of Ratatoskr requests leave the four fields empty or say `ratatoskr`.
 - **Who may read it.** Only administrators: the built-in `admin` user and users with the `admin` role. The log shows every user's queries, so `MANAGE_USERS` alone is not enough. Anyone else gets `urdr:PERM0001`.
 - **A file.** A server MAY also write the entries to a file its administrator names. Urdr appends one JSON object per line, in the proto3 JSON mapping of `ServerLogEntry`. The file is not part of the protocol.
 
@@ -323,7 +324,7 @@ From 1.3 an administrator can also read what the server has counted since it sta
 | --- | --- | --- |
 | `ReadMetrics` | the `admin` role | `Metrics`, then `ResourceDone` |
 
-`Metrics` gives the server's version and uptime; for each transport (`ratatoskr`, and `http` for HTTP/1.1 and WebSocket) the connections open now and accepted since the start; for each kind of request the server log counts, logins included as `AUTH_START`, how many ended with each outcome, their durations added up, and how many fell in each duration bucket; HTTP API requests by status code with the same duration figures; and each database's size on disk, named by its folder in the data directory. Buckets are not cumulative: entry *i* counts durations above bound *i*−1 and at most bound *i* of `bucket_bounds_seconds`, and one more entry counts those above every bound. Like `ReadServerLog`, a `ReadMetrics` that succeeds is not logged, so a client may poll. A client MUST NOT send `ReadMetrics` unless the negotiated version is 1.3 or later.
+`Metrics` gives the server's version and uptime; for each transport (`ratatoskr`, and `http` for HTTP/1.1 and WebSocket) the connections open now and accepted since the start; for each kind of Ratatoskr request the server log counts, logins included as `AUTH_START` (HTTP API requests are not among them), how many ended with each outcome, their durations added up, and how many fell in each duration bucket; HTTP API requests by status code with the same duration figures; and each database's size on disk, named by its folder in the data directory. Buckets are not cumulative: entry *i* counts durations above bound *i*−1 and at most bound *i* of `bucket_bounds_seconds`, and one more entry counts those above every bound. Like `ReadServerLog`, a `ReadMetrics` that succeeds is not logged, so a client may poll. A client MUST NOT send `ReadMetrics` unless the negotiated version is 1.3 or later.
 
 ### Schemas from the web
 
@@ -438,3 +439,4 @@ Within major version 1, the following are allowed in a minor version: new fields
 | 1.7 | Validation in every schema language (§4, decision `validate-request`): `Validate` checks RELAX NG, Schematron and DTD hints too; `ValidationIssue.language`, `ValidationIssue.severity`, `ValidationReport.languages` and the enums `SchemaLanguage` and `ValidationSeverity` |
 | 1.8 | Schemas on plain `http:` after the user agrees (§4, decision `schema-sources`): `Validate.allow_http`, `DescribeSchema.allow_http`, `ValidationReport.http_schemas`, `SchemaOutline.http_schemas` and `SchemaCopy.plain_http` |
 | 1.9 | Login tokens (§3, decision `login-tokens`): `CreateToken`, `Token` and `RevokeToken` (frame types 115 to 117), the `TOKEN` login and the error `urdr:AUTH0003` |
+| 1.10 | HTTP API requests in the server log (§4d, decision `http-scope`): `ServerLogEntry.transport`, `http_method`, `http_path` and `http_status` |

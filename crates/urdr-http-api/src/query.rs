@@ -104,6 +104,12 @@ pub(crate) async fn run(
     };
     let body: Body = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request(format!("the request body: {e}")))?;
+    if let Some(note) = caller.note() {
+        note.query(&body.query);
+        if let Some(c) = &body.context {
+            note.target(&c.database, &c.path);
+        }
+    }
     let language = match body.language.as_deref() {
         None | Some("xquery") => QueryLanguage::XQuery,
         Some("xpath") => QueryLanguage::XPath,
@@ -152,6 +158,9 @@ pub(crate) async fn run(
             }
         })
         .await?;
+        if let Some(note) = caller.note() {
+            note.items(1);
+        }
         return Ok(raw_answer(document, changed));
     }
     let (items, changed) = blocking(move || {
@@ -164,6 +173,9 @@ pub(crate) async fn run(
         Ok((items, executed.documents_changed))
     })
     .await?;
+    if let Some(note) = caller.note() {
+        note.items(items.len() as u64);
+    }
     let mut response = answer(format, json(&items), xml(&items));
     response
         .headers_mut()

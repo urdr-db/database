@@ -226,6 +226,17 @@ pub struct Caller {
     pub user: String,
     /// The bearer token the request used, if any.
     pub token: Option<String>,
+    /// Where the request log's record of the request is noted, if it is
+    /// recorded.
+    pub(crate) note: Option<crate::log::Note>,
+}
+
+impl Caller {
+    /// Notes, for the request log, the database and path the request
+    /// named, where its URL does not say them.
+    pub(crate) fn note(&self) -> Option<&crate::log::Note> {
+        self.note.as_ref()
+    }
 }
 
 const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
@@ -234,6 +245,7 @@ impl FromRequestParts<Arc<Api>> for Caller {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, api: &Arc<Api>) -> Result<Self, ApiError> {
+        let note = crate::log::Note::of(&parts.extensions).cloned();
         // A browser that has cached Basic credentials sends them on
         // requests other sites make too (cross-site request forgery).
         // Browsers mark such requests; nothing else needs to send them.
@@ -260,9 +272,13 @@ impl FromRequestParts<Arc<Api>> for Caller {
                 .tokens
                 .user(value, |u| stored_key(&api.access, u))
                 .ok_or_else(|| ApiError::unauthorized("the token is not valid or has expired"))?;
+            if let Some(n) = &note {
+                n.user(&user);
+            }
             return Ok(Caller {
                 user,
                 token: Some(value.to_owned()),
+                note,
             });
         }
         if !scheme.eq_ignore_ascii_case("basic") {
@@ -277,6 +293,11 @@ impl FromRequestParts<Arc<Api>> for Caller {
             .split_once(':')
             .ok_or_else(|| ApiError::unauthorized("malformed Basic credentials"))?;
         let (user, password) = (user.to_owned(), password.to_owned());
+        // The name given, also if the login fails, as a Ratatoskr login
+        // is logged.
+        if let Some(n) = &note {
+            n.user(&user);
+        }
         let peer = parts.extensions.get::<Peer>().map(|p| p.0);
         if let Some(wait) = peer.and_then(|ip| api.logins.blocked(ip)) {
             return Err(ApiError::too_many_requests(
@@ -310,7 +331,11 @@ impl FromRequestParts<Arc<Api>> for Caller {
                 if let Some(ip) = peer {
                     api.logins.succeeded(ip);
                 }
-                Ok(Caller { user, token: None })
+                Ok(Caller {
+                    user,
+                    token: None,
+                    note,
+                })
             }
             None => {
                 if let Some(ip) = peer {

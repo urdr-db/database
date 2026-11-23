@@ -9,3 +9,9 @@ The HTTP API stays a data API (decision 75): documents, collections, queries, st
 - **A health check.** An unauthenticated route that says whether the server is up, for containers and load balancers, and reveals nothing else.
 
 Administration (users, roles, grants, backups, indexes, compaction, the log and metrics) stays in the shell and the clients. Chosen over adding admin routes to HTTP, which would duplicate the shell and widen what an attacker who reaches the port can try, and over leaving HTTP as it is, which keeps queries from serving pages or files and leaves HTTP calls out of the audit trail.
+
+How the three were built, chosen with Martin on 23 Nov 2026:
+
+- Raw output is asked for with `POST /v1/query?output=raw`, beside the `json` and `arrays` switches, rather than with a field in the body or with `Accept` (where `*/*` already means JSON). The answer carries `nosniff` and a `sandbox` content security policy.
+- An HTTP request's log entry names the Ratatoskr request that does the same (`POST /v1/query` is `Execute`) and adds `transport`, `http_method`, `http_path` and `http_status` (protocol 1.10), so every client that shows the log shows HTTP requests without change. Chosen over entries with no request type, which every client would have to learn to show, and over writing HTTP requests to the log file only. HTTP requests are counted in the metrics by status only, as before.
+- The health check is `GET /v1/health`, under the API's version prefix like every other route. It is neither logged nor counted, since load balancers ask every few seconds and would push real entries out of the log.

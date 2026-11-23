@@ -2318,7 +2318,13 @@ async fn welcome_offers_protocol_1_6_and_update_queries() {
     let Message::Welcome(w) = c.recv().await.unwrap().message else {
         panic!("expected Welcome");
     };
-    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 9 }));
+    assert_eq!(
+        w.version,
+        Some(v1::ProtocolVersion {
+            major: 1,
+            minor: 10
+        })
+    );
     assert!(
         w.languages.iter().any(|l| l == "XQUF30"),
         "{:?}",

@@ -63,7 +63,10 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// (decision `schema-sources`). Minor 9 added login tokens: `CreateToken`,
 /// `Token` and `RevokeToken`, and the `TOKEN` login (decision
 /// `login-tokens`).
-pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 9 };
+pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion {
+    major: 1,
+    minor: 10,
+};
 
 /// The first minor version of major 1 whose servers honour
 /// `expected_version`. A server before it ignores the field, so a client
@@ -122,6 +125,12 @@ pub const HTTP_SCHEMAS_MINOR: u32 = 8;
 /// login and know `CreateToken`, `Token` and `RevokeToken` (decision
 /// `login-tokens`). A client must not send them to an older server.
 pub const TOKENS_MINOR: u32 = 9;
+
+/// The first minor version of major 1 whose servers write HTTP API
+/// requests to the server log, marked by `ServerLogEntry.transport`
+/// (decision `http-scope`). Their entries reach older clients too, which
+/// show them as the request they match.
+pub const HTTP_LOG_MINOR: u32 = 10;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]

@@ -2818,6 +2818,7 @@ dependencies = [
  "tokio",
  "tower",
  "urdr-engine",
+ "urdr-protocol",
  "urdr-security",
 ]
 

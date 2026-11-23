@@ -417,11 +417,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 limits.max_document_size,
                 std::sync::Arc::clone(&tokens),
             )
-            .service()
-            .observed({
-                let metrics = std::sync::Arc::clone(&metrics);
-                std::sync::Arc::new(move |status, elapsed| metrics.record_http(status, elapsed))
-            });
+            .service();
             let shared = Shared {
                 backend: std::sync::Arc::new(engine),
                 users: loaded.users,

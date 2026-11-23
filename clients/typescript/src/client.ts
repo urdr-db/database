@@ -563,6 +563,13 @@ export interface ServerLogEntry {
   code?: string;
   /** The error's message. */
   error?: string;
+  /** How the request came (protocol 1.10, decision `http-scope`):
+   * `ratatoskr`, or `http` for an HTTP API request, whose `request` is the
+   * request that does the same, such as `Execute` for `POST /v1/query`. */
+  transport: "ratatoskr" | "http";
+  /** An HTTP API request's method, path (without its query string) and
+   * status code. */
+  http?: { method: string; path: string; status: number };
 }
 
 /** Entries of the server log, and the id of the newest one the server has. */
@@ -607,6 +614,8 @@ function logEntryFromWire(e: v1.ServerLogEntry): ServerLogEntry {
     ms: Number(e.elapsedMicros) / 1000,
     items: Number(e.items),
     ...(e.error ? { code: `${e.error.prefix}:${e.error.localName}`, error: e.error.message } : {}),
+    transport: e.transport === "http" ? "http" : "ratatoskr",
+    ...(e.transport === "http" ? { http: { method: e.httpMethod, path: e.httpPath, status: e.httpStatus } } : {}),
   };
 }
 

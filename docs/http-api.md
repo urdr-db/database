@@ -17,6 +17,8 @@ A missing or wrong login gets `401` with `WWW-Authenticate: Basic`. What a user 
 
 **Browsers.** A browser keeps a Basic login and sends it on requests that other web sites make too. So the server refuses requests a browser marks `Sec-Fetch-Site: cross-site` (`403`, `urdr:HTTP0005`), and takes a query only as `application/json` (`415`, `urdr:HTTP0004` otherwise), which a browser sends across sites only after asking the server first, and the server never agrees.
 
+**The request log.** Every request but the health check is written to the server's request log, like a Ratatoskr request, when it is answered: the user (or, for a failed login, the name given), the client's address, the method, path and status code, what it named, a query's first 4 KB and the number of items, and the error (decision `http-scope`, guide page [Security](guide/security.md)). A request body, a password or a token is never logged. In the log an HTTP request shows as the protocol request that does the same, such as `Execute` for `POST /v1/query`.
+
 **Slow clients.** A request's head must arrive within 30 seconds of the server being ready for it; that also closes a connection idle for 30 seconds between requests. A request body may pause for at most 30 seconds (`408`, `urdr:HTTP0008`).
 
 ```sh

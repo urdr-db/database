@@ -652,3 +652,115 @@ async fn http_and_websocket_share_login_tokens() {
     let (head, _) = response(&mut stream, false).await;
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
 }
+
+#[tokio::test]
+async fn http_api_requests_are_in_the_server_log() {
+    let server = start_full(Web::default(), true).await;
+    let mut stream = tls(&server, &[tls::ALPN_HTTP]).await;
+    // admin:correct horse battery
+    let admin = "Authorization: Basic YWRtaW46Y29ycmVjdCBob3JzZSBiYXR0ZXJ5";
+    let mut ask = async |request: String| {
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let (head, body) = response(&mut stream, false).await;
+        (head, String::from_utf8(body).unwrap())
+    };
+    let query = r#"{"query": "1 + 1, 3"}"#;
+    let (head, _) = ask(format!(
+        "POST /v1/query HTTP/1.1\r\nHost: x\r\n{admin}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\n\r\n{query}",
+        query.len()
+    ))
+    .await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let (head, _) = ask(format!(
+        "GET /v1/databases/none/documents/c/a.xml HTTP/1.1\r\nHost: x\r\n{admin}\r\n\r\n"
+    ))
+    .await;
+    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+    // admin:wrong
+    let (head, _) = ask(
+        "GET /v1/databases HTTP/1.1\r\nHost: x\r\nAuthorization: Basic YWRtaW46d3Jvbmc=\r\n\r\n"
+            .into(),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 401"), "{head}");
+    let (head, _) = ask("GET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n".into()).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let (head, body) = ask(format!(
+        "POST /v1/tokens HTTP/1.1\r\nHost: x\r\n{admin}\r\nContent-Length: 0\r\n\r\n"
+    ))
+    .await;
+    assert!(head.starts_with("HTTP/1.1 201"), "{head}");
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+
+    let mut ws = token_session(&server, json["token"].as_str().unwrap()).await;
+    send(
+        &mut ws,
+        1,
+        Message::ReadServerLog(v1::ReadServerLog { after: 0, limit: 0 }),
+    )
+    .await;
+    let mut entries = Vec::new();
+    loop {
+        match recv(&mut ws).await.unwrap().message {
+            Message::ServerLog(l) => entries.extend(l.entries),
+            Message::ResourceDone(_) => break,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    let http: Vec<_> = entries.iter().filter(|e| e.transport == "http").collect();
+    let seen: Vec<_> = http
+        .iter()
+        .map(|e| {
+            (
+                e.request(),
+                e.http_method.as_str(),
+                e.http_path.as_str(),
+                e.http_status,
+                e.outcome(),
+                e.user.as_str(),
+            )
+        })
+        .collect();
+    use v1::{FrameType as T, ServerLogOutcome as O};
+    assert_eq!(
+        seen,
+        [
+            (T::Execute, "POST", "/v1/query", 200, O::Ok, "admin"),
+            (
+                T::RetrieveDocument,
+                "GET",
+                "/v1/databases/none/documents/c/a.xml",
+                404,
+                O::Error,
+                "admin"
+            ),
+            (
+                T::ListDatabases,
+                "GET",
+                "/v1/databases",
+                401,
+                O::Error,
+                "admin"
+            ),
+            (T::CreateToken, "POST", "/v1/tokens", 201, O::Ok, "admin"),
+        ]
+    );
+    assert_eq!(http[0].query, "1 + 1, 3");
+    assert_eq!(http[0].items, 2);
+    assert_eq!(http[0].session, "");
+    assert_eq!(http[0].address, "127.0.0.1");
+    assert_eq!(
+        (http[1].database.as_str(), http[1].path.as_str()),
+        ("none", "c/a.xml")
+    );
+    let error = http[1].error.as_ref().unwrap();
+    assert_eq!(
+        (error.prefix.as_str(), error.local_name.as_str()),
+        ("urdr", "RES0001")
+    );
+    assert_eq!(http[2].error.as_ref().unwrap().local_name, "AUTH0001");
+    // The token's login over the WebSocket is a Ratatoskr entry.
+    assert_eq!(entries.last().unwrap().request(), T::AuthStart);
+    assert_eq!(entries.last().unwrap().transport, "");
+}

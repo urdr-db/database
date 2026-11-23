@@ -1462,6 +1462,19 @@ message ServerLogEntry {
   uint64 items = 14;
   // The error that ended it, without its span, when `outcome` is ERROR.
   Error error = 15;
+  // How the request came (protocol 1.10, decision `http-scope`): empty or
+  // "ratatoskr" for the raw protocol over TLS or WebSocket, "http" for an
+  // HTTP API request. An HTTP request's `request` is the request that does
+  // the same, such as EXECUTE for POST /v1/query, or UNSPECIFIED for a
+  // route that has none; its `session` is empty.
+  string transport = 16;
+  // An HTTP API request's method, such as "POST".
+  string http_method = 17;
+  // An HTTP API request's path, without its query string, such as
+  // "/v1/query".
+  string http_path = 18;
+  // The status code an HTTP API request was answered with, such as 200.
+  uint32 http_status = 19;
 }
 
 // Entries in id order. A long answer may be split over several frames; the

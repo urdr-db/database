@@ -28,6 +28,9 @@ use urdr_protocol::v1::{self, FrameType, ServerLogEntry, ServerLogOutcome};
 /// Entries the log keeps; older ones are dropped.
 pub const KEEP: usize = 10_000;
 
+/// `ServerLogEntry.transport` of an HTTP API request.
+pub const HTTP_TRANSPORT: &str = "http";
+
 /// Bytes of a query's text the log keeps.
 pub const QUERY_BYTES: usize = 4096;
 
@@ -118,6 +121,56 @@ impl ServerLog {
             inner.entries.pop_front();
         }
         inner.last_id
+    }
+
+    /// Writes an HTTP API request to the log and counts it among the HTTP
+    /// requests of the metrics (decision `http-scope`).
+    pub fn record_http(&self, r: &urdr_http_api::log::Record) {
+        self.metrics.record_http(r.status, r.elapsed);
+        let failed = r.status >= 400;
+        let error = r.error.as_ref().filter(|_| failed).map(|(code, message)| {
+            let (prefix, local_name) = code.split_once(':').unwrap_or(("urdr", code));
+            v1::Error {
+                namespace_uri: if prefix == "err" {
+                    urdr_engine::W3C_ERRORS
+                } else {
+                    urdr_engine::URDR_ERRORS
+                }
+                .to_owned(),
+                prefix: prefix.to_owned(),
+                local_name: local_name.to_owned(),
+                message: message.clone(),
+                span: None,
+                fatal: false,
+            }
+        });
+        let outcome = if failed {
+            ServerLogOutcome::Error
+        } else {
+            ServerLogOutcome::Ok
+        };
+        self.push(ServerLogEntry {
+            started_unix_millis: r
+                .started
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)),
+            user: r.user.clone(),
+            address: r.peer.map(|a| a.to_string()).unwrap_or_default(),
+            request: r.request as i32,
+            database: r.database.clone(),
+            path: r.resource.clone(),
+            detail: r.detail.clone(),
+            query: r.query.clone(),
+            outcome: outcome as i32,
+            elapsed_micros: u64::try_from(r.elapsed.as_micros()).unwrap_or(u64::MAX),
+            items: r.items,
+            error,
+            transport: HTTP_TRANSPORT.to_owned(),
+            http_method: r.method.clone(),
+            http_path: r.path.clone(),
+            http_status: u32::from(r.status),
+            ..ServerLogEntry::default()
+        });
     }
 
     /// The entries newer than `after`: at most `limit` of them (0: no

@@ -106,6 +106,22 @@ pub(crate) async fn run(
             )
         }
     };
+    // As a Ratatoskr Transform is logged: the source, and the stylesheet
+    // in words.
+    if let Some(note) = caller.note() {
+        if let Some(s) = &source {
+            note.target(&s.database, &s.path);
+        }
+        let sent = if body.stylesheet.text.is_some() {
+            " (sent)"
+        } else {
+            ""
+        };
+        note.detail(format!(
+            "stylesheet {}/{}{sent}",
+            body.stylesheet.database, body.stylesheet.path
+        ));
+    }
     let request = TransformRequest {
         stylesheet: DocumentRef {
             database: body.stylesheet.database,

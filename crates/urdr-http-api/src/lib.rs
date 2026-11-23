@@ -13,6 +13,7 @@
 pub mod auth;
 pub mod error;
 pub mod format;
+pub mod log;
 mod query;
 pub mod transform;
 pub mod txn;
@@ -158,10 +159,11 @@ pub const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct HttpService(Router, Option<Observer>);
 
-/// Called once for every API request answered, with the answer's status
-/// code and how long the request took, so the server can count them
-/// (decision `server-metrics`). Requests for [`Pages`] are not counted.
-pub type Observer = Arc<dyn Fn(u16, std::time::Duration) + Send + Sync>;
+/// Called once for every API request answered, with its [`log::Record`],
+/// so the server can count it (decision `server-metrics`) and write it to
+/// its request log (decision `http-scope`). Requests for [`Pages`] and
+/// the health check are not passed on.
+pub type Observer = Arc<dyn Fn(&log::Record) + Send + Sync>;
 
 impl std::fmt::Debug for HttpService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -250,11 +252,25 @@ impl HttpService {
                 match page {
                     Some(page) => Ok(page.into_response()),
                     None => {
-                        let started = std::time::Instant::now();
-                        let health = request.uri().path() == HEALTH_PATH;
+                        let path = request.uri().path().to_owned();
+                        let started = (observer.is_some() && path != HEALTH_PATH).then(|| {
+                            let note = log::Note::default();
+                            request.extensions_mut().insert(note.clone());
+                            log::Started {
+                                at: std::time::SystemTime::now(),
+                                clock: std::time::Instant::now(),
+                                peer,
+                                method: request.method().as_str().to_owned(),
+                                path,
+                                note,
+                            }
+                        });
                         let answer = router.oneshot(request).await;
-                        if let (Some(observe), Ok(response), false) = (&observer, &answer, health) {
-                            observe(response.status().as_u16(), started.elapsed());
+                        if let (Some(observe), Some(started), Ok(response)) =
+                            (&observer, started, &answer)
+                        {
+                            let error = response.extensions().get::<log::Answered>().cloned();
+                            observe(&started.finish(response.status().as_u16(), error));
                         }
                         answer
                     }
