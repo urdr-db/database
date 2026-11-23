@@ -11,8 +11,8 @@
 // It draws on the GPU (`ink/render.ts`); the CPU only moves the pull grid
 // (`ink/pull.ts`) while a press or drag settles. It draws at most 30 frames
 // a second while nothing is pulled, and fewer, simpler frames when the
-// machine is slow; if even the simplest frames are too slow it holds the
-// last one. With reduced motion it draws one still frame and does not
+// machine is slow; if even the simplest frames are too slow it stops
+// drifting and draws only while a press or drag settles. With reduced motion it draws one still frame and does not
 // react; without WebGL2 a still SVG glow of the same colours shows.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Pull } from "./ink/pull";
@@ -98,22 +98,34 @@ export function Ink({ settings = INK, className, children }: InkProps) {
     let quietUntil = last + 1500;
     let visible = true;
     let stopped = false;
+    // Whether the ink drifts on its own; on a machine too slow even for the
+    // simplest frames it holds still and only follows presses.
+    let drifting = true;
     let frame = 0;
     const tick = (now: number) => {
       frame = requestAnimationFrame(tick);
       const interval = now - last;
       last = now;
       if (!visible) return;
+      // Presses settle at their own pace however slow the frames are.
+      const dt = Math.min(interval, 250) / 1000;
+      pull.step(dt);
+      el.dataset.ink = pull.moving ? "moving" : "still";
+      if (!drifting) {
+        // Held still: draw only while a press or drag settles.
+        if (pull.active) {
+          painter.pull(pull.shown);
+          painter.draw(time, settings);
+        }
+        return;
+      }
       // A long gap is the tab coming back, not slowness.
       if (interval > 250) {
         quietUntil = now + 1500;
         return;
       }
-      const dt = interval / 1000;
       time += dt;
-      pull.step(dt);
-      el.dataset.ink = pull.moving ? "moving" : "still";
-      // Slow frames: make the ink simpler, and stop it if it already is.
+      // Slow frames: make the ink simpler, and hold it still if it already is.
       slowMs += (interval - slowMs) * 0.1;
       if (now > quietUntil) {
         slowSince = slowMs > SLOW_MS ? (slowSince ?? now) : null;
@@ -125,7 +137,8 @@ export function Ink({ settings = INK, className, children }: InkProps) {
             el.dataset.quality = String(level);
             resize();
           } else {
-            stop();
+            drifting = false;
+            el.dataset.motion = "stopped";
             return;
           }
         }
