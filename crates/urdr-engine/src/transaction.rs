@@ -209,6 +209,7 @@ impl Transaction {
     ) -> Result<(crate::OutputDocument, u64), EngineError> {
         crate::run::execute_document(
             &self.engine.resources,
+            &self.engine.web,
             &self.user,
             request,
             self.engine.limits,
