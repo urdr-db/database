@@ -214,6 +214,8 @@ pub(crate) struct Resources {
     databases: Mutex<BTreeMap<String, Arc<Worker>>>,
     /// Most pages each database keeps in memory.
     cache_pages: usize,
+    /// Threads an index build uses; 0 for the default.
+    build_threads: usize,
 }
 
 pub(crate) fn not_found(what: &str, name: &str) -> EngineError {
@@ -388,13 +390,15 @@ pub(crate) const MIN_CACHE_PAGES: usize = 64;
 
 impl Resources {
     /// Opens every database under `root`, creating `root` if needed.
-    /// Each database keeps at most `cache_bytes` of pages in memory.
+    /// Each database keeps at most `options.cache_bytes` of pages in
+    /// memory.
     pub(crate) fn open(
         root: &Path,
         access: Arc<AccessControl>,
-        cache_bytes: u64,
+        options: &crate::OpenOptions,
     ) -> Result<Self, EngineError> {
-        let cache_pages = cache_pages(cache_bytes);
+        let cache_pages = cache_pages(options.cache_bytes);
+        let build_threads = options.index_build_threads;
         fs::create_dir_all(root).map_err(|e| io_error("create", root, &e))?;
         let fs = PoolFs::new(IO_THREADS)
             .map_err(|e| storage_error(format!("cannot start the I/O pool: {e}")))?;
@@ -417,7 +421,7 @@ impl Resources {
             let Some(name) = names::from_directory(&file_name) else {
                 continue;
             };
-            let worker = Worker::start(&fs, &dir, Open::Existing, cache_pages)?;
+            let worker = Worker::start(&fs, &dir, Open::Existing, cache_pages, build_threads)?;
             databases.insert(name, Arc::new(worker));
         }
         Ok(Self {
@@ -427,6 +431,7 @@ impl Resources {
             access,
             databases: Mutex::new(databases),
             cache_pages,
+            build_threads,
         })
     }
 
@@ -500,11 +505,25 @@ impl Resources {
         let dir = self.root.join(&dir_name);
         fs::create_dir(&temp).map_err(|e| io_error("create", &temp, &e))?;
         let built = match source {
-            None => Worker::start(&self.fs, &temp, Open::Create(id), self.cache_pages).map(drop),
+            None => Worker::start(
+                &self.fs,
+                &temp,
+                Open::Create(id),
+                self.cache_pages,
+                self.build_threads,
+            )
+            .map(drop),
             // Opened once before the rename, so a copy that does not open
             // never becomes a database.
             Some(source) => copy_files(source, &temp).and_then(|()| {
-                Worker::start(&self.fs, &temp, Open::Existing, self.cache_pages).map(drop)
+                Worker::start(
+                    &self.fs,
+                    &temp,
+                    Open::Existing,
+                    self.cache_pages,
+                    self.build_threads,
+                )
+                .map(drop)
             }),
         };
         let renamed =
@@ -513,7 +532,13 @@ impl Resources {
             let _ = fs::remove_dir_all(&temp);
             return Err(e);
         }
-        let worker = Worker::start(&self.fs, &dir, Open::Existing, self.cache_pages)?;
+        let worker = Worker::start(
+            &self.fs,
+            &dir,
+            Open::Existing,
+            self.cache_pages,
+            self.build_threads,
+        )?;
         // The creator may manage what they created (decision 49). Granted
         // after the database exists, so a crash in between leaves a
         // database nobody but an administrator can use, never a grant on
@@ -1535,7 +1560,7 @@ mod tests {
             Arc::new(AccessControl::in_memory(
                 ScramCredential::new("password", 4096).unwrap(),
             )),
-            crate::DEFAULT_CACHE_BYTES,
+            &crate::OpenOptions::default(),
         )
         .unwrap();
         r.create_database(A, "d").unwrap();
@@ -1767,7 +1792,7 @@ mod tests {
             Arc::new(AccessControl::in_memory(
                 ScramCredential::new("password", 4096).unwrap(),
             )),
-            crate::DEFAULT_CACHE_BYTES,
+            &crate::OpenOptions::default(),
         )
         .unwrap();
         assert_eq!(text(&r, "c/1.xml"), "<a>1</a>");

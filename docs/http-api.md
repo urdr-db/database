@@ -52,7 +52,7 @@ curl --cacert $CA -H "Authorization: Bearer $TOKEN" https://localhost:7878/v1/da
 
 `{path}` may contain `/`: `haller/1750` is a collection, `haller/1750/12.xml` a document in it.
 
-**Storing.** A request body with an XML content type (`application/xml`, `text/xml` or any `…+xml`) is stored as an XML document. It must be well-formed, or the answer is `400` with `urdr:DOC0001`. Any other content type stores a binary resource, kept byte for byte. Documents and binary resources share one name space in a collection. `?mode=create` fails with `409` if the name exists; `?mode=replace` fails with `404` if it does not; the default, `upsert`, does either. Bodies may be as large as the server's document limit (512 MiB).
+**Storing.** A request body with an XML content type (`application/xml`, `text/xml` or any `…+xml`) is stored as an XML document. It must be well-formed, or the answer is `400` with `urdr:DOC0001`. Any other content type stores a binary resource, kept byte for byte. Documents and binary resources share one name space in a collection. `?mode=create` fails with `409` if the name exists; `?mode=replace` fails with `404` if it does not; the default, `upsert`, does either. Bodies may be as large as the server's document limit (512 MiB unless `[limits] document_size` says otherwise); a larger one answers `413`.
 
 **Fetching.** An XML document comes back as `application/xml`, as stored in the sense of architecture invariant 21; a binary resource as `application/octet-stream`.
 
@@ -136,7 +136,7 @@ curl -X POST https://localhost:7878/v1/transactions/$T/commit -u admin          
 ```
 
 - **Whose.** Only the user who began a transaction can use it. To anyone else its id answers `404` with `urdr:TXN0003`, as an ended one does. A user may hold 16 open at once; one more is refused with `429` and `urdr:HTTP0010`.
-- **How long.** HTTP has no connection to end with, so a transaction stays open until it is committed or rolled back, or until no step used it for the server's transaction timeout (five minutes by default). Then it is rolled back, and its id answers `404`.
+- **How long.** HTTP has no connection to end with, so a transaction stays open until it is committed or rolled back, or until no step used it for the server's transaction timeout (five minutes unless `[limits] transaction_idle_time` says otherwise). Then it is rolled back, and its id answers `404`.
 - **Conflicts.** When two transactions change the same document, the second to write it gets `409` with `urdr:TXN0001`, and its transaction is rolled back; begin again and retry. A step that fails before it changed anything (a missing document, a query error) leaves the transaction open.
 - **One database.** A document step on another database answers `400` with `urdr:TXN0002`; so does an update query that would change one. Queries may read other databases as they are now.
 - **Steps take turns.** Steps of one transaction run one at a time.
