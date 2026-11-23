@@ -35,6 +35,12 @@ const SCHEMA: &str = r#"
   <xs:element name="head" type="t:pair"/>
   <xs:element name="member" type="t:pair" substitutionGroup="t:head"/>
   <xs:element name="other" type="t:pair"/>
+  <xs:element name="ghost" type="t:pair" abstract="true" substitutionGroup="t:head"/>
+  <xs:element name="box">
+    <xs:complexType>
+      <xs:sequence><xs:element name="ghost" type="t:pair"/></xs:sequence>
+    </xs:complexType>
+  </xs:element>
   <xs:element name="list">
     <xs:complexType>
       <xs:sequence>
@@ -301,6 +307,22 @@ fn typed_node_tests_are_subtypes_by_derivation() {
     assert_eq!(
         run("function($e as attribute(*, t:small)) { 1 } \
              instance of function(attribute(*, t:tiny)) as item()*"),
+        "true"
+    );
+}
+
+#[test]
+fn abstract_members_are_not_in_the_substitution_group() {
+    // A local `t:ghost` has the type of the abstract global `t:ghost`, a
+    // member of `t:head`'s group, but only actual members count (W3C bug
+    // 10207). The head itself is matched by its name.
+    let ghost = "(validate { <t:box><t:ghost><t:a>1</t:a></t:ghost></t:box> })/t:ghost";
+    assert_eq!(
+        run(&format!("{ghost} instance of schema-element(t:head)")),
+        "false"
+    );
+    assert_eq!(
+        run(&format!("{ghost} instance of schema-element(t:ghost)")),
         "true"
     );
 }

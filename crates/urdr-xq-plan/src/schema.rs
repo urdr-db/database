@@ -441,7 +441,8 @@ pub struct SchemaDecl {
 }
 
 /// The declarations `schema-element(N)` accepts, from the first schema
-/// that declares `N`; `None` if none does.
+/// that declares `N`: `N` first, then the actual members of its
+/// substitution group. `None` if no schema declares `N`.
 #[must_use]
 pub fn element_decls(
     schemas: &[Arc<xsd::Schema>],
@@ -450,9 +451,17 @@ pub fn element_decls(
 ) -> Option<Vec<SchemaDecl>> {
     schemas.iter().find_map(|s| {
         let head = s.element(ns, local)?;
-        Some(
-            s.whole_group(head)
+        // The head, and the actual members of its substitution group:
+        // those validly substitutable for it, so not abstract or blocked
+        // ones (W3C bug 10207).
+        let mut ids = vec![head];
+        ids.extend(
+            s.substitution_group(head)
                 .into_iter()
+                .filter(|&id| id != head),
+        );
+        Some(
+            ids.into_iter()
                 .map(|id| {
                     let d = s.element_decl(id);
                     SchemaDecl {

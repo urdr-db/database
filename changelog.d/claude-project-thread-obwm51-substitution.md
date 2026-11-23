@@ -1,0 +1,1 @@
+- `urdr-xq-plan`: `schema-element(N)` no longer matches elements named like abstract members of `N`'s substitution group, only its actual members (SA-06).

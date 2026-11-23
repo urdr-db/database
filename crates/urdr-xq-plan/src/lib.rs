@@ -202,8 +202,8 @@ pub enum NodeTest {
     Schema {
         /// `Element` or `Attribute`.
         kind: NodeKind,
-        /// The declarations: `N` and the members of its substitution
-        /// group.
+        /// The declarations: `N` first, then the actual members of its
+        /// substitution group (not abstract or blocked ones).
         decls: Vec<SchemaDecl>,
     },
 }

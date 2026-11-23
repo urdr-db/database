@@ -847,7 +847,8 @@ catalogue card that points at the book on its shelf rather than copying it.
   `element(N, T2)` when `T1` derives from `T2` in the schema, and the same
   for attributes. `element(N, T)` and `attribute(N, T)` match by the
   node's type annotation. `schema-element(N)` matches an element named
-  `N` or a member of `N`'s substitution group whose type is that
+  `N` or an actual member of `N`'s substitution group (one validly
+  substitutable for `N`, so not abstract or blocked; W3C bug 10207) whose type is that
   declaration's type or derives from it (a member type of a union without
   facets counts, as `derives-from` in XPath 3.1, section 2.5.6.1, says),
   nilled only when the
