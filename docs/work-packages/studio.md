@@ -18,6 +18,7 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 | ST-D10 | Where an open transaction lives | Decided (22 Nov 2026): in one query tab, marked on the tab, rolled back when the tab closes. The other option, one transaction for all of Studio, lets other tabs silently see changes that are not saved |
 | ST-D12 | How the editor shows suggestions | Decided (23 Nov 2026): a drop-down of what fits at the cursor, with the highlighted entry previewed as ghost text after the cursor; Enter or Tab takes it. The others were the drop-down alone, and ghost text alone, which shows only one of many fitting names |
 | ST-D13 | Where document tabs get element and attribute names | Decided (23 Nov 2026): a schema outline from the server (ST-11 part 2, needs review), one answer per tab, with the names the document already uses as the fallback. The others were the document's names only, asking the server at each cursor (a round trip per suggestion), and reading the schema in the browser (a second copy of the schema code, as ST-D7 turned down) |
+| ST-D14 | Whether the editor takes keys the browser also uses | Decided (23 Nov 2026): while the editor has focus, VS Code's keys win (Ctrl/⌘ D, E, F, G, H, L); elsewhere the browser keeps them. The other option, other keys for those actions, keeps every browser shortcut but not VS Code's muscle memory |
 | ST-D11 | Where Studio runs XSLT and checks stored documents | Decided (decision `studio-transform-check`): stylesheet tabs in the workbench; "Check against schema…" in Browse, one `Validate` per document, no new request |
 
 ## Packages
@@ -79,3 +80,9 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 - **Do, part 2:** a request that answers a document's schema as an outline: its elements, the children and attributes of each, and the values an attribute or text may take, for XSD, RELAX NG and DTD, found as `Validate` finds schemas (decision `schema-sources`) and needing read access to the schema; Studio asks once per document tab, and again when the schema check sees a changed schema, and suggests from the outline before the document's own names.
 - **Done when:** end-to-end tests take a function with Tab, see ghost text, complete a variable, a declared function and a path in `collection()` and `doc()`, and an element, attribute and value in a document tab; part 2: protocol tests and an end-to-end test see a schema's elements suggested where the schema allows them.
 - **Status:** part 1 done (`e2e/complete.spec.ts`).
+
+### ST-12 Editing keys
+- **Location:** `clients/studio`. **Depends on:** ST-08. **Decisions:** ST-D14.
+- **Do:** in every editor tab, the editing keys and helpers of VS Code: brackets and quotes typed in pairs, wrapping a selection; Emmet abbreviations on Ctrl/⌘E (the `emmet` package), with Tab through the places left to fill; an opening and closing tag renamed together; comment toggling; moving, copying, deleting and selecting lines; several cursors and column selection; find and replace and go to line. Studio's own keys (Ctrl+K, Ctrl+Enter, Ctrl+S, Shift+Alt+F) keep their meaning.
+- **Done when:** end-to-end tests wrap a selection, add and remove a pair, toggle a comment, move, copy and delete lines, change two matches at once, open find and go to line in a query tab, and in a document tab rename a tag pair, expand an abbreviation and comment out XML.
+- **Status:** done (`e2e/keys.spec.ts`).

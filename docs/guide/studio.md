@@ -299,6 +299,18 @@ list on the left.
 | Ctrl+K | Search Studio |
 | Ctrl+Space | Show suggestions |
 | Tab or Enter | Take the highlighted suggestion |
+| Ctrl+E | Expand an Emmet abbreviation, such as `div[type=letter]>p*2` |
+| Ctrl+/ | Comment the line out, or back in |
+| Alt+↑ / Alt+↓ | Move the line up or down |
+| Shift+Alt+↑ / Shift+Alt+↓ | Copy the line up or down |
+| Ctrl+Shift+K | Delete the line |
+| Ctrl+L | Select the line |
+| Ctrl+D | Select the next match too |
+| Ctrl+Shift+L | Select every match |
+| Alt+click, Ctrl+Alt+↑ / ↓ | Add a cursor |
+| Shift+Alt+drag | Select a column |
+| Ctrl+F, Ctrl+H | Find, and find and replace (⌥⌘F on a Mac) |
+| Ctrl+G | Go to a line (Ctrl+G on a Mac too) |
 | Ctrl+Enter | Run the query or stylesheet |
 | Ctrl+S | Save the document |
 | Shift+Alt+F | Format the document |
@@ -306,4 +318,12 @@ list on the left.
 | Esc | Cancel a running query or stylesheet, or close a menu |
 | Shift+right-click | Open the browser's own menu |
 
-On a Mac, use ⌘ for Ctrl.
+On a Mac, use ⌘ for Ctrl. The editor keys are the ones VS Code uses.
+While the cursor is in the editor, the editor takes the keys the
+browser also uses, such as Ctrl+D and Ctrl+F; elsewhere the browser
+keeps them. Ctrl+W, Ctrl+T and Ctrl+Tab always stay the browser's.
+
+In the editor, typing a quote or a bracket adds its closing partner,
+and with text selected it wraps the selection instead; Backspace
+between an empty pair removes both. Renaming an opening tag renames its
+closing tag with it.
