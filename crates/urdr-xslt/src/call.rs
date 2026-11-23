@@ -162,6 +162,7 @@ pub fn call_transform(
     let compile_options = CompileOptions {
         static_params: static_params.clone(),
         loader: Some(host),
+        packages: None,
     };
     let compiled = match host.stylesheets() {
         Some(cache) => cache.compile(&bytes, &base, &compile_options),

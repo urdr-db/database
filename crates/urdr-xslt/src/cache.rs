@@ -163,7 +163,8 @@ impl StylesheetCache {
         uri: &str,
         options: &CompileOptions<'_>,
     ) -> Result<Arc<Compiled>> {
-        if self.capacity == 0 || !options.static_params.is_empty() {
+        // Stylesheets with static parameters or used packages are not kept.
+        if self.capacity == 0 || !options.static_params.is_empty() || options.packages.is_some() {
             let s = read_stylesheet(text, uri, options)?;
             return Ok(Arc::new(Compiled::new(s, Vec::new())));
         }
@@ -195,6 +196,7 @@ impl StylesheetCache {
                     &CompileOptions {
                         static_params: HashMap::new(),
                         loader: Some(&recording),
+                        packages: None,
                     },
                 )?;
                 let seen = recording

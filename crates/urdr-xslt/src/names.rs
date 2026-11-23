@@ -188,7 +188,12 @@ pub const ELEMENTS: &[ElementSyntax] = &[
             "schema-aware"
         ]
     ),
-    syntax!("expose", Other, ["component", "names", "visibility"], []),
+    syntax!(
+        "expose",
+        Declaration,
+        ["component", "names", "visibility"],
+        []
+    ),
     syntax!("fallback", Instruction, [], []),
     syntax!("for-each", Instruction, ["select"], []),
     syntax!(

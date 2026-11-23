@@ -47,6 +47,7 @@ Settled earlier and binding here: XSLT is built natively in Rust from Phase 2 (d
 - **Crate:** `urdr-xslt`. **Depends on:** X-02. **Phase 2 to 3.**
 - **Do:** `xsl:package`, `xsl:use-package`, visibility and overrides; the remaining non-streaming features.
 - **Done when:** the XSLT 3.0 suite passes at 90%+ of applicable non-streaming tests, and the holdout within 3 points of it.
+- **Status:** part 1 adds packages to `urdr-xslt` (`xsl:package`, `xsl:use-package` with version ranges, `xsl:expose`, `xsl:accept`, `xsl:override` with `xsl:original`, abstract components). A host gives packages through `CompileOptions::packages`, a `PackageLoader`; a used package is compiled on its own and linked into the using one, its hidden components renamed (module `package`). The server does not offer packages yet.
 
 ### X-05 Streaming
 - **Crate:** `urdr-xslt`. **Depends on:** X-04. **Phase 3.**
