@@ -163,6 +163,11 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 - `urdr-xq-analyze`: in XQuery 1.0, importing a library module whose public signatures use `schema-element()` or `schema-attribute()` needs those declarations in scope (`XQST0036`), as it already did for types (SA-06).
 - `urdr-xq-analyze`: a one-argument function declared with the name of a simple type of the in-scope schemas clashes with its constructor function (`XQST0034`) (SA-06).
 - `urdr-studio`: an installable offline app, built to `dist-app` by `npm run build`: it opens projects and the editors without a server or network, with the login and the projects together on its start screen; running, schema checks and database suggestions wait for a login (ST-13 part 4).
+- `urdr-xq-plan`, `urdr-xq-exec`: the pragma `(# urdr:xpath1-compatibility yes #) { … }`
+  (or `no`) turns XPath 1.0 compatibility mode on or off for one expression. `urdr-xslt`
+  uses it for elements whose `[xsl:]version` differs from the stylesheet's, so a
+  `version="1.0"` instruction in a 2.0 stylesheet follows the XPath 1.0 rules
+  (QT3 `fn-transform-72`).
 
 
 ## 0.2.1
