@@ -589,6 +589,17 @@ pub enum OpKind {
         /// The expression.
         body: Box<Op>,
     },
+    /// `body`, evaluated with XPath 1.0 compatibility mode on or off
+    /// (`xpath1`), whatever the query's: the pragma
+    /// `(# urdr:xpath1-compatibility yes #)`, which XSLT uses for a
+    /// region whose `[xsl:]version` differs from its stylesheet's.
+    /// Functions called inside it keep their own mode.
+    Compat {
+        /// Whether XPath 1.0 compatibility mode is on.
+        xpath1: bool,
+        /// The expression.
+        body: Box<Op>,
+    },
     /// A static call of a declared function.
     UserCall {
         /// Index into the program's functions.

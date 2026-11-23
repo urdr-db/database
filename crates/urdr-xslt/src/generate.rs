@@ -1996,7 +1996,27 @@ impl Gen<'_> {
     fn x(&mut self, e: &XslElement, attr: &str) -> Result<Option<Expr>> {
         self.names = e.settings.names.clone();
         self.base_uri.clone_from(&e.settings.base_uri);
-        Ok(expr_attr(e, attr)?.map(|x| self.prepare(x)))
+        Ok(expr_attr(e, attr)?.map(|x| {
+            let x = self.prepare(x);
+            self.compat(&e.settings, x)
+        }))
+    }
+
+    /// `x` in XPath 1.0 compatibility mode or out of it, when the
+    /// `[xsl:]version` in effect at the element differs from the
+    /// stylesheet's, which the transformation runs with (section 3.9).
+    fn compat(&self, settings: &crate::compile::Settings, x: Expr) -> Expr {
+        let on = settings.backwards_compatible();
+        if on == self.s.settings.backwards_compatible() {
+            return x;
+        }
+        ex(ExprKind::Extension {
+            pragmas: vec![urdr_xq_syntax::ast::Pragma {
+                name: name(urdr_xq_functions::URDR_NAMESPACE, "xpath1-compatibility"),
+                contents: if on { "yes" } else { "no" }.to_owned(),
+            }],
+            body: Some(Box::new(x)),
+        })
     }
 
     /// The value of an attribute value template as a string.
@@ -2020,7 +2040,10 @@ impl Gen<'_> {
 
     fn avt_attr(&mut self, e: &XslElement, attr: &str) -> Result<Option<Expr>> {
         match e.attr(attr).map(|a| &a.value) {
-            Some(Value::Avt(parts)) => Ok(Some(self.avt(parts))),
+            Some(Value::Avt(parts)) => {
+                let v = self.avt(parts);
+                Ok(Some(self.compat(&e.settings, v)))
+            }
             Some(Value::Text(t)) => Ok(Some(string(t))),
             Some(Value::Deferred(error)) => Err(error.clone()),
             _ => Ok(None),

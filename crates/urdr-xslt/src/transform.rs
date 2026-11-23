@@ -241,8 +241,8 @@ pub fn run(
         max_call_depth: options.max_call_depth,
         interrupt: options.interrupt.clone(),
         // A 1.0 stylesheet runs its expressions with XPath 1.0
-        // compatibility. Regions with another `[xsl:]version` follow the
-        // stylesheet as a whole for now.
+        // compatibility. An element with another `[xsl:]version` has its
+        // expressions wrapped in the `urdr:xpath1-compatibility` pragma.
         xpath1_compatibility: stylesheet.settings.backwards_compatible(),
         current_datetime: options.current_datetime,
         ..DynamicContext::default()
