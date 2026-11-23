@@ -225,7 +225,7 @@ test("Home says what is in each database", async ({ page }) => {
   await expect(databases.locator(".home-row", { hasText: "shed" })).toContainText("empty");
 });
 
-test("a press on the login screen's marbled half stirs the ink", async ({ page, browser }) => {
+test("a press on the login screen's left half stirs the shimmer", async ({ page, browser }) => {
   await page.goto("./");
   const water = page.locator(".hero canvas");
   await expect(water).toHaveCSS("opacity", "1");
