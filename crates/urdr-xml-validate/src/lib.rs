@@ -3,5 +3,6 @@
 //! Layer: 2. See `ARCHITECTURE.md` for what this crate may depend on.
 #![forbid(unsafe_code)]
 
+pub mod rng;
 pub mod xpath;
 pub mod xsd;

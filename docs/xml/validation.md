@@ -299,3 +299,68 @@ element namespace and the variables it may use, such as `$value`) and
 effective boolean value. The query engine implements it; a caller without
 an implementation passes none, and a schema that needs full XPath then
 fails with an error that says so.
+
+## RELAX NG (SA-11, first part)
+
+RELAX NG is the schema language TEI publishes its main schemas in
+(`tei_all.rng`). A RELAX NG schema is a grammar: patterns say which
+elements, attributes and text may appear where, and in what order. Unlike
+XSD it gives the data no types; it only answers "valid or not, and where
+not".
+
+`rng::load` reads a schema in XML syntax from a document or element node;
+`rng::load_with` also finds the documents that `include` and
+`externalRef` name through an `rng::Resolver` (the crate opens no files
+and no URLs itself). Relative `href`s are resolved against the base URI of
+the element that holds them, `xml:base` included. The reader:
+
+- checks the syntax of section 3 of the specification: which elements,
+  attributes and children are allowed, NCNames and QNames (names follow
+  XML 1.0 before its fifth edition, so a name cannot start with a
+  combining mark), and `datatypeLibrary` URIs;
+- simplifies the schema as section 4 says: annotations (elements and
+  attributes in other namespaces) are dropped, `ns` and `datatypeLibrary`
+  are inherited, `externalRef` and `include` are replaced by what they
+  name (with `start` and `define` overridden inside `include`), `div`
+  disappears, definitions of one name are combined by `choice` or
+  `interleave`, nested grammars and `parentRef` are resolved;
+- reports an incorrect schema with the reason and the place: references to
+  undefined names, loops through `include` or `externalRef`, a definition
+  that refers to itself without an element in between, unknown datatypes
+  and invalid values (also in definitions nothing refers to), and the
+  restrictions of section 7 (prohibited paths, data mixed with other
+  content, the same attribute twice, `interleave` with the same element
+  or text on both sides).
+
+Datatypes: the built-in library (`string`, `token`) and the XML Schema
+datatypes (`http://www.w3.org/2001/XMLSchema-datatypes`) with their
+facets as parameters (`length`, `minLength`, `maxLength`, `pattern`, the
+four bounds, `totalDigits`, `fractionDigits`); `enumeration` and
+`whiteSpace` are not parameters in RELAX NG and are errors. `value`
+compares in the datatype's value space (`010` equals `+10` as an
+integer), with QName values resolved against the schema's namespaces.
+Annotations such as `a:defaultValue` are read past, never applied. The
+ID, IDREF and default-value checks of the separate DTD compatibility
+specification are not done.
+
+`rng::validate` checks a document or element node. It matches by
+derivatives (James Clark's algorithm): each start tag, attribute, piece of
+text and end tag turns the pattern into the pattern for what may still
+follow. Patterns are shared and their derivatives remembered in the
+schema, so a schema gets faster with use; validations against one schema
+take turns. On an error, validation goes on as if the offending part were
+absent, so one run reports every problem, each with the path of the
+element or attribute and what was expected, for example:
+
+```text
+/TEI/teiHeader[1]/bogus[1]: element 'bogus' is not allowed here; expected fileDesc
+/book/@year: the value 'MCDX' of attribute 'year' is not valid
+/book: element 'book' lacks required attributes: year
+```
+
+All 385 schema cases and 580 documents of James Clark's test suite give
+the expected verdict (`docs/testing/rngtests.md`). TEI P5's `tei_all.rng`
+(4.12.0) loads in about 0.25 seconds and validates
+`testdata/fixtures/Sermo_de_die_iudicii.xml` in about 6 ms the first time
+and under 1 ms after (release build). The compact syntax (`.rnc`) and a
+TEI check in CI come next.
