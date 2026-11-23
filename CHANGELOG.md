@@ -38,6 +38,22 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 - `urdr-xq-functions`: `BuiltinFunction::arities_in`, `variadic_from` and
   `Namespace::prefix`, and a test that keeps Studio's list of functions
   current (ST-11).
+- `studio`: the editor's panel has its soft border all the way round again:
+  rounded top corners beside the tabs, a top edge next to them, the open
+  tab outlined along its sides and curves, and rounded bottom corners
+  (ST-08).
+- `docs`: record decisions `studio-backends` and `server-settings`, taken
+  after an audit of what Urðr Studio can do on its own.
+- `docs`: record decisions `tool-parity`, `http-scope`, `stored-modules` and
+  `access-methods`, taken after an audit of what works without Urðr Studio,
+  and add the tool-parity rule to `CLAUDE.md`.
+- `urdr-xq-update`: updates follow `copy-namespaces no-inherit`. Inserted and replacing nodes no longer take the namespaces of their new parent, and a binding an update adds to an element no longer reaches its descendants. Inserted and replacing content is copied in the prolog's `copy-namespaces` mode, so `no-preserve` drops its unused namespaces. XQUTS: 705 of 712 applicable tests pass (from 692).
+- `urdr-xq-exec`: `castable as` raises the error of an operand that cannot be atomized (`FOTY0013` for a map or function item) instead of answering false, and `fn:number` does the same. In XQuery 1.0 mode, an untyped value passed as a user function's `xs:QName` argument is `XPTY0004`, and an option name without a prefix is `XPST0081`.
+- `urdr-xml-validate`: DTD validation with `dtd::validate`, checking the validity constraints of XML 1.0 against the declarations that `urdr-xml-parse` now keeps (`doctype::DocumentType`, `parse_document`); 956 of 957 validity tests of the XML conformance suite pass (SA-10, decision `dtd-validation`).
+- `urdr-studio`: the login screen's left half is now a viridian shimmer, a soft drifting glow seen through fine twinkling grain, instead of the marbled ink. A press or a drag swirls it rather than pushing out a round hole. The glow is drawn at an eighth of the resolution each way, so the shimmer renders at full resolution for about a quarter of what one full-resolution pass would cost.
+- `urdr-studio`: Projects: your own XQuery, XPath, XML and XSLT files, in
+  folders, kept in the browser apart from the database, opened in workbench
+  tabs and run as their kind (ST-13 part 1, decision `studio-projects`).
 
 
 ## 0.2.0
