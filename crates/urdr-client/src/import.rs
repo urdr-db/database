@@ -317,7 +317,15 @@ impl Client {
         };
         let path = format!("{collection}/{name}");
         match self
-            .send_store(database, &path, v1::StoreMode::Upsert, &data, "", 0)
+            .send_store(
+                database,
+                &path,
+                v1::StoreMode::Upsert,
+                &data,
+                "",
+                v1::ResourceKind::Xml,
+                0,
+            )
             .await
         {
             Ok(id) => flight.0.push((id, file.to_owned(), data.len() as u64)),

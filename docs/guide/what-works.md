@@ -25,7 +25,7 @@ Urdr as a Rust library can use it.
 | Store, fetch and delete documents | yes | yes | yes | yes |
 | Save or delete only if unchanged since read | yes | `If-Match` | yes | yes |
 | Transactions over several steps ([guide](updates.md)) | `\begin`, `\commit`, `\rollback` | `Urdr-Transaction` | yes | yes |
-| Store binary files (images, PDFs) | no | yes | yes | yes |
+| Store and fetch binary files (images, PDFs, query files) | `\store-binary`, `\get` | yes | yes | yes |
 | List databases, collections and documents | `\ls` | yes | yes | yes |
 | List a collection's indexes | `\indexes` | no | yes | yes |
 | Show your own roles and grants | `\whoami` | no | yes | yes |

@@ -31,6 +31,7 @@ export {
   type QueryResult,
   type QuerySummary,
   type ResourceEntry,
+  type Retrieved,
   type RoleInfo,
   type SchemaCopy,
   type SchemaState,

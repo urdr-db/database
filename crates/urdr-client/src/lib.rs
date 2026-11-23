@@ -44,8 +44,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_protocol::{
-    CONDITIONAL_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, DESCRIBE_SCHEMA_MINOR, Frame,
-    HANDSHAKE_MAX_FRAME_SIZE, Message, TRANSFORM_MINOR, VALIDATE_MINOR,
+    BINARY_STORE_MINOR, CONDITIONAL_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, DESCRIBE_SCHEMA_MINOR,
+    Frame, HANDSHAKE_MAX_FRAME_SIZE, Message, TRANSFORM_MINOR, VALIDATE_MINOR,
 };
 use urdr_security::scram::{
     ChannelBinding, DEFAULT_ITERATIONS, ScramClient, ScramCredential, TLS_EXPORTER_LABEL,
@@ -863,10 +863,35 @@ impl Client {
         data: &[u8],
         expected: Option<&str>,
     ) -> Result<String, ClientError> {
-        self.store_in(database, path, mode, data, expected, 0).await
+        let kind = v1::ResourceKind::Xml;
+        self.store_in(database, path, mode, data, expected, kind, 0)
+            .await
     }
 
-    /// Stores a document in transaction `txn`, or on its own for 0.
+    /// Stores a binary resource: `data` is kept byte for byte and not
+    /// parsed, in pieces if it is larger than a frame (decision
+    /// `binary-store`). An XML document and a binary resource share one
+    /// name space, so either may replace the other. With `expected`, only
+    /// if what is at `path` is still at that version, as for
+    /// [`store_document_if`](Self::store_document_if). Returns the new
+    /// version. Needs protocol 1.6; an older server would parse the bytes
+    /// as XML, so the client refuses.
+    pub async fn store_binary_if(
+        &mut self,
+        database: &str,
+        path: &str,
+        mode: v1::StoreMode,
+        data: &[u8],
+        expected: Option<&str>,
+    ) -> Result<String, ClientError> {
+        let kind = v1::ResourceKind::Binary;
+        self.store_in(database, path, mode, data, expected, kind, 0)
+            .await
+    }
+
+    /// Stores a document or binary resource in transaction `txn`, or on
+    /// its own for 0.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn store_in(
         &mut self,
         database: &str,
@@ -874,9 +899,13 @@ impl Client {
         mode: v1::StoreMode,
         data: &[u8],
         expected: Option<&str>,
+        kind: v1::ResourceKind,
         txn: u64,
     ) -> Result<String, ClientError> {
         self.check_conditional(expected)?;
+        if kind == v1::ResourceKind::Binary {
+            self.check_binary()?;
+        }
         let id = self
             .send_store(
                 database,
@@ -884,6 +913,7 @@ impl Client {
                 mode,
                 data,
                 expected.unwrap_or_default(),
+                kind,
                 txn,
             )
             .await?;
@@ -1028,6 +1058,7 @@ impl Client {
 
     /// Sends a `StoreDocument` request, in pieces, without waiting for its
     /// answer; returns its request ID for [`finish_any`](Self::finish_any).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn send_store(
         &mut self,
         database: &str,
@@ -1035,6 +1066,7 @@ impl Client {
         mode: v1::StoreMode,
         data: &[u8],
         expected_version: &str,
+        kind: v1::ResourceKind,
         txn: u64,
     ) -> Result<u32, ClientError> {
         let piece = self.piece_size();
@@ -1051,6 +1083,7 @@ impl Client {
                 continued: pieces.peek().is_some(),
                 expected_version: expected_version.into(),
                 transaction: txn,
+                kind: kind.into(),
             }),
         )
         .await?;
@@ -1091,7 +1124,9 @@ impl Client {
         }
     }
 
-    /// Fetches a stored document.
+    /// Fetches a stored document. From protocol 1.6 a binary resource is
+    /// fetched too, byte for byte; [`retrieve`](Self::retrieve) says which
+    /// it is.
     pub async fn retrieve_document(
         &mut self,
         database: &str,
@@ -1109,6 +1144,15 @@ impl Client {
         database: &str,
         path: &str,
     ) -> Result<(Vec<u8>, String), ClientError> {
+        let r = self.retrieve_in(database, path, 0).await?;
+        Ok((r.data, r.version))
+    }
+
+    /// Fetches an XML document or a binary resource exactly as stored,
+    /// with its version and which of the two it is (decision
+    /// `binary-store`). Before protocol 1.6 the server fetches XML
+    /// documents only, and `kind` is unspecified.
+    pub async fn retrieve(&mut self, database: &str, path: &str) -> Result<Retrieved, ClientError> {
         self.retrieve_in(database, path, 0).await
     }
 
@@ -1119,7 +1163,7 @@ impl Client {
         database: &str,
         path: &str,
         txn: u64,
-    ) -> Result<(Vec<u8>, String), ClientError> {
+    ) -> Result<Retrieved, ClientError> {
         let mut data = Vec::new();
         let done = self
             .request(
@@ -1138,7 +1182,11 @@ impl Client {
             )
             .await?;
         match done {
-            Message::ResourceDone(d) => Ok((data, d.version)),
+            Message::ResourceDone(d) => Ok(Retrieved {
+                data,
+                version: d.version,
+                kind: v1::ResourceKind::try_from(d.kind).unwrap_or_default(),
+            }),
             m => Err(unexpected("ResourceDone", &m)),
         }
     }
@@ -1195,6 +1243,20 @@ impl Client {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Refuses a binary store a server before protocol 1.6 would take
+    /// for XML.
+    fn check_binary(&self) -> Result<(), ClientError> {
+        let negotiated = self.welcome.version.unwrap_or_default();
+        if negotiated.major == 1 && negotiated.minor < BINARY_STORE_MINOR {
+            return Err(ClientError::Config(format!(
+                "the server speaks protocol {}.{}, which cannot store binary resources; \
+                 it needs 1.{BINARY_STORE_MINOR}",
+                negotiated.major, negotiated.minor
+            )));
+        }
+        Ok(())
     }
 
     fn piece_size(&self) -> usize {
@@ -1387,6 +1449,19 @@ pub struct Listing {
     pub collections: Vec<String>,
     /// The documents and binary resources, in name order.
     pub resources: Vec<v1::ResourceEntry>,
+}
+
+/// A stored XML document or binary resource, as [`Client::retrieve`]
+/// returns it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Retrieved {
+    /// Its bytes, exactly as stored.
+    pub data: Vec<u8>,
+    /// Its version, for a later conditional store.
+    pub version: String,
+    /// Whether it is an XML document or a binary resource; unspecified
+    /// from a server before protocol 1.6.
+    pub kind: v1::ResourceKind,
 }
 
 fn wire_credential(password: &str) -> Result<v1::ScramCredential, ClientError> {
