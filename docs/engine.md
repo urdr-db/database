@@ -75,7 +75,9 @@ a database is created, opened or dropped, never while a job runs.
    Index scans that start at such a call are answered from the path and
    value indexes, and only documents with hits are read. When the query
    provably looks only inside those hits, only the hit subtrees and their
-   ancestors are read (decision `partial-reads`). Everything else is read
+   ancestors are read (decision `partial-reads`), unless the query
+   changes stored nodes in place: an update's new version is built from
+   the tree it read, so it reads its documents whole. Everything else is read
    whole, within the query's memory limit (`urdr:LIMT0001` before reading
    otherwise).
 3. **Top-N shortcut** (`topn.rs`). For the exact shape

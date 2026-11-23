@@ -37,3 +37,14 @@ query. A call of an external function, whose body the plan does not
 show, still does. In the comparison's phrase lookup, which declares a
 helper function to strip punctuation, the slowest phrase went from
 2.5 s to 0.33 s.
+
+Fixed on 23 Nov 2026 (bug fix, no change to the decision): a query that
+changes stored nodes in place (`insert`, `delete`, `replace`, `rename`
+or `invoke updating`, outside the `modify` clause of a `copy … modify`
+or `transform with`) reads its documents whole. The new version of a
+changed document is built from the tree the query read, so an update
+whose targets an index scan found used to save only the parts a partial
+read kept, losing the rest of the document. Changes to copies keep
+partial reads, since their targets are copies of whole subtrees. As a
+second guard, the engine refuses with `urdr:NIMP0001`, and changes
+nothing, should a change to a document read in part ever reach it.
