@@ -23,9 +23,10 @@ export const W = 800;
 export const H = 900;
 /** The most particles Studio's simulation holds (the governor's ceiling). */
 export const MAX_PARTICLES = 8000;
-/** Floats per particle in a frame: x, y, brightness, press light, and the
- * light of drops and veins of their own. */
-export const STRIDE = 5;
+/** Floats per particle in a frame: x, y, brightness, press light, the
+ * light of drops and veins of their own, and the current where it is (so
+ * a particle can be drawn as a streak along it). */
+export const STRIDE = 7;
 
 export interface Params {
   /** Particles closer than this (units) push each other apart. */
@@ -138,6 +139,9 @@ export class Sim {
   /** Light of drops and veins of their own, kept apart from presses so it
    * can be drawn as a lighter glow; it fades by `glowTime`. */
   readonly glow: Float32Array;
+  /** The current at each particle, as of the last step. */
+  readonly fu: Float32Array;
+  readonly fv: Float32Array;
 
   private rnd: () => number;
   /** Seconds until the next drop and vein of their own. */
@@ -175,6 +179,8 @@ export class Sim {
     this.fade = floats();
     this.charge = floats();
     this.glow = floats();
+    this.fu = floats();
+    this.fv = floats();
     this.ax = floats();
     this.ay = floats();
     this.order = new Int32Array(capacity);
@@ -436,6 +442,8 @@ export class Sim {
     const fadeStep = dt / 0.8;
     for (let i = 0; i < n; i++) {
       this.current(x[i]!, y[i]!, flow);
+      this.fu[i] = flow.u;
+      this.fv[i] = flow.v;
       let u = vx[i]! + ax[i]! * dt;
       let v = vy[i]! + ay[i]! * dt;
       u += (flow.u - u) * relax;
@@ -479,6 +487,8 @@ export class Sim {
       out[o + 2] = this.base[i]! * (0.78 + 0.22 * Math.sin(t * this.rate[i]! + this.phase[i]!)) * this.fade[i]!;
       out[o + 3] = this.energy[i]! * this.fade[i]!;
       out[o + 4] = this.glow[i]! * this.fade[i]!;
+      out[o + 5] = this.fu[i]!;
+      out[o + 6] = this.fv[i]!;
     }
     return n;
   }
