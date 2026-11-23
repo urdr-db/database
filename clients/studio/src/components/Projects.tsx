@@ -258,10 +258,9 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
   const fileMenu = (path: string) => {
     const ref = { project: project.id, path };
     const link = links.get(path);
-    const storable = fileKind(path) === "xml" || fileKind(path) === "xslt";
     return [
       { label: "Open", onSelect: () => onOpen(ref) },
-      storable && { label: link ? "Save to database" : "Save to database…", hint: link ? `${link.database}/${link.path}` : undefined, onSelect: () => onSaveToDatabase(ref) },
+      { label: link ? "Save to database" : "Save to database…", hint: link ? `${link.database}/${link.path}` : undefined, onSelect: () => onSaveToDatabase(ref) },
       link && { label: "Unlink from the database", onSelect: () => void setLink(ref, undefined) },
     ];
   };

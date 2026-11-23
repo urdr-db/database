@@ -16,7 +16,14 @@ import { EDIT_LIMIT } from "../editor/documentEditor";
 import { highlighted } from "../editor/highlight";
 import { EXPLORER, explorerName, PREVIEW, useStoredSize } from "../lib/layout";
 import type { Permissions } from "../lib/perms";
-import { addBookmark, createFile, listFiles, setLink, type Bookmark, type FileRef } from "../lib/projects";
+import { addBookmark, createFile, fileKind, listFiles, setLink, type Bookmark, type FileRef } from "../lib/projects";
+
+/** An XQuery or XPath file stored as a binary resource, which a project can
+ * hold (decision `binary-store`). */
+function queryFile(name: string): boolean {
+  const kind = fileKind(name);
+  return kind === "xquery" || kind === "xpath";
+}
 
 /** Previews show at most this many bytes of a document. */
 export const PREVIEW_BYTES = 512 * 1024;
@@ -246,7 +253,8 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
   const copyIn = async (ref: DocumentRef) => {
     if (!project) return;
     try {
-      const { text, version } = await client.retrieveDocumentTextVersioned(ref.database, ref.path);
+      const { data, version } = await client.retrieve(ref.database, ref.path);
+      const text = new TextDecoder().decode(data);
       const taken = new Set((await listFiles(project.id)).map((f) => f.path));
       const name = last(ref.path);
       const dot = name.lastIndexOf(".");
@@ -309,7 +317,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       xml && { label: "Check against schema…", onSelect: () => setChecking({ ...ref, document: true }) },
       "-",
       project && xml && { label: `Bookmark in ${project.name}`, onSelect: () => void bookmark({ kind: "document", database: ref.database, path: ref.path }) },
-      project && xml && r.size <= EDIT_LIMIT && { label: `Copy into ${project.name}`, onSelect: () => void copyIn(ref) },
+      project && (xml || queryFile(r.name)) && r.size <= EDIT_LIMIT && { label: `Copy into ${project.name}`, onSelect: () => void copyIn(ref) },
       { label: "Copy path", hint: uri(ref.database, ref.path), onSelect: () => void navigator.clipboard?.writeText(uri(ref.database, ref.path)) },
       { label: "Download", onSelect: () => void downloadDocument(client, ref, r) },
       perms.canWrite(p.database, p.path) && { label: "Delete…", onSelect: () => setModal({ kind: "delete", ref }) },

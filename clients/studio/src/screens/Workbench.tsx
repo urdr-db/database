@@ -31,7 +31,7 @@ import type { EditorView } from "@codemirror/view";
 import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SchemaOutline, type SourceSpan, type Transaction, type TransformOptions } from "@urdr/client";
 import { ConfirmDialog } from "../components/Dialog";
 import { iconFor, ProjectTree } from "../components/Projects";
-import { storable, useSaveToDatabase } from "../components/SaveToDatabase";
+import { useSaveToDatabase } from "../components/SaveToDatabase";
 import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
 import { useContextMenu } from "../components/Menu";
@@ -1258,7 +1258,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               tab={active}
               document={active.document}
               file={active.file}
-              onSaveToDatabase={active.file && storable(active.file.path) ? () => void saveFileToDatabase(active.file!) : undefined}
+              onSaveToDatabase={active.file ? () => void saveFileToDatabase(active.file!) : undefined}
               readOnly={readOnly}
               onReveal={() => onReveal(active.document!)}
               onFormat={formatDocument}
@@ -1380,6 +1380,12 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                     />
                   )}
                 </span>
+              )}
+              {active.file && (
+                <button type="button" className="btn" title="Save this file to the database" onClick={() => void saveFileToDatabase(active.file!)}>
+                  <Icon name="db" badge="down" size={14} />
+                  Save to database
+                </button>
               )}
               <button type="button" className="btn" title="Explain (Shift+Ctrl+Enter)" disabled={running} onClick={() => void execute("explain")}>
                 Explain
@@ -1628,7 +1634,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     return [
       t.id === activeId && { label: "Keep in the project now", hint: navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S", onSelect: () => void keepFile() },
       t.id === activeId && xml && { label: "Format", hint: "Shift+Alt+F", onSelect: formatDocument },
-      storable(t.file!.path) && { label: "Save to database", onSelect: () => void saveFileToDatabase(t.file!) },
+      { label: "Save to database", onSelect: () => void saveFileToDatabase(t.file!) },
       { label: xml ? "Copy text" : "Copy query", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
       { label: "Copy path", hint: t.file!.path, onSelect: () => void navigator.clipboard?.writeText(t.file!.path) },
       "-" as const,
@@ -1735,7 +1741,7 @@ function DocumentBar({
           </button>
         )}
         {file && onSaveToDatabase && (
-          <button type="button" className="btn" title="Save this file to a document in the database" disabled={!!tab.loading} onClick={onSaveToDatabase}>
+          <button type="button" className="btn" title="Save this file to the database" disabled={!!tab.loading} onClick={onSaveToDatabase}>
             <Icon name="db" badge="down" size={14} />
             Save to database
           </button>
