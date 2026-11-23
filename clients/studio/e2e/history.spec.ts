@@ -84,9 +84,9 @@ test("Back and Forward move between pages, collections and guide pages", async (
   await expect(page).toHaveURL(/#\/browse\/history-shelf\/books\?doc=two\.xml$/);
   await expect(page.getByRole("region", { name: "Preview" })).toContainText("two");
 
-  // An address that names a place opens there after the login.
+  // A reload logs in again with the tab's kept token and reopens the
+  // place the address names.
   await page.reload();
-  await logIn(page);
   await current(page, "Browse");
   await expect(page.getByRole("region", { name: "Preview" })).toContainText("two");
   await expect(page).toHaveURL(/#\/browse\/history-shelf\/books\?doc=two\.xml$/);
