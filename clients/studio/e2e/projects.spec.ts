@@ -247,3 +247,54 @@ test("bookmarks places in the database, and saves linked files to it", async ({ 
   await expect(page.getByRole("button", { name: /^Document papers \/ letters\/l1\.xml/ })).toBeVisible();
   c.close();
 });
+
+test("saves XQuery and XPath files to the database as they are, and copies them back", async ({ page }) => {
+  const c = await connectClient({
+    port: Number(process.env.URDR_PORT),
+    ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+    username: "admin",
+    password: PASSWORD,
+  });
+  await c.createDatabase("queries");
+  await c.createCollection("queries", "lib");
+  await c.storeBinary("queries", "lib/count.xpath", "count(//letter)");
+
+  await login(page);
+  await rail(page, "Projects").click();
+  await newProject(page, "Tools", "Flask", "Slate");
+
+  // An XQuery file is stored byte for byte, as a binary resource: it is
+  // not XML, so it is not checked as XML.
+  await newFile(page, "lemmas", "XQuery");
+  const query = "for $l in //lemma return <l>{string($l)}</l>";
+  await replaceText(page, "Query", query);
+  await page.getByRole("button", { name: "Save to database" }).click();
+  await choose(dialog(page).getByLabel("Database", { exact: true }), "queries");
+  await dialog(page).getByLabel("Path in the database").fill("lib/lemmas.xq");
+  await dialog(page).getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".statusline")).toContainText("Saved to queries / lib/lemmas.xq");
+  let stored = await c.retrieve("queries", "lib/lemmas.xq");
+  expect(stored.kind).toBe("binary");
+  expect(new TextDecoder().decode(stored.data)).toContain("for $l in //lemma");
+
+  // Later saves go to the link, checked against the version saved.
+  await c.storeBinary("queries", "lib/lemmas.xq", "1");
+  await replaceText(page, "Query", `${query} (: v2 :)`);
+  await page.getByRole("button", { name: "Save to database" }).click();
+  await expect(dialog(page).getByRole("heading", { name: "The stored document has changed" })).toBeVisible();
+  await dialog(page).getByRole("button", { name: "Replace it" }).click();
+  await expect(page.locator(".statusline")).toContainText("Saved to queries / lib/lemmas.xq");
+  stored = await c.retrieve("queries", "lib/lemmas.xq");
+  expect(new TextDecoder().decode(stored.data)).toContain("(: v2 :)");
+
+  // A stored XPath file can be copied into the project, linked.
+  await rail(page, "Browse").click();
+  await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "queries" }).click();
+  await page.getByRole("row", { name: /lib Collection/ }).click();
+  await page.getByRole("row", { name: /count\.xpath/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy into Tools" }).click();
+  await expect(queryTabs(page).filter({ hasText: "count.xpath" })).toHaveAttribute("aria-selected", "true");
+  await expect(tree(page).getByRole("button", { name: /count\.xpath/ }).getByLabel("Linked to the database")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Query" })).toHaveText("count(//letter)");
+  c.close();
+});
