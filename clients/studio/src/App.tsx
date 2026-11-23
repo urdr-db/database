@@ -14,7 +14,8 @@ import { Connect } from "./screens/Connect";
 import { Guides } from "./screens/Guides";
 import { Home } from "./screens/Home";
 import { Logs } from "./screens/Logs";
-import { Workbench, type OpenRequest } from "./screens/Workbench";
+import { TAB_LANGUAGES, Workbench, type LanguagePick, type OpenRequest } from "./screens/Workbench";
+import { Select } from "./components/Select";
 import { ProjectsPage } from "./screens/ProjectsPage";
 import { ProjectMark, useProjects } from "./components/Projects";
 import { openProjectId, setOpenProjectId } from "./lib/projects";
@@ -87,7 +88,7 @@ export function App() {
   const [loggingIn, setLoggingIn] = useState(false);
   const [connected, setConnected] = useState(true);
   const [status, setStatus] = useState("Ready");
-  const [language, setLanguage] = useState("XQuery 3.1");
+  const [language, setLanguage] = useState<{ label: string; pick?: LanguagePick }>({ label: "XQuery 3.1" });
   const [page, setPage] = useState<Route["page"]>("home");
   // The project open in Query (ST-13): one at a time. Each project keeps
   // its own tabs, so every project opened this visit keeps its workbench
@@ -474,8 +475,10 @@ export function App() {
                 onCursor={(c) => {
                   if (current) cursor.set(c);
                 }}
-                onLanguage={(l) => {
-                  if (current) setLanguage(l);
+                onLanguage={(label, pick) => {
+                  // The same object when nothing changed, or each render would
+                  // set it again.
+                  if (current) setLanguage((was) => (was.label === label && was.pick === pick ? was : { label, pick }));
                 }}
                 onDisconnected={() => setConnected(false)}
               />
@@ -549,7 +552,13 @@ export function App() {
         <span role="status">{status}</span>
         {shown === "query" && (
           <>
-            <span className="right">{language}</span>
+            {language.pick ? (
+              <span className="right">
+                <Select variant="quiet" label="Language" value={language.pick.value} options={TAB_LANGUAGES} onChange={(v) => language.pick?.set(v)} />
+              </span>
+            ) : (
+              <span className="right">{language.label}</span>
+            )}
             <CursorPosition />
           </>
         )}
