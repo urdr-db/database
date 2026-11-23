@@ -1356,7 +1356,8 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
           onDeleted={fileDeleted}
           onSwitch={onSwitchProject}
           onProjects={onProjects}
-          onOpenDocument={(database, path) => openDocument({ database, path })}
+          onOpenDocument={(database, path, binary) => openDocument(binary ? { database, path, binary } : { database, path })}
+          client={client}
           onBrowse={onBrowse}
           onSaveToDatabase={(ref) => void saveFileToDatabase(ref)}
         />

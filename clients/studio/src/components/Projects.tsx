@@ -7,7 +7,8 @@
 // project with its icon and colour and switches to another; with none
 // open, the panel offers to create or open one. The Projects page lists
 // them all. Nothing here talks to the server.
-import { useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
+import type { Client, Listing } from "@urdr/client";
 import { createPortal } from "react-dom";
 import { ConfirmDialog, FormDialog, NameDialog } from "./Dialog";
 import { FieldRow } from "./Form";
@@ -16,6 +17,7 @@ import { useContextMenu } from "./Menu";
 import { HeadButton } from "./PanelHead";
 import { Select } from "./Select";
 import { below, useDismiss } from "../lib/dismiss";
+import { EDIT_LIMIT } from "../editor/documentEditor";
 import { FolderAccessError } from "../lib/folderStore";
 import {
   badName,
@@ -197,8 +199,12 @@ export interface ProjectTreeProps {
   onSwitch(id: string | undefined): void;
   /** Goes to the Projects page, to create (`create`) or manage projects. */
   onProjects(create?: boolean): void;
-  /** Opens a bookmarked document in a document tab. */
-  onOpenDocument(database: string, path: string): void;
+  /** Opens a bookmarked document in a document tab; `binary` for a stored
+   * XQuery or XPath file, which opens in a query tab. */
+  onOpenDocument(database: string, path: string, binary?: boolean): void;
+  /** The server, when logged in: database and collection bookmarks then
+   * open, by their chevron, to list what is in them. */
+  client?: Client;
   /** Shows a bookmarked database or collection in Browse. */
   onBrowse(database: string, path: string): void;
   /** Saves an XML or XSLT file to the database, to its link or a new place. */
@@ -215,7 +221,7 @@ function readOpen(): Set<string> {
 }
 
 /** The open project's files, in the workbench's explorer. */
-export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwitch, onProjects: onManage, onOpenDocument, onBrowse, onSaveToDatabase }: ProjectTreeProps) {
+export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwitch, onProjects: onManage, onOpenDocument, onBrowse, onSaveToDatabase, client }: ProjectTreeProps) {
   const [files, setFiles] = useState<FileInfo[]>([]);
   const [folders, setFolders] = useState<string[]>([]);
   /** Why the files cannot be listed: the folder needs allowing, or failed. */
@@ -224,6 +230,14 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
   const [at, setAt] = useState("");
   const [modal, setModal] = useState<Modal>();
   const [switching, setSwitching] = useState(false);
+  /** Bookmarked places, and places in them, opened by their chevron. */
+  const [openPlaces, setOpenPlaces] = useState<Set<string>>(() => new Set());
+  const togglePlace = (k: string) =>
+    setOpenPlaces((o) => {
+      const n = new Set(o);
+      if (!n.delete(k)) n.add(k);
+      return n;
+    });
   const switchButton = useRef<HTMLButtonElement>(null);
   const menu = useContextMenu();
   const id = project?.id;
@@ -437,28 +451,48 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
             <span className="label">In the database</span>
           </div>
           <div role="list" aria-label="Bookmarks" className="bookmarks">
-            {project.bookmarks.map((b) => (
-              <button
-                key={`${b.kind}\n${b.database}\n${b.path}`}
-                type="button"
-                role="listitem"
-                className="row"
-                title={b.path ? `${b.database} / ${b.path}` : b.database}
-                onClick={() => (b.kind === "document" ? onOpenDocument(b.database, b.path) : onBrowse(b.database, b.path))}
-                onContextMenu={(e) =>
-                  menu.open(e, bookmarkName(b), [
-                    { label: b.kind === "document" ? "Open" : "Show in Browse", onSelect: () => (b.kind === "document" ? onOpenDocument(b.database, b.path) : onBrowse(b.database, b.path)) },
-                    "-",
-                    { label: "Remove bookmark", onSelect: () => void removeBookmark(project.id, b) },
-                  ])
-                }
-              >
-                <span className="chev" aria-hidden="true" />
-                <Icon name={b.kind === "database" ? "db" : b.kind === "collection" ? "folder" : "xml"} size={15} />
-                <span className="name">{bookmarkName(b)}</span>
-                <span className="meta">{b.kind === "database" ? "" : b.database}</span>
-              </button>
-            ))}
+            {project.bookmarks.map((b) => {
+              const k = placeKey(b.database, b.path);
+              const opens = !!client && b.kind !== "document";
+              const isOpen = opens && openPlaces.has(k);
+              return (
+                <div key={`${b.kind}\n${b.database}\n${b.path}`} role="listitem" className="place">
+                  <button
+                    type="button"
+                    className="row"
+                    title={b.path ? `${b.database} / ${b.path}` : b.database}
+                    onClick={() => (b.kind === "document" ? onOpenDocument(b.database, b.path) : onBrowse(b.database, b.path))}
+                    onContextMenu={(e) =>
+                      menu.open(e, bookmarkName(b), [
+                        { label: b.kind === "document" ? "Open" : "Show in Browse", onSelect: () => (b.kind === "document" ? onOpenDocument(b.database, b.path) : onBrowse(b.database, b.path)) },
+                        opens && { label: isOpen ? "Hide what is in it" : "Show what is in it", onSelect: () => togglePlace(k) },
+                        "-",
+                        { label: "Remove bookmark", onSelect: () => void removeBookmark(project.id, b) },
+                      ])
+                    }
+                  >
+                    <span className="chev" aria-hidden="true" />
+                    <Icon name={b.kind === "database" ? "db" : b.kind === "collection" ? "folder" : "xml"} size={15} />
+                    <span className="name">{bookmarkName(b)}</span>
+                    <span className="meta">{b.kind === "database" ? "" : b.database}</span>
+                  </button>
+                  {opens && <PlaceToggle name={bookmarkName(b)} open={isOpen} depth={0} onToggle={() => togglePlace(k)} />}
+                  {isOpen && (
+                    <PlaceList
+                      client={client!}
+                      database={b.database}
+                      path={b.path}
+                      depth={1}
+                      openPlaces={openPlaces}
+                      onToggle={togglePlace}
+                      onOpenDocument={onOpenDocument}
+                      onBrowse={onBrowse}
+                      onMenu={menu.open}
+                    />
+                  )}
+                </div>
+              );
+            })}
           </div>
         </>
       )}
@@ -568,6 +602,169 @@ function Switcher({ trigger, current, onPick }: { trigger: RefObject<HTMLButtonE
       </button>
     </div>,
     document.body,
+  );
+}
+
+function placeKey(database: string, path: string): string {
+  return `${database}\n${path}`;
+}
+
+/** How many documents a place lists in the panel; Browse shows the rest. */
+const PLACE_LIMIT = 200;
+
+/** The chevron that opens a bookmarked database or collection, or a
+ * collection in one, over its row's chevron space. */
+function PlaceToggle({ name, open, depth, onToggle }: { name: string; open: boolean; depth: number; onToggle(): void }) {
+  return (
+    <button
+      type="button"
+      className="place-toggle"
+      aria-label={open ? `Hide what is in ${name}` : `Show what is in ${name}`}
+      aria-expanded={open}
+      style={{ left: 8 + depth * 14 }}
+      onClick={onToggle}
+    >
+      <Icon name={open ? "chevd" : "chev"} size={12} />
+    </button>
+  );
+}
+
+/** What is in a database or collection, read live when it opens (ST-D19):
+ * its collections, which open the same way, then its documents, which
+ * open in tabs. Nothing is kept in the project. */
+function PlaceList({
+  client,
+  database,
+  path,
+  depth,
+  openPlaces,
+  onToggle,
+  onOpenDocument,
+  onBrowse,
+  onMenu,
+}: {
+  client: Client;
+  database: string;
+  path: string;
+  depth: number;
+  openPlaces: Set<string>;
+  onToggle(key: string): void;
+  onOpenDocument(database: string, path: string, binary?: boolean): void;
+  onBrowse(database: string, path: string): void;
+  onMenu(e: MouseEvent, label: string, items: Parameters<ReturnType<typeof useContextMenu>["open"]>[2]): void;
+}) {
+  const [listing, setListing] = useState<Listing | { error: string }>();
+  useEffect(() => {
+    let live = true;
+    setListing(undefined);
+    client.listCollection(database, path).then(
+      (l) => live && setListing(l),
+      (e: unknown) => live && setListing({ error: e instanceof Error ? e.message : String(e) }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [client, database, path]);
+  const indent = { paddingLeft: 8 + depth * 14 };
+  if (!listing) {
+    return (
+      <div className="empty place-note" style={indent}>
+        Reading…
+      </div>
+    );
+  }
+  if ("error" in listing) {
+    return (
+      <div className="empty error place-note" style={indent}>
+        {listing.error}
+      </div>
+    );
+  }
+  const where = path ? `${database} / ${path}` : database;
+  const shown = listing.resources.slice(0, PLACE_LIMIT);
+  return (
+    <div role="group" aria-label={`In ${where}`}>
+      {listing.collections.length === 0 && listing.resources.length === 0 && (
+        <div className="empty place-note" style={indent}>
+          Nothing in it yet.
+        </div>
+      )}
+      {listing.collections.map((c) => {
+        const k = placeKey(database, c);
+        const isOpen = openPlaces.has(k);
+        return (
+          <div key={c} className="place">
+            <button
+              type="button"
+              className="row"
+              style={indent}
+              title={`${database} / ${c}`}
+              onClick={() => onBrowse(database, c)}
+              onContextMenu={(e) =>
+                onMenu(e, nameOf(c), [
+                  { label: "Show in Browse", onSelect: () => onBrowse(database, c) },
+                  { label: isOpen ? "Hide what is in it" : "Show what is in it", onSelect: () => onToggle(k) },
+                  { label: "Copy path", hint: c, onSelect: () => void navigator.clipboard?.writeText(c) },
+                ])
+              }
+            >
+              <span className="chev" aria-hidden="true" />
+              <Icon name="folder" size={15} />
+              <span className="name">{nameOf(c)}</span>
+            </button>
+            <PlaceToggle name={nameOf(c)} open={isOpen} depth={depth} onToggle={() => onToggle(k)} />
+            {isOpen && (
+              <PlaceList
+                client={client}
+                database={database}
+                path={c}
+                depth={depth + 1}
+                openPlaces={openPlaces}
+                onToggle={onToggle}
+                onOpenDocument={onOpenDocument}
+                onBrowse={onBrowse}
+                onMenu={onMenu}
+              />
+            )}
+          </div>
+        );
+      })}
+      {shown.map((r) => {
+        const full = path ? `${path}/${r.name}` : r.name;
+        const query = r.kind === "binary" && (fileKind(r.name) === "xquery" || fileKind(r.name) === "xpath");
+        // XML documents and stored query files open in tabs; anything
+        // else, or anything too big to edit, shows in Browse.
+        const opens = (r.kind === "xml" || query) && r.size <= EDIT_LIMIT;
+        const open = () => (opens ? onOpenDocument(database, full, query || undefined) : onBrowse(database, path));
+        return (
+          <button
+            key={r.name}
+            type="button"
+            className="row"
+            style={indent}
+            title={`${database} / ${full}`}
+            onClick={open}
+            onContextMenu={(e) =>
+              onMenu(e, r.name, [
+                opens && { label: "Open", onSelect: open },
+                { label: "Show in Browse", onSelect: () => onBrowse(database, path) },
+                { label: "Copy path", hint: full, onSelect: () => void navigator.clipboard?.writeText(full) },
+              ])
+            }
+          >
+            <span className="chev" aria-hidden="true" />
+            <Icon name={r.kind === "xml" ? "xml" : query ? "query" : "file"} size={15} />
+            <span className="name">{r.name}</span>
+          </button>
+        );
+      })}
+      {listing.resources.length > shown.length && (
+        <button type="button" className="row more" style={indent} onClick={() => onBrowse(database, path)}>
+          <span className="chev" aria-hidden="true" />
+          <span className="name">{listing.resources.length - shown.length} more, in Browse</span>
+        </button>
+      )}
+    </div>
   );
 }
 
