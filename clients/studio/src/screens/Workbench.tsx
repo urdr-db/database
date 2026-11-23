@@ -63,6 +63,30 @@ import { unlogged } from "../lib/requests";
 import { currentChecker, serverChecker } from "../editor/queryCheck";
 import { isStylesheet, NEW_STYLESHEET, schemaNotStylesheet, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
+/** The languages a tab that is not a file or a document can be. */
+export type TabLanguage = "xquery" | "xslt";
+
+/** The status line's language picker for the active tab. */
+export interface LanguagePick {
+  value: TabLanguage;
+  set(kind: TabLanguage): void;
+}
+
+export const TAB_LANGUAGES: { value: TabLanguage; label: string }[] = [
+  { value: "xquery", label: "XQuery 3.1" },
+  { value: "xslt", label: "XSLT 3.0" },
+];
+
+/** What a tab's text says it is: XSLT for a stylesheet, XQuery for text
+ * that is not XML; nothing for empty text or other XML, which may be
+ * either (an XQuery can start with an element constructor). */
+export function guessLanguage(text: string): TabLanguage | undefined {
+  const t = text.trim();
+  if (!t) return undefined;
+  if (isStylesheet(t)) return "xslt";
+  return t.startsWith("<") ? undefined : "xquery";
+}
+
 /** Items shown before the user asks for all of them. */
 export const FIRST_ITEMS = 100;
 /** How long a document tab's schema outline is used before it is asked
@@ -299,8 +323,9 @@ export interface WorkbenchProps {
   onReveal(ref: DocumentRef): void;
   onStatus(text: string): void;
   onCursor(text: string): void;
-  /** What the active tab holds, for the status line. */
-  onLanguage?(text: string): void;
+  /** What the active tab holds, for the status line; with `pick` when the
+   * user may change it there (a tab that is not a file or a document). */
+  onLanguage?(text: string, pick?: LanguagePick): void;
   onDisconnected(): void;
 }
 
@@ -400,13 +425,13 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     window.clearTimeout(persist.current);
     persist.current = window.setTimeout(() => {
       saveTabs(
-        list.map(({ id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, file }) => {
+        list.map(({ id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, file, kindPicked }) => {
           const text = (id === activeRef.current && view.current ? view.current.state : states.current.get(id))?.doc.toString() ?? "";
           // A document tab keeps its text only while it has unsaved
           // changes; otherwise it opens the stored document again. A
           // project file's text is kept in its project.
           const keep = !file && (!document || (document.dirty && text.length <= KEEP_UNSAVED));
-          return { id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, file, text: keep ? text : "" };
+          return { id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, file, kindPicked, text: keep ? text : "" };
         }),
         scope,
       );
@@ -474,6 +499,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
         id,
         title: `Stylesheet ${n}`,
         stylesheet: true,
+        kindPicked: true,
         parameters,
         initialTemplate,
         context: source,
@@ -487,6 +513,79 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     ]);
     setActiveId(id);
     setEditorState(states.current.get(id)!);
+  };
+
+  /** Makes a tab that is not a file or a stored document a query or a
+   * stylesheet, its text unchanged, as VS Code's language mode does. With
+   * `picked`, the user chose it, so the tab stops following its text; an
+   * empty tab made a stylesheet that way gets the new-stylesheet text. */
+  const retype = (id: number, kind: TabLanguage, picked: boolean) => {
+    const t = tabsRef.current.find((x) => x.id === id);
+    if (!t || t.file || t.document) return;
+    const toXslt = kind === "xslt";
+    if (!!t.stylesheet === toXslt) {
+      if (picked && !t.kindPicked) patch(id, () => ({ kindPicked: true }));
+      return;
+    }
+    if (view.current && id === activeRef.current) states.current.set(id, view.current.state);
+    const before = states.current.get(id);
+    let text = before?.doc.toString() ?? "";
+    if (toXslt && picked && !text.trim()) text = NEW_STYLESHEET;
+    aborts.current.get(id)?.abort();
+    if (t.tx) void t.tx.tx.rollback().catch(() => {});
+    let state = toXslt ? docState(id, text) : newState(text, extensions);
+    // Typing goes on where it was.
+    if (before && before.doc.toString() === text) state = state.update({ selection: before.selection }).state;
+    states.current.set(id, state);
+    let title = t.title;
+    if (!t.named && /^(Query|Stylesheet) \d+$/.test(t.title)) {
+      const base = toXslt ? "Stylesheet" : "Query";
+      const used = new Set(tabsRef.current.filter((x) => x.id !== id).map((x) => x.title));
+      let n = 1;
+      while (used.has(`${base} ${n}`)) n++;
+      title = `${base} ${n}`;
+    }
+    const next = tabsRef.current.map(
+      (x): Tab =>
+        x.id === id
+          ? {
+              ...x,
+              title,
+              stylesheet: toXslt || undefined,
+              kindPicked: picked || x.kindPicked,
+              output: toXslt ? "auto" : x.output,
+              run: IDLE,
+              explained: UNEXPLAINED,
+              outputs: undefined,
+              tx: undefined,
+              view: "results",
+              messages: t.tx ? [{ kind: "error", text: `The transaction on ${t.tx.database} is rolled back.`, hint: "The tab is no longer a query, so its runs were not saved." }, ...x.messages] : x.messages,
+            }
+          : x,
+    );
+    tabsRef.current = next;
+    setTabs(next);
+    if (id === activeRef.current) {
+      setEditorState(state);
+      requestAnimationFrame(() => view.current?.focus());
+    }
+  };
+
+  /** A tab whose language was not chosen follows its text: a stylesheet
+   * makes it XSLT, text that is not XML makes it XQuery again. */
+  const detect = useRef(new Map<number, number>());
+  const detectSoon = (id: number, text: string) => {
+    const t = tabsRef.current.find((x) => x.id === id);
+    if (!t || t.file || t.document || t.kindPicked) return;
+    window.clearTimeout(detect.current.get(id));
+    detect.current.set(
+      id,
+      window.setTimeout(() => {
+        detect.current.delete(id);
+        const kind = guessLanguage(text);
+        if (kind) retype(id, kind, false);
+      }, 300),
+    );
   };
 
   /** Document tabs that wait for a login to read their document. */
@@ -1215,6 +1314,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       const tab = tabs.find((t) => t.id === id);
       if (tab?.document && !tab.loading && !!tab.document.dirty !== dirty) patch(id, (t) => ({ document: { ...t.document!, dirty } }));
       if (tab?.file) writeSoon(id);
+      detectSoon(id, text);
       save(tabs);
     },
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
@@ -1278,7 +1378,14 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       : fileKind(active.file?.path ?? active.document?.path ?? "") === "xpath"
         ? "XPath 3.1"
         : "XQuery 3.1";
-  useEffect(() => onLanguage?.(language), [language, onLanguage]);
+  const scratch = !active.file && !active.document;
+  const retypeRef = useRef(retype);
+  retypeRef.current = retype;
+  const pick = useMemo<LanguagePick>(
+    () => ({ value: active.stylesheet ? "xslt" : "xquery", set: (kind) => retypeRef.current(activeRef.current, kind, true) }),
+    [active.stylesheet],
+  );
+  useEffect(() => onLanguage?.(language, scratch ? pick : undefined), [language, scratch, pick, onLanguage]);
 
   // Permissions can arrive after a document opens.
   const readOnly = active.document ? !!active.loading || !canWrite(active.document.database, active.document.path) : !!active.file && !!active.loading;
@@ -1306,6 +1413,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       // stored one.
       const dirty = text !== saved.current.get(active.id);
       if (active.document && !active.loading && !!active.document.dirty !== dirty) patch(active.id, (t) => ({ document: { ...t.document!, dirty } }));
+      detectSoon(active.id, text);
       save(tabs);
     },
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
@@ -1492,11 +1600,10 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                 </div>
               ))}
             </div>
-            <button type="button" className="btn ghost add icon" aria-label="New query tab" title="New query" onClick={() => addTab()}>
-              <Icon name="query" badge="plus" size={14} />
-            </button>
-            <button type="button" className="btn ghost add icon" aria-label="New stylesheet tab" title="New XSLT stylesheet" onClick={() => addStylesheet()}>
-              <Icon name="transform" badge="plus" size={14} />
+            {/* One way to open a tab, as in VS Code: its language follows
+                its text, or is picked in the status line. */}
+            <button type="button" className="btn ghost add icon" aria-label="New tab" title="New tab (its language is in the status line)" onClick={() => addTab()}>
+              <Icon name="plus" size={14} />
             </button>
           </div>
           {editsXml(active) ? (

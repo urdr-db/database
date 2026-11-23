@@ -438,10 +438,13 @@ A stylesheet is a recipe that turns one XML document into another, such
 as a TEI letter into a web page. Studio runs stylesheets on the server,
 next to the data, in stylesheet tabs of the query workbench.
 
-- **New stylesheet** (the ⇄ button beside **+** above the editor, or
-  *New stylesheet* in the search) opens a tab with a stylesheet that
-  copies its source unchanged, to start from. Studio keeps it in your
-  browser like a query.
+- **+** above the editor opens a new tab, as in VS Code. Its language is
+  on the right of the status line: XQuery 3.1 until you paste or type a
+  stylesheet, which makes the tab XSLT 3.0 by itself. Pick the language
+  there to set it yourself; from then on the tab keeps it, whatever you
+  type. An empty tab picked as XSLT 3.0 gets a stylesheet that copies its
+  source unchanged, to start from, as does *New stylesheet* in the
+  search. Studio keeps the tab in your browser like a query.
 - **Open as stylesheet**, in the right-click menu of a stored `.xsl` or
   `.xslt` document, opens it in a tab that can also be saved. It runs as
   if stored where it is, so `xsl:import`, `xsl:include` and relative

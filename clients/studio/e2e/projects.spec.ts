@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import { connect as connectClient } from "@urdr/client";
-import { choose } from "./controls";
+import { choose, newStylesheetTab } from "./controls";
 import { PASSWORD } from "./server";
 
 async function login(page: Page) {
@@ -206,7 +206,7 @@ test("saves editor tabs into the open project, and a rename changes the kind", a
   await expect(page.locator(".page:not([hidden]) .result pre")).toHaveText(["6"]);
 
   // A stylesheet tab: Ctrl/⌘S asks for a name, and it keeps its kind.
-  await page.getByRole("button", { name: "New stylesheet tab" }).click();
+  await newStylesheetTab(page);
   await page.getByRole("textbox", { name: "Document" }).click();
   await page.keyboard.press("ControlOrMeta+s");
   await dialog(page).getByLabel("Name").fill("copy");

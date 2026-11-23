@@ -26,6 +26,11 @@ export interface StoredTab {
    * `studio-projects`): its text is kept in the project, not here, and
    * the file's extension says how the tab runs it. */
   file?: FileRef;
+  /** A tab that is neither a file nor a stored document whose language,
+   * XQuery or XSLT, was chosen: by the status line's picker or by New
+   * stylesheet. Until then the tab follows its text (a stylesheet is
+   * XSLT, anything else XQuery). */
+  kindPicked?: boolean;
 }
 
 export interface StoredDocument extends DocumentRef {
