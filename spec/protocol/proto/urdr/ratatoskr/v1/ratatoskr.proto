@@ -577,8 +577,8 @@ message DeleteDocument {
 // `xml-model` processing instructions, `xsi:schemaLocation` and
 // `xsi:noNamespaceSchemaLocation`, resolved against "/database/path".
 // Includes and imports resolve the same way. Schemas are read from the
-// server's databases only (decision `schema-sources`); one on the web is
-// not fetched yet. A long text is sent in pieces as for StoreDocument:
+// server's databases, or downloaded once over https: from a site the
+// administrator lists and kept (decision `schema-sources`). A long text is sent in pieces as for StoreDocument:
 // `continued = true`, then DocumentData frames.
 //
 // Needs `read` on the collection of `path` and on each schema document.

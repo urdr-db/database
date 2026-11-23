@@ -149,14 +149,14 @@ your query tabs. If it is open already, Studio switches to its tab.
 - Once the text is well-formed, the server checks it against its XML
   Schema, if it names one: an `xsi:schemaLocation` or
   `xsi:noNamespaceSchemaLocation` attribute, or an `xml-model`
-  processing instruction, pointing at a schema stored in Urðr. A path
+  processing instruction, pointing at a schema stored in Urðr or on a
+  site the administrator lists, which the server downloads once. A path
   such as `../schemas/letters.xsd` is relative to the document, and
   `/archive/schemas/letters.xsd` names a schema in any database. Schema
   errors are listed in **Problems** with the rule they break, and the
   state above the editor reads **Valid** when there are none. If no
   schema was checked, it reads **Well-formed** and says why, for example
-  that the document names no schema or that the schema is on the web,
-  which Urðr does not fetch yet.
+  that the document names no schema or that it is not stored.
 - **Format** (Shift+Alt+F) puts each element of element-only content on
   its own line, indented. Text, mixed content such as
   `<p>Dear <name>Ada</name>,</p>` and elements with

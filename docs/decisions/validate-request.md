@@ -9,8 +9,8 @@ without storing anything. The schema is the one the request names, or
 else the one the text's `xsi:schemaLocation`,
 `xsi:noNamespaceSchemaLocation` or `xml-model` hint names. Paths resolve
 against the document's path, and `/db/path` names a stored document of
-any database (decision `schema-sources`); schemas on the web are not
-fetched yet (SA-08). The answer is one or more `ValidationReport` frames:
+any database (decision `schema-sources`); schemas on the web are
+downloaded once from the sites the administrator lists (SA-08). The answer is one or more `ValidationReport` frames:
 valid, invalid, or not checked with a note saying why, the schemas used,
 and each issue with its constraint, its node's path and a message. A path
 gives each step's position among same-named siblings, such as

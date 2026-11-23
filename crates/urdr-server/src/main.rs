@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use urdr_engine::{Engine, QueryLimits, Sandbox, SandboxConfig};
+use urdr_engine::{Engine, QueryLimits, Sandbox, SandboxConfig, SchemaSites, SchemaSitesConfig};
 use urdr_http_api::Api;
 use urdr_security::users::ADMIN_PASSWORD_ENV;
 use urdr_server::config::{self, LogFormat, LogLevel, Overrides, parse_size};
@@ -31,6 +31,8 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+// Parsed once at start; `serve`'s many flags make it the large variant.
+#[allow(clippy::large_enum_variant)]
 enum Command {
     /// Initialize a data directory and create the `admin` user.
     ///
@@ -85,6 +87,16 @@ enum Command {
         /// (repeatable). Off by default.
         #[arg(long = "allow-program", value_name = "PATH")]
         allow_programs: Vec<PathBuf>,
+        /// A site schemas may be downloaded from over HTTPS, for every
+        /// user who validates: `tei-c.org`, `*.example.org`, optionally
+        /// with `:PORT` (repeatable). Needs no grant; each schema is
+        /// downloaded once and kept. Off by default.
+        #[arg(long = "allow-schema-host", value_name = "PATTERN")]
+        allow_schema_hosts: Vec<String>,
+        /// Largest schema document downloaded: bytes, or with KiB, MiB or
+        /// GiB [default: 32MiB].
+        #[arg(long = "max-schema-size", value_name = "SIZE", value_parser = parse_size)]
+        max_schema_size: Option<u64>,
         /// Most memory one query may hold in items while it evaluates,
         /// counted roughly: bytes, or with KiB, MiB or GiB; 0 for no limit.
         /// Over it the query fails with urdr:LIMT0001 [default: 1GiB].
@@ -252,6 +264,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             allow_folders,
             allow_hosts,
             allow_programs,
+            allow_schema_hosts,
+            max_schema_size,
             max_query_memory,
             max_result_size,
             cache_size,
@@ -278,6 +292,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     folders: allow_folders,
                     hosts: allow_hosts,
                     programs: allow_programs,
+                    schema_hosts: allow_schema_hosts,
+                    schema_max_file: max_schema_size,
                     studio,
                     origins: allow_origins,
                     log_file,
@@ -307,6 +323,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let (max_query_memory, max_result_size) = (settings.query_memory, settings.result_size);
             let listen = settings.listen;
             let sandbox_summary = sandbox.to_string();
+            // Where schemas may be downloaded from (decision
+            // `schema-sources`).
+            let schema_sites = SchemaSites::new(&SchemaSitesConfig {
+                hosts: settings.schema_hosts.clone(),
+                max_file_bytes: settings.schema_max_file,
+                ..SchemaSitesConfig::default()
+            })?;
+            let schema_summary = schema_sites.to_string();
             if upgrade {
                 upgrade_databases(&data_dir, false)?;
             }
@@ -319,6 +343,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             )?
             .with_backups(datadir::backups_dir(&data_dir))?
             .with_sandbox(sandbox)
+            .with_schema_sites(schema_sites)
             .with_limits(QueryLimits {
                 memory: (max_query_memory > 0)
                     .then(|| usize::try_from(max_query_memory).unwrap_or(usize::MAX)),
@@ -388,6 +413,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     tracing::info!("configuration: {}", file.display());
                 }
                 tracing::info!("sandbox: {sandbox_summary}");
+                tracing::info!("schemas: {schema_summary} to download from");
                 if let Some(file) = &settings.log_file {
                     tracing::info!("request log: also written to {}", file.display());
                 }
