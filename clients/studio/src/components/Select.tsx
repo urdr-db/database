@@ -40,8 +40,11 @@ export function Select<T extends string | number>({ label, value, options, onCha
 
   useDismiss([button, list], () => setOpen(false), open);
 
-  const show = () => {
-    setActive(Math.max(0, options.findIndex((o) => o.value === value)));
+  /** Opened by a key, the current option is highlighted; by the pointer,
+   * none is until the pointer moves over one, as in a desktop menu. The
+   * current option is marked by its check either way. */
+  const show = (byKey: boolean) => {
+    setActive(byKey ? Math.max(0, options.findIndex((o) => o.value === value)) : -1);
     setOpen(true);
   };
   const pick = (i: number) => {
@@ -67,12 +70,12 @@ export function Select<T extends string | number>({ label, value, options, onCha
     if (!open) {
       if (k === "ArrowDown" || k === "ArrowUp" || k === "Enter" || k === " ") {
         e.preventDefault();
-        show();
+        show(true);
       }
       return;
     }
     if (k === "ArrowDown") setActive((a) => Math.min(options.length - 1, a + 1));
-    else if (k === "ArrowUp") setActive((a) => Math.max(0, a - 1));
+    else if (k === "ArrowUp") setActive((a) => (a < 0 ? options.length - 1 : Math.max(0, a - 1)));
     else if (k === "Home") setActive(0);
     else if (k === "End") setActive(options.length - 1);
     else if (k === "Enter" || k === " ") pick(active);
@@ -97,9 +100,9 @@ export function Select<T extends string | number>({ label, value, options, onCha
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
-        aria-activedescendant={open ? `${id}-${active}` : undefined}
+        aria-activedescendant={open && active >= 0 ? `${id}-${active}` : undefined}
         className={variant === "quiet" ? "quiet select" : `input select${small ? " small" : ""}`}
-        onClick={() => (open ? setOpen(false) : show())}
+        onClick={(e) => (open ? setOpen(false) : show(e.detail === 0))}
         onKeyDown={onKey}
       >
         {prefix}
@@ -114,6 +117,7 @@ export function Select<T extends string | number>({ label, value, options, onCha
             className="listbox"
             role="listbox"
             aria-label={label}
+            onMouseLeave={() => setActive(-1)}
             style={at ? { left: at.left, top: at.top, minWidth: at.minWidth } : { left: 0, top: 0, visibility: "hidden" }}
           >
             {options.map((o, i) => {

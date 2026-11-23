@@ -13,7 +13,7 @@ import { createPortal } from "react-dom";
 import { ConfirmDialog, FormDialog, NameDialog } from "./Dialog";
 import { FieldRow } from "./Form";
 import { Icon, type IconName } from "./Icon";
-import { useContextMenu } from "./Menu";
+import { hoverItem, leaveMenu, menuKey, useContextMenu } from "./Menu";
 import { HeadButton } from "./PanelHead";
 import { Select } from "./Select";
 import { below, useDismiss } from "../lib/dismiss";
@@ -587,32 +587,37 @@ function Switcher({ trigger, current, onPick }: { trigger: RefObject<HTMLButtonE
   const box = useRef<HTMLDivElement>(null);
   useDismiss([box, trigger], () => onPick(undefined));
   const [at] = useState(() => (trigger.current ? below(trigger.current, 6, 240) : { left: 0, top: 0, width: 240 }));
+  // Opened, nothing is highlighted until the pointer or a key moves; the
+  // open project is marked by its check alone.
   useEffect(() => {
-    box.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-  }, [projects]);
+    box.current?.focus();
+  }, []);
   return createPortal(
     <div
       ref={box}
       className="menu"
       role="menu"
       aria-label="Switch project"
+      tabIndex={-1}
       style={{ left: at.left, top: at.top, minWidth: at.width }}
+      onMouseLeave={leaveMenu}
       onKeyDown={(e) => {
-        if (e.key === "Escape") onPick(undefined);
+        if (menuKey(e.currentTarget, e)) return;
+        if (e.key === "Escape" || e.key === "Tab") onPick(undefined);
       }}
     >
       {projects?.map((p) => (
-        <button key={p.id} type="button" role="menuitem" className="menu-item" onClick={() => onPick(p.id)}>
+        <button key={p.id} type="button" role="menuitem" tabIndex={-1} className="menu-item" aria-current={p.id === current || undefined} onMouseMove={hoverItem} onClick={() => onPick(p.id)}>
           <ProjectMark project={p} size={12} />
           <span className="text">{p.name}</span>
           {p.id === current && <Icon name="check" size={14} />}
         </button>
       ))}
       <div className="sep" role="separator" />
-      <button type="button" role="menuitem" className="menu-item" onClick={() => onPick("close")}>
+      <button type="button" role="menuitem" tabIndex={-1} className="menu-item" onMouseMove={hoverItem} onClick={() => onPick("close")}>
         <span className="text">Close project</span>
       </button>
-      <button type="button" role="menuitem" className="menu-item" onClick={() => onPick("manage")}>
+      <button type="button" role="menuitem" tabIndex={-1} className="menu-item" onMouseMove={hoverItem} onClick={() => onPick("manage")}>
         <span className="text">All projects…</span>
       </button>
     </div>,
