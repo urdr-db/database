@@ -1,14 +1,16 @@
 // The Projects page (work package ST-13, decision `studio-projects`): every
 // project kept in this browser, as a card with its icon, colour, name and
 // file count. Open shows it in the query workbench, one project at a time;
-// right-click or the card's buttons edit and delete it. Nothing here
-// talks to the server.
-import { useEffect, useState, type CSSProperties } from "react";
+// right-click or the card's buttons edit, export and delete it. Import
+// makes a project from a zip (ST-13 part 3). Nothing here talks to the
+// server.
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ConfirmDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
 import { useContextMenu } from "../components/Menu";
 import { ProjectDialog, ProjectMark, useProjects } from "../components/Projects";
 import { countFiles, createProject, deleteProject, freeProjectColour, onProjects, updateProject, type Project } from "../lib/projects";
+import { exportProject, importProject, zipName } from "../lib/projectZip";
 
 export interface ProjectsPageProps {
   /** The project open in the workbench. */
@@ -36,7 +38,35 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
   const { projects, error } = useProjects();
   const [counts, setCounts] = useState(new Map<string, number>());
   const [modal, setModal] = useState<Modal>();
+  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string }>();
+  const picker = useRef<HTMLInputElement>(null);
   const menu = useContextMenu();
+
+  const exportZip = async (p: Project) => {
+    try {
+      const url = URL.createObjectURL(await exportProject(p));
+      Object.assign(document.createElement("a"), { href: url, download: zipName(p) }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    } catch (e) {
+      setNotice({ kind: "error", text: `${p.name} was not exported: ${e instanceof Error ? e.message : String(e)}` });
+    }
+  };
+
+  const importZip = async (file: File) => {
+    try {
+      const done = await importProject(file);
+      const n = done.files;
+      const left = done.skipped.length
+        ? ` Left out: ${done.skipped
+            .slice(0, 5)
+            .map((s) => `${s.path} (${s.why})`)
+            .join(", ")}${done.skipped.length > 5 ? ` and ${done.skipped.length - 5} more` : ""}.`
+        : "";
+      setNotice({ kind: "ok", text: `Imported ${done.project.name}, with ${n} ${n === 1 ? "file" : "files"}.${left}` });
+    } catch (e) {
+      setNotice({ kind: "error", text: `${file.name} was not imported: ${e instanceof Error ? e.message : String(e)}` });
+    }
+  };
 
   useEffect(() => {
     const load = () => void countFiles().then(setCounts, () => {});
@@ -64,6 +94,22 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
           <span className="sub">Your own XQuery, XPath, XML and XSLT files, kept in this browser apart from the database. Open one to work on it in Query.</span>
         </div>
         <span className="actions">
+          <button type="button" className="btn" onClick={() => picker.current?.click()}>
+            <Icon name="upload" size={14} />
+            Import…
+          </button>
+          <input
+            ref={picker}
+            type="file"
+            accept=".zip,application/zip"
+            aria-label="Project archive to import"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) void importZip(file);
+            }}
+          />
           <button type="button" className="btn primary" onClick={() => setModal({ kind: "new" })}>
             <Icon name="project" badge="plus" size={14} />
             New project
@@ -71,6 +117,11 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
         </span>
       </div>
       {error && <div className="notice error">{error}</div>}
+      {notice && (
+        <div className={`notice ${notice.kind}`} role="status">
+          {notice.text}
+        </div>
+      )}
       {projects?.length === 0 && (
         <div className="card project-none">
           <span>No projects yet. A project keeps a set of working files together, in folders, so you can come back to them.</span>
@@ -89,6 +140,7 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
               menu.open(e, p.name, [
                 { label: "Open", onSelect: () => onOpen(p.id) },
                 { label: "Edit…", onSelect: () => setModal({ kind: "edit", project: p }) },
+                { label: "Export as zip", onSelect: () => void exportZip(p) },
                 "-",
                 { label: "Delete…", onSelect: () => setModal({ kind: "delete", project: p }) },
               ])
@@ -107,6 +159,9 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
             <span className="actions">
               <button type="button" className="btn ghost icon" aria-label={`Edit ${p.name}`} title="Edit" onClick={() => setModal({ kind: "edit", project: p })}>
                 <Icon name="edit" size={14} />
+              </button>
+              <button type="button" className="btn ghost icon" aria-label={`Export ${p.name}`} title="Export as zip" onClick={() => void exportZip(p)}>
+                <Icon name="download" size={14} />
               </button>
               <button type="button" className="btn ghost icon" aria-label={`Delete ${p.name}`} title="Delete" onClick={() => setModal({ kind: "delete", project: p })}>
                 <Icon name="trash" size={14} />
@@ -141,7 +196,7 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
             onDeleted(modal.project.id);
           }}
         >
-          Its {files(modal.project.id)} are deleted from this browser, and its tabs close. Nothing in any database changes.
+          Its {files(modal.project.id)} are deleted from this browser, and its tabs close. Nothing in any database changes. Export it as a zip first to keep a copy.
         </ConfirmDialog>
       )}
     </main>

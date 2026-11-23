@@ -103,7 +103,7 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 - **Do, part 3:** export and import of a project as a zip; a project kept in a folder on disk through the File System Access API where the browser has it.
 - **Do, part 4:** a separate, installable offline build of Studio (ST-D22) that opens projects and the editors without a login; its start screen shows projects and the login together; Run, schema checks and database suggestions wait for a login.
 - **Done when:** end-to-end tests create a project with an icon and colour, a folder and files of each kind, switch to another project and back to find its tabs, find them again after a reload, run an XPath file, and delete them (part 1); open a bookmark, and save a linked file to the database, seeing a conflict when the stored document changed (part 2); export a project and import it back (part 3); the offline build opens and edits a project with no server running (part 4).
-- **Status:** parts 1 and 2 done (`e2e/projects.spec.ts`); XQuery and XPath files are saved as binary resources (protocol 1.6, decision `binary-store`).
+- **Status:** parts 1 and 2 done, and part 3's zip export and import (`e2e/projects.spec.ts`); XQuery and XPath files are saved as binary resources (protocol 1.6, decision `binary-store`).
 
 
 ### ST-14 Reference checks
