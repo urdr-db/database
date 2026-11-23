@@ -378,7 +378,15 @@ impl PendingUpdates {
             let in_scope = element.tree().in_scope_namespaces(element.key());
             // The binding an element's own name or attributes use may be
             // the one a rename replaces, so those do not conflict.
+            // A binding the element inherits from its parent stays in its
+            // namespaces property whatever the element is called, so it
+            // still conflicts.
             let own = own_prefixes(element, self);
+            let inherited = element
+                .parent()
+                .filter(|p| p.kind() == NodeKind::Element)
+                .map(|p| p.tree().in_scope_namespaces(p.key()))
+                .unwrap_or_default();
             for (prefix, uri) in bindings {
                 let existing = in_scope
                     .iter()
@@ -388,7 +396,8 @@ impl PendingUpdates {
                 if let Some(e) = existing
                     && !e.is_empty()
                     && e != *uri
-                    && !own.contains(prefix)
+                    && (!own.contains(prefix)
+                        || inherited.iter().any(|(p, u)| p == prefix && *u == e))
                 {
                     return Err(UpdateError::new(
                         "XUDY0023",
