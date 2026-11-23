@@ -148,6 +148,8 @@ impl Primitive {
 #[derive(Debug, Clone, Default)]
 pub struct PendingUpdates {
     primitives: Vec<Primitive>,
+    /// Some primitive was made under `copy-namespaces …, no-inherit`.
+    no_inherit: bool,
 }
 
 /// The edits [`PendingUpdates::edits`] gathers for one node, in the order
@@ -208,6 +210,25 @@ impl PendingUpdates {
     /// Appends another list (`upd:mergeUpdates`).
     pub fn merge(&mut self, other: PendingUpdates) {
         self.primitives.extend(other.primitives);
+        self.no_inherit |= other.no_inherit;
+    }
+
+    /// Records that the list was made under `copy-namespaces …,
+    /// no-inherit`. [`apply`](crate::apply) then neither gives inserted
+    /// nodes the namespaces of their new parent nor passes the bindings an
+    /// update adds to an element (by a new name or attribute) on to its
+    /// descendants: every element keeps the namespaces it had, plus those
+    /// its own names need. One query rarely mixes modes; a list with any
+    /// primitive made under `no-inherit` applies all of them so.
+    pub fn set_no_inherit(&mut self) {
+        self.no_inherit = true;
+    }
+
+    /// Whether the list applies with namespace inheritance (the default,
+    /// `copy-namespaces …, inherit`).
+    #[must_use]
+    pub fn inherits(&self) -> bool {
+        !self.no_inherit
     }
 
     /// Whether the list holds no primitive.

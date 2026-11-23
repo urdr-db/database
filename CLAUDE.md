@@ -24,6 +24,7 @@ All five must pass before you open a pull request. CI runs them on Linux, macOS 
 
 - **Tests define done.** A work package is finished when its acceptance tests pass, not when the code looks complete.
 - **Never weaken tests.** Do not edit, skip, filter or special-case conformance catalogs (QT3, XQUF, Full Text, XSLT 3.0 test suites) or the holdout tests. Do not add `#[ignore]` to make CI green. If a test looks wrong, report it.
+- **Every tool gets the feature.** A package that adds a protocol request also adds the `urdr shell` command (or `urdr` subcommand) and the `urdr-client` method, covered by its acceptance tests. The TypeScript client and Studio alone are not done (decision `tool-parity`).
 - **No test-specific code paths.** Code must not detect that it is running a particular test.
 - **Respect layers.** Add a dependency only on a crate in your own or a lower layer. Update `layers.txt` only as part of a package that says so.
 - **No `unsafe`** outside `urdr-storage-page`, `urdr-bufmgr` and `urdr-io`. Inside them, every `unsafe` block needs a `// SAFETY:` comment and test coverage.

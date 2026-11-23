@@ -770,12 +770,22 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             source,
             position,
             target,
-        } => vacuous(crate::update::insert(source, *position, target, &cx, span)),
+            copy,
+        } => vacuous(crate::update::insert(
+            source, *position, target, *copy, &cx, span,
+        )),
         OpKind::Delete(target) => vacuous(crate::update::delete(target, &cx)),
         OpKind::ReplaceNode {
             target,
             replacement,
-        } => vacuous(crate::update::replace_node(target, replacement, &cx, span)),
+            copy,
+        } => vacuous(crate::update::replace_node(
+            target,
+            replacement,
+            *copy,
+            &cx,
+            span,
+        )),
         OpKind::ReplaceValue { target, value } => {
             vacuous(crate::update::replace_value(target, value, &cx, span))
         }
@@ -783,7 +793,10 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             target,
             name,
             namespaces,
-        } => vacuous(crate::update::rename(target, name, namespaces, &cx, span)),
+            copy,
+        } => vacuous(crate::update::rename(
+            target, name, namespaces, *copy, &cx, span,
+        )),
         OpKind::CopyModify {
             copies,
             modify,
