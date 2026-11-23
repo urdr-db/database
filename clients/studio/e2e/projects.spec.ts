@@ -309,6 +309,22 @@ test("bookmarks places in the database, and saves linked files to it", async ({ 
   await rail(page, "Query").click();
   await bookmarks.getByRole("listitem").filter({ hasText: "l1.xml" }).click();
   await expect(page.getByRole("button", { name: /^Document papers \/ letters\/l1\.xml/ })).toBeVisible();
+
+  // A collection bookmark's chevron lists what is in it, read live: its
+  // collections open the same way, and its documents open in tabs.
+  await c.createCollection("papers", "letters/drafts");
+  await c.storeDocument("papers", "letters/drafts/d1.xml", "<draft/>");
+  await expect(bookmarks.getByRole("button", { name: "Show what is in l1.xml" })).toHaveCount(0);
+  await bookmarks.getByRole("button", { name: "Show what is in letters" }).click();
+  const inLetters = bookmarks.getByRole("group", { name: "In papers / letters" });
+  await expect(inLetters.getByRole("button", { name: /^(?!Show|Hide)/ })).toHaveText(["drafts", "l1.xml", "l2.xml"]);
+  await inLetters.getByRole("button", { name: "Show what is in drafts" }).click();
+  await inLetters.getByRole("group", { name: "In papers / letters/drafts" }).getByRole("button", { name: "d1.xml" }).click();
+  await expect(page.getByRole("button", { name: /^Document papers \/ letters\/drafts\/d1\.xml/ })).toBeVisible();
+  await inLetters.getByRole("button", { name: "l2.xml" }).click();
+  await expect(page.getByRole("button", { name: /^Document papers \/ letters\/l2\.xml/ })).toBeVisible();
+  await bookmarks.getByRole("button", { name: "Hide what is in letters" }).click();
+  await expect(inLetters).toHaveCount(0);
   c.close();
 });
 
