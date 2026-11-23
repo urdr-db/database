@@ -995,7 +995,12 @@ pub(crate) struct UpdateContent {
 }
 
 /// Builds the [`UpdateContent`] of `items`.
-pub(crate) fn update_content(items: Vec<Item>, cx: &Cx<'_>, span: Span) -> R<UpdateContent> {
+pub(crate) fn update_content(
+    items: Vec<Item>,
+    mode: CopyNamespaces,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<UpdateContent> {
     let mut flat = Vec::with_capacity(items.len());
     flatten(items, &mut flat);
     let mut attributes = Vec::new();
@@ -1018,7 +1023,9 @@ pub(crate) fn update_content(items: Vec<Item>, cx: &Cx<'_>, span: Span) -> R<Upd
         b.start_element(QName::new(None, None, "content"), Vec::new(), span)?;
         let mut previous_atomic = false;
         for item in others {
-            b.item(item, &mut previous_atomic, CopyNamespaces::default(), span)?;
+            // Copied as an element constructor copies its content, in
+            // the prolog's `copy-namespaces` mode.
+            b.item(item, &mut previous_atomic, mode, span)?;
         }
         b.end(span)?;
         let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
