@@ -128,6 +128,11 @@ enum FrameType {
   FRAME_TYPE_CREATE_TOKEN = 115;  // client -> server
   FRAME_TYPE_TOKEN = 116;         // server -> client
   FRAME_TYPE_REVOKE_TOKEN = 117;  // client -> server
+  // Index administration, from 1.10 (request id chosen by the client):
+  // declared range indexes and the value index switch.
+  FRAME_TYPE_CREATE_RANGE_INDEX = 118;        // client -> server
+  FRAME_TYPE_DROP_RANGE_INDEX = 119;          // client -> server
+  FRAME_TYPE_SET_COLLECTION_SETTINGS = 120;   // client -> server
 
   FRAME_TYPE_ERROR = 127;         // server -> client
 }
@@ -937,6 +942,8 @@ message CollectionIndexes {
   bool value_index_deferred = 3;
   // Its full-text indexes, by name.
   repeated FullTextIndexInfo full_text = 4;
+  // Its declared range indexes, by name. From 1.10.
+  repeated RangeIndexInfo range = 5;
 }
 
 // Collections' indexes in path order. A long list may be split over several
@@ -952,6 +959,90 @@ message DropFullTextIndex {
   string database = 1;
   string collection = 2;
   string name = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Range indexes and collection settings (from 1.10, decision `index-admin`)
+// ---------------------------------------------------------------------------
+
+// The type a range index key field's values are cast to. A value that does
+// not cast is left out of the index.
+enum RangeKeyType {
+  RANGE_KEY_TYPE_UNSPECIFIED = 0;
+  RANGE_KEY_TYPE_STRING = 1;     // xs:string, in the field's collation
+  RANGE_KEY_TYPE_INTEGER = 2;    // xs:integer
+  RANGE_KEY_TYPE_DECIMAL = 3;    // xs:decimal
+  RANGE_KEY_TYPE_DOUBLE = 4;     // xs:double
+  RANGE_KEY_TYPE_DATE = 5;       // xs:date, UTC when without a timezone
+  RANGE_KEY_TYPE_DATE_TIME = 6;  // xs:dateTime, UTC when without a timezone
+  RANGE_KEY_TYPE_BOOLEAN = 7;    // xs:boolean
+}
+
+// One key field of a range index.
+message RangeKeyField {
+  // An XQuery expression evaluated with the target node as context item,
+  // such as "@date" or "form/orth".
+  string expr = 1;
+  RangeKeyType type = 2;
+  // For RANGE_KEY_TYPE_STRING only: the collation URI, such as
+  // "http://www.w3.org/2013/collation/UCA?lang=cs". Empty for codepoint
+  // order. Must be empty for the other types.
+  string collation = 3;
+}
+
+// Declares range index `name` on collection `collection` of `database`.
+// The server builds it for the stored documents in the same transaction and
+// keeps it up to date; queries over the collection use it where its answer
+// is exact. Needs `manage` on the collection. Answered with ResourceDone, or
+// Error: urdr:INDX0001 for an invalid target, field or collation, or a key
+// expression that fails on a stored document; urdr:RES0002 if the
+// collection has a range index of that name; urdr:RES0001 if the database
+// or collection does not exist.
+message CreateRangeIndex {
+  string database = 1;
+  string collection = 2;
+  string name = 3;
+  // The nodes to index: a path from the document node of child, attribute
+  // and `//` steps with name tests, such as "//entry". Names are written as
+  // in XQuery (`entry`, `Q{uri}entry`, `*:entry`, `Q{uri}*`, `*`).
+  string target = 4;
+  // The key fields, most significant first. At least one; several make a
+  // composite key compared field by field.
+  repeated RangeKeyField fields = 5;
+}
+
+// A range index as CreateRangeIndex declared it. `target` is written so
+// that it declares the same index again: names in no namespace bare, names
+// in a namespace as `Q{uri}local`.
+message RangeIndexInfo {
+  string name = 1;
+  string target = 2;
+  repeated RangeKeyField fields = 3;
+}
+
+// Drops a range index of a collection. Needs `manage` on the collection.
+// Answered with ResourceDone, or Error (urdr:RES0001 if there is no such
+// index).
+message DropRangeIndex {
+  string database = 1;
+  string collection = 2;
+  string name = 3;
+}
+
+// Changes settings of collection `collection` of `database`. A field left
+// unset keeps its value. Needs `manage` on the collection. Answered with
+// ResourceDone, or Error (urdr:RES0001 if the database or collection does
+// not exist).
+message SetCollectionSettings {
+  string database = 1;
+  string collection = 2;
+  // The value index (see BuildValueIndexes). Turned off, lookups use the
+  // path index at once and the entries are dropped at the next build.
+  // Turned on, the index is built like one DeferValueIndex deferred: at
+  // once when the user has `manage` on the database and nothing else is
+  // running, otherwise when the database has been idle for five minutes or
+  // next opens. ListIndexes shows it as deferred until then.
+  optional bool value_index = 3;
 }
 
 // ---------------------------------------------------------------------------

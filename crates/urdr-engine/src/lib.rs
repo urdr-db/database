@@ -96,7 +96,7 @@ pub use import::{
     COMPACT_AFTER_IMPORT_BYTES, Compaction, IMPORT_BINARY_EXTENSIONS, IMPORT_XML_EXTENSIONS,
     ImportKind, ImportOptions, ImportReport, import_kind,
 };
-pub use index_list::CollectionIndexes;
+pub use index_list::{CollectionIndexes, RangeIndexInfo};
 pub use outline::SchemaDescription;
 pub use query::{
     CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest,
@@ -699,7 +699,8 @@ impl Session {
     ) -> Result<ValidationReport, EngineError> {
         validation::validate(
             schemas::Sources::new(&self.engine.resources, &self.engine.web, &self.user)
-                .allowing_http(plain_http),
+                .allowing_http(plain_http)
+                .fingerprinting(),
             database,
             path,
             data,

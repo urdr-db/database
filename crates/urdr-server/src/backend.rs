@@ -6,7 +6,7 @@
 
 use urdr_engine::{
     BackupInfo, CachedSchema, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError,
-    ErrorCode, Executed, FullTextSpec, Grant, QueryRequest, Resource, ResourceInfo,
+    ErrorCode, Executed, FullTextSpec, Grant, KeyField, QueryRequest, Resource, ResourceInfo,
     SchemaDescription, SchemaSiteList, ScramCredential, SerializedItem, StoreMode, Transaction,
     TransformOutput, TransformRequest, UserInfo, ValidationReport, Version,
 };
@@ -239,6 +239,35 @@ pub trait Backend: Send + Sync + 'static {
         database: &str,
         collection: &str,
         name: &str,
+    ) -> Result<(), EngineError>;
+    /// Declares range index `name` on a collection: the nodes of `target`,
+    /// keyed by `fields` (decision `index-admin`).
+    fn create_range_index(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+        name: &str,
+        target: &str,
+        fields: Vec<KeyField>,
+    ) -> Result<(), EngineError>;
+    /// Drops a range index of a collection.
+    fn drop_range_index(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+        name: &str,
+    ) -> Result<(), EngineError>;
+    /// Changes the collection settings that are `Some`: today the value
+    /// index (decision `index-admin`). With none, only checks that the
+    /// collection exists and `user` may manage it.
+    fn set_collection_settings(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+        value_index: Option<bool>,
     ) -> Result<(), EngineError>;
     /// Defers a collection's value index for a bulk import (decision
     /// `bulk-import`).
@@ -481,6 +510,41 @@ impl Backend for Engine {
     ) -> Result<(), EngineError> {
         self.session(user)
             .drop_fulltext_index(database, collection, name)
+    }
+
+    fn create_range_index(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+        name: &str,
+        target: &str,
+        fields: Vec<KeyField>,
+    ) -> Result<(), EngineError> {
+        self.session(user)
+            .create_index(database, collection, name, target, fields)
+    }
+
+    fn drop_range_index(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+        name: &str,
+    ) -> Result<(), EngineError> {
+        self.session(user).drop_index(database, collection, name)
+    }
+
+    fn set_collection_settings(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+        value_index: Option<bool>,
+    ) -> Result<(), EngineError> {
+        self.session(user)
+            .set_collection_settings(database, collection, value_index)
+            .map(|_| ())
     }
 
     fn defer_value_index(

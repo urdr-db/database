@@ -1035,6 +1035,18 @@
                 ],
                 "language": "cs"
               }
+            ],
+            "range": [
+              {
+                "name": "dates",
+                "target": "//entry",
+                "fields": [
+                  {
+                    "expr": "@date",
+                    "type": "RANGE_KEY_TYPE_DATE"
+                  }
+                ]
+              }
             ]
           },
           {
@@ -1044,7 +1056,7 @@
           }
         ]
       },
-      "frame": "0000005b58000000001a0a3e0a0668616c6c6572100122320a07656e747269657312072f2f656e747279120f2f2f73656e73652f6578616d706c651a037365672a046e6f7465320263730a130a0d68616c6c65722f696d706f727410011801"
+      "frame": "0000007858000000001a0a5b0a0668616c6c6572100122320a07656e747269657312072f2f656e747279120f2f2f73656e73652f6578616d706c651a037365672a046e6f7465320263732a1b0a05646174657312072f2f656e7472791a090a05406461746510050a130a0d68616c6c65722f696d706f727410011801"
     },
     {
       "name": "read-server-log",
@@ -1482,6 +1494,61 @@
         "token": "tok-0001"
       },
       "frame": "0000001075000000002c0a08746f6b2d30303031"
+    },
+    {
+      "name": "create-range-index",
+      "requestId": 45,
+      "type": "FRAME_TYPE_CREATE_RANGE_INDEX",
+      "message": {
+        "database": "dictionaries",
+        "collection": "haller",
+        "name": "headwords",
+        "target": "//entry",
+        "fields": [
+          {
+            "expr": "form/orth",
+            "type": "RANGE_KEY_TYPE_STRING",
+            "collation": "http://www.w3.org/2013/collation/UCA?lang=cs"
+          },
+          {
+            "expr": "@n",
+            "type": "RANGE_KEY_TYPE_INTEGER"
+          }
+        ]
+      },
+      "frame": "0000007576000000002d0a0c64696374696f6e6172696573120668616c6c65721a0968656164776f72647322072f2f656e7472792a3b0a09666f726d2f6f72746810011a2c687474703a2f2f7777772e77332e6f72672f323031332f636f6c6c6174696f6e2f5543413f6c616e673d63732a060a02406e1002"
+    },
+    {
+      "name": "drop-range-index",
+      "requestId": 46,
+      "type": "FRAME_TYPE_DROP_RANGE_INDEX",
+      "message": {
+        "database": "dictionaries",
+        "collection": "haller",
+        "name": "headwords"
+      },
+      "frame": "0000002777000000002e0a0c64696374696f6e6172696573120668616c6c65721a0968656164776f726473"
+    },
+    {
+      "name": "set-collection-settings-off",
+      "requestId": 47,
+      "type": "FRAME_TYPE_SET_COLLECTION_SETTINGS",
+      "message": {
+        "database": "dictionaries",
+        "collection": "haller/archive",
+        "valueIndex": false
+      },
+      "frame": "0000002678000000002f0a0c64696374696f6e6172696573120e68616c6c65722f617263686976651800"
+    },
+    {
+      "name": "set-collection-settings-unchanged",
+      "requestId": 48,
+      "type": "FRAME_TYPE_SET_COLLECTION_SETTINGS",
+      "message": {
+        "database": "dictionaries",
+        "collection": "haller/archive"
+      },
+      "frame": "000000247800000000300a0c64696374696f6e6172696573120e68616c6c65722f61726368697665"
     }
   ]
 }

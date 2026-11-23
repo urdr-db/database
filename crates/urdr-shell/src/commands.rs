@@ -139,7 +139,32 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "indexes",
         "DB [COLLECTION]",
-        "list the value and full-text indexes of a collection, or of all",
+        "list the value, full-text and range indexes of a collection, or of all",
+    ),
+    (
+        "create-range-index",
+        "DB COLLECTION NAME TARGET TYPE:EXPR ...",
+        "declare a range index: nodes of TARGET keyed by each EXPR as TYPE (string, string[COLLATION], integer, decimal, double, date, datetime, boolean)",
+    ),
+    (
+        "drop-range-index",
+        "DB COLLECTION NAME",
+        "drop a range index",
+    ),
+    (
+        "create-fulltext-index",
+        "DB COLLECTION NAME UNIT ... [skip=E,..] [inline=E,..] [inline-only=E,..] [language=cs|la|en] [no-latin-rules]",
+        "declare a full-text index whose search results are the UNIT paths",
+    ),
+    (
+        "drop-fulltext-index",
+        "DB COLLECTION NAME",
+        "drop a full-text index",
+    ),
+    (
+        "value-index",
+        "DB COLLECTION on|off",
+        "turn a collection's value index on or off",
     ),
     (
         "reindex",
@@ -535,6 +560,41 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         ("indexes", [d]) => print_indexes(&rt.block_on(client.list_indexes(d, ""))?, out)?,
         ("indexes", [d, c]) => print_indexes(&rt.block_on(client.list_indexes(d, c))?, out)?,
         ("reindex", [d, c]) => rt.block_on(client.build_value_indexes(d, c))?,
+        ("create-range-index", [d, c, n, target, fields @ ..]) if !fields.is_empty() => {
+            let index = v1::CreateRangeIndex {
+                database: (*d).into(),
+                collection: (*c).into(),
+                name: (*n).into(),
+                target: (*target).into(),
+                fields: fields
+                    .iter()
+                    .map(|f| range_field(f))
+                    .collect::<Result<_, _>>()?,
+            };
+            rt.block_on(client.create_range_index(index))?;
+        }
+        ("drop-range-index", [d, c, n]) => rt.block_on(client.drop_range_index(d, c, n))?,
+        ("create-fulltext-index", [d, c, n, rest @ ..]) => {
+            let index = fulltext_index(d, c, n, rest)?;
+            rt.block_on(client.create_fulltext_index(index))?;
+        }
+        ("drop-fulltext-index", [d, c, n]) => {
+            rt.block_on(client.drop_fulltext_index(d, c, n))?;
+        }
+        ("value-index", [d, c, on @ ("on" | "off")]) => {
+            let on = *on == "on";
+            rt.block_on(client.set_value_index(d, c, on))?;
+            if on {
+                let listed = rt.block_on(client.list_indexes(d, c))?;
+                if listed.first().is_some_and(|c| c.value_index_deferred) {
+                    writeln!(
+                        out,
+                        "the value index is built when the database has been idle for five \
+                         minutes, or now with \\reindex by a user with manage on the database"
+                    )?;
+                }
+            }
+        }
         ("backup", [d]) => {
             crate::admin::print_backed_up(&rt.block_on(client.backup_database(d))?, out)?;
         }
@@ -925,6 +985,107 @@ fn print_indexes(list: &[v1::CollectionIndexes], out: &mut dyn Write) -> Result<
     Ok(())
 }
 
+/// The key types `\create-range-index` takes, by name.
+const KEY_TYPES: &[(&str, v1::RangeKeyType)] = &[
+    ("string", v1::RangeKeyType::String),
+    ("integer", v1::RangeKeyType::Integer),
+    ("decimal", v1::RangeKeyType::Decimal),
+    ("double", v1::RangeKeyType::Double),
+    ("date", v1::RangeKeyType::Date),
+    ("datetime", v1::RangeKeyType::DateTime),
+    ("boolean", v1::RangeKeyType::Boolean),
+];
+
+/// A key field written `TYPE:EXPR`, or `string[COLLATION]:EXPR`.
+fn range_field(text: &str) -> Result<v1::RangeKeyField, ClientError> {
+    let bad = || {
+        ClientError::Config(format!(
+            "key field {text:?} is not TYPE:EXPR or string[COLLATION]:EXPR, with TYPE one of {}",
+            KEY_TYPES
+                .iter()
+                .map(|(n, _)| *n)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    };
+    let (ty, collation, expr) = if let Some(rest) = text.strip_prefix("string[") {
+        let (collation, expr) = rest.split_once("]:").ok_or_else(bad)?;
+        (v1::RangeKeyType::String, collation, expr)
+    } else {
+        let (name, expr) = text.split_once(':').ok_or_else(bad)?;
+        let ty = KEY_TYPES
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .ok_or_else(bad)?
+            .1;
+        (ty, "", expr)
+    };
+    if expr.is_empty() {
+        return Err(bad());
+    }
+    Ok(v1::RangeKeyField {
+        expr: expr.into(),
+        r#type: ty.into(),
+        collation: collation.into(),
+    })
+}
+
+fn key_type_name(f: &v1::RangeKeyField) -> String {
+    let name = KEY_TYPES
+        .iter()
+        .find(|(_, t)| *t as i32 == f.r#type)
+        .map_or("?", |(n, _)| n);
+    if f.collation.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}[{}]", f.collation)
+    }
+}
+
+/// Comma-separated element names.
+fn names(v: &str) -> impl Iterator<Item = String> + '_ {
+    v.split(',').filter(|e| !e.is_empty()).map(Into::into)
+}
+
+/// `\create-fulltext-index`'s arguments after the name: unit paths, then
+/// `skip=`, `inline=`, `inline-only=`, `language=` and `no-latin-rules`.
+fn fulltext_index(
+    database: &str,
+    collection: &str,
+    name: &str,
+    args: &[&str],
+) -> Result<v1::CreateFullTextIndex, ClientError> {
+    let mut index = v1::CreateFullTextIndex {
+        database: database.into(),
+        collection: collection.into(),
+        name: name.into(),
+        ..Default::default()
+    };
+    for a in args {
+        match a.split_once('=') {
+            Some(("skip", v)) => index.skip.extend(names(v)),
+            Some(("inline", v)) => index.inline.extend(names(v)),
+            Some(("inline-only", v)) => {
+                index.inline.extend(names(v));
+                index.replace_inline = true;
+            }
+            Some(("language", v)) => index.language = v.into(),
+            None if *a == "no-latin-rules" => index.no_latin_rules = true,
+            None if a.starts_with('/') => index.units.push((*a).into()),
+            _ => {
+                return Err(ClientError::Config(format!(
+                    "{a:?} is not a unit path (such as //entry) or one of skip=, inline=, \
+                     inline-only=, language=, no-latin-rules"
+                )));
+            }
+        }
+    }
+    if index.units.is_empty() {
+        return Err(usage("create-fulltext-index"));
+    }
+    Ok(index)
+}
+
 fn index_lines(collections: &[v1::CollectionIndexes]) -> Vec<String> {
     let mut lines = Vec::new();
     for c in collections {
@@ -950,6 +1111,19 @@ fn index_lines(collections: &[v1::CollectionIndexes]) -> Vec<String> {
                 line.push_str("; no Latin rules");
             }
             lines.push(line);
+        }
+        for r in &c.range {
+            let fields: Vec<String> = r
+                .fields
+                .iter()
+                .map(|f| format!("{}:{}", key_type_name(f), f.expr))
+                .collect();
+            lines.push(format!(
+                "  range {}: {} by {}",
+                r.name,
+                r.target,
+                fields.join(" ")
+            ));
         }
     }
     lines
@@ -1262,6 +1436,17 @@ mod tests {
                 collection: "haller/import".into(),
                 value_index: true,
                 value_index_deferred: true,
+                range: vec![v1::RangeIndexInfo {
+                    name: "dates".into(),
+                    target: "//entry".into(),
+                    fields: vec![
+                        range_field("date:@date").unwrap(),
+                        range_field(
+                            "string[http://www.w3.org/2013/collation/UCA?lang=cs]:form/orth",
+                        )
+                        .unwrap(),
+                    ],
+                }],
                 ..Default::default()
             },
             v1::CollectionIndexes {
@@ -1277,9 +1462,54 @@ mod tests {
                  language la; no Latin rules",
                 "  full-text plain: //p; inline only none",
                 "haller/import: value index deferred until \\reindex",
+                "  range dates: //entry by date:@date \
+                 string[http://www.w3.org/2013/collation/UCA?lang=cs]:form/orth",
                 "raw: value index off",
             ]
         );
+    }
+
+    #[test]
+    fn range_key_fields() {
+        let f = range_field("integer:@n").unwrap();
+        assert_eq!(
+            (f.expr.as_str(), f.r#type),
+            ("@n", v1::RangeKeyType::Integer as i32)
+        );
+        let f = range_field("DateTime:tei:date/@when").unwrap();
+        assert_eq!(f.expr, "tei:date/@when");
+        assert_eq!(f.r#type, v1::RangeKeyType::DateTime as i32);
+        let f = range_field("string[http://x/c?a=b]:form/orth").unwrap();
+        assert_eq!(f.collation, "http://x/c?a=b");
+        assert_eq!(key_type_name(&f), "string[http://x/c?a=b]");
+        for bad in ["@n", "number:@n", "date:", "string[http://x:@n"] {
+            assert!(range_field(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn fulltext_index_arguments() {
+        let i = fulltext_index(
+            "d",
+            "c",
+            "n",
+            &[
+                "//entry",
+                "//sense/example",
+                "skip=note,bibl",
+                "inline-only=seg",
+                "language=la",
+                "no-latin-rules",
+            ],
+        )
+        .unwrap();
+        assert_eq!(i.units, ["//entry", "//sense/example"]);
+        assert_eq!(i.skip, ["note", "bibl"]);
+        assert_eq!(i.inline, ["seg"]);
+        assert!(i.replace_inline && i.no_latin_rules);
+        assert_eq!(i.language, "la");
+        assert!(fulltext_index("d", "c", "n", &["skip=note"]).is_err());
+        assert!(fulltext_index("d", "c", "n", &["//p", "lang=cs"]).is_err());
     }
 
     #[test]

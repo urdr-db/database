@@ -15,10 +15,17 @@ Urdr has four kinds. Two are automatic and need no setup; two you declare.
 | Range index | no, declared | "which entries are dated 1850 to 1859?", sorted lookups | target, key fields, types, collation |
 | Full-text index | no, declared | "which examples contain the phrase *open sea*?" | see [Full-text search](full-text.md) |
 
-> **Where to set these today.** Collection settings and declared indexes
-> are set through the Rust API (`urdr-catalog`) by programs that embed
-> Urdr. The server, shell and HTTP API cannot create indexes yet. This
-> page will say so when that changes.
+> **Where to set these.** Every tool but the HTTP API declares and drops
+> indexes and switches a collection's value index (decision
+> [`index-admin`](../decisions/index-admin.md)): Studio's index screen
+> (**Admin → Indexes**), the shell (`\create-range-index`,
+> `\create-fulltext-index`, `\value-index`, see
+> [the shell reference](../shell.md#indexes-from-the-shell)), the Rust
+> client (`create_range_index`, `set_value_index`), the TypeScript client
+> (`createRangeIndex`, `setValueIndex`) and the Rust API for programs
+> that embed Urdr. Each needs `manage` on the collection. The HTTP API
+> stays a data API and has no index routes (decision
+> [`http-scope`](../decisions/http-scope.md)).
 
 To see whether a query uses an index, ask for its plan: `\explain QUERY`
 in the shell (the HTTP API has no plan route yet).
@@ -26,10 +33,9 @@ in the shell (the HTTP API has no plan route yet).
 To see which indexes your collections have, run `\indexes DB` in the
 shell, or `\indexes DB COLLECTION` for one collection. It shows whether
 each keeps a value index, whether an import deferred it, and its
-full-text indexes with their definitions; Studio's index screen and the
-clients' `list_indexes` / `listIndexes` show the same (decision
-[`list-indexes`](../decisions/list-indexes.md)). Range indexes are not
-listed yet.
+full-text and range indexes with their definitions; Studio's index
+screen and the clients' `list_indexes` / `listIndexes` show the same
+(decision [`list-indexes`](../decisions/list-indexes.md)).
 
 ## Path index (always on)
 
@@ -59,10 +65,21 @@ Details worth knowing:
   looks up the whole indented text of an entry, and in a test dictionary
   these entries took 45% of the index.
 
-**Setting:** `CollectionSettings::path_index` (default `true`). Turning it
-off removes the value index for that collection; the path index stays.
-Turn it off for a collection you only ever fetch whole documents from, to
-save disk space and load time.
+**Setting:** on by default. Turn it off with the switch on Studio's index
+screen, `\value-index DB COLLECTION off` in the shell or
+`set_value_index` / `setValueIndex` in the clients
+(`CollectionSettings::path_index` or `Session::set_value_index` in Rust).
+Lookups in the collection then use the path index at once, with the same
+answers, more slowly; the path index stays. Its entries are dropped, and
+their disk space comes back, at the next value index build. Turn it off
+for a collection you only ever fetch whole documents from, to save disk
+space and load time.
+
+Turning it back on builds it from the documents, the same way as after a
+big import (below): at once if you also have `manage` on the database,
+because writes to the whole database wait while it is built; otherwise
+the server builds it once the database has been idle for five minutes,
+and the index lists show it as deferred until then.
 
 **Big imports:** an import of 16 MB of XML or more turns the value index
 of each collection it fills off while it stores the documents, and builds
@@ -88,9 +105,10 @@ turn the index off and store documents. An import by a user without
 `manage` keeps the index entry by entry (engine), or leaves the build to
 the server's five-minute idle build (client and shell).
 
-**Also per collection:** `CollectionSettings::collation`, the default
-sort order for the collection's indexes (see
-[`docs/query/collations.md`](../query/collations.md)).
+**Collation per collection:** `CollectionSettings::collation` is stored
+in the Rust API but nothing reads it yet, so no tool offers it. For a
+range index in a language's order, give the key field its own collation
+(below, and [`docs/query/collations.md`](../query/collations.md)).
 
 ## Range indexes (declared)
 
@@ -112,8 +130,17 @@ A node whose value does not fit the type (`'x'` for an integer) is simply
 left out of that index. An expression that raises an error refuses the
 store of the document, so a broken definition cannot silently miss data.
 
-**API:** `Catalog::create_index`, `drop_index`, `indexes`. Full reference:
-[`docs/storage/indexes.md`](../storage/indexes.md).
+A range index is used by queries whose context is a document of its
+collection, where its answer is exact; `\explain` shows a `RangeScan`
+when it is.
+
+**Declaring one:** **New range index** on Studio's index screen,
+`\create-range-index DB COLLECTION NAME TARGET TYPE:EXPR ...` in the shell
+(for example `\create-range-index dict haller dates //entry date:@date`),
+`create_range_index` / `createRangeIndex` in the clients, or
+`Session::create_index` in Rust. Dropping one: `\drop-range-index`,
+`drop_range_index` / `dropRangeIndex`, `Session::drop_index`. Full
+reference: [`docs/storage/indexes.md`](../storage/indexes.md).
 
 ## Rebuilds
 
@@ -153,9 +180,11 @@ answers, but take the slower path-index route, as with `path_index` off.
 If the server stops before the build, the next open of the database
 finishes it.
 
-**API (Rust only):** `Catalog::defer_value_index(collection)` turns it
-off, `Catalog::build_value_indexes()` builds every deferred index, and
-`CollectionInfo::values_deferred` shows the state. `urdr import` and
+**API:** the clients' `defer_value_index` / `deferValueIndex` turn it
+off and `build_value_indexes` / `buildValueIndexes` build every deferred
+index; Studio's index screen has **Defer for an import** and **Build
+now**. In Rust, `Catalog::defer_value_index(collection)`,
+`Catalog::build_value_indexes()` and `CollectionInfo::values_deferred`. `urdr import` and
 `\import` do this for you for imports of 16 MB or more (see
 [Indexes on big imports](#value-index-automatic-can-be-switched-off)
 above), and `\indexes DB` in the shell shows a deferred index as

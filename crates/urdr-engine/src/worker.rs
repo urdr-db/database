@@ -94,6 +94,10 @@ pub(crate) enum Open {
 /// thread once its queued jobs are done.
 #[derive(Debug)]
 pub(crate) struct Worker {
+    /// A number no other database opened in this process has had, so a
+    /// database dropped and created again under the same name is told
+    /// apart from the old one, whose document IDs it may reuse.
+    pub(crate) incarnation: u64,
     dir: PathBuf,
     jobs: Mutex<Option<mpsc::Sender<Msg>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -207,7 +211,9 @@ impl Worker {
             let _ = thread.join();
             return Err(e);
         }
+        static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Ok(Self {
+            incarnation: OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             dir: dir.to_path_buf(),
             jobs: Mutex::new(Some(jobs_tx)),
             thread: Mutex::new(Some(thread)),

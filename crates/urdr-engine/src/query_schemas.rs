@@ -160,7 +160,7 @@ impl ModuleResolver for QuerySchemas<'_> {
         for l in locations {
             places.push(self.place(l).map_err(SchemaImportError::NotFound)?);
         }
-        let mut key = namespace.to_owned();
+        let mut key = format!("query\n{namespace}");
         for p in &places {
             key.push('\n');
             match p {
@@ -169,12 +169,12 @@ impl ModuleResolver for QuerySchemas<'_> {
             }
         }
         let cache = &self.sources.web.compiled;
-        if let Some(schema) = cache.get(&key, &self.sources) {
+        if let Some((schema, _)) = cache.get(&key, &self.sources) {
             return Ok(Some(schema));
         }
         self.sources.take_prints();
         let schema = self.compile(namespace, &places)?;
-        cache.put(&key, self.sources.take_prints(), &schema);
+        cache.put(&key, self.sources.take_prints(), Vec::new(), &schema);
         Ok(Some(schema))
     }
 }
@@ -216,22 +216,35 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(e.web.compiled.len(), 1);
 
-        // Storing the same text again changes nothing.
+        // Storing another document changes nothing.
         a.store_document(
             "d",
-            "s/types.xsd",
+            "s/other.xsd",
             StoreMode::Upsert,
             TYPES.as_bytes().to_vec(),
         )
         .unwrap();
         assert!(Arc::ptr_eq(&first, &import(&e, "admin").unwrap().unwrap()));
 
+        // A database dropped and created again may give its documents the
+        // same IDs as before; its schemas are still compiled again.
+        a.drop_database("d").unwrap();
+        a.create_database("d").unwrap();
+        a.create_collection("d", "s").unwrap();
+        let narrower = TYPES.replace("xs:integer", "xs:byte");
+        for (p, t) in [("s/t.xsd", SCHEMA), ("s/types.xsd", narrower.as_str())] {
+            a.store_document("d", p, StoreMode::Upsert, t.as_bytes().to_vec())
+                .unwrap();
+        }
+        let recreated = import(&e, "admin").unwrap().unwrap();
+        assert!(!Arc::ptr_eq(&first, &recreated));
+
         // Another include: compiled again, in place of the old one.
         let other = TYPES.replace("xs:integer", "xs:string");
         a.store_document("d", "s/types.xsd", StoreMode::Upsert, other.into_bytes())
             .unwrap();
         let third = import(&e, "admin").unwrap().unwrap();
-        assert!(!Arc::ptr_eq(&first, &third));
+        assert!(!Arc::ptr_eq(&recreated, &third));
         assert_eq!(e.web.compiled.len(), 1);
 
         // A user who may not read the schema does not get the kept one.

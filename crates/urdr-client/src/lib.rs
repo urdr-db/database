@@ -46,8 +46,8 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_protocol::{
     BINARY_STORE_MINOR, CONDITIONAL_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, DESCRIBE_SCHEMA_MINOR,
-    Frame, HANDSHAKE_MAX_FRAME_SIZE, METRICS_MINOR, Message, SCHEMAS_MINOR, TOKENS_MINOR,
-    TRANSFORM_MINOR, VALIDATE_MINOR,
+    Frame, HANDSHAKE_MAX_FRAME_SIZE, INDEX_ADMIN_MINOR, METRICS_MINOR, Message, SCHEMAS_MINOR,
+    TOKENS_MINOR, TRANSFORM_MINOR, VALIDATE_MINOR,
 };
 use urdr_security::scram::{
     ChannelBinding, DEFAULT_ITERATIONS, ScramClient, ScramCredential, TLS_EXPORTER_LABEL,
@@ -833,6 +833,69 @@ impl Client {
         .await
     }
 
+    /// Fails unless the server knows index administration (protocol 1.10).
+    fn need_index_admin(&self) -> Result<(), ClientError> {
+        if self.minor() < INDEX_ADMIN_MINOR {
+            return Err(ClientError::Config(format!(
+                "this server cannot manage range indexes or collection settings \
+                 (it needs protocol 1.{INDEX_ADMIN_MINOR})"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Declares a range index on a collection (decision `index-admin`):
+    /// the nodes of `index.target`, such as `//entry`, keyed by
+    /// `index.fields`, each an expression relative to the node and a type.
+    /// The server builds it for the stored documents and keeps it up to
+    /// date. Needs `manage` on the collection. Fails with `urdr:INDX0001`
+    /// if the definition is invalid or a key fails on a stored document,
+    /// and with `urdr:RES0002` if the name is taken.
+    pub async fn create_range_index(
+        &mut self,
+        index: v1::CreateRangeIndex,
+    ) -> Result<(), ClientError> {
+        self.need_index_admin()?;
+        self.resource(Message::CreateRangeIndex(index)).await
+    }
+
+    /// Drops a range index. Needs `manage` on the collection.
+    pub async fn drop_range_index(
+        &mut self,
+        database: &str,
+        collection: &str,
+        name: &str,
+    ) -> Result<(), ClientError> {
+        self.need_index_admin()?;
+        self.resource(Message::DropRangeIndex(v1::DropRangeIndex {
+            database: database.into(),
+            collection: collection.into(),
+            name: name.into(),
+        }))
+        .await
+    }
+
+    /// Turns the value index of `collection` on or off (decision
+    /// `index-admin`). Off, lookups use the path index at once. On, the
+    /// index is built at once when the user has `manage` on the database,
+    /// otherwise when the database has been idle for five minutes;
+    /// [`list_indexes`](Self::list_indexes) shows it as deferred until
+    /// then. Needs `manage` on the collection.
+    pub async fn set_value_index(
+        &mut self,
+        database: &str,
+        collection: &str,
+        on: bool,
+    ) -> Result<(), ClientError> {
+        self.need_index_admin()?;
+        self.resource(Message::SetCollectionSettings(v1::SetCollectionSettings {
+            database: database.into(),
+            collection: collection.into(),
+            value_index: Some(on),
+        }))
+        .await
+    }
+
     /// Turns off the value index of `collection` for a big import
     /// (decision `bulk-import`): the documents stored next go in several
     /// times faster, and each is visible at once. Queries in the
@@ -870,8 +933,9 @@ impl Client {
 
     /// The indexes of `collection`, or of every collection of `database`
     /// the user may read when `collection` is empty, in path order: each
-    /// with its value index state and its full-text indexes as they were
-    /// declared (decision `list-indexes`). Needs `read` on the collection.
+    /// with its value index state, its full-text indexes and (from
+    /// protocol 1.10) its range indexes as they were declared (decisions
+    /// `list-indexes` and `index-admin`). Needs `read` on the collection.
     pub async fn list_indexes(
         &mut self,
         database: &str,
