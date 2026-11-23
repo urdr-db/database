@@ -275,6 +275,14 @@ impl Transform {
         self.message.timeout_ms = ms;
         self
     }
+
+    /// Checks `xsl:assert` instructions, which are off by default
+    /// (protocol 1.12; an older server ignores it).
+    #[must_use]
+    pub fn assertions(mut self, on: bool) -> Self {
+        self.message.assertions = on;
+        self
+    }
 }
 
 /// One result of a transformation.
@@ -717,6 +725,21 @@ impl Client {
         &mut self,
         transform: &Transform,
     ) -> Result<Vec<TransformResult>, ClientError> {
+        self.transform_with_messages(transform, &mut Vec::new())
+            .await
+    }
+
+    /// Runs an XSLT stylesheet as [`transform`](Self::transform) does,
+    /// and adds the texts of its messages to `messages`: the output of
+    /// each `xsl:message`, and of each failed `xsl:assert`, as XML, in the
+    /// order the stylesheet made them. They are added also when the
+    /// transformation fails, so the message of a terminating
+    /// `xsl:message` says why. A server before protocol 1.12 sends none.
+    pub async fn transform_with_messages(
+        &mut self,
+        transform: &Transform,
+        messages: &mut Vec<String>,
+    ) -> Result<Vec<TransformResult>, ClientError> {
         // Transform came with protocol 1.1; an older server would end the
         // connection over a frame type it does not know.
         let negotiated = self.welcome.version.unwrap_or_default();
@@ -730,8 +753,13 @@ impl Client {
         let mut results: Vec<TransformResult> = Vec::new();
         let mut open = false;
         self.request(Message::Transform(transform.message.clone()), |m| {
-            let Message::TransformOutput(o) = m else {
-                return Err(unexpected("TransformOutput", &m));
+            let o = match m {
+                Message::TransformOutput(o) => o,
+                Message::TransformMessage(t) => {
+                    messages.push(t.text);
+                    return Ok(());
+                }
+                m => return Err(unexpected("TransformOutput", &m)),
             };
             match results.last_mut() {
                 Some(last) if open => last.data.extend_from_slice(&o.data),

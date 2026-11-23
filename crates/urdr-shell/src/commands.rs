@@ -33,6 +33,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     ("timing", "[on | off]", "show how long each query took"),
     (
+        "assertions",
+        "[on | off]",
+        "check xsl:assert instructions when stylesheets run (off by default)",
+    ),
+    (
         "http-schemas",
         "[on | off]",
         "let the server download schemas on plain http: (read the warning first)",
@@ -439,6 +444,11 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
             s.timing = on_off("timing", a.first().copied(), s.timing)?;
             writeln!(out, "timing is {}", if s.timing { "on" } else { "off" })?;
         }
+        ("assertions", a) if a.len() <= 1 => {
+            s.assertions = on_off("assertions", a.first().copied(), s.assertions)?;
+            let state = if s.assertions { "on" } else { "off" };
+            writeln!(out, "xsl:assert checks are {state}")?;
+        }
         ("http-schemas", a) if a.len() <= 1 => {
             let on = on_off(
                 "http-schemas",
@@ -500,11 +510,11 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
             rt.block_on(client.delete_document_if(d, p, Some(version)))?;
         }
         ("transform", [d, sheet, rest @ ..]) => {
-            let results = rt.block_on(client.transform(&transform_args(d, sheet, rest, s)))?;
+            let results = run_transform(client, rt, &transform_args(d, sheet, rest, s), out)?;
             print_transform(&results, None, out)?;
         }
         ("transform-save", [folder, d, sheet, rest @ ..]) => {
-            let results = rt.block_on(client.transform(&transform_args(d, sheet, rest, s)))?;
+            let results = run_transform(client, rt, &transform_args(d, sheet, rest, s), out)?;
             print_transform(&results, Some(std::path::Path::new(folder)), out)?;
         }
         ("validate", [d, p, schema @ ..]) if schema.len() <= 1 => {
@@ -881,7 +891,8 @@ fn transform_args(
     settings: &crate::Settings,
 ) -> urdr_client::Transform {
     let mut t = urdr_client::Transform::stored(database, stylesheet.trim_matches('/'))
-        .timeout_ms(settings.timeout_ms);
+        .timeout_ms(settings.timeout_ms)
+        .assertions(settings.assertions);
     for word in rest {
         t = match word.split_once('=') {
             Some((name, value)) => t.param(name, vec![v1::value_item::Kind::String(value.into())]),
@@ -889,6 +900,28 @@ fn transform_args(
         };
     }
     t
+}
+
+/// Runs a stylesheet, printing its messages first, one `message:` line
+/// each (more lines for a message that has them), also when it fails.
+fn run_transform(
+    client: &mut urdr_client::Client,
+    rt: &tokio::runtime::Runtime,
+    transform: &urdr_client::Transform,
+    out: &mut dyn Write,
+) -> Result<Vec<urdr_client::TransformResult>, ClientError> {
+    let mut messages = Vec::new();
+    let results = rt.block_on(client.transform_with_messages(transform, &mut messages));
+    print_messages(&messages, out)?;
+    results
+}
+
+/// Prints the messages of a transformation.
+fn print_messages(messages: &[String], out: &mut dyn Write) -> Result<(), ClientError> {
+    for m in messages {
+        writeln!(out, "message: {}", m.trim_end())?;
+    }
+    Ok(())
 }
 
 /// Prints the principal result, and lists the result documents; with
@@ -1183,6 +1216,7 @@ mod tests {
             method: v1::OutputMethod::Unspecified,
             context: None,
             timing: false,
+            assertions: true,
             timeout_ms: 500,
             raw: false,
             txn: None,
@@ -1204,6 +1238,7 @@ mod tests {
             ("dict", "e/1.xml")
         );
         assert_eq!(m.timeout_ms, 500);
+        assert!(m.assertions);
         assert_eq!(m.parameters[0].local_name, "title");
         assert_eq!(
             m.parameters[0].value.as_ref().unwrap().items[0].kind,
@@ -1297,6 +1332,16 @@ mod tests {
         ] {
             assert!(save_path(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn transform_messages_print_one_line_each() {
+        let mut out = Vec::new();
+        print_messages(&["starting\n".into(), "<w>water</w>".into()], &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "message: starting\nmessage: <w>water</w>\n"
+        );
     }
 
     #[test]

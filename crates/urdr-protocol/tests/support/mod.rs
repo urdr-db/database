@@ -36,6 +36,7 @@ pub fn message_from_json(type_name: &str, json: &Value) -> Message {
         v1::FrameType::Cancel => Message::Cancel(de(json)),
         v1::FrameType::Transform => Message::Transform(de(json)),
         v1::FrameType::TransformOutput => Message::TransformOutput(de(json)),
+        v1::FrameType::TransformMessage => Message::TransformMessage(de(json)),
         v1::FrameType::Begin => Message::Begin(de(json)),
         v1::FrameType::TransactionBegun => Message::TransactionBegun(de(json)),
         v1::FrameType::Commit => Message::Commit(de(json)),
