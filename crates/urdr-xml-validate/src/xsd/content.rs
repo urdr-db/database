@@ -9,7 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::components::{ElementId, Name, Namespaces, Particle, Schema, Term, TypeRef, WildcardId};
+use super::components::{
+    ElementId, Name, Namespaces, OpenContent, Particle, Schema, Term, TypeRef, WildcardId,
+};
 use super::error::{SchemaError, SchemaErrorKind};
 use super::read::same_values;
 
@@ -234,18 +236,40 @@ impl Nfa {
     /// Matches the children's names, giving what each matched; `Err` with
     /// the index of the first child out of place (the number of children
     /// when more are needed).
-    pub(super) fn run(&self, schema: &Schema, names: &[Name]) -> Result<Vec<Matched>, usize> {
+    pub(super) fn run(
+        &self,
+        schema: &Schema,
+        names: &[Name],
+        open: Option<OpenContent>,
+    ) -> Result<Vec<Matched>, usize> {
         let mut current = self.closure(vec![self.start]);
         let mut matched = Vec::with_capacity(names.len());
+        // In suffix mode, once a child is open content, so are the rest.
+        let mut in_suffix = false;
         for (i, name) in names.iter().enumerate() {
             let on = current
                 .iter()
                 .enumerate()
                 .filter(|(_, on)| **on)
                 .map(|(s, _)| s);
-            let moves = self.step(schema, on, name);
+            let moves = if in_suffix {
+                Vec::new()
+            } else {
+                self.step(schema, on, name)
+            };
             let Some(first) = moves.first() else {
-                return Err(i);
+                // A child the model cannot take may be open content.
+                match open {
+                    Some(o)
+                        if wildcard_allows(schema, o.wildcard, &self.siblings, name)
+                            && (o.interleave || current[self.accept]) =>
+                    {
+                        in_suffix = !o.interleave;
+                        matched.push(Matched::Any(o.wildcard));
+                        continue;
+                    }
+                    _ => return Err(i),
+                }
             };
             matched.push(first.0);
             current = self.closure(moves.iter().map(|m| m.2).collect());
@@ -266,6 +290,7 @@ pub(super) fn all_group(
     group: &Particle,
     ps: &[Particle],
     names: &[Name],
+    open: Option<OpenContent>,
 ) -> Result<Vec<Matched>, usize> {
     if names.is_empty() && group.min == 0 {
         return Ok(Vec::new());
@@ -277,8 +302,13 @@ pub(super) fn all_group(
     siblings(schema, group, &mut sibling_names);
     let mut counts = vec![0u32; ps.len()];
     let mut matched = Vec::with_capacity(names.len());
+    let mut in_suffix = false;
+    let complete = |counts: &[u32]| {
+        ps.iter().zip(counts).all(|(p, c)| *c >= p.min)
+            || (group.min == 0 && counts.iter().all(|c| *c == 0))
+    };
     for (i, name) in names.iter().enumerate() {
-        let room = |k: usize, p: &Particle| p.max.is_none_or(|m| counts[k] < m);
+        let room = |k: usize, p: &Particle| !in_suffix && p.max.is_none_or(|m| counts[k] < m);
         let element = ps.iter().enumerate().position(|(k, p)| {
             matches!(p.term, Term::Element(id) if schema.substitute(id, name).is_some())
                 && room(k, p)
@@ -301,10 +331,19 @@ pub(super) fn all_group(
                     _ => return Err(i),
                 });
             }
-            None => return Err(i),
+            None => match open {
+                Some(o)
+                    if wildcard_allows(schema, o.wildcard, &sibling_names, name)
+                        && (o.interleave || complete(&counts)) =>
+                {
+                    in_suffix = !o.interleave;
+                    matched.push(Matched::Any(o.wildcard));
+                }
+                _ => return Err(i),
+            },
         }
     }
-    if ps.iter().zip(&counts).all(|(p, c)| *c >= p.min) {
+    if complete(&counts) {
         Ok(matched)
     } else {
         Err(names.len())
@@ -494,10 +533,23 @@ pub(super) enum Restricts {
 /// particle whose declaration it restricts or by a wildcard. Explores the
 /// pairs of states matching both can be in.
 pub(super) fn restricts(schema: &Schema, r: &Particle, b: &Particle) -> Restricts {
+    restricts_open(schema, r, None, b, None)
+}
+
+/// [`restricts`], for content models with open content: an element the
+/// model does not take may be the open content's. Suffix mode is checked
+/// as if interleaved.
+pub(super) fn restricts_open(
+    schema: &Schema,
+    r: &Particle,
+    r_open: Option<OpenContent>,
+    b: &Particle,
+    b_open: Option<OpenContent>,
+) -> Restricts {
     let (Some(rm), Some(bm)) = (Machine::new(schema, r), Machine::new(schema, b)) else {
         return Restricts::Unchecked;
     };
-    rm.restricts(schema, &bm)
+    rm.restricts(schema, r_open, &bm, b_open)
 }
 
 fn show(n: &Name) -> String {
@@ -729,8 +781,33 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// [`Machine::step`], falling back on open content; `suffix` is
+    /// whether suffix open content has begun, after which only it may
+    /// match.
+    fn step_open(
+        &self,
+        schema: &Schema,
+        (state, suffix): &(Vec<usize>, bool),
+        name: &Name,
+        open: Option<OpenContent>,
+    ) -> Option<(Matched, (Vec<usize>, bool))> {
+        if !suffix && let Some((m, next)) = self.step(schema, state, name) {
+            return Some((m, (next, false)));
+        }
+        let o = open?;
+        (wildcard_allows(schema, o.wildcard, self.siblings(), name)
+            && (o.interleave || self.accepts(state)))
+        .then(|| (Matched::Any(o.wildcard), (state.clone(), !o.interleave)))
+    }
+
     /// Whether this model restricts `base`: see [`restricts`].
-    fn restricts(&self, schema: &Schema, base: &Machine) -> Restricts {
+    fn restricts(
+        &self,
+        schema: &Schema,
+        open: Option<OpenContent>,
+        base: &Machine,
+        base_open: Option<OpenContent>,
+    ) -> Restricts {
         // Names that stand for every name: those either model names, the
         // names their wildcards leave out, and one fresh name per
         // namespace they name and for every other.
@@ -741,7 +818,13 @@ impl<'a> Machine<'a> {
         namespaces.insert(Arc::from("\u{1}"));
         namespaces.insert(Arc::from(""));
         let mut defined = false;
-        for w in self.wildcards().into_iter().chain(base.wildcards()) {
+        let opens = open.into_iter().chain(base_open).map(|o| o.wildcard);
+        for w in self
+            .wildcards()
+            .into_iter()
+            .chain(base.wildcards())
+            .chain(opens)
+        {
             let w = schema.wildcard(w);
             if let Namespaces::Only(l) | Namespaces::Not(l) = &w.namespaces {
                 namespaces.extend(l.iter().cloned());
@@ -756,27 +839,28 @@ impl<'a> Machine<'a> {
         for ns in namespaces {
             names.insert((ns, fresh.clone()));
         }
-        let start = (self.start(), base.start());
-        if !self.live(&start.0) {
+        let start = ((self.start(), false), (base.start(), false));
+        if !self.live(&start.0.0) {
             return Restricts::Yes;
         }
-        let mut seen: HashSet<(Vec<usize>, Vec<usize>)> = HashSet::from([start.clone()]);
+        type State = (Vec<usize>, bool);
+        let mut seen: HashSet<(State, State)> = HashSet::from([start.clone()]);
         let mut queue = vec![start];
         while let Some((r, b)) = queue.pop() {
-            if self.accepts(&r) && !base.accepts(&b) {
+            if self.accepts(&r.0) && !base.accepts(&b.0) {
                 return Restricts::No(
                     "the content model allows children to end where the base type's does not"
                         .into(),
                 );
             }
             for name in &names {
-                let Some((matched, next_r)) = self.step(schema, &r, name) else {
+                let Some((matched, next_r)) = self.step_open(schema, &r, name, open) else {
                     continue;
                 };
-                if !self.live(&next_r) {
+                if !self.live(&next_r.0) {
                     continue;
                 }
-                let Some((matched_b, next_b)) = base.step(schema, &b, name) else {
+                let Some((matched_b, next_b)) = base.step_open(schema, &b, name, base_open) else {
                     let what = if name.1 == fresh {
                         "an element".to_owned()
                     } else {

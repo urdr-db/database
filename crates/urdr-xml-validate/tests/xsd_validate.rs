@@ -795,3 +795,30 @@ fn schema_with_keyref() -> Schema {
            </xs:schema>"#,
     )
 }
+
+#[test]
+fn open_content_admits_elements_its_wildcard_allows() {
+    let schema = schema(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+             <xs:element name="interleave">
+               <xs:complexType>
+                 <xs:openContent><xs:any namespace="urn:x" processContents="skip"/></xs:openContent>
+                 <xs:sequence><xs:element name="a"/><xs:element name="b"/></xs:sequence>
+               </xs:complexType>
+             </xs:element>
+             <xs:element name="suffix">
+               <xs:complexType>
+                 <xs:openContent mode="suffix"><xs:any namespace="urn:x" processContents="skip"/></xs:openContent>
+                 <xs:sequence><xs:element name="a"/><xs:element name="b"/></xs:sequence>
+               </xs:complexType>
+             </xs:element>
+           </xs:schema>"#,
+    );
+    let ok = |text: &str| xsd::validate(&schema, &doc(text)).is_ok();
+    assert!(ok(
+        r#"<interleave><a/><x:e xmlns:x="urn:x"/><b/></interleave>"#
+    ));
+    assert!(ok(r#"<suffix><a/><b/><x:e xmlns:x="urn:x"/></suffix>"#));
+    assert!(!ok(r#"<suffix><a/><x:e xmlns:x="urn:x"/><b/></suffix>"#));
+    assert!(!ok(r#"<interleave><a/><e/><b/></interleave>"#));
+}

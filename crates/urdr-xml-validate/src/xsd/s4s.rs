@@ -364,6 +364,16 @@ fn model(node: &NodeHandle, scope: Scope) -> Option<(Vec<&'static str>, Vec<Slot
             attributes = vec!["id", "value", "fixed"];
             slots = vec![ANNOTATION];
         }
+        "any" if parent_is(node, "openContent") || parent_is(node, "defaultOpenContent") => {
+            attributes = vec![
+                "id",
+                "namespace",
+                "notNamespace",
+                "notQName",
+                "processContents",
+            ];
+            slots = vec![ANNOTATION];
+        }
         "any" => {
             attributes = vec![
                 "id",
@@ -375,6 +385,14 @@ fn model(node: &NodeHandle, scope: Scope) -> Option<(Vec<&'static str>, Vec<Slot
                 "processContents",
             ];
             slots = vec![ANNOTATION];
+        }
+        "openContent" => {
+            attributes = vec!["id", "mode"];
+            slots = vec![ANNOTATION, Slot(&["any"], 0, Some(1))];
+        }
+        "defaultOpenContent" => {
+            attributes = vec!["id", "appliesToEmpty", "mode"];
+            slots = vec![ANNOTATION, Slot(&["any"], 1, Some(1))];
         }
         "anyAttribute" => {
             attributes = vec![
@@ -393,6 +411,40 @@ fn model(node: &NodeHandle, scope: Scope) -> Option<(Vec<&'static str>, Vec<Slot
         "import" => {
             attributes = vec!["id", "namespace", "schemaLocation"];
             slots = vec![ANNOTATION];
+        }
+        "redefine" => {
+            attributes = vec!["id", "schemaLocation"];
+            slots = vec![Slot(
+                &[
+                    "annotation",
+                    "simpleType",
+                    "complexType",
+                    "group",
+                    "attributeGroup",
+                ],
+                0,
+                None,
+            )];
+        }
+        "override" => {
+            attributes = vec!["id", "schemaLocation"];
+            slots = vec![
+                ANNOTATION,
+                Slot(
+                    &[
+                        "simpleType",
+                        "complexType",
+                        "group",
+                        "attributeGroup",
+                        "element",
+                        "attribute",
+                        "notation",
+                        "annotation",
+                    ],
+                    0,
+                    None,
+                ),
+            ];
         }
         "annotation" => {
             attributes = vec!["id"];
@@ -496,7 +548,7 @@ fn element(node: &NodeHandle, scope: Scope, ids: &mut HashSet<String>) -> R<()> 
             format!("{what} is not allowed here in xs:{name}"),
         ));
     }
-    let child_scope = if name == "schema" {
+    let child_scope = if matches!(name.as_str(), "schema" | "redefine" | "override") {
         Scope::Global
     } else {
         Scope::Local
@@ -566,6 +618,9 @@ fn attributes(node: &NodeHandle, allowed: &[&str], ids: &mut HashSet<String>) ->
             }
             "use" => matches!(v, "optional" | "prohibited" | "required"),
             "processContents" => matches!(v, "strict" | "lax" | "skip"),
+            "mode" if element == "openContent" => matches!(v, "none" | "interleave" | "suffix"),
+            "mode" => matches!(v, "interleave" | "suffix"),
+            "appliesToEmpty" => matches!(v, "true" | "false" | "1" | "0"),
             "abstract" | "nillable" | "mixed" | "inheritable" | "defaultAttributesApply" => {
                 matches!(v, "true" | "false" | "1" | "0")
             }

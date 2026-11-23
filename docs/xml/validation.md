@@ -115,10 +115,39 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   abstract ones too, as XSD 1.1 says (bug 4337), and `##definedSibling`
   excludes the members too.
 
+- `xs:redefine` and `xs:override`, through the same resolver. A
+  redefinition replaces the component of the same name in the redefined
+  document (and the documents it includes), and refers to the original
+  where it names itself: a type's `base`, a group's or attribute group's
+  reference. A redefined type must be derived from its original
+  (`src-redefine.5`); a group or attribute group refers to its original
+  at most once, with a group's reference occurring exactly once
+  (`src-redefine.6.1.1`, `6.1.2`, `7.1.1`), and one that does not refer to
+  it must restrict it (`6.2.2`, `7.2.2`). A redefinition must name a
+  component the document defines. Redefinitions inside a redefined
+  document are redefined in turn. An override replaces the component of
+  the same kind and name outright, and takes the overridden document's
+  defaults (`defaultAttributes`, `blockDefault` and the like), as if
+  copied into it (§4.2.5); one that matches nothing is ignored, and an
+  enclosing override wins over an inner one. A document both included
+  and redefined or overridden, or redefined twice, is reported
+  unsupported.
+
+- open content: `xs:openContent` in a complex type (`interleave`,
+  `suffix` or `none`) and `xs:defaultOpenContent` for every complex type
+  of its document (on types with empty content only with
+  `appliesToEmpty="true"`). An extension keeps its base's open content,
+  with the union of the two wildcards if it has its own; a suffix cannot
+  extend an interleave (`cos-ct-extends.1.4.3.2.2.3`). A type with empty
+  content and open content has element-only content. A restriction's
+  open content is checked with its content model: every sequence of
+  children the restriction allows, through either, its base must allow
+  too. `mode="none"` with a wildcard is `src-ct.6`.
+
 Abstract complex types are read too. Everything else (`xs:assertion`,
-restrictions of `xs:NOTATION`, `xs:redefine` and `xs:override`, open
-content, `targetNamespace` on local declarations, assertions, type
-alternatives and the rest) gives `SchemaErrorKind::Unsupported`,
+restrictions of `xs:NOTATION`, `targetNamespace` on local declarations,
+assertions, type alternatives and the rest) gives
+`SchemaErrorKind::Unsupported`,
 never a schema that silently leaves it out. A schema that breaks a rule the reader checks gives
 `SchemaErrorKind::Invalid` with the name of the constraint, as the
 specification writes it (for example `src-resolve` or
@@ -188,7 +217,10 @@ XQuery's `validate` requires. Nothing is stored: types live in memory only
 What it checks so far:
 
 - content models: sequences, choices and all groups with their
-  occurrence ranges, text in element-only content, empty content;
+  occurrence ranges, text in element-only content, empty content; open
+  content takes a child the model cannot take at that point, anywhere
+  (`interleave`) or once the model is complete and from then on
+  (`suffix`);
 - wildcards: an element particle that matches a child takes precedence
   over a wildcard that also does, as in XSD 1.1, so the two never compete
   in Unique Particle Attribution (two wildcards that can match one name

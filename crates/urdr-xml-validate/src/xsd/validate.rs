@@ -1093,9 +1093,9 @@ impl Validator<'_> {
         let names: Vec<Name> = kids.iter().map(expanded).collect();
         let matched = match &particle.term {
             // An all group is always a whole content model.
-            Term::All(ps) => all_group(self.schema, particle, ps, &names),
+            Term::All(ps) => all_group(self.schema, particle, ps, &names, ct.open_content),
             _ => match Nfa::build(self.schema, particle) {
-                Some(nfa) => nfa.run(self.schema, &names),
+                Some(nfa) => nfa.run(self.schema, &names, ct.open_content),
                 None => {
                     self.unsupported(
                         node,

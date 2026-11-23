@@ -125,6 +125,19 @@ pub struct ComplexType {
     pub attributes: Vec<AttributeUse>,
     /// The attributes it allows besides those, if any (`xs:anyAttribute`).
     pub attribute_wildcard: Option<Wildcard>,
+    /// Elements it allows besides those of its content model
+    /// (`xs:openContent`, `xs:defaultOpenContent`).
+    pub open_content: Option<OpenContent>,
+}
+
+/// Open content: a wildcard whose elements may appear among the children
+/// a content model allows (`interleave`), or after them (`suffix`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenContent {
+    /// Anywhere, rather than only at the end.
+    pub interleave: bool,
+    /// What it allows.
+    pub wildcard: WildcardId,
 }
 
 /// How a complex type is derived from its base type.
