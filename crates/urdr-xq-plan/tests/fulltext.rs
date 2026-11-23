@@ -45,15 +45,27 @@ fn searches_of_scanned_paths_with_host_values_are_candidates() {
         ),
         ["/dict/entry/lemma None"]
     );
+    // Paths and queries bound to variables first are seen through.
+    assert_eq!(
+        candidates("let $x := collection('db/c')//example return ft:search($x, 'nebe')"),
+        ["//example None"]
+    );
+    assert_eq!(
+        candidates(
+            "let $c := collection('db/c') let $q := 'nebe' \
+             return ft:search($c//lemma | $c//example, $q)"
+        ),
+        ["//lemma | //example None"]
+    );
     // Not candidates: a computed query, a filtered path, two sources, no
-    // source, a value key.
+    // source, a value key, a path bound once and searched in a loop.
     for q in [
         "ft:search(collection('db/c')//example, concat('ne', 'be'))",
         "ft:search(collection('db/c')//example[1], 'nebe')",
         "ft:search(collection('db/c')//lemma | collection('db/d')//lemma, 'nebe')",
         "ft:search(//example, 'nebe')",
         "ft:search(collection('db/c')//entry[@id = 'x'], 'nebe')",
-        "let $x := collection('db/c')//example return ft:search($x, 'nebe')",
+        "let $x := collection('db/c')//example for $q in ('a', 'b') return ft:search($x, $q)",
     ] {
         assert!(candidates(q).is_empty(), "{q}");
     }

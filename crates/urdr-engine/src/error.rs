@@ -42,6 +42,11 @@ impl ErrorCode {
     pub const PERM0001: ErrorCode = urdr("PERM0001");
     /// Request cancelled by the client.
     pub const CANC0001: ErrorCode = urdr("CANC0001");
+    /// The request ran past its time limit.
+    pub const TIME0001: ErrorCode = urdr("TIME0001");
+    /// An upload sent in pieces was dropped: its next piece did not
+    /// arrive in time.
+    pub const TIME0002: ErrorCode = urdr("TIME0002");
     /// Feature not implemented in this build.
     pub const NIMP0001: ErrorCode = urdr("NIMP0001");
     /// The storage failed: a disk error, or damaged database files.
@@ -60,6 +65,12 @@ impl ErrorCode {
     pub const LIMT0001: ErrorCode = urdr("LIMT0001");
     /// The query's results exceeded the engine's result-size limit.
     pub const LIMT0002: ErrorCode = urdr("LIMT0002");
+    /// A connection asked for more requests in flight at once than the
+    /// server allows.
+    pub const LIMT0003: ErrorCode = urdr("LIMT0003");
+    /// A connection's unfinished uploads would hold more bytes than the
+    /// server allows.
+    pub const LIMT0004: ErrorCode = urdr("LIMT0004");
     /// Write conflict: a document an update read was changed by someone
     /// else before the update was saved. Nothing was changed; running the
     /// update again is safe.

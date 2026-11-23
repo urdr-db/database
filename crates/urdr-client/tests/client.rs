@@ -46,6 +46,7 @@ async fn start_with(setup: impl FnOnce(Engine) -> Engine) -> TestServer {
         },
         http: None,
         tokens: Default::default(),
+        logins: Default::default(),
         web: Default::default(),
         log: Default::default(),
     };

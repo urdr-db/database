@@ -49,7 +49,7 @@ const MAP_NS: &str = "http://www.w3.org/2005/xpath-functions/map";
 pub type QName = (String, String);
 
 /// Where a transformation starts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Entry {
     /// Apply templates in a mode (`None`: the default mode) to the value
     /// of the external variable `Q{urn:urdr:xslt}select`.

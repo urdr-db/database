@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use urdr_xdm::{Item, NodeHandle, Sequence, TreeSource};
 use urdr_xml_parse::ParseOptions;
@@ -27,6 +27,7 @@ use crate::available::STORED_SCHEME;
 use crate::error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
 use crate::query::{CancelToken, DocumentRef, QueryLimits, Value};
 use crate::resources::Resources;
+use crate::slots::Slots;
 
 /// A stylesheet to run, and what to run it on.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -57,7 +58,9 @@ pub struct TransformRequest {
     /// `None` is the default mode.
     pub initial_mode: Option<String>,
     /// Time limit in milliseconds; 0 for none. A transformation that runs
-    /// longer fails with `urdr:TIME0001`.
+    /// longer fails with `urdr:TIME0001`. The engine's
+    /// [`crate::QueryLimits::time`] still applies: a request can only
+    /// shorten it.
     pub timeout_ms: u32,
 }
 
@@ -97,28 +100,36 @@ pub(crate) fn transform(
     user: &str,
     request: &TransformRequest,
     limits: QueryLimits,
+    slots: &Slots,
     cancel: &CancelToken,
 ) -> Result<TransformOutput, EngineError> {
     let started = Instant::now();
-    let deadline = (request.timeout_ms > 0)
-        .then(|| started + Duration::from_millis(u64::from(request.timeout_ms)));
+    let deadline = limits.deadline(started, request.timeout_ms);
+    // Held while the stylesheet runs (see `crate::slots`).
+    let _slot = slots.take(deadline, cancel)?;
     let base = stored_uri(&request.stylesheet);
     let loader = StoredLoader { resources, user };
     let text = match &request.stylesheet_text {
         Some(t) => t.clone(),
         None => read_stored(resources, user, &request.stylesheet)?,
     };
-    let stylesheet = urdr_xslt::read_stylesheet(
-        &text,
-        &base,
-        &CompileOptions {
-            loader: Some(&loader),
-            ..CompileOptions::default()
-        },
-    )
-    .map_err(xslt_error)?;
+    // Compiled once and kept: each run still reads the stylesheet and its
+    // modules with the user's permissions, and the kept form is used only
+    // when every text is unchanged (decision `stylesheet-cache`).
+    let compiled = resources
+        .stylesheets
+        .compile(
+            &text,
+            &base,
+            &CompileOptions {
+                loader: Some(&loader),
+                ..CompileOptions::default()
+            },
+        )
+        .map_err(xslt_error)?;
+    let stylesheet = &*compiled.stylesheet;
     let entry = entry(request)?;
-    let prepared = urdr_xslt::prepare(&stylesheet, entry.as_ref()).map_err(xslt_error)?;
+    let prepared = compiled.prepare(entry.as_ref()).map_err(xslt_error)?;
 
     // Read what the stylesheet names, and the stored source document. The
     // plan `prepare` would rewrite for index scans is not used: the
@@ -137,7 +148,7 @@ pub(crate) fn transform(
         Some(&base),
         None,
     )?;
-    let space = SpaceRules::of(&stylesheet);
+    let space = SpaceRules::of(stylesheet);
     let context_item = match (&request.source, &request.source_text) {
         (source, Some(text)) => Some(parse_source(
             text,
@@ -182,7 +193,7 @@ pub(crate) fn transform(
         ));
     }
     let result = urdr_xslt::run(
-        &stylesheet,
+        stylesheet,
         &prepared,
         TransformOptions {
             context_item,
@@ -384,6 +395,10 @@ impl ModuleLoader for QueryTransformer {
 }
 
 impl urdr_xslt::TransformHost for QueryTransformer {
+    fn stylesheets(&self) -> Option<&urdr_xslt::StylesheetCache> {
+        Some(&self.resources.stylesheets)
+    }
+
     fn documents(
         &self,
         prepared: &urdr_xslt::Prepared,

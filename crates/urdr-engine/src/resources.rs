@@ -214,6 +214,9 @@ pub(crate) struct Resources {
     databases: Mutex<BTreeMap<String, Arc<Worker>>>,
     /// Most pages each database keeps in memory.
     cache_pages: usize,
+    /// Compiled XSLT stylesheets, known by their content (work package
+    /// X-03, decision `stylesheet-cache`).
+    pub(crate) stylesheets: urdr_xslt::StylesheetCache,
     /// Threads an index build uses; 0 for the default.
     build_threads: usize,
 }
@@ -431,6 +434,7 @@ impl Resources {
             access,
             databases: Mutex::new(databases),
             cache_pages,
+            stylesheets: urdr_xslt::StylesheetCache::default(),
             build_threads,
         })
     }

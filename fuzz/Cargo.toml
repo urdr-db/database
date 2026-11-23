@@ -12,6 +12,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 urdr-protocol = { path = "../crates/urdr-protocol" }
+urdr-security = { path = "../crates/urdr-security" }
 urdr-xq-analyze = { path = "../crates/urdr-xq-analyze" }
 urdr-xq-syntax = { path = "../crates/urdr-xq-syntax" }
 urdr-xml-parse = { path = "../crates/urdr-xml-parse" }
@@ -44,6 +45,13 @@ bench = false
 [[bin]]
 name = "frame_decoder"
 path = "fuzz_targets/frame_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "login_messages"
+path = "fuzz_targets/login_messages.rs"
 test = false
 doc = false
 bench = false

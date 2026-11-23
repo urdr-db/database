@@ -109,6 +109,14 @@ pub(crate) struct Wanted {
     pub(crate) partial: bool,
 }
 
+/// The most scan hits in one document for which it is read in part
+/// (decision `partial-reads`); with more, it is read whole. Reading in
+/// part checks each record against each hit, so its cost grows with the
+/// hits times the records read: measured on documents of 100 entries,
+/// 11 hits read in part about 2.5 times faster than whole, and 100 hits
+/// about 3.5 times slower.
+const PARTIAL_READ_MAX_HITS: usize = 24;
+
 /// The built-in functions that look at nodes outside the subtree of the
 /// node they are given (its root, ancestors or the whole document), or
 /// that run code the plan does not show.
@@ -445,6 +453,28 @@ impl Plan {
                 }
             }
         };
+        // `//*` (or `//@*`) without a value finds every element (or
+        // attribute) below: the index cannot narrow that, and listing
+        // every node from it is slower than walking the documents, which
+        // the scan's fallback does when the scan has no result here.
+        let everything = scan
+            .path
+            .steps
+            .last()
+            .is_some_and(|s| s.descendant && s.local.is_none() && s.namespace.is_none());
+        if everything && value.is_none() {
+            let w = self.wanted(&db);
+            match over {
+                Over::Collection(c) => {
+                    w.collections.insert(c);
+                }
+                Over::Doc(d) => {
+                    w.docs.insert(d);
+                }
+                Over::Context => {}
+            }
+            return;
+        }
         self.wanted(&db).scans.push(Scan {
             id: scan.id,
             over,
@@ -1287,6 +1317,15 @@ pub(crate) async fn read(
             whole.insert(path.clone());
         }
     }
+    // A partial read pays per hit for every record it reads, so with
+    // many hits in one document reading it whole is faster.
+    parts.retain(|path, labels| {
+        let few = labels.len() <= PARTIAL_READ_MAX_HITS;
+        if !few {
+            whole.insert(path.clone());
+        }
+        few
+    });
     let mut needed: BTreeSet<String> = whole.clone();
     needed.extend(parts.keys().cloned());
     // The context document is not counted, as before this read existed

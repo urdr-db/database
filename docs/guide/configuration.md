@@ -27,6 +27,13 @@ the file's folder.
 | `--timezone OFFSET` | `timezone` | `Z` (UTC) | The timezone queries assume for dates and times written without one, and the one `current-dateTime()` reports: `+01:00`, `-05:00` or `Z`. A fixed offset, so it does not follow daylight saving. A query sent over HTTP can ask for its own. |
 | `--max-query-memory SIZE` | `[limits] query_memory` | `1GiB` | Most memory one query may hold while it runs. `0` turns the limit off. Over it: error `urdr:LIMT0001`. |
 | `--max-result-size SIZE` | `[limits] result_size` | `256MiB` | Most bytes of results one query may return. `0` turns it off. Over it: `urdr:LIMT0002`. |
+| `--max-query-time TIME` | `[limits] query_time` | `5m` | Longest one query or transformation may run, its wait for a turn included. A client may ask for less, never more. `0` turns it off. Over it: `urdr:TIME0001`. Raise it for long batch jobs. |
+| `--max-running-queries N` | `[limits] running_queries` | 2 per processor core | Most queries and transformations running at once, for all users together; more wait for their turn. `0` turns it off. |
+| `--max-connections N` | `[limits] connections` | `512` | Most connections open at once; more are closed straight away. `0` turns it off. |
+| `--max-connections-per-address N` | `[limits] connections_per_address` | `64` | Most connections open at once from one address (IPv6: one `/64`). Raise or turn it off behind a proxy, where everyone has the proxy's address. |
+| `--max-requests-per-connection N` | `[limits] requests_per_connection` | `64` | Most requests one connection may have running; more fail with `urdr:LIMT0003`. |
+| `--max-upload-buffer SIZE` | `[limits] upload_buffer` | `512MiB` | Most bytes one connection's unfinished uploads may hold while their pieces arrive. Over it: `urdr:LIMT0004`. |
+| `--upload-timeout TIME` | `[limits] upload_timeout` | `60s` | Longest an upload sent in pieces may wait for its next piece. Over it: `urdr:TIME0002`. |
 | `--max-document-size SIZE` | `[limits] document_size` | `512MiB` | Largest document or binary resource that may be stored, through Ratatoskr or HTTP, and largest HTTP request body. The whole document is held in memory while it is stored. `0` turns the limit off. Over it: `urdr:DOC0001`, or over HTTP `413` with `urdr:HTTP0009`. |
 | `--transaction-idle-time TIME` | `[limits] transaction_idle_time` | `5m` | How long an open transaction may go unused before the server rolls it back, so a client that went away cannot hold up backups and compaction. At least `1s`; `0` is refused for that reason. |
 | `--cache-size SIZE` | `[storage] cache` | `1GiB` | Most memory each database keeps its pages in. Memory is taken only as pages are read, so small databases use little. Lower it on a small machine with several large databases; raise it if loads of very large databases are slow. |
@@ -61,6 +68,9 @@ timezone = "+01:00"
 [limits]
 query_memory = "1GiB"
 result_size = "256MiB"
+query_time = "5m"
+connections = 512
+connections_per_address = 64
 document_size = "512MiB"
 transaction_idle_time = "5m"
 
@@ -171,8 +181,9 @@ has used for **five minutes** is rolled back; `transaction_idle_time`
 above changes that. Over HTTP, one user may hold at most **16** open
 transactions at once.
 
-A query has no time limit unless the client sets one (`Execute.timeout_ms`
-in the protocol, `\timeout MS` in the shell). Over it: `urdr:TIME0001`.
+A query may run for at most five minutes (`--max-query-time`); a client
+can ask for less (`Execute.timeout_ms` in the protocol, `\timeout MS` in
+the shell). Over it: `urdr:TIME0001`.
 
 ## Settings per collection or index
 

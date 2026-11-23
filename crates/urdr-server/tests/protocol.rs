@@ -227,6 +227,14 @@ struct TestServer {
 }
 
 async fn start() -> TestServer {
+    start_with(Limits {
+        chunk_size: 64 << 10,
+        ..Limits::default()
+    })
+    .await
+}
+
+async fn start_with(limits: Limits) -> TestServer {
     let dir = tempfile::tempdir().unwrap();
     let (cert_pem, key_pem) = tls::generate_self_signed(&["localhost".into()]).unwrap();
     let cert_path = dir.path().join("c.pem");
@@ -246,12 +254,10 @@ async fn start() -> TestServer {
         )),
         users,
         login_secret: vec![1; 32],
-        limits: Limits {
-            chunk_size: 64 << 10,
-            ..Limits::default()
-        },
+        limits,
         http: None,
         tokens: Default::default(),
+        logins: Default::default(),
         web: Default::default(),
         log: Default::default(),
     };
@@ -3065,4 +3071,330 @@ async fn a_new_password_ends_tokens_for_good() {
     old.hello_at(0, 9).await;
     let answer = old.login_token(&token.token).await;
     refused_login(&mut old, answer, "urdr:AUTH0001").await;
+}
+
+// ---------------------------------------------------------------------------
+// Limits (security report M1, M2, M3, L1)
+
+#[tokio::test]
+async fn connections_over_the_cap_are_closed() {
+    let server = start_with(Limits {
+        max_connections_per_address: 2,
+        ..Limits::default()
+    })
+    .await;
+    let a = Client::ready(&server, 0).await;
+    let _b = Client::ready(&server, 0).await;
+    // The third is closed before its TLS handshake.
+    let tcp = TcpStream::connect(server.addr).await.unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(server.cert.clone()).unwrap();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let refused = TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await;
+    assert!(refused.is_err());
+    // Once one closes, there is room again.
+    drop(a);
+    let mut ok = None;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let tcp = TcpStream::connect(server.addr).await.unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(server.cert.clone()).unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        config.alpn_protocols = vec![tls::ALPN.to_vec()];
+        if let Ok(s) = TlsConnector::from(Arc::new(config))
+            .connect(ServerName::try_from("localhost").unwrap(), tcp)
+            .await
+        {
+            ok = Some(s);
+            break;
+        }
+    }
+    assert!(ok.is_some(), "a place frees up when a connection ends");
+}
+
+#[tokio::test]
+async fn requests_over_the_in_flight_cap_fail() {
+    let server = start_with(Limits {
+        max_requests: 2,
+        ..Limits::default()
+    })
+    .await;
+    let mut c = Client::ready(&server, 0).await;
+    for rid in [1, 2, 3] {
+        c.send(
+            rid,
+            Message::Execute(v1::Execute {
+                query: "items 500 0".into(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    }
+    let refused = loop {
+        let frame = c.recv().await.unwrap();
+        if let Message::Error(e) = frame.message {
+            break (frame.request_id, e.local_name, e.fatal);
+        }
+    };
+    assert_eq!(refused, (3, "LIMT0003".to_owned(), false));
+    // Once the others are done, requests are accepted again.
+    for rid in [1, 2] {
+        c.send(rid, Message::Cancel(v1::Cancel {})).await;
+    }
+    let mut ended = 0;
+    while ended < 2 {
+        if let Message::Error(e) = c.recv().await.unwrap().message {
+            assert_eq!(e.local_name, "CANC0001");
+            ended += 1;
+        }
+    }
+    let answer = c
+        .request(
+            4,
+            Message::CreateDatabase(v1::CreateDatabase { name: "x".into() }),
+        )
+        .await;
+    assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
+}
+
+/// The first piece of a document stored in pieces.
+fn first_piece(path: &str, data: &[u8]) -> Message {
+    Message::StoreDocument(v1::StoreDocument {
+        database: "d".into(),
+        path: path.into(),
+        data: data.to_vec(),
+        continued: true,
+        ..Default::default()
+    })
+}
+
+fn piece(data: &[u8], continued: bool) -> Message {
+    Message::DocumentData(v1::DocumentData {
+        data: data.to_vec(),
+        continued,
+    })
+}
+
+async fn with_collection(c: &mut Client) {
+    for (rid, m) in [
+        (
+            100,
+            Message::CreateDatabase(v1::CreateDatabase { name: "d".into() }),
+        ),
+        (
+            101,
+            Message::CreateCollection(v1::CreateCollection {
+                database: "d".into(),
+                path: "c".into(),
+            }),
+        ),
+    ] {
+        let answer = c.request(rid, m).await;
+        assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
+    }
+}
+
+#[tokio::test]
+async fn unfinished_uploads_share_a_buffer_cap() {
+    let server = start_with(Limits {
+        max_upload_buffer: 100,
+        ..Limits::default()
+    })
+    .await;
+    let mut c = Client::ready(&server, 0).await;
+    with_collection(&mut c).await;
+    c.send(1, first_piece("c/a.xml", &[b' '; 60])).await;
+    // A second upload would take the connection over 100 bytes.
+    let answer = c.request(2, first_piece("c/b.xml", &[b' '; 60])).await;
+    assert_eq!(error_code(&answer), "urdr:LIMT0004");
+    // Its remaining pieces, already on their way, are dropped quietly.
+    c.send(2, piece(b"<b/>", true)).await;
+    c.send(2, piece(b"", false)).await;
+    // The first upload still finishes, and so does one sent whole.
+    let answer = c.request(1, piece(b"<a/>", false)).await;
+    assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
+    let answer = c
+        .request(
+            3,
+            Message::StoreDocument(v1::StoreDocument {
+                database: "d".into(),
+                path: "c/b.xml".into(),
+                data: [&[b' '; 200][..], b"<b/>"].concat(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
+    // A piece taking one upload over the cap ends it the same way.
+    c.send(4, first_piece("c/c.xml", &[b' '; 60])).await;
+    let answer = c.request(4, piece(&[b' '; 60], true)).await;
+    assert_eq!(error_code(&answer), "urdr:LIMT0004");
+    c.send(4, piece(b"<c/>", false)).await;
+    let answer = c
+        .request(
+            5,
+            Message::DropDatabase(v1::DropDatabase { name: "d".into() }),
+        )
+        .await;
+    assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
+}
+
+#[tokio::test]
+async fn stalled_uploads_are_dropped() {
+    let server = start_with(Limits {
+        upload_timeout: Duration::from_millis(200),
+        ..Limits::default()
+    })
+    .await;
+    let mut c = Client::ready(&server, 0).await;
+    with_collection(&mut c).await;
+    let started = std::time::Instant::now();
+    let answer = c.request(1, first_piece("c/a.xml", b"<a>")).await;
+    assert_eq!(error_code(&answer), "urdr:TIME0002");
+    assert!(started.elapsed() >= Duration::from_millis(200));
+    // A late last piece is dropped quietly; the connection goes on.
+    c.send(1, piece(b"</a>", false)).await;
+    let answer = c
+        .request(
+            2,
+            Message::DropDatabase(v1::DropDatabase { name: "d".into() }),
+        )
+        .await;
+    assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
+}
+
+#[tokio::test]
+async fn an_upload_without_write_access_is_refused_up_front() {
+    let server = start().await;
+    let mut admin = Client::ready(&server, 0).await;
+    with_collection(&mut admin).await;
+    let ada = "ada's long password";
+    let answer = admin
+        .request(
+            1,
+            Message::CreateUser(v1::CreateUser {
+                name: "ada".into(),
+                credential: Some(wire_credential(ada)),
+            }),
+        )
+        .await;
+    assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
+    let mut c = Client::connect(&server).await;
+    c.hello(0).await;
+    assert!(matches!(c.login("ada", ada, true).await, Message::Ready(_)));
+    // Refused at the first piece, before anything is buffered.
+    let answer = c.request(1, first_piece("c/a.xml", b"<a>")).await;
+    assert_eq!(error_code(&answer), "urdr:PERM0001");
+    c.send(1, piece(b"</a>", false)).await;
+    let answer = c
+        .request(
+            2,
+            Message::Execute(v1::Execute {
+                query: "1".into(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    assert!(matches!(answer, Message::ResultChunk(_)), "{answer:?}");
+}
+
+/// Logs in with `password` on a new connection; the server's answer.
+async fn try_login(server: &TestServer, password: &str) -> Message {
+    let mut c = Client::connect(server).await;
+    c.hello(0).await;
+    let binding = ChannelBinding::TlsExporter(c.binding.clone());
+    let (scram, first) = ScramClient::start("admin", password, binding).unwrap();
+    c.send(
+        0,
+        Message::AuthStart(v1::AuthStart {
+            mechanism: scram.mechanism().into(),
+            initial_response: first,
+        }),
+    )
+    .await;
+    let Message::AuthChallenge(challenge) = c.recv().await.unwrap().message else {
+        // Refused before the challenge.
+        return Message::AuthStart(v1::AuthStart::default());
+    };
+    let (_, last) = scram.respond(&challenge.data).unwrap();
+    c.send(0, Message::AuthResponse(v1::AuthResponse { data: last }))
+        .await;
+    c.recv().await.unwrap().message
+}
+
+#[tokio::test]
+async fn failed_logins_make_the_address_wait() {
+    let server = start().await;
+    for _ in 0..urdr_http_api::FREE_FAILURES {
+        let answer = try_login(&server, "wrong").await;
+        assert_eq!(error_code(&answer), "urdr:AUTH0001");
+    }
+    // Now even the right password waits, refused at AuthStart.
+    let mut c = Client::connect(&server).await;
+    c.hello(0).await;
+    let (scram, first) = ScramClient::start(
+        "admin",
+        PASSWORD,
+        ChannelBinding::TlsExporter(c.binding.clone()),
+    )
+    .unwrap();
+    c.send(
+        0,
+        Message::AuthStart(v1::AuthStart {
+            mechanism: scram.mechanism().into(),
+            initial_response: first,
+        }),
+    )
+    .await;
+    let frame = c.recv().await.unwrap();
+    let Message::Error(e) = frame.message else {
+        panic!("expected Error, got {:?}", frame.message);
+    };
+    assert_eq!(e.local_name, "AUTH0004");
+    assert!(
+        e.fatal && e.message.contains("try again in"),
+        "{}",
+        e.message
+    );
+    // After the wait, the right password works and clears the count.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let answer = try_login(&server, PASSWORD).await;
+    assert!(matches!(answer, Message::Ready(_)), "{answer:?}");
+    let answer = try_login(&server, "wrong").await;
+    assert_eq!(error_code(&answer), "urdr:AUTH0001");
+    let answer = try_login(&server, PASSWORD).await;
+    assert!(matches!(answer, Message::Ready(_)), "{answer:?}");
+}
+
+#[tokio::test]
+async fn frames_before_login_keep_to_the_handshake_limit() {
+    let server = start().await;
+    let mut c = Client::connect(&server).await;
+    // The client accepts 16 MiB, the server announces 16 MiB...
+    let welcome = c.hello(0).await;
+    assert_eq!(welcome.max_frame_size, DEFAULT_MAX_FRAME_SIZE);
+    // ...but until Ready it takes no more than 64 KiB.
+    c.send(
+        0,
+        Message::AuthStart(v1::AuthStart {
+            mechanism: "SCRAM-SHA-256-PLUS".into(),
+            initial_response: vec![b'n'; 100 << 10],
+        }),
+    )
+    .await;
+    let answer = c.recv().await.unwrap().message;
+    assert_eq!(error_code(&answer), "urdr:PROT0004");
 }

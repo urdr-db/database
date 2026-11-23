@@ -19,6 +19,30 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # New advisories appear for dependencies that have not changed, which
+  # the pull-request check (run only when a manifest or lock file changes)
+  # cannot see.
+  advisories:
+    name: Security advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # What ships: the TypeScript client and Studio's bundle, not their
+      # build tools.
+      - name: npm audit (TypeScript client)
+        working-directory: clients/typescript
+        run: npm audit --omit=dev --audit-level=high
+      - name: npm audit (Studio)
+        working-directory: clients/studio
+        run: npm audit --omit=dev --audit-level=high
+
   fuzz:
     name: Fuzz (${{ matrix.target }}, 10 min)
     runs-on: ubuntu-latest
@@ -26,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [xq_lexer, xq_parser, xml_parser, frame_decoder]
+        target: [xq_lexer, xq_parser, xml_parser, frame_decoder, login_messages]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly

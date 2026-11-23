@@ -5,7 +5,7 @@ GitHub Actions bills macOS minutes at 10x and Windows minutes at 2x the Linux ra
 | Workflow | When | Runners | Jobs |
 |---|---|---|---|
 | `ci.yml` | Every pull request and push to `main` | Linux | Format, clippy, layers; tests; QT3 report, `cargo deny` and TypeScript client when the change needs them (see below); MSRV; clippy cross-checks for Windows and macOS; changelog fragment (pull requests only) |
-| `nightly.yml` | Daily at 01:41 UTC, or on demand | Linux | Fuzzing (`xq_lexer`, `xq_parser`, 10 minutes each) |
+| `nightly.yml` | Daily at 01:41 UTC, or on demand | Linux | Fuzzing (`xq_lexer`, `xq_parser`, `xml_parser`, `frame_decoder`, `login_messages`, 10 minutes each); security advisories for the Rust dependencies (`cargo deny check advisories`) and for what the TypeScript client and Studio ship (`npm audit`), which the pull-request check sees only when a manifest or lock file changes |
 | `bench.yml` | Daily at 02:17 UTC, or on demand | Linux | Benchmarks, archived to the `bench-results` branch |
 | `compare.yml` | Saturdays at 03:17 UTC, or on demand | Linux, with Java and Docker | Speed and size against BaseX and eXist-db at 100 MB (`docs/testing/comparison.md`), archived to the `bench-results` branch |
 | `extras.yml` | A pull request with a `ci: …` label (see below) | Linux, Windows | Only what the labels ask for: Windows tests, benchmarks, fuzzing, crash simulations; QT3, TypeScript or `cargo deny` the moment their label is added |
@@ -40,7 +40,7 @@ Some checks cost too much to run on every pull request, but a pull request somet
 |---|---|
 | `ci: windows` | `cargo test --workspace` and the storage crash simulations on Windows, as in `release.yml` (Windows minutes cost 2x) |
 | `ci: bench` | The nightly benchmarks from `bench.yml`. Results go to the run summary and a 1-day artifact only, never to the `bench-results` branch or the chart notebook |
-| `ci: fuzz` | The four fuzz targets from `nightly.yml`, 10 minutes each |
+| `ci: fuzz` | The five fuzz targets from `nightly.yml`, 10 minutes each |
 | `ci: simulation` | The 10,000-seed storage crash simulations from `simulation.yml`, on Linux |
 | `ci: qt3` | The QT3 report, even when no crate it covers changed |
 | `ci: typescript` | The TypeScript client job, even when nothing it covers changed |
