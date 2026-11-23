@@ -1,0 +1,1 @@
+- CI: an XSLT 3.0 report job runs the W3C XSLT 3.0 suite on the visible set and, with the QT3 holdout seed, on the holdout as counts only, and shows the two pass rates side by side in the run summary; the `ci: xslt30` label forces it on (X-04).
