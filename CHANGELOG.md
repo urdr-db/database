@@ -17,6 +17,47 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 - `urdr-xq-analyze`: calling an unknown `ft:` function, such as eXist-db's
   `ft:query`, fails with an `XPST0017` message that names `ft:search`,
   `ft:score` and `ft:snippet` and shows how to rewrite `ft:query`.
+- `docs`: add a Tutorials group to the user guide: loading a TEI corpus,
+  full-text search (with notes for eXist-db users), RELAX NG and
+  Schematron checks, XSLT to HTML, and Studio projects, each run against
+  a real server. The full-text page now says when an index is not used,
+  and the validation page no longer suggests `unparsed-text` for compact
+  RELAX NG on the server.
+- `urdr-studio`: XQuery and XPath files stored in a database open again from Browse ("Open in editor", the preview's pencil or a double-click) in a query tab that runs them and saves them back byte for byte, with the same version check and read-only rule as document tabs. Browse previews them and lists them as XQuery or XPath, and Upload takes them (stored as binary resources) as well as schemas and stylesheets.
+- `urdr-engine`: fix updates whose targets an index scan finds, such as
+  `replace value of node doc('db/c/t.xml')//c with 'X'`, saving only the
+  matched nodes and their ancestors and losing the rest of the document.
+  Queries that change stored nodes in place now read their documents
+  whole, and the engine refuses (`urdr:NIMP0001`, nothing changed) to
+  save a document it read only in part.
+- `urdr-xq-plan`: add `changes_nodes_in_place`.
+- `urdr-studio`: the Context and Source document forms suggest databases,
+  collections and documents as the user types, one level at a time.
+- `urdr-studio`: query tabs mark syntax and static errors a moment after
+  typing stops, by asking the server to explain the query, with plain
+  words for common slips and a hint when `ft:search` is given an element
+  as its query (decision `live-query-check`). Checks wait longer when the
+  server is slow, cancel when the text changes, and stay out of Logs.
+- `urdr-studio`: the editor's right-click menu runs, explains, copies and
+  comments the query, and leads from a path in `collection("…")` or
+  `doc("…")` to Browse or the query's context; result items, and
+  databases on Home, get menus; Browse copies `collection()` and `doc()`
+  calls and a collection's query.
+- `urdr-xq-exec`: `fn:json-to-xml` with `validate: true()` validates the result against the schema for the XML representation of JSON, the in-scope one when the query imports it and otherwise W3C's schema built in, rejecting duplicate keys by default. It no longer raises `FOJS0004` (SA-06).
+- `urdr-xq-exec`: the result of `fn:analyze-string` is validated against the schema for it, the in-scope one or W3C's built in, so its elements and `@nr` attributes are typed (SA-06).
+- `urdr-studio`: queries and stylesheets save into the open project with
+  Save to project (or Ctrl+S), and a stored document's tab saves a copy; a
+  file renamed to another kind's extension, such as `.xsd` to `.xq`, opens
+  as that kind, with a warning while its text does not fit (ST-D25); the
+  history under the project's files can be dragged taller and minimized;
+  project cards show their buttons in a row of their own (ST-13).
+- `studio`: the editor's find and replace bar uses Studio's own fields, buttons, checks
+  and sizes instead of CodeMirror's default panel.
+- `studio`: validation dots in the editor gutter are whole, centred dots instead of
+  clipped half circles, and Admin in the rail shows a cog with square teeth instead of a
+  gear that looked like the sun icon.
+- `studio`: the title-bar search and the Guides filter glow only around their outer box
+  on focus, not around the input inside it as well.
 
 
 ## 0.3.0
