@@ -248,7 +248,13 @@ What it checks so far:
   occurrence ranges, text in element-only content, empty content; open
   content takes a child the model cannot take at that point, anywhere
   (`interleave`) or once the model is complete and from then on
-  (`suffix`);
+  (`suffix`). When the children do not fit (`cvc-complex-type.2.4`),
+  validation still goes through them, so one pass reports every error:
+  the children before the misfit against what they matched, the misfit
+  itself laxly (what is inside it is checked), and the children after it
+  against their global declaration when there is one and laxly
+  otherwise. Nothing is reported unsupported there, as the element is
+  invalid either way;
 - wildcards: an element particle that matches a child takes precedence
   over a wildcard that also does, as in XSD 1.1, so the two never compete
   in Unique Particle Attribution (two wildcards that can match one name
