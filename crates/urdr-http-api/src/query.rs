@@ -1,4 +1,5 @@
-//! `POST /v1/query`: run a query, answer in JSON or XML.
+//! `POST /v1/query`: run a query, answer in JSON or XML, or with the
+//! query's own serialization (`?output=raw`).
 
 use std::sync::Arc;
 
@@ -48,6 +49,10 @@ pub(crate) struct Options {
     json: Option<String>,
     /// Element names that are always arrays, separated by commas.
     arrays: Option<String>,
+    /// `raw`: the whole result serialized as the query declares, with its
+    /// media type, instead of a JSON array or wrapped XML (decision
+    /// `http-scope`).
+    output: Option<String>,
 }
 
 /// Urdr's serialization parameter `local`, by its expanded name.
@@ -82,7 +87,21 @@ pub(crate) async fn run(
             "send the query as application/json",
         ));
     }
-    let format = Format::from_headers(&headers)?;
+    let raw = match options.output.as_deref() {
+        None => false,
+        Some("raw") => true,
+        Some(other) => {
+            return Err(ApiError::bad_request(format!(
+                "unknown output {other:?}; use raw, or leave it out for JSON or XML"
+            )));
+        }
+    };
+    // A raw answer has the query's own media type, whatever `Accept` says.
+    let format = if raw {
+        Format::Json
+    } else {
+        Format::from_headers(&headers)?
+    };
     let body: Body = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request(format!("the request body: {e}")))?;
     let language = match body.language.as_deref() {
@@ -111,8 +130,8 @@ pub(crate) async fn run(
         variables,
         // JSON for both formats: unlike the XML method, it can write any
         // item on its own (a lone attribute is SENR0001 with XML), and
-        // [`xml`] unpacks it again.
-        output_method: Some(OutputMethod::Json),
+        // [`xml`] unpacks it again. A raw answer keeps the query's method.
+        output_method: (!raw).then_some(OutputMethod::Json),
         output_parameters: output_parameters(format, &options)?,
         timeout_ms: body.timeout_ms,
         implicit_timezone,
@@ -124,6 +143,17 @@ pub(crate) async fn run(
     };
     let step = api.txns.step(&caller.user, &headers, None)?;
     let session = api.engine.session(&caller.user);
+    if raw {
+        let (document, changed) = blocking(move || {
+            let cancel = CancelToken::new();
+            match step {
+                Some((id, open)) => open.run(&id, |txn| txn.execute_document(&request, &cancel)),
+                None => session.execute_document(&request, &cancel),
+            }
+        })
+        .await?;
+        return Ok(raw_answer(document, changed));
+    }
     let (items, changed) = blocking(move || {
         let cancel = CancelToken::new();
         let executed = match step {
@@ -139,6 +169,36 @@ pub(crate) async fn run(
         .headers_mut()
         .insert(DOCUMENTS_CHANGED, HeaderValue::from(changed));
     Ok(response)
+}
+
+/// The whole result as the query serialized it. A result is the query's
+/// to shape, so it may be HTML: `nosniff` and a sandbox keep a browser
+/// from running scripts in it with the server's origin.
+fn raw_answer(document: urdr_engine::OutputDocument, changed: u64) -> Response {
+    let content_type = if document.media_type.starts_with("text/")
+        || document.media_type.ends_with("+xml")
+        || document.media_type.ends_with("/xml")
+        || document.media_type.ends_with("/json")
+    {
+        format!("{}; charset={}", document.media_type, document.encoding)
+    } else {
+        document.media_type
+    };
+    let mut response = Response::new(axum::body::Body::from(document.data));
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&content_type) {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox"),
+    );
+    headers.insert(DOCUMENTS_CHANGED, HeaderValue::from(changed));
+    response
 }
 
 /// Urdr's JSON parameters for the request. The XML format unpacks nodes

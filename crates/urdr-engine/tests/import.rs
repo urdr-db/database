@@ -3,7 +3,20 @@
 
 use std::sync::Arc;
 
-use urdr_engine::{AccessControl, Engine, ScramCredential};
+use std::path::Path;
+
+use urdr_engine::{AccessControl, Engine, ImportKind, ScramCredential, import_kind};
+
+#[test]
+fn import_kinds_go_by_extension() {
+    assert_eq!(import_kind(Path::new("a/b.XML")), ImportKind::Xml);
+    assert_eq!(import_kind(Path::new("tei.rng")), ImportKind::Xml);
+    assert_eq!(import_kind(Path::new("t.xslt")), ImportKind::Xml);
+    assert_eq!(import_kind(Path::new("m.xqm")), ImportKind::Binary);
+    assert_eq!(import_kind(Path::new("p.xpath")), ImportKind::Binary);
+    assert_eq!(import_kind(Path::new("README.md")), ImportKind::Skip);
+    assert_eq!(import_kind(Path::new("xml")), ImportKind::Skip);
+}
 
 #[test]
 fn imports_a_folder_tree_with_the_users_permissions() {
@@ -37,6 +50,21 @@ fn imports_a_folder_tree_with_the_users_permissions() {
     // Again: nothing new to create, documents replaced.
     let again = a.import(root, "d", "c").unwrap();
     assert_eq!((again.stored, again.collections), (2, 0));
+
+    // Schemas and stylesheets are stored as XML, query files byte for
+    // byte (decision `folder-import`).
+    std::fs::write(root.join("s.XSD"), "<schema/>").unwrap();
+    std::fs::write(root.join("q.xq"), "1 + 1").unwrap();
+    let more = a.import(root, "d", "c").unwrap();
+    assert_eq!(more.stored, 4);
+    assert!(matches!(
+        a.retrieve("d", "c/s.XSD").unwrap(),
+        urdr_engine::Resource::Xml(_)
+    ));
+    assert!(matches!(
+        a.retrieve("d", "c/q.xq").unwrap(),
+        urdr_engine::Resource::Binary(b) if b == b"1 + 1"
+    ));
 
     // A user without write permission stores nothing.
     a.create_user("reader", "reader password").unwrap();

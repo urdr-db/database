@@ -275,7 +275,7 @@ test("bookmarks places in the database, and saves linked files to it", async ({ 
   // The copy opens in Query, linked; the bookmarks are under the files.
   await expect(queryTabs(page).filter({ hasText: "l1.xml" })).toHaveAttribute("aria-selected", "true");
   await expect(tree(page).getByRole("button", { name: /l1\.xml/ }).getByLabel("Linked to the database")).toBeVisible();
-  const bookmarks = panel(page).getByRole("list", { name: "Bookmarks" });
+  const bookmarks = page.locator(".page:not([hidden])").getByRole("complementary", { name: "In the database" }).getByRole("list", { name: "Bookmarks" });
   await expect(bookmarks.getByRole("listitem")).toHaveText([/letters/, /l1\.xml/]);
 
   // Saving goes to the link, checked against the version read.

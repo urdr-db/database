@@ -181,6 +181,7 @@ impl Transaction {
     ) -> Result<Executed, EngineError> {
         let (items, documents_changed) = crate::run::execute(
             &self.engine.resources,
+            &self.engine.web,
             &self.user,
             request,
             self.engine.limits,
@@ -192,6 +193,29 @@ impl Transaction {
             items,
             documents_changed,
         })
+    }
+
+    /// Runs a query in the transaction like [`Transaction::execute`], and
+    /// serializes its whole result as one document, as
+    /// [`crate::Session::execute_document`] does.
+    ///
+    /// # Errors
+    /// As for [`Transaction::execute`] and
+    /// [`crate::Session::execute_document`].
+    pub fn execute_document(
+        &self,
+        request: &QueryRequest,
+        cancel: &CancelToken,
+    ) -> Result<(crate::OutputDocument, u64), EngineError> {
+        crate::run::execute_document(
+            &self.engine.resources,
+            &self.user,
+            request,
+            self.engine.limits,
+            self.engine.implicit_timezone,
+            cancel,
+            Some((&self.database, self.id)),
+        )
     }
 
     /// Commits: everything the transaction changed becomes visible at

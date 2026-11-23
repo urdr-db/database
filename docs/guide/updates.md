@@ -84,16 +84,18 @@ What happens when things go wrong:
   the same document first. The whole transaction is rolled back; begin
   again and retry.
 - **Left idle.** A transaction with no step for **five minutes** is
-  rolled back, and later steps get `urdr:TXN0003` (HTTP `404`). The
-  server always uses five minutes; only programs that embed Urdr can
-  change it (`Engine::with_transaction_timeout`, Rust API only).
+  rolled back, and later steps get `urdr:TXN0003` (HTTP `404`). An
+  administrator can change the time with `[limits]
+  transaction_idle_time` in `urdr.toml` (see
+  [Configuration](configuration.md)).
 - **Connection closed.** In the shell and over the Rust and TypeScript
   clients, a transaction belongs to its connection: closing the shell
   rolls it back. HTTP has no connection to close, so there only the idle
   timeout ends a forgotten one.
 - **Limits over HTTP.** A user may hold at most **16** open transactions
   at once; one more answers `429` with `urdr:HTTP0010`. Binary files
-  cannot be stored inside a transaction yet (`501`).
+  (images, PDFs) are steps of a transaction too, as in the shell and
+  the clients.
 
 ## Saving only if unchanged
 

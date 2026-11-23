@@ -103,12 +103,14 @@ when it came, the user and their address, what it asked for, the first
 the value of a query's variables. Requests to the HTTP API are not
 logged yet.
 
-It keeps the newest 10,000 entries in memory and forgets them when it
+It keeps the newest 10,000 entries in memory (`[log] keep` in
+`urdr.toml`, or `--log-keep`, changes how many) and forgets them when it
 stops. Only administrators (the built-in `admin` user and users with the
 `admin` role) can read them, because the log shows every user's queries:
 in Studio on the **Logs** page, or with `ReadServerLog` from the Rust
-client (`read_server_log`) or the TypeScript client (`readServerLog`).
-There is no shell command for it yet.
+client (`read_server_log`) or the TypeScript client (`readServerLog`),
+and in the shell with `\log` (the newest 20 entries), `\log N`,
+`\log all` or `\log after ID`.
 
 To keep the log, start the server with `--log-file FILE` or set `file`
 under `[log]` in `urdr.toml` (default: memory only). The server then also

@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use urdr_engine::{
-    AccessControl, CancelToken, Engine, EngineError, FullTextDef, QueryLimits, QueryRequest,
-    ScramCredential, Session, StoreMode, Value,
+    AccessControl, CancelToken, Engine, EngineError, FullTextDef, OpenOptions, QueryLimits,
+    QueryRequest, ScramCredential, Session, StoreMode, Value,
 };
 
 const PASSWORD: &str = "a long enough password";
@@ -34,11 +34,20 @@ const ENTRIES: [(&str, &str, &str); 6] = [
 /// index `text` on `//lemma` and `//example`; collection `nested` with
 /// the same documents and the same index, and a sub-collection.
 fn setup(limits: QueryLimits) -> (tempfile::TempDir, Engine) {
+    setup_with(limits, &OpenOptions::default())
+}
+
+/// [`setup`], with the engine opened with `options`.
+fn setup_with(limits: QueryLimits, options: &OpenOptions) -> (tempfile::TempDir, Engine) {
     let dir = tempfile::tempdir().unwrap();
     let admin = ScramCredential::new(PASSWORD, 4096).unwrap();
-    let engine = Engine::open(dir.path(), Arc::new(AccessControl::in_memory(admin)))
-        .unwrap()
-        .with_limits(limits);
+    let engine = Engine::open_with_options(
+        dir.path(),
+        Arc::new(AccessControl::in_memory(admin)),
+        options,
+    )
+    .unwrap()
+    .with_limits(limits);
     let a = engine.session("admin");
     a.create_database("db").unwrap();
     for c in ["dict", "nested", "nested/sub"] {
@@ -96,6 +105,27 @@ fn hits(nodes: &str, query: &str) -> String {
 }
 
 const UNITS: &str = "collection('db/dict')//lemma | collection('db/dict')//example";
+
+/// However many threads `index_build_threads` gives the build, the index
+/// answers with the same hits and scores.
+#[test]
+fn the_build_threads_setting_leaves_the_index_the_same() {
+    let query = format!("{} , {}", hits(UNITS, "neb*"), hits(UNITS, "země OR pes"));
+    let (_dir, engine) = setup(QueryLimits::default());
+    let expected = run(&engine.session("admin"), &query).unwrap();
+    assert!(!expected.is_empty());
+    for threads in [1, 3] {
+        let options = OpenOptions {
+            index_build_threads: threads,
+            ..OpenOptions::default()
+        };
+        let (_dir, engine) = setup_with(QueryLimits::default(), &options);
+        let s = engine.session("admin");
+        let plan = explain(&s, &hits(UNITS, "neb*"));
+        assert!(plan.contains("fulltext-index text"), "{threads}: {plan}");
+        assert_eq!(run(&s, &query).unwrap(), expected, "{threads}");
+    }
+}
 
 #[test]
 fn the_index_answers_with_the_hits_and_scores_of_a_direct_search() {

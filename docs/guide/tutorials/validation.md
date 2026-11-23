@@ -89,8 +89,8 @@ tests use.
 Keep the schemas in their own collection, `schemas`, next to `letters`.
 That keeps the `letters` collection free of sub-collections, which
 matters for [full-text search](full-text-search.md#5-make-it-fast-with-an-index).
-`urdr import` only picks up `.xml` files, so store each schema with
-`\store`:
+`urdr import` stores schemas too (a folder of them with `urdr import
+./schemas edition schemas`); here each one is stored with `\store`:
 
 ```sh
 urdr shell --ca urdr-data/tls/server.crt -c '\create-collection edition schemas'

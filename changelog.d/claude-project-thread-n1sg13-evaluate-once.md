@@ -1,0 +1,1 @@
+- `urdr-xq-exec`: a call of a built-in function such as `sum`, `string` or `reverse` evaluated a function call or conditional in its argument twice, so recursion through such calls doubled in time at every level and a short query could run for days (security report N1).

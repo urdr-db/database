@@ -2581,6 +2581,20 @@ fn streamed_call<'a>(
             });
         }
     }
+    // Only the calls handled below may evaluate the argument: building
+    // the iterator can already run it (a function call or a conditional
+    // is evaluated eagerly), so evaluating it here and then falling back
+    // to `call` would run it twice, and nested calls would double the
+    // work at every level.
+    if !matches!(
+        (function.local, args.len()),
+        (
+            "codepoints-to-string" | "count" | "exists" | "empty" | "head",
+            1
+        ) | ("subsequence", 2 | 3)
+    ) {
+        return None;
+    }
     let mut items = eval(input, cx.clone());
     Some(match (function.local, args.len()) {
         // Read in pieces, so that a long argument with an invalid code
