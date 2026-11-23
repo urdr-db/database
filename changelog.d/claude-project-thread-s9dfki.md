@@ -1,3 +1,0 @@
-- `urdr-server`: login tokens over Ratatoskr (protocol 1.9): `CreateToken`, `RevokeToken` and the `TOKEN` login, sharing the HTTP API's bearer tokens; a new password ends them for good (decision `login-tokens`).
-- `urdr-client`, `urdr-shell`, `@urdr/client`: make, use and revoke login tokens: `create_token`, `revoke_token` and `ConnectOptions::token`; `\token`, `\revoke-token` and `URDR_TOKEN`; `createToken`, `revokeToken` and the `token` credential.
-- `urdr-studio`: a page reload no longer logs you out. Studio keeps a login token in the tab, renews it while open and revokes it on Disconnect; the password is never kept.

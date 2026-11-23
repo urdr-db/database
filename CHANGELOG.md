@@ -65,6 +65,20 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 - `urdr-studio`: database and collection bookmarks in a project open by a
   chevron to list their collections and documents, read live, and the
   documents open in tabs from there (ST-13).
+- `docs`: add an XQuery Update tutorial to the user guide (correcting
+  the sample letters, transactions, write conflicts), and let the
+  validation tutorial's RELAX NG grammar allow a date's text.
+- `urdr-studio`: the browser's Back and Forward buttons move between
+  Studio's pages, Browse's databases and collections and the guide pages,
+  kept in the address's hash; a reloaded address opens its place after
+  the login (decision `studio-history`).
+- `urdr-xml-validate`: an element whose children do not fit its content
+  model no longer hides the other errors inside it; one XSD check now
+  reports the problems of its children before, in and after the misfit
+  (SA-03).
+- `urdr-server`: login tokens over Ratatoskr (protocol 1.9): `CreateToken`, `RevokeToken` and the `TOKEN` login, sharing the HTTP API's bearer tokens; a new password ends them for good (decision `login-tokens`).
+- `urdr-client`, `urdr-shell`, `@urdr/client`: make, use and revoke login tokens: `create_token`, `revoke_token` and `ConnectOptions::token`; `\token`, `\revoke-token` and `URDR_TOKEN`; `createToken`, `revokeToken` and the `token` credential.
+- `urdr-studio`: a page reload no longer logs you out. Studio keeps a login token in the tab, renews it while open and revokes it on Disconnect; the password is never kept.
 
 
 ## 0.3.0
