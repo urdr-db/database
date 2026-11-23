@@ -1,1 +1,0 @@
-- `urdr-xml-validate`: open content (`xs:openContent`, `xs:defaultOpenContent`) in reading and validation; W3C XSD suite at 97.2% of schema tests and 97.5% of instance tests (SA-01, SA-03).

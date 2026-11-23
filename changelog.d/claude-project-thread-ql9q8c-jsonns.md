@@ -1,2 +1,0 @@
-- `urdr-xq-functions`: the document `fn:json-to-xml` builds has the static base URI of the call as its base URI (P1-05).
-- `urdr-qt3-runner`: the schema the catalog names only by the functions namespace, for the XML form of JSON, is loaded from the suite's `fn/json-to-xml/schema-for-json.xsd` (P1-05).

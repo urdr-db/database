@@ -1,1 +1,0 @@
-- `urdr-studio`: the login screen's marbled ink now mixes continuously instead of breathing on a loop, a little faster than before, and a press or a drag stirs it through a small fluid simulation that spreads and settles naturally. It stays still with reduced motion and costs little: WebGL at reduced resolution, about 30 frames a second while only drifting.

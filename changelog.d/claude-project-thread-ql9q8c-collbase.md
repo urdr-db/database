@@ -1,2 +1,0 @@
-- `urdr-xq-exec`: `fn:collection` resolves a relative URI against the static base URI, raises `FODC0004` for one that cannot be resolved, and returns collections of any items through the new `AvailableDocuments::collection_items` (P1-05).
-- `urdr-qt3-runner`: build test collections from queries (P1-05).

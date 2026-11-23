@@ -1,1 +1,0 @@
-- `urdr-xml-validate`: validate documents against RELAX NG schemas in XML syntax, with the built-in and XML Schema datatype libraries, `include` and `externalRef` through a resolver, and errors with paths; every case of James Clark's test suite passes (SA-11).
