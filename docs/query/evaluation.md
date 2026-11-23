@@ -849,7 +849,9 @@ properties, so atomizing them gives typed values. Errors:
 - `XQST0104` (static): `validate type T` with a type that is not in scope.
 
 `lax` validates an element without a declaration as `xs:anyType` and its
-content laxly. Something the validator cannot check yet (schema location
+content laxly. With no schema in scope it validates against the built-in
+components alone (`xsd::builtin_schema`), so `xsi:type="xs:ID"` on an
+element makes it an ID for `fn:id`. Something the validator cannot check yet (schema location
 hints, for one) makes the expression fail with `urdr:NIMP0001`.
 Construction mode `preserve` is not done yet.
 

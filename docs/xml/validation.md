@@ -220,6 +220,17 @@ tree has a tree identifier of its own, so its nodes are new nodes, as
 XQuery's `validate` requires. Nothing is stored: types live in memory only
 (decision `schema-types-in-memory`).
 
+`is-id` and `is-idrefs` follow the typed value (XDM 3.1, sections 6.2.4
+and 6.3.4): a node is an ID when its typed value is a single `xs:ID`, so
+an element of a list of `xs:ID` holding two values is not one, nor is a
+union value another member type accepted; it is an IDREFS node when any
+value of its typed value is an `xs:IDREF`, such as `a` in a list of a
+union of `xs:integer` and `xs:IDREF` holding `1 a`.
+
+`xsd::builtin_schema()` is the schema of no schema documents: the
+built-in types and the four `xsi:` attributes. Validating against it
+accepts an element whose `xsi:type` names a built-in type.
+
 What it checks so far:
 
 - content models: sequences, choices and all groups with their
