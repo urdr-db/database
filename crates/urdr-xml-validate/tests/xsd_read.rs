@@ -244,7 +244,6 @@ fn constructs_not_read_yet_are_reported_not_ignored() {
         format!(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">{body}</xs:schema>"#)
     };
     for body in [
-        r#"<xs:redefine schemaLocation="x.xsd"/>"#,
         r#"<xs:simpleType name="s"><xs:restriction base="xs:int">
              <xs:assertion test="$value gt 0"/>
            </xs:restriction></xs:simpleType>"#,
@@ -1304,4 +1303,75 @@ fn substitution_groups_check_their_members() {
             "{body}"
         );
     }
+}
+
+#[test]
+fn redefine_and_override_replace_components() {
+    let base = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+         <xs:complexType name="person"><xs:sequence>
+           <xs:element name="name" type="xs:string"/>
+         </xs:sequence></xs:complexType>
+         <xs:simpleType name="code"><xs:restriction base="xs:string"/></xs:simpleType>
+         <xs:element name="who" type="person"/>
+       </xs:schema>"#;
+    let docs = Documents::new(vec![
+        ("base.xsd", base),
+        (
+            "redefine.xsd",
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                 <xs:redefine schemaLocation="base.xsd">
+                   <xs:complexType name="person"><xs:complexContent>
+                     <xs:extension base="person"><xs:sequence>
+                       <xs:element name="born" type="xs:date"/>
+                     </xs:sequence></xs:extension>
+                   </xs:complexContent></xs:complexType>
+                 </xs:redefine>
+               </xs:schema>"#,
+        ),
+        (
+            "override.xsd",
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                 <xs:override schemaLocation="base.xsd">
+                   <xs:simpleType name="code"><xs:restriction base="xs:int"/></xs:simpleType>
+                 </xs:override>
+               </xs:schema>"#,
+        ),
+        (
+            "bad-redefine.xsd",
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                 <xs:redefine schemaLocation="base.xsd">
+                   <xs:simpleType name="code"><xs:restriction base="xs:int"/></xs:simpleType>
+                 </xs:redefine>
+               </xs:schema>"#,
+        ),
+    ]);
+    // The element of the redefined document gets the redefined type,
+    // whose content extends the original's.
+    let schema = docs.load("redefine.xsd").unwrap();
+    let instance = |text: &str| {
+        parse_tree(text.as_bytes(), ParseOptions::default())
+            .unwrap()
+            .root_handle()
+    };
+    xsd::validate(
+        &schema,
+        &instance("<who><name>Ada</name><born>1815-12-10</born></who>"),
+    )
+    .unwrap();
+    assert!(xsd::validate(&schema, &instance("<who><name>Ada</name></who>")).is_err());
+    // An override replaces the definition outright.
+    let schema = docs.load("override.xsd").unwrap();
+    let code = schema.type_named("", "code").unwrap();
+    let xsd::TypeRef::Defined(id) = code else {
+        panic!("{code:?}")
+    };
+    assert!(matches!(
+        &schema.type_def(id).kind,
+        xsd::TypeKind::Simple(st) if matches!(st.variety, xsd::Variety::Atomic(urdr_xdm::AtomicType::Int))
+    ));
+    // A redefinition must be derived from its original.
+    assert_eq!(
+        docs.load("bad-redefine.xsd").unwrap_err().kind,
+        SchemaErrorKind::Invalid("src-redefine.5")
+    );
 }

@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use urdr_xdm::{
-    AtomicType, AtomicValue, NodeHandle, NodeKind, Payload, QName, SchemaTypeId, TreeId,
+    AtomicType, AtomicValue, NodeHandle, NodeKey, NodeKind, Payload, QName, SchemaTypeId, TreeId,
     TypeAnnotation, XML_NAMESPACE, XS_NAMESPACE,
 };
 
@@ -222,6 +222,59 @@ struct Reader {
     /// References to identity constraints (`ref`), with the element
     /// declaration that has them and the kind they must be.
     constraint_refs: Vec<(NodeHandle, ElementId, &'static str, Name)>,
+    /// Schema documents read with replacements (`xs:redefine`,
+    /// `xs:override`).
+    replaced_docs: HashSet<TreeId>,
+    /// The replacing components that replaced something.
+    used_replacements: HashSet<(TreeId, NodeKey)>,
+    /// Each component of an `xs:redefine`: its kind, its name and the
+    /// name the original definition was moved to, which it refers to.
+    redefined: HashMap<(TreeId, NodeKey), (&'static str, Name, Name)>,
+    /// Those components, in the order they were read.
+    redefining: Vec<NodeHandle>,
+    /// Redefined groups and attribute groups that do not refer to their
+    /// original, and so must restrict it: kind, name, original's name.
+    redefined_restrictions: Vec<(&'static str, Name, Name)>,
+}
+
+/// What `xs:redefine` or `xs:override` puts in place of a component of
+/// the document it names: the replacing definition and its document's
+/// context.
+#[derive(Clone)]
+enum Replacement {
+    /// A redefinition, which an enclosing `xs:redefine` may redefine in
+    /// turn.
+    Redefine(NodeHandle, DocContext, Option<Box<Replacement>>),
+    Override(NodeHandle),
+}
+
+impl Replacement {
+    fn node(&self) -> &NodeHandle {
+        match self {
+            Replacement::Redefine(n, _, _) | Replacement::Override(n) => n,
+        }
+    }
+}
+
+/// Replacements by component kind and name.
+type Replacements = HashMap<(&'static str, Name), Replacement>;
+
+/// The symbol space a global component's name is in.
+fn component_kind(local: &str) -> &'static str {
+    match local {
+        "simpleType" | "complexType" => "type",
+        "element" => "element",
+        "attribute" => "attribute",
+        "group" => "group",
+        "attributeGroup" => "attributeGroup",
+        "notation" => "notation",
+        _ => "other",
+    }
+}
+
+/// A node's identity across trees.
+fn node_id(node: &NodeHandle) -> (TreeId, NodeKey) {
+    (node.tree().tree_id(), node.key())
 }
 
 fn is_xs(node: &NodeHandle, local: &str) -> bool {
@@ -661,6 +714,106 @@ impl Reader {
         }
     }
 
+    /// Registers a global component of a schema document by name, to be
+    /// built in the second pass.
+    fn register(&mut self, kind: &str, name: &Name, child: &NodeHandle, ctx: &DocContext) -> R<()> {
+        let name = name.clone();
+        let duplicate = match kind {
+            "element" => {
+                let id = ElementId(self.schema.elements.len());
+                self.schema.elements.push(ElementDecl {
+                    name: name.clone(),
+                    type_def: TypeRef::AnyType,
+                    nillable: false,
+                    value: None,
+                    block: Vec::new(),
+                    identity_constraints: Vec::new(),
+                    is_abstract: false,
+                    final_derivations: Vec::new(),
+                    heads: Vec::new(),
+                });
+                self.elements.push((child.clone(), ctx.clone(), id));
+                self.schema
+                    .global_elements
+                    .insert(name.clone(), id)
+                    .is_some()
+            }
+            "attribute" if &*name.1 == "xmlns" => {
+                return Err(invalid("no-xmlns", "an attribute cannot be named xmlns"));
+            }
+            "attribute" if &*name.0 == XSI_NAMESPACE => {
+                return Err(invalid(
+                    "no-xsi",
+                    format!("{} cannot be declared", display(&name)),
+                ));
+            }
+            "attribute" => self
+                .attributes
+                .insert(name.clone(), (child.clone(), ctx.clone()))
+                .is_some(),
+            "group" => self
+                .groups
+                .insert(name.clone(), (child.clone(), ctx.clone()))
+                .is_some(),
+            "attributeGroup" => self
+                .attribute_groups
+                .insert(name.clone(), (child.clone(), ctx.clone()))
+                .is_some(),
+            _ => {
+                builtin(&name.0, &name.1).is_some()
+                    || self
+                        .types
+                        .insert(name.clone(), (child.clone(), ctx.clone()))
+                        .is_some()
+            }
+        };
+        if duplicate {
+            return Err(invalid(
+                "sch-props-correct.2",
+                format!(
+                    "two global xs:{kind} declarations are named {}",
+                    display(&name)
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Registers a global component, or what replaces it: an overriding
+    /// definition, or a redefinition with the original under a name only
+    /// the redefinition refers to.
+    fn place(
+        &mut self,
+        kind: &'static str,
+        name: &Name,
+        child: &NodeHandle,
+        ctx: &DocContext,
+        replacement: Option<&Replacement>,
+    ) -> R<()> {
+        match replacement {
+            None => self.register(&local_name(child), name, child, ctx),
+            // The overriding definition is copied into the overridden
+            // document (§4.2.5), so that document's defaults
+            // (`defaultAttributes`, `blockDefault`, ...) apply to it.
+            Some(Replacement::Override(node)) => {
+                self.used_replacements.insert(node_id(node));
+                self.register(&local_name(node), name, node, ctx)
+            }
+            Some(Replacement::Redefine(node, rctx, outer)) => {
+                self.used_replacements.insert(node_id(node));
+                let renamed: Name = (
+                    Arc::clone(&name.0),
+                    Arc::from(format!("{}\u{1}{}", name.1, self.redefined.len()).as_str()),
+                );
+                self.redefined
+                    .insert(node_id(node), (kind, name.clone(), renamed.clone()));
+                self.redefining.push(node.clone());
+                self.register(&local_name(child), &renamed, child, ctx)?;
+                self.place(kind, name, node, rctx, outer.as_deref())
+            }
+        }
+    }
+
     /// First pass: registers a document's global components by name.
     fn collect(
         &mut self,
@@ -668,7 +821,34 @@ impl Reader {
         resolver: &dyn SchemaResolver,
         including: Option<Arc<str>>,
     ) -> R<()> {
+        self.collect_as(doc, resolver, including, &Replacements::default())
+    }
+
+    /// [`Reader::collect`], with the components `replace` names replaced
+    /// as `xs:redefine` or `xs:override` says.
+    fn collect_as(
+        &mut self,
+        doc: &NodeHandle,
+        resolver: &dyn SchemaResolver,
+        including: Option<Arc<str>>,
+        replace: &Replacements,
+    ) -> R<()> {
         let tree = doc.tree().tree_id();
+        if !replace.is_empty() && !self.replaced_docs.insert(tree) {
+            return Err(unsupported(
+                "a schema document redefined or overridden twice is not supported yet",
+            ));
+        }
+        if !replace.is_empty() && self.docs.contains_key(&tree) {
+            return Err(unsupported(
+                "a schema document both included and redefined or overridden is not supported yet",
+            ));
+        }
+        if replace.is_empty() && self.replaced_docs.contains(&tree) {
+            return Err(unsupported(
+                "a schema document both included and redefined or overridden is not supported yet",
+            ));
+        }
         if let Some(seen) = self.docs.get(&tree) {
             // Read already: an include or import cycle, or a document
             // named twice. A document without a target namespace included
@@ -759,64 +939,9 @@ impl Reader {
                         ));
                     };
                     let name: Name = (Arc::clone(&ctx.target), Arc::from(collapse(&n).as_str()));
-                    let duplicate = match kind.as_str() {
-                        "element" => {
-                            let id = ElementId(self.schema.elements.len());
-                            self.schema.elements.push(ElementDecl {
-                                name: name.clone(),
-                                type_def: TypeRef::AnyType,
-                                nillable: false,
-                                value: None,
-                                block: Vec::new(),
-                                identity_constraints: Vec::new(),
-                                is_abstract: false,
-                                final_derivations: Vec::new(),
-                                heads: Vec::new(),
-                            });
-                            self.elements.push((child.clone(), ctx.clone(), id));
-                            self.schema
-                                .global_elements
-                                .insert(name.clone(), id)
-                                .is_some()
-                        }
-                        "attribute" if &*name.1 == "xmlns" => {
-                            return Err(invalid("no-xmlns", "an attribute cannot be named xmlns"));
-                        }
-                        "attribute" if &*name.0 == XSI_NAMESPACE => {
-                            return Err(invalid(
-                                "no-xsi",
-                                format!("{} cannot be declared", display(&name)),
-                            ));
-                        }
-                        "attribute" => self
-                            .attributes
-                            .insert(name.clone(), (child.clone(), ctx.clone()))
-                            .is_some(),
-                        "group" => self
-                            .groups
-                            .insert(name.clone(), (child.clone(), ctx.clone()))
-                            .is_some(),
-                        "attributeGroup" => self
-                            .attribute_groups
-                            .insert(name.clone(), (child.clone(), ctx.clone()))
-                            .is_some(),
-                        _ => {
-                            builtin(&name.0, &name.1).is_some()
-                                || self
-                                    .types
-                                    .insert(name.clone(), (child.clone(), ctx.clone()))
-                                    .is_some()
-                        }
-                    };
-                    if duplicate {
-                        return Err(invalid(
-                            "sch-props-correct.2",
-                            format!(
-                                "two global xs:{kind} declarations are named {}",
-                                display(&name)
-                            ),
-                        ));
-                    }
+                    let key = (component_kind(&kind), name.clone());
+                    // What xs:redefine or xs:override puts in its place.
+                    self.place(key.0, &name, &child, &ctx, replace.get(&key))?;
                 }
                 "include" => {
                     let Some(location) = attr(&child, "schemaLocation") else {
@@ -835,7 +960,91 @@ impl Reader {
                             )
                         })?;
                     if let Some(d) = found {
+                        self.collect_as(&d, resolver, Some(Arc::clone(&ctx.target)), replace)?;
+                    }
+                }
+                "redefine" | "override" => {
+                    let Some(location) = attr(&child, "schemaLocation") else {
+                        return Err(invalid(
+                            "s4s-att-must-appear",
+                            format!("xs:{kind} needs @schemaLocation"),
+                        ));
+                    };
+                    let location = collapse(&location);
+                    let found = resolver
+                        .resolve(base.as_deref(), Some(&location), Some(&ctx.target))
+                        .map_err(|e| {
+                            invalid(
+                                if kind == "redefine" {
+                                    "src-redefine.2"
+                                } else {
+                                    "src-override.2"
+                                },
+                                format!("'{location}' is not a schema document: {e}"),
+                            )
+                        })?;
+                    let mut own = Replacements::default();
+                    for c in content(&child).filter(|c| !is_xs(c, "annotation")) {
+                        let Some(n) = attr(&c, "name") else {
+                            return Err(invalid(
+                                "s4s-att-must-appear",
+                                format!("xs:{} in xs:{kind} needs @name", local_name(&c)),
+                            ));
+                        };
+                        let name: Name =
+                            (Arc::clone(&ctx.target), Arc::from(collapse(&n).as_str()));
+                        let key = (component_kind(&local_name(&c)), name.clone());
+                        // An enclosing xs:override replaces this one's
+                        // components; an enclosing xs:redefine redefines
+                        // them in turn (§4.2.4, §4.2.5).
+                        let r = match replace.get(&key) {
+                            Some(o @ Replacement::Override(..)) => o.clone(),
+                            outer if kind == "redefine" => Replacement::Redefine(
+                                c.clone(),
+                                ctx.clone(),
+                                outer.cloned().map(Box::new),
+                            ),
+                            Some(outer) => outer.clone(),
+                            None => Replacement::Override(c.clone()),
+                        };
+                        if own.insert(key, r).is_some() {
+                            return Err(invalid(
+                                "sch-props-correct.2",
+                                format!("xs:{kind} names {} twice", display(&name)),
+                            ));
+                        }
+                    }
+                    let Some(d) = found else {
+                        if own.is_empty() {
+                            continue;
+                        }
+                        return Err(unsupported(format!(
+                            "xs:{kind} of a schema document the resolver does not give is not supported yet"
+                        )));
+                    };
+                    // An enclosing replacement of what this one does not
+                    // name applies to the document too.
+                    let mut merged = own.clone();
+                    for (k, v) in replace {
+                        merged.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                    if merged.is_empty() {
                         self.collect(&d, resolver, Some(Arc::clone(&ctx.target)))?;
+                    } else {
+                        self.collect_as(&d, resolver, Some(Arc::clone(&ctx.target)), &merged)?;
+                    }
+                    for (key, r) in &own {
+                        if kind == "redefine"
+                            && !self.used_replacements.contains(&node_id(r.node()))
+                        {
+                            return Err(invalid(
+                                "src-redefine.5",
+                                format!(
+                                    "xs:redefine names {}, which the redefined document does not define",
+                                    display(&key.1)
+                                ),
+                            ));
+                        }
                     }
                 }
                 "import" => {
@@ -884,7 +1093,7 @@ impl Reader {
                         self.collect(&d, resolver, None)?;
                     }
                 }
-                "redefine" | "override" | "notation" | "defaultOpenContent" => {
+                "notation" | "defaultOpenContent" => {
                     return Err(unsupported(format!("xs:{kind} is not supported yet")));
                 }
                 other => {
@@ -900,6 +1109,7 @@ impl Reader {
 
     /// Second pass: builds every global component.
     fn build(mut self) -> R<Schema> {
+        self.check_redefinitions()?;
         // In document order, so that which error a schema with several
         // gets is always the same.
         let mut names: Vec<Name> = self.types.keys().cloned().collect();
@@ -1006,6 +1216,7 @@ impl Reader {
         }
         self.resolve_constraint_references()?;
         self.substitution_groups()?;
+        self.check_redefined_restrictions()?;
         // The constraints on model groups hold for named groups too, even
         // those no type uses.
         let mut groups: Vec<&Name> = self.built_groups.keys().collect();
@@ -1167,6 +1378,107 @@ impl Reader {
         Ok(())
     }
 
+    /// A redefined group without a reference to its original must
+    /// restrict it (`src-redefine.6.2.2`), and so must an attribute group
+    /// (`src-redefine.7.2.2`).
+    fn check_redefined_restrictions(&mut self) -> R<()> {
+        for (kind, name, original) in std::mem::take(&mut self.redefined_restrictions) {
+            if kind == "group" {
+                let new = self.named_group(&name)?;
+                let old = self.named_group(&original)?;
+                match super::content::restricts(&self.schema, &new, &old) {
+                    Restricts::Yes => {}
+                    Restricts::No(why) => {
+                        return Err(invalid(
+                            "src-redefine.6.2.2",
+                            format!(
+                                "the redefinition of {} does not restrict its original: {why}",
+                                display(&name)
+                            ),
+                        ));
+                    }
+                    Restricts::Unchecked => {
+                        return Err(unsupported(
+                            "checking that a redefined group restricts its original is not supported for this model yet",
+                        ));
+                    }
+                }
+            } else {
+                let new = self.named_attribute_group(&name)?;
+                let old = self.named_attribute_group(&original)?;
+                let fail = |why: String| {
+                    Err(invalid(
+                        "src-redefine.7.2.2",
+                        format!(
+                            "the redefinition of {} does not restrict its original: {why}",
+                            display(&name)
+                        ),
+                    ))
+                };
+                for u in &new.uses {
+                    let d = &self.schema.attributes[u.declaration.0];
+                    let base = old
+                        .uses
+                        .iter()
+                        .find(|b| self.schema.attributes[b.declaration.0].name == d.name);
+                    match base {
+                        Some(b) => {
+                            let bd = &self.schema.attributes[b.declaration.0];
+                            if b.required && !u.required {
+                                return fail(format!("{} must stay required", display(&d.name)));
+                            }
+                            if let Some(bv) = b.value.as_ref().filter(|v| v.fixed)
+                                && !u
+                                    .value
+                                    .as_ref()
+                                    .is_some_and(|v| v.fixed && same_values(&v.values, &bv.values))
+                            {
+                                return fail(format!(
+                                    "{} must keep its fixed value",
+                                    display(&d.name)
+                                ));
+                            }
+                            if !self.schema.derives(d.type_def, bd.type_def, false) {
+                                return fail(format!(
+                                    "the type of {} is not derived from its original type",
+                                    display(&d.name)
+                                ));
+                            }
+                        }
+                        None if old
+                            .wildcard
+                            .as_ref()
+                            .is_some_and(|w| self.schema.wildcard_allows(w, &d.name, false)) => {}
+                        None => {
+                            return fail(format!(
+                                "the original has no attribute {}",
+                                display(&d.name)
+                            ));
+                        }
+                    }
+                }
+                for b in old.uses.iter().filter(|b| b.required) {
+                    let bn = &self.schema.attributes[b.declaration.0].name;
+                    if !new
+                        .uses
+                        .iter()
+                        .any(|u| self.schema.attributes[u.declaration.0].name == *bn)
+                    {
+                        return fail(format!("the required attribute {} is missing", display(bn)));
+                    }
+                }
+                match (&new.wildcard, &old.wildcard) {
+                    (Some(_), None) => return fail("it adds an attribute wildcard".into()),
+                    (Some(n), Some(o)) if !n.subset_of(o) => {
+                        return fail("its attribute wildcard allows more".into());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Resolves a QName in a schema document: against the element's
     /// namespaces, then into the including document's namespace for a
     /// chameleon include. A name in another namespace than the document's
@@ -1190,7 +1502,117 @@ impl Reader {
                 format!("'{value}' is in a namespace this document does not import"),
             ));
         }
-        Ok(name)
+        Ok(self.redefined_name(node, name))
+    }
+
+    /// Inside a component of `xs:redefine`, the reference to the component
+    /// itself (a type's base, a group's or attribute group's reference to
+    /// itself) means the original definition (§4.2.4).
+    fn redefined_name(&self, node: &NodeHandle, name: Name) -> Name {
+        if self.redefined.is_empty() {
+            return name;
+        }
+        let mut cur = Some(node.clone());
+        while let Some(x) = cur {
+            if let Some((kind, original, renamed)) = self.redefined.get(&node_id(&x)) {
+                let itself = node_id(&x) == node_id(node);
+                let applies = match *kind {
+                    "type" => is_xs(node, "restriction") || is_xs(node, "extension"),
+                    "group" => !itself && is_xs(node, "group"),
+                    "attributeGroup" => !itself && is_xs(node, "attributeGroup"),
+                    _ => false,
+                };
+                if applies && name == *original {
+                    return renamed.clone();
+                }
+                return name;
+            }
+            cur = x.parent();
+        }
+        name
+    }
+
+    /// The constraints on the components of `xs:redefine` (§4.2.4): a type
+    /// is derived from its original, and a group or attribute group
+    /// refers to its original at most once.
+    fn check_redefinitions(&mut self) -> R<()> {
+        let mut restrictions = Vec::new();
+        for node in &self.redefining {
+            let Some((kind, name, renamed)) = self.redefined.get(&node_id(node)) else {
+                continue;
+            };
+            let mut self_refs = 0usize;
+            let mut base_ok = false;
+            let mut stack = vec![node.clone()];
+            while let Some(n) = stack.pop() {
+                let reference = match *kind {
+                    "type" if is_xs(&n, "restriction") || is_xs(&n, "extension") => {
+                        attr(&n, "base")
+                    }
+                    "group" if is_xs(&n, "group") && node_id(&n) != node_id(node) => {
+                        attr(&n, "ref")
+                    }
+                    "attributeGroup"
+                        if is_xs(&n, "attributeGroup") && node_id(&n) != node_id(node) =>
+                    {
+                        attr(&n, "ref")
+                    }
+                    _ => None,
+                };
+                if let Some(r) = reference
+                    && self.qname(&n, &r).is_ok_and(|q| q == *renamed)
+                {
+                    self_refs += 1;
+                    if *kind == "group" && occurs(&n)? != (1, Some(1)) {
+                        return Err(invalid(
+                            "src-redefine.6.1.2",
+                            format!(
+                                "the redefinition of {} refers to its original with occurrences other than 1",
+                                display(name)
+                            ),
+                        ));
+                    }
+                    // A type's base must be the original itself, on the
+                    // derivation directly in the type.
+                    base_ok |= n
+                        .parent()
+                        .and_then(|p| p.parent())
+                        .is_some_and(|g| node_id(&g) == node_id(node))
+                        || n.parent().is_some_and(|p| node_id(&p) == node_id(node));
+                }
+                stack.extend(content(&n));
+            }
+            match *kind {
+                "type" if !base_ok => {
+                    return Err(invalid(
+                        "src-redefine.5",
+                        format!(
+                            "the redefinition of {} must be derived from its original",
+                            display(name)
+                        ),
+                    ));
+                }
+                "group" | "attributeGroup" if self_refs == 0 => {
+                    restrictions.push((*kind, name.clone(), renamed.clone()));
+                }
+                "group" | "attributeGroup" if self_refs > 1 => {
+                    return Err(invalid(
+                        if *kind == "group" {
+                            "src-redefine.6.1.1"
+                        } else {
+                            "src-redefine.7.1.1"
+                        },
+                        format!(
+                            "the redefinition of {} refers to its original more than once",
+                            display(name)
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        self.redefined_restrictions = restrictions;
+        Ok(())
     }
 
     /// A reference to a component that does not exist: `src-resolve`, or

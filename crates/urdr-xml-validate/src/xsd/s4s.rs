@@ -394,6 +394,40 @@ fn model(node: &NodeHandle, scope: Scope) -> Option<(Vec<&'static str>, Vec<Slot
             attributes = vec!["id", "namespace", "schemaLocation"];
             slots = vec![ANNOTATION];
         }
+        "redefine" => {
+            attributes = vec!["id", "schemaLocation"];
+            slots = vec![Slot(
+                &[
+                    "annotation",
+                    "simpleType",
+                    "complexType",
+                    "group",
+                    "attributeGroup",
+                ],
+                0,
+                None,
+            )];
+        }
+        "override" => {
+            attributes = vec!["id", "schemaLocation"];
+            slots = vec![
+                ANNOTATION,
+                Slot(
+                    &[
+                        "simpleType",
+                        "complexType",
+                        "group",
+                        "attributeGroup",
+                        "element",
+                        "attribute",
+                        "notation",
+                        "annotation",
+                    ],
+                    0,
+                    None,
+                ),
+            ];
+        }
         "annotation" => {
             attributes = vec!["id"];
             slots = vec![Slot(&["appinfo", "documentation"], 0, None)];
@@ -496,7 +530,7 @@ fn element(node: &NodeHandle, scope: Scope, ids: &mut HashSet<String>) -> R<()> 
             format!("{what} is not allowed here in xs:{name}"),
         ));
     }
-    let child_scope = if name == "schema" {
+    let child_scope = if matches!(name.as_str(), "schema" | "redefine" | "override") {
         Scope::Global
     } else {
         Scope::Local
