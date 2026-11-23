@@ -110,3 +110,31 @@ fn general_comparisons_follow_the_xpath1_rules() {
     assert_eq!(compat("<a>x</a> = 'x'"), "true");
     assert_eq!(compat("(1, 2) = 2"), "true");
 }
+
+#[test]
+fn the_pragma_sets_the_mode_for_its_expression() {
+    // On inside the pragma only.
+    assert_eq!(
+        normal("(# urdr:xpath1-compatibility yes #) { () + 1 }, string-length(('ab'))"),
+        "NaN 2"
+    );
+    assert_eq!(
+        normal("(# urdr:xpath1-compatibility yes #) { string-length(('ab', 'cde')) }"),
+        "2"
+    );
+    // Off inside it, whatever the host set.
+    assert_eq!(
+        compat("(# urdr:xpath1-compatibility no #) { string-length(('ab', 'cde')) }"),
+        "XPTY0004"
+    );
+    // A function called inside keeps the mode around its body.
+    assert_eq!(
+        normal(
+            "declare function local:f($s) { string-length($s) };
+             (# urdr:xpath1-compatibility yes #) { local:f(('ab', 'cde')) }"
+        ),
+        "XPTY0004"
+    );
+    // Another pragma leaves the body as written.
+    assert_eq!(normal("(# urdr:other #) { () + 1 }"), "");
+}

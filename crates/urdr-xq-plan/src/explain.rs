@@ -293,6 +293,10 @@ fn label(kind: &OpKind) -> String {
         OpKind::If { .. } => "If".into(),
         OpKind::Program { functions, .. } => format!("Program ({} functions)", functions.len()),
         OpKind::Scope { .. } => "Scope".into(),
+        OpKind::Compat { xpath1, .. } => format!(
+            "XPath 1.0 compatibility {}",
+            if *xpath1 { "on" } else { "off" }
+        ),
         OpKind::UserCall { function, args } => format!("UserCall #{function}/{}", args.len()),
         OpKind::FunctionRef(crate::FunctionRef::User(i)) => format!("FunctionRef #{i}"),
         OpKind::FunctionRef(

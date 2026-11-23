@@ -154,6 +154,14 @@ Value comparisons, `to`, and user-declared functions are not affected.
 Index rewrites of general comparisons assume the 3.1 rules, so a host
 should not combine the mode with database indexes.
 
+The pragma `urdr:xpath1-compatibility` turns the mode on (`yes`) or off
+(`no`) for one expression, whatever the host set:
+`(# urdr:xpath1-compatibility yes #) { substring(current-date(), 1, 2) }`.
+A function called inside it keeps the mode of the code around its own
+body. XSLT uses it for an element whose `[xsl:]version` differs from the
+stylesheet's (XSLT 3.0, section 3.9). Other pragmas are not recognized,
+and their extension expression runs its body as written.
+
 ## The static typing feature
 
 `urdr_xq_plan::check_static_types(&plan)` applies the optional static

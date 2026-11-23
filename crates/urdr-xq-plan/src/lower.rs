@@ -1384,9 +1384,24 @@ impl<'m> Lower<'m> {
             ExprKind::Ordered(body) | ExprKind::Unordered(body) => {
                 return self.optional(body.as_deref(), e.span);
             }
-            ExprKind::Extension { body, .. } => {
-                // No pragma is recognized, so the body runs as written.
-                return self.optional(body.as_deref(), e.span);
+            ExprKind::Extension { pragmas, body } => {
+                // `urdr:xpath1-compatibility` is the one pragma
+                // recognized; others leave the body as written.
+                let body = self.optional(body.as_deref(), e.span)?;
+                let compat = pragmas.iter().rev().find(|p| {
+                    p.name.uri.as_deref() == Some(urdr_xq_functions::URDR_NAMESPACE)
+                        && p.name.local == "xpath1-compatibility"
+                });
+                return Ok(match compat {
+                    Some(p) => Op::new(
+                        OpKind::Compat {
+                            xpath1: p.contents.trim() != "no",
+                            body: Box::new(body),
+                        },
+                        e.span,
+                    ),
+                    None => body,
+                });
             }
             ExprKind::Validate { mode, body } => OpKind::Validate {
                 input: self.boxed(body)?,

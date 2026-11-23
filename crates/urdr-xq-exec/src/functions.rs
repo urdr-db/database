@@ -413,6 +413,7 @@ fn invoke_body(
         focus: None,
         env,
         scope: None,
+        xpath1: None,
     };
     let out = values(body, &inner)?;
     convert(out, ret, "the function result", span)
@@ -778,7 +779,7 @@ pub(crate) fn builtin(
     if cx.q.ctx.version < urdr_xq_syntax::Version::V3_1 {
         older_signature(f, &args, cx.q.ctx.version, span)?;
     }
-    let args = if cx.q.ctx.xpath1_compatibility {
+    let args = if cx.xpath1() {
         crate::compat::arguments(f, args, span)?
     } else {
         args

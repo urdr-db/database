@@ -447,11 +447,19 @@ pub(crate) struct Cx<'a> {
     /// The static context of the library module whose code runs, inside
     /// an [`OpKind::Scope`]; `None` in the main module's.
     pub(crate) scope: Option<Arc<StaticScope>>,
+    /// XPath 1.0 compatibility mode inside an [`OpKind::Compat`]; `None`
+    /// follows [`DynamicContext::xpath1_compatibility`].
+    pub(crate) xpath1: Option<bool>,
 }
 
 impl<'a> Cx<'a> {
     fn ctx(&self) -> &'a DynamicContext {
         self.q.ctx
+    }
+
+    /// Whether XPath 1.0 compatibility mode is on where the code runs.
+    pub(crate) fn xpath1(&self) -> bool {
+        self.xpath1.unwrap_or(self.q.ctx.xpath1_compatibility)
     }
 
     /// The static context of the module whose code runs.
@@ -479,6 +487,7 @@ impl<'a> Cx<'a> {
             focus: Some(focus),
             env: self.env.clone(),
             scope: self.scope.clone(),
+            xpath1: self.xpath1,
         }
     }
 
@@ -488,6 +497,7 @@ impl<'a> Cx<'a> {
             focus: self.focus.clone(),
             env,
             scope: self.scope.clone(),
+            xpath1: self.xpath1,
         }
     }
 
@@ -504,6 +514,7 @@ impl<'a> Cx<'a> {
                 .map(|i| Focus::sized(i, 1, 1)),
             env: Env::default(),
             scope: None,
+            xpath1: None,
         }
     }
 }
@@ -544,6 +555,7 @@ pub(crate) fn run_updating<'a>(
         focus: None,
         env: Env::default(),
         scope: None,
+        xpath1: None,
     };
     if let Err(e) = set_context_item(parts.context_item, &cx, parts.body.span) {
         return fail(e);
@@ -585,6 +597,7 @@ pub(crate) fn start_program<'a>(
         focus: None,
         env: Env::default(),
         scope: None,
+        xpath1: None,
     };
     set_context_item(parts.context_item, &inner, span)?;
     Ok(inner.initial())
@@ -607,6 +620,7 @@ pub(crate) fn in_program<'a>(p: usize, cx: &Cx<'a>, span: Span) -> R<Cx<'a>> {
         focus: None,
         env: Env::default(),
         scope: None,
+        xpath1: None,
     })
 }
 
@@ -768,6 +782,13 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             body,
             Cx {
                 scope: Some(Arc::clone(scope)),
+                ..cx
+            },
+        ),
+        OpKind::Compat { xpath1, body } => eval(
+            body,
+            Cx {
+                xpath1: Some(*xpath1),
                 ..cx
             },
         ),
@@ -1020,9 +1041,7 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             Err(e) => fail(e),
         },
         OpKind::Unary { negate, operand } => match unary_operand(operand, &cx) {
-            Ok(None) if cx.ctx().xpath1_compatibility => {
-                one(Item::Atomic(AtomicValue::double(f64::NAN)))
-            }
+            Ok(None) if cx.xpath1() => one(Item::Atomic(AtomicValue::double(f64::NAN))),
             Ok(None) => empty(),
             Ok(Some(v)) => match ops::unary(*negate, &v) {
                 Ok(v) => one(Item::Atomic(v)),
@@ -1729,12 +1748,11 @@ fn compare(a: &AtomicValue, b: &AtomicValue, c: Comparison, cx: &Cx<'_>, span: S
 
 fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span) -> R<bool> {
     let ctx = cx.ctx();
-    if !ctx.xpath1_compatibility
-        && let Some(r) = range_comparison(c, lhs, rhs, cx)
-    {
+    let xpath1 = cx.xpath1();
+    if !xpath1 && let Some(r) = range_comparison(c, lhs, rhs, cx) {
         return r;
     }
-    if ctx.xpath1_compatibility {
+    if xpath1 {
         let (left, right) = (values(lhs, cx)?, values(rhs, cx)?);
         return crate::compat::general_comparison(c, left, right, span, |a, b| {
             compare(a, b, c, cx, span)
@@ -1842,7 +1860,7 @@ fn arithmetic(
     cx: &Cx<'_>,
     span: Span,
 ) -> R<Option<AtomicValue>> {
-    let (a, b) = if cx.ctx().xpath1_compatibility {
+    let (a, b) = if cx.xpath1() {
         let nan = || Ok(Some(AtomicValue::double(f64::NAN)));
         let Some(a) = crate::compat::arithmetic_operand(eval(lhs, cx.clone()), lhs.span)? else {
             return nan();
@@ -1869,7 +1887,7 @@ fn arithmetic(
 /// 1.0 compatibility mode, the first value, converted to a number.
 fn unary_operand(operand: &Op, cx: &Cx<'_>) -> R<Option<AtomicValue>> {
     let items = eval(operand, cx.clone());
-    if cx.ctx().xpath1_compatibility {
+    if cx.xpath1() {
         crate::compat::arithmetic_operand(items, operand.span)
     } else {
         single_atom(items, operand.span)
