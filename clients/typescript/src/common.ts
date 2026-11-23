@@ -51,6 +51,7 @@ export {
   Transaction,
   type Transport,
   type UserInfo,
+  type SchemaLanguage,
   type ValidationIssue,
   type ValidationReport,
   type VariableItem,

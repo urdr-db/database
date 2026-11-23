@@ -274,8 +274,9 @@ button:disabled {
   user-select: none;
 }
 
-.hero > .marble,
-.hero > .marble > * {
+/* Studio's marbled ink (components/Ink.tsx) fills its positioned parent. */
+.ink,
+.ink > * {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -283,7 +284,7 @@ button:disabled {
   display: block;
 }
 
-.hero > .marble > canvas {
+.ink > canvas {
   transition: opacity 0.4s ease;
 }
 

@@ -1812,6 +1812,10 @@ async fn validate_checks_a_text_against_its_schema() {
     assert_eq!(r.schemas, ["/archive/letters/letters.xsd"]);
     assert_eq!(r.issues.len(), 1, "{r:?}");
     assert_eq!(r.issues[0].path, "/letter[1]/@n");
+    // Protocol 1.7: the language of each issue and of the check.
+    assert_eq!(r.issues[0].language(), v1::SchemaLanguage::Xsd);
+    assert_eq!(r.issues[0].severity(), v1::ValidationSeverity::Error);
+    assert_eq!(r.languages, [v1::SchemaLanguage::Xsd as i32]);
     assert!(matches!(
         c.recv().await.unwrap().message,
         Message::ResourceDone(_)
@@ -2310,7 +2314,7 @@ async fn welcome_offers_protocol_1_6_and_update_queries() {
     let Message::Welcome(w) = c.recv().await.unwrap().message else {
         panic!("expected Welcome");
     };
-    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 6 }));
+    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 7 }));
     assert!(
         w.languages.iter().any(|l| l == "XQUF30"),
         "{:?}",

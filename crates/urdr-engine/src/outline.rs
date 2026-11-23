@@ -17,7 +17,7 @@ use urdr_xml_validate::{rng, xsd};
 use crate::available::join;
 use crate::error::{EngineError, ErrorCode};
 use crate::resources::Resources;
-use crate::schemas::{Sources, Web, resolve};
+use crate::schemas::{Sources, UriSources, Web, resolve};
 use crate::validation::hints;
 
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
@@ -119,47 +119,6 @@ fn pseudo_attributes(data: &str) -> (Option<String>, Option<String>) {
     (href, typens)
 }
 
-/// RELAX NG's `include` and `externalRef` through [`Sources`]. Stored
-/// schemas are read with the base URI `urdr:/database/…`, which RELAX NG
-/// can resolve references against.
-struct RngSources<'a, 'b>(&'b Sources<'a>);
-
-/// The scheme stored RELAX NG schemas are read under.
-const STORED: &str = "urdr:";
-
-impl RngSources<'_, '_> {
-    /// The schema document at `location` (a path in the server or an
-    /// `https:` address), read as RELAX NG wants it.
-    fn root(&self, location: &str, base: &str) -> Result<Option<NodeHandle>, EngineError> {
-        match resolve(location, base) {
-            Ok(path) => self.stored(&path),
-            Err(uri) => self.0.web(&uri).map(Some),
-        }
-    }
-
-    fn stored(&self, path: &str) -> Result<Option<NodeHandle>, EngineError> {
-        match self.0.stored_as(path, &format!("{STORED}{path}")) {
-            Ok(doc) => Ok(Some(doc)),
-            Err(e) if e.code == ErrorCode::RES0001 => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
-}
-
-impl rng::Resolver for RngSources<'_, '_> {
-    fn resolve(&self, uri: &str) -> Result<Option<NodeHandle>, String> {
-        let found = match uri.strip_prefix(STORED) {
-            Some(path) => self.stored(path),
-            None => self.0.web(uri).map(Some),
-        };
-        found.map_err(|e| {
-            let message = e.message.clone();
-            self.0.failure.borrow_mut().get_or_insert(e);
-            message
-        })
-    }
-}
-
 /// Describes the schema of `data`, the document at `path` of `database`
 /// as it would be stored: `schema` (a path in the server, relative to the
 /// document, or an `https:` address) or, without one, the schema its
@@ -230,7 +189,7 @@ pub(crate) fn describe(
         ));
     }
     let sources = Sources::new(resources, web, user);
-    let rng_sources = RngSources(&sources);
+    let rng_sources = UriSources(&sources);
     let mut roots = Vec::new();
     if lang == Language::RelaxNg {
         let location = &named[0].1;
