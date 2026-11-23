@@ -53,6 +53,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`schema-languages`](schema-languages.md) | 2026-11-21 | The schema track covers XSD 1.1, RELAX NG, Schematron and DTD validation, behind one validation entry point |
 | [`schema-sources`](schema-sources.md) | 2026-11-21 | Schemas are stored in a database or fetched over HTTPS from sites an admin lists, and cached there |
 | [`schema-types-in-memory`](schema-types-in-memory.md) | 2026-11-21 | Schema type annotations exist only in memory; stored documents stay untyped and the on-disk format does not change |
+| [`schematron-variables`](schematron-variables.md) | 2026-11-23 | Schematron variables of the schema, phase and patterns are global, as in SchXslt |
 | [`schematron-xslt-parts`](schematron-xslt-parts.md) | 2026-11-21 | Schematron runs on the XPath evaluator; its XSLT-only parts come with the XSLT track |
 | [`server-log`](server-log.md) | 2026-11-21 | The server keeps its newest 10,000 logins and requests in memory, and in a file if asked; administrators read them with `ReadServerLog` |
 | [`server-metrics`](server-metrics.md) | 2026-11-22 | The server counts requests, connections and database sizes; Prometheus reads them from an opt-in plain-HTTP listener |

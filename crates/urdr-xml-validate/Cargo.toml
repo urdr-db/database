@@ -21,3 +21,5 @@ urdr-xml-parse = { path = "../urdr-xml-parse" }
 # The W3C suite harness runs assertions with the query engine's XPath
 # (SA-09). Test-only: the library never depends on layer 5.
 urdr-xq-exec = { path = "../urdr-xq-exec" }
+# The Schematron harness writes the suite's documents out to read each alone.
+urdr-xml-serialize = { path = "../urdr-xml-serialize" }

@@ -2,7 +2,9 @@
 # Downloads the W3C QT3 test suite at the pinned commit into testdata/qt3/,
 # the XML conformance suite into testdata/xmlconf/ (fetch-xmlconf.sh),
 # the XSD test suite into testdata/xsdtests/ (fetch-xsdtests.sh), the
-# RELAX NG test suites into testdata/rngtests/ (fetch-rngtests.sh), TEI's
+# RELAX NG test suites into testdata/rngtests/ (fetch-rngtests.sh), the
+# Schematron conformance suite into testdata/schematron/
+# (fetch-schematron-tests.sh), TEI's
 # tei_all schemas into testdata/tei/ (fetch-tei.sh), the
 # XSLT 3.0 test suite into testdata/xslt30/ (fetch-xslt30.sh) and the
 # XQuery Update Test Suite into testdata/xquts/ (fetch-xquts.sh).
@@ -18,6 +20,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 bash "$root/scripts/fetch-xmlconf.sh"
 bash "$root/scripts/fetch-xsdtests.sh"
 bash "$root/scripts/fetch-rngtests.sh"
+bash "$root/scripts/fetch-schematron-tests.sh"
 # TEI's schemas come from tei-c.org, outside GitHub: if the site is down,
 # CI goes on and the TEI test skips (docs/testing/tei.md).
 bash "$root/scripts/fetch-tei.sh" || echo "WARNING: TEI schemas not fetched; the TEI test will skip" >&2

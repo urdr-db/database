@@ -446,3 +446,59 @@ read exactly as their XML form (`docs/testing/rngtests.md`). TEI P5's
 `testdata/fixtures/Sermo_de_die_iudicii.xml` in about 6 ms the first time
 and under 1 ms after (release build); `tei_all.rnc` gives the same
 results (`docs/testing/tei.md`).
+
+## Schematron (SA-12)
+
+Schematron checks what grammars cannot: rules written in XPath, such as
+"every `@target` points at an existing `@xml:id`". A schema holds
+*patterns*; a pattern holds *rules*; a rule names the nodes it applies to
+(its `context`, such as `tei:ref`) and holds *checks*. An `assert`
+complains when its test is false, a `report` speaks up when its test is
+true. Within a pattern a node is checked by the first rule whose context
+matches it. *Phases* choose which patterns run. TEI's schemas carry
+Schematron rules inside the RELAX NG grammar.
+
+`schematron::load` reads an ISO Schematron schema (2020 edition) from its
+`sch:schema` element; `schematron::load_embedded` collects the rules
+embedded in a RELAX NG grammar, as in `tei_all.rng`. Both take an
+`xpath::XPathCompiler`, which the query engine implements (SA-09), and an
+`rng::Resolver` for the files `sch:include` and `sch:extends` name. The
+reader handles:
+
+- patterns, rules, `assert` and `report` with `id`, `role`, `flag`, `see`,
+  `subject` and `xml:lang`; `value-of` and `name` in messages (`name`
+  gives the context node's name, or with `path` the value of that
+  expression);
+- `let` at every level, with `value` or with element content (the
+  variable is then the content). Variables of the schema, of the phase
+  that runs and of the patterns are global; a rule's are local to the
+  rule. Two global variables may not share a name, except that a phase's
+  variable replaces one of the schema's (decision `schematron-variables`,
+  following SchXslt);
+- phases (`#ALL`, `#DEFAULT` and `defaultPhase`), abstract patterns
+  (`is-a` with `param`), abstract rules (`extends rule`, only within the
+  same pattern), `include` and `extends href` (recursively, relative to
+  the including file), diagnostics and properties;
+- a pattern's `documents` expression: the pattern runs on the documents it
+  names, found through the resolver given to `schematron::validate_with`;
+- every query binding: `xpath` and `xpath2` run as XPath 2.0, `xpath3` as
+  XPath 3.0, `xpath31` and the XSLT bindings (`xslt`, `xslt2`, `xslt3`) as
+  XPath 3.1, whose function library took in the XSLT functions schemas
+  use, such as `generate-id`. In the XSLT bindings `current()` is the node
+  the rule is checking. The other parts that need XSLT itself (`xsl:key`, `xsl:function`,
+  `xsl:copy-of` in a property) fail with an error naming the element,
+  until the XSLT track provides them (decision `schematron-xslt-parts`).
+
+A static error in an expression (an unknown variable or function, a syntax
+error) makes the schema incorrect, with the element's path.
+`schematron::validate` runs a phase (`Options::phase`) and returns a
+`Report`: the active patterns, the rules that fired and the messages, in
+document order. `Report::is_valid` is false when any failed assert or
+successful report remains, ignoring those whose `role` is `warning`,
+`warn`, `info` or `information`. `Report::to_svrl` writes the report as
+SVRL, with locations such as `/Q{}book[1]/Q{}chapter[2]/@Q{}n`. A dynamic
+error in an expression stops the run with the expression and the node.
+
+With the query engine's XPath, 45 of the 50 cases of the Schematron
+conformance suite pass (`docs/testing/schematron.md`), and TEI's own rules
+from `tei_all.rng` run on the TEI fixture in about 50 ms (debug build).
