@@ -409,6 +409,66 @@ fn urdr_toml_sets_the_limits() {
     assert!(err.contains("urdr:LIMT0002"), "{err}");
 }
 
+/// `urdr.toml` sets the largest document, the idle time of a transaction
+/// and how many requests the server log keeps.
+#[test]
+fn urdr_toml_sets_the_server_settings() {
+    let (_dir, data) = init();
+    std::fs::write(
+        data.join("urdr.toml"),
+        "[limits]\ndocument_size = \"1KiB\"\ntransaction_idle_time = 1\n\n\
+         [indexes]\nbuild_threads = 1\n\n[log]\nkeep = 2\n",
+    )
+    .unwrap();
+    let live = serve(&data);
+    let o = shell(
+        &data,
+        live.port,
+        &[
+            "-c",
+            r"\create-database d",
+            "-c",
+            r"\create-collection d c",
+            "-c",
+            &format!(r"\store d c/haller.xml {FIXTURE}"),
+        ],
+        None,
+    );
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("urdr:DOC0001") && err.contains("1024 bytes"),
+        "{err}"
+    );
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut client = rt
+        .block_on(urdr_client::Client::connect(&urdr_client::ConnectOptions {
+            ca_pem: Some(std::fs::read(data.join("tls").join("server.crt")).unwrap()),
+            ..urdr_client::ConnectOptions::new(
+                &format!("localhost:{}", live.port),
+                "admin",
+                PASSWORD,
+            )
+        }))
+        .unwrap();
+    // A small document still fits.
+    rt.block_on(client.store_document("d", "c/a.xml", urdr_client::v1::StoreMode::Upsert, b"<a/>"))
+        .unwrap();
+    // A transaction left unused for over a second is rolled back.
+    let mut tx = rt.block_on(client.begin("d")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let e = rt
+        .block_on(tx.store_document("c/b.xml", urdr_client::v1::StoreMode::Upsert, b"<b/>"))
+        .unwrap_err();
+    assert!(e.to_string().contains("idle"), "{e}");
+    drop(tx);
+    // The log keeps the newest two requests.
+    let (entries, last_id) = rt.block_on(client.read_server_log(0, 0)).unwrap();
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert!(last_id > 2, "{last_id}");
+}
+
 #[test]
 fn transactions_in_the_shell() {
     let (dir, data) = init();
