@@ -94,7 +94,8 @@ What happens when things go wrong:
   timeout ends a forgotten one.
 - **Limits over HTTP.** A user may hold at most **16** open transactions
   at once; one more answers `429` with `urdr:HTTP0010`. Binary files
-  cannot be stored inside a transaction yet (`501`).
+  (images, PDFs) are steps of a transaction too, as in the shell and
+  the clients.
 
 ## Saving only if unchanged
 
