@@ -117,3 +117,15 @@ test("downloads several JSON items as one JSON array", async ({ page }) => {
   const text = readFileSync((await download.path())!, "utf8");
   expect(JSON.parse(text)).toEqual([1, "two", { three: 3 }]);
 });
+
+test("fits the window, with editors open, so the page never scrolls", async ({ page }) => {
+  await login(page);
+  await type(page, "1 + 1");
+  await page.getByRole("button", { name: "New stylesheet tab" }).click();
+  // Each editor puts a box for its tooltips on <body>; it must take no room.
+  const overflow = () =>
+    page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight);
+  expect(await overflow()).toBeLessThanOrEqual(0);
+  await queryTabs(page).first().click();
+  expect(await overflow()).toBeLessThanOrEqual(0);
+});
