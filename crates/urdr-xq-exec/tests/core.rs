@@ -883,6 +883,12 @@ fn xs_error_has_no_values() {
     // Errors in evaluating the operand of `castable as` are raised.
     assert_eq!(error("error() castable as xs:integer"), "err:FOER0000");
     assert_eq!(eval("(1 to 3) castable as xs:integer"), "false");
+    // So are errors in atomizing it: a map or function item has no
+    // typed value.
+    assert_eq!(error("map {} castable as xs:integer"), "err:FOTY0013");
+    assert_eq!(error("true#0 castable as xs:boolean?"), "err:FOTY0013");
+    assert_eq!(error("number(true#0)"), "err:FOTY0013");
+    assert_eq!(eval("number('x') != number('x')"), "true");
 }
 
 #[test]
