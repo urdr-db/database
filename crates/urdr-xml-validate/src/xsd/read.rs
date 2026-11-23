@@ -1336,19 +1336,29 @@ impl Reader {
         self.check_notation_types()?;
         self.check_redefined_restrictions()?;
         // The constraints on model groups hold for named groups too, even
-        // those no type uses.
+        // those no type uses. The verdict depends only on the model's
+        // tree, and large schemas repeat models (each type that refers to
+        // a TEI group has a copy of it), so each distinct model is checked
+        // once.
         let mut groups: Vec<&Name> = self.built_groups.keys().collect();
         groups.sort();
+        let mut checked: HashSet<&Particle> = HashSet::new();
         for name in groups {
-            super::content::check_model(&self.schema, &self.built_groups[name])?;
+            let particle = &self.built_groups[name];
+            if !checked.contains(particle) {
+                super::content::check_model(&self.schema, particle)?;
+                checked.insert(particle);
+            }
         }
         for t in &self.schema.types {
             if let TypeKind::Complex(ComplexType {
                 content: Content::Elements { particle, .. },
                 ..
             }) = &t.kind
+                && !checked.contains(particle)
             {
                 super::content::check_model(&self.schema, particle)?;
+                checked.insert(particle);
             }
         }
         for id in 0..self.schema.types.len() {

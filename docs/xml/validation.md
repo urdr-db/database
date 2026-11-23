@@ -172,8 +172,13 @@ conditional inclusion attributes), and children in the order it gives;
 `xs:appinfo` and `xs:documentation` may hold anything. Each complex type's
 content model, and each named model group's, is checked for Element Declarations Consistent (one name,
 one type) and Unique Particle Attribution (no child can match two
-particles), the latter by exploring the model's automaton; models of more
-than 5,000 states are not checked for it yet. A QName in a namespace
+particles), the latter by exploring the sets of states the model's
+automaton can be in, each read once, so the check takes time in
+proportion to the sets and their moves; models of more than 5,000 states
+are not checked for it yet. A content model that appears in many places
+(every type that refers to one named group has a copy) is checked once:
+`tei_all.xsd`, with 885 models of which 573 differ, compiles in about
+0.4 s. A QName in a namespace
 other than the document's target, XSD or XSI namespace needs an
 `xs:import` of that namespace in the same document (`src-resolve.4.2`).
 Global components are built in document order, so a schema with several

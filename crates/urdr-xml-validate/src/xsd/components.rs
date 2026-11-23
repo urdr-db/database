@@ -243,7 +243,11 @@ impl Particle {
 }
 
 /// A term with its occurrence range.
-#[derive(Debug, Clone)]
+///
+/// Two particles are equal when their trees are: the constraints on
+/// content models depend only on that, so a schema that uses one model
+/// in many places checks it once.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Particle {
     /// `minOccurs`.
     pub min: u32,
@@ -254,7 +258,7 @@ pub struct Particle {
 }
 
 /// What a particle holds.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Term {
     /// An element.
     Element(ElementId),

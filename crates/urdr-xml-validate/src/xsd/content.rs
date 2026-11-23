@@ -377,13 +377,152 @@ const MAX_SUBSETS: usize = 10_000;
 const MAX_CHECKED_STATES: usize = 5_000;
 
 impl Nfa {
+    /// Names that stand for every name a wildcard of the model may match:
+    /// one per namespace that the model names, and one in no namespace it
+    /// names. Their local name is not an XML name, so no element particle
+    /// matches them.
+    fn wildcard_names(&self, schema: &Schema) -> Vec<Name> {
+        let fresh: Arc<str> = Arc::from("\u{1}");
+        let mut namespaces: BTreeSet<Arc<str>> =
+            self.siblings.iter().map(|n| n.0.clone()).collect();
+        namespaces.insert(Arc::from("\u{1}"));
+        namespaces.insert(Arc::from(""));
+        for ms in &self.moves {
+            for (m, _, _) in ms {
+                if let Matched::Any(w) = m
+                    && let Namespaces::Only(l) | Namespaces::Not(l) =
+                        &schema.wildcard(*w).namespaces
+                {
+                    namespaces.extend(l.iter().cloned());
+                }
+            }
+        }
+        namespaces
+            .into_iter()
+            .map(|ns| (ns, fresh.clone()))
+            .collect()
+    }
+
+    /// The states reachable from `states` without reading, in order.
+    fn closed_set(&self, states: Vec<usize>) -> Vec<usize> {
+        self.closure(states)
+            .iter()
+            .enumerate()
+            .filter(|(_, on)| **on)
+            .map(|(s, _)| s)
+            .collect()
+    }
+
+    /// Unique Particle Attribution (cos-nonambig): wherever matching can
+    /// be, no child element may match two different particles. Explores
+    /// the sets of states matching can be in (the subset construction of
+    /// a deterministic automaton); `Err` with the name two particles
+    /// compete for. A model with more states than [`MAX_CHECKED_STATES`]
+    /// or more state sets than [`MAX_SUBSETS`] is not checked yet
+    /// (counters will make it cheap).
+    ///
+    /// Each set is read once: every move of its states is filed under the
+    /// names it reads (each member of an element particle's substitution
+    /// group), so a set costs time in proportion to its moves and their
+    /// groups, not to its names times its moves. An element particle that
+    /// reads a name takes precedence over a wildcard, so wildcards only
+    /// count for the names in [`Nfa::wildcard_names`].
+    fn ambiguous_name(&self, schema: &Schema) -> Option<Name> {
+        if self.empty.len() > MAX_CHECKED_STATES {
+            return None;
+        }
+        let others = self.wildcard_names(schema);
+        let start = self.closed_set(vec![self.start]);
+        let mut seen: HashSet<Vec<usize>> = HashSet::from([start.clone()]);
+        let mut queue = vec![start];
+        // The sets of states moves have led to, before their closure.
+        let mut reached: HashSet<Vec<usize>> = HashSet::new();
+        // The closure of each state a move leads to.
+        let mut closures: HashMap<usize, Vec<usize>> = HashMap::new();
+        while let Some(states) = queue.pop() {
+            // For each name: the particles that read it and where they go.
+            let mut by_name: BTreeMap<&Name, Vec<(usize, usize)>> = BTreeMap::new();
+            let mut wildcards: Vec<(WildcardId, usize, usize)> = Vec::new();
+            for &s in &states {
+                for &(m, particle, target) in &self.moves[s] {
+                    match m {
+                        Matched::Element(id) => match schema.groups.get(&id) {
+                            Some(members) => {
+                                for name in members.keys() {
+                                    by_name.entry(name).or_default().push((particle, target));
+                                }
+                            }
+                            None => by_name
+                                .entry(&schema.element_decl(id).name)
+                                .or_default()
+                                .push((particle, target)),
+                        },
+                        Matched::Any(w) => wildcards.push((w, particle, target)),
+                    }
+                }
+            }
+            if !wildcards.is_empty() {
+                for name in &others {
+                    if by_name.contains_key(name) {
+                        continue;
+                    }
+                    let moves: Vec<(usize, usize)> = wildcards
+                        .iter()
+                        .filter(|(w, _, _)| wildcard_allows(schema, *w, &self.siblings, name))
+                        .map(|&(_, particle, target)| (particle, target))
+                        .collect();
+                    if !moves.is_empty() {
+                        by_name.insert(name, moves);
+                    }
+                }
+            }
+            for (name, moves) in &by_name {
+                if moves.iter().any(|m| m.0 != moves[0].0) {
+                    return Some((*name).clone());
+                }
+            }
+            for (_, moves) in by_name {
+                if seen.len() >= MAX_SUBSETS {
+                    return None;
+                }
+                let mut targets: Vec<usize> = moves.into_iter().map(|m| m.1).collect();
+                targets.sort_unstable();
+                targets.dedup();
+                // Most names of a set lead to states met before, whose
+                // closure is known to have been seen.
+                if !reached.insert(targets.clone()) {
+                    continue;
+                }
+                let next = match targets[..] {
+                    [one] => closures
+                        .entry(one)
+                        .or_insert_with(|| self.closed_set(vec![one]))
+                        .clone(),
+                    _ => self.closed_set(targets),
+                };
+                if seen.insert(next.clone()) {
+                    queue.push(next);
+                }
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+impl Nfa {
+    /// The Unique Particle Attribution check as first written, kept as a
+    /// reference for [`Nfa::ambiguous_name`]: it asks, for each name, every
+    /// state of a set for its moves, so it takes time in proportion to the
+    /// names times the moves of each set. The tests compare the two.
+    ///
     /// Unique Particle Attribution (cos-nonambig): wherever matching can
     /// be, no child element may match two different particles. Explores
     /// the sets of states matching can be in; `Err` with the name two
     /// particles compete for. A model with more states than
     /// [`MAX_CHECKED_STATES`] or more state sets than [`MAX_SUBSETS`] is
     /// not checked yet (counters will make it cheap).
-    fn ambiguous_name(&self, schema: &Schema) -> Option<Name> {
+    fn ambiguous_name_reference(&self, schema: &Schema) -> Option<Name> {
         if self.empty.len() > MAX_CHECKED_STATES {
             return None;
         }
@@ -558,7 +697,12 @@ pub(super) fn check_model(schema: &Schema, p: &Particle) -> Result<(), SchemaErr
                 })
             }
         }
-        _ => Nfa::build(schema, p).and_then(|nfa| nfa.ambiguous_name(schema)),
+        _ => Nfa::build(schema, p).and_then(|nfa| {
+            let found = nfa.ambiguous_name(schema);
+            #[cfg(test)]
+            tests::compare(nfa.ambiguous_name_reference(schema), &found);
+            found
+        }),
     };
     match ambiguous {
         Some(n) => Err(invalid(
@@ -568,6 +712,9 @@ pub(super) fn check_model(schema: &Schema, p: &Particle) -> Result<(), SchemaErr
         None => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 /// Whether a content model restricts another.
 pub(super) enum Restricts {
