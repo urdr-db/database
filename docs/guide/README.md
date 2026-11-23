@@ -37,6 +37,9 @@ you want the full detail, but you should not need to.
   - [Checking documents against a schema](validation.md): XML Schema
     validation of stored documents and drafts, from the shell, HTTP and
     the clients.
+  - [Changing documents](updates.md): update queries that change stored
+    documents in place, and transactions that save several steps
+    together or not at all.
 - Running a server
   - [Configuration reference](configuration.md): every server setting,
     flag, config-file key and environment variable, with defaults.
@@ -46,6 +49,10 @@ you want the full detail, but you should not need to.
     grows, how compaction shrinks it, and when it runs.
   - [Users, security and limits](security.md): logging in, users and
     roles, the sandbox, login rate limits and query limits.
+  - [Monitoring a server](monitoring.md): the server's own log and its
+    metrics, in Studio and for Prometheus.
+  - [Upgrading Urdr](upgrading.md): data-format versions and
+    `urdr upgrade`, which brings old databases up to date.
 - [How Urdr is measured](measurements.md): the disk size target, speed
   benchmarks and W3C conformance pass rates, and where to see them.
 - [Keeping this guide current](maintaining.md): how the guide is updated as

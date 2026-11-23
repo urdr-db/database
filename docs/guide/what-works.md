@@ -3,7 +3,7 @@
 Urdr is pre-alpha: much works, some is still missing, and some features
 exist in the server but are not yet reachable from every tool. This page
 says which is which, so you do not have to find out by trial. It was
-checked against `main` on 22 Nov 2026.
+checked against `main` on 23 Nov 2026.
 
 ## Where each feature can be used
 
@@ -23,11 +23,14 @@ Urdr as a Rust library can use it.
 | Create and drop databases and collections | yes | yes | yes | yes |
 | Store, fetch and delete documents | yes | yes | yes | yes |
 | Save or delete only if unchanged since read | yes | `If-Match` | yes | yes |
+| Transactions over several steps ([guide](updates.md)) | `\begin`, `\commit`, `\rollback` | `Urdr-Transaction` | yes | yes |
 | Store binary files (images, PDFs) | no | yes | yes | yes |
 | List databases, collections and documents | `\ls` | yes | yes | yes |
 | List a collection's indexes | `\indexes` | no | yes | yes |
 | Show your own roles and grants | `\whoami` | no | yes | yes |
 | Read the server's request log (administrators) | no | no | yes | yes |
+| Read the server's metrics (administrators, [guide](monitoring.md)) | no | no (Prometheus page with `--metrics-listen`) | yes | no |
+| Upgrade databases to a new data format ([guide](upgrading.md)) | `urdr upgrade` | no | no | no |
 | Import a folder tree | `urdr import`, `\import` | no | no | yes |
 | Users, roles and grants | yes | no | yes | yes |
 | Compact a database | `urdr compact`, `\compact` | no | yes | yes |
@@ -62,7 +65,7 @@ filled as the tools catch up. The shell reference
   documents from every tool, Studio included, either at once or as a
   step of a transaction that you commit or roll back. Two writers of
   the same document get a write conflict (`urdr:TXN0001`) rather than
-  overwriting each other.
+  overwriting each other ([Changing documents](updates.md)).
 - **XSLT 3.0** stylesheets run on the server from every tool, over a
   stored or sent document, and every `xsl:result-document` comes back
   with the result ([Running XSLT stylesheets](xslt.md)). Queries can
@@ -70,9 +73,16 @@ filled as the tools catch up. The shell reference
 - **XML Schema validation** of stored documents and drafts works from
   every tool ([Checking documents against a schema](validation.md)).
 - **Other schema validation** (RELAX NG, Schematron, DTD) is being built.
-  Parts of it work in the Rust API (see
-  [`docs/xml/validation.md`](../xml/validation.md)), but queries cannot
-  validate yet: the `validate { }` expression answers `urdr:NIMP0001`.
+  RELAX NG, in XML and compact syntax, works in the Rust API
+  (`urdr_xml_validate::rng`; see
+  [`docs/xml/validation.md`](../xml/validation.md)), not yet from the
+  server.
+- **Schema-aware queries** (`import schema`, the `validate { }`
+  expression, casts to a schema's types, `schema-element()`) work in the
+  query engine, but only for programs that embed it and supply the
+  schemas themselves (Rust API only, `ModuleResolver::schema`). The
+  server does not offer schemas to queries yet, so `import schema` there
+  answers `err:XQST0009`.
 
 ## Server and storage
 
@@ -88,5 +98,7 @@ These work from every tool, since they need no command:
 - Limits on query memory, result size and query time
   ([Configuration reference](configuration.md)).
 
-The file format can still change between builds, so keep your source XML:
-a database made by one build may need to be re-imported in a later one.
+Each database records its data-format version, and a build that changes
+the format refuses old databases until `urdr upgrade` has backed them up
+and copied them into the new one ([Upgrading Urdr](upgrading.md)). Urdr
+is still pre-alpha, so keep your source XML all the same.
