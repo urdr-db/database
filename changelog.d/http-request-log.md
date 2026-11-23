@@ -2,3 +2,4 @@
   (protocol 1.10, `ServerLogEntry.transport`, `http_method`, `http_path` and
   `http_status`), each as the Ratatoskr request that does the same
   (decision `http-scope`). `@urdr/client` reads the new fields.
+- `urdr-shell`: `\log` shows an HTTP API request's method, path and status.

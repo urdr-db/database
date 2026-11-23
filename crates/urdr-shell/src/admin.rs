@@ -208,6 +208,13 @@ pub(crate) fn print_log(
         if e.explain {
             line.push_str(" (explain)");
         }
+        // An HTTP API request (protocol 1.10): what was asked and answered.
+        if e.transport == "http" {
+            line.push_str(&format!(
+                " (http {} {} {})",
+                e.http_method, e.http_path, e.http_status
+            ));
+        }
         let outcome = match e.outcome() {
             v1::ServerLogOutcome::Ok => "ok",
             v1::ServerLogOutcome::Error => "error",
@@ -389,6 +396,25 @@ mod tests {
                 ..v1::ServerLogEntry::default()
             },
         ];
+        let http = v1::ServerLogEntry {
+            id: 4,
+            user: "ada".into(),
+            request: v1::FrameType::RetrieveDocument as i32,
+            database: "dict".into(),
+            path: "c/a.xml".into(),
+            outcome: v1::ServerLogOutcome::Ok as i32,
+            elapsed_micros: 1_000,
+            transport: "http".into(),
+            http_method: "GET".into(),
+            http_path: "/v1/databases/dict/documents/c/a.xml".into(),
+            http_status: 200,
+            ..v1::ServerLogEntry::default()
+        };
+        assert_eq!(
+            printed(|o| print_log(std::slice::from_ref(&http), o)),
+            "4 1970-01-01 00:00:00Z ada RetrieveDocument dict c/a.xml \
+             (http GET /v1/databases/dict/documents/c/a.xml 200): ok in 1.0 ms\n"
+        );
         assert_eq!(
             printed(|o| print_log(&entries, o)),
             "1 1970-01-01 00:00:00Z admin@127.0.0.1 login SCRAM-SHA-256-PLUS: ok in 2.0 ms\n\
