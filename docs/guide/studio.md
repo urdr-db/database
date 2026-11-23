@@ -210,6 +210,36 @@ browser's site data deletes them, so export the ones you want to keep, or
 keep them in a folder on disk. For a project in a folder, the browser
 keeps only where the folder is; the files themselves stay on disk.
 
+## The offline app
+
+The offline app is a separate build of Studio that works without a
+server. You install it from your browser (in Chrome and Edge, the install
+button in the address bar) and it then opens in its own window. It keeps
+a copy of itself, so it opens with no network at all.
+
+- **The start screen shows the login and your projects together.** Click a
+  project, **All projects**, or **Start without a server** to work
+  without logging in. Query, Projects and Guides are there; Browse, Admin
+  and Logs come with a login.
+- **Without a login** you edit, format and check your project files, with
+  the suggestions that need no server. **Run**, **Explain**, transactions,
+  schema checks, database suggestions and **Save to database** wait until
+  you log in. **Log in** at the top right opens the login; once you are
+  in, Studio stays on the page you were on, and anything that waited for
+  the server works.
+- **One app, many servers.** The app keeps one set of projects, whichever
+  server you log in to, and remembers your servers as the login screen
+  always does.
+- **Each server must allow the app's address.** A server lets web pages
+  from other addresses log in only when it lists them, so add the
+  address the app was installed from with `--allow-origin`
+  (`docs/studio/running.md`, "Origins").
+- **Updates** arrive the next time the app starts after a new version is
+  published.
+
+Studio served by a server is not the offline app: it always asks for a
+login first.
+
 ## Opening the guide's examples
 
 The list of pages under **Guides** keeps its groups folded until you

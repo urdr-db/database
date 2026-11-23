@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { FieldRow } from "../components/Form";
 import { Icon } from "../components/Icon";
 import { Marble } from "../components/Marble";
+import { ProjectMark, useProjects } from "../components/Projects";
 import {
   defaultAddress,
   forgetServer,
@@ -19,7 +20,15 @@ type Notice = { kind: "error" | "ok"; text: string; cert?: string } | undefined;
 /** Saved servers listed before "Show more". */
 const SHOWN_SERVERS = 3;
 
-export function Connect({ onConnected }: { onConnected: (s: Session) => void }) {
+export interface ConnectProps {
+  onConnected(s: Session): void;
+  /** The offline app only (ST-13 part 4, ST-D22): opens Studio without a
+   * login, at a project or at the Projects page. The start screen then
+   * lists the projects beside the login. */
+  onOffline?(project?: string): void;
+}
+
+export function Connect({ onConnected, onOffline }: ConnectProps) {
   const [servers, setServers] = useState<SavedServer[]>(loadServers);
   const first = servers[0];
   const [address, setAddress] = useState(first?.address ?? defaultAddress());
@@ -91,6 +100,7 @@ export function Connect({ onConnected }: { onConnected: (s: Session) => void }) 
         </div>
       </section>
       <main>
+        <div className="start">
         <form onSubmit={submit} aria-label="Connect to a server">
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <h1>Connect to a server</h1>
@@ -204,7 +214,47 @@ export function Connect({ onConnected }: { onConnected: (s: Session) => void }) 
             </>
           )}
         </form>
+        {onOffline && <OfflineProjects onOpen={onOffline} />}
+        </div>
       </main>
     </div>
+  );
+}
+
+/** Projects listed on the offline app's start screen: they open without
+ * a login, and running waits until one. */
+function OfflineProjects({ onOpen }: { onOpen(project?: string): void }) {
+  const { projects } = useProjects();
+  const recent = [...(projects ?? [])].sort((a, b) => b.updated - a.updated).slice(0, 5);
+  return (
+    <section className="offline-projects" aria-label="Your projects">
+      <div className="rule" />
+      <div className="servers-head">
+        <span className="label">Your projects</span>
+        <button type="button" className="btn ghost" onClick={() => onOpen()}>
+          All projects
+        </button>
+      </div>
+      <span className="sub">They open without a server. Running queries waits until you log in.</span>
+      {recent.length > 0 ? (
+        <div className="saved">
+          {recent.map((p) => (
+            <button key={p.id} type="button" className="saved-row" aria-label={`Open ${p.name}`} onClick={() => onOpen(p.id)}>
+              <ProjectMark project={p} size={15} />
+              <span className="who">
+                <span>{p.name}</span>
+                <span>{p.folder ? `folder ${p.folder.name}` : "in this browser"}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        projects && (
+          <button type="button" className="btn form" onClick={() => onOpen()}>
+            Start without a server
+          </button>
+        )
+      )}
+    </section>
   );
 }

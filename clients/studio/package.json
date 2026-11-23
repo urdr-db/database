@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "npm run typecheck && npm run check-css && vite build",
+    "build": "npm run typecheck && npm run check-css && vite build && vite build --mode app",
     "check-css": "node scripts/check-css.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p e2e/tsconfig.json --noEmit",
     "e2e": "playwright test"

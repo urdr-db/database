@@ -1,5 +1,5 @@
 import { defineConfig } from "@playwright/test";
-import { PREVIEW_PORT as PORT } from "./e2e/server";
+import { APP_PORT, PREVIEW_PORT as PORT } from "./e2e/server";
 
 // End-to-end tests: the built app in a headless browser against a live
 // server (work package ST-03). Run `npm run build` first.
@@ -21,9 +21,17 @@ export default defineConfig({
     ...(process.env.CI ? { channel: "chrome" } : {}),
     trace: "off",
   },
-  webServer: {
-    command: `npx vite preview --port ${PORT} --strictPort`,
-    url: `http://localhost:${PORT}/`,
-    reuseExistingServer: false,
-  },
+  webServer: [
+    {
+      command: `npx vite preview --port ${PORT} --strictPort`,
+      url: `http://localhost:${PORT}/`,
+      reuseExistingServer: false,
+    },
+    // The offline app build (ST-13 part 4), from dist-app.
+    {
+      command: `npx vite preview --mode app --port ${APP_PORT} --strictPort`,
+      url: `http://localhost:${APP_PORT}/`,
+      reuseExistingServer: false,
+    },
+  ],
 });

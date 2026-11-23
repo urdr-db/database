@@ -265,7 +265,8 @@ export interface OpenRequest {
 }
 
 export interface WorkbenchProps {
-  client: Client;
+  /** The connection; none in the offline app before a login (ST-D22). */
+  client?: Client;
   /** The open project: the explorer shows its files, and its tabs are
    * its own (ST-D23). Without one, the tabs are the scratch space's. */
   project?: Project;
@@ -433,10 +434,21 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     setEditorState(states.current.get(id)!);
   };
 
+  /** Document tabs that wait for a login to read their document. */
+  const waiting = useRef(new Set<number>());
   /** Reads a document tab's document from the server. With `keep`, the
    * tab's unsaved text stays and only the stored copy is read, to tell
    * what changed. */
   const load = async (id: number, ref: DocumentRef, keep = false) => {
+    if (!client) {
+      // The offline app: the document is read once the user logs in.
+      if (!waiting.current.has(id)) {
+        waiting.current.add(id);
+        patch(id, (t) => ({ loading: "failed", view: "messages", messages: [{ kind: "info", text: `Log in to a server to open ${ref.database} / ${ref.path}.` }, ...t.messages] }));
+      }
+      return;
+    }
+    waiting.current.delete(id);
     patch(id, () => ({ loading: "loading", problems: undefined }));
     try {
       const { text, version } = await client.retrieveDocumentTextVersioned(ref.database, ref.path);
@@ -733,7 +745,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const saveDocument = async (force = false) => {
     const tab = active;
     const ref = tab.document;
-    if (!ref || tab.loading || tab.saving || !canWrite(ref.database, ref.path)) return;
+    if (!client || !ref || tab.loading || tab.saving || !canWrite(ref.database, ref.path)) return;
     const id = tab.id;
     const text = tabText(id);
     const wrong = checkWellFormed(text);
@@ -793,11 +805,21 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     patch(id, (t) => ({ document: { ...t.document!, dirty: false } }));
   };
 
+  /** Says that running needs a server, in the offline app before a login. */
+  const offline = (id: number) => {
+    note(id, { kind: "info", text: "Log in to a server to run queries and stylesheets. Editing works without one." }, true);
+    onStatus("Log in to run");
+  };
+
   const execute = async (mode: "run" | "explain") => {
     const tab = active;
     const id = tab.id;
     const text = (view.current?.state ?? states.current.get(id)!).doc.toString();
     if (!text.trim()) return;
+    if (!client) {
+      offline(id);
+      return;
+    }
     if (tab.stylesheet) {
       if (mode === "run") await transform(tab, text);
       return;
@@ -908,6 +930,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
    * that its imports and relative `doc()` calls resolve there. */
   const transform = async (tab: Tab, text: string) => {
     const id = tab.id;
+    if (!client) return offline(id);
     const { parameters, error } = parseParameters(tab.parameters);
     if (error) {
       note(id, { kind: "error", text: error }, true);
@@ -957,6 +980,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   /** Opens a transaction on `database` for the active query tab. */
   const begin = async (database: string) => {
     const id = active.id;
+    if (!client) return offline(id);
     onStatus("Beginning a transaction…");
     try {
       const tx = await client.begin(database);
@@ -1007,6 +1031,8 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   useEffect(() => {
     if (client === firstClient.current) return;
     firstClient.current = client;
+    // Documents that waited for a login are read now.
+    if (client) for (const t of tabsRef.current) if (t.document && waiting.current.has(t.id)) void load(t.id, t.document, !!t.document.dirty);
     setTabs((all) =>
       all.map((t) =>
         t.tx
@@ -1059,7 +1085,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     onProblems: (id, problems) => patch(id, (t) => ({ problems, schema: problems.some((p) => p.source === "well-formedness") ? undefined : t.schema })),
     validate: async (id, text) => {
       const ref = tabs.find((t) => t.id === id)?.document;
-      if (!ref) return [];
+      if (!ref || !client) return [];
       let schema: SchemaCheck;
       let problems: Problem[] = [];
       try {
@@ -1095,6 +1121,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
    * change without the document's hints changing. */
   function refreshOutline(id: number, ref: DocumentRef, text: string, key: string) {
     const known = outlines.current.get(id);
+    if (!client) return;
     if (known && (known.asking || (known.key === key && Date.now() - known.at < OUTLINE_AGE))) return;
     outlines.current.set(id, { outline: known?.outline, key, at: Date.now(), asking: true });
     client.describeSchema(ref.database, ref.path, text).then(
@@ -1134,8 +1161,10 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     },
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
     lister: {
-      databases: () => client.listDatabases(),
+      // Without a server there is nothing to suggest.
+      databases: async () => (client ? client.listDatabases() : []),
       collection: async (database, path) => {
+        if (!client) return { collections: [], documents: [] };
         const l = await client.listCollection(database, path);
         return { collections: l.collections, documents: l.resources.filter((r) => r.kind === "xml").map((r) => r.name) };
       },
@@ -1373,7 +1402,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                     Cancel <span className="kbd">Esc</span>
                   </button>
                 ) : (
-                  <button type="button" className="btn primary" onClick={() => void execute("run")}>
+                  <button type="button" className="btn primary" title={client ? undefined : "Log in to a server to run"} disabled={!client} onClick={() => void execute("run")}>
                     <Icon name="play" size={14} />
                     Run <span className="kbd">{navigator.platform.startsWith("Mac") ? "⌘↵" : "Ctrl ↵"}</span>
                   </button>
@@ -1408,7 +1437,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               onChange={(timeoutMs) => patch(active.id, () => ({ timeoutMs }))}
             />
             <span className="tools">
-              {client.supportsUpdates && !active.tx && (
+              {client?.supportsUpdates && !active.tx && (
                 <span style={{ position: "relative" }}>
                   <button
                     ref={beginButton}
@@ -1439,7 +1468,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                   Save to database
                 </button>
               )}
-              <button type="button" className="btn" title="Explain (Shift+Ctrl+Enter)" disabled={running} onClick={() => void execute("explain")}>
+              <button type="button" className="btn" title={client ? "Explain (Shift+Ctrl+Enter)" : "Log in to a server to explain"} disabled={running || !client} onClick={() => void execute("explain")}>
                 Explain
               </button>
               {running ? (
@@ -1448,7 +1477,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                   Cancel <span className="kbd">Esc</span>
                 </button>
               ) : (
-                <button type="button" className="btn primary" onClick={() => void execute("run")}>
+                <button type="button" className="btn primary" title={client ? undefined : "Log in to a server to run"} disabled={!client} onClick={() => void execute("run")}>
                   <Icon name="play" size={14} />
                   Run <span className="kbd">{navigator.platform.startsWith("Mac") ? "⌘↵" : "Ctrl ↵"}</span>
                 </button>
