@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { FieldRow } from "../components/Form";
 import { Icon } from "../components/Icon";
 import { Marble } from "../components/Marble";
 import {
@@ -99,7 +100,7 @@ export function Connect({ onConnected }: { onConnected: (s: Session) => void }) 
             <span>Address</span>
             <input className="input mono" value={address} placeholder="host or host:port" onChange={(e) => setAddress(e.target.value)} required spellCheck={false} autoCapitalize="off" />
           </label>
-          <div className="pair">
+          <FieldRow>
             <label className="field">
               <span>User</span>
               <input className="input" value={user} onChange={(e) => setUser(e.target.value)} required autoComplete="username" autoCapitalize="off" />
@@ -110,7 +111,7 @@ export function Connect({ onConnected }: { onConnected: (s: Session) => void }) 
               </span>
               <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Local dev" />
             </label>
-          </div>
+          </FieldRow>
           <label className="field">
             <span>Password</span>
             <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />

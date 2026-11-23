@@ -6,6 +6,7 @@
 // the server.
 import { useEffect, useState, type MouseEvent } from "react";
 import { ConfirmDialog, FormDialog, NameDialog } from "./Dialog";
+import { FieldRow } from "./Form";
 import { Icon } from "./Icon";
 import { useContextMenu } from "./Menu";
 import { HeadButton, PanelHead } from "./PanelHead";
@@ -347,25 +348,27 @@ function NewFileDialog({ at, where, onClose, onCreated }: { at: Place; where: st
       <div className="hint" style={{ color: "var(--muted)" }}>
         In {where}
       </div>
-      <label className="field">
-        <span>Name</span>
-        <input
-          className="input"
-          value={name}
-          onChange={(e) => {
-            setName(e.target.value);
-            const dot = e.target.value.lastIndexOf(".");
-            if (dot > 0) setKind(fileKind(e.target.value));
-          }}
-          required
-          spellCheck={false}
-          autoCapitalize="off"
-        />
-      </label>
-      <label className="field">
-        <span>Kind</span>
-        <Select label="Kind" value={kind} options={KINDS} onChange={setKind} />
-      </label>
+      <FieldRow>
+        <label className="field">
+          <span>Name</span>
+          <input
+            className="input"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              const dot = e.target.value.lastIndexOf(".");
+              if (dot > 0) setKind(fileKind(e.target.value));
+            }}
+            required
+            spellCheck={false}
+            autoCapitalize="off"
+          />
+        </label>
+        <label className="field">
+          <span>Kind</span>
+          <Select label="Kind" value={kind} options={KINDS} onChange={setKind} />
+        </label>
+      </FieldRow>
       {full && full !== name.trim() && <div className="mono" style={{ color: "var(--muted)" }}>{full}</div>}
     </FormDialog>
   );
