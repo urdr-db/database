@@ -430,6 +430,19 @@ impl TreeBuilder {
             .map(|i| NodeKey(u64::from(*i)))
     }
 
+    /// The key that the node added last (an attribute, say) has in the
+    /// finished tree, or `None` if no node was added. Text is added when
+    /// the next node starts, so after [`TreeBuilder::text`] this is still
+    /// the node before it.
+    #[must_use]
+    pub fn last_key(&self) -> Option<NodeKey> {
+        self.nodes
+            .len()
+            .checked_sub(1)
+            .and_then(|i| u64::try_from(i).ok())
+            .map(NodeKey)
+    }
+
     /// Gives the element just opened another name, before its children:
     /// namespace fixup may have to choose another prefix for it.
     ///
