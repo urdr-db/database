@@ -23,8 +23,9 @@ export const W = 800;
 export const H = 900;
 /** The most particles Studio's simulation holds (the governor's ceiling). */
 export const MAX_PARTICLES = 8000;
-/** Floats per particle in a frame: x, y, brightness, energy. */
-export const STRIDE = 4;
+/** Floats per particle in a frame: x, y, brightness, press light, and the
+ * light of drops and veins of their own. */
+export const STRIDE = 5;
 
 export interface Params {
   /** Particles closer than this (units) push each other apart. */
@@ -128,6 +129,9 @@ export class Sim {
   readonly fade: Float32Array;
   /** Light still to swell in, from drops and veins of their own. */
   readonly charge: Float32Array;
+  /** Light of drops and veins of their own, kept apart from presses so it
+   * can be drawn as a lighter glow; it fades by `glowTime`. */
+  readonly glow: Float32Array;
 
   private rnd: () => number;
   /** Seconds until the next drop and vein of their own. */
@@ -164,6 +168,7 @@ export class Sim {
     this.energy = floats();
     this.fade = floats();
     this.charge = floats();
+    this.glow = floats();
     this.ax = floats();
     this.ay = floats();
     this.order = new Int32Array(capacity);
@@ -203,6 +208,7 @@ export class Sim {
       this.vy[i] = 0;
       this.energy[i] = 0;
       this.charge[i] = 0;
+      this.glow[i] = 0;
     }
     this.target = count;
     this.live = Math.max(this.live, count);
@@ -443,10 +449,12 @@ export class Sim {
       else if (ny >= H) ny -= H;
       x[i] = nx;
       y[i] = ny;
-      // Light of their own swells in from the charge, then fades as any.
+      // Press light fades; light of their own swells in from the charge,
+      // then fades the same way.
       const add = this.charge[i]! * swell;
       this.charge[i]! -= add;
-      this.energy[i] = Math.min(1.5, this.energy[i]! * glow + add);
+      this.energy[i]! *= glow;
+      this.glow[i] = Math.min(1.5, this.glow[i]! * glow + add);
       this.fade[i] = i < this.target ? Math.min(1, this.fade[i]! + fadeStep) : Math.max(0, this.fade[i]! - fadeStep);
     }
     // Drop the particles that have faded out.
@@ -463,6 +471,7 @@ export class Sim {
       out[o + 1] = this.y[i]!;
       out[o + 2] = this.base[i]! * (0.78 + 0.22 * Math.sin(t * this.rate[i]! + this.phase[i]!)) * this.fade[i]!;
       out[o + 3] = this.energy[i]! * this.fade[i]!;
+      out[o + 4] = this.glow[i]! * this.fade[i]!;
     }
     return n;
   }

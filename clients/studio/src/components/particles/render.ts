@@ -2,7 +2,8 @@
 //
 // 1. Every particle is a soft round sprite, added up (additive blending)
 //    into a half-resolution texture: red holds how much light falls on each
-//    pixel, green how much of it was stirred up by a press. Light simply
+//    pixel, green how much of it was stirred up by a press, and blue the
+//    light of drops and veins that come on their own. Light simply
 //    adds up where particles crowd, so clouds glow brighter.
 // 2. One full-screen pass turns those amounts into the design's viridian
 //    colours, with a soft curve (1 − e^−x) so crowded places glow instead of
@@ -13,28 +14,29 @@
 import { STRIDE, W, H } from "./sim";
 
 const SPRITE_VERTEX = `#version 300 es
-in vec4 a;            // x, y (picture units), brightness, energy
+in vec4 a;            // x, y (picture units), brightness, press light
+in float b;           // light of drops and veins of their own
 uniform vec4 uView;   // left, top, width, height of the visible picture (units)
 uniform float uSize;  // sprite diameter, in target pixels
 uniform float uGain;
-out vec2 vLight;
+out vec3 vLight;
 void main() {
   vec2 p = (a.xy - uView.xy) / uView.zw;
   gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
   gl_PointSize = uSize;
-  vLight = a.zw * uGain;
+  vLight = vec3(a.zw, b) * uGain;
 }`;
 
 const SPRITE_FRAGMENT = `#version 300 es
 precision mediump float;
-in vec2 vLight;
+in vec3 vLight;
 out vec4 o;
 void main() {
   vec2 d = gl_PointCoord * 2.0 - 1.0;
   float r2 = dot(d, d);
   if (r2 > 1.0) discard;
   float a = exp(-r2 * 3.5) - 0.03;
-  o = vec4(vLight * max(a, 0.0), 0.0, 0.0);
+  o = vec4(vLight * max(a, 0.0), 0.0);
 }`;
 
 const QUAD_VERTEX = `#version 300 es
@@ -46,19 +48,19 @@ precision highp float;
 uniform sampler2D uLight;
 uniform vec2 uSize;
 uniform float uGain;
-uniform vec3 uBg, uShadow, uGlow, uJade, uVein, uCore;
+uniform vec3 uBg, uShadow, uGlow, uJade, uVein;
 out vec4 o;
 void main() {
-  vec2 l = texture(uLight, gl_FragCoord.xy / uSize).rg * uGain;
+  vec3 l = texture(uLight, gl_FragCoord.xy / uSize).rgb * uGain;
   float g = 1.0 - exp(-l.x);
   float e = 1.0 - exp(-l.y);
+  float v = 1.0 - exp(-l.z);
   vec3 col = uBg + mix(uShadow, uGlow, g) * g;
-  // Light from presses, drops and veins: bright green at its edges and a
-  // deep blue core where it is strongest, as in marbled ink.
-  float rim = smoothstep(0.04, 0.35, e);
-  float core = smoothstep(0.5, 0.92, e);
-  col += mix(uVein, uJade, 0.35) * rim * (1.0 - core * 0.6);
-  col = mix(col, uCore, core * 0.85);
+  // Drops and veins of their own: a light, soft green that brightens the
+  // particles they pass rather than painting over them.
+  col += uVein * v * (0.25 + 0.5 * g);
+  // A press: the jade flash.
+  col += uJade * e * 0.8;
   o = vec4(col, 1.0);
 }`;
 
@@ -67,9 +69,8 @@ export interface Palette {
   shadow: [number, number, number];
   glow: [number, number, number];
   jade: [number, number, number];
-  /** Bright vein green, and the deep blue at a vein's core. */
+  /** The soft green of drops and veins of their own. */
   vein: [number, number, number];
-  core: [number, number, number];
 }
 
 /** The viridian of the design references (docs/studio/design.md). */
@@ -79,7 +80,6 @@ export const PALETTE: Palette = {
   glow: [0.05, 0.5, 0.38],
   jade: [0.12, 0.62, 0.48],
   vein: [0.075, 0.52, 0.25],
-  core: [0.05, 0.18, 0.43],
 };
 
 export interface Look {
@@ -135,6 +135,9 @@ export class Painter {
     const a = gl.getAttribLocation(sprites, "a");
     gl.enableVertexAttribArray(a);
     gl.vertexAttribPointer(a, 4, gl.FLOAT, false, STRIDE * 4, 0);
+    const b = gl.getAttribLocation(sprites, "b");
+    gl.enableVertexAttribArray(b);
+    gl.vertexAttribPointer(b, 1, gl.FLOAT, false, STRIDE * 4, 16);
     this.quad = gl.createVertexArray();
     gl.bindVertexArray(this.quad);
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
@@ -217,7 +220,6 @@ export class Painter {
     gl.uniform3f(u("uGlow"), ...p.glow);
     gl.uniform3f(u("uJade"), ...p.jade);
     gl.uniform3f(u("uVein"), ...p.vein);
-    gl.uniform3f(u("uCore"), ...p.core);
     gl.bindVertexArray(this.quad);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
