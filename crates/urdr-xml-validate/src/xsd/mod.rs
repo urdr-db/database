@@ -10,6 +10,7 @@ mod content;
 mod error;
 mod facets;
 mod identity;
+mod outline;
 mod read;
 mod s4s;
 mod simple;

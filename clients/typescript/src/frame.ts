@@ -22,9 +22,10 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
  * document versions (decision `conditional-store`) and `Validate`
  * (decision `validate-request`); minor 2 added transactions; minor 3
  * added `ReadMetrics` (decision `server-metrics`); minor 4 added
- * `ManageSchemas` (decision `schema-sources`).
+ * `ManageSchemas` (decision `schema-sources`); minor 5 added
+ * `DescribeSchema` (decision `describe-schema`).
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 4 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 5 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.
@@ -55,6 +56,11 @@ export const METRICS_MINOR = 3;
  * An older server ends the connection over a frame type it does not know.
  */
 export const SCHEMAS_MINOR = 4;
+/**
+ * The first minor version of major 1 whose servers know `DescribeSchema`.
+ * An older server ends the connection over a frame type it does not know.
+ */
+export const DESCRIBE_SCHEMA_MINOR = 5;
 
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {
@@ -122,6 +128,8 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.METRICS]: v1.MetricsSchema,
   [v1.FrameType.MANAGE_SCHEMAS]: v1.ManageSchemasSchema,
   [v1.FrameType.SCHEMA_STATE]: v1.SchemaStateSchema,
+  [v1.FrameType.DESCRIBE_SCHEMA]: v1.DescribeSchemaSchema,
+  [v1.FrameType.SCHEMA_OUTLINE]: v1.SchemaOutlineSchema,
   [v1.FrameType.VALIDATE]: v1.ValidateSchema,
   [v1.FrameType.VALIDATION_REPORT]: v1.ValidationReportSchema,
   [v1.FrameType.ERROR]: v1.ErrorSchema,
