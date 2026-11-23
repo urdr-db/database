@@ -68,6 +68,16 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\compact DB` | compact a database (see below) |
 | `\indexes DB [COLLECTION]` | list each collection you may read, or COLLECTION, with its value index (on, off, or deferred until `\reindex`) and its full-text indexes as they were declared: unit paths, then what differs from the defaults (decision `list-indexes`) |
 | `\reindex DB COLLECTION` | build the value indexes an import cut short left off; needs `manage` on the database (see below) |
+| `\backup DB` | back up a database into the server's backups folder; prints the backup's id, records and size. Needs `manage` on the database (decision `database-backup`, guide page [Backups and restore](guide/backups.md)) |
+| `\backups [DB]` | list the backups you may see, of DB or of every database: database, id, when it was taken (UTC), records and size |
+| `\restore DB ID NAME` | create database NAME from backup ID of DB; NAME must not exist, so a restore never replaces a database. Administrators only |
+| `\delete-backup DB ID` | delete a backup. Administrators only |
+| `\log [N \| all \| after ID]` | show the server log: the newest N entries (20 without N), every entry the server keeps, or those after entry ID, oldest first. One line per entry (id, time in UTC, user and address, request, what it named, how it ended, how long it took, the error), then a query's text, indented. Reading the log is not itself logged. Administrators only (decision `server-log`) |
+| `\metrics` | show what the server has counted since it started: connections, requests by kind and outcome with their average time, HTTP API answers by status, database sizes. Administrators only; needs protocol 1.3 (decision `server-metrics`, guide page [Monitoring](guide/monitoring.md)) |
+| `\schemas` | list the sites schemas may be downloaded from (those of the server's configuration, then those administrators added) and the copies the server keeps, with their size, when they were fetched and `(plain http)` where it applies. Any user may list them; needs protocol 1.4 (decision `schema-sources`) |
+| `\add-schema-site SITE`, `\remove-schema-site SITE` | add or remove a site schemas may be downloaded from: `tei-c.org`, `*.example.org` (sub-domains only), optionally with `:PORT`; sites of the server's configuration cannot be removed. Administrators only |
+| `\refresh-schemas [URL ...]` | download the copies at URL again, or every copy; a failed download keeps the old copy (`urdr:SCHM0001`). Administrators only |
+| `\forget-schemas URL ...` | remove the copies at URL; the next check downloads them again. Administrators only |
 | `\users`, `\roles` | list users and roles with their grants |
 | `\whoami` | show your user, roles and every grant that applies to you; any user may run it |
 | `\token` | make a login token for your user, valid for an hour: set `URDR_TOKEN` to it to log in without the password. It is also an HTTP API bearer token. Keep it secret |

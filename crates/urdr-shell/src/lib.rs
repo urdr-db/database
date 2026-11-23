@@ -11,6 +11,7 @@
 //! statements once and stops at the first error, for scripts.
 #![forbid(unsafe_code)]
 
+mod admin;
 mod commands;
 mod pretty;
 mod repl;

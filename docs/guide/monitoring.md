@@ -41,8 +41,8 @@ are named as their folders are (decision `server-metrics`).
 
 **In Studio:** administrators see them on the **Logs** page under
 **Metrics**. The TypeScript client reads them with `readMetrics()`
-(protocol 1.3). The shell and the Rust client have no command for it
-yet.
+(protocol 1.3), the Rust client with `read_metrics()`, and the shell
+shows them with `\metrics`.
 
 **For Prometheus:** Prometheus is a widely used monitoring system that
 asks servers for numbers every few seconds, keeps their history, draws
