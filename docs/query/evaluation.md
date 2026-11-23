@@ -840,7 +840,10 @@ catalogue card that points at the book on its shelf rather than copying it.
   matches a value whose type is it or derives from it (for a union, from
   one of its members). One sequence type is a subtype of another, as in
   function types, when every value of the first is one of the second: a
-  union is a subtype of a type that admits each of its atomic members. `element(N, T)` and `attribute(N, T)` match by the
+  union is a subtype of a type that admits each of its atomic members,
+  and every element test is a subtype of `element(*, xs:anyType?)`
+  (`element(N)` allows nilled elements, so it is no subtype of
+  `element(N, xs:anyType)`). `element(N, T)` and `attribute(N, T)` match by the
   node's type annotation. `schema-element(N)` matches an element named
   `N` or a member of `N`'s substitution group whose type is that
   declaration's type or derives from it (a member type of a union without

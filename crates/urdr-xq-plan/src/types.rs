@@ -337,7 +337,28 @@ fn is_node_subtype(a: &NodeTest, b: &NodeTest) -> bool {
                 local: lb,
                 nillable: xb,
             },
-        ) => is_node_subtype(ta, tb) && na == nb && la == lb && (!xa || *xb),
+        ) if na == nb && la == lb => is_node_subtype(ta, tb) && (!xa || *xb),
+        // Every type derives from `xs:anyType`: `element(N, xs:anyType?)`
+        // is `element(N)`, which also allows nilled elements, and
+        // `attribute(N, xs:anySimpleType)` is `attribute(N)`.
+        (
+            _,
+            N::Typed {
+                test: tb,
+                namespace,
+                local,
+                nillable,
+            },
+        ) if &**namespace == urdr_xdm::XS_NAMESPACE
+            && (&**local == "anyType"
+                || (&**local == "anySimpleType" && kind_of(tb) == Some(NodeKind::Attribute))) =>
+        {
+            let nilled = match a {
+                N::Typed { nillable, .. } => *nillable,
+                _ => kind_of(a) != Some(NodeKind::Attribute),
+            };
+            is_node_subtype(a, tb) && (*nillable || !nilled)
+        }
         (_, N::Typed { .. }) => false,
         (_, N::Kind(k)) => kind_of(a) == Some(*k),
         (N::Pi(x), N::Pi(y)) => x == y,

@@ -1,0 +1,1 @@
+- `urdr-xq-plan`: in sequence-type subtyping, every element type derives from `xs:anyType`, so `element(e)` is a subtype of `element(*, xs:anyType?)` in function types (SA-06).

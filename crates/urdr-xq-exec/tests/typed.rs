@@ -210,3 +210,38 @@ fn deep_equal_compares_typed_values_and_content_varieties() {
         "deep-equal(/root/item[1]/@ref, parse-xml('<i ref=\"y\"/>')/i/@ref)"
     ));
 }
+
+#[test]
+fn every_type_derives_from_any_type_in_function_types() {
+    // element(e) is element(e, xs:anyType?): it allows nilled elements.
+    let f = "declare function local:f() as element(e)? { <e/> }; \
+             declare function local:g() as element(e, xs:anyAtomicType) { error() }; ";
+    for (t, expected) in [
+        (
+            "local:f#0 instance of function() as element(e, xs:anyType?)?",
+            true,
+        ),
+        (
+            "local:f#0 instance of function() as element(*, xs:anyType?)*",
+            true,
+        ),
+        (
+            "local:f#0 instance of function() as element(*, xs:anyType)?",
+            false,
+        ),
+        (
+            "local:f#0 instance of function() as element(*, xs:untyped)?",
+            false,
+        ),
+        (
+            "local:g#0 instance of function() as element(*, xs:anyType)",
+            true,
+        ),
+        (
+            "local:g#0 instance of function() as element(e, xs:anyType)+",
+            true,
+        ),
+    ] {
+        assert_eq!(boolean(&format!("{f}{t}")), expected, "{t}");
+    }
+}
