@@ -29,7 +29,7 @@ export interface DocumentHandlers {
   onProblems(tab: number, problems: Problem[]): void;
   /** Further checks, such as the server's schema validation; called after
    * the well-formedness check passes. */
-  validate?(tab: number, text: string): Promise<Problem[]>;
+  validate?(tab: number, text: string): Promise<{ problems: Problem[]; languages: readonly string[] }>;
   /** Whether the tab's ids and references are checked (`xmlrefs.ts`):
    * on for documents, off for stylesheets, whose literal elements and
    * attribute value templates are not the document's own references. */
@@ -111,9 +111,12 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
         if (!problems.length) {
           const references = handlers.current.checkReferences?.(tab) ? checkReferences(text) : [];
           let schema: Problem[] = [];
+          // The schema languages the server checked in, which may cover
+          // some of the reference checks.
+          let languages: readonly string[] = [];
           if (handlers.current.validate) {
             try {
-              schema = await handlers.current.validate(tab, text);
+              ({ problems: schema, languages } = await handlers.current.validate(tab, text));
             } catch {
               // The check is advisory; a failed request leaves no marks.
               schema = [];
@@ -121,7 +124,7 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
             // A newer edit has its own check coming.
             if (view.state.doc.toString() !== text) return [];
           }
-          problems = mergeProblems(schema, references);
+          problems = mergeProblems(schema, references, languages);
         }
         handlers.current.onProblems(tab, problems);
         return problems.map((p) => ({ ...problemRange(view.state, p), severity: p.severity, message: p.message, source: p.source }));
