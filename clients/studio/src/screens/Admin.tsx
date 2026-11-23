@@ -1,9 +1,10 @@
 // The admin screens (work package ST-06): the user's own account; users,
-// roles and grants (spec/protocol §4b); backups (§4c); indexes (§4a, in
+// roles and grants (spec/protocol §4b); backups (§4c); schema sites and
+// downloaded schemas (§4d, decision `schema-sources`); indexes (§4a, in
 // Indexes.tsx). Each section shows
 // only the actions the user may take; the server still checks each one.
 import { useCallback, useEffect, useState } from "react";
-import type { BackupInfo, Client, Grant, GrantHolder, Privileges, RoleInfo, UserInfo } from "@urdr/client";
+import type { BackupInfo, Client, Grant, GrantHolder, Privileges, RoleInfo, SchemaState, UserInfo } from "@urdr/client";
 import { ConfirmDialog, FormDialog, NameDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
 import { PanelHead } from "../components/PanelHead";
@@ -14,13 +15,14 @@ import type { Permissions } from "../lib/perms";
 import { formatSize } from "./Browse";
 import { Indexes } from "./Indexes";
 
-type Section = "account" | "users" | "roles" | "backups" | "indexes";
+type Section = "account" | "users" | "roles" | "backups" | "schemas" | "indexes";
 
-const SECTIONS: { id: Section; label: string; icon: "user" | "users" | "shield" | "backup" | "index" }[] = [
+const SECTIONS: { id: Section; label: string; icon: "user" | "users" | "shield" | "backup" | "download" | "index" }[] = [
   { id: "account", label: "My account", icon: "user" },
   { id: "users", label: "Users", icon: "users" },
   { id: "roles", label: "Roles", icon: "shield" },
   { id: "backups", label: "Backups", icon: "backup" },
+  { id: "schemas", label: "Schema sites", icon: "download" },
   { id: "indexes", label: "Indexes", icon: "index" },
 ];
 
@@ -51,6 +53,9 @@ type Modal =
   | { kind: "backup" }
   | { kind: "restore"; backup: BackupInfo }
   | { kind: "delete-backup"; backup: BackupInfo }
+  | { kind: "add-site" }
+  | { kind: "remove-site"; site: string }
+  | { kind: "forget-schema"; url: string }
   | undefined;
 
 export interface AdminProps {
@@ -71,6 +76,7 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
   const [users, setUsers] = useState<UserInfo[]>();
   const [roles, setRoles] = useState<RoleInfo[]>();
   const [backups, setBackups] = useState<BackupInfo[]>();
+  const [schemas, setSchemas] = useState<SchemaState>();
   const [databases, setDatabases] = useState<string[]>([]);
   const [selected, setSelected] = useState<string>();
   const [error, setError] = useState<string>();
@@ -90,6 +96,7 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
         setBackups(b);
         setDatabases(d);
       }
+      if (section === "schemas") setSchemas(await client.listSchemas());
     } catch (e) {
       setError(message(e));
     }
@@ -119,7 +126,10 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
   };
 
   const [explorerWidth, setExplorerWidth] = useStoredSize(explorerName("admin"), EXPLORER, "explorer");
-  const visible = SECTIONS.filter((s) => manager || (s.id !== "users" && s.id !== "roles"));
+  // Schema sites are the administrators' to change, so only they see them.
+  const visible = SECTIONS.filter(
+    (s) => (manager || (s.id !== "users" && s.id !== "roles")) && (admin || s.id !== "schemas"),
+  );
   const user = section === "users" ? users?.find((u) => u.name === selected) : undefined;
   const role = section === "roles" ? roles?.find((r) => r.name === selected) : undefined;
 
@@ -161,6 +171,24 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
                     <Icon name="plus" size={14} />
                     New role
                   </button>
+                )}
+                {section === "schemas" && admin && (
+                  <>
+                    {schemas && schemas.copies.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => change(() => client.refreshSchemas(), "Downloaded every schema again.")}
+                      >
+                        <Icon name="refresh" size={14} />
+                        Refresh all
+                      </button>
+                    )}
+                    <button type="button" className="btn primary" onClick={() => setModal({ kind: "add-site" })}>
+                      <Icon name="plus" size={14} />
+                      Add site
+                    </button>
+                  </>
                 )}
                 {section === "backups" && databases.some((d) => perms.canManage(d)) && (
                   <button type="button" className="btn primary" onClick={() => setModal({ kind: "backup" })}>
@@ -287,6 +315,15 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
                 )}
               </div>
             )}
+            {section === "schemas" && schemas && (
+              <SchemaSites
+                state={schemas}
+                admin={admin}
+                onRemoveSite={(site) => setModal({ kind: "remove-site", site })}
+                onRefresh={(url) => change(() => client.refreshSchemas([url]), `Downloaded ${url} again.`)}
+                onForget={(url) => setModal({ kind: "forget-schema", url })}
+              />
+            )}
           </section>
           {user && (
             <Holder
@@ -408,6 +445,43 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
             await load();
           }}
         />
+      )}
+      {modal?.kind === "add-site" && (
+        <NameDialog
+          title="Add a schema site"
+          label="Site, such as tei-c.org or *.example.org"
+          action="Add"
+          onClose={() => setModal(undefined)}
+          onSubmit={async (site) => {
+            setSchemas(await client.addSchemaSite(site.trim()));
+            setNotice({ kind: "ok", text: `Schemas may now be downloaded from ${site.trim()}.` });
+          }}
+        />
+      )}
+      {modal?.kind === "remove-site" && (
+        <ConfirmDialog
+          title="Remove schema site"
+          action="Remove"
+          onClose={() => setModal(undefined)}
+          onConfirm={async () => {
+            setSchemas(await client.removeSchemaSite(modal.site));
+          }}
+        >
+          Remove <b>{modal.site}</b>? Documents whose schemas are there can no longer be checked. Copies already
+          downloaded from it are kept but not used.
+        </ConfirmDialog>
+      )}
+      {modal?.kind === "forget-schema" && (
+        <ConfirmDialog
+          title="Remove downloaded schema"
+          action="Remove"
+          onClose={() => setModal(undefined)}
+          onConfirm={async () => {
+            setSchemas(await client.forgetSchemas([modal.url]));
+          }}
+        >
+          Remove the server's copy of <b>{modal.url}</b>? The next check that needs it downloads it again.
+        </ConfirmDialog>
       )}
       {modal?.kind === "restore" && (
         <NameDialog
@@ -720,5 +794,123 @@ function BackupDialog({
       </label>
       <div className="faint">Writes to the database wait while the copy is made; reads go on.</div>
     </FormDialog>
+  );
+}
+
+/** The schema sites and the downloaded copies (decision `schema-sources`). */
+function SchemaSites({
+  state,
+  admin,
+  onRemoveSite,
+  onRefresh,
+  onForget,
+}: {
+  state: SchemaState;
+  admin: boolean;
+  onRemoveSite(site: string): void;
+  onRefresh(url: string): void;
+  onForget(url: string): void;
+}) {
+  const sites = [
+    ...state.fixedSites.map((site) => ({ site, fixed: true })),
+    ...state.addedSites.map((site) => ({ site, fixed: false })),
+  ];
+  return (
+    <div className="table-wrap">
+      <p className="schema-note">
+        When a document names its schema by a web address, the server downloads it once from these sites, over HTTPS,
+        and keeps the copy for every later check. Addresses inside the server's own network are never reached.
+      </p>
+      <table className="table" aria-label="Schema sites">
+        <thead>
+          <tr>
+            <th>Site</th>
+            <th>Set in</th>
+            {admin && <th aria-label="Actions" />}
+          </tr>
+        </thead>
+        <tbody>
+          {sites.map(({ site, fixed }) => (
+            <tr key={site}>
+              <td>
+                <span className="cell-name">
+                  <Icon name="server" size={15} />
+                  <span>{site}</span>
+                </span>
+              </td>
+              <td title={fixed ? "Change it in urdr.toml or with --allow-schema-host" : undefined}>
+                {fixed ? "Server configuration" : "Studio"}
+              </td>
+              {admin && (
+                <td>
+                  {!fixed && (
+                    <span className="row-actions">
+                      <button
+                        type="button"
+                        className="btn ghost icon tiny"
+                        aria-label={`Remove ${site}`}
+                        title="Remove site"
+                        onClick={() => onRemoveSite(site)}
+                      >
+                        <Icon name="trash" size={14} />
+                      </button>
+                    </span>
+                  )}
+                </td>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {sites.length === 0 && (
+        <div className="placeholder">
+          {admin ? "No sites yet, so no schema is downloaded. Add one, such as tei-c.org." : "No sites yet. Ask an administrator to add one."}
+        </div>
+      )}
+      <h2 className="section-subtitle">Downloaded schemas</h2>
+      <table className="table" aria-label="Downloaded schemas">
+        <thead>
+          <tr>
+            <th>Address</th>
+            <th>Downloaded</th>
+            <th className="num">Size</th>
+            {admin && <th aria-label="Actions" />}
+          </tr>
+        </thead>
+        <tbody>
+          {state.copies.map((c) => (
+            <tr key={c.url} title={c.source === c.url ? c.url : `${c.url}, from ${c.source}`}>
+              <td>
+                <span className="cell-name">
+                  <Icon name="file" size={15} />
+                  <span>{c.url}</span>
+                </span>
+              </td>
+              <td>{formatDate(c.fetched)}</td>
+              <td className="num">{formatSize(c.bytes)}</td>
+              {admin && (
+                <td>
+                  <span className="row-actions">
+                    <button type="button" className="btn compact" onClick={() => onRefresh(c.url)}>
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost icon tiny"
+                      aria-label={`Remove the copy of ${c.url}`}
+                      title="Remove copy"
+                      onClick={() => onForget(c.url)}
+                    >
+                      <Icon name="trash" size={14} />
+                    </button>
+                  </span>
+                </td>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {state.copies.length === 0 && <div className="placeholder">No schema downloaded yet.</div>}
+    </div>
   );
 }

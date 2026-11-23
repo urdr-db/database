@@ -862,8 +862,11 @@ value (`XPTY0004` for the empty sequence without `?`). `xs:error#1` is a
 function that accepts only the empty sequence.
 
 `castable as` answers `false` when the value cannot be cast or the
-operand cannot be atomized, but an error raised while evaluating the
-operand itself, such as `error() castable as xs:integer`, is raised.
+operand has more than one item. An error raised while evaluating or
+atomizing the operand is raised, such as `FOER0000` for
+`error() castable as xs:integer` and `FOTY0013` for
+`map {} castable as xs:integer`, since a map or function item has no
+typed value. `fn:number` raises atomization errors the same way.
 
 ### Variables
 

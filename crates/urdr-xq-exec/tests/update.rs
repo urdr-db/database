@@ -308,3 +308,50 @@ fn copies_follow_copy_namespaces() {
         "<e/>"
     );
 }
+
+/// The namespace URIs of the prefixes `a` and `b` on the element `path`
+/// selects in the copy of `<v xmlns:a="a1" xmlns:b="b1"/>` after the
+/// insert, under the given `copy-namespaces` mode.
+fn inserted_prefixes(mode: &str, path: &str) -> String {
+    xml(&format!(
+        r#"declare copy-namespaces {mode};
+        copy $d := <v xmlns:a="a1" xmlns:b="b1"/>
+        modify insert node <w><x xmlns:a="a2"><y/></x></w> into $d
+        return string-join(
+          for $p in ("a", "b") return string(namespace-uri-for-prefix($p, $d{path})), ",")"#
+    ))
+}
+
+#[test]
+fn inserted_nodes_follow_copy_namespaces() {
+    // inherit: the inserted nodes also get their new parent's bindings.
+    assert_eq!(inserted_prefixes("preserve, inherit", "/w"), "a1,b1");
+    assert_eq!(inserted_prefixes("preserve, inherit", "/w/x/y"), "a2,b1");
+    // no-inherit: they keep only their own.
+    assert_eq!(inserted_prefixes("preserve, no-inherit", "/w"), ",");
+    assert_eq!(inserted_prefixes("preserve, no-inherit", "/w/x/y"), "a2,");
+    // no-preserve: the content is copied keeping only the bindings its
+    // names use, and the copy of $d loses its unused ones too.
+    assert_eq!(inserted_prefixes("no-preserve, inherit", "/w/x/y"), ",");
+}
+
+#[test]
+fn added_bindings_follow_copy_namespaces() {
+    let q = |mode: &str, update: &str| {
+        xml(&format!(
+            r#"declare copy-namespaces preserve, {mode};
+            declare namespace h = "urn:h";
+            copy $e := <r><c/></r>
+            modify {update}
+            return string(namespace-uri-for-prefix("h", $e/c))"#
+        ))
+    };
+    let rename = "rename node $e as xs:QName('h:r')";
+    let attribute = "insert node attribute h:x {1} into $e";
+    // A binding an update adds to an element reaches its descendants
+    // only when inheriting.
+    assert_eq!(q("inherit", rename), "urn:h");
+    assert_eq!(q("no-inherit", rename), "");
+    assert_eq!(q("inherit", attribute), "urn:h");
+    assert_eq!(q("no-inherit", attribute), "");
+}

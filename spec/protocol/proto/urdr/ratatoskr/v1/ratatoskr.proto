@@ -114,8 +114,11 @@ enum FrameType {
   // The server's metrics, from 1.3 (request id chosen by the client).
   FRAME_TYPE_READ_METRICS = 93;  // client -> server
   FRAME_TYPE_METRICS = 94;       // server -> client
-  // 95 reserved for other admin commands.
+  // Schemas fetched from the web, from 1.4 (request id chosen by the
+  // client): the sites they may come from and the server's copies.
+  FRAME_TYPE_MANAGE_SCHEMAS = 95;  // client -> server
   // 96-111 reserved for change streams (Subscribe, Event).
+  FRAME_TYPE_SCHEMA_STATE = 112;   // server -> client
 
   FRAME_TYPE_ERROR = 127;         // server -> client
 }
@@ -577,8 +580,8 @@ message DeleteDocument {
 // `xml-model` processing instructions, `xsi:schemaLocation` and
 // `xsi:noNamespaceSchemaLocation`, resolved against "/database/path".
 // Includes and imports resolve the same way. Schemas are read from the
-// server's databases only (decision `schema-sources`); one on the web is
-// not fetched yet. A long text is sent in pieces as for StoreDocument:
+// server's databases, or downloaded once over https: from a site the
+// administrator lists and kept (decision `schema-sources`). A long text is sent in pieces as for StoreDocument:
 // `continued = true`, then DocumentData frames.
 //
 // Needs `read` on the collection of `path` and on each schema document.
@@ -1156,6 +1159,66 @@ message Metrics {
   uint64 http_total_micros = 7;
   repeated uint64 http_buckets = 8;
   repeated DatabaseSize databases = 9;
+}
+
+// ---------------------------------------------------------------------------
+// Schemas from the web
+// ---------------------------------------------------------------------------
+//
+// The server downloads a schema a document names by an https: address once,
+// from a site on its list, and keeps the copy for every later check until an
+// administrator refreshes it (decision `schema-sources`). The list has the
+// sites of the server's configuration, which only it can change, and those
+// administrators add here; downloads never reach addresses inside the
+// server's own network, whatever the list says.
+
+enum SchemaAction {
+  SCHEMA_ACTION_UNSPECIFIED = 0;
+  // The sites and the copies. Any user may list them.
+  SCHEMA_ACTION_LIST = 1;
+  // Adds `site`, a host pattern such as "tei-c.org" or "*.example.org",
+  // optionally with ":PORT". Administrators only.
+  SCHEMA_ACTION_ADD_SITE = 2;
+  // Removes `site`, one an administrator added. Administrators only.
+  SCHEMA_ACTION_REMOVE_SITE = 3;
+  // Downloads the copies at `urls` again, or every copy when `urls` is
+  // empty. Administrators only.
+  SCHEMA_ACTION_REFRESH = 4;
+  // Removes the copies at `urls`. Administrators only.
+  SCHEMA_ACTION_FORGET = 5;
+}
+
+// Does `action`. Answered with one SchemaState, the state after it, then
+// ResourceDone; or Error: urdr:PERM0001 for a user who is not an
+// administrator (except for LIST), for removing a site of the server's
+// configuration, or for refreshing a copy whose site is no longer listed;
+// urdr:RES0003 for a malformed site; urdr:RES0001 for a site or copy that is
+// not there; urdr:SCHM0001 for a download that fails, which keeps the old
+// copy.
+message ManageSchemas {
+  SchemaAction action = 1;
+  string site = 2;
+  repeated string urls = 3;
+}
+
+// A schema the server keeps a copy of.
+message SchemaCopy {
+  // The address documents name it by.
+  string url = 1;
+  // Where it came from, after redirects.
+  string source = 2;
+  uint64 bytes = 3;
+  // When it was downloaded, in milliseconds since 1970-01-01T00:00:00Z.
+  int64 fetched_millis = 4;
+}
+
+message SchemaState {
+  // From the server's configuration; only it can change them.
+  repeated string fixed_sites = 1;
+  // Added by administrators; the server keeps them.
+  repeated string added_sites = 2;
+  // By address.
+  repeated SchemaCopy copies = 3;
 }
 
 // ---------------------------------------------------------------------------

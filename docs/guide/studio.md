@@ -117,6 +117,44 @@ run its steps again. Messages explains which of the two happened.
 how its last run went: how many items, how long it took and when. Click
 one to open it in a new tab.
 
+## Projects: your own files
+
+A **project** keeps your own working files, apart from any database:
+XQuery (`.xq`), XPath (`.xpath`), XML (`.xml`) and XSLT (`.xsl`) files,
+in folders. Think of it as a drawer on your workbench. The database never
+sees it; it only sees what you later choose to save into it.
+
+- **The Projects page** (the box icon on the left rail) lists your
+  projects. **New project** asks for a name, an icon and a colour; the
+  pencil changes them, and the bin deletes a project with its files.
+  Click a project to open it.
+- **Query shows one project at a time.** Its files are in the panel at
+  the top left, under the project's name, and its icon and colour show in
+  the title bar. Click the name to switch to another project, close it,
+  or go to all projects. With no project open, the panel offers to make
+  or open one.
+- **Each project has its own tabs.** Switching projects puts away one
+  project's tabs and brings back the other's, as you left them. Queries
+  with no project open have tabs of their own too.
+- **Files and folders.** **New file** and **New folder** in the panel
+  head add to the folder you last clicked; right-click a folder or file
+  for the same, and for **Rename** and **Delete**, and right-click the
+  empty space below the files to add at the top. A new file's **Kind**
+  gives it an extension if its name has none. The extension decides how
+  its tab works: an XQuery or XPath file runs with **Run** (an XPath file
+  as XPath), an XML file is checked as you type and can be formatted, and
+  an XSLT file runs as a stylesheet.
+- **Keeping.** What you type is kept in the project a moment later;
+  Ctrl+S (⌘S) keeps it at once. Renaming a file renames its tab, and
+  deleting it closes the tab.
+
+Projects are kept in this browser, for the address Studio is opened
+from, and belong to the browser profile, not to an Urdr user: anyone using
+the same profile sees them, and logging in does not protect them. Studio
+asks the browser not to clear them when space runs low, but clearing the
+browser's site data deletes them. Saving project files into a database,
+bookmarks, zip export and folders on disk come next.
+
 ## Opening the guide's examples
 
 The list of pages under **Guides** keeps its groups folded until you
@@ -165,14 +203,14 @@ your query tabs. If it is open already, Studio switches to its tab.
 - Once the text is well-formed, the server checks it against its XML
   Schema, if it names one: an `xsi:schemaLocation` or
   `xsi:noNamespaceSchemaLocation` attribute, or an `xml-model`
-  processing instruction, pointing at a schema stored in Urðr. A path
+  processing instruction, pointing at a schema stored in Urðr or on a
+  site the administrator lists, which the server downloads once. A path
   such as `../schemas/letters.xsd` is relative to the document, and
   `/archive/schemas/letters.xsd` names a schema in any database. Schema
   errors are listed in **Problems** with the rule they break, and the
   state above the editor reads **Valid** when there are none. If no
   schema was checked, it reads **Well-formed** and says why, for example
-  that the document names no schema or that the schema is on the web,
-  which Urðr does not fetch yet.
+  that the document names no schema or that it is not stored.
 - As you type, Studio suggests element names after `<`, attributes in a
   tag and the values an attribute already has, from the names the
   document already uses: under an element, the children that other
@@ -241,6 +279,23 @@ reason; **Only show problems** hides the valid ones and **Open** takes a
 document to the editor. Studio reads each document and sends it to the
 server's checker a few at a time, so a collection of thousands takes a
 while; **Cancel** stops it. Nothing is changed.
+
+### Schema sites
+
+A document can name its schema by a web address, such as TEI's
+`https://tei-c.org/release/xml/tei/custom/schema/relaxng/tei_all.rng`.
+The server downloads it once and keeps the copy, but only from sites on
+its list ([Schemas on the web](validation.md#schemas-on-the-web)).
+Administrators manage the list under **Admin › Schema sites**: **Add
+site** takes a site such as `tei-c.org` or `*.example.org` (every
+subdomain), and it applies at once, for every user and client. Sites
+set in the server's configuration (`urdr.toml` or
+`--allow-schema-host`) are listed as **Server configuration** and can
+only be changed there. **Downloaded schemas** lists the copies the server
+keeps; **Refresh** downloads one again, **Refresh all** every one, and
+the bin removes a copy, so the next check downloads it again. Even a
+listed site is never reached when its name leads inside the server's
+own network.
 
 ## Logs
 

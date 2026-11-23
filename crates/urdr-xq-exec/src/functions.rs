@@ -367,6 +367,19 @@ fn promote(a: AtomicValue, target: AtomicType, span: Span) -> R<AtomicValue> {
     }
 }
 
+/// XQuery 1.0 has no `XPTY0117`: an untyped value that cannot become a
+/// namespace-sensitive argument is an ordinary type error (`XPTY0004`).
+fn older_conversion_error(mut e: DynamicError, cx: &Cx<'_>) -> DynamicError {
+    if cx.q.ctx.version < urdr_xq_syntax::Version::V3_0
+        && e.raised.is_none()
+        && e.namespace == crate::ERR_NAMESPACE
+        && e.code == "XPTY0117"
+    {
+        e.code = "XPTY0004";
+    }
+    e
+}
+
 /// Evaluates a function body with its parameters bound.
 fn invoke_body(
     params: &[Param],
@@ -386,7 +399,8 @@ fn invoke_body(
             p.ty.as_ref(),
             &format!("the argument for ${}", p.var.name),
             span,
-        )?;
+        )
+        .map_err(|e| older_conversion_error(e, cx))?;
         env = env.bind(p.var.id, Sequence::from(value));
     }
     let inner = Cx {

@@ -48,8 +48,9 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// (decision `transform-request`). Minor 2 added transactions (`Begin`,
 /// `TransactionBegun`, `Commit`, `Rollback` and the `transaction` field of
 /// steps) and `ResultEnd.documents_changed` (work package U-06). Minor 3
-/// added `ReadMetrics` and `Metrics` (decision `server-metrics`).
-pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 3 };
+/// added `ReadMetrics` and `Metrics` (decision `server-metrics`). Minor 4
+/// added `ManageSchemas` and `SchemaState` (decision `schema-sources`).
+pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 4 };
 
 /// The first minor version of major 1 whose servers honour
 /// `expected_version`. A server before it ignores the field, so a client
@@ -77,6 +78,10 @@ pub const TRANSACTIONS_MINOR: u32 = 2;
 /// and `Metrics`. A server before it ends the connection over a frame type
 /// it does not know (spec §7), so a client must not send it there.
 pub const METRICS_MINOR: u32 = 3;
+
+/// The first minor version of major 1 whose servers know `ManageSchemas`
+/// and `SchemaState`. A client must not send it to an older server.
+pub const SCHEMAS_MINOR: u32 = 4;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]
@@ -193,6 +198,10 @@ pub enum Message {
     ReadMetrics(v1::ReadMetrics),
     /// `FRAME_TYPE_METRICS`
     Metrics(v1::Metrics),
+    /// `FRAME_TYPE_MANAGE_SCHEMAS`
+    ManageSchemas(v1::ManageSchemas),
+    /// `FRAME_TYPE_SCHEMA_STATE`
+    SchemaState(v1::SchemaState),
     /// `FRAME_TYPE_BACKUP_DATABASE`
     BackupDatabase(v1::BackupDatabase),
     /// `FRAME_TYPE_DATABASE_BACKED_UP`
@@ -273,6 +282,8 @@ impl Message {
             Message::ServerLog(_) => FrameType::ServerLog,
             Message::ReadMetrics(_) => FrameType::ReadMetrics,
             Message::Metrics(_) => FrameType::Metrics,
+            Message::ManageSchemas(_) => FrameType::ManageSchemas,
+            Message::SchemaState(_) => FrameType::SchemaState,
             Message::BackupDatabase(_) => FrameType::BackupDatabase,
             Message::DatabaseBackedUp(_) => FrameType::DatabaseBackedUp,
             Message::ListBackups(_) => FrameType::ListBackups,
@@ -346,6 +357,8 @@ impl Message {
             Message::ServerLog(m) => m.encode_raw(buf),
             Message::ReadMetrics(m) => m.encode_raw(buf),
             Message::Metrics(m) => m.encode_raw(buf),
+            Message::ManageSchemas(m) => m.encode_raw(buf),
+            Message::SchemaState(m) => m.encode_raw(buf),
             Message::BackupDatabase(m) => m.encode_raw(buf),
             Message::DatabaseBackedUp(m) => m.encode_raw(buf),
             Message::ListBackups(m) => m.encode_raw(buf),
@@ -417,6 +430,8 @@ impl Message {
             Message::ServerLog(m) => m.encoded_len(),
             Message::ReadMetrics(m) => m.encoded_len(),
             Message::Metrics(m) => m.encoded_len(),
+            Message::ManageSchemas(m) => m.encoded_len(),
+            Message::SchemaState(m) => m.encoded_len(),
             Message::BackupDatabase(m) => m.encoded_len(),
             Message::DatabaseBackedUp(m) => m.encoded_len(),
             Message::ListBackups(m) => m.encoded_len(),
@@ -571,6 +586,12 @@ impl Message {
                 Message::ReadMetrics(v1::ReadMetrics::decode(payload).map_err(bad)?)
             }
             FrameType::Metrics => Message::Metrics(v1::Metrics::decode(payload).map_err(bad)?),
+            FrameType::ManageSchemas => {
+                Message::ManageSchemas(v1::ManageSchemas::decode(payload).map_err(bad)?)
+            }
+            FrameType::SchemaState => {
+                Message::SchemaState(v1::SchemaState::decode(payload).map_err(bad)?)
+            }
             FrameType::BackupDatabase => {
                 Message::BackupDatabase(v1::BackupDatabase::decode(payload).map_err(bad)?)
             }

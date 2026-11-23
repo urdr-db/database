@@ -1046,23 +1046,118 @@
         "serverVersion": "0.1.2",
         "uptimeMillis": "3600000",
         "connections": [
-          { "transport": "ratatoskr", "open": "2", "total": "40" },
-          { "transport": "http", "open": "1", "total": "12" }
+          {
+            "transport": "ratatoskr",
+            "open": "2",
+            "total": "40"
+          },
+          {
+            "transport": "http",
+            "open": "1",
+            "total": "12"
+          }
         ],
-        "bucketBoundsSeconds": [0.01, 0.1, 1.0],
+        "bucketBoundsSeconds": [
+          0.01,
+          0.1,
+          1.0
+        ],
         "requests": [
-          { "request": "FRAME_TYPE_AUTH_START", "ok": "40", "error": "3", "totalMicros": "215000", "buckets": ["43", "0", "0", "0"] },
-          { "request": "FRAME_TYPE_EXECUTE", "ok": "120", "error": "4", "cancelled": "1", "totalMicros": "9500000", "buckets": ["90", "25", "9", "1"] }
+          {
+            "request": "FRAME_TYPE_AUTH_START",
+            "ok": "40",
+            "error": "3",
+            "totalMicros": "215000",
+            "buckets": [
+              "43",
+              "0",
+              "0",
+              "0"
+            ]
+          },
+          {
+            "request": "FRAME_TYPE_EXECUTE",
+            "ok": "120",
+            "error": "4",
+            "cancelled": "1",
+            "totalMicros": "9500000",
+            "buckets": [
+              "90",
+              "25",
+              "9",
+              "1"
+            ]
+          }
         ],
         "httpStatuses": [
-          { "status": 200, "count": "30" },
-          { "status": 401, "count": "2" }
+          {
+            "status": 200,
+            "count": "30"
+          },
+          {
+            "status": 401,
+            "count": "2"
+          }
         ],
         "httpTotalMicros": "64000",
-        "httpBuckets": ["31", "1", "0", "0"],
-        "databases": [{ "database": "library", "bytes": "18874368" }]
+        "httpBuckets": [
+          "31",
+          "1",
+          "0",
+          "0"
+        ],
+        "databases": [
+          {
+            "database": "library",
+            "bytes": "18874368"
+          }
+        ]
       },
       "frame": "000000985e000000001c0a05302e312e321080dddb011a0f0a0972617461746f736b72100218281a0a0a04687474701001180c22187b14ae47e17a843f9a9999999999b93f000000000000f03f2a1008031028180330d88f0d3a042b0000002a13081010781804200130e0eac3043a045a190901320508c801101e320508910310023880f40342041f0100004a0e0a076c6962726172791080808009"
+    },
+    {
+      "name": "manage-schemas-add-site",
+      "requestId": 29,
+      "type": "FRAME_TYPE_MANAGE_SCHEMAS",
+      "message": {
+        "action": "SCHEMA_ACTION_ADD_SITE",
+        "site": "tei-c.org"
+      },
+      "frame": "000000135f000000001d080212097465692d632e6f7267"
+    },
+    {
+      "name": "manage-schemas-refresh",
+      "requestId": 30,
+      "type": "FRAME_TYPE_MANAGE_SCHEMAS",
+      "message": {
+        "action": "SCHEMA_ACTION_REFRESH",
+        "urls": [
+          "https://tei-c.org/release/xml/tei/custom/schema/relaxng/tei_all.rng"
+        ]
+      },
+      "frame": "0000004d5f000000001e08041a4368747470733a2f2f7465692d632e6f72672f72656c656173652f786d6c2f7465692f637573746f6d2f736368656d612f72656c61786e672f7465695f616c6c2e726e67"
+    },
+    {
+      "name": "schema-state",
+      "requestId": 29,
+      "type": "FRAME_TYPE_SCHEMA_STATE",
+      "message": {
+        "fixedSites": [
+          "www.tei-c.org"
+        ],
+        "addedSites": [
+          "tei-c.org"
+        ],
+        "copies": [
+          {
+            "url": "https://tei-c.org/release/xml/tei/custom/schema/relaxng/tei_all.rng",
+            "source": "https://www.tei-c.org/release/xml/tei/custom/schema/relaxng/tei_all.rng",
+            "bytes": "3407872",
+            "fetchedMillis": "1795420800000"
+          }
+        ]
+      },
+      "frame": "000000bd70000000001d0a0d7777772e7465692d632e6f726712097465692d632e6f72671a9a010a4368747470733a2f2f7465692d632e6f72672f72656c656173652f786d6c2f7465692f637573746f6d2f736368656d612f72656c61786e672f7465695f616c6c2e726e67124768747470733a2f2f7777772e7465692d632e6f72672f72656c656173652f786d6c2f7465692f637573746f6d2f736368656d612f72656c61786e672f7465695f616c6c2e726e67188080d001208088adbba034"
     },
     {
       "name": "server-log",

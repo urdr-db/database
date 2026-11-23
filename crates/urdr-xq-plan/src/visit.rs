@@ -188,6 +188,7 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
         OpKind::ReplaceNode {
             target,
             replacement: other,
+            ..
         }
         | OpKind::ReplaceValue {
             target,
@@ -539,18 +540,22 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
             source,
             position,
             target,
+            copy,
         } => OpKind::Insert {
             source: r!(source),
             position,
             target: r!(target),
+            copy,
         },
         OpKind::Delete(target) => OpKind::Delete(r!(target)),
         OpKind::ReplaceNode {
             target,
             replacement,
+            copy,
         } => OpKind::ReplaceNode {
             target: r!(target),
             replacement: r!(replacement),
+            copy,
         },
         OpKind::ReplaceValue { target, value } => OpKind::ReplaceValue {
             target: r!(target),
@@ -560,10 +565,12 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
             target,
             name,
             namespaces,
+            copy,
         } => OpKind::Rename {
             target: r!(target),
             name: r!(name),
             namespaces,
+            copy,
         },
         OpKind::CopyModify {
             copies,

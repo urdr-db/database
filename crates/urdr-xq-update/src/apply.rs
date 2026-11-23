@@ -65,7 +65,7 @@ pub fn apply(pul: &PendingUpdates) -> Result<Applied, UpdateError> {
             .filter(|n| n.root() == edits.root && **n != &edits.root)
             .map(|n| n.key())
             .collect();
-        let (tree, moved) = rebuild_keeping(&edits, &wanted)?;
+        let (tree, moved) = rebuild_keeping(&edits, &wanted, pul.inherits())?;
         let new_tree: Arc<dyn TreeSource> = tree.clone();
         for (old, new) in moved {
             out.stored.push((
@@ -84,7 +84,7 @@ pub fn apply(pul: &PendingUpdates) -> Result<Applied, UpdateError> {
 /// `XUDY0021` for two attributes of one name on an element, or `XUDY0021`
 /// if the tree grows past the in-memory limit.
 pub fn rebuild(edits: &TreeEdits) -> Result<Arc<Tree>, UpdateError> {
-    rebuild_keeping(edits, &HashSet::new()).map(|(t, _)| t)
+    rebuild_keeping(edits, &HashSet::new(), true).map(|(t, _)| t)
 }
 
 /// [`rebuild`], also giving the new keys of the `wanted` elements that
@@ -92,6 +92,7 @@ pub fn rebuild(edits: &TreeEdits) -> Result<Arc<Tree>, UpdateError> {
 fn rebuild_keeping(
     edits: &TreeEdits,
     wanted: &HashSet<NodeKey>,
+    inherit: bool,
 ) -> Result<(Arc<Tree>, Moved), UpdateError> {
     let src: &dyn TreeSource = &**edits.root.tree();
     let root = edits.root.key();
@@ -106,6 +107,7 @@ fn rebuild_keeping(
         scopes: vec![Scope::default()],
         wanted,
         moved: Vec::new(),
+        inherit,
     };
     r.check_detached()?;
     r.root(root)?;
@@ -152,6 +154,9 @@ pub fn document_version(edits: &TreeEdits) -> Result<DocumentVersion, UpdateErro
         scopes: vec![Scope::default()],
         wanted: &none,
         moved: Vec::new(),
+        // A stored document is XML 1.0, which cannot undeclare a prefix,
+        // so its new version always inherits.
+        inherit: true,
     };
     r.check_detached()?;
     r.root(root)?;
@@ -430,9 +435,10 @@ impl Scope {
     }
 
     /// The declarations that turn `parent` into `self`, and the scope that
-    /// results (prefixes other than the default cannot be undeclared, so
-    /// the result keeps them).
-    fn declarations(&self, parent: &Scope) -> (Vec<Binding>, Scope) {
+    /// results. Without `exact`, prefixes other than the default are not
+    /// undeclared, so the result keeps them (inheritance). With `exact`, the prefixes of `parent` that `self` lacks are
+    /// undeclared too, so the result is `self`.
+    fn declarations_with(&self, parent: &Scope, exact: bool) -> (Vec<Binding>, Scope) {
         let mut decls: Vec<Binding> = self
             .0
             .iter()
@@ -443,9 +449,11 @@ impl Scope {
         for (p, u) in &decls {
             next.0.insert(p.clone(), u.clone());
         }
-        if parent.0.contains_key("") && !self.0.contains_key("") {
-            decls.push((Arc::from(""), Arc::from("")));
-            next.0.remove("");
+        for p in parent.0.keys() {
+            if (exact || p.is_empty()) && !self.0.contains_key(p) {
+                decls.push((p.clone(), Arc::from("")));
+                next.0.remove(p);
+            }
         }
         decls.sort();
         (decls, next)
@@ -460,6 +468,10 @@ struct Rebuild<'a, O> {
     /// Elements whose new key is wanted, and the keys found.
     wanted: &'a HashSet<NodeKey>,
     moved: Moved,
+    /// `copy-namespaces …, inherit`: an element also has the bindings of
+    /// its new parent. Otherwise it has only its own, and the parent's
+    /// others are undeclared.
+    inherit: bool,
 }
 
 impl<O: Out> Rebuild<'_, O> {
@@ -664,7 +676,7 @@ impl<O: Out> Rebuild<'_, O> {
                 wanted.bind(n);
             }
         }
-        let (decls, scope) = wanted.declarations(self.parent_scope());
+        let (decls, scope) = wanted.declarations_with(self.parent_scope(), !self.inherit);
         self.b.start_element(name, decls, Some(key))?;
         if self.wanted.contains(&key)
             && let Some(new) = self.b.open_key()
@@ -700,8 +712,8 @@ impl<O: Out> Rebuild<'_, O> {
         Ok(())
     }
 
-    /// Copies a node from any tree, with its in-scope namespaces
-    /// (`copy-namespaces preserve, inherit`).
+    /// Copies a node from any tree, with its in-scope namespaces and,
+    /// when inheriting, those of its new parent.
     fn copy(&mut self, node: &NodeHandle) -> Result<(), UpdateError> {
         match node.kind() {
             NodeKind::Document => {
@@ -712,12 +724,16 @@ impl<O: Out> Rebuild<'_, O> {
             }
             NodeKind::Element => {
                 let name = node.name().unwrap_or_else(|| QName::local("_"));
-                let mut wanted = self.parent_scope().clone();
+                let mut wanted = if self.inherit {
+                    self.parent_scope().clone()
+                } else {
+                    Scope::default()
+                };
                 for (p, u) in Scope::of(node.tree().in_scope_namespaces(node.key())).0 {
                     wanted.0.insert(p, u);
                 }
                 wanted.bind(&name);
-                let (decls, scope) = wanted.declarations(self.parent_scope());
+                let (decls, scope) = wanted.declarations_with(self.parent_scope(), !self.inherit);
                 self.b.start_element(name, decls, None)?;
                 for a in node.attributes() {
                     let (n, v, id) = copied_attribute(&a);

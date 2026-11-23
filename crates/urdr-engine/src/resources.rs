@@ -458,6 +458,11 @@ impl Resources {
         self.access.check(user, action).map_err(access_error)
     }
 
+    /// The folder holding the databases.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// The users, roles and grants.
     pub(crate) fn access(&self) -> &AccessControl {
         &self.access

@@ -12,6 +12,7 @@ import {
   CONDITIONAL_STORE_MINOR,
   TRANSACTIONS_MINOR,
   METRICS_MINOR,
+  SCHEMAS_MINOR,
   TRANSFORM_MINOR,
   VALIDATE_MINOR,
   ProtocolError,
@@ -514,6 +515,27 @@ export interface RequestMetrics extends Durations {
 }
 
 /** What the server has counted since it started (protocol 1.3). */
+/** A schema the server downloaded from the web and keeps (decision `schema-sources`). */
+export interface SchemaCopy {
+  /** The address documents name it by. */
+  url: string;
+  /** Where it came from, after redirects. */
+  source: string;
+  bytes: number;
+  /** When it was downloaded. */
+  fetched: Date;
+}
+
+/** Where the server may download schemas from, and what it keeps. */
+export interface SchemaState {
+  /** Sites from the server's configuration; only it can change them. */
+  fixedSites: string[];
+  /** Sites administrators added; the server keeps them. */
+  addedSites: string[];
+  /** The kept copies, by address. */
+  copies: SchemaCopy[];
+}
+
 export interface ServerMetrics {
   /** When these were read. */
   read: Date;
@@ -1386,6 +1408,88 @@ export class Client {
             if (f.type === v1.FrameType.RESOURCE_DONE) {
               if (metrics) resolve(metrics);
               else reject(new Error("the server sent no metrics"));
+              return true;
+            }
+            return false;
+          },
+          onError: reject,
+        },
+      );
+    });
+  }
+
+  /**
+   * The sites the server downloads schemas from and the copies it keeps
+   * (protocol 1.4, decision `schema-sources`). Any user may list them.
+   */
+  listSchemas(): Promise<SchemaState> {
+    return this.manageSchemas(v1.SchemaAction.LIST);
+  }
+
+  /**
+   * Adds a site schemas may be downloaded from: `tei-c.org`,
+   * `*.example.org` (subdomains only), optionally with `:PORT`. It applies
+   * at once, for every user and client. Administrators only; addresses
+   * inside the server's own network stay refused whatever the list says.
+   */
+  addSchemaSite(site: string): Promise<SchemaState> {
+    return this.manageSchemas(v1.SchemaAction.ADD_SITE, site);
+  }
+
+  /**
+   * Removes a site an administrator added. Sites from the server's
+   * configuration fail with `urdr:PERM0001`. Administrators only.
+   */
+  removeSchemaSite(site: string): Promise<SchemaState> {
+    return this.manageSchemas(v1.SchemaAction.REMOVE_SITE, site);
+  }
+
+  /**
+   * Downloads the copies at `urls` again, or every copy when `urls` is
+   * empty. A failed download keeps the old copy and rejects with
+   * `urdr:SCHM0001`. Administrators only.
+   */
+  refreshSchemas(urls: string[] = []): Promise<SchemaState> {
+    return this.manageSchemas(v1.SchemaAction.REFRESH, "", urls);
+  }
+
+  /** Removes the copies at `urls`; the next use downloads them again. Administrators only. */
+  forgetSchemas(urls: string[]): Promise<SchemaState> {
+    return this.manageSchemas(v1.SchemaAction.FORGET, "", urls);
+  }
+
+  private manageSchemas(action: v1.SchemaAction, site = "", urls: string[] = []): Promise<SchemaState> {
+    const v = this.welcome?.version;
+    if (v && v.major === 1 && v.minor < SCHEMAS_MINOR) {
+      return Promise.reject(
+        new Error(
+          `the server speaks protocol ${v.major}.${v.minor}, which cannot manage schemas; that needs 1.${SCHEMAS_MINOR}`,
+        ),
+      );
+    }
+    return new Promise((resolve, reject) => {
+      let state: SchemaState | undefined;
+      this.request(
+        v1.FrameType.MANAGE_SCHEMAS,
+        { action, site, urls },
+        {
+          onFrame: (f) => {
+            if (f.type === v1.FrameType.SCHEMA_STATE) {
+              state = {
+                fixedSites: [...f.message.fixedSites],
+                addedSites: [...f.message.addedSites],
+                copies: f.message.copies.map((c) => ({
+                  url: c.url,
+                  source: c.source,
+                  bytes: Number(c.bytes),
+                  fetched: new Date(Number(c.fetchedMillis)),
+                })),
+              };
+              return false;
+            }
+            if (f.type === v1.FrameType.RESOURCE_DONE) {
+              if (state) resolve(state);
+              else reject(new Error("the server sent no schema state"));
               return true;
             }
             return false;

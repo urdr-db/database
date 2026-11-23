@@ -1,0 +1,483 @@
+// Projects in the query workbench (work package ST-13, decision
+// `studio-projects`). The workbench shows one project at a time: its
+// folders and XQuery, XPath, XML and XSLT files, kept in the browser. A
+// click opens a file in a tab; right-click, or the panel head's buttons,
+// make, rename and delete folders and files. The head names the open
+// project with its icon and colour and switches to another; with none
+// open, the panel offers to create or open one. The Projects page lists
+// them all. Nothing here talks to the server.
+import { useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { ConfirmDialog, FormDialog, NameDialog } from "./Dialog";
+import { Icon, type IconName } from "./Icon";
+import { useContextMenu } from "./Menu";
+import { HeadButton } from "./PanelHead";
+import { Select } from "./Select";
+import { below, useDismiss } from "../lib/dismiss";
+import {
+  badName,
+  createFile,
+  createFolder,
+  EXTENSION,
+  fileKind,
+  join,
+  listFiles,
+  listProjects,
+  move,
+  nameOf,
+  onProjects,
+  parentOf,
+  PROJECT_COLOURS,
+  PROJECT_ICONS,
+  remove,
+  starter,
+  tree,
+  type FileKind,
+  type FileRef,
+  type Project,
+  type ProjectFile,
+  type ProjectIcon,
+  type TreeNode,
+} from "../lib/projects";
+
+const KINDS: { value: FileKind; label: string }[] = [
+  { value: "xquery", label: "XQuery" },
+  { value: "xpath", label: "XPath" },
+  { value: "xml", label: "XML" },
+  { value: "xslt", label: "XSLT stylesheet" },
+];
+
+const ICON_NAMES: Record<ProjectIcon, string> = {
+  book: "Book",
+  scroll: "Scroll",
+  letter: "Letter",
+  map: "Map",
+  seal: "Seal",
+  quill: "Quill",
+  globe: "Globe",
+  flask: "Flask",
+  tree: "Tree",
+  star: "Star",
+  flag: "Flag",
+  archive: "Archive",
+};
+
+const OPEN_KEY = "urdr-studio.projects-open";
+
+/** The projects, kept current as any of them changes. */
+export function useProjects(): { projects?: Project[]; error?: string } {
+  const [projects, setProjects] = useState<Project[]>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    const load = () =>
+      listProjects().then(
+        (list) => {
+          setProjects(list);
+          setError(undefined);
+        },
+        (e: unknown) => setError(`Projects are not available in this browser: ${e instanceof Error ? e.message : String(e)}`),
+      );
+    void load();
+    return onProjects(() => void load());
+  }, []);
+  return { projects, error };
+}
+
+/** A project's icon on its colour. */
+export function ProjectMark({ project, size = 16 }: { project: Pick<Project, "icon" | "color">; size?: number }) {
+  return (
+    <span className="project-mark" style={{ "--project": project.color, width: size + 8, height: size + 8 } as CSSProperties} aria-hidden="true">
+      <Icon name={project.icon as IconName} size={size} />
+    </span>
+  );
+}
+
+/** Asks for a project's name, icon and colour. */
+export function ProjectDialog({
+  title,
+  action,
+  initial,
+  onSubmit,
+  onClose,
+}: {
+  title: string;
+  action: string;
+  initial: Pick<Project, "name" | "icon" | "color">;
+  onSubmit(v: Pick<Project, "name" | "icon" | "color">): Promise<void>;
+  onClose(): void;
+}) {
+  const [name, setName] = useState(initial.name);
+  const [icon, setIcon] = useState(initial.icon);
+  const [color, setColor] = useState(initial.color);
+  return (
+    <FormDialog title={title} action={action} valid={!!name.trim()} onClose={onClose} onSubmit={() => onSubmit({ name: name.trim(), icon, color })}>
+      <label className="field">
+        <span>Name</span>
+        <input className="input" value={name} onChange={(e) => setName(e.target.value)} required spellCheck={false} autoCapitalize="off" />
+      </label>
+      <div className="field">
+        <span id="project-icon">Icon</span>
+        <div className="swatches" role="radiogroup" aria-labelledby="project-icon">
+          {PROJECT_ICONS.map((i) => (
+            <button
+              key={i}
+              type="button"
+              role="radio"
+              aria-checked={icon === i}
+              aria-label={ICON_NAMES[i]}
+              title={ICON_NAMES[i]}
+              className="swatch icon-swatch"
+              style={{ "--project": color } as CSSProperties}
+              onClick={() => setIcon(i)}
+            >
+              <Icon name={i} size={18} />
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="field">
+        <span id="project-colour">Colour</span>
+        <div className="swatches colours" role="radiogroup" aria-labelledby="project-colour">
+          {PROJECT_COLOURS.map((c) => (
+            <button
+              key={c.value}
+              type="button"
+              role="radio"
+              aria-checked={color === c.value}
+              aria-label={c.name}
+              title={c.name}
+              className="swatch"
+              style={{ background: c.value }}
+              onClick={() => setColor(c.value)}
+            >
+              {color === c.value && <Icon name="check" size={16} />}
+            </button>
+          ))}
+        </div>
+      </div>
+    </FormDialog>
+  );
+}
+
+type Modal =
+  | { kind: "new-file"; at: string }
+  | { kind: "new-folder"; at: string }
+  | { kind: "rename"; path: string; folder: boolean }
+  | { kind: "delete"; path: string; folder: boolean };
+
+export interface ProjectTreeProps {
+  /** The open project, or none. */
+  project?: Project;
+  /** The file of the active tab, marked in the tree. */
+  active?: FileRef;
+  onOpen(ref: FileRef): void;
+  /** A file or folder moved, so tabs of the files in it follow. */
+  onMoved(project: string, from: string, to: string): void;
+  /** A file or folder was deleted. */
+  onDeleted(project: string, path: string): void;
+  /** Opens another project, or closes this one (undefined). */
+  onSwitch(id: string | undefined): void;
+  /** Goes to the Projects page, to create (`create`) or manage projects. */
+  onProjects(create?: boolean): void;
+}
+
+function readOpen(): Set<string> {
+  try {
+    const v = JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]") as unknown;
+    return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/** The open project's files, in the workbench's explorer. */
+export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwitch, onProjects: onManage }: ProjectTreeProps) {
+  const [files, setFiles] = useState<ProjectFile[]>([]);
+  const [open, setOpen] = useState(readOpen);
+  const [at, setAt] = useState("");
+  const [modal, setModal] = useState<Modal>();
+  const [switching, setSwitching] = useState(false);
+  const switchButton = useRef<HTMLButtonElement>(null);
+  const menu = useContextMenu();
+  const id = project?.id;
+
+  useEffect(() => {
+    setAt("");
+    if (!id) {
+      setFiles([]);
+      return;
+    }
+    const load = () => void listFiles(id).then(setFiles, () => setFiles([]));
+    load();
+    return onProjects(load);
+  }, [id]);
+
+  const key = (path: string) => `${id}\n${path}`;
+  const toggle = (path: string, to?: boolean) =>
+    setOpen((o) => {
+      const next = new Set(o);
+      if (to ?? !next.has(key(path))) next.add(key(path));
+      else next.delete(key(path));
+      localStorage.setItem(OPEN_KEY, JSON.stringify([...next]));
+      return next;
+    });
+
+  if (!project) {
+    return (
+      <aside aria-label="Project" className="explorer-part">
+        <div className="head">
+          <span className="label">Project</span>
+        </div>
+        <div className="empty project-empty">
+          <span>No project is open. A project keeps your own XQuery, XPath and XML files in this browser, apart from the database.</span>
+          <span className="buttons">
+            <button type="button" className="btn primary" onClick={() => onManage(true)}>
+              <Icon name="plus" size={14} />
+              New project
+            </button>
+            <button type="button" className="btn" onClick={() => onManage()}>
+              Open a project
+            </button>
+          </span>
+        </div>
+      </aside>
+    );
+  }
+
+  const placeMenu = (path: string) => [
+    { label: "New file…", onSelect: () => setModal({ kind: "new-file", at: path }) },
+    { label: "New folder…", onSelect: () => setModal({ kind: "new-folder", at: path }) },
+  ];
+
+  const node = (n: TreeNode, depth: number) => {
+    const isOpen = open.has(key(n.path));
+    const current = n.folder ? at === n.path : active?.project === project.id && active.path === n.path;
+    return (
+      <div key={n.path} role="treeitem" aria-expanded={n.folder ? isOpen : undefined} aria-selected={current}>
+        <button
+          type="button"
+          className="row"
+          aria-current={current ? "true" : undefined}
+          style={{ paddingLeft: 8 + depth * 14 }}
+          title={n.path}
+          onClick={() => {
+            if (n.folder) {
+              setAt(n.path);
+              toggle(n.path);
+            } else {
+              setAt(parentOf(n.path));
+              onOpen({ project: project.id, path: n.path });
+            }
+          }}
+          onContextMenu={(e) =>
+            menu.open(e, n.name, [
+              ...(n.folder ? placeMenu(n.path) : [{ label: "Open", onSelect: () => onOpen({ project: project.id, path: n.path }) }]),
+              "-",
+              { label: "Rename…", onSelect: () => setModal({ kind: "rename", path: n.path, folder: n.folder }) },
+              { label: "Copy path", hint: n.path, onSelect: () => void navigator.clipboard?.writeText(n.path) },
+              { label: "Delete…", onSelect: () => setModal({ kind: "delete", path: n.path, folder: n.folder }) },
+            ])
+          }
+        >
+          <span className="chev" aria-hidden="true">
+            {n.folder && <Icon name={isOpen ? "chevd" : "chev"} size={12} />}
+          </span>
+          <Icon name={n.folder ? "folder" : iconFor(fileKind(n.path))} size={15} />
+          <span className="name">{n.name}</span>
+        </button>
+        {n.folder && isOpen && n.children.length > 0 && <div role="group">{n.children.map((c) => node(c, depth + 1))}</div>}
+      </div>
+    );
+  };
+
+  const children = tree(project, files);
+
+  return (
+    <aside aria-label="Project" className="explorer-part project-part">
+      <div className="head project-head">
+        <span style={{ position: "relative", minWidth: 0, display: "flex" }}>
+          <button
+            ref={switchButton}
+            type="button"
+            className="project-switch"
+            aria-label={`Project ${project.name}`}
+            aria-expanded={switching}
+            title="Switch project"
+            onClick={() => setSwitching((s) => !s)}
+          >
+            <ProjectMark project={project} size={14} />
+            <span className="name">{project.name}</span>
+            <Icon name="chevd" size={12} />
+          </button>
+          {switching && (
+            <Switcher
+              trigger={switchButton}
+              current={project.id}
+              onPick={(pick) => {
+                setSwitching(false);
+                if (pick === "manage") onManage();
+                else if (pick === "close") onSwitch(undefined);
+                else if (pick) onSwitch(pick);
+              }}
+            />
+          )}
+        </span>
+        <span className="head-tools">
+          <HeadButton label="New file" icon="file" title="New file" onClick={() => setModal({ kind: "new-file", at })} />
+          <HeadButton label="New folder" icon="folder" title="New folder" onClick={() => setModal({ kind: "new-folder", at })} />
+        </span>
+      </div>
+      <div
+        role="tree"
+        aria-label="Project files"
+        className="project-tree"
+        onContextMenu={(e) => e.target === e.currentTarget && menu.open(e, project.name, placeMenu(""))}
+      >
+        {children.length > 0 ? children.map((c) => node(c, 0)) : <div className="empty">No files yet. Add one with New file.</div>}
+      </div>
+      {menu.menu}
+      {modal?.kind === "new-file" && (
+        <NewFileDialog
+          where={modal.at ? `${project.name} / ${modal.at}` : project.name}
+          onClose={() => setModal(undefined)}
+          onSubmit={async (name) => {
+            const ref = { project: project.id, path: join(modal.at, name) };
+            await createFile(ref, starter(fileKind(name)));
+            for (let p = parentOf(ref.path); p; p = parentOf(p)) toggle(p, true);
+            onOpen(ref);
+          }}
+        />
+      )}
+      {modal?.kind === "new-folder" && (
+        <NameDialog
+          title="New folder"
+          label={`In ${modal.at ? `${project.name} / ${modal.at}` : project.name}`}
+          action="Create"
+          onClose={() => setModal(undefined)}
+          onSubmit={async (name) => {
+            const wrong = badName(name);
+            if (wrong) throw new Error(wrong);
+            const path = join(modal.at, name);
+            await createFolder(project.id, path);
+            if (modal.at) toggle(modal.at, true);
+            setAt(path);
+          }}
+        />
+      )}
+      {modal?.kind === "rename" && (
+        <NameDialog
+          title={modal.folder ? "Rename folder" : "Rename file"}
+          label="Name"
+          action="Rename"
+          initial={nameOf(modal.path)}
+          onClose={() => setModal(undefined)}
+          onSubmit={async (name) => {
+            const wrong = badName(name);
+            if (wrong) throw new Error(wrong);
+            const to = join(parentOf(modal.path), name);
+            await move(project.id, modal.path, to);
+            onMoved(project.id, modal.path, to);
+          }}
+        />
+      )}
+      {modal?.kind === "delete" && (
+        <ConfirmDialog
+          title={`Delete ${nameOf(modal.path)}?`}
+          action={modal.folder ? "Delete folder" : "Delete file"}
+          onClose={() => setModal(undefined)}
+          onConfirm={async () => {
+            await remove(project.id, modal.path);
+            onDeleted(project.id, modal.path);
+          }}
+        >
+          {modal.folder ? "The folder and everything in it are" : "The file is"} deleted from this browser. Nothing in any database changes.
+        </ConfirmDialog>
+      )}
+    </aside>
+  );
+}
+
+/** The list under the project's name: the other projects, then Close and
+ * All projects. */
+function Switcher({ trigger, current, onPick }: { trigger: RefObject<HTMLButtonElement | null>; current: string; onPick(pick: string | undefined): void }) {
+  const { projects } = useProjects();
+  const box = useRef<HTMLDivElement>(null);
+  useDismiss([box, trigger], () => onPick(undefined));
+  const [at] = useState(() => (trigger.current ? below(trigger.current, 6, 240) : { left: 0, top: 0, width: 240 }));
+  useEffect(() => {
+    box.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+  }, [projects]);
+  return createPortal(
+    <div
+      ref={box}
+      className="menu"
+      role="menu"
+      aria-label="Switch project"
+      style={{ left: at.left, top: at.top, minWidth: at.width }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onPick(undefined);
+      }}
+    >
+      {projects?.map((p) => (
+        <button key={p.id} type="button" role="menuitem" className="menu-item" onClick={() => onPick(p.id)}>
+          <ProjectMark project={p} size={12} />
+          <span className="text">{p.name}</span>
+          {p.id === current && <Icon name="check" size={14} />}
+        </button>
+      ))}
+      <div className="sep" role="separator" />
+      <button type="button" role="menuitem" className="menu-item" onClick={() => onPick("close")}>
+        <span className="text">Close project</span>
+      </button>
+      <button type="button" role="menuitem" className="menu-item" onClick={() => onPick("manage")}>
+        <span className="text">All projects…</span>
+      </button>
+    </div>,
+    document.body,
+  );
+}
+
+export function iconFor(kind: FileKind) {
+  return kind === "xslt" ? ("transform" as const) : kind === "xml" ? ("xml" as const) : ("query" as const);
+}
+
+function NewFileDialog({ where, onClose, onSubmit }: { where: string; onClose(): void; onSubmit(name: string): Promise<void> }) {
+  const [name, setName] = useState("");
+  const [kind, setKind] = useState<FileKind>("xquery");
+  // A name without an extension gets the kind's.
+  const full = name.trim() && !name.trim().includes(".") ? `${name.trim()}.${EXTENSION[kind]}` : name.trim();
+  return (
+    <FormDialog
+      title="New file"
+      action="Create"
+      valid={!!name.trim()}
+      onClose={onClose}
+      onSubmit={async () => {
+        const wrong = badName(full);
+        if (wrong) throw new Error(wrong);
+        await onSubmit(full);
+      }}
+    >
+      <div style={{ color: "var(--muted)" }}>In {where}</div>
+      <label className="field">
+        <span>Name</span>
+        <input
+          className="input"
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value);
+            if (e.target.value.lastIndexOf(".") > 0) setKind(fileKind(e.target.value));
+          }}
+          required
+          spellCheck={false}
+          autoCapitalize="off"
+        />
+      </label>
+      <label className="field">
+        <span>Kind</span>
+        <Select label="Kind" value={kind} options={KINDS} onChange={setKind} />
+      </label>
+      {full && full !== name.trim() && <div className="mono" style={{ color: "var(--muted)" }}>{full}</div>}
+    </FormDialog>
+  );
+}

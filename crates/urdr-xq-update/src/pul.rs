@@ -148,6 +148,8 @@ impl Primitive {
 #[derive(Debug, Clone, Default)]
 pub struct PendingUpdates {
     primitives: Vec<Primitive>,
+    /// Some primitive was made under `copy-namespaces …, no-inherit`.
+    no_inherit: bool,
 }
 
 /// The edits [`PendingUpdates::edits`] gathers for one node, in the order
@@ -208,6 +210,25 @@ impl PendingUpdates {
     /// Appends another list (`upd:mergeUpdates`).
     pub fn merge(&mut self, other: PendingUpdates) {
         self.primitives.extend(other.primitives);
+        self.no_inherit |= other.no_inherit;
+    }
+
+    /// Records that the list was made under `copy-namespaces …,
+    /// no-inherit`. [`apply`](crate::apply) then neither gives inserted
+    /// nodes the namespaces of their new parent nor passes the bindings an
+    /// update adds to an element (by a new name or attribute) on to its
+    /// descendants: every element keeps the namespaces it had, plus those
+    /// its own names need. One query rarely mixes modes; a list with any
+    /// primitive made under `no-inherit` applies all of them so.
+    pub fn set_no_inherit(&mut self) {
+        self.no_inherit = true;
+    }
+
+    /// Whether the list applies with namespace inheritance (the default,
+    /// `copy-namespaces …, inherit`).
+    #[must_use]
+    pub fn inherits(&self) -> bool {
+        !self.no_inherit
     }
 
     /// Whether the list holds no primitive.
@@ -357,7 +378,15 @@ impl PendingUpdates {
             let in_scope = element.tree().in_scope_namespaces(element.key());
             // The binding an element's own name or attributes use may be
             // the one a rename replaces, so those do not conflict.
+            // A binding the element inherits from its parent stays in its
+            // namespaces property whatever the element is called, so it
+            // still conflicts.
             let own = own_prefixes(element, self);
+            let inherited = element
+                .parent()
+                .filter(|p| p.kind() == NodeKind::Element)
+                .map(|p| p.tree().in_scope_namespaces(p.key()))
+                .unwrap_or_default();
             for (prefix, uri) in bindings {
                 let existing = in_scope
                     .iter()
@@ -367,7 +396,8 @@ impl PendingUpdates {
                 if let Some(e) = existing
                     && !e.is_empty()
                     && e != *uri
-                    && !own.contains(prefix)
+                    && (!own.contains(prefix)
+                        || inherited.iter().any(|(p, u)| p == prefix && *u == e))
                 {
                     return Err(UpdateError::new(
                         "XUDY0023",

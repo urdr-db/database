@@ -28,6 +28,8 @@ export async function startServer(): Promise<{ port: number; dataDir: string; st
   // pages from `vite preview` connect.
   const args = ["serve", "--data-dir", dataDir, "--listen", "127.0.0.1:0", "--studio", dist];
   args.push("--allow-origin", `http://localhost:${PREVIEW_PORT}`);
+  // A schema site from the configuration, which Studio shows as fixed.
+  args.push("--allow-schema-host", "tei-c.org");
   const child = spawn(binary(), args, {
     stdio: ["ignore", "pipe", "inherit"],
   });

@@ -544,3 +544,58 @@ error in an expression stops the run with the expression and the node.
 With the query engine's XPath, 45 of the 50 cases of the Schematron
 conformance suite pass (`docs/testing/schematron.md`), and TEI's own rules
 from `tei_all.rng` run on the TEI fixture in about 50 ms (debug build).
+
+## DTD (SA-10)
+
+A DTD declares which elements a document has, what each may contain and
+which attributes it takes. The parser keeps every declaration it reads
+as a `urdr_xml_parse::doctype::DocumentType`, given by
+`Parser::document_type` or `parse_document`. It does not validate
+(decision `dtd-validation`). `dtd::validate(&doctype, &node)` checks a
+document or element against the declarations and returns every validity
+error, each with a path such as `/doc/p[2]/@id`.
+
+It checks the validity constraints of XML 1.0:
+
+- **The declarations:** each element type and notation is declared once.
+  Mixed content and enumerations name nothing twice. An element type has
+  at most one `ID` and one `NOTATION` attribute, and no `NOTATION`
+  attribute if it is `EMPTY`. An `ID` attribute is `#IMPLIED` or
+  `#REQUIRED`. Defaults fit their types, and notations named by
+  attributes and unparsed entities are declared.
+- **Elements:** the root element is the type the document type
+  declaration names, and every element type is declared. `EMPTY` elements
+  have no content. Mixed content holds only the listed elements. Element
+  content holds only whitespace between children that match the content
+  model. Models are matched by a small automaton; DTD models have no
+  counters, so matching takes time in proportion to the children.
+- **Attributes:** every attribute is declared, including namespace
+  declarations. Values fit their types: names, name tokens, enumerations
+  and notations. `#FIXED` values match, `#REQUIRED` attributes are
+  present, IDs are unique, every IDREF names an ID, and `ENTITY` values
+  name unparsed entities. In a document read with namespaces, `ID`,
+  `IDREF`, `ENTITY` and `NOTATION` values have no colon.
+- **What only the parser sees:** CDATA sections, character references
+  and entity references where the DTD allows none, parameter-entity
+  nesting, undeclared entities, and the standalone declaration. The
+  parser notes these in `DocumentType::problems`, and `validate` reports
+  them.
+
+Names are compared as written (`prefix:local`). XML 1.0 defines validity
+before namespaces, so namespace declarations count as attributes. A
+tree does not record where a namespace was declared, so the validator
+treats the bindings an element has and its parent lacks as declared
+there. A redundant redeclaration of the parent's binding goes unseen.
+
+The external subset and external parameter entities are read only
+through the caller's `EntityResolver` (invariant 16). When part of the
+DTD was not read, `DocumentType::complete` is `false` and validation
+fails with an error that says so.
+
+Attributes declared `ID`, `IDREF` and `IDREFS` already reach `fn:id`
+and `fn:idref` through the parser's `AttributeType`, with or without
+validation.
+
+`urdr-xml-validate/tests/dtd_conformance.rs` runs the `valid` and
+`invalid` tests of the XML conformance suite (`docs/testing/dtd.md`):
+956 of 957 give the expected verdict.
