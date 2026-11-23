@@ -38,8 +38,10 @@ use urdr_engine::{
     AccessControl, Engine, EngineError, ErrorCode, Resource, ResourceKind, StoreMode, Version,
 };
 
-use crate::auth::{Caller, Logins, Peer, stored_key};
-pub use crate::auth::{MAX_TOKENS_PER_USER, TOKEN_LIFETIME, Tokens};
+use crate::auth::{Caller, Peer, stored_key};
+pub use crate::auth::{
+    FREE_FAILURES, Logins, MAX_TOKENS_PER_USER, TOKEN_LIFETIME, Tokens, address_key,
+};
 use crate::error::ApiError;
 use crate::format::{Format, escape, timestamp};
 
@@ -72,7 +74,7 @@ pub struct Api {
     access: Arc<AccessControl>,
     fake_key: Arc<[u8]>,
     tokens: Arc<Tokens>,
-    logins: Logins,
+    logins: Arc<Logins>,
     txns: txn::Txns,
     max_body: usize,
 }
@@ -96,12 +98,26 @@ impl Api {
         max_body: usize,
         tokens: Arc<Tokens>,
     ) -> Arc<Self> {
+        Self::with_logins(engine, access, fake_key, max_body, tokens, Arc::default())
+    }
+
+    /// Like [`Api::new`], counting failed logins in `logins`, which the
+    /// server shares with Ratatoskr's SCRAM logins, so that an address
+    /// cannot go on guessing on the other port (security report M3).
+    pub fn with_logins(
+        engine: Engine,
+        access: Arc<AccessControl>,
+        fake_key: Vec<u8>,
+        max_body: usize,
+        tokens: Arc<Tokens>,
+        logins: Arc<Logins>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             engine,
             access,
             fake_key: fake_key.into(),
             tokens,
-            logins: Logins::default(),
+            logins,
             txns: txn::Txns::default(),
             max_body,
         })

@@ -27,6 +27,13 @@ the file's folder.
 | `--timezone OFFSET` | `timezone` | `Z` (UTC) | The timezone queries assume for dates and times written without one, and the one `current-dateTime()` reports: `+01:00`, `-05:00` or `Z`. A fixed offset, so it does not follow daylight saving. A query sent over HTTP can ask for its own. |
 | `--max-query-memory SIZE` | `[limits] query_memory` | `1GiB` | Most memory one query may hold while it runs. `0` turns the limit off. Over it: error `urdr:LIMT0001`. |
 | `--max-result-size SIZE` | `[limits] result_size` | `256MiB` | Most bytes of results one query may return. `0` turns it off. Over it: `urdr:LIMT0002`. |
+| `--max-query-time TIME` | `[limits] query_time` | `5m` | Longest one query or transformation may run, its wait for a turn included. A client may ask for less, never more. `0` turns it off. Over it: `urdr:TIME0001`. Raise it for long batch jobs. |
+| `--max-running-queries N` | `[limits] running_queries` | 2 per processor core | Most queries and transformations running at once, for all users together; more wait for their turn. `0` turns it off. |
+| `--max-connections N` | `[limits] connections` | `512` | Most connections open at once; more are closed straight away. `0` turns it off. |
+| `--max-connections-per-address N` | `[limits] connections_per_address` | `64` | Most connections open at once from one address (IPv6: one `/64`). Raise or turn it off behind a proxy, where everyone has the proxy's address. |
+| `--max-requests-per-connection N` | `[limits] requests_per_connection` | `64` | Most requests one connection may have running; more fail with `urdr:LIMT0003`. |
+| `--max-upload-buffer SIZE` | `[limits] upload_buffer` | `512MiB` | Most bytes one connection's unfinished uploads may hold while their pieces arrive. Over it: `urdr:LIMT0004`. |
+| `--upload-timeout TIME` | `[limits] upload_timeout` | `60s` | Longest an upload sent in pieces may wait for its next piece. Over it: `urdr:TIME0002`. |
 | `--cache-size SIZE` | `[storage] cache` | `1GiB` | Most memory each database keeps its pages in. Memory is taken only as pages are read, so small databases use little. Lower it on a small machine with several large databases; raise it if loads of very large databases are slow. |
 | `--allow-folder DIR` | `[sandbox] folders` | none | A folder queries may read and write. Repeatable. |
 | `--allow-host PATTERN` | `[sandbox] hosts` | none | A host queries may connect to: `example.org`, `*.example.org`, optionally `:PORT`. Repeatable. |
@@ -42,7 +49,8 @@ the file's folder.
 | `--upgrade` | (flag only) | off | Before serving, upgrade databases written in an older data format, as `urdr upgrade` does, instead of refusing to open them. See [Upgrading Urdr](upgrading.md). |
 
 Sizes are bytes, or a string ending in `KiB`, `MiB` or `GiB` (powers of
-1024). The sandbox settings and the query limits are explained in
+1024). Times are seconds, or a string ending in `ms`, `s`, `m` or `h`,
+such as `"90s"` or `"5m"`. The sandbox settings and the query limits are explained in
 [Users, security and limits](security.md).
 
 A complete example file:
@@ -56,6 +64,9 @@ timezone = "+01:00"
 [limits]
 query_memory = "1GiB"
 result_size = "256MiB"
+query_time = "5m"
+connections = 512
+connections_per_address = 64
 
 [storage]
 cache = "1GiB"
@@ -163,8 +174,9 @@ minutes; only programs that embed Urdr can change it, with
 `Engine::with_transaction_timeout` (Rust API only). Over HTTP, one user
 may hold at most **16** open transactions at once.
 
-A query has no time limit unless the client sets one (`Execute.timeout_ms`
-in the protocol, `\timeout MS` in the shell). Over it: `urdr:TIME0001`.
+A query may run for at most five minutes (`--max-query-time`); a client
+can ask for less (`Execute.timeout_ms` in the protocol, `\timeout MS` in
+the shell). Over it: `urdr:TIME0001`.
 
 ## Settings per collection or index
 

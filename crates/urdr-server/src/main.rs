@@ -107,6 +107,39 @@ enum Command {
         /// urdr:LIMT0002 [default: 256MiB].
         #[arg(long, value_name = "SIZE", value_parser = parse_size)]
         max_result_size: Option<u64>,
+        /// Longest one query or transformation may run, including any wait
+        /// for its turn: 500ms, 90s, 5m, 1h, or seconds; 0 for no limit. A
+        /// client may ask for less, never more. Over it the query fails
+        /// with urdr:TIME0001 [default: 5m].
+        #[arg(long, value_name = "TIME", value_parser = urdr_server::config::parse_duration)]
+        max_query_time: Option<std::time::Duration>,
+        /// Most queries and transformations running at once, for all
+        /// users together; more wait for their turn. 0 for no limit
+        /// [default: two per processor core].
+        #[arg(long, value_name = "N")]
+        max_running_queries: Option<usize>,
+        /// Most connections open at once; more are closed straight away.
+        /// 0 for no limit [default: 512].
+        #[arg(long, value_name = "N")]
+        max_connections: Option<usize>,
+        /// Most connections open at once from one address (an IPv6 address
+        /// counts by its /64). 0 for no limit [default: 64].
+        #[arg(long, value_name = "N")]
+        max_connections_per_address: Option<usize>,
+        /// Most requests one connection may have in flight; more fail with
+        /// urdr:LIMT0003. 0 for no limit [default: 64].
+        #[arg(long, value_name = "N")]
+        max_requests_per_connection: Option<usize>,
+        /// Most bytes one connection's unfinished uploads, sent in pieces,
+        /// may hold: bytes, or with KiB, MiB or GiB; 0 for no limit. Over
+        /// it the upload fails with urdr:LIMT0004 [default: 512MiB].
+        #[arg(long, value_name = "SIZE", value_parser = parse_size)]
+        max_upload_buffer: Option<u64>,
+        /// Longest an upload sent in pieces may wait for its next piece
+        /// before it is dropped with urdr:TIME0002; 0 for no limit
+        /// [default: 60s].
+        #[arg(long, value_name = "TIME", value_parser = urdr_server::config::parse_duration)]
+        upload_timeout: Option<std::time::Duration>,
         /// Most memory each database keeps its pages in: bytes, or with
         /// KiB, MiB or GiB. Taken only as pages are read; a bigger cache
         /// makes big loads and lookups faster [default: 1GiB].
@@ -268,6 +301,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             max_schema_size,
             max_query_memory,
             max_result_size,
+            max_query_time,
+            max_running_queries,
+            max_connections,
+            max_connections_per_address,
+            max_requests_per_connection,
+            max_upload_buffer,
+            upload_timeout,
             cache_size,
             timezone,
             studio,
@@ -288,6 +328,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     timezone,
                     query_memory: max_query_memory,
                     result_size: max_result_size,
+                    query_time: max_query_time,
+                    running_queries: max_running_queries,
+                    connections: max_connections,
+                    connections_per_address: max_connections_per_address,
+                    requests_per_connection: max_requests_per_connection,
+                    upload_buffer: max_upload_buffer,
+                    upload_timeout,
                     cache: cache_size,
                     folders: allow_folders,
                     hosts: allow_hosts,
@@ -351,7 +398,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 memory: (max_query_memory > 0)
                     .then(|| usize::try_from(max_query_memory).unwrap_or(usize::MAX)),
                 result_size: (max_result_size > 0).then_some(max_result_size),
+                time: (!settings.query_time.is_zero()).then_some(settings.query_time),
             })
+            .with_max_running(settings.running_queries)
             .with_implicit_timezone(settings.timezone)?;
             tracing::info!(
                 "opened the databases in {} in {:.1} s",
@@ -359,18 +408,29 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 opening.elapsed().as_secs_f64()
             );
             let metrics = std::sync::Arc::new(Metrics::new(Some(databases.clone())));
-            let limits = Limits::default();
+            let limits = Limits {
+                max_connections: settings.connections,
+                max_connections_per_address: settings.connections_per_address,
+                max_requests: settings.requests_per_connection,
+                max_upload_buffer: usize::try_from(settings.upload_buffer).unwrap_or(usize::MAX),
+                upload_timeout: settings.upload_timeout,
+                ..Limits::default()
+            };
             // The HTTP API takes request bodies up to the size of a stored
             // document (decision 75).
             // One token store for HTTP bearer tokens and Ratatoskr's TOKEN
             // login (decision `login-tokens`).
             let tokens = std::sync::Arc::new(urdr_http_api::Tokens::default());
-            let http = Api::new(
+            // One count of failed logins for both, so that an address
+            // cannot go on guessing on the other one (security report M3).
+            let logins = std::sync::Arc::new(urdr_http_api::Logins::default());
+            let http = Api::with_logins(
                 engine.clone(),
                 loaded.users.clone(),
                 loaded.login_secret.clone(),
                 limits.max_document_size,
                 std::sync::Arc::clone(&tokens),
+                std::sync::Arc::clone(&logins),
             )
             .service()
             .observed({
@@ -384,6 +444,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 limits,
                 http: Some(http),
                 tokens,
+                logins,
                 web: Web {
                     origins: settings.origins.clone(),
                     studio,
@@ -435,9 +496,19 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
                 tracing::info!(
-                    "query limits: memory {}, results {}",
+                    "query limits: memory {}, results {}, time {}, {} running at once",
                     shown(max_query_memory),
-                    shown(max_result_size)
+                    shown(max_result_size),
+                    shown_time(settings.query_time),
+                    shown_count(settings.running_queries),
+                );
+                tracing::info!(
+                    "connection limits: {} open, {} per address, {} requests each, uploads {} each and {} between pieces",
+                    shown_count(settings.connections),
+                    shown_count(settings.connections_per_address),
+                    shown_count(settings.requests_per_connection),
+                    shown(settings.upload_buffer),
+                    shown_time(settings.upload_timeout),
                 );
                 let metrics_task = match settings.metrics_listen {
                     Some(addr) => {
@@ -531,5 +602,25 @@ fn shown(bytes: u64) -> String {
         b if b % (1 << 20) == 0 => format!("{} MiB", b >> 20),
         b if b % (1 << 10) == 0 => format!("{} KiB", b >> 10),
         b => format!("{b} bytes"),
+    }
+}
+
+/// A limit on a count, for the startup log.
+fn shown_count(n: usize) -> String {
+    if n == 0 {
+        "no limit".into()
+    } else {
+        n.to_string()
+    }
+}
+
+/// A time limit, for the startup log.
+fn shown_time(t: std::time::Duration) -> String {
+    match t.as_millis() {
+        0 => "none".into(),
+        ms if ms % 3_600_000 == 0 => format!("{} h", ms / 3_600_000),
+        ms if ms % 60_000 == 0 => format!("{} min", ms / 60_000),
+        ms if ms % 1000 == 0 => format!("{} s", ms / 1000),
+        ms => format!("{ms} ms"),
     }
 }

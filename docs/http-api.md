@@ -13,7 +13,7 @@ Every request needs a user, sent in one of two ways:
 
 A missing or wrong login gets `401` with `WWW-Authenticate: Basic`. What a user may do is the same as over the wire protocol (`docs/security/permissions.md`). A refusal is `403`.
 
-**Limits on logging in.** At most 4 password checks run at once; a request that waits more than 2 seconds for one gets `429` with `urdr:HTTP0007`. After 5 failed logins from one address, that address must wait 1 second before the next login, then 2, 4 and so on up to 60 seconds, answered with `429`, `urdr:HTTP0006` and `Retry-After`. A successful login, or 15 minutes without a failure, starts the count again. Tokens are not limited this way.
+**Limits on logging in.** At most 4 password checks run at once; a request that waits more than 2 seconds for one gets `429` with `urdr:HTTP0007`. After 5 failed logins from one address, that address must wait 1 second before the next login, then 2, 4 and so on up to 60 seconds, answered with `429`, `urdr:HTTP0006` and `Retry-After`. A successful login, or 15 minutes without a failure, starts the count again. Failed SCRAM logins on the Ratatoskr protocol count too, and an IPv6 address counts by its `/64`. Tokens are not limited this way.
 
 **Browsers.** A browser keeps a Basic login and sends it on requests that other web sites make too. So the server refuses requests a browser marks `Sec-Fetch-Site: cross-site` (`403`, `urdr:HTTP0005`), and takes a query only as `application/json` (`415`, `urdr:HTTP0004` otherwise), which a browser sends across sites only after asking the server first, and the server never agrees.
 

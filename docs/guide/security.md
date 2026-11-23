@@ -25,17 +25,20 @@ Full detail: [`docs/security/authentication.md`](../security/authentication.md).
 
 Checking a password is deliberately slow (4096 rounds of PBKDF2), which
 makes guessing expensive but could also be used to overload the server.
-On the HTTP API:
+The HTTP API and the binary protocol count failed logins together, so
+guessing on one does not reset the other:
 
 | Limit | Value |
 | --- | --- |
-| Password checks running at once | 4; a fifth waits up to 2 s, then gets `429 Too Many Requests` |
+| Password checks running at once (HTTP API) | 4; a fifth waits up to 2 s, then gets `429 Too Many Requests` |
 | Failures from one address before back-off | 5 |
 | Back-off after that | 1 s, doubling each failure, up to 60 s |
 | Back-off ends | after a successful login, or 15 quiet minutes |
 
-These are fixed for now. The binary protocol's SCRAM login has no back-off
-yet (security baseline finding M3).
+These are fixed for now. While an address waits, the HTTP API answers
+`429` and the binary protocol refuses the login with `urdr:AUTH0004`;
+both say how long to wait. An IPv6 address counts by its `/64` network.
+Logins with a token are not counted.
 
 ## Users, roles and grants
 
@@ -123,12 +126,30 @@ write fails, the server says so once on standard error and carries on.
 | --- | --- | --- |
 | Memory one query may hold | 1 GiB | `--max-query-memory`, `[limits] query_memory` |
 | Results one query may return | 256 MiB | `--max-result-size`, `[limits] result_size` |
-| Time one query may run | none | the client, per query (`\timeout MS`) |
+| Time one query may run | 5 minutes | `--max-query-time`, `[limits] query_time` |
+| Queries running at once, all users | 2 per processor core | `--max-running-queries`, `[limits] running_queries` |
 
-Clients cannot raise the memory and result limits. The memory count is a
+Clients cannot raise these limits; a client may ask for a shorter time
+(`\timeout MS` in the shell). A query beyond the running cap waits for
+its turn, and the wait counts against its time. The memory count is a
 rough estimate, meant to stop a runaway query before it takes the server
 down, not to bill exactly. Results already sent stay sent when the result
 limit is hit. Either way the connection stays open.
+
+## Connection limits
+
+| Limit | Default | Set with |
+| --- | --- | --- |
+| Connections open at once | 512 | `--max-connections`, `[limits] connections` |
+| Connections from one address | 64 | `--max-connections-per-address`, `[limits] connections_per_address` |
+| Requests running on one connection | 64 | `--max-requests-per-connection`, `[limits] requests_per_connection` |
+| Unfinished uploads on one connection | 512 MiB | `--max-upload-buffer`, `[limits] upload_buffer` |
+| Wait between pieces of an upload | 60 s | `--upload-timeout`, `[limits] upload_timeout` |
+
+A connection over the first two is closed straight away. Behind a reverse
+proxy every client has the proxy's address, so raise the per-address
+limit there or set it to `0`. Until a client has logged in, it may send
+only small messages (64 KiB each).
 
 ## Data directory permissions
 

@@ -15,6 +15,13 @@
 //! [limits]
 //! query_memory = "1GiB"
 //! result_size = "256MiB"
+//! query_time = "5m"
+//! running_queries = 16
+//! connections = 512
+//! connections_per_address = 64
+//! requests_per_connection = 64
+//! upload_buffer = "512MiB"
+//! upload_timeout = "60s"
 //!
 //! [storage]
 //! cache = "1GiB"
@@ -48,6 +55,7 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -62,6 +70,15 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:7878";
 pub const DEFAULT_QUERY_MEMORY: u64 = 1 << 30;
 /// Default result-size limit of a query.
 pub const DEFAULT_RESULT_SIZE: u64 = 256 << 20;
+/// Default longest time a query may evaluate (security report M2).
+pub const DEFAULT_QUERY_TIME: Duration = Duration::from_secs(5 * 60);
+
+/// Default cap on queries evaluating at once: two per processor core
+/// (security report M2).
+#[must_use]
+pub fn default_running_queries() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get) * 2
+}
 
 /// The file as written.
 #[derive(Debug, Default, Deserialize)]
@@ -182,6 +199,13 @@ struct FileStorage {
 struct FileLimits {
     query_memory: Option<Size>,
     result_size: Option<Size>,
+    query_time: Option<Time>,
+    running_queries: Option<usize>,
+    connections: Option<usize>,
+    connections_per_address: Option<usize>,
+    requests_per_connection: Option<usize>,
+    upload_buffer: Option<Size>,
+    upload_timeout: Option<Time>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -216,6 +240,23 @@ impl Size {
     }
 }
 
+/// A time written as a number of seconds or a string such as `"90s"`.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Time {
+    Seconds(u64),
+    Text(String),
+}
+
+impl Time {
+    fn duration(&self) -> Result<Duration, String> {
+        match self {
+            Time::Seconds(n) => Ok(Duration::from_secs(*n)),
+            Time::Text(t) => parse_duration(t),
+        }
+    }
+}
+
 /// Settings given on the command line; `None` or empty where not given.
 #[derive(Debug, Default, Clone)]
 pub struct Overrides {
@@ -231,6 +272,20 @@ pub struct Overrides {
     pub query_memory: Option<u64>,
     /// `--max-result-size`.
     pub result_size: Option<u64>,
+    /// `--max-query-time`.
+    pub query_time: Option<Duration>,
+    /// `--max-running-queries`.
+    pub running_queries: Option<usize>,
+    /// `--max-connections`.
+    pub connections: Option<usize>,
+    /// `--max-connections-per-address`.
+    pub connections_per_address: Option<usize>,
+    /// `--max-requests-per-connection`.
+    pub requests_per_connection: Option<usize>,
+    /// `--max-upload-buffer`.
+    pub upload_buffer: Option<u64>,
+    /// `--upload-timeout`.
+    pub upload_timeout: Option<Duration>,
     /// `--cache-size`.
     pub cache: Option<u64>,
     /// `--allow-folder`.
@@ -273,6 +328,22 @@ pub struct Config {
     pub query_memory: u64,
     /// Result-size limit of a query in bytes; 0 for none.
     pub result_size: u64,
+    /// Longest a query or transformation may evaluate, which a request
+    /// can only shorten; zero for no limit.
+    pub query_time: Duration,
+    /// Most queries and transformations evaluating at once; 0 for no cap.
+    pub running_queries: usize,
+    /// Most connections open at once; 0 for no cap.
+    pub connections: usize,
+    /// Most connections open at once from one address; 0 for no cap.
+    pub connections_per_address: usize,
+    /// Most requests in flight on one connection; 0 for no cap.
+    pub requests_per_connection: usize,
+    /// Most bytes one connection's unfinished uploads hold; 0 for no cap.
+    pub upload_buffer: u64,
+    /// Longest an unfinished upload waits for its next piece; zero for no
+    /// limit.
+    pub upload_timeout: Duration,
     /// Bytes of pages each database keeps in memory at most.
     pub cache: u64,
     /// Folders open to queries.
@@ -380,6 +451,53 @@ pub fn load(
         DEFAULT_RESULT_SIZE,
         "limits.result_size",
     )?;
+    let time = |flag: Option<Duration>, written: Option<&Time>, default, what| match (flag, written)
+    {
+        (Some(d), _) => Ok(d),
+        (None, Some(t)) => t.duration().map_err(|e| bad(what, e)),
+        (None, None) => Ok(default),
+    };
+    let query_time = time(
+        overrides.query_time,
+        file.limits.query_time.as_ref(),
+        DEFAULT_QUERY_TIME,
+        "limits.query_time",
+    )?;
+    let upload_timeout = time(
+        overrides.upload_timeout,
+        file.limits.upload_timeout.as_ref(),
+        crate::connection::DEFAULT_UPLOAD_TIMEOUT,
+        "limits.upload_timeout",
+    )?;
+    let upload_buffer = size(
+        overrides.upload_buffer,
+        file.limits.upload_buffer.as_ref(),
+        crate::connection::DEFAULT_MAX_UPLOAD_BUFFER as u64,
+        "limits.upload_buffer",
+    )?;
+    let count = |flag: Option<usize>, written: Option<usize>, default: usize| {
+        flag.or(written).unwrap_or(default)
+    };
+    let running_queries = count(
+        overrides.running_queries,
+        file.limits.running_queries,
+        default_running_queries(),
+    );
+    let connections = count(
+        overrides.connections,
+        file.limits.connections,
+        crate::connection::DEFAULT_MAX_CONNECTIONS,
+    );
+    let connections_per_address = count(
+        overrides.connections_per_address,
+        file.limits.connections_per_address,
+        crate::connection::DEFAULT_MAX_CONNECTIONS_PER_ADDRESS,
+    );
+    let requests_per_connection = count(
+        overrides.requests_per_connection,
+        file.limits.requests_per_connection,
+        crate::connection::DEFAULT_MAX_REQUESTS,
+    );
     let cache = size(
         overrides.cache,
         file.storage.cache.as_ref(),
@@ -452,6 +570,13 @@ pub fn load(
         timezone,
         query_memory,
         result_size,
+        query_time,
+        running_queries,
+        connections,
+        connections_per_address,
+        requests_per_connection,
+        upload_buffer,
+        upload_timeout,
         cache,
         folders,
         hosts,
@@ -493,6 +618,32 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("{text:?} is too large"))
 }
 
+/// A time such as `90` (seconds), `500ms`, `90s`, `5m` or `1h`; `0` for
+/// none.
+///
+/// # Errors
+/// The text is not a whole number with one of those units, or too large.
+pub fn parse_duration(text: &str) -> Result<Duration, String> {
+    let text = text.trim();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let number: u64 = number
+        .parse()
+        .map_err(|_| format!("{text:?} is not a time"))?;
+    let millis = match unit.trim() {
+        "ms" => Some(number),
+        "" | "s" => number.checked_mul(1000),
+        "m" | "min" => number.checked_mul(60_000),
+        "h" => number.checked_mul(3_600_000),
+        other => return Err(format!("unknown unit {other:?}; use ms, s, m or h")),
+    };
+    millis
+        .map(Duration::from_millis)
+        .ok_or_else(|| format!("{text:?} is too long"))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -511,6 +662,19 @@ mod tests {
     }
 
     #[test]
+    fn durations() {
+        assert_eq!(parse_duration("0"), Ok(Duration::ZERO));
+        assert_eq!(parse_duration("90"), Ok(Duration::from_secs(90)));
+        assert_eq!(parse_duration("500ms"), Ok(Duration::from_millis(500)));
+        assert_eq!(parse_duration("90 s"), Ok(Duration::from_secs(90)));
+        assert_eq!(parse_duration("5m"), Ok(Duration::from_secs(300)));
+        assert_eq!(parse_duration("2h"), Ok(Duration::from_secs(7200)));
+        for bad in ["", "s", "1.5m", "-1", "1d", "99999999999999999999h"] {
+            assert!(parse_duration(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn defaults_without_a_file() {
         let dir = tempfile::tempdir().unwrap();
         let c = load(dir.path(), None, Overrides::default()).unwrap();
@@ -518,6 +682,19 @@ mod tests {
         assert_eq!(c.cert, crate::datadir::certificate_file(dir.path()));
         assert_eq!(c.query_memory, DEFAULT_QUERY_MEMORY);
         assert_eq!(c.result_size, DEFAULT_RESULT_SIZE);
+        assert_eq!(c.query_time, Duration::from_secs(300));
+        assert_eq!(c.running_queries, default_running_queries());
+        assert!(c.running_queries >= 2);
+        assert_eq!(
+            (
+                c.connections,
+                c.connections_per_address,
+                c.requests_per_connection
+            ),
+            (512, 64, 64)
+        );
+        assert_eq!(c.upload_buffer, 512 << 20);
+        assert_eq!(c.upload_timeout, Duration::from_secs(60));
         assert_eq!(c.cache, urdr_engine::DEFAULT_CACHE_BYTES);
         assert_eq!(c.timezone, 0);
         assert!(c.folders.is_empty() && c.hosts.is_empty() && c.file.is_none());
@@ -548,6 +725,13 @@ timezone = "+01:00"
 [limits]
 query_memory = "64MiB"
 result_size = 0
+query_time = "1h"
+running_queries = 3
+connections = 100
+connections_per_address = 0
+requests_per_connection = 8
+upload_buffer = "64MiB"
+upload_timeout = 30
 
 [storage]
 cache = "256MiB"
@@ -580,6 +764,18 @@ listen = "127.0.0.1:9187"
         assert_eq!(c.key, key);
         assert_eq!(c.timezone, 60);
         assert_eq!((c.query_memory, c.result_size), (64 << 20, 0));
+        assert_eq!(c.query_time, Duration::from_secs(3600));
+        assert_eq!(c.running_queries, 3);
+        assert_eq!(
+            (
+                c.connections,
+                c.connections_per_address,
+                c.requests_per_connection
+            ),
+            (100, 0, 8)
+        );
+        assert_eq!(c.upload_buffer, 64 << 20);
+        assert_eq!(c.upload_timeout, Duration::from_secs(30));
         assert_eq!(c.cache, 256 << 20);
         assert_eq!(c.folders, [dir.path().join("import")]);
         assert_eq!(c.hosts, ["*.example.org"]);
@@ -599,6 +795,8 @@ listen = "127.0.0.1:9187"
             Overrides {
                 listen: Some("127.0.0.1:1".parse().unwrap()),
                 query_memory: Some(5),
+                query_time: Some(Duration::ZERO),
+                connections: Some(7),
                 cache: Some(1 << 20),
                 timezone: Some(-300),
                 hosts: vec!["api.test".into()],
@@ -612,6 +810,9 @@ listen = "127.0.0.1:9187"
         .unwrap();
         assert_eq!(c.listen, "127.0.0.1:1".parse().unwrap());
         assert_eq!(c.query_memory, 5);
+        assert_eq!(c.query_time, Duration::ZERO);
+        assert_eq!(c.connections, 7);
+        assert_eq!(c.requests_per_connection, 8, "the file's");
         assert_eq!(c.cache, 1 << 20);
         assert_eq!(c.timezone, -300);
         assert_eq!(c.hosts, ["api.test"]);
@@ -634,6 +835,12 @@ listen = "127.0.0.1:9187"
             ("listen = \"nowhere\"", "listen"),
             ("[limits]\nquery_memory = \"1GB\"", "limits.query_memory"),
             ("[storage]\ncache = \"lots\"", "storage.cache"),
+            ("[limits]\nquery_time = \"5 days\"", "limits.query_time"),
+            (
+                "[limits]\nupload_timeout = \"soon\"",
+                "limits.upload_timeout",
+            ),
+            ("[limits]\nconnections = -1", "c.toml"),
             ("listen = ", "c.toml"),
             ("timezone = \"Europe/Prague\"", "timezone"),
             (
