@@ -78,6 +78,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`studio-projects`](studio-projects.md) | 2026-11-23 | Studio keeps users' own files in projects in the browser or a disk folder, apart from the database; saving to the database is an ordinary checked store |
 | [`studio-serving`](studio-serving.md) | 2026-11-21 | The server serves a built Studio under `/studio/` from a folder named in its configuration |
 | [`studio-transform-check`](studio-transform-check.md) | 2026-11-22 | Studio runs XSLT in stylesheet tabs of the workbench and checks stored documents against their schema from Browse, one `Validate` per document |
+| [`stylesheet-cache`](stylesheet-cache.md) | 2026-11-23 | The engine keeps up to 64 compiled XSLT stylesheets, known by the digests of their texts; each run still reads every module with the caller's permissions |
 | [`tool-parity`](tool-parity.md) | 2026-11-23 | A package that adds a protocol request also adds the shell command and the `urdr-client` method, tested; Studio and TypeScript alone are not done |
 | [`transform-request`](transform-request.md) | 2026-11-22 | Stylesheets run through a `Transform` request on every interface; the principal result and every `xsl:result-document` come back, nothing is stored |
 | [`type-annotations`](type-annotations.md) | 2026-11-21 | A validated node links to its type itself, through a small `SchemaType` trait in `urdr-xdm` |

@@ -332,3 +332,70 @@ fn a_timeout_stops_a_runaway_stylesheet() {
     let e = run(&engine, "admin", &r).unwrap_err();
     assert_eq!(e.code.to_string(), "urdr:TIME0001", "{e}");
 }
+
+/// A stylesheet that imports `xsl/common.xsl` and prints its `label`.
+const IMPORTER: &str = r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+     <xsl:import href="common.xsl"/>
+     <xsl:output method="text"/>
+     <xsl:template name="xsl:initial-template"><xsl:call-template name="label"/></xsl:template>
+   </xsl:stylesheet>"#;
+
+fn common(label: &str) -> String {
+    format!(
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:template name="label">{label}</xsl:template>
+           </xsl:stylesheet>"#
+    )
+}
+
+#[test]
+fn a_kept_stylesheet_sees_changed_modules() {
+    // The compiled stylesheet is kept between runs, but a changed import
+    // is read and compiled again (decision `stylesheet-cache`).
+    let (_dir, engine) = engine();
+    store(&engine, "xsl/common.xsl", &common("one"));
+    store(&engine, "xsl/main.xsl", IMPORTER);
+    let r = request("xsl/main.xsl", None);
+    assert_eq!(text(&run(&engine, "admin", &r).unwrap()).trim(), "one");
+    assert_eq!(text(&run(&engine, "admin", &r).unwrap()).trim(), "one");
+    store(&engine, "xsl/common.xsl", &common("two"));
+    assert_eq!(text(&run(&engine, "admin", &r).unwrap()).trim(), "two");
+    // The principal module too.
+    store(
+        &engine,
+        "xsl/main.xsl",
+        &IMPORTER.replace("method=\"text\"", "method=\"xml\""),
+    );
+    let out = run(&engine, "admin", &r).unwrap();
+    assert_eq!(out.principal.method, "xml");
+}
+
+#[test]
+fn a_kept_stylesheet_still_needs_read_on_its_modules() {
+    // Admin's run keeps the compiled stylesheet; a user who may read the
+    // principal module but not its import still cannot run it.
+    let (_dir, engine) = engine();
+    store(&engine, "xsl/common.xsl", &common("one"));
+    store(
+        &engine,
+        "lookup/main.xsl",
+        &IMPORTER.replace("common.xsl", "../xsl/common.xsl"),
+    );
+    let r = request("lookup/main.xsl", None);
+    assert_eq!(text(&run(&engine, "admin", &r).unwrap()).trim(), "one");
+    let a = engine.session("admin");
+    a.create_user("u", PASSWORD).unwrap();
+    a.create_role("r").unwrap();
+    a.add_role("u", "r").unwrap();
+    a.grant(
+        "r",
+        Grant::Collection {
+            database: "dict".into(),
+            collection: "lookup".into(),
+            privilege: Privilege::Read,
+        },
+    )
+    .unwrap();
+    let e = run(&engine, "u", &r).unwrap_err();
+    assert!(e.to_string().contains("PERM0001"), "{e}");
+}
