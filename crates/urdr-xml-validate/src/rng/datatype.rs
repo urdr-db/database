@@ -169,6 +169,11 @@ impl Value {
         })
     }
 
+    /// The value as the schema writes it.
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
     /// Whether `s` denotes this value.
     pub(super) fn matches(&self, s: &str, cx: &dyn PrefixResolver) -> bool {
         match &self.datatype {

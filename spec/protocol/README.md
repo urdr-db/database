@@ -119,6 +119,8 @@ Frame types:
 | 94 | `Metrics` | server → client, from 1.3 | that of the `ReadMetrics` |
 | 95 | `ManageSchemas` | client → server, from 1.4 | client-chosen, non-zero |
 | 112 | `SchemaState` | server → client, from 1.4 | that of the `ManageSchemas` |
+| 113 | `DescribeSchema` | client → server, from 1.5 | client-chosen, non-zero |
+| 114 | `SchemaOutline` | server → client, from 1.5 | that of the `DescribeSchema` |
 | 127 | `Error` | server → client | that of the failed request, or 0 |
 
 Ranges 22–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions) and 96–111 (change streams) are reserved for later packages.
@@ -318,6 +320,16 @@ From 1.4 a client can see and change where the server downloads schemas from (de
 
 `SchemaState` gives the state after the action: `fixed_sites`, `added_sites` and the `copies`, each with the address documents name it by, where it came from after redirects, its size and when it was downloaded. `ADD_SITE` takes a host pattern in `site`, such as `tei-c.org` or `*.example.org` (subdomains only), optionally with `:PORT`; adding one already listed changes nothing, and a malformed one fails with `urdr:RES0003`. `REMOVE_SITE` removes one an administrator added; one of the configuration fails with `urdr:PERM0001`, one not listed with `urdr:RES0001`. Copies from a removed site stay but are not used. `REFRESH` downloads the copies at `urls` again, or all of them when `urls` is empty; a download that fails keeps the old copy and fails the request with `urdr:SCHM0001`. `FORGET` removes the copies at `urls`. A client MUST NOT send `ManageSchemas` unless the negotiated version is 1.4 or later.
 
+### Schema outlines
+
+From 1.5 a client can ask what a document's schema allows, for an editor to suggest it (decision `describe-schema`). `DescribeSchema` carries a text as `Validate` does, with the document's `path` and optionally a `schema`, in `data` and `continued` with further pieces in `DocumentData`; nothing is stored. The schema is found as for `Validate`: the one `schema` names, or else the one the text's location hints name (`xsi:schemaLocation` and `xsi:noNamespaceSchemaLocation` first, then an `xml-model` processing instruction naming RELAX NG), stored in the server or a copy from a listed site. XML Schema and RELAX NG in XML syntax are read.
+
+| Request | Needs | Answer on success |
+| --- | --- | --- |
+| `DescribeSchema` | `read` on the collection of `path` and on every schema document read | one or more `SchemaOutline`, then `ResourceDone` |
+
+`SchemaOutline` lists, for each element name the schema declares, whether it may be the document element, the children it may have, whether it may hold text, the values its text may take when the schema lists them, and its attributes, each with whether it is required and the values the schema lists. `any_children` and `any_attributes` say that a wildcard allows more than the outline names. Where a schema gives elements of one name different content in different places, they are merged. A long outline is split over several frames, each within the client's frame size; `found`, `schemas` and `note` are on the first. If an element's own entry would not fit in half a frame, its children are cut short and `any_children` set. When no schema is named, or the one named is not stored, the answer has `found` false and `note` says why; a text that is not well-formed fails with `urdr:DOC0001`, a schema that cannot be read with `urdr:SCHM0001`. Nothing is kept between requests, so a changed schema shows in the next answer. A client MUST NOT send `DescribeSchema` unless the negotiated version is 1.5 or later.
+
 ## 4e. Transactions
 
 From 1.2, a client can group several steps on one database into a transaction that is saved all together or not at all, and that sees its own changes before they are saved. `Begin` opens one on a database and is answered with `TransactionBegun`, whose `transaction` id the steps then carry. `Execute`, `StoreDocument`, `RetrieveDocument` and `DeleteDocument` are steps when their `transaction` field is set; with it 0 they run in their own transaction as before. `Commit` saves the changes and `Rollback` throws them away; each is answered with `ResourceDone`, `Commit` once the changes are durable.
@@ -404,3 +416,4 @@ Within major version 1, the following are allowed in a minor version: new fields
 | 1.2 | Transactions (§4e, work package U-06): `Begin`, `TransactionBegun`, `Commit` and `Rollback` (frame types 32 to 35), the `transaction` field of `Execute`, `StoreDocument`, `RetrieveDocument` and `DeleteDocument`, and the errors `urdr:TXN0001`, `urdr:TXN0002` and `urdr:TXN0003`. Updates (§4): `XQUF30` in `Welcome.languages`, `ResultEnd.documents_changed` and the error `urdr:UPD0001` |
 | 1.3 | Metrics (§4d, decision `server-metrics`): `ReadMetrics` and `Metrics` (frame types 93 and 94) |
 | 1.4 | Schemas from the web (§4d, decision `schema-sources`): `ManageSchemas` and `SchemaState` (frame types 95 and 112) |
+| 1.5 | Schema outlines (§4d, decision `describe-schema`): `DescribeSchema` and `SchemaOutline` (frame types 113 and 114) |

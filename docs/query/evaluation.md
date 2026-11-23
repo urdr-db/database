@@ -444,7 +444,11 @@ and `group by` need every row first and collect them. `order by` is always
 stable. `group by` compares keys like `fn:deep-equal` (NaN equals NaN,
 values of types that cannot be compared are different keys); after
 grouping, every other variable of the FLWOR holds the values of all rows
-of its group. `group by $k as T := e` binds `$k` to the atomized value
+of its group. Groups are found through a hash of their keys (strings
+under the codepoint collation by their text, numbers by their value as
+a double), so grouping takes time in proportion to the rows rather than
+rows times groups; keys of other types, and strings under another
+collation, are still compared one by one. `group by $k as T := e` binds `$k` to the atomized value
 of `e`, which must match `T`, and all such bindings come before the
 grouping, so `group by $y := $y, $y := $y mod 2` groups on the second
 `$y` twice. A `for ... allowing empty` over an empty input checks the

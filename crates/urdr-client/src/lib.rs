@@ -44,8 +44,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_protocol::{
-    CONDITIONAL_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message,
-    TRANSFORM_MINOR, VALIDATE_MINOR,
+    CONDITIONAL_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, DESCRIBE_SCHEMA_MINOR, Frame,
+    HANDSHAKE_MAX_FRAME_SIZE, Message, TRANSFORM_MINOR, VALIDATE_MINOR,
 };
 use urdr_security::scram::{
     ChannelBinding, DEFAULT_ITERATIONS, ScramClient, ScramCredential, TLS_EXPORTER_LABEL,
@@ -956,6 +956,71 @@ impl Client {
         report.ok_or_else(|| {
             unexpected(
                 "ValidationReport",
+                &Message::ResourceDone(v1::ResourceDone::default()),
+            )
+        })
+    }
+
+    /// The schema of `data`, the document `path` of `database` as it would
+    /// be stored, as an outline for an editor's suggestions (decision
+    /// `describe-schema`): for each element name, the children, attributes
+    /// and values the schema allows. `schema` names the schema as for
+    /// [`validate`](Self::validate); empty, the document's location hints
+    /// do. The outline's frames are joined into one.
+    pub async fn describe_schema(
+        &mut self,
+        database: &str,
+        path: &str,
+        data: &[u8],
+        schema: &str,
+    ) -> Result<v1::SchemaOutline, ClientError> {
+        // DescribeSchema came with protocol 1.5; an older server would end
+        // the connection over a frame type it does not know.
+        if self.welcome.version.as_ref().map_or(0, |v| v.minor) < DESCRIBE_SCHEMA_MINOR {
+            return Err(ClientError::Config(
+                "this server does not offer DescribeSchema (it needs protocol 1.5)".into(),
+            ));
+        }
+        let piece = self.piece_size();
+        let mut pieces = data.chunks(piece).peekable();
+        let first = pieces.next().unwrap_or(&[]);
+        let id = self.allocate_id();
+        self.send(
+            id,
+            Message::DescribeSchema(v1::DescribeSchema {
+                database: database.into(),
+                path: path.into(),
+                data: first.to_vec(),
+                continued: pieces.peek().is_some(),
+                schema: schema.into(),
+            }),
+        )
+        .await?;
+        while let Some(p) = pieces.next() {
+            self.send(
+                id,
+                Message::DocumentData(v1::DocumentData {
+                    data: p.to_vec(),
+                    continued: pieces.peek().is_some(),
+                }),
+            )
+            .await?;
+        }
+        let mut outline: Option<v1::SchemaOutline> = None;
+        self.finish(id, &mut |m| match m {
+            Message::SchemaOutline(o) => {
+                match &mut outline {
+                    None => outline = Some(o),
+                    Some(all) => all.elements.extend(o.elements),
+                }
+                Ok(())
+            }
+            m => Err(unexpected("SchemaOutline", &m)),
+        })
+        .await?;
+        outline.ok_or_else(|| {
+            unexpected(
+                "SchemaOutline",
                 &Message::ResourceDone(v1::ResourceDone::default()),
             )
         })

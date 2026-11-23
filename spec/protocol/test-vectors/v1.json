@@ -1369,6 +1369,68 @@
         "transaction": "8"
       },
       "frame": "000000082300000000250808"
+    },
+    {
+      "name": "describe-schema",
+      "requestId": 31,
+      "type": "FRAME_TYPE_DESCRIBE_SCHEMA",
+      "message": {
+        "database": "letters",
+        "path": "haller/1757.xml",
+        "data": "PFRFSS8+"
+      },
+      "frame": "0000002871000000001f0a076c657474657273120f68616c6c65722f313735372e786d6c1a063c5445492f3e"
+    },
+    {
+      "name": "schema-outline",
+      "requestId": 31,
+      "type": "FRAME_TYPE_SCHEMA_OUTLINE",
+      "message": {
+        "found": true,
+        "schemas": [
+          "/letters/schemas/tei.rng"
+        ],
+        "elements": [
+          {
+            "name": {
+              "namespace": "http://www.tei-c.org/ns/1.0",
+              "local": "div"
+            },
+            "children": [
+              {
+                "namespace": "http://www.tei-c.org/ns/1.0",
+                "local": "p"
+              }
+            ],
+            "anyChildren": true,
+            "attributes": [
+              {
+                "name": {
+                  "local": "type"
+                },
+                "required": true,
+                "values": [
+                  "letter",
+                  "postscript"
+                ]
+              }
+            ]
+          },
+          {
+            "name": {
+              "namespace": "http://www.tei-c.org/ns/1.0",
+              "local": "TEI"
+            },
+            "top": true,
+            "text": true,
+            "textValues": [
+              "x"
+            ],
+            "anyAttributes": true
+          }
+        ]
+      },
+      "frame": "000000bb72000000001f080112182f6c6574746572732f736368656d61732f7465692e726e671a680a220a1b687474703a2f2f7777772e7465692d632e6f72672f6e732f312e3012036469761a200a1b687474703a2f2f7777772e7465692d632e6f72672f6e732f312e3012017020013a1e0a0612047479706510011a066c65747465721a0a706f73747363726970741a2d0a220a1b687474703a2f2f7777772e7465692d632e6f72672f6e732f312e301203544549100128013201784001"
     }
   ]
 }

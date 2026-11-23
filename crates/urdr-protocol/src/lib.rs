@@ -50,7 +50,9 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// steps) and `ResultEnd.documents_changed` (work package U-06). Minor 3
 /// added `ReadMetrics` and `Metrics` (decision `server-metrics`). Minor 4
 /// added `ManageSchemas` and `SchemaState` (decision `schema-sources`).
-pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 4 };
+/// Minor 5 added `DescribeSchema` and `SchemaOutline` (decision
+/// `describe-schema`).
+pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 5 };
 
 /// The first minor version of major 1 whose servers honour
 /// `expected_version`. A server before it ignores the field, so a client
@@ -82,6 +84,10 @@ pub const METRICS_MINOR: u32 = 3;
 /// The first minor version of major 1 whose servers know `ManageSchemas`
 /// and `SchemaState`. A client must not send it to an older server.
 pub const SCHEMAS_MINOR: u32 = 4;
+
+/// The first minor version of major 1 whose servers know `DescribeSchema`
+/// and `SchemaOutline`. A client must not send it to an older server.
+pub const DESCRIBE_SCHEMA_MINOR: u32 = 5;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]
@@ -202,6 +208,10 @@ pub enum Message {
     ManageSchemas(v1::ManageSchemas),
     /// `FRAME_TYPE_SCHEMA_STATE`
     SchemaState(v1::SchemaState),
+    /// `FRAME_TYPE_DESCRIBE_SCHEMA`
+    DescribeSchema(v1::DescribeSchema),
+    /// `FRAME_TYPE_SCHEMA_OUTLINE`
+    SchemaOutline(v1::SchemaOutline),
     /// `FRAME_TYPE_BACKUP_DATABASE`
     BackupDatabase(v1::BackupDatabase),
     /// `FRAME_TYPE_DATABASE_BACKED_UP`
@@ -284,6 +294,8 @@ impl Message {
             Message::Metrics(_) => FrameType::Metrics,
             Message::ManageSchemas(_) => FrameType::ManageSchemas,
             Message::SchemaState(_) => FrameType::SchemaState,
+            Message::DescribeSchema(_) => FrameType::DescribeSchema,
+            Message::SchemaOutline(_) => FrameType::SchemaOutline,
             Message::BackupDatabase(_) => FrameType::BackupDatabase,
             Message::DatabaseBackedUp(_) => FrameType::DatabaseBackedUp,
             Message::ListBackups(_) => FrameType::ListBackups,
@@ -359,6 +371,8 @@ impl Message {
             Message::Metrics(m) => m.encode_raw(buf),
             Message::ManageSchemas(m) => m.encode_raw(buf),
             Message::SchemaState(m) => m.encode_raw(buf),
+            Message::DescribeSchema(m) => m.encode_raw(buf),
+            Message::SchemaOutline(m) => m.encode_raw(buf),
             Message::BackupDatabase(m) => m.encode_raw(buf),
             Message::DatabaseBackedUp(m) => m.encode_raw(buf),
             Message::ListBackups(m) => m.encode_raw(buf),
@@ -432,6 +446,8 @@ impl Message {
             Message::Metrics(m) => m.encoded_len(),
             Message::ManageSchemas(m) => m.encoded_len(),
             Message::SchemaState(m) => m.encoded_len(),
+            Message::DescribeSchema(m) => m.encoded_len(),
+            Message::SchemaOutline(m) => m.encoded_len(),
             Message::BackupDatabase(m) => m.encoded_len(),
             Message::DatabaseBackedUp(m) => m.encoded_len(),
             Message::ListBackups(m) => m.encoded_len(),
@@ -591,6 +607,12 @@ impl Message {
             }
             FrameType::SchemaState => {
                 Message::SchemaState(v1::SchemaState::decode(payload).map_err(bad)?)
+            }
+            FrameType::DescribeSchema => {
+                Message::DescribeSchema(v1::DescribeSchema::decode(payload).map_err(bad)?)
+            }
+            FrameType::SchemaOutline => {
+                Message::SchemaOutline(v1::SchemaOutline::decode(payload).map_err(bad)?)
             }
             FrameType::BackupDatabase => {
                 Message::BackupDatabase(v1::BackupDatabase::decode(payload).map_err(bad)?)
