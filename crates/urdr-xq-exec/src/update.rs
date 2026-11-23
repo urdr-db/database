@@ -25,6 +25,14 @@ fn push(cx: &Cx<'_>, primitive: Primitive) {
     cx.q.pending.borrow_mut().push(primitive);
 }
 
+/// Records that the pending updates follow `copy-namespaces …,
+/// no-inherit` when `mode` says so.
+fn follow(cx: &Cx<'_>, mode: CopyNamespaces) {
+    if !mode.inherit {
+        cx.q.pending.borrow_mut().set_no_inherit();
+    }
+}
+
 fn update_error(e: UpdateError, span: Span) -> DynamicError {
     DynamicError::w3c(e.code, e.message, span)
 }
@@ -65,10 +73,12 @@ pub(crate) fn insert(
     source: &Op,
     position: InsertPosition,
     target: &Op,
+    mode: CopyNamespaces,
     cx: &Cx<'_>,
     span: Span,
 ) -> R<()> {
-    let content = update_content(values(source, cx)?, cx, source.span)?;
+    let content = update_content(values(source, cx)?, mode, cx, source.span)?;
+    follow(cx, mode);
     if content.attribute_after_other {
         return Err(DynamicError::w3c(
             "XUTY0004",
@@ -182,8 +192,15 @@ const REPLACEABLE: &[NodeKind] = &[
 ];
 
 /// `replace node target with replacement` (section 5.3.1).
-pub(crate) fn replace_node(target: &Op, replacement: &Op, cx: &Cx<'_>, span: Span) -> R<()> {
-    let content = update_content(values(replacement, cx)?, cx, replacement.span)?;
+pub(crate) fn replace_node(
+    target: &Op,
+    replacement: &Op,
+    mode: CopyNamespaces,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<()> {
+    let content = update_content(values(replacement, cx)?, mode, cx, replacement.span)?;
+    follow(cx, mode);
     let target = single_target(target, REPLACEABLE, "XUTY0008", "replace node", cx)?;
     if target.parent().is_none() {
         return Err(DynamicError::w3c(
@@ -261,9 +278,11 @@ pub(crate) fn rename(
     target: &Op,
     name: &Op,
     namespaces: &Namespaces,
+    mode: CopyNamespaces,
     cx: &Cx<'_>,
     span: Span,
 ) -> R<()> {
+    follow(cx, mode);
     let target = single_target(
         target,
         &[

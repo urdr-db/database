@@ -40,6 +40,6 @@ A group may depend on an optional feature. Urdr offers `revalidation:skip` and `
 
 ### Where Urdr stands
 
-On the pinned suite, with the in-memory update engine of U-02: 692 of 712 applicable tests pass (97.2%), 103 do not apply. The remaining failures: `copy-namespaces no-inherit` for inserted, replacing and renamed nodes (9), namespace propagation (4), two `complex-deletes` tests, and a few tests that expect a type error (`XPTY0004`, `*`) or `XUDY0023`.
+On the pinned suite, with the in-memory update engine of U-02: 705 of 712 applicable tests pass (99.0%), 103 do not apply. The remaining failures: one `XUDY0023` namespace conflict, two `complex-deletes` tests, and four tests that expect a type error (`XPTY0004`, `*`).
 
 A document stored with `fn:put` is written out and read back, as a file would be, so a stored element becomes the document element of a new document.

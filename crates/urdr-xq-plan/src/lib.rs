@@ -697,6 +697,9 @@ pub enum OpKind {
         position: InsertPosition,
         /// The target node.
         target: Box<Op>,
+        /// The prolog's `copy-namespaces` mode, which the inserted copies
+        /// and the update follow.
+        copy: CopyNamespaces,
     },
     /// `delete node(s) target` (XQuery Update).
     Delete(Box<Op>),
@@ -706,6 +709,9 @@ pub enum OpKind {
         target: Box<Op>,
         /// The replacement.
         replacement: Box<Op>,
+        /// The prolog's `copy-namespaces` mode, which the copies of the
+        /// replacement and the update follow.
+        copy: CopyNamespaces,
     },
     /// `replace value of node target with value` (XQuery Update).
     ReplaceValue {
@@ -724,6 +730,8 @@ pub enum OpKind {
         /// lexical QName; an empty prefix is the default element
         /// namespace, which only an element's new name uses.
         namespaces: Namespaces,
+        /// The prolog's `copy-namespaces` mode, which the update follows.
+        copy: CopyNamespaces,
     },
     /// `copy $v := e, … modify m return r` (XQuery Update): binds deep
     /// copies, applies the updates `modify` makes to them, then evaluates
