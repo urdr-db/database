@@ -8,7 +8,9 @@ writes where the user is into the address's hash, such as
 `#/browse/library/books?doc=one.xml` or `#/guides/full-text.md`, adds a
 history entry for each new place, and goes back to the place an entry
 names when the user presses Back or Forward. An address with a place
-opens there after the login, so it can be reloaded or bookmarked.
+opens there after the login, and a reload, which logs in again with the
+tab's kept token (decision `login-tokens`), reopens it, so it can be
+reloaded or bookmarked.
 
 - **The hash, not the path.** Studio is static files, served by the
   server under `/studio/` or from any site (the offline app). A path the
