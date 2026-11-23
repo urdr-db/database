@@ -559,6 +559,7 @@ async fn fulltext_indexes() {
                 language: "cs".into(),
                 ..v1::FullTextIndexInfo::default()
             }],
+            range: Vec::new(),
         }]
     );
 
@@ -583,6 +584,57 @@ async fn fulltext_indexes() {
         .drop_fulltext_index("dictdb", "dict", "defs")
         .await
         .unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"), "{e}");
+}
+
+/// Range indexes and the value index switch (decision `index-admin`).
+#[tokio::test]
+async fn range_indexes_and_the_value_index_switch() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("d").await.unwrap();
+    db.create_collection("d", "c").await.unwrap();
+    db.store_document(
+        "d",
+        "c/1.xml",
+        v1::StoreMode::Create,
+        b"<r><e n='2'/><e n='10'/></r>",
+    )
+    .await
+    .unwrap();
+    let index = v1::CreateRangeIndex {
+        database: "d".into(),
+        collection: "c".into(),
+        name: "num".into(),
+        target: "//e".into(),
+        fields: vec![v1::RangeKeyField {
+            expr: "@n".into(),
+            r#type: v1::RangeKeyType::Integer.into(),
+            collation: String::new(),
+        }],
+    };
+    db.create_range_index(index.clone()).await.unwrap();
+    let e = db.create_range_index(index.clone()).await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0002"), "{e}");
+    let listed = db.list_indexes("d", "c").await.unwrap();
+    assert_eq!(
+        listed[0].range,
+        [v1::RangeIndexInfo {
+            name: "num".into(),
+            target: "//e".into(),
+            fields: index.fields.clone(),
+        }]
+    );
+
+    db.set_value_index("d", "c", false).await.unwrap();
+    assert!(!db.list_indexes("d", "c").await.unwrap()[0].value_index);
+    db.set_value_index("d", "c", true).await.unwrap();
+    let c = &db.list_indexes("d", "c").await.unwrap()[0];
+    assert!(c.value_index && !c.value_index_deferred, "{c:?}");
+
+    db.drop_range_index("d", "c", "num").await.unwrap();
+    assert!(db.list_indexes("d", "c").await.unwrap()[0].range.is_empty());
+    let e = db.drop_range_index("d", "c", "num").await.unwrap_err();
     assert_eq!(e.code(), Some("urdr:RES0001"), "{e}");
 }
 
