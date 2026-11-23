@@ -924,3 +924,24 @@ fn xsi_attributes_are_declared_without_a_schema() {
     let e = element(&xsd::validate(&s, &d).unwrap(), "e");
     assert!(e.is_id());
 }
+
+#[test]
+fn lax_validation_knows_the_xml_attributes() {
+    // The xml: attributes are built in for lax assessment, so xml:id is an
+    // ID and an IDREF can point at it, without importing the namespace.
+    let s = xsd::builtin_schema();
+    let d = doc(r#"<a xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+              xmlns:xs="http://www.w3.org/2001/XMLSchema" xml:id="x1">
+              <r xsi:type="xs:IDREF">x1</r></a>"#);
+    let a = element(
+        &xsd::validate_with(&s, &d, xsd::ValidationMode::Lax).unwrap(),
+        "a",
+    );
+    assert!(attribute(&a, "id").is_id());
+    // They are not global declarations of a schema.
+    assert!(
+        schema(ID_KINDS)
+            .attribute("http://www.w3.org/XML/1998/namespace", "id")
+            .is_none()
+    );
+}

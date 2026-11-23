@@ -24,6 +24,8 @@ const SCHEMA: &str = r#"
   </xs:simpleType>
   <xs:simpleType name="smalls"><xs:list itemType="t:small"/></xs:simpleType>
   <xs:simpleType name="either"><xs:union memberTypes="xs:date t:small"/></xs:simpleType>
+  <xs:simpleType name="dates"><xs:union memberTypes="xs:date"/></xs:simpleType>
+  <xs:simpleType name="names"><xs:union memberTypes="xs:NCName xs:QName"/></xs:simpleType>
   <xs:simpleType name="code">
     <xs:restriction base="xs:string"><xs:pattern value="[A-Z]{2}"/></xs:restriction>
   </xs:simpleType>
@@ -140,6 +142,68 @@ fn lists_and_unions() {
     assert_eq!(run("('7' cast as t:either) instance of t:either"), "true");
     assert_eq!(run("xs:date('2024-01-02') instance of t:either"), "true");
     assert_eq!(run("'x' castable as t:either"), "false");
+}
+
+#[test]
+fn union_casts_keep_member_values() {
+    // A value of a member type is returned unchanged.
+    assert_eq!(
+        run("(xs:QName('t:a') cast as t:names) instance of xs:QName"),
+        "true"
+    );
+    // A QName keeps its own namespace, whatever its prefix is bound to.
+    assert_eq!(
+        run("namespace-uri-from-QName(node-name(<p:a xmlns:p='urn:p'/>) cast as t:names)"),
+        "urn:p"
+    );
+    assert_eq!(
+        run("node-name(<p:a xmlns:p='urn:p'/>) castable as t:names"),
+        "true"
+    );
+}
+
+#[test]
+fn constructor_functions_of_schema_types_are_function_items() {
+    assert_eq!(run("function-lookup(xs:QName('t:small'), 1)('4')"), "4");
+    assert_eq!(
+        run("function-name(t:small#1) eq xs:QName('t:small')"),
+        "true"
+    );
+    assert_eq!(
+        run("count(function-lookup(xs:QName('t:smalls'), 1)('1 2'))"),
+        "2"
+    );
+    // Their signatures: T? for an atomic or union type, the item type for
+    // a list type.
+    assert_eq!(
+        run("t:either#1 instance of function(xs:anyAtomicType?) as t:either?"),
+        "true"
+    );
+    assert_eq!(
+        run("t:smalls#1 instance of function(xs:string) as t:small*"),
+        "true"
+    );
+    assert_eq!(run("empty(function-lookup(xs:QName('t:nope'), 1))"), "true");
+}
+
+#[test]
+fn union_types_in_function_types() {
+    // A union whose members are all members of another is its subtype.
+    assert_eq!(
+        run("declare function local:f($a as t:either) { 1 }; \
+             local:f#1 instance of function(t:dates) as item()*"),
+        "true"
+    );
+    assert_eq!(
+        run("declare function local:f($a as t:dates) { 1 }; \
+             local:f#1 instance of function(t:either) as item()*"),
+        "false"
+    );
+    // An untyped value does not convert to a namespace-sensitive union.
+    assert_eq!(
+        run("(function() as t:names { xs:untypedAtomic('a') })()"),
+        "XPTY0117"
+    );
 }
 
 #[test]

@@ -231,6 +231,17 @@ union of `xs:integer` and `xs:IDREF` holding `1 a`.
 built-in types and the four `xsi:` attributes. Validating against it
 accepts an element whose `xsi:type` names a built-in type.
 
+Every schema also knows the attributes of the XML namespace (`xml:lang`,
+`xml:space`, `xml:base`, `xml:id`, typed as the W3C's `xml.xsd` types
+them) for lax assessment and for attribute wildcards, when its documents
+do not declare them (maintainer's choice, 23 Nov 2026; XSD lets a
+processor know components by built-in knowledge, and Saxon does the
+same). So in `validate lax`, `xml:id` is an ID that an IDREF can point
+at. They are not global declarations: a `ref` to `xml:lang` or
+`schema-attribute(xml:lang)` still needs an import of the namespace, and
+strict validation of an attribute a type does not allow is still an
+error.
+
 What it checks so far:
 
 - content models: sequences, choices and all groups with their
