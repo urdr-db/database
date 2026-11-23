@@ -425,6 +425,12 @@ next to the data, in stylesheet tabs of the query workbench.
   **Preview**, which shows the page as a browser would, without running
   its scripts. Nothing is stored. Errors such as `XTSE0010` are listed
   under **Messages**, and Esc cancels a long run.
+- A schema is not a stylesheet. When the tab holds an XML Schema
+  (`xs:schema`), a RELAX NG grammar or a Schematron schema, **Run** does
+  not send it and **Messages** says so: a schema checks documents rather
+  than transforming them. Store it in the database and point documents to
+  it, or use **Check against schema…**
+  ([Checking documents against their schema](#checking-documents-against-their-schema)).
 
 ## Checking documents against their schema
 

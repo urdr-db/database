@@ -53,7 +53,7 @@ import { EDITOR, EXPLORER, explorerName, HISTORY, MINIMIZED, useStoredSize } fro
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
 import { createFile, fileKind, kindMismatch, nameOf, onProjects as onProjectChange, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
 import { tabName } from "../lib/tabname";
-import { isStylesheet, NEW_STYLESHEET, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
+import { isStylesheet, NEW_STYLESHEET, schemaNotStylesheet, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
 /** Items shown before the user asks for all of them. */
 export const FIRST_ITEMS = 100;
@@ -1034,6 +1034,12 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const transform = async (tab: Tab, text: string) => {
     const id = tab.id;
     if (!client) return offline(id);
+    const schema = schemaNotStylesheet(text);
+    if (schema) {
+      note(id, { kind: "error", ...schema }, true);
+      onStatus("Not run");
+      return;
+    }
     const { parameters, error } = parseParameters(tab.parameters);
     if (error) {
       note(id, { kind: "error", text: error }, true);
