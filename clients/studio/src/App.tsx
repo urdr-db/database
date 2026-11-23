@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties, type MouseEvent } from "react";
 import type { DocumentRef } from "@urdr/client";
 import { Icon } from "./components/Icon";
 import { Mark } from "./components/Mark";
@@ -20,6 +20,32 @@ import { ProjectMark, useProjects } from "./components/Projects";
 import { openProjectId, setOpenProjectId } from "./lib/projects";
 import { forgetTabs } from "./lib/storage";
 import { OFFLINE_APP } from "./lib/app";
+
+/**
+ * The cursor's line and column for the status line. It changes on every
+ * key, so it lives outside App's state: only the status line's own span
+ * draws again, not every page.
+ */
+const cursor = (() => {
+  let value = "Ln 1, Col 1";
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set(v: string) {
+      if (v === value) return;
+      value = v;
+      for (const f of listeners) f();
+    },
+    subscribe(f: () => void) {
+      listeners.add(f);
+      return () => void listeners.delete(f);
+    },
+  };
+})();
+
+function CursorPosition() {
+  return <span>{useSyncExternalStore(cursor.subscribe, cursor.get)}</span>;
+}
 
 const THEME_ICON = { system: "monitor", light: "sun", dark: "moon" } as const;
 const THEME_NAME = { system: "System", light: "Light", dark: "Dark" } as const;
@@ -51,7 +77,6 @@ export function App() {
   const [loggingIn, setLoggingIn] = useState(false);
   const [connected, setConnected] = useState(true);
   const [status, setStatus] = useState("Ready");
-  const [cursor, setCursor] = useState("Ln 1, Col 1");
   const [language, setLanguage] = useState("XQuery 3.1");
   const [page, setPage] = useState<"home" | "query" | "projects" | "browse" | "admin" | "logs" | "guides">("home");
   // The project open in Query (ST-13): one at a time. Each project keeps
@@ -172,7 +197,7 @@ export function App() {
       go("Go to Projects", "projects", "project", "files folders own"),
       { label: "New project", words: "files folders", icon: "project", badge: "plus", run: () => showProjects(true) },
       go("Go to Browse", "browse", "db", "databases collections documents"),
-      go("Go to Admin", "admin", "settings", "users roles backups indexes account password"),
+      go("Go to Admin", "admin", "settings", "settings users roles backups indexes account password"),
       go("Go to Logs", "logs", "logs", "requests history"),
       go("Go to Guides", "guides", "book", "help documentation user guide"),
       { label: "Theme: follow the system", words: "appearance", icon: "monitor", run: () => setTheme("system") },
@@ -362,7 +387,7 @@ export function App() {
                   if (current) setStatus(s);
                 }}
                 onCursor={(c) => {
-                  if (current) setCursor(c);
+                  if (current) cursor.set(c);
                 }}
                 onLanguage={(l) => {
                   if (current) setLanguage(l);
@@ -439,7 +464,7 @@ export function App() {
         {shown === "query" && (
           <>
             <span className="right">{language}</span>
-            <span>{cursor}</span>
+            <CursorPosition />
           </>
         )}
       </footer>

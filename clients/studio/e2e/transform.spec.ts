@@ -115,6 +115,27 @@ test("runs a new stylesheet over a stored document", async ({ page }) => {
   await expect(page.getByRole("button", { name: /^Parameters 1 set/ })).toBeVisible();
 });
 
+test("says a schema in a stylesheet tab is not a stylesheet, without running it", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: "Query", exact: true }).click();
+  await page.getByRole("button", { name: "New stylesheet tab" }).click();
+  await typeAll(
+    page,
+    `<?xml version="1.0" encoding="UTF-8"?>
+<!-- a comment first, as editors leave them -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified">
+  <xs:element name="TEI" type="xs:string"/>
+</xs:schema>`,
+  );
+  await editor(page).press(`${mod}+Enter`);
+  const message = page.getByRole("region", { name: "Results" }).getByRole("alert");
+  await expect(message).toContainText("This is an XML Schema, not an XSLT stylesheet");
+  await expect(message).toContainText("xsi:noNamespaceSchemaLocation");
+  // Nothing went to the server, so there is no XSLT error code.
+  await expect(message.locator(".code-name")).toHaveCount(0);
+  await expect(page.locator(".statusline")).toContainText("Not run");
+});
+
 test("opens a stored stylesheet from Browse and runs it where it is stored", async ({ page }) => {
   const c = await admin();
   await c.createDatabase("sheets");

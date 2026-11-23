@@ -274,6 +274,7 @@ pub fn evaluate(
             libraries: &[],
             schemas: &[],
             collations: &[],
+            no_builtin_schemas: true,
         },
     )
     .map_err(|e| (XsltError::new(e.code, e.message.clone()), e.span))?;

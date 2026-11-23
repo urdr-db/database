@@ -58,8 +58,11 @@ text stay in your browser between visits.
 - **Explain** (Shift+Ctrl+Enter) shows the plan the query would run with,
   without running it.
 - **Context** sets a stored document that the query starts from, so
-  that `//book` searches that document. Queries that name their documents
-  with `collection()` or `doc()` need no context.
+  that `//book` searches that document. As you type its database and
+  path, Studio lists the databases, then the collections and documents
+  one level at a time; the arrows pick one and Enter or Tab takes it.
+  Queries that name their documents with `collection()` or `doc()` need
+  no context.
 - **Output** picks how results are written (XML, JSON, text and so on),
   and **Timeout** how long a query may run.
 
@@ -77,6 +80,26 @@ Below the editor, **Results** lists the items, numbered. **Copy** and
 A step with steps under it folds when you click it. **Show as text**
 shows the plan as the server writes it. **Messages** shows errors; an
 error with a position is also marked in the editor.
+
+### Errors while you type
+
+When you stop typing for a moment, Studio has the server check the query
+without running it, and marks the first mistake it finds: a red wavy
+line under it and a red dot beside its line. Point at the line to read
+what is wrong, with a hint for common slips, such as `let $x = 1` where
+XQuery needs `:=`. The mark goes away once the query is fixed.
+
+A yellow wavy line is a hint from Studio about code that works but
+probably does not do what you meant. For example, `ft:search` takes its
+query as a string, such as `"vod*"`; an element such as
+`<query><wildcard>vod*</wildcard></query>`, the way eXist-db writes
+queries, is turned into its text and its structure is ignored (see
+[Full-text search](full-text.md)).
+
+The checks need a login, are light on the server (each takes a few
+milliseconds), wait longer between checks when the server answers
+slowly, and are not listed on the Logs page. Very long queries, over
+200,000 characters, are checked only when you run them.
 
 ### Suggestions while you type
 
@@ -121,9 +144,11 @@ nothing was changed and you can simply run the query again. In a
 transaction, the whole transaction was rolled back: begin a new one and
 run its steps again. Messages explains which of the two happened.
 
-**History**, on the left, keeps the last 50 queries you ran, each with
-how its last run went: how many items, how long it took and when. Click
-one to open it in a new tab.
+**History**, on the left under the project's files, keeps the last 50
+queries you ran, each with how its last run went: how many items, how
+long it took and when. Click one to open it in a new tab. Drag the line
+above it to make it taller or shorter, or click the arrow in its head to
+minimize it to that head; Studio remembers both.
 
 ## Projects: your own files
 
@@ -133,9 +158,11 @@ in folders. Think of it as a drawer on your workbench. The database never
 sees it; it only sees what you later choose to save into it.
 
 - **The Projects page** (the box icon on the left rail) lists your
-  projects. **New project** asks for a name, an icon and a colour; the
-  pencil changes them, and the bin deletes a project with its files.
-  Click a project to open it.
+  projects. **New project** asks for a name, an icon and a colour. Each
+  card shows the project's name, then what is in it and when it changed,
+  then its buttons: **Edit** changes the name, icon and colour, **Export**
+  downloads it as a zip, and **Delete** deletes the project with its files.
+  Click a project's name to open it.
 - **Query shows one project at a time.** Its files are in the panel at
   the top left, under the project's name, and its icon and colour show in
   the title bar. Click the name to switch to another project, close it,
@@ -155,6 +182,24 @@ sees it; it only sees what you later choose to save into it.
 - **Keeping.** What you type is kept in the project a moment later;
   Ctrl+S (⌘S) keeps it at once. Renaming a file renames its tab, and
   deleting it closes the tab.
+- **Save to project.** A query or stylesheet tab that is not a project
+  file yet has **Save to project** while a project is open, in its
+  toolbar and on its tab's right-click menu; Ctrl+S (⌘S) does the same.
+  Give it a name (a query gets `.xq` and a stylesheet `.xsl` if the name
+  has none) and, if the project has folders, a folder. The tab then edits
+  that file. A stored document's tab offers **Save a copy to project**,
+  which opens the copy in a tab of its own and leaves the stored document
+  as it is.
+- **Renaming to another kind.** The extension always decides the kind, so
+  renaming `order.xsd` to `order.xq` makes it an XQuery file: its tab
+  turns into a query tab with **Run**, and its text stays as it was. The
+  rename dialog says so before you confirm. While a file's text plainly
+  does not fit its kind, such as a schema or other XML named `.xq`, a
+  query named `.xml`, or a `.xsl` file that is not a stylesheet, a strip
+  over the editor says what the text looks like and which extension fits
+  it. Any extension other than those of XQuery, XPath and XSLT is XML, so
+  a `.xsd` file is edited and checked as XML; a project in a folder on
+  disk keeps only the extensions listed above.
 - **Bookmarks.** In Browse, right-click a database, a collection or an
   XML document and choose **Bookmark in** the open project. Bookmarks are
   listed under **In the database** in the project panel: a document's
@@ -283,6 +328,30 @@ do with it. For a document:
 - **Copy path**, **Download** and **Delete**. Delete asks first, and
   cannot be undone.
 
+**Upload** in a collection stores files from your computer: XML
+documents, schemas (`.xsd`, `.rng`, `.sch`) and stylesheets (`.xsl`,
+`.xslt`) as XML, and XQuery and XPath files (`.xq`, `.xqm`, `.xquery`,
+`.xpath` and the like) exactly as written, as binary resources.
+
+### Stored XQuery and XPath files
+
+A binary resource has no content type, so Studio goes by two things.
+How it was stored decides whether it is XML: a schema or stylesheet
+stored as XML always opens as XML, whatever its name. For a binary
+resource, the name decides: one ending in an XQuery or XPath extension
+is shown as **XQuery** or **XPath** in the listing, previewed, and
+opened by **Open in editor** (in its right-click menu, as the pencil
+above its preview, or with a double-click). It opens in a query tab
+that runs it like any query and has a **Save** button (Ctrl+S or ⌘S)
+that stores the text back as it is. As for documents, a copper dot
+marks unsaved changes, Studio asks before replacing someone else's
+newer version, and the tab is read only if you may only read it. A file
+whose bytes are not UTF-8 text does not open; download it instead.
+
+Renaming a file does not change how it was stored. A schema saved as
+`letters.xq` from a project is an XQuery file, and is stored as a binary
+resource; a schema uploaded as XML stays XML.
+
 ## Editing documents
 
 **Edit as XML**, in a document's right-click menu or as the pencil above
@@ -387,6 +456,12 @@ next to the data, in stylesheet tabs of the query workbench.
   **Preview**, which shows the page as a browser would, without running
   its scripts. Nothing is stored. Errors such as `XTSE0010` are listed
   under **Messages**, and Esc cancels a long run.
+- A schema is not a stylesheet. When the tab holds an XML Schema
+  (`xs:schema`), a RELAX NG grammar or a Schematron schema, **Run** does
+  not send it and **Messages** says so: a schema checks documents rather
+  than transforming them. Store it in the database and point documents to
+  it, or use **Check against schema…**
+  ([Checking documents against their schema](#checking-documents-against-their-schema)).
 
 ## Checking documents against their schema
 
@@ -431,7 +506,7 @@ project open, it asks once per visit ([Plain http](validation.md#schemas-on-the-
 ## Logs
 
 The **Logs** page lists every request Studio sent to the server since
-you opened the page: when, what it asked for, how long it took, and how
+you opened the page, except the checks made while you type: when, what it asked for, how long it took, and how
 it ended. A query shows how many items it returned; a failure shows its
 error code and message. **Failed** shows only the failures, **Download**
 saves the list as text, and **Clear** empties it. Right-click a logged
@@ -463,9 +538,18 @@ to a monitoring system such as Prometheus (see
 
 Studio's right-click menus replace the browser's own, everywhere in
 Studio. On a database, a document, a tab or a logged request the menu
-lists what you can do with it; in a text field or the query editor it
-has **Cut**, **Copy**, **Paste** and **Select all**; on selected text,
-**Copy**; elsewhere, **Search Studio** and **New query**. To reach the
+lists what you can do with it; in a text field it has **Cut**,
+**Copy**, **Paste** and **Select all**; on selected text, **Copy**;
+elsewhere, **Search Studio** and **New query**.
+
+In the editor the menu adds what the tab does (**Run**, **Explain**, or
+**Save** and **Format** for a document), **Copy query**, **Open a copy
+in a new tab**, **Comment line**, **Find and replace** and **Go to
+line**. Right-click the path inside `collection("…")` or `doc("…")` to
+show it in Browse, copy it, or make the document the query's context. A
+result item's menu copies that item or all of them. In Browse and on
+Home, a database, collection or document can also be copied as a ready
+`collection("…")` or `doc("…")` call, and a collection as a query. To reach the
 browser's menu, for example to inspect the page, hold Shift while you
 right-click, or pick **Open browser menu**, the last item of every
 Studio menu: the next right-click then opens the browser's menu.

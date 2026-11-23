@@ -35,6 +35,32 @@ export function isStylesheet(text: string): boolean {
   return /\s[\w.-]+:version\s*=/.test(attributes);
 }
 
+/** The schema languages whose rulebooks people paste into a stylesheet
+ * tab by mistake, by the namespace and name of their root element. */
+const SCHEMAS: { ns: string; roots: string[]; what: string; ext: string; link: string }[] = [
+  { ns: "http://www.w3.org/2001/XMLSchema", roots: ["schema"], what: "an XML Schema", ext: "xsd", link: 'xsi:noNamespaceSchemaLocation="letters.xsd"' },
+  { ns: "http://relaxng.org/ns/structure/1.0", roots: ["grammar", "element"], what: "a RELAX NG schema", ext: "rng", link: '<?xml-model href="letters.rng"?>' },
+  { ns: "http://purl.oclc.org/dsdl/schematron", roots: ["schema"], what: "a Schematron schema", ext: "sch", link: '<?xml-model href="letters.sch"?>' },
+];
+
+/** Why `text` cannot run as a stylesheet because it is a schema, or
+ * undefined. A schema run as XSLT fails with a puzzling error (an
+ * `xs:schema` root reads as a simplified stylesheet without
+ * `xsl:version`, XTSE0150), so Studio says what the text is and how a
+ * schema is used instead, without sending it. */
+export function schemaNotStylesheet(text: string): { text: string; hint: string } | undefined {
+  const m = /<([A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)(\s[^>]*)?>/.exec(text.replace(/<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE[^>[]*(\[[\s\S]*?\])?\s*>/g, ""));
+  if (!m) return undefined;
+  const [, prefix = "", local, attributes = ""] = m;
+  const p = prefix.slice(0, -1);
+  const schema = SCHEMAS.find(({ ns, roots }) => roots.includes(local!) && new RegExp(`xmlns${p ? `:${p}` : ""}\\s*=\\s*["']${ns}["']`).test(attributes));
+  if (!schema) return undefined;
+  return {
+    text: `This is ${schema.what}, not an XSLT stylesheet, so it cannot be run as one.`,
+    hint: `A schema checks documents rather than transforming them. Store it in the database as a .${schema.ext} file, then point your documents to it, as ${schema.link} does for a schema stored next to them, or pick it under "Check against schema…" in Browse.`,
+  };
+}
+
 /** A stylesheet tab's parameters, written one `name = value` per line;
  * blank lines and lines starting with `#` are left out. Values are strings. */
 export function parseParameters(text: string | undefined): { parameters: Record<string, string>; error?: string } {

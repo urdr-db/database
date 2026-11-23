@@ -51,6 +51,8 @@ test("a document's right-click menu lists its actions, and Delete asks first", a
     "Back up",
     "Compact…",
     /^Copy path/,
+    "Copy as collection()",
+    /^Copy query/,
     "Drop database…",
     /^Open browser menu/,
   ]);
@@ -69,6 +71,7 @@ test("a document's right-click menu lists its actions, and Delete asks first", a
     "Transform with XSLT",
     "Check against schema…",
     /^Copy path/,
+    "Copy as doc()",
     "Download",
     "Delete…",
     /^Open browser menu/,
@@ -100,6 +103,68 @@ test("a document's right-click menu lists its actions, and Delete asks first", a
   await expect(menu(page)).toBeVisible();
   await page.mouse.click(5, 5);
   await expect(menu(page)).toHaveCount(0);
+});
+
+test("the editor's menu runs, copies, edits, and leads to the path under the pointer", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const setup = await connect({
+    port: Number(process.env.URDR_PORT),
+    ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+    username: "admin",
+    password: PASSWORD,
+  });
+  await setup.createDatabase("menu-shelf");
+  await setup.createCollection("menu-shelf", "jars");
+  await setup.storeDocument("menu-shelf", "jars/plum.xml", "<jar>plum</jar>");
+  await setup.close();
+  await login(page);
+  await rail(page, "Query").click();
+  const editor = page.getByRole("textbox", { name: "Query" });
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText('count(collection("menu-shelf/jars")), doc("menu-shelf/jars/plum.xml")/jar/string()');
+
+  // On plain text: the text actions, the tab's actions and editing helpers.
+  await editor.click({ button: "right", position: { x: 20, y: 10 } });
+  await expect(menu(page).getByRole("menuitem")).toHaveText([
+    /^Cut/,
+    /^Copy(?! query)/,
+    /^Paste/,
+    /^Select all/,
+    /^Run/,
+    /^Explain/,
+    "Copy query",
+    "Open a copy in a new tab",
+    /^Comment line/,
+    /^Find and replace/,
+    /^Go to line/,
+    /^Open browser menu/,
+  ]);
+  await menu(page).getByRole("menuitem", { name: "Copy query" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('collection("menu-shelf/jars")');
+  await editor.click({ button: "right", position: { x: 20, y: 10 } });
+  await menu(page).getByRole("menuitem", { name: /^Run/ }).click();
+  await expect(page.locator(".result pre")).toHaveText(["1", "plum"]);
+
+  // On the string of doc("…"): where it leads.
+  const plum = page.locator(".cm-line").getByText('"menu-shelf/jars/plum.xml"');
+  await plum.click({ button: "right" });
+  await menu(page).getByRole("menuitem", { name: "Use as the query's context" }).click();
+  await expect(page.getByRole("button", { name: /^Context/ })).toContainText("menu-shelf / jars/plum.xml");
+  await plum.click({ button: "right" });
+  await menu(page).getByRole("menuitem", { name: /^Show menu-shelf\/jars\/plum\.xml in Browse/ }).click();
+  await expect(page.getByRole("row", { name: /plum\.xml/ })).toBeVisible();
+
+  // A result item has its own menu.
+  await rail(page, "Query").click();
+  await page.locator(".result").last().click({ button: "right" });
+  await menu(page).getByRole("menuitem", { name: "Copy item" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("plum");
+
+  // Comment line from the menu.
+  await editor.click({ button: "right", position: { x: 20, y: 10 } });
+  await menu(page).getByRole("menuitem", { name: /^Comment line/ }).click();
+  await expect(editor).toContainText("(:");
 });
 
 test("query tabs have a menu, and drop-downs work by keyboard", async ({ page }) => {
@@ -187,7 +252,7 @@ test("panels resize by dragging, and keep their size", async ({ page }) => {
   // The workbench's explorer holds Projects and History.
   const history = page.locator(".panel.explorer").filter({ has: page.getByRole("complementary", { name: "History" }) });
   const before = (await history.boundingBox())!.width;
-  const splitter = page.getByRole("separator", { name: "Resize the history" });
+  const splitter = page.getByRole("separator", { name: "Resize the explorer" });
   const box = (await splitter.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + 100);
   await page.mouse.down();
@@ -203,6 +268,22 @@ test("panels resize by dragging, and keep their size", async ({ page }) => {
   await page.keyboard.press("ArrowUp");
   expect((await editor.boundingBox())!.height).toBe(tall - 32);
 
+  // The history under the project's files: dragged taller, then minimized
+  // to its head, and shown again at the height it had.
+  const historyPart = page.getByRole("complementary", { name: "History" });
+  const low = (await historyPart.boundingBox())!.height;
+  const handle = (await page.getByRole("separator", { name: "Resize the history" }).boundingBox())!;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + handle.width / 2, handle.y - 100, { steps: 5 });
+  await page.mouse.up();
+  const high = (await historyPart.boundingBox())!.height;
+  expect(high).toBeGreaterThan(low + 80);
+  await historyPart.getByRole("button", { name: "Minimize the history" }).click();
+  await expect(historyPart.getByText("Queries you run appear here.")).toHaveCount(0);
+  await expect(page.getByRole("separator", { name: "Resize the history" })).toHaveCount(0);
+  expect((await historyPart.boundingBox())!.height).toBeLessThan(60);
+
   // Each page keeps its own explorer width, and it survives a reload.
   await rail(page, "Browse").click();
   expect((await page.getByRole("complementary", { name: "Databases" }).boundingBox())!.width).toBeCloseTo(before, 0);
@@ -211,4 +292,8 @@ test("panels resize by dragging, and keep their size", async ({ page }) => {
   await rail(page, "Query").click();
   expect((await history.boundingBox())!.width).toBeCloseTo(after, 0);
   expect((await editor.boundingBox())!.height).toBe(tall - 32);
+  // So do the history's height and whether it is minimized.
+  expect((await historyPart.boundingBox())!.height).toBeLessThan(60);
+  await historyPart.getByRole("button", { name: "Show the history" }).click();
+  expect((await historyPart.boundingBox())!.height).toBeCloseTo(high, 0);
 });

@@ -335,6 +335,7 @@ fn xpath_text(
             libraries: &program.libraries,
             schemas: &program.schemas,
             collations: &[],
+            no_builtin_schemas: false,
         },
     )
     .map_err(|e| format!("err:{}: {}", e.code, e.message))?;

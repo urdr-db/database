@@ -169,6 +169,7 @@ pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepare
             libraries: &[],
             schemas: &[],
             collations: &[],
+            no_builtin_schemas: true,
         },
     )
     .map_err(|e| XsltError::new(e.code, e.message.clone()))?;
@@ -401,6 +402,7 @@ fn document(value: Sequence) -> Result<Sequence> {
             libraries: &[],
             schemas: &[],
             collations: &[],
+            no_builtin_schemas: true,
         },
     )
     .map_err(|e| XsltError::new(e.code, e.message.clone()))?;

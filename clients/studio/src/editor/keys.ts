@@ -12,6 +12,7 @@ import { syntaxTree } from "@codemirror/language";
 import { gotoLine, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import type { SyntaxNode } from "@lezer/common";
 import expand, { extract } from "emmet";
+import { findPanel } from "./findPanel";
 
 /**
  * Expands the Emmet abbreviation before the cursor, such as
@@ -101,7 +102,7 @@ export function editingKeys(): Extension[] {
     closeBrackets(),
     renameTagPairs,
     highlightSelectionMatches(),
-    search({ top: true }),
+    search({ top: true, createPanel: findPanel }),
     keymap.of([...closeBracketsKeymap, ...vscodeKeys, ...searchKeymap]),
   ];
 }

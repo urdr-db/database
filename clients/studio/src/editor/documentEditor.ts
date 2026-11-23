@@ -68,6 +68,12 @@ export function recheck(view: EditorView) {
   forceLinting(view);
 }
 
+/** The editable switch alone, for another editor that `setReadOnly` sets,
+ * such as a stored query file's. */
+export function editableSwitch(): Extension {
+  return editable.of(EditorState.readOnly.of(false));
+}
+
 export function setReadOnly(view: EditorView, readOnly: boolean) {
   if (view.state.readOnly !== readOnly) view.dispatch({ effects: editable.reconfigure(EditorState.readOnly.of(readOnly)) });
 }

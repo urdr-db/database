@@ -129,10 +129,23 @@ const DESCRIBE: Record<string, (...a: never[]) => [string, string]> = {
   deleteBackup: (d: string, id: string) => ["Delete backup", `${d} ${id}`],
 };
 
+const UNLOGGED = Symbol("unlogged");
+
+/**
+ * The client behind `logged`, whose requests are not written to the log.
+ * Only for checks Studio makes in the background as the user types (the
+ * live query check, like the document tabs' schema check): one per pause
+ * in typing would push the user's own requests out of the log.
+ */
+export function unlogged(client: Client): Client {
+  return ((client as unknown as Record<symbol, Client | undefined>)[UNLOGGED]) ?? client;
+}
+
 /** The client, with every request it sends written to the log. */
 export function logged(client: Client): Client {
   return new Proxy(client, {
     get(target, prop, receiver) {
+      if (prop === UNLOGGED) return target;
       const value = Reflect.get(target, prop, receiver) as unknown;
       if (typeof value !== "function" || typeof prop !== "string") return value;
       const fn = value as (...a: unknown[]) => unknown;

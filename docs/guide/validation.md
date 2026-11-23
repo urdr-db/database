@@ -228,8 +228,11 @@ A few things to know:
 
 - The prefix `validate` needs no declaration.
 - A RELAX NG schema in **compact syntax** (`.rnc`) is a string: pass
-  `unparsed-text(...)` or the text itself, with
-  `map { 'syntax': 'compact' }` as a third argument.
+  the text itself, in the query or as an external variable, with
+  `map { 'syntax': 'compact' }` as a third argument. A query on the
+  server cannot read a stored file with `unparsed-text` (it answers
+  `err:FOUT1170`), so store the schema in the XML syntax if it should
+  live in the database.
 - A RELAX NG grammar with **embedded Schematron rules**, as TEI's
   `tei_all.rng` has, can be passed to `validate:schematron` to run those
   rules.
