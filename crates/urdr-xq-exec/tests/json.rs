@@ -61,9 +61,14 @@ fn json_to_xml() {
         error(r#"json-to-xml('{"a": 1, "a": 2}', map { 'duplicates': 'reject' })"#),
         "err:FOJS0003"
     );
+    // Validation uses the built-in schema for JSON (see json_validate.rs).
     assert_eq!(
-        error("json-to-xml('1', map { 'validate': true() })"),
-        "err:FOJS0004"
+        xml("json-to-xml('1', map { 'validate': true() })"),
+        format!("<number {NS}>1</number>")
+    );
+    assert_eq!(
+        error("json-to-xml('1', map { 'validate': true(), 'duplicates': 'retain' })"),
+        "err:FOJS0005"
     );
     assert_eq!(
         error("json-to-xml('1', map { 'duplicates': 'use-last' })"),

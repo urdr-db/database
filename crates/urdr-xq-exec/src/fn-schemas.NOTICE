@@ -1,0 +1,17 @@
+schema-for-json.xsd and analyze-string.xsd
+
+The schema for the XML representation of JSON and the schema for the
+result of fn:analyze-string, from W3C's XPath and XQuery Functions and
+Operators 3.1, appendices C.2 and C.1
+(https://www.w3.org/TR/xpath-functions-31/#schemata), as published with
+the QT3 test suite.
+
+Copyright (c) World Wide Web Consortium (MIT, ERCIM, Keio, Beihang).
+They are made available under the W3C Software Notice and License:
+https://www.w3.org/Consortium/Legal/2015/copyright-software-and-document
+(the JSON schema's own comment cites the earlier version,
+http://www.w3.org/Consortium/Legal/copyright-software-19980720).
+
+Urdr builds them into the evaluator unchanged, so that fn:json-to-xml
+can validate its result, and fn:analyze-string can type its result,
+when no copy of the schema is in scope.

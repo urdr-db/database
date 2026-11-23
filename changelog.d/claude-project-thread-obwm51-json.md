@@ -1,0 +1,2 @@
+- `urdr-xq-exec`: `fn:json-to-xml` with `validate: true()` validates the result against the schema for the XML representation of JSON, the in-scope one when the query imports it and otherwise W3C's schema built in, rejecting duplicate keys by default. It no longer raises `FOJS0004` (SA-06).
+- `urdr-xq-exec`: the result of `fn:analyze-string` is validated against the schema for it, the in-scope one or W3C's built in, so its elements and `@nr` attributes are typed (SA-06).

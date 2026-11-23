@@ -113,9 +113,11 @@ nothing was changed and you can simply run the query again. In a
 transaction, the whole transaction was rolled back: begin a new one and
 run its steps again. Messages explains which of the two happened.
 
-**History**, on the left, keeps the last 50 queries you ran, each with
-how its last run went: how many items, how long it took and when. Click
-one to open it in a new tab.
+**History**, on the left under the project's files, keeps the last 50
+queries you ran, each with how its last run went: how many items, how
+long it took and when. Click one to open it in a new tab. Drag the line
+above it to make it taller or shorter, or click the arrow in its head to
+minimize it to that head; Studio remembers both.
 
 ## Projects: your own files
 
@@ -125,9 +127,11 @@ in folders. Think of it as a drawer on your workbench. The database never
 sees it; it only sees what you later choose to save into it.
 
 - **The Projects page** (the box icon on the left rail) lists your
-  projects. **New project** asks for a name, an icon and a colour; the
-  pencil changes them, and the bin deletes a project with its files.
-  Click a project to open it.
+  projects. **New project** asks for a name, an icon and a colour. Each
+  card shows the project's name, then what is in it and when it changed,
+  then its buttons: **Edit** changes the name, icon and colour, **Export**
+  downloads it as a zip, and **Delete** deletes the project with its files.
+  Click a project's name to open it.
 - **Query shows one project at a time.** Its files are in the panel at
   the top left, under the project's name, and its icon and colour show in
   the title bar. Click the name to switch to another project, close it,
@@ -147,6 +151,24 @@ sees it; it only sees what you later choose to save into it.
 - **Keeping.** What you type is kept in the project a moment later;
   Ctrl+S (⌘S) keeps it at once. Renaming a file renames its tab, and
   deleting it closes the tab.
+- **Save to project.** A query or stylesheet tab that is not a project
+  file yet has **Save to project** while a project is open, in its
+  toolbar and on its tab's right-click menu; Ctrl+S (⌘S) does the same.
+  Give it a name (a query gets `.xq` and a stylesheet `.xsl` if the name
+  has none) and, if the project has folders, a folder. The tab then edits
+  that file. A stored document's tab offers **Save a copy to project**,
+  which opens the copy in a tab of its own and leaves the stored document
+  as it is.
+- **Renaming to another kind.** The extension always decides the kind, so
+  renaming `order.xsd` to `order.xq` makes it an XQuery file: its tab
+  turns into a query tab with **Run**, and its text stays as it was. The
+  rename dialog says so before you confirm. While a file's text plainly
+  does not fit its kind, such as a schema or other XML named `.xq`, a
+  query named `.xml`, or a `.xsl` file that is not a stylesheet, a strip
+  over the editor says what the text looks like and which extension fits
+  it. Any extension other than those of XQuery, XPath and XSLT is XML, so
+  a `.xsd` file is edited and checked as XML; a project in a folder on
+  disk keeps only the extensions listed above.
 - **Bookmarks.** In Browse, right-click a database, a collection or an
   XML document and choose **Bookmark in** the open project. Bookmarks are
   listed under **In the database** in the project panel: a document's

@@ -1737,6 +1737,12 @@ button:disabled {
   gap: 14px;
 }
 
+.dialog-note {
+  margin-top: -6px;
+  color: var(--muted);
+  font-size: var(--sm);
+}
+
 .dialog .buttons {
   display: flex;
   justify-content: flex-end;
@@ -3070,6 +3076,26 @@ textarea.input.mono {
   color: var(--text);
 }
 
+/* A project file whose text does not fit the kind its name gives it, as
+   a schema renamed to .xq: a copper strip over the editor, until the text
+   or the name fits. */
+.kind-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--accent-2-tint);
+  color: var(--text);
+  font-size: var(--sm);
+}
+
+.kind-warning svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--accent-2);
+}
+
 /* ---------- projects (ST-13) ---------- */
 /* A project's icon on a tint of its colour. */
 .project-mark {
@@ -3166,11 +3192,13 @@ textarea.input.mono {
   gap: 16px;
 }
 
+/* A card in three rows: the mark and name, what is in it and when it
+   changed, and its buttons last. */
 .project-card {
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 10px 12px 14px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 14px 14px 8px;
 }
 
 /* The open project: tinted in its colour, not a bar along its edge. */
@@ -3179,11 +3207,11 @@ textarea.input.mono {
 }
 
 .project-open {
-  flex: 1;
   min-width: 0;
   display: flex;
-  align-items: center;
-  gap: 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   border: 0;
   background: transparent;
   color: var(--text);
@@ -3191,14 +3219,15 @@ textarea.input.mono {
   padding: 0;
 }
 
-.project-open .text {
+.project-open .title {
   min-width: 0;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 10px;
 }
 
 .project-open .name {
+  min-width: 0;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -3213,14 +3242,46 @@ textarea.input.mono {
 .project-card .actions {
   display: flex;
   gap: 2px;
+  margin: 0 -8px;
 }
 
+.project-card .actions .btn {
+  gap: 6px;
+}
 
 /* The open project fills the explorer down to History; right-click on its
    empty space adds at the project's top. */
 .explorer-part.project-part {
-  flex: 1 0 auto;
+  flex: 1 1 0;
   min-height: 140px;
+  overflow: auto;
+}
+
+/* History under the files, at the height dragged to (it gives way when
+   the window is short), or minimized to its head. Its list scrolls. */
+.explorer-part.history-part {
+  flex: 0 1 auto;
+  min-height: 72px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.explorer-part.history-part.minimized {
+  min-height: 0;
+}
+
+.history-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* The splitter above History sits in the explorer's gap. */
+.explorer > .splitter.y {
+  margin: -4px 0;
 }
 
 .project-tree {
