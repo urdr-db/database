@@ -24,4 +24,4 @@ pub use components::{
 pub use error::{SchemaError, SchemaErrorKind, ValidationError, ValidationErrorKind};
 pub use identity::{NameTest, Path, Paths, Step};
 pub use read::{NoDocuments, SchemaResolver, load, load_with, load_with_xpath};
-pub use validate::validate;
+pub use validate::{ValidationMode, validate, validate_with};

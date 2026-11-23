@@ -463,7 +463,7 @@ impl Schema {
 
     /// Every declaration in the substitution group of `particle`, itself
     /// included.
-    pub(crate) fn whole_group(&self, particle: ElementId) -> Vec<ElementId> {
+    pub fn whole_group(&self, particle: ElementId) -> Vec<ElementId> {
         match self.groups.get(&particle) {
             Some(members) => {
                 let mut v: Vec<ElementId> = members.values().copied().collect();
@@ -623,6 +623,14 @@ impl Schema {
             kind,
         });
         TypeId(self.types.len() - 1)
+    }
+}
+
+impl SimpleType {
+    /// Whether the type restricts its base by any facet or assertion, as
+    /// a pure union type may not (XPath 3.1, section 2.5.4.2).
+    pub fn has_facets(&self) -> bool {
+        !no_facets(&self.facets) || !self.assertions.is_empty()
     }
 }
 

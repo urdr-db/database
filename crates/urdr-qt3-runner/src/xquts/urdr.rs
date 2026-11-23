@@ -143,7 +143,7 @@ fn run_state(catalog: &XqutsCatalog, state: &XqutsState, docs: &mut Documents) -
         );
     }
     dc.documents = Some(Arc::new(docs.available(&catalog.root)));
-    let plan = match UrdrProcessor::compile(&query, &sc, &Modules(Vec::new())) {
+    let plan = match UrdrProcessor::compile(&query, &sc, &Modules::default()) {
         Ok((plan, _)) => plan,
         Err(f) => return failure(f),
     };

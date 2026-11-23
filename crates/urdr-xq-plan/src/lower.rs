@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use urdr_xdm::{AtomicType, NodeKind};
+use urdr_xml_validate::xsd;
 use urdr_xq_syntax::Version;
 use urdr_xq_syntax::ast::{
     self, BinaryOp, Expr, ExprKind, KindTest, Literal, Module, PathRoot, PrologDecl, StepKind,
@@ -62,6 +63,7 @@ pub fn lower_with_base(
             default_collation: None,
             libraries: &[],
             collations: &[],
+            schemas: &[],
         },
     )
 }
@@ -88,6 +90,10 @@ pub struct LowerOptions<'a> {
     /// (`urdr_collation::Collation::from_uri`), names. The plan carries
     /// them to the evaluator.
     pub collations: &'a [(String, String)],
+    /// The in-scope schema definitions (`urdr_xq_analyze::Program`'s
+    /// `schemas`): the types and declarations sequence types, casts and
+    /// constructor functions name.
+    pub schemas: &'a [Arc<xsd::Schema>],
 }
 
 /// Lowers a main module with the host's static context.
@@ -125,6 +131,7 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
             .iter()
             .map(|(u, k)| (Arc::from(u.as_str()), Arc::from(k.as_str())))
             .collect(),
+        schemas: options.schemas.iter().cloned().collect(),
         ..Lower::default()
     };
     if let Some(uri) = options.default_collation.filter(|u| *u != CODEPOINT) {
@@ -303,6 +310,8 @@ struct Lower<'m> {
     /// function bodies and variable initializers are wrapped in their
     /// module's [`OpKind::Scope`].
     scoped: bool,
+    /// The in-scope schema definitions ([`LowerOptions::schemas`]).
+    schemas: Arc<[Arc<xsd::Schema>]>,
 }
 
 /// The prolog settings that differ between modules.
@@ -473,6 +482,25 @@ impl<'m> Lower<'m> {
                     .push((Arc::from(prefix.as_str()), Arc::from(uri.trim())));
                 Ok(())
             }
+            // The prefix of a schema import is a namespace binding, and
+            // `default element namespace` sets that namespace; the
+            // analyzer has found the schema.
+            PrologDecl::SchemaImport {
+                prefix,
+                default_element,
+                uri,
+                ..
+            } => {
+                let uri: Arc<str> = Arc::from(uri.trim());
+                if let Some(p) = prefix {
+                    self.namespaces
+                        .push((Arc::from(p.as_str()), Arc::clone(&uri)));
+                }
+                if *default_element {
+                    self.namespaces.push((Arc::from(""), uri));
+                }
+                Ok(())
+            }
             // Lowered after the other declarations, by `context_item_decl`.
             PrologDecl::ContextItem { .. } | PrologDecl::ModuleImport { .. } => Ok(()),
             PrologDecl::DefaultCollation { uri, span } => {
@@ -514,7 +542,10 @@ impl<'m> Lower<'m> {
                 self.in_progress.push(key);
                 // Initializers see only global names.
                 let scope = std::mem::take(&mut self.scope);
-                let ty = ty.as_ref().map(|t| seq_type(t, *span)).transpose();
+                let ty = ty
+                    .as_ref()
+                    .map(|t| seq_type(&self.schemas, t, *span))
+                    .transpose();
                 let value = ty.and_then(|ty| {
                     let value = match value {
                         Some(v) => Some(Box::new({
@@ -537,10 +568,6 @@ impl<'m> Lower<'m> {
                 self.globals.insert(var_name(name), source);
                 Ok(())
             }
-            _ => Err(PlanError::not_implemented(
-                "this prolog declaration",
-                prolog_span(decl),
-            )),
         }
     }
 
@@ -613,7 +640,7 @@ impl<'m> Lower<'m> {
                     value: None,
                 });
                 if let Some(ty) = ty {
-                    decl.types.push(item_test(ty, *span)?);
+                    decl.types.push(item_test(&self.schemas, ty, *span)?);
                 }
                 // Only the main module may give a value (the analyzer
                 // checks it).
@@ -680,7 +707,10 @@ impl<'m> Lower<'m> {
         let updating = is_updating(annotations);
         let scope = std::mem::take(&mut self.scope);
         let result = self.params(params, *span).and_then(|params| {
-            let ret = ret.as_ref().map(|t| seq_type(t, *span)).transpose()?;
+            let ret = ret
+                .as_ref()
+                .map(|t| seq_type(&self.schemas, t, *span))
+                .transpose()?;
             let body = match body {
                 Some(b) => Some(Arc::new({
                     let body = self.expr(b)?;
@@ -716,7 +746,10 @@ impl<'m> Lower<'m> {
         params
             .iter()
             .map(|p| {
-                let ty = p.ty.as_ref().map(|t| seq_type(t, span)).transpose()?;
+                let ty =
+                    p.ty.as_ref()
+                        .map(|t| seq_type(&self.schemas, t, span))
+                        .transpose()?;
                 Ok(Param {
                     var: self.bind(&p.name),
                     ty,
@@ -735,7 +768,7 @@ impl<'m> Lower<'m> {
     ) -> R<OpKind> {
         let depth = self.scope.len();
         let result = self.params(params, span).and_then(|params| {
-            let ret = ret.map(|t| seq_type(t, span)).transpose()?;
+            let ret = ret.map(|t| seq_type(&self.schemas, t, span)).transpose()?;
             let body = match body {
                 Some(b) => self.expr(b)?,
                 None => Op::new(OpKind::Empty, span),
@@ -792,6 +825,30 @@ impl<'m> Lower<'m> {
                     span,
                 )),
             };
+        }
+        // The constructor function of a schema-defined simple type, as
+        // `function($v as xs:anyAtomicType?) as T? { $v cast as T? }`.
+        if arity == 1 && uri != FN && crate::type_named(&self.schemas, uri, &name.local).is_some() {
+            let depth = self.scope.len();
+            let var = self.bind_name(VarName {
+                namespace: Arc::from(""),
+                local: Arc::from("value"),
+            });
+            self.scope.truncate(depth);
+            let input = Box::new(Op::new(OpKind::LocalVariable(var.clone()), span));
+            let body = Op::new(self.cast_schema(input, name, true, false, span)?, span);
+            return Ok(OpKind::InlineFunction(Arc::new(InlineFunction {
+                params: vec![Param {
+                    var,
+                    ty: Some(SeqType {
+                        item: Some(ItemTest::Atomic(AtomicType::AnyAtomicType)),
+                        occurrence: Occurrence::Optional,
+                    }),
+                }],
+                ret: None,
+                body: Arc::new(body),
+                updating: false,
+            })));
         }
         match urdr_xq_functions::lookup(uri, &name.local, Version::V4_0)
             .filter(|f| f.accepts(arity))
@@ -881,6 +938,14 @@ impl<'m> Lower<'m> {
                 list,
                 namespaces: None,
             }));
+        }
+        // A constructor function of a schema-defined simple type.
+        if uri != XS
+            && uri != FN
+            && args.len() == 1
+            && crate::type_named(&self.schemas, uri, &name.local).is_some()
+        {
+            return self.cast_schema(Box::new(args.remove(0)), name, true, false, span);
         }
         // `fn:put` exists only with the Update feature, which the analyzer
         // checked.
@@ -1147,7 +1212,10 @@ impl<'m> Lower<'m> {
                 let mut out = Vec::new();
                 for (name, ty, input) in bindings {
                     let input = self.expr(input)?;
-                    let ty = ty.as_ref().map(|t| seq_type(t, e.span)).transpose()?;
+                    let ty = ty
+                        .as_ref()
+                        .map(|t| seq_type(&self.schemas, t, e.span))
+                        .transpose()?;
                     out.push((self.bind(name), ty, input));
                 }
                 let satisfies = self.boxed(satisfies)?;
@@ -1160,11 +1228,11 @@ impl<'m> Lower<'m> {
             }
             ExprKind::InstanceOf(input, ty) => OpKind::InstanceOf {
                 input: self.boxed(input)?,
-                ty: seq_type(ty, e.span)?,
+                ty: seq_type(&self.schemas, ty, e.span)?,
             },
             ExprKind::TreatAs(input, ty) => OpKind::TreatAs {
                 input: self.boxed(input)?,
-                ty: seq_type(ty, e.span)?,
+                ty: seq_type(&self.schemas, ty, e.span)?,
             },
             ExprKind::CastAs(input, ty) | ExprKind::CastableAs(input, ty)
                 if ty.name.uri.as_deref() == Some(XS) && ty.name.local == "error" =>
@@ -1183,6 +1251,18 @@ impl<'m> Lower<'m> {
                     optional: ty.optional,
                     castable: matches!(e.kind, ExprKind::CastableAs(..)),
                 }
+            }
+            ExprKind::CastAs(input, ty) | ExprKind::CastableAs(input, ty)
+                if ty.name.uri.as_deref() != Some(XS) =>
+            {
+                let input = self.boxed(input)?;
+                self.cast_schema(
+                    input,
+                    &ty.name,
+                    ty.optional,
+                    matches!(e.kind, ExprKind::CastableAs(..)),
+                    e.span,
+                )?
             }
             ExprKind::CastAs(input, ty) | ExprKind::CastableAs(input, ty) => {
                 let input = self.boxed(input)?;
@@ -1220,7 +1300,7 @@ impl<'m> Lower<'m> {
                     let types = c
                         .types
                         .iter()
-                        .map(|t| seq_type(t, e.span))
+                        .map(|t| seq_type(&self.schemas, t, e.span))
                         .collect::<R<Vec<_>>>()?;
                     let mark = self.scope.len();
                     let var = c.var.as_ref().map(|v| self.bind(v));
@@ -1312,6 +1392,26 @@ impl<'m> Lower<'m> {
                 // No pragma is recognized, so the body runs as written.
                 return self.optional(body.as_deref(), e.span);
             }
+            ExprKind::Validate { mode, body } => OpKind::Validate {
+                input: self.boxed(body)?,
+                mode: match mode {
+                    ast::ValidationMode::Default | ast::ValidationMode::Strict => {
+                        crate::ValidateMode::Strict
+                    }
+                    ast::ValidationMode::Lax => crate::ValidateMode::Lax,
+                    ast::ValidationMode::Type(n) => crate::ValidateMode::Type(
+                        crate::type_named(&self.schemas, n.uri.as_deref().unwrap_or(""), &n.local)
+                            .ok_or_else(|| {
+                                PlanError::w3c(
+                                    "XQST0104",
+                                    format!("{} is not an in-scope type", n.local),
+                                    e.span,
+                                )
+                            })?,
+                    ),
+                },
+                schemas: crate::Schemas(Arc::clone(&self.schemas)),
+            },
             ExprKind::Insert {
                 source,
                 position,
@@ -1388,14 +1488,33 @@ impl<'m> Lower<'m> {
                 function: self.boxed(function)?,
                 args: self.exprs(args)?,
             },
-            _ => {
-                return Err(PlanError::not_implemented(
-                    "this kind of expression",
-                    e.span,
-                ));
-            }
         };
         Ok(Op::new(kind, e.span))
+    }
+
+    /// `input cast as T` for a simple type `T` of the in-scope schema
+    /// definitions.
+    fn cast_schema(
+        &self,
+        input: Box<Op>,
+        name: &ast::Name,
+        optional: bool,
+        castable: bool,
+        span: Span,
+    ) -> R<OpKind> {
+        let target = crate::type_named(
+            &self.schemas,
+            name.uri.as_deref().unwrap_or(""),
+            &name.local,
+        )
+        .ok_or_else(|| PlanError::not_implemented(format!("casting to {}", name.local), span))?;
+        Ok(OpKind::CastSchema {
+            input,
+            target,
+            optional,
+            castable,
+            namespaces: Arc::from(self.namespaces.as_slice()),
+        })
     }
 
     /// Casts a string literal to `xs:QName` or `xs:NOTATION` while
@@ -1619,7 +1738,10 @@ impl<'m> Lower<'m> {
                 ast::Clause::For(bindings) => {
                     for b in bindings {
                         let input = self.expr(&b.expr)?;
-                        let ty = b.ty.as_ref().map(|t| seq_type(t, span)).transpose()?;
+                        let ty =
+                            b.ty.as_ref()
+                                .map(|t| seq_type(&self.schemas, t, span))
+                                .transpose()?;
                         let var = self.bind(&b.var);
                         let position = b.position.as_ref().map(|p| self.bind(p));
                         bound.push(var.clone());
@@ -1636,7 +1758,10 @@ impl<'m> Lower<'m> {
                 ast::Clause::Let(bindings) => {
                     for b in bindings {
                         let value = self.expr(&b.expr)?;
-                        let ty = b.ty.as_ref().map(|t| seq_type(t, span)).transpose()?;
+                        let ty =
+                            b.ty.as_ref()
+                                .map(|t| seq_type(&self.schemas, t, span))
+                                .transpose()?;
                         let var = self.bind(&b.var);
                         bound.push(var.clone());
                         out.push(Clause::Let { var, ty, value });
@@ -1674,7 +1799,10 @@ impl<'m> Lower<'m> {
                     for g in specs {
                         if let Some(value) = &g.expr {
                             let mut value = self.expr(value)?;
-                            let ty = g.ty.as_ref().map(|t| seq_type(t, span)).transpose()?;
+                            let ty =
+                                g.ty.as_ref()
+                                    .map(|t| seq_type(&self.schemas, t, span))
+                                    .transpose()?;
                             if ty.is_some() {
                                 // The declared type is that of the atomized key.
                                 let data = urdr_xq_functions::lookup(FN, "data", Version::V3_1)
@@ -1727,7 +1855,10 @@ impl<'m> Lower<'m> {
                 }
                 ast::Clause::Window(w) => {
                     let input = self.expr(&w.expr)?;
-                    let ty = w.ty.as_ref().map(|t| seq_type(t, span)).transpose()?;
+                    let ty =
+                        w.ty.as_ref()
+                            .map(|t| seq_type(&self.schemas, t, span))
+                            .transpose()?;
                     let start = self.window_condition(&w.start, &mut bound)?;
                     let end = match &w.end {
                         Some((only, c)) => Some((*only, self.window_condition(c, &mut bound)?)),
@@ -1804,7 +1935,8 @@ impl<'m> Lower<'m> {
     }
 
     fn path(&mut self, root: PathRoot, steps: &[ast::Step], e: &Expr) -> R {
-        path(root, steps, e, &mut |x| self.expr(x))
+        let schemas = Arc::clone(&self.schemas);
+        path(&schemas, root, steps, e, &mut |x| self.expr(x))
     }
 }
 
@@ -1991,7 +2123,13 @@ fn mentions_focus_position(op: &Op) -> bool {
             .any(mentions_focus_position)
 }
 
-fn path(root: PathRoot, steps: &[ast::Step], e: &Expr, expr: &mut dyn FnMut(&Expr) -> R) -> R {
+fn path(
+    sch: &[Arc<xsd::Schema>],
+    root: PathRoot,
+    steps: &[ast::Step],
+    e: &Expr,
+    expr: &mut dyn FnMut(&Expr) -> R,
+) -> R {
     let root_span = Span::new(e.span.start as usize, e.span.start as usize + 1);
     let mut acc = match root {
         PathRoot::Relative => None,
@@ -2016,7 +2154,7 @@ fn path(root: PathRoot, steps: &[ast::Step], e: &Expr, expr: &mut dyn FnMut(&Exp
                 Op::new(
                     OpKind::AxisStep {
                         axis,
-                        test: node_test(test, axis, s.span)?,
+                        test: node_test(sch, test, axis, s.span)?,
                         predicates: predicates.iter().map(&mut *expr).collect::<R<Vec<_>>>()?,
                     },
                     s.span,
@@ -2066,10 +2204,15 @@ fn name_test(test: &ast::NameTest, kind: NodeKind, span: Span) -> R<NodeTest> {
     })
 }
 
-fn node_test(test: &ast::NodeTest, axis: Axis, span: Span) -> R<NodeTest> {
+fn node_test(
+    sch: &[Arc<xsd::Schema>],
+    test: &ast::NodeTest,
+    axis: Axis,
+    span: Span,
+) -> R<NodeTest> {
     match test {
         ast::NodeTest::Name(n) => name_test(n, axis.principal_kind(), span),
-        ast::NodeTest::Kind(k) => kind_test(k, span),
+        ast::NodeTest::Kind(k) => kind_test(sch, k, span),
     }
 }
 
@@ -2086,12 +2229,19 @@ const BUILTIN_NON_ATOMIC: [&str; 7] = [
 ];
 
 /// `test` restricted to nodes of the type `ty`. Only built-in types can
-/// be named until schemas can be imported.
-fn typed(test: NodeTest, ty: &ast::Name, nillable: bool, span: Span) -> R<NodeTest> {
+/// be named, or types of the in-scope schema definitions.
+fn typed(
+    sch: &[Arc<xsd::Schema>],
+    test: NodeTest,
+    ty: &ast::Name,
+    nillable: bool,
+    span: Span,
+) -> R<NodeTest> {
     let namespace = ty.uri.as_deref().unwrap_or("");
-    let known = namespace == XS
+    let known = (namespace == XS
         && (AtomicType::from_local_name(&ty.local).is_some()
-            || BUILTIN_NON_ATOMIC.contains(&ty.local.as_str()));
+            || BUILTIN_NON_ATOMIC.contains(&ty.local.as_str())))
+        || crate::type_named(sch, namespace, &ty.local).is_some();
     if !known {
         return Err(PlanError::not_implemented(
             "a kind test with a schema-defined type",
@@ -2106,12 +2256,14 @@ fn typed(test: NodeTest, ty: &ast::Name, nillable: bool, span: Span) -> R<NodeTe
     })
 }
 
-fn kind_test(test: &KindTest, span: Span) -> R<NodeTest> {
+fn kind_test(sch: &[Arc<xsd::Schema>], test: &KindTest, span: Span) -> R<NodeTest> {
     Ok(match test {
         KindTest::AnyKind => NodeTest::AnyKind,
         KindTest::Document(None) => NodeTest::Kind(NodeKind::Document),
         KindTest::Document(Some(inner)) => match &**inner {
-            KindTest::Element { .. } => NodeTest::Document(Box::new(kind_test(inner, span)?)),
+            KindTest::Element { .. } | KindTest::SchemaElement(_) => {
+                NodeTest::Document(Box::new(kind_test(sch, inner, span)?))
+            }
             _ => {
                 return Err(PlanError::not_implemented(
                     "document-node(schema-element(...))",
@@ -2124,23 +2276,25 @@ fn kind_test(test: &KindTest, span: Span) -> R<NodeTest> {
             ty: Some((ty, nillable)),
         } => {
             let base = kind_test(
+                sch,
                 &KindTest::Element {
                     name: name.clone(),
                     ty: None,
                 },
                 span,
             )?;
-            typed(base, ty, *nillable, span)?
+            typed(sch, base, ty, *nillable, span)?
         }
         KindTest::Attribute { name, ty: Some(ty) } => {
             let base = kind_test(
+                sch,
                 &KindTest::Attribute {
                     name: name.clone(),
                     ty: None,
                 },
                 span,
             )?;
-            typed(base, ty, true, span)?
+            typed(sch, base, ty, true, span)?
         }
         KindTest::Element {
             name: None,
@@ -2163,18 +2317,39 @@ fn kind_test(test: &KindTest, span: Span) -> R<NodeTest> {
         KindTest::Comment => NodeTest::Kind(NodeKind::Comment),
         KindTest::Text => NodeTest::Kind(NodeKind::Text),
         KindTest::NamespaceNode => NodeTest::Kind(NodeKind::Namespace),
-        _ => return Err(PlanError::not_implemented("this kind test", span)),
+        KindTest::SchemaElement(n) => NodeTest::Schema {
+            kind: NodeKind::Element,
+            decls: crate::element_decls(sch, n.uri.as_deref().unwrap_or(""), &n.local)
+                .ok_or_else(|| undeclared(n, "element", span))?,
+        },
+        KindTest::SchemaAttribute(n) => NodeTest::Schema {
+            kind: NodeKind::Attribute,
+            decls: vec![
+                crate::attribute_decl(sch, n.uri.as_deref().unwrap_or(""), &n.local)
+                    .ok_or_else(|| undeclared(n, "attribute", span))?,
+            ],
+        },
     })
 }
 
-fn seq_type(t: &ast::SequenceType, span: Span) -> R<SeqType> {
+/// `XPST0008` for a `schema-element` or `schema-attribute` test naming
+/// an undeclared element or attribute (the analyzer finds these first).
+fn undeclared(n: &ast::Name, what: &str, span: Span) -> PlanError {
+    PlanError::w3c(
+        "XPST0008",
+        format!("no {what} declaration named {} is in scope", n.local),
+        span,
+    )
+}
+
+fn seq_type(sch: &[Arc<xsd::Schema>], t: &ast::SequenceType, span: Span) -> R<SeqType> {
     Ok(match t {
         ast::SequenceType::Empty => SeqType {
             item: None,
             occurrence: Occurrence::Optional,
         },
         ast::SequenceType::Item(item, occ) => SeqType {
-            item: Some(item_test(item, span)?),
+            item: Some(item_test(sch, item, span)?),
             occurrence: match occ {
                 ast::Occurrence::One => Occurrence::One,
                 ast::Occurrence::Optional => Occurrence::Optional,
@@ -2185,10 +2360,10 @@ fn seq_type(t: &ast::SequenceType, span: Span) -> R<SeqType> {
     })
 }
 
-fn item_test(t: &ast::ItemType, span: Span) -> R<ItemTest> {
+fn item_test(sch: &[Arc<xsd::Schema>], t: &ast::ItemType, span: Span) -> R<ItemTest> {
     Ok(match t {
         ast::ItemType::AnyItem => ItemTest::Any,
-        ast::ItemType::Kind(k) => ItemTest::Node(kind_test(k, span)?),
+        ast::ItemType::Kind(k) => ItemTest::Node(kind_test(sch, k, span)?),
         ast::ItemType::Atomic(n) if n.uri.as_deref() == Some(XS) && n.local == "numeric" => {
             ItemTest::Numeric
         }
@@ -2206,25 +2381,35 @@ fn item_test(t: &ast::ItemType, span: Span) -> R<ItemTest> {
                 }
             }
         }
+        ast::ItemType::Atomic(n) => {
+            match crate::type_named(sch, n.uri.as_deref().unwrap_or(""), &n.local) {
+                Some(t) => ItemTest::Schema(t),
+                None => {
+                    return Err(PlanError::not_implemented(
+                        format!("the type {}", n.local),
+                        span,
+                    ));
+                }
+            }
+        }
         ast::ItemType::AnyMap => ItemTest::AnyMap,
         ast::ItemType::Map(key, value) => {
-            let key = match item_test(&ast::ItemType::Atomic(key.clone()), span)? {
+            let key = match item_test(sch, &ast::ItemType::Atomic(key.clone()), span)? {
                 ItemTest::Atomic(t) => t,
                 _ => return Err(PlanError::not_implemented("this map key type", span)),
             };
-            ItemTest::Map(key, Box::new(seq_type(value, span)?))
+            ItemTest::Map(key, Box::new(seq_type(sch, value, span)?))
         }
-        ast::ItemType::Array(member) => ItemTest::Array(Box::new(seq_type(member, span)?)),
+        ast::ItemType::Array(member) => ItemTest::Array(Box::new(seq_type(sch, member, span)?)),
         ast::ItemType::AnyArray => ItemTest::AnyArray,
         ast::ItemType::AnyFunction(_) => ItemTest::AnyFunction,
         ast::ItemType::Function { params, ret, .. } => ItemTest::Function {
             params: params
                 .iter()
-                .map(|p| seq_type(p, span))
+                .map(|p| seq_type(sch, p, span))
                 .collect::<R<Vec<_>>>()?,
-            ret: Box::new(seq_type(ret, span)?),
+            ret: Box::new(seq_type(sch, ret, span)?),
         },
-        _ => return Err(PlanError::not_implemented("this item type", span)),
     })
 }
 

@@ -333,6 +333,7 @@ fn xpath_text(
             base_uri: None,
             default_collation: None,
             libraries: &program.libraries,
+            schemas: &program.schemas,
             collations: &[],
         },
     )

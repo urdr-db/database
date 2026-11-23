@@ -30,8 +30,8 @@ use urdr_xml_parse::tree::{Tree, parse_tree};
 use urdr_xml_serialize::Params;
 use urdr_xml_validate::xsd;
 use urdr_xq_analyze::{
-    ExpandedName, ModuleResolver, OutputDeclarations, StaticContext, analyze_program,
-    output_declarations,
+    ExpandedName, ModuleResolver, OutputDeclarations, SchemaImportError, StaticContext,
+    analyze_program, output_declarations,
 };
 use urdr_xq_exec::{
     DynamicContext, DynamicError, Interrupt, ModuleSource, VarName, evaluate_to_sequence,
@@ -45,8 +45,8 @@ use crate::spec::Spec;
 
 /// Optional features the engine offers, named as in QT3 (invariant 12).
 /// Static analysis is tested with the first four, the language features.
-/// Schema awareness, XSLT, the namespace axis and XPath 1.0 compatibility
-/// mode are not offered; static typing is chosen per test.
+/// XSLT is not offered; static typing and XPath 1.0 compatibility mode
+/// are chosen per test.
 pub const FEATURES: &[&str] = &[
     "moduleImport",
     "higherOrderFunctions",
@@ -63,6 +63,11 @@ pub const FEATURES: &[&str] = &[
     "non_empty_sequence_collection",
     // The namespace axis of XPath (XQuery has none).
     "namespace-axis",
+    // Schema awareness (SA-05 to SA-07): `import schema`, the `validate`
+    // expression, and typed values of validated documents.
+    "schemaImport",
+    "schemaValidation",
+    "typedData",
 ];
 
 /// The namespace of the functions, and of the XML form of JSON.
@@ -225,8 +230,14 @@ impl QueryValue for UrdrValue {
 }
 
 /// Library modules of a test case, by namespace.
-#[derive(Debug, Clone)]
-pub(crate) struct Modules(pub(crate) Vec<(String, PathBuf)>);
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Modules(
+    pub(crate) Vec<(String, PathBuf)>,
+    /// The schemas `import schema` finds, with the target namespaces of
+    /// their documents: the environment's, and the schema for the XML
+    /// form of JSON, which the catalog expects the driver to know.
+    pub(crate) Vec<(Vec<String>, Arc<xsd::Schema>)>,
+);
 
 impl Modules {
     fn sources(&self, namespace: &str) -> Vec<String> {
@@ -242,12 +253,34 @@ impl ModuleResolver for Modules {
     fn resolve(&self, namespace: &str, _locations: &[String]) -> Vec<String> {
         self.sources(namespace)
     }
+
+    /// The environment's schema, when one of its documents has the
+    /// namespace as its target namespace; location hints are not followed.
+    fn schema(
+        &self,
+        namespace: &str,
+        _locations: &[String],
+    ) -> Result<Option<Arc<xsd::Schema>>, SchemaImportError> {
+        Ok(self
+            .1
+            .iter()
+            .find(|(uris, _)| uris.iter().any(|u| u == namespace))
+            .map(|(_, s)| Arc::clone(s)))
+    }
 }
 
-/// The same modules for `fn:load-xquery-module`.
+/// The same modules and schemas for `fn:load-xquery-module`.
 impl ModuleSource for Modules {
     fn resolve(&self, namespace: &str, _locations: &[String]) -> Vec<String> {
         self.sources(namespace)
+    }
+
+    fn schema(
+        &self,
+        namespace: &str,
+        locations: &[String],
+    ) -> Result<Option<Arc<xsd::Schema>>, SchemaImportError> {
+        ModuleResolver::schema(self, namespace, locations)
     }
 }
 
@@ -327,6 +360,19 @@ impl UrdrProcessor {
             })
             .clone()?;
         Ok(tree.root_handle())
+    }
+
+    /// The schema for the XML form of JSON, for `import schema` of the
+    /// functions namespace.
+    fn json_schema(&mut self, root: &Path) -> Option<(Vec<String>, Arc<xsd::Schema>)> {
+        let json = catalog::Schema {
+            uri: Some(FN_NAMESPACE.to_owned()),
+            file: None,
+            role: None,
+            xsd_version: None,
+        };
+        let (_, schema) = self.schema(&[json], root).ok()?;
+        Some((vec![FN_NAMESPACE.to_owned()], schema))
     }
 
     /// The schema built from an environment's schema documents.
@@ -433,6 +479,7 @@ impl UrdrProcessor {
                     base_uri,
                     default_collation: static_context.default_collation.as_deref(),
                     libraries: &program.libraries,
+                    schemas: &program.schemas,
                     collations: &host_collations(&static_context.collations),
                 },
             )
@@ -454,7 +501,7 @@ impl UrdrProcessor {
         for (name, _) in variables {
             sc.variables.push(ExpandedName::new("", *name));
         }
-        let (plan, _) = Self::compile(expr, &sc, &Modules(Vec::new()))?;
+        let (plan, _) = Self::compile(expr, &sc, &Modules::default())?;
         let mut dc = DynamicContext {
             context_item,
             interrupt: Interrupt::with_memory_limit(
@@ -488,7 +535,7 @@ impl UrdrProcessor {
         let mut sc = StaticContext::new(Language::XPath, Version::V3_1);
         sc.namespaces.extend(self.namespaces.iter().cloned());
         sc.base_uri = base_uri.map(str::to_owned);
-        let (plan, _) = Self::compile(expr, &sc, &Modules(Vec::new()))?;
+        let (plan, _) = Self::compile(expr, &sc, &Modules::default())?;
         let dc = DynamicContext {
             interrupt: Interrupt::with_memory_limit(
                 Some(Instant::now() + TIME_LIMIT),
@@ -591,6 +638,15 @@ impl UrdrProcessor {
                 .iter()
                 .map(|m| (m.uri.clone(), m.file.clone()))
                 .collect(),
+            env.filter(|e| !e.schemas.is_empty())
+                .and_then(|e| {
+                    let (_, schema) = self.schema(&e.schemas, &request.catalog.root).ok()?;
+                    let uris = e.schemas.iter().map(|s| s.uri.clone().unwrap_or_default());
+                    Some((uris.collect(), schema))
+                })
+                .into_iter()
+                .chain(self.json_schema(&request.catalog.root))
+                .collect(),
         );
         let (plan, outputs) = Self::compile(&request.query, &sc, &modules)?;
         // A test that needs the static typing feature runs with it.
@@ -654,6 +710,11 @@ impl UrdrProcessor {
         } else {
             Some(self.schema(&env.schemas, &available.root)?)
         };
+        // An XPath expression has the environment's schema in scope; an
+        // XQuery module imports it (`import schema` finds it).
+        if sc.language == Language::XPath {
+            sc.schema = schema.as_ref().map(|(_, s)| Arc::clone(s));
+        }
         match env.static_base_uri.as_deref() {
             Some("#UNDEFINED") => sc.base_uri = None,
             Some(u) => sc.base_uri = Some(u.to_owned()),

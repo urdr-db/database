@@ -41,6 +41,7 @@ mod random;
 mod resources;
 mod schema_xpath;
 mod update;
+mod validate;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -273,6 +274,22 @@ pub trait ModuleSource: fmt::Debug + Send + Sync {
     /// `namespace`; `locations` are the caller's location hints. Empty if
     /// there is none.
     fn resolve(&self, namespace: &str, locations: &[String]) -> Vec<String>;
+
+    /// The schema for `namespace` that a loaded module's `import schema`
+    /// finds, as [`urdr_xq_analyze::ModuleResolver::schema`]; by default
+    /// none can be imported (`XQST0009`).
+    ///
+    /// # Errors
+    /// As [`urdr_xq_analyze::ModuleResolver::schema`].
+    fn schema(
+        &self,
+        namespace: &str,
+        locations: &[String],
+    ) -> Result<Option<Arc<urdr_xml_validate::xsd::Schema>>, urdr_xq_analyze::SchemaImportError>
+    {
+        let _ = (namespace, locations);
+        Err(urdr_xq_analyze::SchemaImportError::NotSupported)
+    }
 }
 
 /// Runs XSLT transformations for `fn:transform` (Functions and Operators

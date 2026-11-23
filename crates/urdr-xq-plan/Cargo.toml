@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 urdr-collation = { path = "../urdr-collation" }
 urdr-xdm = { path = "../urdr-xdm" }
+urdr-xml-validate = { path = "../urdr-xml-validate" }
 urdr-xsd-types = { path = "../urdr-xsd-types" }
 urdr-xq-functions = { path = "../urdr-xq-functions" }
 urdr-xq-syntax = { path = "../urdr-xq-syntax" }

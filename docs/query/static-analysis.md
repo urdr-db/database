@@ -201,8 +201,14 @@ checked.
   types as cast targets, any type in `element(N, T)` and
   `attribute(N, T)`, and simple types as constructor functions;
   `schema-element(N)` and `schema-attribute(N)` need a global
-  declaration of `N`. Planning and evaluating them come with SA-06: until
-  then such a query fails with `urdr:NIMP0001`.
+  declaration of `N`. `urdr_xq_analyze::Program::schemas` gives them to
+  the planner, which evaluates them (SA-06, see `evaluation.md`). The
+  same namespace imported twice is reported before either import is
+  looked for. A union type counts as atomic only when it is pure: no
+  facets, and only atomic or pure union members. A module that imports
+  a library module must have in scope every schema type the library's
+  public function signatures and variable types name (`XQST0036`).
+  `validate type T` needs `T` in scope (`XQST0104`).
 - **Static typing** is optional (below); by default type errors are
   raised at run time.
 - **`fn:error`.** Static error codes a query raises itself at run time are

@@ -145,12 +145,14 @@ Slice status: the four parts have landed. Over the whole QT3 suite (visible and 
 - **Crates:** `urdr-xq-exec`, `urdr-xq-functions`. **Depends on:** SA-03, SA-04, SA-05.
 - **Do:** the `validate` expression (strict, lax, `type`), with its dynamic errors (`XQDY0027`, `XQDY0061`, `XQDY0084`, `XQTY0030`); typed atomization (list types give several values, element-only content raises `FOTY0012`); sequence-type matching on annotations; `fn:data`, `fn:nilled`, `fn:id`, `fn:idref`, `fn:element-with-id`; comparisons, arithmetic, `order by` and `group by` on typed values; constructed elements under construction mode `preserve` and `strip`. The features `schemaImport`, `schemaValidation` and `typedData` are reported in the protocol handshake.
 - **Done when:** with SA-07, 85% or more of the 1,146 QT3 tests this track brings in pass on the visible set, and the holdout rate is within 3 points of it; no other QT3 result changes.
+- **Status:** first part: plans name schema types through `urdr_xq_plan::SchemaTypeRef` (from `LowerOptions::schemas`): casts and constructor functions to schema simple types, atomic and union schema types in sequence types, `element(N, T)` and `attribute(N, T)` with schema types, `schema-element()` and `schema-attribute()`. Second part: the `validate` expression (strict, lax, `type`) with `XQTY0030`, `XQDY0027`, `XQDY0061`, `XQDY0084` and `XQST0104`, function conversion to schema types, and `XQST0036` for XQuery 1.0. With SA-07, 31,396 XQ31 tests pass (from 30,645), about 92% of the 820 the schema features bring in. Not done yet: construction mode `preserve`, typed results of `fn:analyze-string` and `fn:json-to-xml` with validation, and the features in the protocol handshake.
 
 ### SA-07 Schema environments in the QT3 runner
 - **Crate:** `urdr-qt3-runner`. **Depends on:** SA-03, SA-04.
 - **Do:** load the `schema` files of an environment into the in-scope schema definitions; validate `source` documents marked `validation="strict"` or `"lax"`; offer `schemaImport`, `schemaValidation` and `typedData` as the processor's features; update `docs/testing/qt3.md`.
 - **Done when:** every environment in the catalog that loads a schema loads without error, and its sources validate as the catalog says.
 - **Must not:** change the catalog, the holdout split or the grading of any test.
+- **Status:** done: environment schemas load and validate their sources; XPath expressions get the environment's schema in scope, XQuery modules import it by namespace (and the schema for the XML form of JSON by the functions namespace); the runner offers `schemaImport`, `schemaValidation` and `typedData`.
 
 ### SA-08 Schemas in the database and from the web
 - **Crates:** `urdr-catalog`, `urdr-engine`, `urdr-security`. **Depends on:** SA-06. **Review:** it adds the list of schema sites to `urdr-security`.

@@ -52,7 +52,7 @@
   </test-case>
   <test-case name="not-implemented-fail">
     <description/><created by="t" on="2026-11-19"/>
-    <test>validate lax { () }</test>
+    <test>declare function local:f() external; local:f()</test>
     <result><error code="*"/></result>
   </test-case>
 </test-set>

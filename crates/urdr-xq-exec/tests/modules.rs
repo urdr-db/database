@@ -28,6 +28,7 @@ fn run(q: &str, libraries: &Libraries, context: Option<Item>) -> Result<String, 
         &program.main,
         &LowerOptions {
             libraries: &program.libraries,
+            schemas: &program.schemas,
             ..LowerOptions::default()
         },
     )
