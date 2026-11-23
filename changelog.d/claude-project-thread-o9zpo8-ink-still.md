@@ -1,0 +1,1 @@
+- `urdr-studio`: with reduced motion, the login screen's still ink frame appears at once instead of fading in, and the ink's end-to-end test no longer lets the moving page slow down the reduced-motion one.
