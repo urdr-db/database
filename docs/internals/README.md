@@ -22,15 +22,15 @@ layer, and `cargo xtask check-layers` enforces it.
 | 2 | **XML text**: reading, writing and validating it | `urdr-xml-parse`, `urdr-xml-serialize`, `urdr-xml-validate` | [xml/parser](../xml/parser.md), [xml/serialization](../xml/serialization.md), [xml/validation](../xml/validation.md) |
 | 3 | **Disk**: pages, the write-ahead log, the page cache, platform I/O | `urdr-storage-api`, `urdr-storage-page`, `urdr-storage-mem`, `urdr-wal`, `urdr-bufmgr`, `urdr-io` | [storage/format](../storage/format.md), [storage/page-store](../storage/page-store.md), [storage/wal](../storage/wal.md), [storage/buffer-manager](../storage/buffer-manager.md), [storage/btree](../storage/btree.md), [storage/io](../storage/io.md) |
 | 4 | **Database structures**: transactions, stored XML trees, indexes, the catalog | `urdr-txn`, `urdr-nodestore`, `urdr-index`, `urdr-index-vector`, `urdr-fulltext`, `urdr-catalog` | [storage/mvcc](../storage/mvcc.md), [storage/nodestore](../storage/nodestore.md), [storage/indexes](../storage/indexes.md), [storage/fulltext](../storage/fulltext.md) |
-| 5 | **Languages**: XQuery and XPath from text to results, updates, XSLT | `urdr-xq-syntax`, `urdr-xq-analyze`, `urdr-xq-plan`, `urdr-xq-exec`, `urdr-xq-functions`, `urdr-xq-update`, `urdr-xslt` | [query/static-analysis](../query/static-analysis.md), [query/evaluation](../query/evaluation.md), [query/update](../query/update.md), [query/full-text](../query/full-text.md), [query/validation](../query/validation.md) |
-| 6 | **Engine and security**: databases, sessions and permissions as one embeddable library | `urdr-engine`, `urdr-security` | [security/authentication](../security/authentication.md), [security/permissions](../security/permissions.md) |
-| 7 | **Network and tools**: the protocol, the server, the HTTP API, the Rust client, the shell | `urdr-protocol`, `urdr-server`, `urdr-http-api`, `urdr-client`, `urdr-shell` | [spec/protocol](../../spec/protocol/README.md), [server](../server.md), [http-api](../http-api.md), [shell](../shell.md) |
-| 8 | **Editor support**: completions, formatting, test helpers | `urdr-xq-lsp`, `urdr-xq-fmt`, `urdr-xq-test` | |
+| 5 | **Languages**: XQuery and XPath from text to results, updates, XSLT | `urdr-xq-syntax`, `urdr-xq-analyze`, `urdr-xq-plan`, `urdr-xq-exec`, `urdr-xq-functions`, `urdr-xq-update`, `urdr-xslt` | [query/static-analysis](../query/static-analysis.md), [query/evaluation](../query/evaluation.md), [query/update](../query/update.md), [query/full-text](../query/full-text.md), [query/validation](../query/validation.md), [xslt](../xslt.md) |
+| 6 | **Engine and security**: databases, sessions and permissions as one embeddable library | `urdr-engine`, `urdr-security` | [engine](../engine.md), [security/authentication](../security/authentication.md), [security/permissions](../security/permissions.md) |
+| 7 | **Network and tools**: the protocol, the server, the HTTP API, the Rust client, the shell | `urdr-protocol`, `urdr-server`, `urdr-http-api`, `urdr-client`, `urdr-shell` | [spec/protocol](../../spec/protocol/README.md), [server internals](../server-internals.md), [HTTP API internals](../http-api-internals.md), [server](../server.md), [http-api](../http-api.md), [shell](../shell.md) |
+| 8 | **Editor support**: placeholders for a language server and a formatter, and test helpers | `urdr-xq-lsp`, `urdr-xq-fmt`, `urdr-xq-test` | Studio's completions run in the browser today: [studio/architecture](../studio/architecture.md) |
 | test | **Test harnesses**: conformance runners, crash tests, the simulator, benchmarks | `urdr-qt3-runner`, `urdr-crashtest`, `urdr-sim`, `urdr-difftest`, `urdr-bench`, `urdr-compare` | [testing/](../testing/qt3.md), [benchmarks](../benchmarks.md) |
 
 Outside the Rust workspace, `clients/typescript` is the TypeScript client
 and `clients/studio` is Urðr Studio, the web app
-([studio/design](../studio/design.md), [studio/running](../studio/running.md)).
+([studio/architecture](../studio/architecture.md), [studio/design](../studio/design.md), [studio/running](../studio/running.md)).
 
 ## The path of one query
 
@@ -69,19 +69,22 @@ to the disk and back. Say Ada types `//book[@id = 'b2']/title;` in
    operators (`urdr-xq-plan`), and the planner decides where an index
    can answer a step. Here `//book` is answered by the **path index**,
    and `[@id = 'b2']` by the **value index**. `\explain` prints this plan.
-5. **The plan runs** (`urdr-xq-exec`). Each database lives on a thread of
+5. **The documents are fetched.** Each database lives on a thread of
    its own (`worker.rs`), because a `urdr_txn::Database` stays on one
-   thread. The query runs as a job there, in a **snapshot**: a fixed
-   point in commit order, so it sees the database as it was when it
-   started, whatever others commit meanwhile
-   ([storage/mvcc](../storage/mvcc.md)).
-6. **Data comes off the disk.** The catalog (`urdr-catalog`) maps
-   `books/catalog.xml` to a document id. The index scans
-   (`urdr-index`) give node ids, and the node store
-   (`urdr-nodestore`) reads those nodes, each labelled with an ORDPATH
-   that keeps document order. All of these are B+trees in pages. The
-   buffer manager (`urdr-bufmgr`) keeps hot pages in memory and reads
-   the rest from the page file (`urdr-storage-page`) through `urdr-io`.
+   thread. The evaluator never waits for storage, so everything the query
+   needs is read first, as one job on that thread, in a **snapshot**: a
+   fixed point in commit order, so the query sees the database as it was
+   when it started, whatever others commit meanwhile
+   ([storage/mvcc](../storage/mvcc.md)). The catalog (`urdr-catalog`)
+   maps `books/catalog.xml` to a document id. The index scans
+   (`urdr-index`) give node ids, and the node store (`urdr-nodestore`)
+   reads those nodes, each labelled with an ORDPATH that keeps document
+   order. All of these are B+trees in pages. The buffer manager
+   (`urdr-bufmgr`) keeps hot pages in memory and reads the rest from the
+   page file (`urdr-storage-page`) through `urdr-io`.
+6. **The plan runs** (`urdr-xq-exec`) back on the request's own thread,
+   over the fetched nodes, so queries on one database evaluate in
+   parallel ([engine](../engine.md#how-a-query-runs)).
 7. **Results go back.** Each result item is serialized as it is pulled
    (`urdr-xml-serialize`, with the output method the query or client
    asked for) and sent in `ResultChunk` frames of at most 256 KiB, ending
@@ -108,11 +111,8 @@ one document get `urdr:TXN0001` rather than overwriting each other
 
 ## Not covered in depth yet
 
-These parts have rustdoc but no page here yet: the engine's own
-structure (`urdr-engine`: workers, resources, transactions, schema
-store), the server's internals (`urdr-server`: connections, logging,
-metrics), the HTTP API's internals (`urdr-http-api`), XSLT
-(`urdr-xslt`), the vector index (`urdr-index-vector`), editor support
-(`urdr-xq-lsp`, `urdr-xq-fmt`) and the clients. Until they have pages,
-`cargo doc --workspace --no-deps --open` shows each crate's own
-documentation.
+- `urdr-index-vector`, `urdr-xq-lsp` and `urdr-xq-fmt` are empty
+  placeholders so far, so there is nothing to describe.
+- The Rust client (`urdr-client`) and the TypeScript client
+  (`clients/typescript`) are described by their rustdoc and README;
+  `cargo doc -p urdr-client --open` shows the Rust one.
