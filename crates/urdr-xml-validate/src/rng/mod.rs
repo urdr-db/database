@@ -1,7 +1,8 @@
 //! RELAX NG (ISO/IEC 19757-2), package SA-11: reading schemas in XML
-//! syntax and validating documents against them.
+//! syntax or compact syntax and validating documents against them.
 //!
-//! [`load`] reads a schema, follows its `include` and `externalRef`
+//! [`load`] reads a schema in XML syntax ([`load_compact`] one in compact
+//! syntax), follows its `include` and `externalRef`
 //! elements through a [`Resolver`], simplifies it as section 4 of the
 //! specification says and checks the restrictions of section 7.
 //! [`validate`] then checks documents against it, matching by derivatives
@@ -12,6 +13,7 @@
 //!
 //! What is supported is listed in `docs/xml/validation.md`.
 
+mod compact;
 mod datatype;
 mod grammar;
 mod pattern;
@@ -38,6 +40,16 @@ pub trait Resolver {
     /// # Errors
     /// A message when the resource is not a well-formed XML document.
     fn resolve(&self, uri: &str) -> Result<Option<NodeHandle>, String>;
+
+    /// The text of the compact-syntax schema at `uri`, for the `include`
+    /// and `external` of a compact schema. By default there is none.
+    ///
+    /// # Errors
+    /// A message when the resource cannot be read as text.
+    fn resolve_compact(&self, uri: &str) -> Result<Option<String>, String> {
+        let _ = uri;
+        Ok(None)
+    }
 }
 
 /// A resolver that finds nothing.
@@ -115,11 +127,49 @@ pub fn load(schema: &NodeHandle) -> Result<Schema, SchemaError> {
 /// [`SchemaError`] when it is not a correct schema, or a document it
 /// names cannot be found.
 pub fn load_with(schema: &NodeHandle, resolver: &dyn Resolver) -> Result<Schema, SchemaError> {
+    build(schema, resolver, false)
+}
+
+/// Reads a schema in compact syntax (`.rnc`). `base` is its URI, against
+/// which `include` and `external` are resolved; the documents they name
+/// are compact too and are found through [`Resolver::resolve_compact`].
+///
+/// # Errors
+/// [`SchemaError`] when it is not a correct schema; syntax errors carry
+/// the line and column.
+pub fn load_compact(
+    text: &str,
+    base: Option<&str>,
+    resolver: &dyn Resolver,
+) -> Result<Schema, SchemaError> {
+    let tree = compact::to_xml(text, base)?;
+    build(&tree, resolver, true)
+}
+
+fn build(
+    schema: &NodeHandle,
+    resolver: &dyn Resolver,
+    compact: bool,
+) -> Result<Schema, SchemaError> {
     let mut reader = syntax::Reader::new(resolver);
-    let top = reader.read(schema)?;
+    let top = reader.read(schema, compact)?;
     let (patterns, start) = grammar::compile(reader.grammars, top)?;
     Ok(Schema {
         patterns: Mutex::new(patterns),
         start,
     })
+}
+
+impl Schema {
+    /// A text form of the simplified schema, the same for schemas that
+    /// mean the same, whichever syntax they were written in. For tests
+    /// and debugging; the format is not stable.
+    #[must_use]
+    pub fn simplified_form(&self) -> String {
+        let p = self
+            .patterns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        p.describe_pattern(self.start, 4)
+    }
 }

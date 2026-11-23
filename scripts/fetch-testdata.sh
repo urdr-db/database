@@ -2,7 +2,8 @@
 # Downloads the W3C QT3 test suite at the pinned commit into testdata/qt3/,
 # the XML conformance suite into testdata/xmlconf/ (fetch-xmlconf.sh),
 # the XSD test suite into testdata/xsdtests/ (fetch-xsdtests.sh), the
-# RELAX NG test suites into testdata/rngtests/ (fetch-rngtests.sh), the
+# RELAX NG test suites into testdata/rngtests/ (fetch-rngtests.sh), TEI's
+# tei_all schemas into testdata/tei/ (fetch-tei.sh), the
 # XSLT 3.0 test suite into testdata/xslt30/ (fetch-xslt30.sh) and the
 # XQuery Update Test Suite into testdata/xquts/ (fetch-xquts.sh).
 #
@@ -12,11 +13,14 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# The XML conformance suite (P0-12), the XSD and RELAX NG test suites
-# (SA-00), the XSLT 3.0 test suite (X-00) and XQUTS (U-00) come along with QT3.
+# The XML conformance suite (P0-12), the XSD and RELAX NG test suites and
+# the TEI schemas (SA-00), the XSLT 3.0 test suite (X-00) and XQUTS (U-00) come along with QT3.
 bash "$root/scripts/fetch-xmlconf.sh"
 bash "$root/scripts/fetch-xsdtests.sh"
 bash "$root/scripts/fetch-rngtests.sh"
+# TEI's schemas come from tei-c.org, outside GitHub: if the site is down,
+# CI goes on and the TEI test skips (docs/testing/tei.md).
+bash "$root/scripts/fetch-tei.sh" || echo "WARNING: TEI schemas not fetched; the TEI test will skip" >&2
 bash "$root/scripts/fetch-xslt30.sh"
 bash "$root/scripts/fetch-xquts.sh"
 commit="$(tr -d '[:space:]' < "$root/crates/urdr-qt3-runner/qt3-commit.txt")"
