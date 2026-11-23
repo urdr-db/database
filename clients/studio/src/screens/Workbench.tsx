@@ -1034,6 +1034,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       refreshOutline(id, ref, text, schema.schemas.join("\n"));
       return problems;
     },
+    checkReferences: (id) => !tabs.find((t) => t.id === id)?.stylesheet,
     outline: (id) => outlines.current.get(id)?.outline,
   };
 
@@ -1501,7 +1502,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               ) : (
                 active.problems.map((p, i) => (
                   <div key={i} className="message problem">
-                    <span className={`code-name ${p.severity}`}>{p.source === "schema" ? "Schema" : "Well-formedness"}</span>
+                    <span className={`code-name ${p.severity}`}>{p.source === "schema" ? "Schema" : p.source === "references" ? "References" : "Well-formedness"}</span>
                     {p.constraint && <span className="constraint mono">{p.constraint}</span>}
                     <pre>{p.message}</pre>
                     <button type="button" className="where" onClick={() => view.current && goToProblem(view.current, p)}>
