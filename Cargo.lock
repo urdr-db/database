@@ -2778,12 +2778,25 @@ dependencies = [
  "unicode-segmentation",
  "urdr-bufmgr",
  "urdr-collation",
+ "urdr-fulltext-core",
  "urdr-index",
  "urdr-io",
  "urdr-nodestore",
  "urdr-sim",
  "urdr-txn",
  "urdr-wal",
+ "urdr-xdm",
+ "urdr-xml-parse",
+]
+
+[[package]]
+name = "urdr-fulltext-core"
+version = "0.2.0"
+dependencies = [
+ "foldhash 0.2.0",
+ "proptest",
+ "unicode-segmentation",
+ "urdr-collation",
  "urdr-xdm",
  "urdr-xml-parse",
 ]
@@ -2815,6 +2828,7 @@ dependencies = [
  "proptest",
  "urdr-bufmgr",
  "urdr-collation",
+ "urdr-fulltext-core",
  "urdr-io",
  "urdr-nodestore",
  "urdr-sim",
@@ -3070,7 +3084,7 @@ version = "0.2.1"
 dependencies = [
  "proptest",
  "urdr-collation",
- "urdr-fulltext",
+ "urdr-fulltext-core",
  "urdr-xdm",
  "urdr-xml-parse",
  "urdr-xml-serialize",
@@ -3094,7 +3108,7 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "urdr-collation",
- "urdr-fulltext",
+ "urdr-fulltext-core",
  "urdr-xdm",
  "urdr-xml-parse",
  "urdr-xml-serialize",

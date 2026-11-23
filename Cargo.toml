@@ -5,6 +5,7 @@ members = [
     "crates/urdr-xsd-types",
     "crates/urdr-xsd-regex",
     "crates/urdr-collation",
+    "crates/urdr-fulltext-core",
     "crates/urdr-xml-parse",
     "crates/urdr-xml-serialize",
     "crates/urdr-xml-validate",

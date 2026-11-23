@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+urdr-fulltext-core = { path = "../urdr-fulltext-core" }
 urdr-io = { path = "../urdr-io" }
 urdr-bufmgr = { path = "../urdr-bufmgr" }
 urdr-nodestore = { path = "../urdr-nodestore" }

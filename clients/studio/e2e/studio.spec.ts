@@ -225,10 +225,14 @@ test("Home says what is in each database", async ({ page }) => {
   await expect(databases.locator(".home-row", { hasText: "shed" })).toContainText("empty");
 });
 
-test("a press on the login screen's left half stirs the shimmer", async ({ page, browser }) => {
+test("a press on the login screen's left half kicks the particles", async ({ page, browser }) => {
   await page.goto("./");
   const water = page.locator(".hero canvas");
   await expect(water).toHaveCSS("opacity", "1");
+  await expect(water).toHaveAttribute("data-motion", "running");
+  const count = Number(await water.getAttribute("data-particles"));
+  expect(count).toBeGreaterThanOrEqual(1000);
+  expect(count).toBeLessThanOrEqual(8000);
   await expect(water).toHaveAttribute("data-water", "still");
   await page.locator(".hero").click({ position: { x: 300, y: 400 } });
   await expect(water).toHaveAttribute("data-water", "moving");

@@ -6,25 +6,24 @@
 //! [`analysis::Analyzer`]; the inverted index (FT-02, decision 66) then
 //! files each unit under the search forms of its words.
 //!
+//! The analyzers, definitions, unit reading, matching, ranking and
+//! snippets live in `urdr-fulltext-core`, which needs no storage, and are
+//! re-exported here. This crate adds the inverted index.
+//!
 //! Layer: 4. See `ARCHITECTURE.md` for what this crate may depend on.
 #![forbid(unsafe_code)]
 
-pub mod analysis;
 mod build;
-mod def;
 mod index;
-mod postings;
 mod shared;
-mod unit;
 
-pub use analysis::{
-    ANALYZER_VERSION, AnalysisConfig, AnalysisError, Analyzer, Language, Lemmatizer, Rule, Token,
-    medieval_latin_rules,
+pub use urdr_fulltext_core::analysis;
+pub use urdr_fulltext_core::{
+    ANALYZER_VERSION, AnalysisConfig, AnalysisError, Analyzer, DEFAULT_CHOICE, DEFAULT_INLINE,
+    DEFAULT_PREFER, FtQuery, FullTextDef, HighlightTerms, Language, Lemmatizer, MAX_DEF_BYTES,
+    MAX_PREFIX_TERMS, MAX_TERM, Rule, Snippet, TEI_NS, Token, UnitText, medieval_latin_rules,
+    read_unit, snippet,
 };
+
 pub use build::FullTextBuild;
-pub use def::{DEFAULT_CHOICE, DEFAULT_INLINE, DEFAULT_PREFER, FullTextDef, MAX_DEF_BYTES, TEI_NS};
-pub use index::{
-    BUILD_MEMORY, FtHit, FtQuery, FullTextHandle, FullTextIndex, HighlightTerms, MAX_PREFIX_TERMS,
-    MAX_TERM, Snippet, snippet,
-};
-pub use unit::{UnitText, read_unit};
+pub use index::{BUILD_MEMORY, FtHit, FullTextHandle, FullTextIndex};

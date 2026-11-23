@@ -11,6 +11,8 @@ use urdr_nodestore::record::Body;
 use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_txn::{Database, Snapshot, Txn, TxnError, VTree, prefix_end};
 
+pub use urdr_fulltext_core::path::{NameTest, NodeTest, Step, StepAxis};
+
 /// What went wrong in an index.
 #[derive(Debug)]
 pub enum IndexError {
@@ -41,6 +43,15 @@ impl std::error::Error for IndexError {
         match self {
             Self::Txn(e) => Some(e),
             Self::Corrupt(_) | Self::Definition(_) | Self::Evaluation(_) => None,
+        }
+    }
+}
+
+impl From<urdr_fulltext_core::TextError> for IndexError {
+    fn from(e: urdr_fulltext_core::TextError) -> Self {
+        match e {
+            urdr_fulltext_core::TextError::Definition(w) => Self::Definition(w),
+            urdr_fulltext_core::TextError::Corrupt(w) => Self::Corrupt(w),
         }
     }
 }
@@ -76,15 +87,6 @@ pub(crate) fn corrupt(w: impl Into<String>) -> IndexError {
 /// A path ID. 0 is the document node; it has no entries.
 pub type PathId = u32;
 
-/// Whether a step reaches an element or an attribute.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum NodeTest {
-    /// An element.
-    Element,
-    /// An attribute.
-    Attribute,
-}
-
 /// One step of a stored path: kind, namespace URI (empty for none) and
 /// local name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -97,48 +99,9 @@ pub struct PathStep {
     pub local: String,
 }
 
-/// A name test of a query step: `None` parts are wildcards.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct NameTest {
-    /// Namespace URI to match (empty string for no namespace).
-    pub uri: Option<String>,
-    /// Local name to match.
-    pub local: Option<String>,
-}
-
-impl NameTest {
-    /// Matches `local` in no namespace.
-    pub fn local(local: &str) -> Self {
-        Self {
-            uri: Some(String::new()),
-            local: Some(local.to_owned()),
-        }
-    }
-
-    fn matches(&self, s: &PathStep) -> bool {
-        self.uri.as_ref().is_none_or(|u| *u == s.uri)
-            && self.local.as_ref().is_none_or(|l| *l == s.local)
-    }
-}
-
-/// How a query step relates to the one before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepAxis {
-    /// `/` (the child axis; the attribute axis for attribute steps).
-    Child,
-    /// `//` (descendant-or-self, then child or attribute).
-    Descendant,
-}
-
-/// One step of a path query, from the document node down.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Step {
-    /// `/` or `//`.
-    pub axis: StepAxis,
-    /// Element or attribute.
-    pub kind: NodeTest,
-    /// The name test.
-    pub name: NameTest,
+/// Whether name test `t` matches stored step `s`.
+fn name_matches(t: &NameTest, s: &PathStep) -> bool {
+    t.uri.as_ref().is_none_or(|u| *u == s.uri) && t.local.as_ref().is_none_or(|l| *l == s.local)
 }
 
 /// One indexed node: its document and label. Postings sort in document
@@ -732,7 +695,7 @@ fn matches(steps: &[Step], path: &[PathStep]) -> bool {
         (None, None) => true,
         (None, Some(_)) | (Some(_), None) => false,
         (Some((s, rest_s)), Some((p, rest_p))) => {
-            let here = s.kind == p.kind && s.name.matches(p) && matches(rest_s, rest_p);
+            let here = s.kind == p.kind && name_matches(&s.name, p) && matches(rest_s, rest_p);
             if here {
                 return true;
             }

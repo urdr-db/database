@@ -27,7 +27,7 @@ use urdr_io::Fs;
 use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_txn::Txn;
 
-use crate::def::corrupt;
+use crate::index::corrupt;
 use crate::index::{
     DocRecords, FullTextHandle, FullTextIndex, Terms, doc_key, put_varint, read_units, term_key,
     varint,
