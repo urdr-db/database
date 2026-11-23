@@ -1,0 +1,1 @@
+- `urdr-xq-analyze`: in-scope schema definitions from the host and from `import schema` (through `ModuleResolver::schema`), whose types, element and attribute declarations queries can now name (SA-05, first part).

@@ -426,6 +426,13 @@ impl Schema {
             .copied()
     }
 
+    /// The global attribute declaration named `name`.
+    pub fn attribute(&self, namespace: &str, local: &str) -> Option<AttributeId> {
+        self.global_attributes
+            .get(&(Arc::from(namespace), Arc::from(local)))
+            .copied()
+    }
+
     /// The global type definition named `name`, built-in types included.
     pub fn type_named(&self, namespace: &str, local: &str) -> Option<TypeRef> {
         self.global_types

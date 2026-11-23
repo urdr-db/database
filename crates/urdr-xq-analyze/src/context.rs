@@ -1,5 +1,8 @@
 //! The static context a query is analyzed in.
 
+use std::sync::Arc;
+
+use urdr_xml_validate::xsd::Schema;
 use urdr_xq_syntax::{Language, Version};
 
 use crate::names::{ExpandedName, ns};
@@ -39,6 +42,11 @@ pub struct StaticContext {
     /// its syntax, the `%updating` and `%simple` annotations and its static
     /// rules. Off by default; XPath ignores it.
     pub update: bool,
+    /// In-scope schema definitions the host gives (SA-05): their types,
+    /// element and attribute declarations can be named in the query
+    /// besides the built-in types. This is how XPath gets a schema; an
+    /// XQuery module adds those it imports (`import schema`).
+    pub schema: Option<Arc<Schema>>,
 }
 
 /// URIs of the collations every query can use.
@@ -87,6 +95,7 @@ impl StaticContext {
             decimal_formats: Vec::new(),
             xml11: false,
             update: false,
+            schema: None,
         }
     }
 }
@@ -98,6 +107,34 @@ pub trait ModuleResolver {
     /// against nothing) where they help. An empty result means no module was
     /// found (`XQST0059`).
     fn resolve(&self, namespace: &str, locations: &[String]) -> Vec<String>;
+
+    /// The schema an `import schema` names: the components for target
+    /// namespace `namespace` (empty for none), found with the `at` hints
+    /// `locations` where they help. `Ok(None)` when no schema is found
+    /// (`XQST0059`). The default does not support schema import
+    /// (`XQST0009`).
+    ///
+    /// # Errors
+    /// [`SchemaImportError::Invalid`] when the schema found is not valid
+    /// (`XQST0012`); [`SchemaImportError::NotSupported`] when the host
+    /// offers no schema import.
+    fn schema(
+        &self,
+        namespace: &str,
+        locations: &[String],
+    ) -> Result<Option<Arc<Schema>>, SchemaImportError> {
+        let _ = (namespace, locations);
+        Err(SchemaImportError::NotSupported)
+    }
+}
+
+/// Why an `import schema` failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SchemaImportError {
+    /// The host does not support schema import (`XQST0009`).
+    NotSupported,
+    /// The schema found is not valid, and why (`XQST0012`).
+    Invalid(String),
 }
 
 /// A resolver that finds no modules.

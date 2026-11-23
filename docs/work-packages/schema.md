@@ -139,6 +139,7 @@ Slice status: the four parts have landed. Over the whole QT3 suite (visible and 
 - **Crates:** `urdr-xq-analyze`, `urdr-xq-plan`. **Depends on:** SA-01, SA-02.
 - **Do:** in-scope schema definitions in the static context, from `import schema` in XQuery and from the static context API in XPath, through a schema resolver the engine supplies; user-defined type names everywhere a sequence type or cast target is allowed; `schema-element()`, `schema-attribute()` and `element(N, T)` with substitution groups; constructor functions for user-defined simple types; the static errors of schema import (`XQST0035`, `XQST0059`, `XQST0012`, `XPST0008`, `XPST0051`).
 - **Done when:** every QT3 test in `prod-SchemaImport` that expects only a static error fails with an expected code; static analysis raises no error on any schema test that expects a value.
+- **Status:** first part: the analyzer takes in-scope schema definitions from the host (`StaticContext::schema`) and from `import schema` through `ModuleResolver::schema`, with `XQST0009`, `XQST0012`, `XQST0058` and `XQST0059`, and accepts their type and declaration names in sequence types, casts, constructor functions, `element(N, T)`, `schema-element()` and `schema-attribute()`. The planner and runtime (SA-06) and the QT3 runner's resolver (SA-07) are next.
 
 ### SA-06 Schema-aware evaluation
 - **Crates:** `urdr-xq-exec`, `urdr-xq-functions`. **Depends on:** SA-03, SA-04, SA-05.
