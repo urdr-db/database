@@ -205,6 +205,12 @@ pub(crate) struct Sources<'a> {
     /// for, so a compiled schema can be cached by its content
     /// ([`crate::schema_cache`]).
     pub(crate) prints: Option<RefCell<Vec<Print>>>,
+    /// Every schema tree built, by its base URI, so a document read twice
+    /// is the same tree. Schema readers find include and import cycles
+    /// by the tree, so without this a cycle (`tei_all.xsd` and
+    /// `tei_all_teix.xsd` import each other) never ends.
+    /// Each with what it is listed as in `used`.
+    trees: RefCell<std::collections::HashMap<String, (NodeHandle, String)>>,
 }
 
 impl<'a> Sources<'a> {
@@ -218,6 +224,7 @@ impl<'a> Sources<'a> {
             plain_http: false,
             needs_http: RefCell::default(),
             prints: None,
+            trees: RefCell::default(),
         }
     }
 
@@ -281,6 +288,10 @@ impl<'a> Sources<'a> {
     /// resolves references against a URI with a scheme, so its schemas
     /// are read as `urdr:/database/…`.
     pub(crate) fn stored_as(&self, path: &str, base: &str) -> Result<NodeHandle, EngineError> {
+        if let Some((tree, used)) = self.trees.borrow().get(base) {
+            self.used.borrow_mut().push(used.clone());
+            return Ok(tree.clone());
+        }
         let Some((database, doc_path)) = split(path) else {
             return Err(EngineError::new(
                 ErrorCode::RES0001,
@@ -309,7 +320,11 @@ impl<'a> Sources<'a> {
             .finish()
             .map_err(|e| EngineError::new(ErrorCode::DOC0001, e.message().to_owned()))?;
         self.used.borrow_mut().push(path.to_owned());
-        Ok(tree.root_handle())
+        let root = tree.root_handle();
+        self.trees
+            .borrow_mut()
+            .insert(base.to_owned(), (root.clone(), path.to_owned()));
+        Ok(root)
     }
 
     /// The bytes of the stored resource at `path` (`/database/…`): a
@@ -382,6 +397,10 @@ impl<'a> Sources<'a> {
     /// The schema at `url` as a tree whose base URI is the address it
     /// came from, so its own relative references resolve there.
     pub(crate) fn web(&self, url: &str) -> Result<NodeHandle, EngineError> {
+        if let Some((tree, used)) = self.trees.borrow().get(url) {
+            self.used.borrow_mut().push(used.clone());
+            return Ok(tree.clone());
+        }
         let (bytes, source) = self.web_bytes(url)?;
         let options = ParseOptions {
             base_uri: Some(&source),
@@ -393,7 +412,11 @@ impl<'a> Sources<'a> {
                 format!("the schema {url} is not well-formed: {}", e.message()),
             )
         })?;
-        Ok(tree.root_handle())
+        let root = tree.root_handle();
+        self.trees
+            .borrow_mut()
+            .insert(url.to_owned(), (root.clone(), source));
+        Ok(root)
     }
 
     /// The schema document `location` names, written in a document whose
