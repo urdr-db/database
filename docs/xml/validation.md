@@ -65,7 +65,12 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   supplies (`xsd::load_with`): the crate opens no files and no URLs. An
   included document without a target namespace takes the including
   document's ("chameleon" include), and so do the unqualified names it
-  refers to. Each document is read once, so include and import cycles end.
+  refers to. Each document is read once, so include and import cycles end,
+  provided the resolver gives the same tree for a document asked for twice
+  (the engine's does, for the length of one check). A schema is read from
+  at most 1,024 documents (`xsd::MAX_DOCUMENTS`), and includes and imports
+  nest at most 64 documents deep (`xsd::MAX_DEPTH`), so a hostile chain of
+  documents cannot exhaust memory or the stack.
   A location the resolver does not find is not an error by itself;
   references to what it would have declared are (`src-resolve`). A
   location that names something other than well-formed XML is

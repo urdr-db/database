@@ -1374,3 +1374,114 @@ fn redefine_and_override_replace_components() {
         SchemaErrorKind::Invalid("src-redefine.5")
     );
 }
+
+/// Schema documents `s0.xsd`, `s1.xsd`, … each including the next, up to
+/// `last`, made as they are asked for.
+struct Chain {
+    last: usize,
+    parsed: std::cell::RefCell<std::collections::HashMap<usize, urdr_xdm::NodeHandle>>,
+}
+
+impl Chain {
+    fn doc(&self, n: usize) -> urdr_xdm::NodeHandle {
+        self.parsed
+            .borrow_mut()
+            .entry(n)
+            .or_insert_with(|| {
+                let next = if n < self.last {
+                    format!(r#"<xs:include schemaLocation="s{}.xsd"/>"#, n + 1)
+                } else {
+                    String::new()
+                };
+                let text = format!(
+                    r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">{next}
+                         <xs:element name="e{n}"/></xs:schema>"#
+                );
+                parse_tree(text.as_bytes(), ParseOptions::default())
+                    .unwrap()
+                    .root_handle()
+            })
+            .clone()
+    }
+}
+
+impl xsd::SchemaResolver for Chain {
+    fn resolve(
+        &self,
+        _base: Option<&str>,
+        location: Option<&str>,
+        _namespace: Option<&str>,
+    ) -> Result<Option<urdr_xdm::NodeHandle>, String> {
+        let n = location
+            .and_then(|l| l.strip_prefix('s')?.strip_suffix(".xsd")?.parse().ok())
+            .filter(|n| *n <= self.last);
+        Ok(n.map(|n| self.doc(n)))
+    }
+}
+
+#[test]
+fn a_long_chain_of_includes_stops_at_the_limit() {
+    // On a small stack, so that recursion without a limit would overflow
+    // it rather than pass.
+    let run = |last: usize| {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let chain = Chain {
+                    last,
+                    parsed: std::cell::RefCell::default(),
+                };
+                xsd::load_with(&[chain.doc(0)], &chain).map(|s| s.element("", "e0").is_some())
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    assert_eq!(run(xsd::MAX_DEPTH - 1), Ok(true));
+    let e = run(100_000).unwrap_err();
+    assert!(e.to_string().contains("more than 64"), "{e}");
+}
+
+/// Finds `w1.xsd`, `w2.xsd` and so on, each declaring one element.
+struct Fan;
+
+impl xsd::SchemaResolver for Fan {
+    fn resolve(
+        &self,
+        _base: Option<&str>,
+        location: Option<&str>,
+        _namespace: Option<&str>,
+    ) -> Result<Option<urdr_xdm::NodeHandle>, String> {
+        let Some(n) = location.and_then(|l| l.strip_prefix('w')?.strip_suffix(".xsd")) else {
+            return Ok(None);
+        };
+        let text = format!(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="w{n}"/></xs:schema>"#
+        );
+        Ok(Some(
+            parse_tree(text.as_bytes(), ParseOptions::default())
+                .unwrap()
+                .root_handle(),
+        ))
+    }
+}
+
+#[test]
+fn too_many_schema_documents_are_refused() {
+    let main = |n: usize| {
+        let includes: String = (1..=n)
+            .map(|i| format!(r#"<xs:include schemaLocation="w{i}.xsd"/>"#))
+            .collect();
+        let text = format!(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">{includes}</xs:schema>"#
+        );
+        parse_tree(text.as_bytes(), ParseOptions::default())
+            .unwrap()
+            .root_handle()
+    };
+    let n = xsd::MAX_DOCUMENTS - 1;
+    let schema = xsd::load_with(&[main(n)], &Fan).unwrap();
+    assert!(schema.element("", &format!("w{n}")).is_some());
+    let e = xsd::load_with(&[main(n + 1)], &Fan).unwrap_err();
+    assert!(e.to_string().contains("more than 1024"), "{e}");
+}
