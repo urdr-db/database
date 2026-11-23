@@ -16,6 +16,7 @@ urdr-collation = { path = "../urdr-collation" }
 urdr-fulltext = { path = "../urdr-fulltext" }
 urdr-xdm = { path = "../urdr-xdm" }
 urdr-xml-parse = { path = "../urdr-xml-parse" }
+urdr-xml-validate = { path = "../urdr-xml-validate" }
 urdr-xsd-types = { path = "../urdr-xsd-types" }
 urdr-xq-functions = { path = "../urdr-xq-functions" }
 urdr-xq-analyze = { path = "../urdr-xq-analyze" }
@@ -25,5 +26,4 @@ urdr-xq-update = { path = "../urdr-xq-update" }
 
 [dev-dependencies]
 urdr-xml-serialize = { path = "../urdr-xml-serialize" }
-urdr-xml-validate = { path = "../urdr-xml-validate" }
 proptest = "1"

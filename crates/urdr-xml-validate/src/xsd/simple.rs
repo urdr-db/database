@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use urdr_xdm::{AtomicType, AtomicValue, NodeHandle};
+use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, QName, Sequence};
 use urdr_xsd_types::PrefixResolver;
 use urdr_xsd_types::restriction::WhiteSpace;
 
-use super::components::{Schema, TypeKind, TypeRef, Variety};
+use super::components::{Assertion, Schema, TypeKind, TypeRef, Variety};
 
 /// Resolves prefixes in QName values with an element's in-scope namespaces.
 pub(super) struct Scope(pub(super) Vec<(Arc<str>, Arc<str>)>);
@@ -101,9 +101,30 @@ pub(super) fn normalized_value(
             st.facets
                 .check(&lexical, &values, list)
                 .map_err(|rule| (rule, format!("'{lexical}' breaks a facet ({rule})")))?;
+            for a in &st.assertions {
+                if !assertion_holds(a, None, values_sequence(&values)) {
+                    return Err((
+                        "cvc-assertions-valid",
+                        format!("'{lexical}' fails the assertion {}", a.test),
+                    ));
+                }
+            }
             Ok((lexical, values))
         }
     }
+}
+
+/// `values` as a sequence of atomic items.
+pub(super) fn values_sequence(values: &[AtomicValue]) -> Sequence {
+    values.iter().cloned().map(Item::Atomic).collect()
+}
+
+/// Whether an assertion holds with `context` as its context item and
+/// `value` bound to `$value` (§3.13.4.1): a dynamic error counts as false.
+pub(super) fn assertion_holds(a: &Assertion, context: Option<&Item>, value: Sequence) -> bool {
+    a.compiled
+        .evaluate_boolean(context, &[(QName::local("value"), value)])
+        .unwrap_or(false)
 }
 
 fn atomic(

@@ -21,6 +21,10 @@
 //! Updating expressions (XQuery Update) change nothing while the query
 //! runs: they add primitives to a pending update list, which
 //! [`evaluate_updating`] hands to the host to check and apply.
+//!
+//! [`SchemaXPath`] lends the engine to validators: it implements
+//! `urdr_xml_validate::xpath::XPathCompiler`, through which XSD assertions,
+//! type alternatives and Schematron rules run full XPath (SA-09).
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -35,6 +39,7 @@ mod functions;
 mod load;
 mod random;
 mod resources;
+mod schema_xpath;
 mod update;
 
 use std::collections::HashMap;
@@ -43,6 +48,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
 
+pub use schema_xpath::SchemaXPath;
 pub use urdr_xq_plan::{ERR_NAMESPACE, Span, URDR_NAMESPACE, VarName};
 
 use urdr_xdm::{Item, NodeHandle, Sequence, XdmError};

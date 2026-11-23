@@ -18,8 +18,8 @@ use urdr_xdm::{
 };
 
 use super::components::{
-    AttributeDecl, AttributeId, AttributeUse, Category, ComplexType, ConstraintId, Content,
-    Derivation, ElementDecl, ElementId, IdentityConstraint, Name, Namespaces, OpenContent,
+    Assertion, AttributeDecl, AttributeId, AttributeUse, Category, ComplexType, ConstraintId,
+    Content, Derivation, ElementDecl, ElementId, IdentityConstraint, Name, Namespaces, OpenContent,
     Particle, Process, Schema, SimpleType, Term, TypeId, TypeInfo, TypeKind, TypeRef,
     ValueConstraint, Variety, Wildcard, WildcardId, builtin,
 };
@@ -27,6 +27,8 @@ use super::content::Restricts;
 use super::error::{SchemaError, SchemaErrorKind};
 use super::simple::Scope;
 use urdr_xsd_types::restriction::{Facets, WhiteSpace};
+
+use crate::xpath::{XPathCompiler, XPathLanguage, XPathStaticContext};
 
 /// The namespace of `xsi:type`, `xsi:nil` and the location hints.
 pub(crate) const XSI_NAMESPACE: &str = "http://www.w3.org/2001/XMLSchema-instance";
@@ -98,7 +100,33 @@ impl SchemaResolver for NoDocuments {
 /// # Errors
 /// As [`load`].
 pub fn load_with(documents: &[NodeHandle], resolver: &dyn SchemaResolver) -> R<Schema> {
-    let mut reader = Reader::default();
+    read(documents, resolver, None)
+}
+
+/// [`load_with`], compiling the XPath of assertions (`xs:assert`,
+/// `xs:assertion`) through `xpath`, usually the query engine's
+/// implementation (SA-09). An XPath static error in the schema is a schema
+/// error (`as-props-correct`).
+///
+/// # Errors
+/// As [`load`].
+pub fn load_with_xpath(
+    documents: &[NodeHandle],
+    resolver: &dyn SchemaResolver,
+    xpath: Arc<dyn XPathCompiler>,
+) -> R<Schema> {
+    read(documents, resolver, Some(xpath))
+}
+
+fn read(
+    documents: &[NodeHandle],
+    resolver: &dyn SchemaResolver,
+    xpath: Option<Arc<dyn XPathCompiler>>,
+) -> R<Schema> {
+    let mut reader = Reader {
+        xpath,
+        ..Reader::default()
+    };
     reader.declare_xsi_attributes();
     for doc in documents {
         reader.collect(doc, resolver, None)?;
@@ -170,6 +198,9 @@ impl AttributeSet {
 #[derive(Default)]
 struct Reader {
     schema: Schema,
+    /// Compiles assertions (SA-09); without one,
+    /// a schema that has them is not supported.
+    xpath: Option<Arc<dyn XPathCompiler>>,
     /// Global components not built yet, by name.
     types: HashMap<Name, (NodeHandle, DocContext)>,
     elements: Vec<(NodeHandle, DocContext, ElementId)>,
@@ -617,6 +648,7 @@ impl Reader {
                 fixed: vec!["whiteSpace"],
                 final_derivations: Vec::new(),
                 value_type: None,
+                assertions: Vec::new(),
             }),
         );
         let attributes = [
@@ -668,6 +700,7 @@ impl Reader {
             fixed: Vec::new(),
             final_derivations: Vec::new(),
             value_type: None,
+            assertions: Vec::new(),
         };
         let anonymous = |base: AtomicType| TypeInfo {
             name: None,
@@ -693,6 +726,7 @@ impl Reader {
                 fixed: Vec::new(),
                 final_derivations: Vec::new(),
                 value_type: None,
+                assertions: Vec::new(),
             }),
         );
         let space_type = self.schema.add_type(
@@ -1687,6 +1721,7 @@ impl Reader {
                 fixed: vec!["whiteSpace"],
                 final_derivations: Vec::new(),
                 value_type: None,
+                assertions: Vec::new(),
             }),
         );
         self.lists.insert(item, id);
@@ -1889,6 +1924,7 @@ impl Reader {
                 attributes: Vec::new(),
                 attribute_wildcard: None,
                 open_content: None,
+                assertions: Vec::new(),
             }),
         );
         if let Some(n) = name {
@@ -1961,6 +1997,7 @@ impl Reader {
         let mut groups = AttributeSet::default();
         let mut inline_simple = None;
         let mut facets = Vec::new();
+        let mut asserts = Vec::new();
         for c in content(&body) {
             let k = local_name(&c);
             let xs = is_xs(&c, &k);
@@ -1980,9 +2017,7 @@ impl Reader {
                 "attributeGroup" if xs => groups.add(self.attribute_group_ref(&c)?),
                 "anyAttribute" if xs => own_wildcard = Some(self.wildcard(&c, ctx, false)?),
                 "openContent" if xs && !simple => open_element = Some(c),
-                "assert" if xs => {
-                    return Err(unsupported(format!("xs:{k} is not supported yet")));
-                }
+                "assert" if xs => asserts.push(self.assertion(&c, ctx)?),
                 "simpleType"
                     if xs
                         && simple
@@ -2094,7 +2129,16 @@ impl Reader {
             (_, None) => (set.uses, set.wildcard),
         };
         let attributes = self.merge_uses(uses, "ct-props-correct.4")?;
+        // The base's assertions, then the type's own (§3.4.2.3.3).
+        if let TypeRef::Defined(b) = base
+            && let TypeKind::Complex(b) = &self.schema.types[b.0].kind
+        {
+            let mut all = b.assertions.clone();
+            all.append(&mut asserts);
+            asserts = all;
+        }
         if let TypeKind::Complex(ct) = &mut self.schema.types[id.0].kind {
+            ct.assertions = asserts;
             ct.content = content_type;
             ct.attributes = attributes;
             ct.attribute_wildcard = wildcard;
@@ -2200,7 +2244,8 @@ impl Reader {
         if facets.is_empty() {
             return Ok(Content::Simple(start));
         }
-        let st = super::facets::restrict(&self.schema, start, facets, Vec::new())?;
+        let mut st = super::facets::restrict(&self.schema, start, facets, Vec::new())?;
+        self.assertion_facets(&mut st, facets, ctx)?;
         let base = self.schema.annotation(start);
         Ok(Content::Simple(self.add_simple_type(None, base, st)))
     }
@@ -2369,7 +2414,9 @@ impl Reader {
                 let facets: Vec<NodeHandle> = content(&derivation)
                     .filter(|c| !is_xs(c, "simpleType"))
                     .collect();
-                let st = super::facets::restrict(&self.schema, base, &facets, final_derivations)?;
+                let mut st =
+                    super::facets::restrict(&self.schema, base, &facets, final_derivations)?;
+                self.assertion_facets(&mut st, &facets, ctx)?;
                 (st, self.schema.annotation(base))
             }
             "list" => {
@@ -2399,6 +2446,7 @@ impl Reader {
                     fixed: vec!["whiteSpace"],
                     final_derivations,
                     value_type: None,
+                    assertions: Vec::new(),
                 };
                 (st, TypeAnnotation::AnySimpleType)
             }
@@ -2427,6 +2475,7 @@ impl Reader {
                     fixed: Vec::new(),
                     final_derivations,
                     value_type: None,
+                    assertions: Vec::new(),
                 };
                 (st, TypeAnnotation::AnySimpleType)
             }
@@ -3444,6 +3493,90 @@ impl Reader {
                 format!("'{}' is not a valid {what} expression: {m}", text.trim()),
             )
         })
+    }
+
+    /// Adds the assertion facets among `facets` to `st`.
+    fn assertion_facets(
+        &self,
+        st: &mut SimpleType,
+        facets: &[NodeHandle],
+        ctx: &DocContext,
+    ) -> R<()> {
+        for f in facets.iter().filter(|f| is_xs(f, "assertion")) {
+            st.assertions.push(self.assertion(f, ctx)?);
+        }
+        Ok(())
+    }
+
+    /// Compiles an `xs:assert` or `xs:assertion` (§3.13.2): its `test` in
+    /// the static context of its schema document, with `$value` declared.
+    fn assertion(&self, node: &NodeHandle, ctx: &DocContext) -> R<Assertion> {
+        let what = format!("xs:{}", local_name(node));
+        let Some(test) = attr(node, "test") else {
+            return Err(invalid(
+                "s4s-att-must-appear",
+                format!("{what} needs @test"),
+            ));
+        };
+        let Some(xpath) = &self.xpath else {
+            return Err(unsupported(format!(
+                "{what} needs an XPath implementation (load_with_xpath)"
+            )));
+        };
+        let context = self.xpath_context(node, ctx, vec![QName::local("value")]);
+        let compiled = xpath
+            .compile(&test, XPathLanguage::Xsd11, &context)
+            .map_err(|e| match e.code.as_str() {
+                // Names of the schema's own types are not in the static
+                // context yet.
+                "XPST0051" => unsupported(format!(
+                    "{what} names a type of the schema, which is not supported yet"
+                )),
+                _ => invalid(
+                    "as-props-correct",
+                    format!("'{}' is not a valid XPath expression: {e}", test.trim()),
+                ),
+            })?;
+        Ok(Assertion {
+            test: test.into(),
+            compiled,
+        })
+    }
+
+    /// The static context of XPath in a schema (§3.13.2,
+    /// `xpathDefaultNamespace`): the namespaces in scope at `node`, the
+    /// default element namespace it or its schema document names, and the
+    /// document's base URI.
+    fn xpath_context(
+        &self,
+        node: &NodeHandle,
+        ctx: &DocContext,
+        variables: Vec<QName>,
+    ) -> XPathStaticContext {
+        let namespaces = node.tree().in_scope_namespaces(node.key());
+        let default = match attr(node, "xpathDefaultNamespace")
+            .or_else(|| ctx.xpath_default.clone())
+            .map(|v| collapse(&v))
+            .as_deref()
+        {
+            None | Some("##local") => None,
+            Some("##targetNamespace") => Some(ctx.target.to_string()),
+            Some("##defaultNamespace") => namespaces
+                .iter()
+                .find(|(p, _)| p.is_empty())
+                .map(|(_, u)| u.to_string()),
+            Some(uri) => Some(uri.to_owned()),
+        };
+        XPathStaticContext {
+            namespaces: namespaces
+                .iter()
+                .filter(|(p, _)| !p.is_empty())
+                .map(|(p, u)| (p.to_string(), u.to_string()))
+                .collect(),
+            default_element_namespace: default.filter(|d| !d.is_empty()),
+            base_uri: node.tree().base_uri(node.key()).map(|u| u.to_string()),
+            variables,
+        }
     }
 
     /// Resolves what each `xs:keyref` refers to and the references to
