@@ -817,10 +817,37 @@ catalogue card that points at the book on its shelf rather than copying it.
 - **`import schema`** binds its prefix, and `default element namespace`
   sets the default element namespace, as the analyzer resolved them.
 
+- **Function conversion.** Where a parameter or result is declared with
+  an atomic schema type, an untyped value is cast to it (`XPTY0117` for a
+  type derived from `xs:QName` or `xs:NOTATION`).
+
 Only validated nodes carry schema types: a constructed or unvalidated
-element is `xs:untyped` and matches none of these tests. The `validate`
-expression, typed atomization of schema types and construction mode
-`preserve` come next.
+element is `xs:untyped` and matches none of these tests.
+
+### The validate expression (SA-06)
+
+`validate { e }`, `validate strict { e }`, `validate lax { e }` and
+`validate type T { e }` copy the document or element `e` (without its
+parent, so the result is a new node) and validate the copy with
+`urdr_xml_validate::xsd::validate_with` against the in-scope schema that
+declares its (document) element. Like a customs desk that stamps a copy
+of your papers and hands the copy back, the original stays as it was.
+The validated nodes carry their types, typed values, `nilled` and ID
+properties, so atomizing them gives typed values. Errors:
+
+- `XQTY0030`: `e` is not exactly one document or element node.
+- `XQDY0061`: a document without exactly one element child, or with text.
+- `XQDY0084`: strict mode and no declaration of the element (and no
+  `xsi:type`).
+- `XQDY0027`: the copy is not valid; the message names the first broken
+  rule.
+- `XQST0104` (static): `validate type T` with a type that is not in scope.
+
+`lax` validates an element without a declaration as `xs:anyType` and its
+content laxly. Something the validator cannot check yet (schema location
+hints, for one) makes the expression fail with `urdr:NIMP0001`. Typed
+atomization of element-only content (`FOTY0012`) and construction mode
+`preserve` are not done yet.
 
 `xs:numeric` (XPath 3.1, section 2.5.6) is the union of `xs:double`,
 `xs:float` and `xs:decimal`, with the types derived from them. It can be

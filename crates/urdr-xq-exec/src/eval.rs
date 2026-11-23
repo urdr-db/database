@@ -1046,6 +1046,14 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             Ok(items) => from_vec(items),
             Err(e) => fail(e),
         },
+        OpKind::Validate {
+            input,
+            mode,
+            schemas,
+        } => match crate::validate::validate(input, mode, schemas, &cx, span) {
+            Ok(items) => from_vec(items),
+            Err(e) => fail(e),
+        },
         OpKind::CastSchema {
             input,
             target,

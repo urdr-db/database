@@ -626,6 +626,14 @@ impl Schema {
     }
 }
 
+impl SimpleType {
+    /// Whether the type restricts its base by any facet or assertion, as
+    /// a pure union type may not (XPath 3.1, section 2.5.4.2).
+    pub fn has_facets(&self) -> bool {
+        !no_facets(&self.facets) || !self.assertions.is_empty()
+    }
+}
+
 /// Whether a simple type has no facets at all.
 fn no_facets(f: &Facets) -> bool {
     f.length.is_none()

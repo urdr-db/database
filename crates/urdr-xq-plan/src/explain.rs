@@ -377,6 +377,11 @@ fn label(kind: &OpKind) -> String {
             if *list { "+" } else { "" },
             if *optional { "?" } else { "" }
         ),
+        OpKind::Validate { mode, .. } => match mode {
+            crate::ValidateMode::Strict => "Validate".into(),
+            crate::ValidateMode::Lax => "Validate lax".into(),
+            crate::ValidateMode::Type(t) => format!("Validate type {t}"),
+        },
         OpKind::CastSchema {
             target,
             castable,

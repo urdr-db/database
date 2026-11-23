@@ -514,6 +514,10 @@ impl Checker {
                     SType::atomic(*target).with_count(u8::from(!*optional && !*list), max)
                 }
             }
+            OpKind::Validate { input, .. } => {
+                self.infer(input, focus)?;
+                SType::unknown()
+            }
             OpKind::CastSchema {
                 input, castable, ..
             } => {

@@ -311,4 +311,13 @@ impl ModuleResolver for Resolver<'_> {
     fn resolve(&self, namespace: &str, locations: &[String]) -> Vec<String> {
         self.0.resolve(namespace, locations)
     }
+
+    fn schema(
+        &self,
+        namespace: &str,
+        locations: &[String],
+    ) -> Result<Option<Arc<urdr_xml_validate::xsd::Schema>>, urdr_xq_analyze::SchemaImportError>
+    {
+        self.0.schema(namespace, locations)
+    }
 }

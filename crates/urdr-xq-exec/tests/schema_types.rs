@@ -170,3 +170,48 @@ fn untyped_nodes_do_not_match_schema_types() {
     );
     assert_eq!(run("<a/> instance of element(*, t:pair)"), "false");
 }
+
+#[test]
+fn validate_expression() {
+    let head = "<t:head><t:a>4</t:a></t:head>";
+    assert_eq!(
+        run(&format!(
+            "validate {{ {head} }} instance of schema-element(t:head)"
+        )),
+        "true"
+    );
+    assert_eq!(
+        run(&format!(
+            "data((validate {{ {head} }})/t:a) instance of t:small"
+        )),
+        "true"
+    );
+    assert_eq!(run(&format!("data((validate {{ {head} }})/t:a) + 1")), "5");
+    assert_eq!(
+        run("validate { <t:head><t:a>12</t:a></t:head> }"),
+        "XQDY0027"
+    );
+    assert_eq!(run("validate strict { <x/> }"), "XQDY0084");
+    assert_eq!(
+        run("validate lax { <x/> } instance of element(x, xs:anyType)"),
+        "true"
+    );
+    assert_eq!(
+        run(
+            "validate type t:pair { <t:other><t:a>1</t:a></t:other> } instance of element(*, t:pair)"
+        ),
+        "true"
+    );
+    assert_eq!(run("validate { 1 }"), "XQTY0030");
+    assert_eq!(
+        run("validate { document { <t:head/>, <t:head/> } }"),
+        "XQDY0061"
+    );
+    // A new node, without the operand's parent.
+    assert_eq!(run("empty((validate { /t:list/t:head })/..)"), "true");
+    assert_eq!(
+        run("validate { . } instance of document-node(schema-element(t:list))"),
+        "true"
+    );
+    assert_eq!(run("validate type t:nothing { <a/> }"), "XQST0104");
+}

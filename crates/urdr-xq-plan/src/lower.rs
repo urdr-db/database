@@ -1392,6 +1392,26 @@ impl<'m> Lower<'m> {
                 // No pragma is recognized, so the body runs as written.
                 return self.optional(body.as_deref(), e.span);
             }
+            ExprKind::Validate { mode, body } => OpKind::Validate {
+                input: self.boxed(body)?,
+                mode: match mode {
+                    ast::ValidationMode::Default | ast::ValidationMode::Strict => {
+                        crate::ValidateMode::Strict
+                    }
+                    ast::ValidationMode::Lax => crate::ValidateMode::Lax,
+                    ast::ValidationMode::Type(n) => crate::ValidateMode::Type(
+                        crate::type_named(&self.schemas, n.uri.as_deref().unwrap_or(""), &n.local)
+                            .ok_or_else(|| {
+                                PlanError::w3c(
+                                    "XQST0104",
+                                    format!("{} is not an in-scope type", n.local),
+                                    e.span,
+                                )
+                            })?,
+                    ),
+                },
+                schemas: crate::Schemas(Arc::clone(&self.schemas)),
+            },
             ExprKind::Insert {
                 source,
                 position,
@@ -1468,12 +1488,6 @@ impl<'m> Lower<'m> {
                 function: self.boxed(function)?,
                 args: self.exprs(args)?,
             },
-            _ => {
-                return Err(PlanError::not_implemented(
-                    "this kind of expression",
-                    e.span,
-                ));
-            }
         };
         Ok(Op::new(kind, e.span))
     }

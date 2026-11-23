@@ -72,7 +72,9 @@ pub use range::{
     KeyKind, RangeBound, RangeField, RangeIndexSpec, RangeScanRef, operand_fits, range_scans,
     same_expression, use_range_indexes,
 };
-pub use schema::{SchemaDecl, SchemaTypeRef, attribute_decl, element_decls, type_named};
+pub use schema::{
+    SchemaDecl, SchemaTypeRef, Schemas, ValidateMode, attribute_decl, element_decls, type_named,
+};
 pub use typecheck::check_static_types;
 pub use types::{any_sequence, empty_sequence, is_item_subtype, is_subtype, parse_seq_type};
 pub use urdr_xq_functions::ops::ArithOp;
@@ -492,6 +494,16 @@ pub enum OpKind {
         /// The statically known namespaces, which resolve prefixes in
         /// `xs:QName` values.
         namespaces: Namespaces,
+    },
+    /// `validate { e }`: a validated copy of the document or element `e`
+    /// (SA-06).
+    Validate {
+        /// The operand.
+        input: Box<Op>,
+        /// Strict, lax or against a type.
+        mode: ValidateMode,
+        /// The in-scope schema definitions.
+        schemas: Schemas,
     },
     /// `cast as xs:numeric` and `castable as xs:numeric`: a numeric value
     /// stays as it is, anything else is cast to `xs:double`, the first

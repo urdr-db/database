@@ -49,6 +49,19 @@ use super::simple::{self, Scope};
 /// [`ValidationErrorKind::Unsupported`] errors for what this version cannot
 /// validate yet.
 pub fn validate(schema: &Schema, node: &NodeHandle) -> Result<NodeHandle, Vec<ValidationError>> {
+    validate_with(schema, node, ValidationMode::Strict)
+}
+
+/// Validates a document or element node against `schema` as [`validate`]
+/// does, starting as `mode` says.
+///
+/// # Errors
+/// As [`validate`].
+pub fn validate_with(
+    schema: &Schema,
+    node: &NodeHandle,
+    mode: ValidationMode,
+) -> Result<NodeHandle, Vec<ValidationError>> {
     let mut v = Validator {
         schema,
         info: HashMap::new(),
@@ -62,6 +75,10 @@ pub fn validate(schema: &Schema, node: &NodeHandle) -> Result<NodeHandle, Vec<Va
         tables: Vec::new(),
         asserted: Vec::new(),
         inherited: Vec::new(),
+        root_type: match mode {
+            ValidationMode::Type(t) => Some(t),
+            ValidationMode::Strict | ValidationMode::Lax => None,
+        },
         referenced: schema
             .identity_constraints
             .iter()
@@ -94,6 +111,7 @@ pub fn validate(schema: &Schema, node: &NodeHandle) -> Result<NodeHandle, Vec<Va
     };
     let name = expanded(&element);
     match schema.element(&name.0, &name.1) {
+        _ if v.root_type.is_some() => v.element_as(&element, None),
         Some(decl) => v.element(&element, decl),
         // The root may be validated by its xsi:type alone.
         None if has_xsi_type(&element) => v.element_as(&element, None),
@@ -101,6 +119,7 @@ pub fn validate(schema: &Schema, node: &NodeHandle) -> Result<NodeHandle, Vec<Va
         None if has_location_hints(&element) => {
             v.unsupported(&element, "schema location hints are not followed yet");
         }
+        None if mode == ValidationMode::Lax => v.any_content_unknown(&element),
         None => v.error(
             &element,
             "cvc-elt.1",
@@ -334,6 +353,23 @@ struct Validator<'s> {
     /// The inheritable attributes of the elements being validated,
     /// outermost first, for type alternatives below them (§3.3.5.6).
     inherited: Vec<(Name, NodeKey)>,
+    /// The type the root element is validated against
+    /// ([`ValidationMode::Type`]), until it is used.
+    root_type: Option<TypeRef>,
+}
+
+/// How [`validate_with`] starts: the validation modes of XQuery's
+/// `validate` expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValidationMode {
+    /// The element must have a global declaration (or an `xsi:type`).
+    Strict,
+    /// An element without a declaration is `xs:anyType`, its content
+    /// validated laxly.
+    Lax,
+    /// The element is validated against this type, as if it had it as
+    /// its `xsi:type`.
+    Type(TypeRef),
 }
 
 /// Key and unique constraint tables, by constraint.
@@ -704,8 +740,10 @@ impl Validator<'_> {
             return;
         }
         // The type its type table selects, if any, else the declared one
-        // (§3.12.4).
-        let declared = decl.map(|d| self.selected_type(node, d));
+        // (§3.12.4); or the type the caller gives the root.
+        let declared = decl
+            .map(|d| self.selected_type(node, d))
+            .or_else(|| self.root_type.take());
         let blocked: &[&'static str] = decl.map_or(&[], |d| d.block.as_slice());
         let mut local_constraint: Option<ValueConstraint> = None;
         let t = match self.local_type(node, declared, blocked) {

@@ -145,6 +145,9 @@ struct Exports {
     functions: Vec<(ExpandedName, usize, Span, usize)>,
     /// Name, declaration span and file.
     variables: Vec<(ExpandedName, Span, usize)>,
+    /// The schema types its public function and variable declarations
+    /// name, which an importing module must have in scope (`XQST0036`).
+    types: Vec<ExpandedName>,
 }
 
 /// State shared by all modules of one query.
@@ -581,6 +584,20 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
         };
         let mut outputs: HashSet<String> = HashSet::new();
         let mut schema_imports: HashSet<String> = HashSet::new();
+        // A namespace imported twice is an error before either import is
+        // looked for.
+        let mut seen = HashSet::new();
+        for d in &module.prolog {
+            if let PrologDecl::SchemaImport { uri, span, .. } = d
+                && !seen.insert(collapse(uri))
+            {
+                return err(
+                    "XQST0058",
+                    *span,
+                    format!("the schema for '{}' is imported twice", collapse(uri)),
+                );
+            }
+        }
         let library = self.library.is_some();
         // The base URI first: collations are resolved against it.
         for d in &module.prolog {
@@ -919,6 +936,17 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                 );
             }
             let exports = load_library(self.g, uri, locations, *span)?;
+            // In XQuery 1.0, the types its interface names must be in this
+            // module's in-scope schema definitions (dropped in 3.0).
+            if self.xquery10
+                && let Some(t) = exports.types.iter().find(|t| self.type_kind(t).is_none())
+            {
+                return err(
+                    "XQST0036",
+                    *span,
+                    format!("the module '{uri}' uses the type {t}, which is not imported here"),
+                );
+            }
             // A module may import its own namespace; its own declarations
             // are already known.
             for (n, arity, s, _) in exports.functions.into_iter().filter(|f| f.3 != self.file) {
@@ -1566,7 +1594,15 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             }
             ExprKind::Validate { mode, body } => {
                 if let ValidationMode::Type(n) = mode {
-                    self.element_name(n)?;
+                    let span = n.span;
+                    let t = self.element_name(n)?;
+                    if self.type_kind(&t).is_none() {
+                        return err(
+                            "XQST0104",
+                            span,
+                            format!("{t} is not a type of the in-scope schema definitions"),
+                        );
+                    }
                 }
                 self.expr(body)
             }
@@ -2043,12 +2079,16 @@ fn simple_variety(schema: &xsd::Schema, t: xsd::TypeRef) -> Option<Variety> {
                 xsd::Variety::Atomic(_) => Variety::Atomic,
                 xsd::Variety::List(_) => Variety::Other,
                 xsd::Variety::Union(members) => {
-                    if members.iter().all(|m| {
-                        matches!(
-                            simple_variety(schema, *m),
-                            Some(Variety::Atomic | Variety::AtomicUnion)
-                        )
-                    }) {
+                    // A pure union: no facets, and only atomic members or
+                    // pure unions.
+                    if !st.has_facets()
+                        && members.iter().all(|m| {
+                            matches!(
+                                simple_variety(schema, *m),
+                                Some(Variety::Atomic | Variety::AtomicUnion)
+                            )
+                        })
+                    {
                         Variety::AtomicUnion
                     } else {
                         Variety::Other
@@ -2124,6 +2164,34 @@ fn load_library(
         a.declare(module).map_err(|e| e.in_module(declared))?;
         a.finish(module).map_err(|e| e.in_module(declared))?;
     }
+    for (module, declared, _) in &modules {
+        let mut types = Vec::new();
+        for d in &module.prolog {
+            match d {
+                PrologDecl::Function {
+                    annotations,
+                    params,
+                    ret,
+                    ..
+                } if !is_private(annotations) => {
+                    for t in params.iter().filter_map(|p| p.ty.as_ref()).chain(ret) {
+                        schema_type_names(t, &mut types);
+                    }
+                }
+                PrologDecl::Variable {
+                    annotations,
+                    ty: Some(t),
+                    ..
+                } if !is_private(annotations) => schema_type_names(t, &mut types),
+                _ => {}
+            }
+        }
+        g.modules
+            .entry(declared.clone())
+            .or_default()
+            .types
+            .extend(types);
+    }
     // Errors inside a module are reported before a namespace mismatch.
     if let Some((_, declared, _)) = modules.iter().find(|(_, d, _)| d != namespace) {
         return err(
@@ -2134,6 +2202,44 @@ fn load_library(
     }
     g.libraries.extend(modules.into_iter().map(|(m, _, _)| m));
     Ok(g.modules.get(namespace).cloned().unwrap_or_default())
+}
+
+/// The names of schema-defined types (outside the XML Schema namespace)
+/// that the sequence type `t` uses.
+fn schema_type_names(t: &SequenceType, out: &mut Vec<ExpandedName>) {
+    let SequenceType::Item(item, _) = t else {
+        return;
+    };
+    let mut push = |n: &Name| {
+        let uri = n.uri.as_deref().unwrap_or("");
+        if uri != ns::XS {
+            out.push(ExpandedName::new(uri, &n.local));
+        }
+    };
+    match item {
+        ItemType::Atomic(n) => push(n),
+        ItemType::Kind(k) => kind_type_names(k, &mut push),
+        ItemType::Map(_, v) | ItemType::Array(v) => schema_type_names(v, out),
+        ItemType::Function { params, ret, .. } => {
+            for p in params.iter().chain([&**ret]) {
+                schema_type_names(p, out);
+            }
+        }
+        ItemType::AnyItem | ItemType::AnyFunction(_) | ItemType::AnyMap | ItemType::AnyArray => {}
+    }
+}
+
+fn kind_type_names(k: &KindTest, push: &mut dyn FnMut(&Name)) {
+    match k {
+        KindTest::Element {
+            ty: Some((n, _)), ..
+        }
+        | KindTest::Attribute { ty: Some(n), .. } => {
+            push(n);
+        }
+        KindTest::Document(Some(inner)) => kind_type_names(inner, push),
+        _ => {}
+    }
 }
 
 /// Checks the properties of one decimal-format declaration.

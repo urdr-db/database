@@ -1,1 +1,2 @@
-- `urdr-xq-plan`, `urdr-xq-exec`: queries can cast to the simple types of imported schemas, call their constructor functions, and test values and nodes against schema types with `instance of`, `element(N, T)`, `schema-element()` and `schema-attribute()` (SA-06, first part).
+- `urdr-xq-plan`, `urdr-xq-exec`: queries can cast to the simple types of imported schemas, call their constructor functions, test values and nodes against schema types with `instance of`, `element(N, T)`, `schema-element()` and `schema-attribute()`, and validate documents and elements with the `validate` expression (SA-06).
+- `urdr-qt3-runner`: offers the `schemaImport`, `schemaValidation` and `typedData` features; XQuery modules import an environment's schema by its namespace (SA-07).

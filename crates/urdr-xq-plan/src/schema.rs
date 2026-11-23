@@ -120,10 +120,8 @@ impl SchemaTypeRef {
                 ty: m,
             }
             .builtin();
-            let lexical = match urdr_xsd_types::cast(v, builtin, prefixes)
-                .and_then(|c| urdr_xsd_types::cast(&c, AtomicType::String, prefixes))
-            {
-                Ok(s) => s,
+            let lexical = match urdr_xsd_types::cast(v, builtin, prefixes) {
+                Ok(c) => xsd_canonical(&c),
                 Err(e) => {
                     if e.code() != "XPTY0004" {
                         error = (e.code(), e.message().to_owned());
@@ -131,15 +129,63 @@ impl SchemaTypeRef {
                     continue;
                 }
             };
+            // The member's value, which must also meet the facets of the
+            // type itself when that restricts a union.
+            let whole = |values| {
+                if m == self.ty {
+                    return Ok(values);
+                }
+                self.schema
+                    .simple_value(self.ty, &lexical, prefixes)
+                    .map(|_| values)
+            };
             match self
                 .schema
-                .simple_value(m, lexical.as_str().unwrap_or_default(), prefixes)
+                .simple_value(m, &lexical, prefixes)
+                .and_then(whole)
             {
                 Ok(values) => return Ok(values),
                 Err(e) => error = ("FORG0001", e),
             }
         }
         Err(error)
+    }
+}
+
+/// The canonical lexical form XSD gives `v`, which facets of a type
+/// derived from its type are checked against: as the string value, except
+/// that a decimal always has a fractional part and a float or double is
+/// written with an exponent (`12.0`, `9.37E1`).
+fn xsd_canonical(v: &AtomicValue) -> String {
+    let s = urdr_xsd_types::to_string(v);
+    match v.type_annotation() {
+        AtomicType::Decimal if !s.contains('.') => format!("{s}.0"),
+        AtomicType::Double | AtomicType::Float if s.bytes().any(|b| b.is_ascii_digit()) => {
+            let (negative, digits) = match s.strip_prefix('-') {
+                Some(d) => (true, d),
+                None => (false, s.as_str()),
+            };
+            let (mantissa, exponent) = match digits.split_once(['E', 'e']) {
+                Some((m, e)) => (m.to_owned(), e.parse::<i64>().unwrap_or(0)),
+                None => (digits.to_owned(), 0),
+            };
+            let (int, frac) = mantissa.split_once('.').unwrap_or((&mantissa, ""));
+            let all = format!("{int}{frac}");
+            let Some(first) = all.find(|c: char| c != '0') else {
+                return format!("{}0.0E0", if negative { "-" } else { "" });
+            };
+            let shift =
+                i64::try_from(int.len()).unwrap_or(0) - i64::try_from(first).unwrap_or(0) - 1;
+            let significant = all[first..].trim_end_matches('0');
+            let (lead, rest) = significant.split_at(1);
+            let rest = if rest.is_empty() { "0" } else { rest };
+            format!(
+                "{}{lead}.{rest}E{}",
+                if negative { "-" } else { "" },
+                exponent + shift
+            )
+        }
+        _ => s,
     }
 }
 
@@ -255,10 +301,46 @@ pub fn attribute_decl(schemas: &[Arc<xsd::Schema>], ns: &str, local: &str) -> Op
 /// The type named `{ns}local` in the first schema that defines it.
 #[must_use]
 pub fn type_named(schemas: &[Arc<xsd::Schema>], ns: &str, local: &str) -> Option<SchemaTypeRef> {
-    schemas.iter().find_map(|s| {
-        Some(SchemaTypeRef {
-            schema: Arc::clone(s),
-            ty: s.type_named(ns, local)?,
+    schemas
+        .iter()
+        .find_map(|s| {
+            Some(SchemaTypeRef {
+                schema: Arc::clone(s),
+                ty: s.type_named(ns, local)?,
+            })
         })
-    })
+        .or_else(|| {
+            // A built-in type is in scope without any schema.
+            let empty = Arc::new(xsd::Schema::default());
+            let ty = empty.type_named(ns, local)?;
+            Some(SchemaTypeRef { schema: empty, ty })
+        })
+}
+
+/// The in-scope schema definitions a `validate` expression validates
+/// against, compared by identity.
+#[derive(Clone)]
+pub struct Schemas(pub Arc<[Arc<xsd::Schema>]>);
+
+impl PartialEq for Schemas {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl fmt::Debug for Schemas {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Schemas({})", self.0.len())
+    }
+}
+
+/// The mode of a `validate` expression.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ValidateMode {
+    /// `validate { }` and `validate strict { }`.
+    Strict,
+    /// `validate lax { }`.
+    Lax,
+    /// `validate type T { }`.
+    Type(SchemaTypeRef),
 }
