@@ -40,7 +40,24 @@ export const editorTheme = EditorView.theme({
   // The active line's background would hide the selection drawn under it,
   // so the selection layer sits above the text; its colour is see-through.
   ".cm-selectionLayer": { zIndex: "1 !important" },
-  ".cm-matchingBracket": { backgroundColor: "var(--hover)", outline: "1px solid var(--strong)" },
+  // The tag (or bracket) matching the one at the cursor, and the other
+  // places of the selected word, are tinted in their own syntax colour
+  // (docs/studio/design.md, "Syntax colours"): CodeMirror wraps the token's
+  // span, so the tint goes on that span, whose colour is the token's.
+  ".cm-matchingBracket, .cm-selectionMatch": {
+    backgroundColor: "color-mix(in srgb, currentColor var(--match-tint), transparent)",
+    borderRadius: "3px",
+  },
+  ".cm-matchingBracket": { outline: "1px solid color-mix(in srgb, currentColor var(--match-ring), transparent)" },
+  ".cm-matchingBracket:has(> [class^='t-']), .cm-selectionMatch:has(> [class^='t-'])": {
+    backgroundColor: "transparent",
+    outline: "none",
+  },
+  ".cm-matchingBracket > [class^='t-'], .cm-selectionMatch > [class^='t-']": {
+    backgroundColor: "color-mix(in srgb, currentColor var(--match-tint), transparent)",
+    borderRadius: "3px",
+  },
+  ".cm-matchingBracket > [class^='t-']": { outline: "1px solid color-mix(in srgb, currentColor var(--match-ring), transparent)" },
   ".cm-lintRange-error": {
     backgroundImage: "none",
     textDecoration: "underline wavy var(--danger)",

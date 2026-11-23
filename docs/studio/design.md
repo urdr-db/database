@@ -50,6 +50,8 @@ Text keeps a contrast of at least 4.5:1 on its background in both themes.
 | `com` | `#626F69` italic | `#8A9C95` italic | comments | comments |
 | `punct` | `#76817C` | `#7E908A` | `{ } ( ) [ ] / := ,` | `< > /> = <?` |
 
+**Matches take the token's own colour.** With the cursor on a tag, its partner (the opening or closing tag) gets a soft fill and a thin outline in the tag's own colour, and so does the bracket matching a bracket. The other places of a selected word get the same fill without the outline, again in each place's own colour, so a selected element name lights up blue wherever it is an element name. The fill is 14 % of the colour in light and 22 % in dark (`--match-tint`), the outline 50 % and 55 % (`--match-ring`), so the text keeps its contrast; plain text that matches is tinted in the text colour.
+
 ## Type
 
 Inter for the interface and JetBrains Mono for code. Both are under the SIL Open Font License and are bundled, not loaded from a CDN. In the title bar the name "Urðr" is set in Inter semibold, phthalo; on the login illustration it is set in Instrument Serif.
