@@ -58,6 +58,13 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
   gear that looked like the sun icon.
 - `studio`: the title-bar search and the Guides filter glow only around their outer box
   on focus, not around the input inside it as well.
+- `urdr-studio`: a stylesheet tab that holds an XML Schema, RELAX NG or
+  Schematron schema no longer runs it as XSLT (which failed with a puzzling
+  XTSE0150); Messages says it is a schema and how to check documents
+  against it instead.
+- `urdr-studio`: database and collection bookmarks in a project open by a
+  chevron to list their collections and documents, read live, and the
+  documents open in tabs from there (ST-13).
 
 
 ## 0.3.0
