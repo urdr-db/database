@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { ConfirmDialog, FormDialog, NameDialog } from "./Dialog";
+import { FieldRow } from "./Form";
 import { Icon, type IconName } from "./Icon";
 import { useContextMenu } from "./Menu";
 import { HeadButton } from "./PanelHead";
@@ -30,6 +31,8 @@ import {
   PROJECT_COLOURS,
   PROJECT_ICONS,
   remove,
+  removeBookmark,
+  setLink,
   starter,
   tree,
   type FileKind,
@@ -38,6 +41,7 @@ import {
   type ProjectFile,
   type ProjectIcon,
   type TreeNode,
+  type Bookmark,
 } from "../lib/projects";
 
 const KINDS: { value: FileKind; label: string }[] = [
@@ -179,6 +183,12 @@ export interface ProjectTreeProps {
   onSwitch(id: string | undefined): void;
   /** Goes to the Projects page, to create (`create`) or manage projects. */
   onProjects(create?: boolean): void;
+  /** Opens a bookmarked document in a document tab. */
+  onOpenDocument(database: string, path: string): void;
+  /** Shows a bookmarked database or collection in Browse. */
+  onBrowse(database: string, path: string): void;
+  /** Saves an XML or XSLT file to the database, to its link or a new place. */
+  onSaveToDatabase(ref: FileRef): void;
 }
 
 function readOpen(): Set<string> {
@@ -191,7 +201,7 @@ function readOpen(): Set<string> {
 }
 
 /** The open project's files, in the workbench's explorer. */
-export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwitch, onProjects: onManage }: ProjectTreeProps) {
+export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwitch, onProjects: onManage, onOpenDocument, onBrowse, onSaveToDatabase }: ProjectTreeProps) {
   const [files, setFiles] = useState<ProjectFile[]>([]);
   const [open, setOpen] = useState(readOpen);
   const [at, setAt] = useState("");
@@ -244,6 +254,18 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
     );
   }
 
+  const links = new Map(files.flatMap((f) => (f.link ? [[f.path, f.link] as const] : [])));
+  const fileMenu = (path: string) => {
+    const ref = { project: project.id, path };
+    const link = links.get(path);
+    const storable = fileKind(path) === "xml" || fileKind(path) === "xslt";
+    return [
+      { label: "Open", onSelect: () => onOpen(ref) },
+      storable && { label: link ? "Save to database" : "Save to database…", hint: link ? `${link.database}/${link.path}` : undefined, onSelect: () => onSaveToDatabase(ref) },
+      link && { label: "Unlink from the database", onSelect: () => void setLink(ref, undefined) },
+    ];
+  };
+
   const placeMenu = (path: string) => [
     { label: "New file…", onSelect: () => setModal({ kind: "new-file", at: path }) },
     { label: "New folder…", onSelect: () => setModal({ kind: "new-folder", at: path }) },
@@ -271,7 +293,7 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
           }}
           onContextMenu={(e) =>
             menu.open(e, n.name, [
-              ...(n.folder ? placeMenu(n.path) : [{ label: "Open", onSelect: () => onOpen({ project: project.id, path: n.path }) }]),
+              ...(n.folder ? placeMenu(n.path) : fileMenu(n.path)),
               "-",
               { label: "Rename…", onSelect: () => setModal({ kind: "rename", path: n.path, folder: n.folder }) },
               { label: "Copy path", hint: n.path, onSelect: () => void navigator.clipboard?.writeText(n.path) },
@@ -284,6 +306,11 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
           </span>
           <Icon name={n.folder ? "folder" : iconFor(fileKind(n.path))} size={15} />
           <span className="name">{n.name}</span>
+          {!n.folder && links.get(n.path) && (
+            <span className="link-mark" title={`Linked to ${links.get(n.path)!.database} / ${links.get(n.path)!.path}`} aria-label="Linked to the database">
+              <Icon name="db" size={12} />
+            </span>
+          )}
         </button>
         {n.folder && isOpen && n.children.length > 0 && <div role="group">{n.children.map((c) => node(c, depth + 1))}</div>}
       </div>
@@ -335,6 +362,37 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
       >
         {children.length > 0 ? children.map((c) => node(c, 0)) : <div className="empty">No files yet. Add one with New file.</div>}
       </div>
+      {project.bookmarks.length > 0 && (
+        <>
+          <div className="head">
+            <span className="label">In the database</span>
+          </div>
+          <div role="list" aria-label="Bookmarks" className="bookmarks">
+            {project.bookmarks.map((b) => (
+              <button
+                key={`${b.kind}\n${b.database}\n${b.path}`}
+                type="button"
+                role="listitem"
+                className="row"
+                title={b.path ? `${b.database} / ${b.path}` : b.database}
+                onClick={() => (b.kind === "document" ? onOpenDocument(b.database, b.path) : onBrowse(b.database, b.path))}
+                onContextMenu={(e) =>
+                  menu.open(e, bookmarkName(b), [
+                    { label: b.kind === "document" ? "Open" : "Show in Browse", onSelect: () => (b.kind === "document" ? onOpenDocument(b.database, b.path) : onBrowse(b.database, b.path)) },
+                    "-",
+                    { label: "Remove bookmark", onSelect: () => void removeBookmark(project.id, b) },
+                  ])
+                }
+              >
+                <span className="chev" aria-hidden="true" />
+                <Icon name={b.kind === "database" ? "db" : b.kind === "collection" ? "browse" : "xml"} size={15} />
+                <span className="name">{bookmarkName(b)}</span>
+                <span className="meta">{b.kind === "database" ? "" : b.database}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
       {menu.menu}
       {modal?.kind === "new-file" && (
         <NewFileDialog
@@ -437,6 +495,10 @@ function Switcher({ trigger, current, onPick }: { trigger: RefObject<HTMLButtonE
   );
 }
 
+function bookmarkName(b: Bookmark): string {
+  return b.path ? nameOf(b.path) : b.database;
+}
+
 export function iconFor(kind: FileKind) {
   return kind === "xslt" ? ("transform" as const) : kind === "xml" ? ("xml" as const) : ("query" as const);
 }
@@ -459,24 +521,26 @@ function NewFileDialog({ where, onClose, onSubmit }: { where: string; onClose():
       }}
     >
       <div style={{ color: "var(--muted)" }}>In {where}</div>
-      <label className="field">
-        <span>Name</span>
-        <input
-          className="input"
-          value={name}
-          onChange={(e) => {
-            setName(e.target.value);
-            if (e.target.value.lastIndexOf(".") > 0) setKind(fileKind(e.target.value));
-          }}
-          required
-          spellCheck={false}
-          autoCapitalize="off"
-        />
-      </label>
-      <label className="field">
-        <span>Kind</span>
-        <Select label="Kind" value={kind} options={KINDS} onChange={setKind} />
-      </label>
+      <FieldRow>
+        <label className="field">
+          <span>Name</span>
+          <input
+            className="input"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              if (e.target.value.lastIndexOf(".") > 0) setKind(fileKind(e.target.value));
+            }}
+            required
+            spellCheck={false}
+            autoCapitalize="off"
+          />
+        </label>
+        <label className="field">
+          <span>Kind</span>
+          <Select label="Kind" value={kind} options={KINDS} onChange={setKind} />
+        </label>
+      </FieldRow>
       {full && full !== name.trim() && <div className="mono" style={{ color: "var(--muted)" }}>{full}</div>}
     </FormDialog>
   );

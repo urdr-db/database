@@ -147,13 +147,31 @@ sees it; it only sees what you later choose to save into it.
 - **Keeping.** What you type is kept in the project a moment later;
   Ctrl+S (⌘S) keeps it at once. Renaming a file renames its tab, and
   deleting it closes the tab.
+- **Bookmarks.** In Browse, right-click a database, a collection or an
+  XML document and choose **Bookmark in** the open project. Bookmarks are
+  listed under **In the database** in the project panel: a document's
+  opens it, and a database's or collection's opens it in Browse.
+  Right-click one to remove it. A bookmark only points at the database;
+  nothing is copied.
+- **Copy into the project.** Right-click an XML document in Browse and
+  choose **Copy into** the open project. The copy is a project file
+  linked to the stored document.
+- **Save to database.** An XML or XSLT file can be saved into a database
+  you may write to: **Save to database** on its tab bar, its tab menu or
+  its right-click menu. The first save asks for the database and path,
+  and does not replace a document already there without asking. After
+  that the file is linked (a small database mark shows it), and later
+  saves go to the same place. If someone saved or deleted the stored
+  document since you last read or saved it, Studio asks before replacing
+  it. **Unlink from the database** forgets the link; the stored document
+  stays. XQuery and XPath files cannot be saved to a database yet.
 
 Projects are kept in this browser, for the address Studio is opened
 from, and belong to the browser profile, not to an Urdr user: anyone using
 the same profile sees them, and logging in does not protect them. Studio
 asks the browser not to clear them when space runs low, but clearing the
-browser's site data deletes them. Saving project files into a database,
-bookmarks, zip export and folders on disk come next.
+browser's site data deletes them. Zip export and folders on disk come
+next.
 
 ## Opening the guide's examples
 

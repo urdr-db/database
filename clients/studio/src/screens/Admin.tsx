@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { BackupInfo, Client, Grant, GrantHolder, Privileges, RoleInfo, SchemaState, UserInfo } from "@urdr/client";
 import { ConfirmDialog, FormDialog, NameDialog } from "../components/Dialog";
+import { FieldRow } from "../components/Form";
 import { Icon } from "../components/Icon";
 import { PanelHead } from "../components/PanelHead";
 import { Select } from "../components/Select";
@@ -687,25 +688,27 @@ function PasswordDialog({
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} required spellCheck={false} autoCapitalize="off" />
         </label>
       )}
-      <div className="field">
-        <label htmlFor="new-password">Password</label>
-        <input
-          id="new-password"
-          className="input"
-          type="password"
-          autoComplete="new-password"
-          aria-describedby="new-password-hint"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-        />
-        <span id="new-password-hint" className="hint">
-          At least {MIN_PASSWORD} characters.
-        </span>
-      </div>
-      <label className="field">
-        <span>Password again</span>
-        <input className="input" type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
-      </label>
+      <FieldRow>
+        <div className="field">
+          <label htmlFor="new-password">Password</label>
+          <input
+            id="new-password"
+            className="input"
+            type="password"
+            autoComplete="new-password"
+            aria-describedby="new-password-hint"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+          <span id="new-password-hint" className="hint">
+            At least {MIN_PASSWORD} characters.
+          </span>
+        </div>
+        <label className="field">
+          <span>Password again</span>
+          <input className="input" type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
+        </label>
+      </FieldRow>
       {(short || differ) && <div className="faint">{short ? "Too short." : "The passwords differ."}</div>}
     </FormDialog>
   );
@@ -741,20 +744,20 @@ function GrantDialog({
         return onSubmit(g);
       }}
     >
-      <label className="field">
-        <span>Privilege</span>
-        <Select<Privilege>
-          label="Privilege"
-          value={privilege}
-          options={[
-            ...SCOPED.map((p) => ({ value: p, label: p, group: "On a database or collection" })),
-            ...SERVER.map((p) => ({ value: p, label: p, group: "On the server" })),
-          ]}
-          onChange={setPrivilege}
-        />
-      </label>
-      {scoped && (
-        <>
+      <FieldRow>
+        <label className="field">
+          <span>Privilege</span>
+          <Select<Privilege>
+            label="Privilege"
+            value={privilege}
+            options={[
+              ...SCOPED.map((p) => ({ value: p, label: p, group: "On a database or collection" })),
+              ...SERVER.map((p) => ({ value: p, label: p, group: "On the server" })),
+            ]}
+            onChange={setPrivilege}
+          />
+        </label>
+        {scoped && (
           <label className="field">
             <span>Database</span>
             <input className="input" list="grant-databases" value={database} onChange={(e) => setDatabase(e.target.value)} spellCheck={false} />
@@ -764,6 +767,10 @@ function GrantDialog({
               ))}
             </datalist>
           </label>
+        )}
+      </FieldRow>
+      {scoped && (
+        <>
           <label className="field">
             <span>
               Collection <span className="hint">· empty for the whole database</span>
