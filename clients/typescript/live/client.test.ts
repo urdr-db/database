@@ -476,3 +476,16 @@ test("checks a text against RELAX NG with embedded Schematron, and a DTD", async
   assert.deepEqual(dtd.languages, ["dtd"]);
   assert.deepEqual(dtd.schemas, ["/languages/c/l.dtd"]);
 });
+
+test("lists schemas on plain http for the user to agree to", async () => {
+  await db.createDatabase("plainhttp");
+  await db.createCollection("plainhttp", "c");
+  const text = `<?xml-model href="http://tei-c.org/release/tei_all.rng" schematypens="http://relaxng.org/ns/structure/1.0"?><TEI/>`;
+  const report = await db.validate("plainhttp", "c/t.xml", text);
+  assert.equal(report.status, "no-schema", JSON.stringify(report));
+  assert.deepEqual(report.httpSchemas, ["http://tei-c.org/release/tei_all.rng"]);
+  assert.match(report.note, /plain http/);
+  const outline = await db.describeSchema("plainhttp", "c/t.xml", text);
+  assert.equal(outline.found, false);
+  assert.deepEqual(outline.httpSchemas, ["http://tei-c.org/release/tei_all.rng"]);
+});

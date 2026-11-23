@@ -25,8 +25,7 @@ use urdr_xq_exec::SchemaXPath;
 
 use crate::available::join;
 use crate::error::{EngineError, ErrorCode};
-use crate::resources::Resources;
-use crate::schemas::{DtdSources, Sources, UriSources, Web, resolve};
+use crate::schemas::{DtdSources, Sources, UriSources, resolve};
 
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
@@ -122,6 +121,11 @@ pub struct ValidationReport {
     pub note: String,
     /// The languages the document was checked in, in the order checked.
     pub languages: Vec<SchemaLanguage>,
+    /// Plain `http:` schemas the document needs that were not downloaded,
+    /// as the user has not agreed to plain http and nobody downloaded
+    /// them before. A client asks the user, telling them the dangers,
+    /// and checks again agreeing.
+    pub http_schemas: Vec<String>,
 }
 
 /// How a hint's schema is read.
@@ -300,9 +304,7 @@ pub(crate) fn hints(doc: &NodeHandle) -> Vec<String> {
 /// relative to the document, or an `https:` address) or, without one, the
 /// schemas its location hints name.
 pub(crate) fn validate(
-    resources: &Resources,
-    web: &Web,
-    user: &str,
+    sources: Sources<'_>,
     database: &str,
     path: &str,
     data: &[u8],
@@ -319,8 +321,8 @@ pub(crate) fn validate(
                 format!("document path {path:?} names no collection"),
             )
         })?;
-    resources.check(
-        user,
+    sources.resources.check(
+        sources.user,
         &Action::Read {
             database,
             collection,
@@ -359,7 +361,6 @@ pub(crate) fn validate(
             Vec::new(),
         ));
     }
-    let sources = Sources::new(resources, web, user);
     let mut run = Run {
         sources: &sources,
         uris: UriSources(&sources),
@@ -370,6 +371,7 @@ pub(crate) fn validate(
         issues: Vec::new(),
         notes: Vec::new(),
         languages: Vec::new(),
+        asked: 0,
     };
     run.all(&named)?;
     if let Some(e) = sources.failure.take() {
@@ -381,6 +383,7 @@ pub(crate) fn validate(
         languages,
         ..
     } = run;
+    let http_schemas = sources.needs_http.into_inner();
     let schemas = sources.used.into_inner();
     if languages.is_empty() {
         let note = if notes.is_empty() {
@@ -388,7 +391,10 @@ pub(crate) fn validate(
         } else {
             notes.join("; ")
         };
-        return Ok(no_schema(note, schemas));
+        return Ok(ValidationReport {
+            http_schemas,
+            ..no_schema(note, schemas)
+        });
     }
     let invalid = issues.iter().any(|i| i.severity == IssueSeverity::Error);
     Ok(ValidationReport {
@@ -401,6 +407,7 @@ pub(crate) fn validate(
         issues,
         note: notes.join("; "),
         languages,
+        http_schemas,
     })
 }
 
@@ -411,6 +418,7 @@ fn no_schema(note: impl Into<String>, schemas: Vec<String>) -> ValidationReport 
         issues: Vec::new(),
         note: note.into(),
         languages: Vec::new(),
+        http_schemas: Vec::new(),
     }
 }
 
@@ -425,6 +433,8 @@ struct Run<'r, 'a> {
     issues: Vec<ValidationIssue>,
     notes: Vec<String>,
     languages: Vec<SchemaLanguage>,
+    /// How many of [`Sources::needs_http`] are noted already.
+    asked: usize,
 }
 
 impl Run<'_, '_> {
@@ -453,7 +463,8 @@ impl Run<'_, '_> {
             .map(|h| h.location.as_str())
             .collect();
         if !xsd_locations.is_empty() {
-            self.xsd(&xsd_locations)?;
+            let checked = self.xsd(&xsd_locations);
+            self.unless_agreement_needed(checked)?;
         }
         // A Schematron hint that names a grammar runs its embedded rules,
         // so the grammar's own hint need not run them again.
@@ -463,27 +474,56 @@ impl Run<'_, '_> {
             .map(|h| resolve(&h.location, self.base).unwrap_or_else(|u| u))
             .collect();
         for hint in named.iter().filter(|h| h.kind != Kind::Xsd) {
-            match hint.kind {
-                Kind::Dtd => self.dtd(&hint.location)?,
+            let checked = match hint.kind {
+                Kind::Dtd => self.dtd(&hint.location),
                 Kind::RelaxNg => {
                     let target = resolve(&hint.location, self.base).unwrap_or_else(|u| u);
                     let embedded = !schematron_targets.contains(&target);
-                    self.relax_ng(&hint.location, embedded)?;
+                    self.relax_ng(&hint.location, embedded)
                 }
-                Kind::Compact => self.compact(&hint.location)?,
-                Kind::Schematron => self.schematron(&hint.location, hint.phase.as_deref())?,
-                Kind::Detect => self.detect(&hint.location)?,
-                Kind::Unknown => self.notes.push(format!(
-                    "the schema {} is in a language the server does not read",
-                    hint.location
-                )),
-                Kind::Xsd => {}
-            }
-            if let Some(e) = self.sources.failure.take() {
-                return Err(e);
-            }
+                Kind::Compact => self.compact(&hint.location),
+                Kind::Schematron => self.schematron(&hint.location, hint.phase.as_deref()),
+                Kind::Detect => self.detect(&hint.location),
+                Kind::Unknown => {
+                    self.notes.push(format!(
+                        "the schema {} is in a language the server does not read",
+                        hint.location
+                    ));
+                    Ok(())
+                }
+                Kind::Xsd => Ok(()),
+            };
+            self.unless_agreement_needed(checked)?;
         }
         Ok(())
+    }
+
+    /// `checked`, or the failure a resolver kept; but when the check
+    /// stopped at a plain `http:` schema the user has not agreed to
+    /// download, a note instead, so the other hints are still checked
+    /// and the client can ask.
+    fn unless_agreement_needed(
+        &mut self,
+        checked: Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let needed = self.sources.needs_http.borrow().len();
+        if needed > self.asked {
+            self.asked = needed;
+            self.sources.failure.take();
+            let addresses = self.sources.needs_http.borrow().clone();
+            if let Some(url) = addresses.last() {
+                self.notes.push(format!(
+                    "the schema {url} is on plain http: and was not downloaded; \
+                     it is downloaded once you agree to plain http"
+                ));
+            }
+            return Ok(());
+        }
+        checked?;
+        match self.sources.failure.take() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     /// A schema the request names whose file name does not tell its

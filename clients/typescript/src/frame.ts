@@ -27,9 +27,10 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
  * resources to `StoreDocument` and `RetrieveDocument` (decision
  * `binary-store`); minor 7 has `Validate` check RELAX NG, Schematron and
  * DTD hints too, with each issue's language and severity (decision
- * `validate-request`).
+ * `validate-request`); minor 8 added schemas on plain `http:` after the
+ * user agrees: `allowHttp` and `httpSchemas` (decision `schema-sources`).
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 7 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 8 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.
@@ -77,6 +78,12 @@ export const BINARY_STORE_MINOR = 6;
  * XML Schema only.
  */
 export const VALIDATE_LANGUAGES_MINOR = 7;
+/**
+ * The first minor version of major 1 whose servers download schemas on
+ * plain `http:` when `allowHttp` says the user agreed. An older server
+ * ignores it.
+ */
+export const HTTP_SCHEMAS_MINOR = 8;
 
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {

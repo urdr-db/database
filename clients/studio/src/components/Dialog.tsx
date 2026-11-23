@@ -93,6 +93,7 @@ export function ConfirmDialog({
   title,
   children,
   action,
+  cancel = "Cancel",
   danger = true,
   onConfirm,
   onClose,
@@ -100,6 +101,8 @@ export function ConfirmDialog({
   title: string;
   children: ReactNode;
   action: string;
+  /** The label of the button that closes without acting. */
+  cancel?: string;
   /** A red button, for what cannot be undone. */
   danger?: boolean;
   onConfirm: () => Promise<void>;
@@ -118,7 +121,7 @@ export function ConfirmDialog({
         )}
         <div className="buttons">
           <button type="button" className="btn" onClick={onClose}>
-            Cancel
+            {cancel}
           </button>
           <button
             type="button"

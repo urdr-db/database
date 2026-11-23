@@ -812,7 +812,8 @@
                   "note": "",
                   "languages": [
                     "xsd"
-                  ]
+                  ],
+                  "http_schemas": []
                 }
               }
             }
@@ -1265,6 +1266,11 @@
           "schema": {
             "type": "string",
             "description": "The schema, as /database/path or a path relative to the document's. Without it, the one the document's xsi:schemaLocation, xsi:noNamespaceSchemaLocation or xml-model hint names."
+          },
+          "allow_http": {
+            "type": "boolean",
+            "default": false,
+            "description": "Let the server download schemas on plain http: from listed sites. Send it only after the user agreed, told that such a download can be read and changed on the way and that the server's copy is then used by everyone."
           }
         }
       },
@@ -1275,7 +1281,8 @@
           "schemas",
           "issues",
           "note",
-          "languages"
+          "languages",
+          "http_schemas"
         ],
         "properties": {
           "status": {
@@ -1354,6 +1361,13 @@
               ]
             },
             "description": "The languages the document was checked in, in order."
+          },
+          "http_schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Plain http: schemas that were not downloaded, because allow_http was not set and the server has no copy."
           }
         }
       }

@@ -85,6 +85,12 @@ pub struct ShellArgs {
     /// Print results exactly as the server sends them, without indenting.
     #[arg(long)]
     pub raw: bool,
+    /// Let the server download schemas on plain http: when checking
+    /// documents. Anyone on the way can read and change such a download,
+    /// and the server's copy is then used by everyone; see
+    /// `\http-schemas`.
+    #[arg(long)]
+    pub allow_http_schemas: bool,
 }
 
 /// Where the password comes from when not asked for on the terminal.
@@ -278,7 +284,10 @@ fn start(args: &ShellArgs) -> Result<i32, ClientError> {
     };
     let one_shot =
         !args.command.is_empty() || args.file.is_some() || !std::io::stdin().is_terminal();
-    let (runtime, client) = args.connect.connect("urdr-shell")?;
+    let (runtime, mut client) = args.connect.connect("urdr-shell")?;
+    if args.allow_http_schemas {
+        client.set_allow_http_schemas(true);
+    }
     let mut shell = Shell {
         runtime,
         client,

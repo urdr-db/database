@@ -7,7 +7,7 @@ import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, tooltips } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting } from "@codemirror/language";
-import { lintGutter, linter, type Diagnostic } from "@codemirror/lint";
+import { forceLinting, lintGutter, linter, type Diagnostic } from "@codemirror/lint";
 import { xml } from "@codemirror/lang-xml";
 import { highlighter } from "./highlight";
 import { editorTheme } from "./QueryEditor";
@@ -61,6 +61,12 @@ export function goToProblem(view: EditorView, p: Problem) {
 /** Whether the document can be changed: off when the user may not write
  * it. Permissions arrive after the tab opens, so this is set on the view. */
 const editable = new Compartment();
+
+/** Checks the document again now, as after an edit: for when what the
+ * check may do changed, such as plain http schemas being allowed. */
+export function recheck(view: EditorView) {
+  forceLinting(view);
+}
 
 export function setReadOnly(view: EditorView, readOnly: boolean) {
   if (view.state.readOnly !== readOnly) view.dispatch({ effects: editable.reconfigure(EditorState.readOnly.of(readOnly)) });

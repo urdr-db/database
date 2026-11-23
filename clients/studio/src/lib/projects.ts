@@ -35,6 +35,12 @@ export interface Project {
   folders: string[];
   /** Shortcuts to databases, collections and documents (ST-D17). */
   bookmarks: Bookmark[];
+  /**
+   * Whether the server may download schemas on plain `http:` for this
+   * project's documents, as the user answered when first asked
+   * (decision `schema-sources`); undefined until asked.
+   */
+  httpSchemas?: "allowed" | "refused";
   created: number;
   updated: number;
 }
@@ -299,8 +305,8 @@ export async function createProjectWith(content: ProjectContent): Promise<Projec
   return project;
 }
 
-/** Changes a project's name, icon or colour. */
-export async function updateProject(id: string, change: Partial<Pick<Project, "name" | "icon" | "color">>): Promise<void> {
+/** Changes a project's name, icon, colour or answer on plain http schemas. */
+export async function updateProject(id: string, change: Partial<Pick<Project, "name" | "icon" | "color" | "httpSchemas">>): Promise<void> {
   await write(async (projects) => {
     const p = await done(projects.get(id) as IDBRequest<Project | undefined>);
     if (p) projects.put({ ...p, ...change, updated: Date.now() });

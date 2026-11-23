@@ -386,11 +386,119 @@ fn unlisted_sites_and_plain_http_are_refused() {
         &engine,
         &format!("http://localhost:{}/s/main.xsd", site.port),
     );
+    // Plain http: on an unlisted site is refused as any unlisted site,
+    // whether or not the user agreed to plain http.
     assert_eq!(e.code, ErrorCode::PERM0001);
-    assert!(e.message.contains("https"), "{}", e.message);
+    assert!(e.message.contains("--allow-schema-host"), "{}", e.message);
     let e = refused(&engine, "file:///etc/passwd");
     assert_eq!(e.code, ErrorCode::PERM0001);
     assert_eq!(site.hits("/s/main.xsd"), 0);
+}
+
+/// A local plain HTTP server for `localhost`, counting requests.
+struct PlainSite {
+    port: u16,
+    hits: Arc<Mutex<BTreeMap<String, usize>>>,
+}
+
+impl PlainSite {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(Mutex::new(BTreeMap::new()));
+        let counted = Arc::clone(&hits);
+        std::thread::spawn(move || {
+            for tcp in listener.incoming() {
+                let Ok(mut tcp) = tcp else { continue };
+                let hits = Arc::clone(&counted);
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(tcp.try_clone().unwrap());
+                    let mut first = String::new();
+                    if reader.read_line(&mut first).is_err() {
+                        return;
+                    }
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    let path = first.split(' ').nth(1).unwrap_or("").to_owned();
+                    *hits.lock().unwrap().entry(path.clone()).or_default() += 1;
+                    let _ = tcp.write_all(&answer(&path, port));
+                    let _ = tcp.flush();
+                });
+            }
+        });
+        PlainSite { port, hits }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://localhost:{}{path}", self.port)
+    }
+
+    fn hits(&self, path: &str) -> usize {
+        self.hits.lock().unwrap().get(path).copied().unwrap_or(0)
+    }
+}
+
+#[test]
+fn plain_http_only_after_the_user_agrees_then_for_everyone() {
+    let site = Site::start();
+    let plain = PlainSite::start();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), &site, local(&["localhost"]));
+    let reader = engine.session("reader");
+    let url = plain.url("/s/main.xsd");
+
+    // Not agreed: nothing is downloaded, and the report says what was
+    // not, so the client can ask.
+    let asked = reader
+        .validate("db", "c/1.xml", &letter(&url, "1"), "")
+        .unwrap();
+    assert_eq!(asked.status, ValidationStatus::NoSchema, "{asked:?}");
+    assert_eq!(asked.http_schemas, std::slice::from_ref(&url));
+    assert!(asked.note.contains("plain http"), "{}", asked.note);
+    assert_eq!(plain.hits("/s/main.xsd"), 0);
+    let outline = reader
+        .describe_schema("db", "c/1.xml", &letter(&url, "1"), "")
+        .unwrap();
+    assert!(!outline.found);
+    assert_eq!(outline.http_schemas, std::slice::from_ref(&url));
+
+    // Agreed: downloaded once, the include too (over plain http, as the
+    // schema names it relative to itself).
+    let ok = reader
+        .validate_with("db", "c/1.xml", &letter(&url, "1"), "", true)
+        .unwrap();
+    assert_eq!(ok.status, ValidationStatus::Valid, "{ok:?}");
+    assert!(ok.http_schemas.is_empty());
+    assert_eq!(
+        (plain.hits("/s/main.xsd"), plain.hits("/s/types.xsd")),
+        (1, 1)
+    );
+
+    // The copy then serves everyone, agreed or not (decision card of 23
+    // Nov 2026), and is marked as downloaded over plain http.
+    let admin = engine.session("admin");
+    let again = admin
+        .validate("db", "c/1.xml", &letter(&url, "x"), "")
+        .unwrap();
+    assert_eq!(again.status, ValidationStatus::Invalid, "{again:?}");
+    assert_eq!(plain.hits("/s/main.xsd"), 1);
+    let copies = admin.schema_copies().unwrap();
+    assert!(copies.iter().all(|c| c.plain_http), "{copies:?}");
+
+    // An administrator's refresh downloads it again the way it came.
+    admin.refresh_schemas(std::slice::from_ref(&url)).unwrap();
+    assert_eq!(plain.hits("/s/main.xsd"), 2);
+
+    // Agreeing never reaches beyond the listed sites.
+    let unlisted = letter("http://example.org/s.xsd", "1");
+    let e = reader
+        .validate_with("db", "c/1.xml", &unlisted, "", true)
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::PERM0001);
 }
 
 #[test]

@@ -16,8 +16,7 @@ use urdr_xml_validate::{rng, xsd};
 
 use crate::available::join;
 use crate::error::{EngineError, ErrorCode};
-use crate::resources::Resources;
-use crate::schemas::{Sources, UriSources, Web, resolve};
+use crate::schemas::{Sources, UriSources, resolve};
 use crate::validation::hints;
 
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
@@ -34,6 +33,9 @@ pub struct SchemaDescription {
     pub schemas: Vec<String>,
     pub outline: Outline,
     pub note: String,
+    /// Plain `http:` schemas that were not downloaded, as for
+    /// [`ValidationReport::http_schemas`](crate::ValidationReport::http_schemas).
+    pub http_schemas: Vec<String>,
 }
 
 impl SchemaDescription {
@@ -43,6 +45,7 @@ impl SchemaDescription {
             schemas: Vec::new(),
             outline: Outline::default(),
             note: note.into(),
+            http_schemas: Vec::new(),
         }
     }
 }
@@ -124,9 +127,7 @@ fn pseudo_attributes(data: &str) -> (Option<String>, Option<String>) {
 /// document, or an `https:` address) or, without one, the schema its
 /// location hints name. XSD hints come first, as for `Validate`.
 pub(crate) fn describe(
-    resources: &Resources,
-    web: &Web,
-    user: &str,
+    sources: Sources<'_>,
     database: &str,
     path: &str,
     data: &[u8],
@@ -141,8 +142,8 @@ pub(crate) fn describe(
                 format!("document path {path:?} names no collection"),
             )
         })?;
-    resources.check(
-        user,
+    sources.resources.check(
+        sources.user,
         &Action::Read {
             database,
             collection,
@@ -188,69 +189,84 @@ pub(crate) fn describe(
             "the schema is in RELAX NG compact syntax; name its XML form (.rng) to get suggestions",
         ));
     }
-    let sources = Sources::new(resources, web, user);
-    let rng_sources = UriSources(&sources);
-    let mut roots = Vec::new();
-    if lang == Language::RelaxNg {
-        let location = &named[0].1;
-        match rng_sources.root(location, &base)? {
-            Some(root) => roots.push(root),
-            None => {
-                return Ok(SchemaDescription::none(format!(
-                    "the schema {location} is not stored"
-                )));
-            }
-        }
-    }
-    for (_, location) in named.iter().filter(|_| lang == Language::Xsd) {
-        match resolve(location, &base) {
-            Err(uri) => roots.push(sources.web(&uri)?),
-            Ok(p) => match sources.stored(&p) {
-                Ok(root) => roots.push(root),
-                Err(e) if e.code == ErrorCode::RES0001 => {
+    let described = (|| -> Result<SchemaDescription, EngineError> {
+        let rng_sources = UriSources(&sources);
+        let mut roots = Vec::new();
+        if lang == Language::RelaxNg {
+            let location = &named[0].1;
+            match rng_sources.root(location, &base)? {
+                Some(root) => roots.push(root),
+                None => {
                     return Ok(SchemaDescription::none(format!(
-                        "the schema {p} is not stored"
+                        "the schema {location} is not stored"
                     )));
                 }
-                Err(e) => return Err(e),
-            },
+            }
         }
-    }
-    let names = named
-        .iter()
-        .map(|(_, n)| n.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let unusable = |message: String| {
-        sources.failure.take().unwrap_or_else(|| {
-            EngineError::new(
-                ErrorCode::SCHM0001,
-                format!("the schema {names} is not usable: {message}"),
-            )
-        })
-    };
-    let outline = match lang {
-        Language::Xsd => xsd::load_with(&roots, &sources)
-            .map_err(|e| unusable(e.to_string()))?
-            .outline(),
-        _ => {
-            let root = roots
-                .first()
-                .ok_or_else(|| unusable("no schema".to_owned()))?;
-            rng::load_with(root, &rng_sources)
+        for (_, location) in named.iter().filter(|_| lang == Language::Xsd) {
+            match resolve(location, &base) {
+                Err(uri) => roots.push(sources.web(&uri)?),
+                Ok(p) => match sources.stored(&p) {
+                    Ok(root) => roots.push(root),
+                    Err(e) if e.code == ErrorCode::RES0001 => {
+                        return Ok(SchemaDescription::none(format!(
+                            "the schema {p} is not stored"
+                        )));
+                    }
+                    Err(e) => return Err(e),
+                },
+            }
+        }
+        let names = named
+            .iter()
+            .map(|(_, n)| n.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let unusable = |message: String| {
+            sources.failure.take().unwrap_or_else(|| {
+                EngineError::new(
+                    ErrorCode::SCHM0001,
+                    format!("the schema {names} is not usable: {message}"),
+                )
+            })
+        };
+        let outline = match lang {
+            Language::Xsd => xsd::load_with(&roots, &sources)
                 .map_err(|e| unusable(e.to_string()))?
-                .outline()
+                .outline(),
+            _ => {
+                let root = roots
+                    .first()
+                    .ok_or_else(|| unusable("no schema".to_owned()))?;
+                rng::load_with(root, &rng_sources)
+                    .map_err(|e| unusable(e.to_string()))?
+                    .outline()
+            }
+        };
+        if let Some(e) = sources.failure.take() {
+            return Err(e);
         }
-    };
-    if let Some(e) = sources.failure.take() {
-        return Err(e);
+        Ok(SchemaDescription {
+            found: true,
+            schemas: sources.used.take(),
+            outline,
+            note: String::new(),
+            http_schemas: Vec::new(),
+        })
+    })();
+    let needed = sources.needs_http.take();
+    match described {
+        // Stopped at a plain http: schema the user has not agreed to.
+        _ if !needed.is_empty() => Ok(SchemaDescription {
+            http_schemas: needed.clone(),
+            ..SchemaDescription::none(format!(
+                "the schema {} is on plain http: and was not downloaded; \
+                 it is downloaded once you agree to plain http",
+                needed.join(", ")
+            ))
+        }),
+        other => other,
     }
-    Ok(SchemaDescription {
-        found: true,
-        schemas: sources.used.into_inner(),
-        outline,
-        note: String::new(),
-    })
 }
 
 #[cfg(test)]

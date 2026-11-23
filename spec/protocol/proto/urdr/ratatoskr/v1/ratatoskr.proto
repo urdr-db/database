@@ -612,6 +612,13 @@ message Validate {
   bytes data = 3;
   bool continued = 4;
   string schema = 5;
+  // Download schemas on plain http: from listed sites (protocol 1.8,
+  // decision `schema-sources`). Set it only after the user agreed, having
+  // been told that such a download can be read and changed on the way and
+  // that the server's copy is then used by everyone. Without it, a plain
+  // http: schema the server has no copy of is not downloaded and is listed
+  // in ValidationReport.http_schemas; one it has a copy of is used.
+  bool allow_http = 6;
 }
 
 enum ValidationStatus {
@@ -686,6 +693,12 @@ message ValidationReport {
   // The languages the document was checked in, in the order checked
   // (protocol 1.7).
   repeated SchemaLanguage languages = 5;
+  // Plain http: schemas the document needs that were not downloaded,
+  // because `allow_http` was not set and the server has no copy
+  // (protocol 1.8). A client asks the user, telling them the dangers, and
+  // sends Validate again with `allow_http` if they agree. On the first
+  // frame.
+  repeated string http_schemas = 6;
 }
 
 // Describes the schema of a document's text as an outline, for an editor's
@@ -709,6 +722,8 @@ message DescribeSchema {
   bytes data = 3;
   bool continued = 4;
   string schema = 5;
+  // As Validate.allow_http (protocol 1.8).
+  bool allow_http = 6;
 }
 
 // An expanded name: namespace URI (empty for none) and local name.
@@ -755,6 +770,8 @@ message SchemaOutline {
   repeated string schemas = 2;
   repeated OutlineElement elements = 3;
   string note = 4;
+  // As ValidationReport.http_schemas (protocol 1.8). On the first frame.
+  repeated string http_schemas = 5;
 }
 
 // A piece of a document: client -> server after a StoreDocument, Validate or
@@ -1339,6 +1356,9 @@ message SchemaCopy {
   uint64 bytes = 3;
   // When it was downloaded, in milliseconds since 1970-01-01T00:00:00Z.
   int64 fetched_millis = 4;
+  // Downloaded over plain http:, which a user agreed to; it may have been
+  // changed on the way (protocol 1.8).
+  bool plain_http = 5;
 }
 
 message SchemaState {

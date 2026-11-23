@@ -8,12 +8,12 @@
 //! stored document, and the list of schema sites, the address checks and
 //! the limits for one on the web ([`crate::fetch`]). Nothing is ever read
 //! from the server's own file system, and no other scheme than `https:`
-//! is fetched.
+//! is fetched, except plain `http:` when the user agreed to it.
 
 use std::cell::RefCell;
 use std::path::Path;
 
-use urdr_security::schema_sites::SchemaSites;
+use urdr_security::schema_sites::{SchemaSites, is_plain_http};
 use urdr_xdm::NodeHandle;
 use urdr_xml_parse::EntityResolver;
 use urdr_xml_parse::uri::{has_scheme, resolve_reference};
@@ -24,7 +24,7 @@ use urdr_xml_validate::xsd::SchemaResolver;
 use crate::error::{EngineError, ErrorCode};
 use crate::fetch::Fetcher;
 use crate::resources::{Found, Resources};
-use crate::schema_store::{SchemaSiteList, SchemaStore};
+use crate::schema_store::{SchemaSiteList, SchemaStore, needs_agreement};
 
 /// Schemas on the web: the sites, the downloader and the kept copies.
 #[derive(Debug)]
@@ -174,6 +174,11 @@ pub(crate) struct Sources<'a> {
     /// The first error a resolver call met that is not "not found", such
     /// as a refused site, so the caller can report it with its own code.
     pub(crate) failure: RefCell<Option<EngineError>>,
+    /// Whether the user agreed to download schemas over plain `http:`.
+    pub(crate) plain_http: bool,
+    /// Plain `http:` schemas that were needed but not downloaded, since
+    /// the user has not agreed and nobody downloaded them before.
+    pub(crate) needs_http: RefCell<Vec<String>>,
 }
 
 impl<'a> Sources<'a> {
@@ -184,7 +189,15 @@ impl<'a> Sources<'a> {
             user,
             used: RefCell::default(),
             failure: RefCell::default(),
+            plain_http: false,
+            needs_http: RefCell::default(),
         }
+    }
+
+    /// The same, downloading plain `http:` schemas when `agreed`.
+    pub(crate) fn allowing_http(mut self, agreed: bool) -> Self {
+        self.plain_http = agreed;
+        self
     }
 
     /// The stored document at `path` (`/database/…`), as a tree whose base
@@ -253,7 +266,25 @@ impl<'a> Sources<'a> {
     /// site, or that leads inside the server's network; `urdr:SCHM0001`
     /// if the download fails or passes a limit.
     pub(crate) fn web_bytes(&self, url: &str) -> Result<(Vec<u8>, String), EngineError> {
-        let (bytes, source) = self.web.store.get(&self.web.fetcher, url)?;
+        if is_plain_http(url) && !self.plain_http {
+            // A copy someone downloaded with agreement serves everyone;
+            // otherwise the user is asked first.
+            let (kept, checked) = self.web.store.kept(&self.web.fetcher, url)?;
+            let Some((bytes, source)) = kept else {
+                let e = needs_agreement(&checked);
+                let mut needed = self.needs_http.borrow_mut();
+                if !needed.contains(&checked) {
+                    needed.push(checked);
+                }
+                return Err(e);
+            };
+            self.used.borrow_mut().push(source.clone());
+            return Ok((bytes, source));
+        }
+        let (bytes, source) = self
+            .web
+            .store
+            .get(&self.web.fetcher, url, self.plain_http)?;
         self.used.borrow_mut().push(source.clone());
         Ok((bytes, source))
     }

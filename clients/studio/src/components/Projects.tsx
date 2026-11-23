@@ -106,15 +106,19 @@ export function ProjectDialog({
 }: {
   title: string;
   action: string;
-  initial: Pick<Project, "name" | "icon" | "color">;
-  onSubmit(v: Pick<Project, "name" | "icon" | "color">): Promise<void>;
+  initial: Pick<Project, "name" | "icon" | "color" | "httpSchemas">;
+  onSubmit(v: Pick<Project, "name" | "icon" | "color" | "httpSchemas">): Promise<void>;
   onClose(): void;
 }) {
   const [name, setName] = useState(initial.name);
   const [icon, setIcon] = useState(initial.icon);
   const [color, setColor] = useState(initial.color);
+  const [http, setHttp] = useState(initial.httpSchemas === "allowed");
+  // Shown once the user has answered the question; until then Studio asks.
+  const answered = initial.httpSchemas !== undefined;
+  const httpSchemas = answered ? (http ? "allowed" : "refused") : undefined;
   return (
-    <FormDialog title={title} action={action} valid={!!name.trim()} onClose={onClose} onSubmit={() => onSubmit({ name: name.trim(), icon, color })}>
+    <FormDialog title={title} action={action} valid={!!name.trim()} onClose={onClose} onSubmit={() => onSubmit({ name: name.trim(), icon, color, httpSchemas })}>
       <label className="field">
         <span>Name</span>
         <input className="input" value={name} onChange={(e) => setName(e.target.value)} required spellCheck={false} autoCapitalize="off" />
@@ -159,6 +163,12 @@ export function ProjectDialog({
           ))}
         </div>
       </div>
+      {answered && (
+        <label className="check" title="A schema downloaded over plain http can be read and changed on the way, and the server's copy is then used by everyone.">
+          <input type="checkbox" checked={http} onChange={(e) => setHttp(e.target.checked)} />
+          Download schemas over plain http (not protected against tampering)
+        </label>
+      )}
     </FormDialog>
   );
 }

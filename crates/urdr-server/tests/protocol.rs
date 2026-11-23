@@ -67,8 +67,9 @@ impl Backend for TestBackend {
         p: &str,
         data: &[u8],
         schema: &str,
+        http: bool,
     ) -> Result<urdr_engine::ValidationReport, EngineError> {
-        self.0.validate(u, d, p, data, schema)
+        self.0.validate(u, d, p, data, schema, http)
     }
     fn describe_schema(
         &self,
@@ -77,8 +78,9 @@ impl Backend for TestBackend {
         p: &str,
         data: &[u8],
         schema: &str,
+        http: bool,
     ) -> Result<urdr_engine::SchemaDescription, EngineError> {
-        self.0.describe_schema(u, d, p, data, schema)
+        self.0.describe_schema(u, d, p, data, schema, http)
     }
     fn store_binary(
         &self,
@@ -1792,6 +1794,7 @@ async fn validate_checks_a_text_against_its_schema() {
             data: first.to_vec(),
             continued: true,
             schema: String::new(),
+            allow_http: false,
         }),
     )
     .await;
@@ -2314,7 +2317,7 @@ async fn welcome_offers_protocol_1_6_and_update_queries() {
     let Message::Welcome(w) = c.recv().await.unwrap().message else {
         panic!("expected Welcome");
     };
-    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 7 }));
+    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 8 }));
     assert!(
         w.languages.iter().any(|l| l == "XQUF30"),
         "{:?}",

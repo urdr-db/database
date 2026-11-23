@@ -349,9 +349,17 @@ set in the server's configuration (`urdr.toml` or
 `--allow-schema-host`) are listed as **Server configuration** and can
 only be changed there. **Downloaded schemas** lists the copies the server
 keeps; **Refresh** downloads one again, **Refresh all** every one, and
-the bin removes a copy, so the next check downloads it again. Even a
-listed site is never reached when its name leads inside the server's
-own network.
+the bin removes a copy, so the next check downloads it again. A copy
+downloaded over plain `http:` is marked **plain http**: it may have been
+changed on the way. Even a listed site is never reached when its name
+leads inside the server's own network.
+
+When a document names its schema with a plain `http://` address, as
+most TEI documents do, Studio asks before the server downloads it, and
+explains why plain http is risky: **Allow for this project** or **Don't
+allow**. It asks once per project and keeps the answer in the project,
+which you can change in the project's **Edit** dialog; without a
+project open, it asks once per visit ([Plain http](validation.md#schemas-on-the-web)).
 
 ## Logs
 

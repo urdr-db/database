@@ -174,17 +174,17 @@ The answer is the principal result as the stylesheet's output definition writes 
 {"database": "archive", "path": "letters/1752.xml", "schema": "../schemas/letters.xsd"}
 ```
 
-`database` and `path` are required. Without `text`, the stored document is checked; with `"text": "…"`, that text is checked as if stored at `path`. `schema` names the schema as `/database/path` or relative to `path`; without it, every schema the document's `xml-model`, `xsi:schemaLocation`, `xsi:noNamespaceSchemaLocation` or DOCTYPE hint names is used, each in its own language ([Which schema is used](guide/validation.md#which-schema-is-used)). Checking needs `read` on the document's collection and on each schema. The answer is a report:
+`database` and `path` are required. Without `text`, the stored document is checked; with `"text": "…"`, that text is checked as if stored at `path`. `schema` names the schema as `/database/path` or relative to `path`; `"allow_http": true` lets the server download schemas on plain `http:` from listed sites, which a client sends only after the user agreed, told that such a download can be read and changed on the way and that the server's copy is then used by everyone (decision `schema-sources`); without it, every schema the document's `xml-model`, `xsi:schemaLocation`, `xsi:noNamespaceSchemaLocation` or DOCTYPE hint names is used, each in its own language ([Which schema is used](guide/validation.md#which-schema-is-used)). Checking needs `read` on the document's collection and on each schema. The answer is a report:
 
 ```json
 {"status": "invalid", "schemas": ["/archive/schemas/letters.xsd"],
  "issues": [{"constraint": "cvc-datatype-valid.1.2.1", "path": "/letters[1]/letter[2]/@n",
              "message": "'twelve' is not a valid xs:integer",
              "language": "xsd", "severity": "error"}],
- "note": "", "languages": ["xsd"]}
+ "note": "", "languages": ["xsd"], "http_schemas": []}
 ```
 
-`status` is `valid`, `invalid` or `no-schema`; with `no-schema`, `note` says why nothing was checked (the document names no schema, or names one that is not stored); otherwise it says what was left out, or is empty. Each issue's `language` is `xsd`, `relax-ng`, `schematron` or `dtd`, and its `severity` `error`, `warning` or `info`: Schematron checks marked as advice are warnings and information and leave the status `valid`. `languages` lists the languages checked. A schema on the web is downloaded once from a site the administrator lists and kept (decision `schema-sources`); one on another site answers `403` with `urdr:PERM0001`, and one whose download fails `400` with `urdr:SCHM0001`. A path gives each element's position among its same-named siblings. A text that is not well-formed answers `400` with `urdr:DOC0001`, a schema that is not a usable schema `400` with `urdr:SCHM0001`, and a missing document `404`.
+`status` is `valid`, `invalid` or `no-schema`; with `no-schema`, `note` says why nothing was checked (the document names no schema, or names one that is not stored); otherwise it says what was left out, or is empty. Each issue's `language` is `xsd`, `relax-ng`, `schematron` or `dtd`, and its `severity` `error`, `warning` or `info`: Schematron checks marked as advice are warnings and information and leave the status `valid`. `languages` lists the languages checked. `http_schemas` lists plain `http:` schemas that were not downloaded because `allow_http` was not set and the server has no copy. A schema on the web is downloaded once from a site the administrator lists and kept (decision `schema-sources`); one on another site answers `403` with `urdr:PERM0001`, and one whose download fails `400` with `urdr:SCHM0001`. A path gives each element's position among its same-named siblings. A text that is not well-formed answers `400` with `urdr:DOC0001`, a schema that is not a usable schema `400` with `urdr:SCHM0001`, and a missing document `404`.
 
 ## Errors
 
