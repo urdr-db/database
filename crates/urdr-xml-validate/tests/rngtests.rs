@@ -26,6 +26,9 @@ const REQUIRED_SCHEMA: f64 = 0.95;
 /// Share of instance cases (is the document valid?) that must give the
 /// expected verdict (SA-11).
 const REQUIRED_INSTANCE: f64 = 0.95;
+/// Share of compact syntax cases that must give the expected result: an
+/// incorrect schema rejected, a correct one read as its XML form (SA-11).
+const REQUIRED_COMPACT: f64 = 0.95;
 
 /// The base URI the suite is read with. Resources of a test case live
 /// under it: a `resource name="x"` inside `dir name="sub"` is
@@ -502,6 +505,172 @@ fn relax_ng_test_suite() {
         instance.share() >= REQUIRED_INSTANCE,
         "only {:.1}% of instance cases pass",
         instance.share() * 100.0
+    );
+}
+
+// ---- the compact syntax suite ----
+
+/// One case of `compacttest.xml`: a compact schema, correct or not, and
+/// for correct ones the XML schema it stands for.
+struct CompactCase {
+    number: usize,
+    correct: bool,
+    text: String,
+    texts: HashMap<String, String>,
+    xml: Option<NodeHandle>,
+    xml_resources: HashMap<String, NodeHandle>,
+}
+
+fn read_compact_suite(path: &std::path::Path) -> Vec<CompactCase> {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let options = ParseOptions {
+        base_uri: Some(BASE),
+        ..ParseOptions::default()
+    };
+    let tree = parse_tree(&bytes, options).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let root = tree.root_handle();
+    let suite = elements(&root).next().unwrap();
+    let mut out = Vec::new();
+    for case in elements(&suite).filter(|c| local(c).as_deref() == Some("testCase")) {
+        let mut c = CompactCase {
+            number: out.len() + 1,
+            correct: false,
+            text: String::new(),
+            texts: HashMap::new(),
+            xml: None,
+            xml_resources: HashMap::new(),
+        };
+        for part in elements(&case) {
+            match local(&part).as_deref() {
+                Some("compact") => {
+                    for x in elements(&part) {
+                        match local(&x).as_deref() {
+                            Some("correct") => {
+                                c.correct = true;
+                                c.text = x.string_value();
+                            }
+                            Some("incorrect") => c.text = x.string_value(),
+                            Some("resource") => {
+                                if let Some(name) = attr(&x, "name") {
+                                    c.texts.insert(format!("{DIR}{name}"), x.string_value());
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Some("xml") => {
+                    collect_resources(&part, DIR, &mut c.xml_resources);
+                    c.xml = elements(&part)
+                        .find(|x| local(x).as_deref() == Some("correct"))
+                        .and_then(|x| content(&x));
+                }
+                _ => {}
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Finds a compact case's files: compact text, or XML elements.
+struct CompactResources<'a>(&'a HashMap<String, String>, &'a HashMap<String, NodeHandle>);
+
+impl rng::Resolver for CompactResources<'_> {
+    fn resolve(&self, uri: &str) -> Result<Option<NodeHandle>, String> {
+        Ok(self.1.get(uri).cloned())
+    }
+
+    fn resolve_compact(&self, uri: &str) -> Result<Option<String>, String> {
+        Ok(self.0.get(uri).cloned())
+    }
+}
+
+/// Grades one compact case. An incorrect schema must be rejected. A
+/// correct one is correct compact syntax, but need not be a correct
+/// RELAX NG schema (some start with a value, to test its translation):
+/// it must be read exactly as its XML form is, giving the same simplified
+/// schema, or be rejected when the XML form is.
+fn grade_compact(c: &CompactCase) -> Outcome {
+    let (no_texts, no_nodes) = (HashMap::new(), HashMap::new());
+    let compact = rng::load_compact(
+        &c.text,
+        Some("http://rngtests.invalid/compact.rnc"),
+        &CompactResources(&c.texts, &no_nodes),
+    );
+    if !c.correct {
+        return match compact {
+            Err(_) => Outcome::Passed,
+            Ok(_) => Outcome::Failed("expected incorrect, got correct".into()),
+        };
+    }
+    let Some(xml) = &c.xml else {
+        return match compact {
+            Ok(_) => Outcome::Passed,
+            Err(e) => Outcome::Failed(format!("expected correct: {e}")),
+        };
+    };
+    let xml = rng::load_with(xml, &CompactResources(&no_texts, &c.xml_resources));
+    match (compact, xml) {
+        (Ok(a), Ok(b)) if a.simplified_form() == b.simplified_form() => Outcome::Passed,
+        (Ok(a), Ok(b)) => Outcome::Failed(format!(
+            "differs from the XML form: {} vs {}",
+            a.simplified_form(),
+            b.simplified_form()
+        )),
+        (Err(_), Err(_)) => Outcome::Passed,
+        (Err(e), Ok(_)) => Outcome::Failed(format!("expected correct: {e}")),
+        (Ok(_), Err(e)) => Outcome::Failed(format!("the XML form is rejected ({e}), this is not")),
+    }
+}
+
+#[test]
+fn relax_ng_compact_test_suite() {
+    let path = suite_dir().join("compacttest.xml");
+    if !path.is_file() {
+        assert!(
+            !required(),
+            "RELAX NG compact test suite not found at {} (run scripts/fetch-rngtests.sh)",
+            path.display()
+        );
+        eprintln!(
+            "SKIPPED: RELAX NG compact test suite not found at {}",
+            path.display()
+        );
+        return;
+    }
+    let cases = read_compact_suite(&path);
+    let mut counts = Counts::default();
+    let mut lines = String::from("test\tresult\tdetail\n");
+    for c in &cases {
+        let o = grade_compact(c);
+        counts.add(&o);
+        let _ = writeln!(
+            lines,
+            "{}\t{}\t{}",
+            c.number,
+            o.label(),
+            o.detail().replace(['\t', '\n'], " ")
+        );
+    }
+    let report = format!(
+        "# RELAX NG compact syntax test suite (compacttest.xml)\n\n{HEADER}\n{}\n",
+        counts.row("compact schemas")
+    );
+    println!("{report}");
+    if let Some(out) = std::env::var_os("URDR_RNGTESTS_REPORT") {
+        let out = PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("compact-summary.md"), &report).unwrap();
+        std::fs::write(out.join("compact-results.tsv"), lines).unwrap();
+    }
+    // 87 test cases; one more case is marked `bug` and is not a test.
+    assert_eq!(cases.len(), 87, "test cases read from the compact suite");
+    assert_eq!(counts.suite_errors, 0, "suite errors in the compact suite");
+    assert!(
+        counts.share() >= REQUIRED_COMPACT,
+        "only {:.1}% of compact cases pass",
+        counts.share() * 100.0
     );
 }
 

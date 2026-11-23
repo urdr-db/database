@@ -88,6 +88,9 @@ struct Cx {
     ns: String,
     library: String,
     base: Option<String>,
+    /// Whether the schema is in compact syntax, so the documents it names
+    /// are too.
+    compact: bool,
 }
 
 /// Reads one schema with the documents it refers to.
@@ -289,7 +292,7 @@ impl<'r> Reader<'r> {
     /// Reads the schema whose top element (or document) is `node`, and
     /// returns the index of its top grammar: the schema's own grammar,
     /// or one made around a schema that is a single pattern (4.18).
-    pub(super) fn read(&mut self, node: &NodeHandle) -> R<usize> {
+    pub(super) fn read(&mut self, node: &NodeHandle, compact: bool) -> R<usize> {
         let top = document_element(node)
             .ok_or_else(|| error(node, "the schema has no document element"))?;
         // The base URI around the top element: its own xml:base is
@@ -303,6 +306,7 @@ impl<'r> Reader<'r> {
             ns: String::new(),
             library: String::new(),
             base,
+            compact,
         };
         if let Some(b) = &cx.base {
             self.open.push(b.clone());
@@ -525,6 +529,7 @@ impl<'r> Reader<'r> {
                     ns: cx.ns.clone(),
                     library: String::new(),
                     base: Some(uri.clone()),
+                    compact: cx.compact,
                 };
                 let result = self.pattern(&top, &rcx, g);
                 self.open.pop();
@@ -661,11 +666,19 @@ impl<'r> Reader<'r> {
         if self.open.contains(&uri) {
             return Err(error(node, format!("'{uri}' refers to itself")));
         }
-        let doc = self
-            .resolver
-            .resolve(&uri)
-            .map_err(|e| error(node, format!("'{uri}': {e}")))?
-            .ok_or_else(|| error(node, format!("'{uri}' was not found")))?;
+        let doc = if cx.compact {
+            let text = self
+                .resolver
+                .resolve_compact(&uri)
+                .map_err(|e| error(node, format!("'{uri}': {e}")))?
+                .ok_or_else(|| error(node, format!("'{uri}' was not found")))?;
+            super::compact::to_xml(&text, Some(&uri))?
+        } else {
+            self.resolver
+                .resolve(&uri)
+                .map_err(|e| error(node, format!("'{uri}': {e}")))?
+                .ok_or_else(|| error(node, format!("'{uri}' was not found")))?
+        };
         self.open.push(uri.clone());
         Ok((uri, doc))
     }
@@ -752,6 +765,7 @@ impl<'r> Reader<'r> {
                 ns: cx.ns.clone(),
                 library: String::new(),
                 base: Some(uri.clone()),
+                compact: cx.compact,
             };
             let icx = self.own(&top, &icx, true)?;
             check_attributes(&top, &[])?;

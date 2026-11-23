@@ -300,7 +300,7 @@ effective boolean value. The query engine implements it; a caller without
 an implementation passes none, and a schema that needs full XPath then
 fails with an error that says so.
 
-## RELAX NG (SA-11, first part)
+## RELAX NG (SA-11)
 
 RELAX NG is the schema language TEI publishes its main schemas in
 (`tei_all.rng`). A RELAX NG schema is a grammar: patterns say which
@@ -358,9 +358,28 @@ element or attribute and what was expected, for example:
 /book: element 'book' lacks required attributes: year
 ```
 
+### Compact syntax
+
+`rng::load_compact` reads a schema in compact syntax (`.rnc`, the form
+`element foo { attribute bar { text }, empty }`). It is translated into
+the XML syntax, as Annex C of the specification defines, and read by the
+same reader, so both forms behave the same. The translation handles
+`namespace`, `default namespace` and `datatypes` declarations (`xml` and
+`xsd` are predeclared), `\x{…}` escapes, literals in all four quote
+styles joined with `~`, escaped identifiers (`\element`), `include` with
+overrides and `external` (with `inherit`), and annotations, which are
+checked (no repeated or `xmlns` attributes, no RELAX NG names, no elements
+on a value or after the schema's top pattern) and dropped. A syntax error
+gives the line and column. The documents a compact schema includes are
+compact too; the resolver gives their text through
+`Resolver::resolve_compact`.
+
+### Measures
+
 All 385 schema cases and 580 documents of James Clark's test suite give
-the expected verdict (`docs/testing/rngtests.md`). TEI P5's `tei_all.rng`
-(4.12.0) loads in about 0.25 seconds and validates
+the expected verdict, and all 87 cases of its compact syntax suite are
+read exactly as their XML form (`docs/testing/rngtests.md`). TEI P5's
+`tei_all.rng` (4.12.0) loads in about 0.25 seconds and validates
 `testdata/fixtures/Sermo_de_die_iudicii.xml` in about 6 ms the first time
-and under 1 ms after (release build). The compact syntax (`.rnc`) and a
-TEI check in CI come next.
+and under 1 ms after (release build); `tei_all.rnc` gives the same
+results (`docs/testing/tei.md`).

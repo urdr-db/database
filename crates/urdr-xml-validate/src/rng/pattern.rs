@@ -721,6 +721,68 @@ impl Patterns {
 
     // ---- for messages ----
 
+    /// A canonical text form of pattern `p`, with element contents shown
+    /// to `depth` levels; choices list their members in sorted order.
+    pub(super) fn describe_pattern(&self, p: Id, depth: usize) -> String {
+        match self.get(p) {
+            Pat::NotAllowed => "notAllowed".into(),
+            Pat::Empty => "empty".into(),
+            Pat::Text => "text".into(),
+            Pat::Choice(..) => {
+                let mut members = Vec::new();
+                self.choice_members(p, &mut members);
+                let mut parts: Vec<String> = members
+                    .iter()
+                    .map(|m| self.describe_pattern(*m, depth))
+                    .collect();
+                parts.sort();
+                parts.dedup();
+                format!("choice({})", parts.join(", "))
+            }
+            Pat::Interleave(a, b) => format!(
+                "interleave({}, {})",
+                self.describe_pattern(a, depth),
+                self.describe_pattern(b, depth)
+            ),
+            Pat::Group(a, b) => format!(
+                "group({}, {})",
+                self.describe_pattern(a, depth),
+                self.describe_pattern(b, depth)
+            ),
+            Pat::OneOrMore(a) => format!("oneOrMore({})", self.describe_pattern(a, depth)),
+            Pat::List(a) => format!("list({})", self.describe_pattern(a, depth)),
+            Pat::Data(d) => format!("data({:?})", self.datatypes[d as usize]),
+            Pat::DataExcept(d, e) => format!(
+                "data({:?} except {})",
+                self.datatypes[d as usize],
+                self.describe_pattern(e, depth)
+            ),
+            Pat::Value(v) => format!("value({:?})", self.values[v as usize]),
+            Pat::Attribute(nc, v) => format!(
+                "attribute({:?}, {})",
+                self.name_classes[nc as usize],
+                self.describe_pattern(v, depth)
+            ),
+            Pat::Element(e) => {
+                let el = &self.elements[e as usize];
+                let nc = &self.name_classes[el.name as usize];
+                if depth == 0 {
+                    format!("element({nc:?})")
+                } else {
+                    format!(
+                        "element({nc:?}, {})",
+                        self.describe_pattern(el.content, depth - 1)
+                    )
+                }
+            }
+            Pat::After(a, b) => format!(
+                "after({}, {})",
+                self.describe_pattern(a, depth),
+                self.describe_pattern(b, depth)
+            ),
+        }
+    }
+
     /// The element names allowed next by pattern `p`, for messages;
     /// names in namespace `ns` are written by their local name.
     pub(super) fn expected_elements(&self, p: Id, ns: &str) -> Vec<String> {
