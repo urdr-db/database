@@ -26,6 +26,33 @@ pub trait SchemaType: Send + Sync + fmt::Debug {
 
     /// Whether it is a simple type (atomic, list or union).
     fn is_simple(&self) -> bool;
+
+    /// The variety of its content type. The default is
+    /// [`ContentVariety::Simple`] for a simple type and
+    /// [`ContentVariety::Mixed`], the content of `xs:anyType`, otherwise.
+    fn content_variety(&self) -> ContentVariety {
+        if self.is_simple() {
+            ContentVariety::Simple
+        } else {
+            ContentVariety::Mixed
+        }
+    }
+}
+
+/// What the content of an element of a type may be (XSD 1.1, section
+/// 3.4.1): `fn:deep-equal` compares two elements only when their types
+/// have the same variety.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentVariety {
+    /// No children.
+    Empty,
+    /// Text of a simple type: a simple type, or a complex type with
+    /// simple content.
+    Simple,
+    /// Child elements only.
+    ElementOnly,
+    /// Child elements and text, as for `xs:anyType` and `xs:untyped`.
+    Mixed,
 }
 
 /// The type annotation of a node.
@@ -68,6 +95,16 @@ impl TypeAnnotation {
             }
             TypeAnnotation::Atomic(t) => Some(TypeAnnotation::Atomic(t.base())),
             TypeAnnotation::Schema(t) => Some(t.base()),
+        }
+    }
+
+    /// The variety of the type's content: simple for a simple type, mixed
+    /// for `xs:anyType` and `xs:untyped`.
+    pub fn content_variety(&self) -> ContentVariety {
+        match self {
+            TypeAnnotation::AnyType | TypeAnnotation::Untyped => ContentVariety::Mixed,
+            TypeAnnotation::AnySimpleType | TypeAnnotation::Atomic(_) => ContentVariety::Simple,
+            TypeAnnotation::Schema(t) => t.content_variety(),
         }
     }
 
