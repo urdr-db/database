@@ -151,6 +151,48 @@ lists those calls for the host. How names map to stored documents is in
 [`../guide/collections.md`](../guide/collections.md) (decision
 `collection-uris`).
 
+#### Sources and paths bound to variables
+
+Before the rewrite, `use_path_index` puts sources bound to variables back
+into the paths that use them (`inline_document_sources`), because the
+rewrite only sees a path whose start is written out. Without this,
+
+```xquery
+let $c := collection("NajdiSlovo/Haller")
+return ft:search($c//lemma | $c//example, '"voda"')
+```
+
+starts its paths at `$c`: the engine reads every document of the
+collection and the search walks them all, where the same query written
+with `collection(...)//lemma` reads only the documents with hits. Think of
+a note saying "the dictionary shelf": the planner now reads the note and
+goes to the shelf's index, instead of carrying the whole shelf around.
+The calls are deterministic, so the result does not change. Seen through:
+
+- `let $c := collection(...)` or `doc(...)`, also through further
+  variables (`let $d := $c`); the `let` clause goes away;
+- `declare variable $c := collection(...);`;
+- a parameter of a declared function, at a call that passes the source:
+  the call goes to a copy of the function with the source in its body
+  (literal arguments of the same call go in too, so that
+  `ft:search($c//x, $q)` has its query); at most 64 copies per query;
+- `for $d in collection(...) return $d//entry`, a path from the variable
+  and nothing else, which gives the same nodes as `collection(...)//entry`;
+- `let $u := $c//lemma | $c//example`, a path or union of paths from a
+  source, when `$u` is used once and not where it could run more often
+  than the `let` (after a `for`, in a predicate or a function body);
+- `let $q := 'voda'`, a literal or an external variable, so that search
+  queries and value lookups see their operand.
+
+A binding stays when its declared type might reject the value
+(`as element()*`; `item()*`, `node()*` and `document-node()*` are fine),
+when a `group by` regroups it, or when it is used in a library module,
+whose relative URIs resolve differently. A `for` loop whose body does more
+than one path, such as `for $d in collection(...) return ft:search($d//x,
+...)`, stays too: each document searched alone scores on its own. Write
+the path from the collection instead. Updates are not special: a query
+that changes stored nodes in place still reads its documents whole.
+
 To know which documents a collection holds, the engine lists them in the
 catalog. Each database keeps those lists from query to query, so a lookup
 in a collection of thousands of documents does not list them all each

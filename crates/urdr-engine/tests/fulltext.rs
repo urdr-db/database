@@ -182,6 +182,43 @@ fn indexed_searches_read_only_the_documents_with_hits() {
     );
 }
 
+/// Written through variables (the collection, the paths, the query, a
+/// function parameter), a search still uses the index and reads only the
+/// documents with hits, with the hits of the query written out.
+#[test]
+fn searches_through_variables_use_the_index() {
+    let (_dir, engine) = setup(QueryLimits {
+        memory: Some(10_000),
+        ..QueryLimits::default()
+    });
+    let a = engine.session("admin");
+    let want = run(&a, &hits(UNITS, "pes")).unwrap();
+    assert_eq!(want.len(), 2);
+    for nodes in [
+        "let $c := collection('db/dict') return {}",
+        "let $c := collection('db/dict') let $d := $c return {}",
+        "declare variable $c := collection('db/dict'); {}",
+        "let $c as document-node()* := collection('db/dict') return {}",
+    ] {
+        let q = nodes.replace("{}", &hits("$c//lemma | $c//example", "pes"));
+        assert_eq!(run(&a, &q).unwrap(), want, "{q}");
+        assert!(explain(&a, &q).contains("FullTextScan"), "{q}");
+    }
+    for q in [
+        format!(
+            "let $units := {UNITS} let $q := 'pes' \
+             return ft:search($units, $q) ! (string(.) || ' ' || ft:score(.))"
+        ),
+        "declare function local:find($c, $q) { \
+           ft:search($c//lemma | $c//example, $q) ! (string(.) || ' ' || ft:score(.)) }; \
+         local:find(collection('db/dict'), 'pes')"
+            .to_owned(),
+    ] {
+        assert_eq!(run(&a, &q).unwrap(), want, "{q}");
+        assert!(explain(&a, &q).contains("FullTextScan"), "{q}");
+    }
+}
+
 #[test]
 fn part_of_the_units_one_document_and_variables() {
     let (_dir, engine) = setup(QueryLimits {
