@@ -48,11 +48,14 @@ precision highp float;
 uniform sampler2D uLight;
 uniform vec2 uSize;
 uniform float uGain;
+uniform float uContrast;
 uniform vec3 uBg, uShadow, uGlow, uJade, uVein;
 out vec4 o;
 void main() {
   vec3 l = texture(uLight, gl_FragCoord.xy / uSize).rgb * uGain;
-  float g = 1.0 - exp(-l.x);
+  // Contrast keeps the brightest light and lets the rest fall away towards
+  // the ground, so the whirl's thin places and edges read darker.
+  float g = pow(1.0 - exp(-l.x), uContrast);
   float e = 1.0 - exp(-l.y);
   float v = 1.0 - exp(-l.z);
   vec3 col = uBg + mix(uShadow, uGlow, g) * g;
@@ -75,11 +78,11 @@ export interface Palette {
 
 /** The viridian of the design references (docs/studio/design.md). */
 export const PALETTE: Palette = {
-  bg: [0.008, 0.035, 0.032],
-  shadow: [0.02, 0.16, 0.16],
-  glow: [0.05, 0.5, 0.38],
-  jade: [0.12, 0.62, 0.48],
-  vein: [0.075, 0.52, 0.25],
+  bg: [0.008, 0.035, 0.031],
+  shadow: [0.02, 0.161, 0.161],
+  glow: [0.071, 0.329, 0.259],
+  jade: [0.122, 0.62, 0.478],
+  vein: [0.063, 0.494, 0.365],
 };
 
 export interface Look {
@@ -87,6 +90,9 @@ export interface Look {
   sprite: number;
   /** Light per particle; raise it for fewer particles so the total holds. */
   light: number;
+  /** 1 leaves the light as it adds up; above 1 darkens thin places and
+   * edges while the brightest light stays. */
+  contrast?: number;
   palette: Palette;
 }
 
@@ -215,6 +221,7 @@ export class Painter {
     gl.uniform1i(u("uLight"), 0);
     gl.uniform2f(u("uSize"), this.width, this.height);
     gl.uniform1f(u("uGain"), 1 / scale);
+    gl.uniform1f(u("uContrast"), look.contrast ?? 1);
     gl.uniform3f(u("uBg"), ...p.bg);
     gl.uniform3f(u("uShadow"), ...p.shadow);
     gl.uniform3f(u("uGlow"), ...p.glow);

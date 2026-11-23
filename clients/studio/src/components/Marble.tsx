@@ -25,14 +25,17 @@ const RESOLUTION = 1;
 const STIRRED = 0.1;
 /** Light per particle at 4,000 particles; fewer particles each give more,
  * so the picture keeps its brightness as the count changes. */
-const LIGHT = 2.55;
+const LIGHT = 3;
 /** Sprite diameter, in picture units. */
-const SPRITE = 20;
+const SPRITE = 60;
+/** Above 1 darkens the thin places and edges of the whirl (`Look.contrast`). */
+const CONTRAST = 1;
 /** Particles for the still frame drawn with reduced motion. */
 const STILL_COUNT = 4000;
 
 const look = (count: number): Look => ({
   sprite: SPRITE,
+  contrast: CONTRAST,
   light: (LIGHT * 4000) / Math.max(1, count),
   palette: PALETTE,
 });
