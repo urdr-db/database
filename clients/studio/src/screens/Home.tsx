@@ -108,7 +108,7 @@ export function Home({ client, user, address, roles, canCreateDatabase, onQuery,
         </div>
         <span className="actions">
           <button type="button" className="btn primary" onClick={onNewQuery}>
-            <Icon name="plus" size={14} />
+            <Icon name="query" badge="plus" size={14} />
             New query
           </button>
           <button type="button" className="btn" onClick={() => onBrowse()}>

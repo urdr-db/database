@@ -1206,7 +1206,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                   }
                 >
                   <span className="flare left" />
-                  <Icon name={t.file ? iconFor(fileKind(t.file.path)) : t.stylesheet ? "transform" : t.document ? "xml" : "file"} size={14} />
+                  <Icon name={t.file ? iconFor(fileKind(t.file.path)) : t.stylesheet ? "transform" : t.document ? "xml" : "query"} size={14} />
                   {renaming === t.id ? (
                     <input
                       className="title rename"
@@ -1247,10 +1247,10 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               ))}
             </div>
             <button type="button" className="btn ghost add icon" aria-label="New query tab" title="New query" onClick={() => addTab()}>
-              <Icon name="plus" size={14} />
+              <Icon name="query" badge="plus" size={14} />
             </button>
             <button type="button" className="btn ghost add icon" aria-label="New stylesheet tab" title="New XSLT stylesheet" onClick={() => addStylesheet()}>
-              <Icon name="transform" size={14} />
+              <Icon name="transform" badge="plus" size={14} />
             </button>
           </div>
           {editsXml(active) ? (
@@ -1736,7 +1736,7 @@ function DocumentBar({
         )}
         {file && onSaveToDatabase && (
           <button type="button" className="btn" title="Save this file to a document in the database" disabled={!!tab.loading} onClick={onSaveToDatabase}>
-            <Icon name="db" size={14} />
+            <Icon name="db" badge="down" size={14} />
             Save to database
           </button>
         )}

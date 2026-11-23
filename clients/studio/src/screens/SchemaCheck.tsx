@@ -214,7 +214,7 @@ export function SchemaCheck({
             {shown.map((r) => (
               <li key={r.ref.path} className={`check-result ${r.status}`}>
                 <div className="check-result-head">
-                  <Icon name={r.status === "valid" ? "check" : "alert"} size={14} />
+                  {r.status === "valid" ? <Icon name="xml" badge="check" size={14} /> : <Icon name="alert" size={14} />}
                   <span className="mono path" title={r.ref.path}>
                     {target.document ? basename(r.ref.path) : r.ref.path}
                   </span>

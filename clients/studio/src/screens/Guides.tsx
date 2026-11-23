@@ -118,7 +118,7 @@ export function Guides({ goto, onQuery }: GuidesProps) {
               title="Open in a new query"
               onClick={() => onQuery(example.text, example.context)}
             >
-              <Icon name="openquery" size={14} />
+              <Icon name="query" badge="out" size={14} />
             </button>
           )}
         </div>

@@ -360,7 +360,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       <aside className="panel explorer" aria-label="Databases" style={{ flexBasis: explorerWidth }}>
         <PanelHead label="Databases">
           <HeadButton label="Refresh databases" icon="refresh" title="Refresh" onClick={() => void loadDatabases()} />
-          {perms.canCreateDatabase() && <HeadButton label="New database" icon="plus" onClick={() => setModal({ kind: "new-database" })} />}
+          {perms.canCreateDatabase() && <HeadButton label="New database" icon="db" badge="plus" onClick={() => setModal({ kind: "new-database" })} />}
         </PanelHead>
         {treeError && <div className="empty error">{treeError}</div>}
         {databases && databases.length === 0 && <div className="empty">No databases you may read.</div>}
@@ -418,7 +418,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                   </button>
                   {(at.path ? perms.canWrite(at.database, at.path) : perms.canManage(at.database)) && (
                     <button type="button" className="btn" onClick={() => setModal({ kind: "new-collection", place: at })}>
-                      <Icon name="plus" size={14} />
+                      <Icon name="folder" badge="plus" size={14} />
                       New collection
                     </button>
                   )}
@@ -507,7 +507,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                         >
                           <td>
                             <button type="button" className="cell-name">
-                              <Icon name="file" size={15} />
+                              <Icon name="xml" size={15} />
                               <span>{r.name}</span>
                             </button>
                           </td>
@@ -687,7 +687,7 @@ function Preview({
   return (
     <section className="panel preview" aria-label="Preview" style={{ flex: `0 1 ${width}px` }}>
       <div className="preview-head">
-        <Icon name="file" size={16} />
+        <Icon name="xml" size={16} />
         <span className="title">{entry.name}</span>
         <span className="tools">
           {entry.kind === "xml" && (

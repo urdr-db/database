@@ -123,13 +123,13 @@ export function App() {
   const commands = useMemo((): Command[] => {
     const go = (label: string, to: typeof page, icon: Command["icon"], words?: string): Command => ({ label, words, icon, run: () => setPage(to) });
     return [
-      { label: "New query", words: "tab xquery", icon: "plus", run: () => openQuery("", null) },
-      { label: "New stylesheet", words: "xslt transform tab", icon: "transform", run: () => newStylesheet() },
+      { label: "New query", words: "tab xquery", icon: "query", badge: "plus", run: () => openQuery("", null) },
+      { label: "New stylesheet", words: "xslt transform tab", icon: "transform", badge: "plus", run: () => newStylesheet() },
       go("Go to Home", "home", "home"),
       go("Go to Query", "query", "query", "workbench editor"),
-      go("Go to Projects", "projects", "archive", "files folders own"),
-      { label: "New project", words: "files folders", icon: "archive", run: () => showProjects(true) },
-      go("Go to Browse", "browse", "browse", "databases collections documents"),
+      go("Go to Projects", "projects", "project", "files folders own"),
+      { label: "New project", words: "files folders", icon: "project", badge: "plus", run: () => showProjects(true) },
+      go("Go to Browse", "browse", "db", "databases collections documents"),
       go("Go to Admin", "admin", "settings", "users roles backups indexes account password"),
       go("Go to Logs", "logs", "logs", "requests history"),
       go("Go to Guides", "guides", "book", "help documentation user guide"),
@@ -219,10 +219,10 @@ export function App() {
             <Icon name="query" size={18} />
           </button>
           <button type="button" className="item" aria-label="Projects" title="Projects" aria-current={page === "projects" ? "page" : undefined} onClick={() => setPage("projects")}>
-            <Icon name="archive" size={18} />
+            <Icon name="project" size={18} />
           </button>
           <button type="button" className="item" aria-label="Browse" title="Browse" aria-current={page === "browse" ? "page" : undefined} onClick={() => setPage("browse")}>
-            <Icon name="browse" size={18} />
+            <Icon name="db" size={18} />
           </button>
           <button type="button" className="item" aria-label="Admin" title="Admin" aria-current={page === "admin" ? "page" : undefined} onClick={() => setPage("admin")}>
             <Icon name="settings" size={18} />

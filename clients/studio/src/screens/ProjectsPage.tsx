@@ -65,7 +65,7 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
         </div>
         <span className="actions">
           <button type="button" className="btn primary" onClick={() => setModal({ kind: "new" })}>
-            <Icon name="plus" size={14} />
+            <Icon name="project" badge="plus" size={14} />
             New project
           </button>
         </span>

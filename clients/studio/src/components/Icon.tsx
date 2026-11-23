@@ -1,8 +1,10 @@
-// Stroke icons on a 20×20 grid, drawn for Studio (docs/studio/design.md).
+// Stroke icons on a 20×20 grid, drawn for Studio (docs/studio/design.md,
+// "Icons"). An icon shows a thing; a badge in its bottom-right corner says
+// what happens to it, such as `db` with `plus` for New database.
+import { useId } from "react";
+
 const PATHS = {
   query: "M4 6l4 4-4 4M10 15h6",
-  browse:
-    "M3 6.5A1.5 1.5 0 0 1 4.5 5H8l1.5 2h6A1.5 1.5 0 0 1 17 8.5v6A1.5 1.5 0 0 1 15.5 16h-11A1.5 1.5 0 0 1 3 14.5z",
   users:
     "M11 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM2.5 16c.6-2.8 2.8-4.5 5.5-4.5s4.9 1.7 5.5 4.5M13.5 4.3a3 3 0 0 1 0 5.4M15.5 11.8c1.2.7 2 2 2.3 3.7",
   backup: "M4 4h12a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM4 8v7a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V8M8 11h4",
@@ -51,7 +53,8 @@ const PATHS = {
   star: "M10 3l2.1 4.3 4.7.7-3.4 3.3.8 4.7L10 13.8 5.8 16l.8-4.7L3.2 8l4.7-.7z",
   flag: "M5 17V3.5M5 4h9l-2 3.5 2 3.5H5",
   archive: "M3.5 4h13v3.5h-13zM4.5 7.5v8a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-8M8 10.5h4",
-  openquery: "M3.5 6.5l3 3-3 3M8.5 13h3M12 3.5h4.5V8M16.5 3.5 11 9",
+  // A Studio project: its files and folders, kept in the browser.
+  project: "M3.5 7.5h13v8.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1zM7.5 7.5V5.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2M3.5 11.5h13",
   search: "M14 9a5 5 0 1 1-10 0 5 5 0 0 1 10 0zM13 13l4 4",
   edit: "M12.5 4.5l3 3L7 16H4v-3zM11 6l3 3",
   xml: "M5 3h6l4 4v10H5zM11 3v4h4M8.5 10.5 7 12l1.5 1.5M11.5 10.5 13 12l-1.5 1.5",
@@ -60,9 +63,34 @@ const PATHS = {
   alert: "M10 3.5 17 16H3zM10 8.5v3.5M10 14.2v.1",
 } as const;
 
-export type IconName = keyof typeof PATHS | "play";
+/** Where an icon drawn with a badge differs: the part the badge would
+ * cover is left out rather than cut to a stub. */
+const UNDER_BADGE: Partial<Record<keyof typeof PATHS, string>> = {
+  query: "M4 6l4 4-4 4",
+};
 
-export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
+/** What happens to the thing: made (`plus`), saved into it (`down`), linked
+ * to it (`link`), opened elsewhere (`out`), checked (`check`). */
+const BADGES = {
+  plus: "M15.5 12.6v5.8M12.6 15.5h5.8",
+  down: "M15.5 12.5v5.5M13.2 15.8l2.3 2.3 2.3-2.3",
+  link: "M14.3 16.7l2.4-2.4M13.6 15.2l-.9.9a1.5 1.5 0 0 0 2.2 2.2l.9-.9M17.4 15.8l.9-.9a1.5 1.5 0 0 0-2.2-2.2l-.9.9",
+  out: "M13.5 17.5l4-4M14.8 13.5h2.7v2.7",
+  check: "M13 15.6l1.8 1.8 3.4-3.6",
+} as const;
+
+export type IconName = keyof typeof PATHS | "play";
+export type Badge = keyof typeof BADGES;
+
+/**
+ * A stroke icon; with `badge`, the badge is drawn in a cut-out of the
+ * icon's bottom-right corner, so it reads at 14 px without an outline.
+ */
+export function Icon({ name, badge, size = 16 }: { name: IconName; badge?: Badge; size?: number }) {
+  // An id fit for url(#…): useId may hold characters that need escaping.
+  const mask = `icon-${useId().replace(/[^\w-]/g, "")}`;
+  const body =
+    name === "play" ? <path d="M6 4.5v11l9-5.5z" fill="currentColor" /> : <path d={(badge && UNDER_BADGE[name]) || PATHS[name]} />;
   return (
     <svg
       width={size}
@@ -76,7 +104,18 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
       aria-hidden="true"
       style={{ flex: "none" }}
     >
-      {name === "play" ? <path d="M6 4.5v11l9-5.5z" fill="currentColor" /> : <path d={PATHS[name]} />}
+      {badge ? (
+        <>
+          <mask id={mask}>
+            <rect width="20" height="20" fill="#fff" />
+            <circle cx="15.5" cy="15.5" r="5.2" fill="#000" />
+          </mask>
+          <g mask={`url(#${mask})`}>{body}</g>
+          <path d={BADGES[badge]} />
+        </>
+      ) : (
+        body
+      )}
     </svg>
   );
 }
