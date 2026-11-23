@@ -21,7 +21,7 @@
 /** The picture's size, in its own units. */
 export const W = 800;
 export const H = 900;
-/** The most particles the simulation holds. */
+/** The most particles Studio's simulation holds (the governor's ceiling). */
 export const MAX_PARTICLES = 8000;
 /** Floats per particle in a frame: x, y, brightness, energy. */
 export const STRIDE = 4;
@@ -94,18 +94,18 @@ export class Sim {
   live: number;
   time: number;
 
-  readonly x = new Float32Array(MAX_PARTICLES);
-  readonly y = new Float32Array(MAX_PARTICLES);
-  readonly vx = new Float32Array(MAX_PARTICLES);
-  readonly vy = new Float32Array(MAX_PARTICLES);
+  readonly x: Float32Array;
+  readonly y: Float32Array;
+  readonly vx: Float32Array;
+  readonly vy: Float32Array;
   /** Each particle's own brightness, twinkle rate and phase. */
-  readonly base = new Float32Array(MAX_PARTICLES);
-  readonly rate = new Float32Array(MAX_PARTICLES);
-  readonly phase = new Float32Array(MAX_PARTICLES);
+  readonly base: Float32Array;
+  readonly rate: Float32Array;
+  readonly phase: Float32Array;
   /** Light added by presses; it fades by `glowTime`. */
-  readonly energy = new Float32Array(MAX_PARTICLES);
+  readonly energy: Float32Array;
   /** 0 to 1: particles fade in when added and out when dropped. */
-  readonly fade = new Float32Array(MAX_PARTICLES);
+  readonly fade: Float32Array;
 
   private swirlWaves: Wave[] = [];
   private gatherWaves: Wave[] = [];
@@ -114,15 +114,32 @@ export class Sim {
   private rows = 0;
   private start = new Int32Array(1);
   private fill = new Int32Array(1);
-  private order = new Int32Array(MAX_PARTICLES);
-  private cellOf = new Int32Array(MAX_PARTICLES);
-  private ax = new Float32Array(MAX_PARTICLES);
-  private ay = new Float32Array(MAX_PARTICLES);
+  private order: Int32Array;
+  private cellOf: Int32Array;
+  private ax: Float32Array;
+  private ay: Float32Array;
+  /** The most particles this simulation holds. */
+  readonly capacity: number;
 
-  constructor(count: number, params: Params = DEFAULTS, seed = 1) {
+  constructor(count: number, params: Params = DEFAULTS, seed = 1, capacity = MAX_PARTICLES) {
     this.params = { ...params };
+    this.capacity = capacity;
+    const floats = () => new Float32Array(capacity);
+    this.x = floats();
+    this.y = floats();
+    this.vx = floats();
+    this.vy = floats();
+    this.base = floats();
+    this.rate = floats();
+    this.phase = floats();
+    this.energy = floats();
+    this.fade = floats();
+    this.ax = floats();
+    this.ay = floats();
+    this.order = new Int32Array(capacity);
+    this.cellOf = new Int32Array(capacity);
     const rnd = random(seed);
-    for (let i = 0; i < MAX_PARTICLES; i++) {
+    for (let i = 0; i < capacity; i++) {
       this.x[i] = rnd() * W;
       this.y[i] = rnd() * H;
       this.base[i] = 0.35 + 0.65 * rnd() ** 2;
@@ -138,7 +155,7 @@ export class Sim {
     this.swirlWaves = waves(3);
     this.gatherWaves = waves(2);
     this.time = rnd() * 1000;
-    this.target = Math.min(MAX_PARTICLES, Math.max(0, Math.round(count)));
+    this.target = Math.min(capacity, Math.max(0, Math.round(count)));
     this.live = this.target;
     this.fade.fill(1, 0, this.target);
     this.grid();
@@ -146,7 +163,7 @@ export class Sim {
 
   /** Show `count` particles: added ones fade in, dropped ones fade out. */
   setTarget(count: number) {
-    count = Math.min(MAX_PARTICLES, Math.max(0, Math.round(count)));
+    count = Math.min(this.capacity, Math.max(0, Math.round(count)));
     for (let i = this.live; i < count; i++) {
       this.fade[i] = 0;
       this.vx[i] = 0;

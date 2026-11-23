@@ -8,7 +8,7 @@
 import { Sim, type Params } from "./sim";
 
 export type Request =
-  | { type: "init"; count: number; seed: number; params?: Partial<Params> }
+  | { type: "init"; count: number; seed: number; params?: Partial<Params>; capacity?: number }
   | { type: "step"; dt: number; buffer: Float32Array }
   | { type: "kick"; x: number; y: number }
   | { type: "stir"; x: number; y: number; mx: number; my: number }
@@ -34,7 +34,7 @@ let sim: Sim | null = null;
 scope.onmessage = ({ data }) => {
   switch (data.type) {
     case "init":
-      sim = new Sim(data.count, undefined, data.seed);
+      sim = new Sim(data.count, undefined, data.seed, data.capacity);
       if (data.params) sim.setParams(data.params);
       return;
     case "step": {
