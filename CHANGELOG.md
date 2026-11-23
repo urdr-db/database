@@ -160,6 +160,9 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
   with no clock (WebAssembly in a browser) when the host gives no time.
 - `urdr-xslt`: add `TransformOptions::current_datetime`, so a host can supply the
   current date and time to a stylesheet.
+- `urdr-xq-analyze`: in XQuery 1.0, importing a library module whose public signatures use `schema-element()` or `schema-attribute()` needs those declarations in scope (`XQST0036`), as it already did for types (SA-06).
+- `urdr-xq-analyze`: a one-argument function declared with the name of a simple type of the in-scope schemas clashes with its constructor function (`XQST0034`) (SA-06).
+- `urdr-studio`: an installable offline app, built to `dist-app` by `npm run build`: it opens projects and the editors without a server or network, with the login and the projects together on its start screen; running, schema checks and database suggestions wait for a login (ST-13 part 4).
 
 
 ## 0.2.1
