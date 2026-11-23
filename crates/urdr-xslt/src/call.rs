@@ -16,6 +16,7 @@ use crate::cache::{Compiled, StylesheetCache};
 use crate::compile::{CompileOptions, ModuleLoader, read_stylesheet};
 use crate::error::XsltError;
 use crate::generate::{Entry, QName};
+use crate::package::PackageLoader;
 use crate::space::{SpaceRules, parse_source};
 use crate::transform::{Prepared, TransformOptions, run};
 
@@ -36,6 +37,14 @@ pub trait TransformHost: ModuleLoader {
     /// Where compiled stylesheets are kept between calls; `None`, the
     /// default, compiles the stylesheet on every call.
     fn stylesheets(&self) -> Option<&StylesheetCache> {
+        None
+    }
+
+    /// Finds the packages that `xsl:use-package` names in the stylesheet
+    /// whose base URI is `base`; `None`, the default, finds none
+    /// (`XTSE3000`).
+    fn packages(&self, base: &str) -> Option<Box<dyn PackageLoader + '_>> {
+        let _ = base;
         None
     }
 }
@@ -159,10 +168,11 @@ pub fn call_transform(
     };
 
     let static_params = qname_map(get("static-params"), "static-params")?;
+    let packages = host.packages(&base);
     let compile_options = CompileOptions {
         static_params: static_params.clone(),
         loader: Some(host),
-        packages: None,
+        packages: packages.as_deref(),
     };
     let compiled = match host.stylesheets() {
         Some(cache) => cache.compile(&bytes, &base, &compile_options),
