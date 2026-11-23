@@ -61,6 +61,10 @@ export interface Params {
    * long their light takes to swell in (s), so they arrive gently. */
   autoLight: number;
   swell: number;
+  /** A steady drift under the current (units per second), and its heading
+   * in degrees: 0 is to the right, 90 straight up. */
+  drift: number;
+  driftAngle: number;
 }
 
 export const DEFAULTS: Params = {
@@ -83,6 +87,8 @@ export const DEFAULTS: Params = {
   flowWidth: 70,
   autoLight: 0.45,
   swell: 1.6,
+  drift: 0,
+  driftAngle: 25,
 };
 
 /** One travelling wave of a current. */
@@ -256,8 +262,9 @@ export class Sim {
       gu -= c * w.kx;
       gv -= c * w.ky;
     }
-    out.u = u + gu * p.gather;
-    out.v = v + gv * p.gather;
+    const a = (p.driftAngle * Math.PI) / 180;
+    out.u = u + gu * p.gather + Math.cos(a) * p.drift;
+    out.v = v + gv * p.gather - Math.sin(a) * p.drift;
   }
 
   /** A random wait around `every` seconds (from half to one and a half). */

@@ -50,8 +50,12 @@ export class Governor {
   private fastSince: number | null = null;
   private quietUntil: number;
 
-  constructor(count: number, now: number) {
-    this.count = Math.max(MIN, Math.min(MAX, Math.round(count)));
+  /** The most particles this governor will grow to. */
+  readonly max: number;
+
+  constructor(count: number, now: number, max = MAX) {
+    this.max = Math.max(MIN, max);
+    this.count = Math.max(MIN, Math.min(this.max, Math.round(count)));
     this.quietUntil = now + SETTLE;
   }
 
@@ -83,8 +87,8 @@ export class Governor {
         return "stop";
       }
     }
-    if (this.fastSince !== null && this.count < MAX && now - this.fastSince >= FAST_FOR) {
-      this.count = Math.min(MAX, Math.round(this.count * 1.25));
+    if (this.fastSince !== null && this.count < this.max && now - this.fastSince >= FAST_FOR) {
+      this.count = Math.min(this.max, Math.round(this.count * 1.25));
       return this.changed(now, "more");
     }
     return "same";
