@@ -877,8 +877,9 @@ properties, so atomizing them gives typed values. Errors:
 
 - `XQTY0030`: `e` is not exactly one document or element node.
 - `XQDY0061`: a document without exactly one element child, or with text.
-- `XQDY0084`: strict mode and no declaration of the element (and no
-  `xsi:type`).
+- `XQDY0084`: strict mode and no top-level declaration of the element.
+  An `xsi:type` on it does not help: XQuery 3.1 §3.21.1 needs the
+  declaration.
 - `XQDY0027`: the copy is not valid; the message names the first broken
   rule.
 - `XQST0104` (static): `validate type T` with a type that is not in scope.

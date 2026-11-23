@@ -52,9 +52,6 @@ pub(crate) fn validate(
         ),
         ValidateMode::Strict => match declaring {
             Some(s) => (Arc::clone(s), ValidationMode::Strict),
-            None if has_xsi_type(&element) && !schemas.0.is_empty() => {
-                (Arc::clone(&schemas.0[0]), ValidationMode::Strict)
-            }
             None => {
                 return Err(DynamicError::w3c(
                     "XQDY0084",
@@ -121,14 +118,5 @@ fn document_element(doc: &NodeHandle, span: Span) -> R<NodeHandle> {
             "a document to validate needs exactly one element child and no text",
             span,
         )
-    })
-}
-
-fn has_xsi_type(element: &NodeHandle) -> bool {
-    element.attributes().any(|a| {
-        a.name().is_some_and(|n| {
-            n.local_name() == "type"
-                && n.namespace() == Some("http://www.w3.org/2001/XMLSchema-instance")
-        })
     })
 }

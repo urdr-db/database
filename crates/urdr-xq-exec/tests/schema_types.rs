@@ -257,6 +257,10 @@ fn validate_expression() {
     );
     assert_eq!(run("validate strict { <x/> }"), "XQDY0084");
     assert_eq!(
+        run("validate strict { <x xsi:type='t:pair'><t:a>1</t:a></x> }"),
+        "XQDY0084"
+    );
+    assert_eq!(
         run("validate lax { <x/> } instance of element(x, xs:anyType)"),
         "true"
     );

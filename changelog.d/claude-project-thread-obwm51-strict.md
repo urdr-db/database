@@ -1,0 +1,1 @@
+- `urdr-xq-exec`: `validate strict` raises `XQDY0084` for an element without a top-level declaration even when the element has `xsi:type`, as XQuery 3.1 §3.21.1 requires (SA-06).
