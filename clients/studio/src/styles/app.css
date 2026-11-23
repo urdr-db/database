@@ -607,11 +607,13 @@ button:disabled {
   box-shadow: var(--focus-glow);
 }
 
+/* The field around it shows focus, so the input itself does not. */
 .search-field input {
   flex: 1;
   min-width: 0;
   border: 0;
   outline: 0;
+  box-shadow: none;
   background: transparent;
   color: var(--text);
   font-size: var(--sm);
@@ -2631,11 +2633,13 @@ body[data-resizing="y"] {
   box-shadow: var(--focus-glow);
 }
 
+/* The field around it shows focus, so the input itself does not. */
 .guides-list .search input {
   flex: 1;
   min-width: 0;
   border: 0;
   outline: 0;
+  box-shadow: none;
   background: transparent;
   color: var(--text);
   font-size: var(--sm);
