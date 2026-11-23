@@ -1,1 +1,0 @@
-- `urdr-xq-exec`: construction mode `preserve` is the default, as the specification says: constructed elements are `xs:anyType` and copies keep their type annotations, typed values and `nilled`, `is-id` and `is-idrefs` properties, with `XQTY0086` for a QName that would lose its namespaces. `declare construction strip` and stylesheets still build untyped trees (SA-06).

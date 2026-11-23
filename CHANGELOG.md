@@ -4,6 +4,172 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.3.0
+
+- `docs`: user guide pages "Error codes", what each `err:` and `urdr:`
+  code means and what to do about it, and "Urdr's own functions", the
+  `ft:`, `validate:` and `urdr:` functions in one place. New
+  `docs/internals/README.md`: a map of the crates by layer, linked to
+  their pages, and the path of one query from the socket to the disk.
+- `docs`: internals pages for the engine (`docs/engine.md`: sessions,
+  one worker thread per database, how a query and an update run, schema
+  downloads) and the server (`docs/server-internals.md`: ALPN routing,
+  channel binding, connection tasks and back-pressure, logs and
+  metrics) and the HTTP API (`docs/http-api-internals.md`: the route
+  table, Basic logins against SCRAM credentials, tokens, transactions
+  without a connection) and XSLT (`docs/xslt.md`: how stylesheets
+  compile into the shared XQuery tree) and Studio
+  (`docs/studio/architecture.md`: the editor, completions, what stays in
+  the browser, the bundled guide), linked from `docs/internals/README.md`.
+- `docs`: configuration reference: the `--allow-schema-host` and
+  `--max-schema-size` flags and the `[schemas]` keys.
+- `docs`: user guide: RELAX NG and Schematron checks in queries
+  (`validate:rng`, `validate:schematron`) and `\describe-schema`, with
+  checked examples; "What works today" no longer says RELAX NG is Rust
+  API only.
+- `urdr-xq-exec`: `group by` finds a row's group through a hash of its keys instead of comparing the row with every group, so grouping many distinct strings or numbers is no longer quadratic. QT3 `Catalog007`, which groups the suite's 31,821 test names, drops from about 57 s to under 2 s.
+- `urdr-xslt`: `fn:transform` takes every option but packages: `initial-function` and
+  `function-params`, `template-params`, `tunnel-params`, `serialization-params` (merged
+  with `xsl:output`), `requested-properties` (`FOXT0001` for a property Urdr does not
+  have) and `post-process`. A failing stylesheet raises its own XSLT error code instead
+  of `FOXT0003`; `source-node` makes the root of its tree the global context item;
+  `stylesheet-text` has no base URI unless `stylesheet-base-uri` gives one;
+  `static-base-uri()` in a stylesheet is the base URI of its module; and
+  `system-property('xsl:supports-namespace-axis')` is `yes`.
+- `urdr-qt3-runner`: QT3 runs with `fn-transform-XSLT` and `fn-transform-XSLT30`; a
+  source with a URI has that URI as its base and document URI, and `fn:doc` of a
+  collection document's URI gives that document (`collection-009`).
+- `urdr-xq-update`: renaming an element raises `XUDY0023` when its new name gives a prefix it inherits from its parent another URI. `urdr-qt3-runner`: an XQUTS state that lists both results and errors accepts either, and `XML` results are compared as documents. XQUTS: all 712 applicable tests pass.
+- `urdr-studio`: when the server validates a document against its DTD
+  (protocol 1.7), Studio leaves the DTD's ID and IDREF checks to it, so
+  a missing IDREF target is listed once (ST-14).
+- `urdr-studio`: document tabs check ids and references as you type, with
+  no schema needed: duplicate or malformed `xml:id` and DTD `ID` values,
+  DTD `IDREF`/`IDREFS` values and TEI pointers (`#id`) naming ids no
+  element has, listed under Problems as References. Attributes that
+  refer to ids suggest the document's ids (ST-11).
+- `urdr-studio`: the login screen's left half is now marbled ink in the references' viridian: green bands with deep blue pools and fine combed hairs, drifting slowly. A click gently turns the curves and a drag pulls and curls them; they drift back on their own. The ink is a reusable component (`Ink`) for the desktop app's splash screen too. It draws on the GPU at most 30 frames a second while idle, gets simpler on slow machines and stops drifting when even that is too slow (presses still move it); it holds still with reduced motion or without WebGL2. It replaces the particles.
+- `urdr-xq-exec`: construction mode `preserve` is the default, as the specification says: constructed elements are `xs:anyType` and copies keep their type annotations, typed values and `nilled`, `is-id` and `is-idrefs` properties, with `XQTY0086` for a QName that would lose its namespaces. `declare construction strip` and stylesheets still build untyped trees (SA-06).
+- `urdr-xml-validate`: `is-id` and `is-idrefs` follow the typed value, so a
+  list of `xs:ID` holding two values is no ID and a union's `xs:IDREF`
+  member counts; `xsd::builtin_schema` gives the schema of no schema
+  documents, with the `xsi:` attributes, which `validate lax` and
+  `validate type` use when no schema is in scope (SA-06).
+- `urdr-xq-plan`: casts to union types return a value of a member type
+  unchanged and keep a QName's own namespace; constructor functions of
+  schema simple types are function items (`t:T#1`, `fn:function-lookup`)
+  with their signatures; unions are subtypes of types that admit all
+  their members, in function types too; `schema-element()` accepts the
+  member types of a pure union; namespace-sensitive unions and lists
+  refuse untyped values (`XPTY0117`) (SA-06).
+- `urdr-xml-validate`: lax assessment and attribute wildcards know the
+  `xml:` attributes without an import, so `xml:id` is an ID in
+  `validate lax` (SA-06).
+- `urdr-xml-validate`: the validated tree leaves out the whitespace between
+  the children of element-only content, as construction from a PSVI does
+  (SA-06).
+- `urdr-xq-functions`: `fn:string-length` and `fn:normalize-space` with an
+  argument atomize it, so element-only content raises `FOTY0012`; the forms
+  without an argument, also as `#0` function items, take `fn:string(.)`
+  (SA-06).
+- `urdr-protocol`: protocol 1.6 stores and fetches binary resources:
+  `StoreDocument.kind` and `ResourceDone.kind`, also in transactions. The
+  Rust client gains `store_binary_if` and `retrieve`, `urdr shell` gains
+  `\store-binary` (and `\get` fetches either kind), and the TypeScript
+  client gains `storeBinary` and `retrieve` (decision `binary-store`).
+- `urdr-studio`: projects keep bookmarks to databases, collections and
+  documents; a stored document can be copied into a project, and an XML
+  or XSLT file saved to a database, linked to it, with a checked save
+  that asks before replacing a changed document (ST-13 part 2).
+- `urdr-studio`: keep a project in a folder on disk (Chrome and Edge): open a folder as a project, or move a browser project into one; files changed on disk are picked up, and Studio asks before writing over them (ST-13).
+- `urdr-studio`: a Projects page lists projects with an icon and colour from
+  curated lists; Query shows one open project at a time, with tabs of its
+  own (ST-13 part 1, decision ST-D23).
+- `urdr-studio`: XQuery and XPath project files are saved to a database
+  byte for byte, as binary resources, with the same linked, checked save
+  as XML files; stored ones can be copied into a project (ST-13,
+  decision `binary-store`).
+- `urdr-studio`: a project can be exported as a zip and imported back,
+  with its folders, icon, colour, bookmarks and links; any zip of text
+  files imports as a project (ST-13 part 3).
+- `urdr-studio`: no coloured line sits on a rounded corner any more: focus is
+  a soft glow around a control with a neutral border, a picked swatch shows
+  its check, the open project card and editor problems are tinted, and
+  `npm run check-css` fails on a coloured border, outline or ring.
+- `urdr-studio`: Studio behaves as a desktop app: controls keep the arrow
+  pointer (the hand only on real links), hovers fill rather than underline,
+  held controls show a pressed state, and the interface's own words cannot
+  be selected while fields, editors, results and tables can.
+- `urdr-studio`: the guides highlight every code block by its language
+  (XQuery, XPath, XML, XSLT, shell, TOML, JSON, TypeScript, Rust), and
+  `urdr>` and `$` sessions with their prompts, commands, queries and
+  output; the editor draws the selection under the text, so selected words
+  stay readable.
+- `urdr-studio`: icons say what they act on: every "New …" and "Save to
+  database" shows its thing with a badge (+, save, link, open, check),
+  Browse uses the database icon, Projects its own, stored documents the
+  XML icon everywhere and schema sites a globe; written into the design
+  language.
+- `urdr-studio`: the tag matching the one at the cursor, matching brackets
+  and the other places of a selected word are tinted in their own syntax
+  colour instead of grey and CodeMirror's green.
+- `urdr-studio`: inputs in dialogs take the dialog's full width (the name
+  dialogs' inputs were narrow), and short related fields share a row in two
+  columns through the new `FieldRow`, written into Studio's design language.
+- `urdr-protocol`: protocol 1.5 adds `DescribeSchema`, which answers a
+  document's XML Schema or RELAX NG schema as an outline of elements,
+  attributes and values (decision `describe-schema`); the Rust and
+  TypeScript clients offer it as `describe_schema` and `describeSchema`,
+  and `urdr shell` as `\describe-schema` and `\describe-schema-file`.
+- `urdr-studio`: document tabs suggest the elements, attributes and values
+  the document's schema allows (ST-11 part 2).
+- `urdr-security`, `urdr-engine`: schemas on plain `http:` from listed sites
+  are downloaded when the user agreed, told the dangers; protocol 1.8 adds
+  `allow_http` to `Validate` and `DescribeSchema`, and `http_schemas` to their
+  answers, listing plain `http:` schemas not downloaded so a client can ask.
+  Copies downloaded over plain `http:` are marked (`SchemaCopy.plain_http`)
+  and, once kept, used by everyone (SA-08, decision `schema-sources`).
+- `urdr-shell`: `\http-schemas on|off` and `--allow-http-schemas`, with the
+  warning. `urdr-client`: `set_allow_http_schemas`. `@urdr/client`:
+  `allowHttp`, `httpSchemas` and `SchemaCopy.plainHttp`. `urdr-http-api`:
+  `allow_http` and `http_schemas` on `/v1/validate`.
+- `urdr-studio`: asks once per project, explaining the risk, before schemas
+  are downloaded over plain `http:`, keeps the answer in the project (editable
+  in its Edit dialog), and marks plain `http:` copies in Admin › Schema sites.
+- `urdr-engine`: `Validate` checks every schema a document names in its own
+  language: RELAX NG in XML or compact syntax with the Schematron rules a
+  grammar embeds (as TEI's `tei_all.rng` carries them), ISO Schematron with
+  its `xml-model` phase, and DTDs from the DOCTYPE, besides XML Schema. RELAX
+  NG, DTDs and their includes and external entities come from the database
+  (DTDs and compact syntax as binary resources) or from listed schema sites,
+  like XSD. Issues say their language and severity, Schematron advice leaves
+  a document valid, and every language reports paths in one form (SA-08).
+- `spec/protocol`: protocol 1.7 adds `ValidationIssue.language`,
+  `ValidationIssue.severity` and `ValidationReport.languages`.
+- `urdr-shell`, `urdr-client`, `@urdr/client`, `urdr-http-api`: show and
+  return each issue's language and severity and the languages checked.
+- `urdr-studio`: Schematron advice shows as a warning in Problems, and RELAX
+  NG and DTD errors as errors.
+- `urdr-fulltext-core`: new layer-2 crate with the storage-free part of full-text
+  search (analyzers, definitions, unit reading, matching, BM25 ranking, snippets).
+  `urdr-fulltext` re-exports it and keeps the inverted index. The query engine
+  (`urdr-xq-exec`, `urdr-xq-functions`) now depends only on the new crate, so it
+  builds without the storage engine, including for WebAssembly.
+- `urdr-xq-exec`: read the system clock only when a query asks for the current
+  date or time, and fail with `urdr:NIMP0001` instead of panicking on a platform
+  with no clock (WebAssembly in a browser) when the host gives no time.
+- `urdr-xslt`: add `TransformOptions::current_datetime`, so a host can supply the
+  current date and time to a stylesheet.
+- `urdr-xq-analyze`: in XQuery 1.0, importing a library module whose public signatures use `schema-element()` or `schema-attribute()` needs those declarations in scope (`XQST0036`), as it already did for types (SA-06).
+- `urdr-xq-analyze`: a one-argument function declared with the name of a simple type of the in-scope schemas clashes with its constructor function (`XQST0034`) (SA-06).
+- `urdr-studio`: an installable offline app, built to `dist-app` by `npm run build`: it opens projects and the editors without a server or network, with the login and the projects together on its start screen; running, schema checks and database suggestions wait for a login (ST-13 part 4).
+- `urdr-xq-plan`, `urdr-xq-exec`: the pragma `(# urdr:xpath1-compatibility yes #) { … }`
+  (or `no`) turns XPath 1.0 compatibility mode on or off for one expression. `urdr-xslt`
+  uses it for elements whose `[xsl:]version` differs from the stylesheet's, so a
+  `version="1.0"` instruction in a 2.0 stylesheet follows the XPath 1.0 rules
+  (QT3 `fn-transform-72`).
+
+
 ## 0.2.1
 
 - `studio`: the page no longer grows a window's height of empty space below the

@@ -1,1 +1,0 @@
-- `urdr-xq-exec`: `group by` finds a row's group through a hash of its keys instead of comparing the row with every group, so grouping many distinct strings or numbers is no longer quadratic. QT3 `Catalog007`, which groups the suite's 31,821 test names, drops from about 57 s to under 2 s.

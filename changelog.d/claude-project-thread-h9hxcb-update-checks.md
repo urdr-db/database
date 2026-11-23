@@ -1,1 +1,0 @@
-- `urdr-xq-update`: renaming an element raises `XUDY0023` when its new name gives a prefix it inherits from its parent another URI. `urdr-qt3-runner`: an XQUTS state that lists both results and errors accepts either, and `XML` results are compared as documents. XQUTS: all 712 applicable tests pass.
