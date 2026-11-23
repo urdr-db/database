@@ -36,10 +36,11 @@ import type { EditorView } from "@codemirror/view";
 import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SchemaOutline, type SourceSpan, type Transaction, type TransformOptions } from "@urdr/client";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { ChangedOnDiskError, FolderAccessError } from "../lib/folderStore";
-import { iconFor, ProjectTree, SaveToProjectDialog } from "../components/Projects";
+import { iconFor, SaveToProjectDialog, useProjectTree } from "../components/Projects";
+import { Sections } from "../components/Sections";
 import { useSaveToDatabase } from "../components/SaveToDatabase";
 import { Icon } from "../components/Icon";
-import { HeadButton, PanelHead } from "../components/PanelHead";
+import { HeadButton } from "../components/PanelHead";
 import { useContextMenu } from "../components/Menu";
 import { PlanLegend, PlanTree } from "../components/PlanTree";
 import { Select } from "../components/Select";
@@ -51,7 +52,7 @@ import { documentExtensions, editableSwitch, goToProblem, recheck, setReadOnly, 
 import { checkWellFormed, formatXml, locate, type Problem } from "../editor/xmlcheck";
 import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
-import { EDITOR, EXPLORER, explorerName, HISTORY, MINIMIZED, useStoredSize } from "../lib/layout";
+import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
 import { createFile, fileKind, kindMismatch, nameOf, onProjects as onProjectChange, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
 import { tabName } from "../lib/tabname";
@@ -382,9 +383,6 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const [planAsText, setPlanAsText] = useState(false);
   const [explorerWidth, setExplorerWidth] = useStoredSize(explorerName("query"), EXPLORER, "explorer");
   const [editorHeight, setEditorHeight] = useStoredSize("editor", EDITOR);
-  const [historyHeight, setHistoryHeight] = useStoredSize("history", HISTORY);
-  const [historyFolded, setHistoryFolded] = useStoredSize("history.minimized", MINIMIZED);
-  const historyMinimized = historyFolded === 1;
   const contextMenu = useContextMenu();
   const contextButton = useRef<HTMLButtonElement>(null);
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0]!;
@@ -1368,36 +1366,36 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     URL.revokeObjectURL(url);
   };
 
+  // The explorer's sections: the open project's files and bookmarks, and
+  // the history (ST-13 part 5).
+  const projectParts = useProjectTree({
+    project,
+    active: active.file,
+    onOpen: openFile,
+    onMoved: fileMoved,
+    onDeleted: fileDeleted,
+    onSwitch: onSwitchProject,
+    onProjects,
+    onOpenDocument: (database, path, binary) => openDocument(binary ? { database, path, binary } : { database, path }),
+    client,
+    onBrowse,
+    onSaveToDatabase: (ref) => void saveFileToDatabase(ref),
+  });
+
   return (
     <>
-      <div className="panel explorer" style={{ flexBasis: explorerWidth }}>
-        <ProjectTree
-          project={project}
-          active={active.file}
-          onOpen={openFile}
-          onMoved={fileMoved}
-          onDeleted={fileDeleted}
-          onSwitch={onSwitchProject}
-          onProjects={onProjects}
-          onOpenDocument={(database, path, binary) => openDocument(binary ? { database, path, binary } : { database, path })}
-          client={client}
-          onBrowse={onBrowse}
-          onSaveToDatabase={(ref) => void saveFileToDatabase(ref)}
-        />
-        {/* The history under the files: dragged to any height, or
-            minimized to its head so the files take the room. */}
-        {!historyMinimized && <Splitter axis="y" after label="Resize the history" value={historyHeight} size={HISTORY} onChange={setHistoryHeight} />}
-        <aside aria-label="History" className={historyMinimized ? "explorer-part history-part minimized" : "explorer-part history-part"} style={historyMinimized ? undefined : { height: historyHeight }}>
-        <PanelHead label="History">
-          {history.length > 0 && !historyMinimized && <HeadButton label="Clear" onClick={() => setHistory(clearHistory())} />}
-          <HeadButton
-            label={historyMinimized ? "Show the history" : "Minimize the history"}
-            icon={historyMinimized ? "chev" : "chevd"}
-            onClick={() => setHistoryFolded(historyMinimized ? 0 : 1)}
-          />
-        </PanelHead>
-        {!historyMinimized && history.length === 0 && <div className="empty">Queries you run appear here.</div>}
-        {!historyMinimized && (
+      <div className="panel explorer sectioned" style={{ flexBasis: explorerWidth }}>
+        <Sections
+          name="query"
+          initial={{ files: 3, database: 2, history: 2 }}
+          sections={[
+            { id: "files", label: "Project", title: projectParts.title, tools: projectParts.tools, children: projectParts.files },
+            ...(projectParts.bookmarks ? [{ id: "database", label: "In the database", children: projectParts.bookmarks }] : []),
+            {
+              id: "history",
+              label: "History",
+              tools: history.length > 0 && <HeadButton label="Clear" onClick={() => setHistory(clearHistory())} />,
+              children: history.length === 0 ? <div className="empty">Queries you run appear here.</div> : (
         <div className="history-list">
           {history.map((q, i) => (
             <button
@@ -1420,8 +1418,11 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
             </button>
           ))}
         </div>
-        )}
-        </aside>
+              ),
+            },
+          ]}
+        />
+        {projectParts.overlays}
       </div>
       <Splitter axis="x" label="Resize the explorer" value={explorerWidth} size={EXPLORER} onChange={setExplorerWidth} />
       <main className="workbench">

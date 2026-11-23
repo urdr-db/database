@@ -456,6 +456,9 @@ pub struct Catalog<F: Fs + Clone> {
     next_id: Cell<u64>,
     id_bound: Cell<u64>,
     id_extending: Cell<bool>,
+    /// Threads an index build uses, the caller's included; 0 for the
+    /// default (see [`Catalog::open_with_threads`]).
+    build_threads: usize,
 }
 
 impl<F: Fs + Clone> fmt::Debug for Catalog<F> {
@@ -468,6 +471,20 @@ impl<F: Fs + Clone> Catalog<F> {
     /// The catalog of `db`, creating its trees on first use. `clock` gives
     /// creation and change times.
     pub async fn open(db: &Database<F>, clock: Rc<dyn WallClock>) -> Result<Self> {
+        Self::open_with_threads(db, clock, 0).await
+    }
+
+    /// [`open`](Self::open), with full-text index builds and value index
+    /// rebuilds on up to `build_threads` threads, the caller's included,
+    /// from the start: with one, everything runs on the calling thread;
+    /// with 0, as many as the machine runs at once, up to
+    /// [`urdr_index::pipeline::MAX_PIPELINE_THREADS`]. The indexes are the
+    /// same whatever the number; only the time and the CPU share differ.
+    pub async fn open_with_threads(
+        db: &Database<F>,
+        clock: Rc<dyn WallClock>,
+        build_threads: usize,
+    ) -> Result<Self> {
         let ids = db.named_tree("catalog.ids").await?;
         let bound = match ids.get(db.trees(), b"next").await? {
             Some(v) => u64::from_le_bytes(
@@ -495,6 +512,7 @@ impl<F: Fs + Clone> Catalog<F> {
             next_id: Cell::new(bound),
             id_bound: Cell::new(bound),
             id_extending: Cell::new(false),
+            build_threads,
         };
         cat.refresh_paths().await?;
         cat.refresh_values().await?;
@@ -557,6 +575,9 @@ impl<F: Fs + Clone> Catalog<F> {
         // the build's helper threads decode the documents with it.
         let names = self.nodes.name_table().await?;
         let mut build = self.fulltext.build(&h, BUILD_MEMORY);
+        if let Some(n) = self.build_threads() {
+            build = build.threads(n);
+        }
         for d in docs {
             if let Some(doc) = self.nodes.read_encoded(&s, d.id).await? {
                 let doc = BuildDoc::Encoded(doc, names.clone());
@@ -938,6 +959,11 @@ impl<F: Fs + Clone> Catalog<F> {
         Ok(true)
     }
 
+    /// The threads index builds use, or `None` for the default.
+    fn build_threads(&self) -> Option<usize> {
+        Some(self.build_threads).filter(|&n| n > 0)
+    }
+
     /// Builds the value index of every collection whose index is deferred,
     /// from its documents, page by page, keeping the entries of the other
     /// collections, and turns it on again. The database's open does this
@@ -959,6 +985,9 @@ impl<F: Fs + Clone> Catalog<F> {
             return Ok(());
         }
         let mut rebuild = self.values.rebuild(REBUILD_MEMORY).await?;
+        if let Some(n) = self.build_threads() {
+            rebuild = rebuild.threads(n);
+        }
         let s = rebuild.snapshot().clone();
         // Read after the snapshot, so it has every name its documents use;
         // helper threads decode the documents with it.

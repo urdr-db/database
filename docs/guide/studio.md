@@ -144,11 +144,19 @@ nothing was changed and you can simply run the query again. In a
 transaction, the whole transaction was rolled back: begin a new one and
 run its steps again. Messages explains which of the two happened.
 
-**History**, on the left under the project's files, keeps the last 50
-queries you ran, each with how its last run went: how many items, how
-long it took and when. Click one to open it in a new tab. Drag the line
-above it to make it taller or shorter, or click the arrow in its head to
-minimize it to that head; Studio remembers both.
+The panel on the left is split into **sections**, as in a code editor's
+side bar: the open project's files, **In the database** (its bookmarks)
+and **History**. Each section's head has an arrow that collapses it to
+the head; the open sections share the height, and each scrolls on its
+own. Drag the line between two open sections to give one more room (or
+focus it and use the arrow keys), and drag a section's head onto another
+to change their order. Right-clicking a head offers **Move up**, **Move
+down** and **Reset the layout**. Studio remembers the order, the sizes
+and what is collapsed.
+
+**History** keeps the last 50 queries you ran, each with how its last
+run went: how many items, how long it took and when. Click one to open
+it in a new tab.
 
 ## Projects: your own files
 
@@ -163,8 +171,9 @@ sees it; it only sees what you later choose to save into it.
   then its buttons: **Edit** changes the name, icon and colour, **Export**
   downloads it as a zip, and **Delete** deletes the project with its files.
   Click a project's name to open it.
-- **Query shows one project at a time.** Its files are in the panel at
-  the top left, under the project's name, and its icon and colour show in
+- **Query shows one project at a time.** Its files are in the first
+  section of the panel on the left, under the project's name, and its
+  icon and colour show in
   the title bar. Click the name to switch to another project, close it,
   or go to all projects. With no project open, the panel offers to make
   or open one.
@@ -338,6 +347,19 @@ do with it. For a document:
 documents, schemas (`.xsd`, `.rng`, `.sch`) and stylesheets (`.xsl`,
 `.xslt`) as XML, and XQuery and XPath files (`.xq`, `.xqm`, `.xquery`,
 `.xpath` and the like) exactly as written, as binary resources.
+
+**Upload folder** in a collection imports a whole folder from your
+computer into it, as `urdr import` does: the folder's files go straight
+into the collection, and each sub-folder becomes a sub-collection of the
+same name, created if it is missing. It stores the same kinds of files
+as Upload and skips the rest. Documents that exist are replaced, so
+uploading the folder again after editing the files brings the collection
+up to date. While it runs, Studio counts the files stored; **Stop** ends
+it after the file being sent, and the documents stored so far stay. At
+the end it says how many documents it stored, how many collections it
+created, what it skipped and which files failed, such as a document that
+is not well-formed. A big folder (16 MB of XML or more) is imported in
+bulk mode, as the shell does (decision `bulk-import`).
 
 ### Stored XQuery and XPath files
 

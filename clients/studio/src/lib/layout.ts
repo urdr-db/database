@@ -17,10 +17,6 @@ export const EXPLORER: Size = { initial: 240, min: 180, max: 480 };
 export const explorerName = (page: "query" | "browse" | "admin" | "guides") => `explorer.${page}`;
 /** The query editor's height above the results. */
 export const EDITOR: Size = { initial: 268, min: 120, max: 900 };
-/** The history's height under the project's files in Query's explorer. */
-export const HISTORY: Size = { initial: 220, min: 72, max: 900 };
-/** Whether the history is minimized to its head: 1 or 0. */
-export const MINIMIZED: Size = { initial: 0, min: 0, max: 1 };
 /** The preview's width beside a listing. */
 export const PREVIEW: Size = { initial: 460, min: 300, max: 960 };
 

@@ -3274,11 +3274,6 @@ textarea.input.mono {
   background: var(--project);
 }
 
-.project-head {
-  gap: 6px;
-  padding-left: 0;
-}
-
 .project-switch {
   display: flex;
   align-items: center;
@@ -3396,28 +3391,98 @@ textarea.input.mono {
   gap: 6px;
 }
 
-/* The open project fills the explorer down to History; right-click on its
-   empty space adds at the project's top. */
-.explorer-part.project-part {
-  flex: 1 1 0;
-  min-height: 140px;
-  overflow: auto;
+/* ---------- explorer sections (ST-13 part 5) ---------- */
+/* Query's explorer is split into sections, as a code editor's side bar:
+   the project's files, its bookmarks and the history. Each has a head
+   that collapses it, and the open ones share the height, each scrolling
+   on its own. */
+.explorer.sectioned {
+  overflow: hidden;
+  padding-top: 6px;
+  padding-bottom: 6px;
 }
 
-/* History under the files, at the height dragged to (it gives way when
-   the window is short), or minimized to its head. Its list scrolls. */
-.explorer-part.history-part {
-  flex: 0 1 auto;
-  min-height: 72px;
-  border-top: 1px solid var(--line);
-  padding-top: 8px;
-}
-
-.explorer-part.history-part.minimized {
+.sections {
+  flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
-.history-list {
+.section {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 72px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 6px;
+}
+
+.section.collapsed {
+  flex: none;
+  min-height: 0;
+  padding-bottom: 0;
+}
+
+/* Lines between sections, and the line a dragged head will land on. */
+.section + .section,
+.section-sash + .section {
+  box-shadow: 0 -1px 0 var(--line);
+}
+
+.section.drop-before::before,
+.section.drop-after::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.section.drop-before::before {
+  top: -1px;
+}
+
+.section.drop-after::after {
+  bottom: -1px;
+}
+
+.explorer .section-head {
+  gap: 2px;
+  height: 30px;
+  padding-left: 0;
+  cursor: grab;
+}
+
+.section-head .label {
+  cursor: pointer;
+  user-select: none;
+}
+
+.section-toggle {
+  width: 18px;
+  height: 22px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.section-toggle:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.section-body {
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -3426,9 +3491,22 @@ textarea.input.mono {
   gap: 1px;
 }
 
-/* The splitter above History sits in the explorer's gap. */
-.explorer > .splitter.y {
-  margin: -4px 0;
+/* The line between two open sections drags, or takes the arrow keys, to
+   move room from one to the other. */
+.section-sash {
+  flex: none;
+  height: 6px;
+  margin: -3px 0;
+  position: relative;
+  z-index: 1;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.section-sash:hover,
+.section-sash:focus-visible {
+  background: color-mix(in srgb, var(--accent) 40%, transparent);
+  outline: none;
 }
 
 .project-tree {

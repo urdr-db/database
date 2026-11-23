@@ -34,6 +34,9 @@ pub(crate) struct Web {
     /// Held while the list of added sites changes, so two changes at
     /// once do not lose one.
     pub(crate) editing: std::sync::Mutex<()>,
+    /// Compiled XML Schemas, kept by content (decision
+    /// `query-schema-import`).
+    pub(crate) compiled: crate::schema_cache::SchemaCache,
 }
 
 impl Web {
@@ -56,6 +59,7 @@ impl Web {
             fetcher: Fetcher::new(sites, tls),
             store,
             editing: std::sync::Mutex::default(),
+            compiled: crate::schema_cache::SchemaCache::default(),
         }
     }
 
@@ -163,6 +167,24 @@ pub(crate) fn split(path: &str) -> Option<(&str, &str)> {
     (!database.is_empty() && !rest.is_empty()).then_some((database, rest))
 }
 
+/// Where a schema document came from, for its fingerprint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PrintSource {
+    /// A stored document, by its path in the server.
+    Stored(String),
+    /// A document on the web, by the address it was asked for.
+    Web(String),
+}
+
+/// A schema document's fingerprint: a hash of its content, or `None` when
+/// it was looked for and not there (or not readable), since its arrival
+/// would change the schema too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Print {
+    pub(crate) source: PrintSource,
+    pub(crate) print: Option<u64>,
+}
+
 /// Schema documents as `user` may read them: stored ones with `read` on
 /// their collection, web ones through the server's copies.
 pub(crate) struct Sources<'a> {
@@ -179,6 +201,10 @@ pub(crate) struct Sources<'a> {
     /// Plain `http:` schemas that were needed but not downloaded, since
     /// the user has not agreed and nobody downloaded them before.
     pub(crate) needs_http: RefCell<Vec<String>>,
+    /// When kept, the fingerprint of every schema document read or looked
+    /// for, so a compiled schema can be cached by its content
+    /// ([`crate::schema_cache`]).
+    pub(crate) prints: Option<RefCell<Vec<Print>>>,
 }
 
 impl<'a> Sources<'a> {
@@ -191,6 +217,51 @@ impl<'a> Sources<'a> {
             failure: RefCell::default(),
             plain_http: false,
             needs_http: RefCell::default(),
+            prints: None,
+        }
+    }
+
+    /// The same, keeping the fingerprint of every schema document read.
+    pub(crate) fn fingerprinting(mut self) -> Self {
+        self.prints = Some(RefCell::default());
+        self
+    }
+
+    fn print(&self, source: PrintSource, print: Option<u64>) {
+        if let Some(prints) = &self.prints {
+            prints.borrow_mut().push(Print { source, print });
+        }
+    }
+
+    /// The fingerprints kept since [`Sources::fingerprinting`].
+    pub(crate) fn take_prints(&self) -> Vec<Print> {
+        self.prints.as_ref().map(RefCell::take).unwrap_or_default()
+    }
+
+    /// The fingerprint `source` has now, as this user reads it: `None` if
+    /// it is not there or may not be read.
+    pub(crate) fn print_now(&self, source: &PrintSource) -> Option<u64> {
+        match source {
+            PrintSource::Stored(path) => {
+                let (database, doc_path) = split(path)?;
+                let doc = self
+                    .resources
+                    .document(self.user, database, doc_path)
+                    .ok()?;
+                Some(crate::schema_cache::print_events(&doc.events()))
+            }
+            PrintSource::Web(url) => {
+                let saved = self.prints.as_ref().map(RefCell::take);
+                let now = self.web_bytes(url).ok().map(|(bytes, _)| {
+                    // Reading again is not reading something new.
+                    self.used.borrow_mut().pop();
+                    crate::schema_cache::print_bytes(&bytes)
+                });
+                if let (Some(prints), Some(saved)) = (&self.prints, saved) {
+                    *prints.borrow_mut() = saved;
+                }
+                now
+            }
         }
     }
 
@@ -216,9 +287,20 @@ impl<'a> Sources<'a> {
                 format!("{path} names no document"),
             ));
         };
-        let doc = self.resources.document(self.user, database, doc_path)?;
+        let doc = match self.resources.document(self.user, database, doc_path) {
+            Ok(doc) => doc,
+            Err(e) => {
+                self.print(PrintSource::Stored(path.to_owned()), None);
+                return Err(e);
+            }
+        };
+        let events = doc.events();
+        if self.prints.is_some() {
+            let print = crate::schema_cache::print_events(&events);
+            self.print(PrintSource::Stored(path.to_owned()), Some(print));
+        }
         let mut builder = TreeBuilder::new().with_document_uri(Some(base));
-        for e in doc.events() {
+        for e in events {
             builder
                 .event(e)
                 .map_err(|e| EngineError::new(ErrorCode::DOC0001, e.message().to_owned()))?;
@@ -279,6 +361,10 @@ impl<'a> Sources<'a> {
                 return Err(e);
             };
             self.used.borrow_mut().push(source.clone());
+            self.print(
+                PrintSource::Web(url.to_owned()),
+                Some(crate::schema_cache::print_bytes(&bytes)),
+            );
             return Ok((bytes, source));
         }
         let (bytes, source) = self
@@ -286,6 +372,10 @@ impl<'a> Sources<'a> {
             .store
             .get(&self.web.fetcher, url, self.plain_http)?;
         self.used.borrow_mut().push(source.clone());
+        self.print(
+            PrintSource::Web(url.to_owned()),
+            Some(crate::schema_cache::print_bytes(&bytes)),
+        );
         Ok((bytes, source))
     }
 

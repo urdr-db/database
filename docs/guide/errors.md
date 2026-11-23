@@ -40,7 +40,7 @@ wrong type, and `FO…` inside a function.
 | `err:XPTY0004` | A value has the wrong type, such as a sequence of several items where one is needed. | Narrow the value, for example with `[1]`, or convert it. |
 | `err:FORG0001` | A value cannot be converted, such as `xs:integer('twelve')`. | Check the data, or guard with `castable as`. |
 | `err:FOER0000` | The query called `fn:error()` itself. | Read the message the query gave. |
-| `err:XQST0009` | `import schema` is not offered by the server yet. | See [What works today](what-works.md). |
+| `err:XQST0059` | `import schema` found no schema: no `at` location, nothing stored there, no `read` permission on it, another target namespace, or a refused download. | Name the schema with `at "/database/collection/file.xsd"`; the message says which case it is (see [XML Schema in queries](validation.md#xml-schema-in-queries)). |
 
 The W3C lists every code in the
 [XQuery 3.1 specification](https://www.w3.org/TR/xquery-31/#id-errors)

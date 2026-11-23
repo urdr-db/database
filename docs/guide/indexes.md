@@ -158,9 +158,11 @@ Builds use several threads: helper threads read and cut up the documents
 while one thread writes the index, so the result on disk is the same
 however many there are (decision `parallel-builds`). That holds for the
 value index rebuild and for full-text index builds. By default a build
-uses as many threads as the machine runs at once, at most 8. The number
-can only be changed from Rust (`ValueRebuild::threads`,
-`FullTextBuild::threads`); the server always uses the default.
+uses as many threads as the machine runs at once, at most 8. Set
+`[indexes] build_threads` in `urdr.toml` (or `--index-build-threads`) to
+choose another number, up to 64: fewer leave more of the CPU to queries
+while an index is built, more finish it sooner. See
+[Configuration](configuration.md).
 
 The value index layout changed to version 4 on 22 Nov 2026 (#278), so a
 database made by an earlier build rebuilds its value index the first

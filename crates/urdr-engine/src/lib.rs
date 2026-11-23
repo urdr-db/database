@@ -63,8 +63,10 @@ mod keys;
 mod names;
 mod outline;
 mod query;
+mod query_schemas;
 mod resources;
 mod run;
+mod schema_cache;
 mod schema_store;
 mod schemas;
 mod topn;
@@ -143,6 +145,31 @@ fn resource_of(found: resources::Found) -> Resource {
     }
 }
 
+/// Settings an [`Engine`] opens its databases with
+/// ([`Engine::open_with_options`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenOptions {
+    /// Bytes of pages each database keeps in memory at most (decision
+    /// `page-cache-size`); [`DEFAULT_CACHE_BYTES`] by default. Values
+    /// below 512 KiB count as 512 KiB.
+    pub cache_bytes: u64,
+    /// Threads a full-text index build or a value index rebuild uses, the
+    /// calling thread included; 0, the default, for as many as the
+    /// machine runs at once, up to 8. The indexes come out the same
+    /// whatever the number: fewer threads leave more CPU to queries while
+    /// an index is built, more finish the build sooner.
+    pub index_build_threads: usize,
+}
+
+impl Default for OpenOptions {
+    fn default() -> Self {
+        Self {
+            cache_bytes: DEFAULT_CACHE_BYTES,
+            index_build_threads: 0,
+        }
+    }
+}
+
 /// A database engine instance. Cheap to clone; clones share the data.
 ///
 /// Each open database has a thread of its own. The threads stop, and the
@@ -185,8 +212,29 @@ impl Engine {
         access: Arc<AccessControl>,
         cache_bytes: u64,
     ) -> Result<Self, EngineError> {
+        Self::open_with_options(
+            root,
+            access,
+            &OpenOptions {
+                cache_bytes,
+                ..OpenOptions::default()
+            },
+        )
+    }
+
+    /// [`open`](Self::open) with the settings in `options`, which apply to
+    /// every database from the moment it opens, including the value
+    /// indexes an open builds for an import a crash cut short.
+    ///
+    /// # Errors
+    /// As for [`open`](Self::open).
+    pub fn open_with_options(
+        root: impl AsRef<Path>,
+        access: Arc<AccessControl>,
+        options: &OpenOptions,
+    ) -> Result<Self, EngineError> {
         Ok(Self {
-            resources: Arc::new(Resources::open(root.as_ref(), access, cache_bytes)?),
+            resources: Arc::new(Resources::open(root.as_ref(), access, options)?),
             sandbox: Arc::new(Sandbox::deny_all()),
             web: Arc::new(schemas::Web::new(root.as_ref(), SchemaSites::none(), None)),
             limits: QueryLimits::default(),
@@ -919,6 +967,7 @@ impl Session {
     ) -> Result<Executed, EngineError> {
         let (items, documents_changed) = run::execute(
             &self.engine.resources,
+            &self.engine.web,
             &self.user,
             request,
             self.engine.limits,
@@ -972,7 +1021,12 @@ impl Session {
     /// text is for people and may change between versions. Needs the same
     /// read access as running the query; output options are ignored.
     pub fn explain(&self, request: &QueryRequest) -> Result<String, EngineError> {
-        run::explain(&self.engine.resources, &self.user, request)
+        run::explain(
+            &self.engine.resources,
+            &self.engine.web,
+            &self.user,
+            request,
+        )
     }
 
     fn manage_users(&self) -> Result<&AccessControl, EngineError> {

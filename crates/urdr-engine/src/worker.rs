@@ -102,12 +102,14 @@ pub(crate) struct Worker {
 impl Worker {
     /// Starts a thread for the database in `dir` and waits until it is
     /// open.
-    /// `cache_pages` is the most pages its buffer manager keeps in memory.
+    /// `cache_pages` is the most pages its buffer manager keeps in memory;
+    /// `build_threads` the threads its index builds use, 0 for the default.
     pub(crate) fn start(
         fs: &PoolFs,
         dir: &Path,
         open: Open,
         cache_pages: usize,
+        build_threads: usize,
     ) -> Result<Self, EngineError> {
         let (jobs_tx, jobs_rx) = mpsc::channel::<Msg>();
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), EngineError>>(1);
@@ -116,7 +118,13 @@ impl Worker {
         let thread = thread::Builder::new()
             .name(format!("urdr-db {}", dir.display()))
             .spawn(move || {
-                let mut ctx = match block_on(open_database(&fs, &thread_dir, open, cache_pages)) {
+                let mut ctx = match block_on(open_database(
+                    &fs,
+                    &thread_dir,
+                    open,
+                    cache_pages,
+                    build_threads,
+                )) {
                     Ok(ctx) => {
                         let _ = ready_tx.send(Ok(()));
                         ctx
@@ -159,8 +167,13 @@ impl Worker {
                             )));
                         }
                         Ok(Msg::Compact(reply)) => {
-                            let (reopened, result) =
-                                block_on(compact(&fs, &thread_dir, ctx, cache_pages));
+                            let (reopened, result) = block_on(compact(
+                                &fs,
+                                &thread_dir,
+                                ctx,
+                                cache_pages,
+                                build_threads,
+                            ));
                             let _ = reply.send(result);
                             match reopened {
                                 Some(c) => ctx = c,
@@ -274,6 +287,7 @@ async fn open_database(
     dir: &Path,
     open: Open,
     cache_pages: usize,
+    build_threads: usize,
 ) -> Result<Ctx, EngineError> {
     let config = db_config(cache_pages);
     let creating = matches!(open, Open::Create(_));
@@ -292,7 +306,7 @@ async fn open_database(
         let version = crate::format::version_of(&db, dir).await?;
         crate::format::check(version, crate::DATA_FORMAT_VERSION, dir)?;
     }
-    let catalog = Catalog::open(&db, Rc::new(SystemClock))
+    let catalog = Catalog::open_with_threads(&db, Rc::new(SystemClock), build_threads)
         .await
         .map_err(|e| storage_error(format!("catalog in {}: {e}", dir.display())))?;
     // Key expressions of declared indexes are XQuery (decision 51).
@@ -332,6 +346,7 @@ async fn compact(
     dir: &Path,
     ctx: Ctx,
     cache_pages: usize,
+    build_threads: usize,
 ) -> (Option<Ctx>, Result<CompactStats, EngineError>) {
     let target = dir.join(COMPACT_DIR);
     let prepared = remove_copy(dir).and_then(|()| {
@@ -356,7 +371,7 @@ async fn compact(
     };
     // Every file must be closed before the copy's files replace them.
     drop(ctx);
-    match open_database(fs, dir, Open::Existing, cache_pages).await {
+    match open_database(fs, dir, Open::Existing, cache_pages, build_threads).await {
         Ok(ctx) => (Some(ctx), Ok(stats)),
         Err(e) => (None, Err(e)),
     }

@@ -716,6 +716,50 @@ async fn reading_the_server_log() {
 }
 
 #[tokio::test]
+async fn queries_import_stored_schemas() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("arch").await.unwrap();
+    db.create_collection("arch", "c").await.unwrap();
+    db.store_document(
+        "arch",
+        "c/s.xsd",
+        v1::StoreMode::Create,
+        br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:e">
+            <xs:element name="e" type="xs:integer"/></xs:schema>"#,
+    )
+    .await
+    .unwrap();
+    db.store_document(
+        "arch",
+        "c/d.xml",
+        v1::StoreMode::Create,
+        br#"<e xmlns="urn:e">41</e>"#,
+    )
+    .await
+    .unwrap();
+    // A relative location resolves against the context document.
+    let r = db
+        .query(
+            &Query::new(
+                "import schema namespace e = 'urn:e' at 's.xsd'; data((validate { . })/e:e) + 1",
+            )
+            .context("arch", "c/d.xml"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.items[0].text(), "42");
+    assert_eq!(r.items[0].type_name, "xs:integer");
+    let e = db
+        .query(&Query::new(
+            "import schema namespace e = 'urn:e' at '/arch/c/none.xsd'; 1",
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("err:XQST0059"));
+}
+
+#[tokio::test]
 async fn validating_a_text_against_its_schema() {
     let server = start().await;
     let mut db = admin(&server).await;
