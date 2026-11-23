@@ -1,0 +1,1 @@
+- `urdr-xml-validate`: read XSD 1.1 type alternatives (`xs:alternative`), inheritable attributes and `xs:error`, and select an element's type by its type table when validating (SA-09).

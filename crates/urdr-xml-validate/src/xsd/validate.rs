@@ -26,7 +26,7 @@ use urdr_xdm::{
 };
 
 use super::components::{
-    AttributeUse, Category, ComplexType, ConstraintId, Content, Derivation, ElementId,
+    AttributeUse, Category, ComplexType, ConstraintId, Content, Derivation, ElementDecl, ElementId,
     IdentityConstraint, Name, Particle, Process, Schema, SimpleType, Term, TypeId, TypeKind,
     TypeRef, ValueConstraint, Variety, Wildcard, WildcardId,
 };
@@ -61,6 +61,7 @@ pub fn validate(schema: &Schema, node: &NodeHandle) -> Result<NodeHandle, Vec<Va
         skipped_nodes: HashSet::new(),
         tables: Vec::new(),
         asserted: Vec::new(),
+        inherited: Vec::new(),
         referenced: schema
             .identity_constraints
             .iter()
@@ -144,6 +145,10 @@ struct Subtree {
     id: TreeId,
     inner: Arc<dyn TreeSource>,
     root: NodeKey,
+    /// For the tree a type alternative's test sees (§3.12.4): the
+    /// element's attributes, its own and those it inherits, untyped; the
+    /// element has no children then.
+    childless: Option<Vec<NodeKey>>,
 }
 
 impl fmt::Debug for Subtree {
@@ -190,10 +195,16 @@ impl TreeSource for Subtree {
         if node == self.root {
             return None;
         }
+        if self.childless.is_some() {
+            return Some(self.root);
+        }
         self.inner.parent(node)
     }
 
     fn first_child(&self, node: NodeKey) -> Option<NodeKey> {
+        if self.childless.is_some() && node == self.root {
+            return None;
+        }
         self.visible(self.inner.first_child(node))
     }
 
@@ -205,11 +216,21 @@ impl TreeSource for Subtree {
     }
 
     fn first_attribute(&self, node: NodeKey) -> Option<NodeKey> {
-        self.inner.first_attribute(node)
+        match &self.childless {
+            Some(list) if node == self.root => list.first().copied(),
+            Some(_) => None,
+            None => self.inner.first_attribute(node),
+        }
     }
 
     fn next_attribute(&self, node: NodeKey) -> Option<NodeKey> {
-        self.inner.next_attribute(node)
+        match &self.childless {
+            Some(list) => {
+                let i = list.iter().position(|k| *k == node)?;
+                list.get(i + 1).copied()
+            }
+            None => self.inner.next_attribute(node),
+        }
     }
 
     fn in_scope_namespaces(&self, node: NodeKey) -> Vec<(Arc<str>, Arc<str>)> {
@@ -217,6 +238,9 @@ impl TreeSource for Subtree {
     }
 
     fn string_value(&self, node: NodeKey) -> String {
+        if self.childless.is_some() && node == self.root {
+            return String::new();
+        }
         self.inner.string_value(node)
     }
 
@@ -233,6 +257,12 @@ impl TreeSource for Subtree {
     }
 
     fn type_annotation(&self, node: NodeKey) -> Option<TypeAnnotation> {
+        if self.childless.is_some() {
+            return Some(match self.inner.kind(node) {
+                NodeKind::Attribute => TypeAnnotation::Atomic(AtomicType::UntypedAtomic),
+                _ => TypeAnnotation::Untyped,
+            });
+        }
         if node == self.root {
             return Some(TypeAnnotation::AnyType);
         }
@@ -240,22 +270,25 @@ impl TreeSource for Subtree {
     }
 
     fn typed_value(&self, node: NodeKey) -> Option<Vec<AtomicValue>> {
-        if node == self.root {
-            return Some(vec![AtomicValue::untyped(self.inner.string_value(node))]);
+        if self.childless.is_some() || node == self.root {
+            return Some(vec![AtomicValue::untyped(self.string_value(node))]);
         }
         self.inner.typed_value(node)
     }
 
     fn nilled(&self, node: NodeKey) -> Option<bool> {
+        if self.childless.is_some() {
+            return Some(false);
+        }
         self.inner.nilled(node)
     }
 
     fn is_id(&self, node: NodeKey) -> bool {
-        node != self.root && self.inner.is_id(node)
+        self.childless.is_none() && node != self.root && self.inner.is_id(node)
     }
 
     fn is_idrefs(&self, node: NodeKey) -> bool {
-        node != self.root && self.inner.is_idrefs(node)
+        self.childless.is_none() && node != self.root && self.inner.is_idrefs(node)
     }
 }
 
@@ -298,6 +331,9 @@ struct Validator<'s> {
     /// Elements whose type has assertions, with the type and `$value`
     /// (§3.13.4.1): checked on the validated tree once it is built.
     asserted: Vec<(NodeHandle, TypeId, Sequence)>,
+    /// The inheritable attributes of the elements being validated,
+    /// outermost first, for type alternatives below them (§3.3.5.6).
+    inherited: Vec<(Name, NodeKey)>,
 }
 
 /// Key and unique constraint tables, by constraint.
@@ -435,6 +471,7 @@ impl Validator<'_> {
                 id: TreeId::fresh(),
                 inner: Arc::clone(tree),
                 root: node.key(),
+                childless: None,
             });
             let item = Item::Node(NodeHandle::new(root, node.key()));
             for a in &ct.assertions {
@@ -473,6 +510,74 @@ impl Validator<'_> {
     /// The type an element's `xsi:type` names (cvc-elt.4), checked against
     /// the declared type `declared` and the substitutions `blocked`: `Ok`
     /// with the type, or `Err` once the error is reported.
+    /// Adds the attributes of `node` that are inheritable under its type
+    /// `t` (by their attribute use, or their global declaration when a
+    /// wildcard takes them) to those its descendants inherit.
+    fn inherit(&mut self, node: &NodeHandle, t: TypeRef) {
+        let TypeRef::Defined(id) = t else { return };
+        let TypeKind::Complex(ct) = &self.schema.type_def(id).kind else {
+            return;
+        };
+        for a in node.attributes() {
+            let name = expanded(&a);
+            let inheritable = match ct
+                .attributes
+                .iter()
+                .find(|u| self.schema.attribute_decl(u.declaration).name == name)
+            {
+                Some(u) => u.inheritable,
+                None => ct.attribute_wildcard.as_ref().is_some_and(|w| {
+                    w.process != Process::Skip
+                        && self
+                            .schema
+                            .global_attributes
+                            .get(&name)
+                            .is_some_and(|d| self.schema.attribute_decl(*d).inheritable)
+                }),
+            };
+            if inheritable {
+                self.inherited.push((name, a.key()));
+            }
+        }
+    }
+
+    /// The type an element's type table selects (§3.12.4): that of the
+    /// first alternative whose test holds on the element and its
+    /// attributes alone, else the default alternative's, else the declared
+    /// type. A test that raises an error does not hold.
+    fn selected_type(&self, node: &NodeHandle, decl: &ElementDecl) -> TypeRef {
+        if decl.alternatives.is_empty() {
+            return decl.type_def;
+        }
+        // The element's own attributes, then those it inherits that it
+        // does not have itself, the nearest ancestor's first.
+        let mut attributes: Vec<NodeKey> = Vec::new();
+        let mut names: HashSet<Name> = HashSet::new();
+        for a in node.attributes() {
+            names.insert(expanded(&a));
+            attributes.push(a.key());
+        }
+        for (name, key) in self.inherited.iter().rev() {
+            if names.insert(name.clone()) {
+                attributes.push(*key);
+            }
+        }
+        let tree: Arc<dyn TreeSource> = Arc::new(Subtree {
+            id: TreeId::fresh(),
+            inner: Arc::clone(node.tree()),
+            root: node.key(),
+            childless: Some(attributes),
+        });
+        let item = Item::Node(NodeHandle::new(tree, node.key()));
+        decl.alternatives
+            .iter()
+            .find(|a| match &a.test {
+                Some(test) => simple::assertion_holds(test, Some(&item), Sequence::empty()),
+                None => true,
+            })
+            .map_or(decl.type_def, |a| a.type_def)
+    }
+
     fn local_type(
         &mut self,
         node: &NodeHandle,
@@ -598,15 +703,21 @@ impl Validator<'_> {
             );
             return;
         }
-        let declared = decl.map(|d| d.type_def);
+        // The type its type table selects, if any, else the declared one
+        // (§3.12.4).
+        let declared = decl.map(|d| self.selected_type(node, d));
         let blocked: &[&'static str] = decl.map_or(&[], |d| d.block.as_slice());
         let mut local_constraint: Option<ValueConstraint> = None;
         let t = match self.local_type(node, declared, blocked) {
-            Ok(Some(t)) => {
+            Ok(t) => t.or(declared),
+            Err(()) => return,
+        };
+        let t = match t {
+            Some(t) => {
                 // The declaration's value must be a value of the local
                 // type too (cvc-elt.5.1.1), and is typed by it.
                 if let Some(c) = decl.and_then(|d| d.value.as_ref())
-                    && Some(t) != declared
+                    && Some(t) != decl.map(|d| d.type_def)
                 {
                     let values = match self.value_type(t) {
                         Some(Some(st)) => {
@@ -638,15 +749,19 @@ impl Validator<'_> {
                 }
                 t
             }
-            Ok(None) => match declared {
-                Some(t) => t,
-                None => {
-                    self.any_content_unknown(node);
-                    return;
-                }
-            },
-            Err(()) => return,
+            None => {
+                self.any_content_unknown(node);
+                return;
+            }
         };
+        if Some(t) == self.schema.type_named(urdr_xdm::XS_NAMESPACE, "error") {
+            self.error(
+                node,
+                "cvc-type.1",
+                format!("the type of {} is xs:error", show(node)),
+            );
+            return;
+        }
         let nillable = decl.is_some_and(|d| d.nillable);
         let scope = Scope::of(node);
 
@@ -696,6 +811,8 @@ impl Validator<'_> {
         let errors = self.errors.len();
 
         let annotation = self.schema.annotation(t);
+        let inherited = self.inherited.len();
+        self.inherit(node, t);
         let typed = match t {
             TypeRef::AnyType if nil => {
                 self.any_attributes(node);
@@ -729,6 +846,7 @@ impl Validator<'_> {
                 TypeKind::Complex(ct) => self.complex_element(node, ct, nil, &scope, default),
             },
         };
+        self.inherited.truncate(inherited);
         if let Some(c) = constraint.filter(|c| c.fixed && !empty && !nil)
             && self.errors.len() == errors
         {

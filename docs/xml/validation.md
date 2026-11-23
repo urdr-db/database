@@ -146,8 +146,8 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   too. `mode="none"` with a wildcard is `src-ct.6`.
 
 Abstract complex types are read too. Everything else (restrictions of
-`xs:NOTATION`, `targetNamespace` on local declarations, type alternatives
-and the rest) gives
+`xs:NOTATION`, `targetNamespace` on local declarations and the rest)
+gives
 `SchemaErrorKind::Unsupported`,
 never a schema that silently leaves it out. A schema that breaks a rule the reader checks gives
 `SchemaErrorKind::Invalid` with the name of the constraint, as the
@@ -362,6 +362,36 @@ context.
   `$value` is the element's typed value when its type has simple content,
   else empty. A failing test, or one that raises an error, breaks
   `cvc-assertion`. Assertions run once the rest of the document is valid.
+
+XPath in a schema reads no documents and no collections; the default
+collection is empty.
+
+### Type alternatives
+
+An element declaration may carry a type table: `xs:alternative` children,
+each a test and a type (by `@type` or inline), the last one possibly
+without a test as the default. Think of a sorting desk that looks only at
+the label on a parcel, never inside it: when an element is validated, the
+first alternative whose test holds gives its type, else the default's, else
+the declared type. The test sees the element with its attributes and
+nothing else: no children, no parent, everything untyped. It also sees the
+attributes the element inherits: an attribute is inheritable when its
+attribute use says so (`inheritable="true"`), else its declaration; the
+nearest ancestor's copy counts, and an attribute the element has itself
+hides an inherited one of the same name. A test that raises an error does
+not hold. An `xsi:type` must then name a type derived from the selected
+one. Selecting `xs:error`, the type with no valid instances, makes the
+element invalid (`cvc-type.1`).
+
+The reader checks that each alternative's type is `xs:error` or derived
+from the declared type (`e-props-correct.7`); that like-named element
+particles of one content model, and an element particle and the global
+declaration a strict or lax wildcard of the model takes, have equivalent
+type tables (`cos-element-consistent`: the same tests, written alike in
+the same static context, selecting the same types); and that a
+restriction keeps whether each attribute is inheritable
+(`derivation-ok-restriction.2.1.4`). Tests are compiled when the schema
+loads, as for assertions.
 
 ## RELAX NG (SA-11)
 

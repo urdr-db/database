@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::components::{
-    ElementId, Name, Namespaces, OpenContent, Particle, Schema, Term, TypeRef, WildcardId,
+    ElementId, Name, Namespaces, OpenContent, Particle, Process, Schema, Term, WildcardId,
+    same_type_tables,
 };
 use super::error::{SchemaError, SchemaErrorKind};
 use super::read::same_values;
@@ -456,20 +457,25 @@ pub(super) fn check_model(schema: &Schema, p: &Particle) -> Result<(), SchemaErr
             format!("Q{{{}}}{}", n.0, n.1)
         }
     };
-    let mut types: HashMap<Name, TypeRef> = HashMap::new();
+    let mut types: HashMap<Name, ElementId> = HashMap::new();
+    let mut wildcards: Vec<WildcardId> = Vec::new();
     let mut stack = vec![p];
     while let Some(p) = stack.pop() {
         match &p.term {
             Term::Element(id) => {
                 for e in schema.whole_group(*id) {
                     let d = schema.element_decl(e);
-                    if let Some(t) = types.insert(d.name.clone(), d.type_def)
-                        && t != d.type_def
+                    if let Some(o) = types.insert(d.name.clone(), e)
+                        && (schema.element_decl(o).type_def != d.type_def
+                            || !same_type_tables(
+                                &schema.element_decl(o).alternatives,
+                                &d.alternatives,
+                            ))
                     {
                         return Err(invalid(
                             "cos-element-consistent",
                             format!(
-                                "two declarations of {} in one content model have different types",
+                                "two declarations of {} in one content model have different types or type tables",
                                 show(&d.name)
                             ),
                         ));
@@ -477,7 +483,35 @@ pub(super) fn check_model(schema: &Schema, p: &Particle) -> Result<(), SchemaErr
                 }
             }
             Term::Sequence(ps) | Term::Choice(ps) | Term::All(ps) => stack.extend(ps),
-            Term::Any(_) => {}
+            Term::Any(w) => wildcards.push(*w),
+        }
+    }
+    // A strict or lax wildcard that takes a name with a global declaration
+    // takes that declaration, whose type table must be that of a
+    // like-named element particle of the model (cos-element-consistent.3).
+    // Their types are compared when an element is validated, since an
+    // xsi:type may reconcile them.
+    for w in wildcards {
+        let w = schema.wildcard(w);
+        if w.process == Process::Skip || w.not_sibling {
+            continue;
+        }
+        for (name, e) in &types {
+            let Some(g) = schema.global_elements.get(name) else {
+                continue;
+            };
+            let (d, g) = (schema.element_decl(*e), schema.element_decl(*g));
+            if schema.wildcard_allows(w, name, true)
+                && !same_type_tables(&d.alternatives, &g.alternatives)
+            {
+                return Err(invalid(
+                    "cos-element-consistent",
+                    format!(
+                        "a wildcard takes the global declaration of {}, whose type table differs from the element particle's",
+                        show(name)
+                    ),
+                ));
+            }
         }
     }
     let ambiguous = match &p.term {

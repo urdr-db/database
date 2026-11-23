@@ -20,8 +20,8 @@ use urdr_xdm::{
 use super::components::{
     Assertion, AttributeDecl, AttributeId, AttributeUse, Category, ComplexType, ConstraintId,
     Content, Derivation, ElementDecl, ElementId, IdentityConstraint, Name, Namespaces, OpenContent,
-    Particle, Process, Schema, SimpleType, Term, TypeId, TypeInfo, TypeKind, TypeRef,
-    ValueConstraint, Variety, Wildcard, WildcardId, builtin,
+    Particle, Process, Schema, SimpleType, Term, TypeAlternative, TypeId, TypeInfo, TypeKind,
+    TypeRef, ValueConstraint, Variety, Wildcard, WildcardId, builtin,
 };
 use super::content::Restricts;
 use super::error::{SchemaError, SchemaErrorKind};
@@ -667,6 +667,7 @@ impl Reader {
                 name: name.clone(),
                 type_def,
                 value: None,
+                inheritable: false,
             });
             self.schema.global_attributes.insert(name, id);
         }
@@ -746,6 +747,7 @@ impl Reader {
                 name: name.clone(),
                 type_def,
                 value: None,
+                inheritable: false,
             });
             self.schema.global_attributes.insert(name, id);
         }
@@ -768,6 +770,7 @@ impl Reader {
                     is_abstract: false,
                     final_derivations: Vec::new(),
                     heads: Vec::new(),
+                    alternatives: Vec::new(),
                 });
                 self.elements.push((child.clone(), ctx.clone(), id));
                 self.schema
@@ -1207,8 +1210,10 @@ impl Reader {
             let own_type = attr(&node, "type").is_some()
                 || content(&node).any(|c| is_xs(&c, "complexType") || is_xs(&c, "simpleType"));
             let type_def = self.element_type(&node, &ctx)?;
+            let alternatives = self.type_table(&node, &ctx)?;
             let decl = &mut self.schema.elements[id.0];
             decl.type_def = type_def;
+            decl.alternatives = alternatives;
             decl.nillable = boolean(&node, "nillable")?;
             decl.block = block_set(&node, &ctx);
             decl.is_abstract = boolean(&node, "abstract")?;
@@ -1247,6 +1252,7 @@ impl Reader {
             next += 1;
             let type_def = self.element_type(&node, &ctx)?;
             self.schema.elements[id.0].type_def = type_def;
+            self.schema.elements[id.0].alternatives = self.type_table(&node, &ctx)?;
             self.element_value_when_complete(&node, id)?;
         }
         for (node, id) in std::mem::take(&mut self.pending_values) {
@@ -1255,6 +1261,7 @@ impl Reader {
         }
         self.resolve_constraint_references()?;
         self.substitution_groups()?;
+        self.check_type_tables()?;
         self.check_redefined_restrictions()?;
         // The constraints on model groups hold for named groups too, even
         // those no type uses.
@@ -1688,7 +1695,7 @@ impl Reader {
                 return Ok(t);
             }
             if &*name.1 == "error" {
-                return Err(unsupported("xs:error is not supported yet"));
+                return Ok(TypeRef::Defined(self.error_type(&name)));
             }
         }
         if self.types.contains_key(&name) {
@@ -1698,6 +1705,32 @@ impl Reader {
             &name,
             format!("no type named {} is defined", display(&name)),
         ))
+    }
+
+    /// `xs:error` (§3.16.7.3): a union with no members, which no value
+    /// and no element is valid against. Type alternatives use it to make
+    /// an element invalid.
+    fn error_type(&mut self, name: &Name) -> TypeId {
+        let info = TypeInfo {
+            name: Some(to_qname(name)),
+            base: TypeAnnotation::AnySimpleType,
+            simple: true,
+        };
+        let id = self.schema.add_type(
+            info,
+            TypeKind::Simple(SimpleType {
+                variety: Variety::Union(Vec::new()),
+                facets: Box::new(Facets::default()),
+                fixed: Vec::new(),
+                final_derivations: Vec::new(),
+                value_type: None,
+                assertions: Vec::new(),
+            }),
+        );
+        self.schema
+            .global_types
+            .insert(name.clone(), TypeRef::Defined(id));
+        id
     }
 
     fn list_type(&mut self, name: &Name, item: AtomicType) -> TypeId {
@@ -1765,7 +1798,7 @@ impl Reader {
             let k = local_name(&c);
             if !matches!(
                 k.as_str(),
-                "complexType" | "simpleType" | "unique" | "key" | "keyref"
+                "complexType" | "simpleType" | "unique" | "key" | "keyref" | "alternative"
             ) {
                 return Err(unsupported(format!(
                     "xs:{k} in xs:element is not supported yet"
@@ -2964,10 +2997,10 @@ impl Reader {
         };
         let nillable = boolean(node, "nillable")?;
         let in_group = !self.building_groups.is_empty();
-        let type_def = if in_group {
-            TypeRef::AnyType
+        let (type_def, alternatives) = if in_group {
+            (TypeRef::AnyType, Vec::new())
         } else {
-            self.element_type(node, ctx)?
+            (self.element_type(node, ctx)?, self.type_table(node, ctx)?)
         };
         let id = ElementId(self.schema.elements.len());
         self.schema.elements.push(ElementDecl {
@@ -2980,6 +3013,7 @@ impl Reader {
             is_abstract: false,
             final_derivations: Vec::new(),
             heads: Vec::new(),
+            alternatives,
         });
         self.identity_constraints(node, ctx, id)?;
         if in_group {
@@ -3007,6 +3041,7 @@ impl Reader {
             name: name.clone(),
             type_def,
             value,
+            inheritable: boolean(&node, "inheritable")?,
         });
         self.schema.global_attributes.insert(name.clone(), id);
         Ok(id)
@@ -3117,6 +3152,7 @@ impl Reader {
                 name: (ns, Arc::from(collapse(&local).as_str())),
                 type_def,
                 value: None,
+                inheritable: false,
             });
             AttributeId(self.schema.attributes.len() - 1)
         };
@@ -3133,10 +3169,16 @@ impl Reader {
             ));
         }
         let value = own.or_else(|| decl.value.clone());
+        let inheritable = if attr(node, "inheritable").is_some() {
+            boolean(node, "inheritable")?
+        } else {
+            decl.inheritable
+        };
         Ok(AttributeItem::Use(AttributeUse {
             required,
             declaration,
             value,
+            inheritable,
         }))
     }
 
@@ -3201,6 +3243,15 @@ impl Reader {
                             "derivation-ok-restriction.2.1.2",
                             format!(
                                 "the type of {} is not derived from its type in the base type",
+                                display(n)
+                            ),
+                        ));
+                    }
+                    if bu.inheritable != u.inheritable {
+                        return Err(invalid(
+                            "derivation-ok-restriction.2.1.4",
+                            format!(
+                                "{} must be inheritable exactly when it is in the base type",
                                 display(n)
                             ),
                         ));
@@ -3495,6 +3546,63 @@ impl Reader {
         })
     }
 
+    /// An element declaration's type table (§3.12.2): its
+    /// `xs:alternative` children, each with a test (all but a last
+    /// default) and a type, by `@type` or inline.
+    fn type_table(&mut self, node: &NodeHandle, ctx: &DocContext) -> R<Vec<TypeAlternative>> {
+        let alternatives: Vec<NodeHandle> =
+            content(node).filter(|c| is_xs(c, "alternative")).collect();
+        let mut table = Vec::new();
+        for (i, a) in alternatives.iter().enumerate() {
+            let inline: Vec<NodeHandle> = content(a)
+                .filter(|c| is_xs(c, "complexType") || is_xs(c, "simpleType"))
+                .collect();
+            let type_def = match (attr(a, "type"), inline.as_slice()) {
+                (Some(t), []) => self.resolve_type(a, &t)?,
+                (None, [t]) if is_xs(t, "complexType") => self.complex_type(t, ctx)?,
+                (None, [t]) => self.simple_type(t, ctx, None)?,
+                _ => {
+                    return Err(invalid(
+                        "src-type-alternative.1",
+                        "xs:alternative needs either @type or one inline type",
+                    ));
+                }
+            };
+            let test = match attr(a, "test") {
+                Some(test) => Some(self.compile_xpath(a, &test, ctx, Vec::new())?),
+                None if i + 1 == alternatives.len() => None,
+                None => {
+                    return Err(invalid(
+                        "s4s-elt-invalid-content",
+                        "only the last xs:alternative may leave out @test",
+                    ));
+                }
+            };
+            table.push(TypeAlternative { test, type_def });
+        }
+        Ok(table)
+    }
+
+    /// Each type alternative's type must be `xs:error` or derived from its
+    /// element's declared type (e-props-correct.7).
+    fn check_type_tables(&self) -> R<()> {
+        let error = self.schema.type_named(XS_NAMESPACE, "error");
+        for e in &self.schema.elements {
+            for a in &e.alternatives {
+                if Some(a.type_def) != error && !self.schema.derives(a.type_def, e.type_def, true) {
+                    return Err(invalid(
+                        "e-props-correct.7",
+                        format!(
+                            "a type alternative of {} is not derived from its declared type",
+                            display(&e.name)
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Adds the assertion facets among `facets` to `st`.
     fn assertion_facets(
         &self,
@@ -3511,21 +3619,33 @@ impl Reader {
     /// Compiles an `xs:assert` or `xs:assertion` (§3.13.2): its `test` in
     /// the static context of its schema document, with `$value` declared.
     fn assertion(&self, node: &NodeHandle, ctx: &DocContext) -> R<Assertion> {
-        let what = format!("xs:{}", local_name(node));
         let Some(test) = attr(node, "test") else {
             return Err(invalid(
                 "s4s-att-must-appear",
-                format!("{what} needs @test"),
+                format!("xs:{} needs @test", local_name(node)),
             ));
         };
+        self.compile_xpath(node, &test, ctx, vec![QName::local("value")])
+    }
+
+    /// Compiles the XPath `test` of `node` (an assertion or a type
+    /// alternative) with the caller's XPath implementation.
+    fn compile_xpath(
+        &self,
+        node: &NodeHandle,
+        test: &str,
+        ctx: &DocContext,
+        variables: Vec<QName>,
+    ) -> R<Assertion> {
+        let what = format!("xs:{}", local_name(node));
         let Some(xpath) = &self.xpath else {
             return Err(unsupported(format!(
                 "{what} needs an XPath implementation (load_with_xpath)"
             )));
         };
-        let context = self.xpath_context(node, ctx, vec![QName::local("value")]);
+        let context = Arc::new(self.xpath_context(node, ctx, variables));
         let compiled = xpath
-            .compile(&test, XPathLanguage::Xsd11, &context)
+            .compile(test, XPathLanguage::Xsd11, &context)
             .map_err(|e| match e.code.as_str() {
                 // Names of the schema's own types are not in the static
                 // context yet.
@@ -3533,12 +3653,17 @@ impl Reader {
                     "{what} names a type of the schema, which is not supported yet"
                 )),
                 _ => invalid(
-                    "as-props-correct",
+                    if what == "xs:alternative" {
+                        "src-type-alternative"
+                    } else {
+                        "as-props-correct"
+                    },
                     format!("'{}' is not a valid XPath expression: {e}", test.trim()),
                 ),
             })?;
         Ok(Assertion {
             test: test.into(),
+            context,
             compiled,
         })
     }
