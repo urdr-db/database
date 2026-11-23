@@ -231,6 +231,33 @@ fn part_of_the_units_one_document_and_variables() {
     );
 }
 
+/// An external variable the request leaves out has its default value:
+/// a literal default is searched in the index, any other default
+/// directly. Both found nothing before.
+#[test]
+fn an_external_variable_left_out_searches_with_its_default() {
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    for default in ["'pes OR ráj'", "concat('pes OR ', 'ráj')"] {
+        let query = format!(
+            "declare variable $q external := {default}; \
+             ft:search(collection('db/dict')//lemma, $q) ! string()"
+        );
+        assert_eq!(run(&a, &query).unwrap(), ["ráj", "pes"], "{default}");
+        let plan = explain(&a, &query);
+        assert!(plan.contains("fulltext-index text"), "{plan}");
+    }
+    // A value the request supplies still wins over the default.
+    let request = QueryRequest {
+        query: "declare variable $q external := 'nebe'; \
+                ft:search(collection('db/dict')//lemma, $q) ! string()"
+            .into(),
+        variables: vec![(String::new(), "q".into(), vec![Value::String("pes".into())])],
+        ..QueryRequest::default()
+    };
+    assert_eq!(run_with(&a, &request).unwrap(), ["pes"]);
+}
+
 #[test]
 fn explain_shows_the_index() {
     let (_dir, engine) = setup(QueryLimits::default());

@@ -42,8 +42,8 @@ use urdr_xdm::{AtomicValue, NodeHandle, NodeKey, TreeId, TreeSource};
 use urdr_xq_exec::{AvailableDocuments, DynamicError, IndexResults};
 use urdr_xq_plan::{
     Axis, DocumentCall, IndexPath, KeyKind, Op, OpKind, ScanRef, UserFunction, ValueTest, VarName,
-    any_operator, document_calls, fulltext_scans, index_scans, operand_fits, range_scans,
-    use_range_indexes,
+    VarSource, any_operator, document_calls, fulltext_scans, index_scans, operand_fits,
+    range_scans, use_range_indexes,
 };
 
 use crate::error::{EngineError, ErrorCode};
@@ -201,8 +201,8 @@ pub(crate) struct Search {
     pub(crate) index: String,
     /// The searched paths.
     pub(crate) paths: Vec<IndexPath>,
-    /// The query, if the host could evaluate it to a string.
-    pub(crate) query: Option<String>,
+    /// The query's text.
+    pub(crate) query: String,
     /// How many hits the query uses, if the plan says.
     pub(crate) limit: Option<usize>,
     /// How many hits pass the filters the query needs, when it uses the
@@ -235,11 +235,25 @@ pub(crate) struct ValueLookup {
 }
 
 /// The value of a host operand (a literal or an external variable), as a
-/// string, if it is a single value that compares as one.
+/// string, if it is a single value that compares as one. An external
+/// variable the request leaves out has the value of its default, when
+/// that is a literal, as the evaluator gives it.
 fn string_value(op: &Op, values: &HashMap<VarName, AtomicValue>) -> Option<String> {
     let v = match &op.kind {
         OpKind::Literal(v) => v,
-        OpKind::Variable { name, .. } => values.get(name)?,
+        OpKind::Variable { name, source } => match (values.get(name), source) {
+            (Some(v), _) => v,
+            (
+                None,
+                VarSource::External {
+                    default: Some(default),
+                    ..
+                },
+            ) if matches!(default.kind, OpKind::Literal(_)) => {
+                return string_value(default, values);
+            }
+            _ => return None,
+        },
         _ => return None,
     };
     operand_fits(KeyKind::String, v.type_annotation())
@@ -357,12 +371,28 @@ impl Plan {
             let Some((db, over)) = source_over(s.source, out.default.as_ref(), values, base) else {
                 continue;
             };
+            // A query whose text the host cannot work out (a variable
+            // whose default is not a literal) is searched directly by
+            // the evaluator, which then needs the documents whole.
+            let Some(query) = string_value(s.query, values) else {
+                let w = out.wanted(&db);
+                match over {
+                    Over::Collection(c) => {
+                        w.collections.insert(c);
+                    }
+                    Over::Doc(d) => {
+                        w.docs.insert(d);
+                    }
+                    Over::Context => {}
+                }
+                continue;
+            };
             out.wanted(&db).searches.push(Search {
                 id: s.id,
                 over,
                 index: s.index.to_owned(),
                 paths: s.paths.to_vec(),
-                query: string_value(s.query, values),
+                query,
                 limit: s.limit,
                 top: top_searches.get(&s.id).copied(),
             });
@@ -1379,11 +1409,7 @@ async fn search(
     };
     // An invalid query finds nothing here: the evaluator reads it again
     // and raises its error.
-    let query = s
-        .query
-        .as_deref()
-        .and_then(|q| urdr_xq_functions::ft::parse_query(q).ok());
-    let Some(query) = query else {
+    let Some(query) = urdr_xq_functions::ft::parse_query(&s.query).ok() else {
         return Ok(Some(SearchHits {
             id: s.id,
             hits: Ok(Vec::new()),
