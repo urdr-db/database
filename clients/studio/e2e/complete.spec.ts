@@ -123,9 +123,10 @@ test("suggests databases, collections and documents inside collection() and doc(
   await take(page);
   // Taking a database opens its collections at once.
   await expect(option(page, "letters")).toBeVisible();
-  // collection() names collections, not documents.
+  // collection() names collections, not documents. The quote and bracket
+  // typed first brought their closing partners.
   await take(page);
-  await expect.poll(() => text(page, "Query")).toBe('collection("completing/letters/');
+  await expect.poll(() => text(page, "Query")).toBe('collection("completing/letters/")');
   await page.keyboard.press("Escape");
 
   await query(page, 'doc("completing/letters/');
