@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 export const PASSWORD = "studio test password";
 /** The port `vite preview` serves the built app on for the tests. */
 export const PREVIEW_PORT = 4174;
+/** The port `vite preview` serves the offline app build on (ST-13 part 4). */
+export const APP_PORT = 4175;
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 
@@ -28,6 +30,8 @@ export async function startServer(): Promise<{ port: number; dataDir: string; st
   // pages from `vite preview` connect.
   const args = ["serve", "--data-dir", dataDir, "--listen", "127.0.0.1:0", "--studio", dist];
   args.push("--allow-origin", `http://localhost:${PREVIEW_PORT}`);
+  // The offline app logs in from its own address, as it would from its site.
+  args.push("--allow-origin", `http://localhost:${APP_PORT}`);
   // A schema site from the configuration, which Studio shows as fixed.
   args.push("--allow-schema-host", "tei-c.org");
   const child = spawn(binary(), args, {
