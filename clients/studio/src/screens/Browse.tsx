@@ -16,6 +16,7 @@ import { EDIT_LIMIT } from "../editor/documentEditor";
 import { highlighted } from "../editor/highlight";
 import { EXPLORER, explorerName, PREVIEW, useStoredSize } from "../lib/layout";
 import type { Permissions } from "../lib/perms";
+import { addBookmark, createFile, listFiles, setLink, type Bookmark, type FileRef } from "../lib/projects";
 
 /** Previews show at most this many bytes of a document. */
 export const PREVIEW_BYTES = 512 * 1024;
@@ -72,9 +73,14 @@ export interface BrowseProps {
   /** A database or collection to show, such as Home's Browse button or the
    * search asks for, and a document in it to preview. */
   goto?: { database: string; path?: string; document?: string; n: number };
+  /** The project open in Query, which places can be bookmarked in and
+   * documents copied into (ST-13). */
+  project?: { id: string; name: string };
+  /** Opens a project file in Query, such as a document just copied in. */
+  onOpenFile?(ref: FileRef): void;
 }
 
-export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform, goto }: BrowseProps) {
+export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform, goto, project, onOpenFile }: BrowseProps) {
   const [checking, setChecking] = useState<CheckTarget>();
   const [databases, setDatabases] = useState<string[]>();
   const [treeError, setTreeError] = useState<string>();
@@ -225,6 +231,36 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
 
   const collectionQuery = (p: Place) => `for $doc in collection("${uri(p.database, p.path)}")\nreturn base-uri($doc)\n`;
 
+  const bookmark = async (b: Bookmark) => {
+    if (!project) return;
+    try {
+      await addBookmark(project.id, b);
+      setNotice({ kind: "ok", text: `Bookmarked in ${project.name}.` });
+    } catch (e) {
+      setNotice({ kind: "error", text: message(e) });
+    }
+  };
+
+  /** Copies a stored document into the open project as a file linked to
+   * it, so Save to database writes it back (ST-D16), and opens it. */
+  const copyIn = async (ref: DocumentRef) => {
+    if (!project) return;
+    try {
+      const { text, version } = await client.retrieveDocumentTextVersioned(ref.database, ref.path);
+      const taken = new Set((await listFiles(project.id)).map((f) => f.path));
+      const name = last(ref.path);
+      const dot = name.lastIndexOf(".");
+      let path = name;
+      for (let n = 2; taken.has(path); n++) path = dot > 0 ? `${name.slice(0, dot)} (${n})${name.slice(dot)}` : `${name} (${n})`;
+      const file = { project: project.id, path };
+      await createFile(file, text);
+      await setLink(file, { database: ref.database, path: ref.path, version });
+      onOpenFile?.(file);
+    } catch (e) {
+      setNotice({ kind: "error", text: message(e) });
+    }
+  };
+
   /** The menu of a database (empty path) or collection. */
   const placeMenu = (e: MouseEvent, p: Place) => {
     const canWrite = p.path ? perms.canWrite(p.database, p.path) : perms.canManage(p.database);
@@ -239,6 +275,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       !p.path && manage && { label: "Back up", onSelect: () => void show(p).then(() => backUp(p.database)) },
       !p.path && manage && { label: "Compact…", onSelect: () => setModal({ kind: "compact", database: p.database }) },
       "-",
+      !!project && { label: `Bookmark in ${project.name}`, onSelect: () => void bookmark({ kind: p.path ? "collection" : "database", database: p.database, path: p.path }) },
       { label: "Copy path", hint: uri(p.database, p.path), onSelect: () => void navigator.clipboard?.writeText(uri(p.database, p.path)) },
       manage && { label: p.path ? "Drop collection…" : "Drop database…", onSelect: () => setModal({ kind: "drop", place: p }) },
     ];
@@ -271,6 +308,8 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       xml && !xsl && { label: "Transform with XSLT", onSelect: () => onTransform(ref) },
       xml && { label: "Check against schema…", onSelect: () => setChecking({ ...ref, document: true }) },
       "-",
+      project && xml && { label: `Bookmark in ${project.name}`, onSelect: () => void bookmark({ kind: "document", database: ref.database, path: ref.path }) },
+      project && xml && r.size <= EDIT_LIMIT && { label: `Copy into ${project.name}`, onSelect: () => void copyIn(ref) },
       { label: "Copy path", hint: uri(ref.database, ref.path), onSelect: () => void navigator.clipboard?.writeText(uri(ref.database, ref.path)) },
       { label: "Download", onSelect: () => void downloadDocument(client, ref, r) },
       perms.canWrite(p.database, p.path) && { label: "Delete…", onSelect: () => setModal({ kind: "delete", ref }) },
