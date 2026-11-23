@@ -176,8 +176,14 @@ pub struct DocumentCall<'a> {
 /// The scan keeps the original operators as its fallback, so the rewritten
 /// plan gives the same result whether or not the host supplies index
 /// results.
+///
+/// Variables bound to such a call are first replaced by the call
+/// ([`inline_document_sources`](crate::inline_document_sources)), so
+/// `let $c := collection("x") return $c//entry` uses the index as
+/// `collection("x")//entry` does.
 #[must_use]
 pub fn use_path_index(op: Op) -> Op {
+    let op = crate::inline::inline_document_sources(op);
     let default = match &op.kind {
         OpKind::Program {
             default_collation, ..
@@ -452,7 +458,7 @@ fn try_scan(op: &Op, state: &mut State) -> Option<Op> {
 /// Whether `op` is a call of `fn:doc` or `fn:collection` that a host can
 /// resolve before the query runs: no argument, a literal or an external
 /// variable.
-fn is_source(op: &Op) -> bool {
+pub(crate) fn is_source(op: &Op) -> bool {
     let OpKind::Call { function, args } = &op.kind else {
         return false;
     };
@@ -465,7 +471,7 @@ fn is_source(op: &Op) -> bool {
 }
 
 /// A literal or an external variable: an operand the host can evaluate.
-fn is_host_value(op: &Op) -> bool {
+pub(crate) fn is_host_value(op: &Op) -> bool {
     match &op.kind {
         OpKind::Literal(_) => true,
         OpKind::Variable { source, .. } => matches!(source, VarSource::External { .. }),

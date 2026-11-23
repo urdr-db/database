@@ -67,6 +67,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`schematron-validity`](schematron-validity.md) | 2026-11-23 | A Schematron failed assert or fired report makes a document invalid unless its role is a warning or info |
 | [`schematron-variables`](schematron-variables.md) | 2026-11-23 | Schematron variables of the schema, phase and patterns are global, as in SchXslt |
 | [`schematron-xslt-parts`](schematron-xslt-parts.md) | 2026-11-21 | Schematron runs on the XPath evaluator; its XSLT-only parts come with the XSLT track |
+| [`server-limits`](server-limits.md) | 2026-11-23 | The server caps query time (5 min), queries running at once (2 per core), connections (512, 64 per address), requests in flight (64 per connection) and unfinished uploads (512 MiB per connection, 60 s between pieces); all in `urdr.toml` |
 | [`server-log`](server-log.md) | 2026-11-21 | The server keeps its newest 10,000 logins and requests in memory, and in a file if asked; administrators read them with `ReadServerLog` |
 | [`server-metrics`](server-metrics.md) | 2026-11-22 | The server counts requests, connections and database sizes; Prometheus reads them from an opt-in plain-HTTP listener |
 | [`server-settings`](server-settings.md) | 2026-11-23 | Administrators read the server's settings, read-only, through a protocol request; the shell, Rust client and Studio show them, never secrets |
@@ -78,6 +79,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`studio-projects`](studio-projects.md) | 2026-11-23 | Studio keeps users' own files in projects in the browser or a disk folder, apart from the database; saving to the database is an ordinary checked store |
 | [`studio-serving`](studio-serving.md) | 2026-11-21 | The server serves a built Studio under `/studio/` from a folder named in its configuration |
 | [`studio-transform-check`](studio-transform-check.md) | 2026-11-22 | Studio runs XSLT in stylesheet tabs of the workbench and checks stored documents against their schema from Browse, one `Validate` per document |
+| [`stylesheet-cache`](stylesheet-cache.md) | 2026-11-23 | The engine keeps up to 64 compiled XSLT stylesheets, known by the digests of their texts; each run still reads every module with the caller's permissions |
 | [`tool-parity`](tool-parity.md) | 2026-11-23 | A package that adds a protocol request also adds the shell command and the `urdr-client` method, tested; Studio and TypeScript alone are not done |
 | [`transform-request`](transform-request.md) | 2026-11-22 | Stylesheets run through a `Transform` request on every interface; the principal result and every `xsl:result-document` come back, nothing is stored |
 | [`type-annotations`](type-annotations.md) | 2026-11-21 | A validated node links to its type itself, through a small `SchemaType` trait in `urdr-xdm` |

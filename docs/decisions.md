@@ -47,7 +47,7 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 41 | Path and name index layout | One index entry per element and attribute, filed under its full path in a path summary; name lookups merge the paths ending in the name (no separate name index) |
 | 42 | Path-value index keys | Every element and attribute is indexed by its string value; keys hold the first 200 bytes, and lookups re-check longer values in the document |
 | 43 | Accent- and case-folded search keys | A plain, language-independent text fold (NFKD, case fold, drop non-spacing marks, a few extra Latin letters, NFC), not a collation key; versioned by `FOLD_VERSION`. See `docs/query/collations.md` |
-| 45 | Query time limits | None by default; a client may set one per query (`timeout_ms`), which covers evaluation only |
+| 45 | Query time limits | None by default; a client may set one per query (`timeout_ms`), which covers evaluation only. Updated by decision `server-limits`: the server now has a maximum of its own, 5 minutes by default, which a request can only shorten |
 | 46 | Permission model | Users get roles; roles get grants: `read`, `write` or `manage` on a database or collection (covering sub-collections), and server-wide `create-database` and `manage-users` |
 | 47 | Storing users, roles and grants | One owner-only file in `security/`, replaced through a temporary file and a rename |
 | 48 | Managing users and grants | Ratatoskr messages (separate spec pull request), so every client and the shell can do it |

@@ -103,6 +103,15 @@ stylesheet: `err:XTSE0010` for an element XSLT does not know,
 they answer `400`; a missing stylesheet or source answers `404`
 (`urdr:RES0001`).
 
+## Compiled once, run many times
+
+The server keeps the 64 stylesheets it compiled most recently, so the
+second run of a stylesheet skips compiling it. Each run still reads the
+stylesheet and everything it imports or includes, with your permissions,
+and compiles again when any of those texts changed: storing a new
+version of a stylesheet takes effect on its next run. This works the same
+for stored stylesheets, sent ones and `fn:transform`.
+
 ## Calling a stylesheet from a query (`fn:transform`)
 
 A query can run a stylesheet with `fn:transform` and keep working with
@@ -152,5 +161,4 @@ may not read is `err:FOXT0003`; a query can catch either with
 ## Not yet
 
 - Running a stylesheet from Studio.
-- Stylesheets are compiled on every run; there is no cache yet.
 - Streaming (`xsl:stream`) and schema-aware XSLT.

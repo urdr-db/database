@@ -592,3 +592,45 @@ fn copies_of_index_scan_hits_change_nothing_stored() {
     assert_eq!(text(&s, "c/t.xml"), xml);
     assert_eq!(version(&s, "c/t.xml"), v);
 }
+
+/// Updates written through variables bound to the document source or to
+/// paths from it, which the planner puts back into the paths so that the
+/// index answers them, still change the whole stored document.
+#[test]
+fn updates_through_bound_sources_keep_the_whole_document() {
+    let (_dir, engine) = engine();
+    let s = engine.session("admin");
+    let xml = "<r><a>one</a><b><c>two</c><d>three</d></b><e>four</e></r>";
+    let replaced = "<r><a>one</a><b><c>X</c><d>three</d></b><e>four</e></r>";
+    let deleted = "<r><a>one</a><b><d>three</d></b><e>four</e></r>";
+    let cases = [
+        (
+            "let $c := collection('d/c') return replace value of node $c//c with 'X'",
+            replaced,
+        ),
+        (
+            "let $d := doc('d/c/t.xml') let $n := $d//c return delete node $n",
+            deleted,
+        ),
+        (
+            "declare variable $c := collection('d/c'); \
+             for $n in $c//c return replace value of node $n with 'X'",
+            replaced,
+        ),
+        (
+            "declare updating function local:f($c) { delete node $c//c }; \
+             local:f(collection('d/c'))",
+            deleted,
+        ),
+        (
+            "for $d in collection('d/c') return delete node $d//c",
+            deleted,
+        ),
+    ];
+    for (query, want) in cases {
+        store(&s, "c/t.xml", xml);
+        let (_, changed) = run(&s, query, None).unwrap();
+        assert_eq!(changed, 1, "{query}");
+        assert_eq!(text(&s, "c/t.xml"), want, "{query}");
+    }
+}

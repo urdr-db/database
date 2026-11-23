@@ -1,0 +1,2 @@
+- `urdr-engine`: XML Schemas whose documents import or include each other, as TEI's `tei_all.xsd` and `tei_all_teix.xsd` do, no longer recurse until the server runs out of stack or memory when validating or importing them; each schema document is read once per check (SA-08).
+- `urdr-xml-validate`: an XML Schema is read from at most 1,024 schema documents, with includes and imports nested at most 64 deep, so a long chain of documents each naming the next fails with an error instead of overflowing the stack (SA-08).
