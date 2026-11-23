@@ -10,6 +10,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 
 | Decision | Date | Choice |
 | --- | --- | --- |
+| [`access-methods`](access-methods.md) | 2026-11-23 | No WebDAV, XQJ, XML:DB or new language client before 1.0; the shell, HTTP API, protocol and the Rust and TypeScript clients are the ways in |
 | [`best-hits-first`](best-hits-first.md) | 2026-11-21 | A query that needs only the first few full-text hits passing its filters reads the best few first, and all of them only if too few pass |
 | [`bulk-import`](bulk-import.md) | 2026-11-21 | A big import builds the value index once at its end, with the collection's index off meanwhile |
 | [`chunk-compression`](chunk-compression.md) | 2026-11-20 | Stored document chunks are compressed with LZ4 when that makes them smaller |
@@ -36,6 +37,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`fulltext-shared-records`](fulltext-shared-records.md) | 2026-11-20 | Full-text postings are packed into records shared by many documents before compaction, and at once when an index is built over stored documents |
 | [`fulltext-stop-words`](fulltext-stop-words.md) | 2026-11-20 | The full-text index keeps stop words; searches ignore them when ranking |
 | [`fulltext-unit-lengths`](fulltext-unit-lengths.md) | 2026-11-21 | Every full-text posting carries its unit's number of words, so hits are ranked without reading the unit list, instead of keeping unit lengths in memory |
+| [`http-scope`](http-scope.md) | 2026-11-23 | The HTTP API stays a data API; it adds opt-in raw query output, request logging and a health check, and administration stays in the shell and clients |
 | [`implicit-timezone`](implicit-timezone.md) | 2026-11-20 | Queries take UTC as the implicit timezone, configurable per server and query |
 | [`list-indexes`](list-indexes.md) | 2026-11-21 | Clients list each collection's value index state and full-text indexes with `ListIndexes` |
 | [`listing-requests`](listing-requests.md) | 2026-11-21 | Clients list databases and collections with `ListDatabases` and `ListCollection` protocol requests |
@@ -60,10 +62,13 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`server-log`](server-log.md) | 2026-11-21 | The server keeps its newest 10,000 logins and requests in memory, and in a file if asked; administrators read them with `ReadServerLog` |
 | [`server-metrics`](server-metrics.md) | 2026-11-22 | The server counts requests, connections and database sizes; Prometheus reads them from an opt-in plain-HTTP listener |
 | [`static-typing`](static-typing.md) | 2026-11-21 | Every query gets sure-fail type checks; strict static typing (the QT3 `staticTyping` feature) applies when a query asks for it |
+| [`stored-modules`](stored-modules.md) | 2026-11-23 | `import module` on the server loads library modules stored in a database, with `read` on them, re-analysed when they change |
 | [`studio-client`](studio-client.md) | 2026-11-21 | Urðr Studio is a TypeScript web app on `@urdr/client` over WebSocket, with CodeMirror |
 | [`studio-design`](studio-design.md) | 2026-11-21 | Studio follows the design language in `docs/studio/design.md`: flat, phthalo and copper, inset panels |
+| [`studio-projects`](studio-projects.md) | 2026-11-23 | Studio keeps users' own files in projects in the browser or a disk folder, apart from the database; saving to the database is an ordinary checked store |
 | [`studio-serving`](studio-serving.md) | 2026-11-21 | The server serves a built Studio under `/studio/` from a folder named in its configuration |
 | [`studio-transform-check`](studio-transform-check.md) | 2026-11-22 | Studio runs XSLT in stylesheet tabs of the workbench and checks stored documents against their schema from Browse, one `Validate` per document |
+| [`tool-parity`](tool-parity.md) | 2026-11-23 | A package that adds a protocol request also adds the shell command and the `urdr-client` method, tested; Studio and TypeScript alone are not done |
 | [`transform-request`](transform-request.md) | 2026-11-22 | Stylesheets run through a `Transform` request on every interface; the principal result and every `xsl:result-document` come back, nothing is stored |
 | [`type-annotations`](type-annotations.md) | 2026-11-21 | A validated node links to its type itself, through a small `SchemaType` trait in `urdr-xdm` |
 | [`unlogged-copies`](unlogged-copies.md) | 2026-11-21 | Compaction and backup copies are built page by page, unlogged, and checkpointed before use |
