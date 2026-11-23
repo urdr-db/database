@@ -319,3 +319,34 @@ fn the_query_timeout_stops_the_transformation() {
         .unwrap_err();
     assert_eq!(e.code.to_string(), "urdr:TIME0001", "{e}");
 }
+
+#[test]
+fn a_kept_stylesheet_sees_changed_imports() {
+    // fn:transform keeps compiled stylesheets too, and still reads the
+    // imports on each call (decision `stylesheet-cache`).
+    let (_dir, engine) = engine();
+    let q = r#"fn:transform(map {
+        "stylesheet-location": "/dict/xsl/pages.xsl",
+        "source-node": doc("/dict/entries/e1.xml"),
+        "base-output-uri": "urdr:/site/index.xml"
+      })?("urdr:/site/pages/e1.html")//p/string()"#;
+    for form in ["entry/form", "entry/sense"] {
+        let common = COMMON.replace("entry/form", form);
+        engine
+            .session("admin")
+            .store_document(
+                "dict",
+                "xsl/common.xsl",
+                StoreMode::Upsert,
+                common.into_bytes(),
+            )
+            .unwrap();
+        let out = query(&engine, "admin", q).unwrap().join("|");
+        let expected = if form == "entry/form" {
+            "water"
+        } else {
+            "a clear liquid"
+        };
+        assert_eq!(out, expected);
+    }
+}
