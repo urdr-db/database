@@ -33,7 +33,7 @@ export const editorTheme = EditorView.theme({
   ".cm-activeLine": { backgroundColor: "var(--line)" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--accent-2)" },
   "&.cm-focused": { outline: "none" },
-  "&.cm-focused .cm-cursor": { borderLeftColor: "var(--text)" },
+  "&.cm-focused .cm-cursor": { borderLeftColor: "var(--text)" }, // square: the caret is a line, not a box
   ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection": {
     backgroundColor: "var(--text-selection) !important",
   },
@@ -42,22 +42,23 @@ export const editorTheme = EditorView.theme({
   ".cm-selectionLayer": { zIndex: "1 !important" },
   // The tag (or bracket) matching the one at the cursor, and the other
   // places of the selected word, are tinted in their own syntax colour
-  // (docs/studio/design.md, "Syntax colours"): CodeMirror wraps the token's
-  // span, so the tint goes on that span, whose colour is the token's.
-  ".cm-matchingBracket, .cm-selectionMatch": {
+  // (docs/studio/design.md, "Syntax colours"), by a fill and never an
+  // outline: a coloured line never sits on a rounded corner. CodeMirror
+  // wraps the token's span, so the tint goes on that span, whose colour is
+  // the token's; plain text is tinted in the text colour.
+  ".cm-matchingBracket, .cm-selectionMatch": { backgroundColor: "transparent", borderRadius: "3px" },
+  ".cm-selectionMatch, .cm-selectionMatch > [class^='t-']": {
     backgroundColor: "color-mix(in srgb, currentColor var(--match-tint), transparent)",
     borderRadius: "3px",
   },
-  ".cm-matchingBracket": { outline: "1px solid color-mix(in srgb, currentColor var(--match-ring), transparent)" },
-  ".cm-matchingBracket:has(> [class^='t-']), .cm-selectionMatch:has(> [class^='t-'])": {
-    backgroundColor: "transparent",
-    outline: "none",
-  },
-  ".cm-matchingBracket > [class^='t-'], .cm-selectionMatch > [class^='t-']": {
-    backgroundColor: "color-mix(in srgb, currentColor var(--match-tint), transparent)",
+  ".cm-matchingBracket, .cm-matchingBracket > [class^='t-']": {
+    backgroundColor: "color-mix(in srgb, currentColor var(--match-strong), transparent)",
     borderRadius: "3px",
   },
-  ".cm-matchingBracket > [class^='t-']": { outline: "1px solid color-mix(in srgb, currentColor var(--match-ring), transparent)" },
+  ".cm-matchingBracket:has(> [class^='t-']), .cm-selectionMatch:has(> [class^='t-'])": { backgroundColor: "transparent" },
+  // A problem in a tooltip is marked by a tinted fill, not CodeMirror's
+  // coloured bar along its edge.
+  ".cm-diagnostic, .cm-diagnostic-error, .cm-diagnostic-warning, .cm-diagnostic-info, .cm-diagnostic-hint": { borderLeft: "none" },
   ".cm-lintRange-error": {
     backgroundImage: "none",
     textDecoration: "underline wavy var(--danger)",

@@ -8,7 +8,7 @@ The reference for Studio's look (decision `studio-design`). The approved mockups
 - **Illustration only where there is room.** The phthalo illustration appears only on the login screen's left half and on empty states. On the login screen it is a shimmer in the viridian of the design references (a near-black teal ground, deep teal shadows, viridian glow, rare jade highlights; never mint or cyan): a soft glow that drifts and folds, seen through fine grain that keeps twinkling. It is drawn with WebGL and never loops back to a start; the glow is drawn at an eighth of the resolution each way and only the grain at full resolution, so it stays cheap. A still glow shows without WebGL2, and the shimmer holds still when the system asks for reduced motion. A press anywhere on the half stirs the water under the light and dragging stirs it along: a small fluid simulation swirls the water (a swirl rather than a push outward, which carved a round hole), the swirl spreads and is slowed by drag until the water is still again within about four seconds, and the light stays where the water left it, easing back over the next minute (not with reduced motion).
 - **Colour marks, it does not fill.** Phthalo green marks what is selected or what runs. Copper marks, sparingly, what needs a glance: unsaved, counts, the current line, "last used". Selected rows and tree nodes get a phthalo `tint` that is clearly stronger than hover; the current page in the rail gets the neutral `hover` wash.
 - **Inset panels.** Each area is a panel with a hairline border and 10 px corners on a slightly darker window, 6 px apart. Panels separate themselves; few lines inside them.
-- **No border on a rounded box.** A rounded item inside a panel (a selected row, a plan step, a colour swatch, a list entry) is marked by its fill, never by a border or an accent bar along one edge.
+- **No coloured border on a rounded box.** A coloured line never sits on a rounded corner. A rounded item (a selected row, a plan step, a colour swatch, a project card, a list entry, a matched tag) is marked by its fill, never by a coloured border, a ring or an accent bar along one edge; a picked swatch shows its check. Controls keep their neutral hairline (`border`), and focus is a soft, blurred glow around the control (`focus-glow`), not a coloured outline or border. Only a box that is never rounded may carry a coloured line, such as the results tabs' underline. `npm run check-css` fails on a border, outline or box-shadow ring in any other colour; a line on a square box says so with a comment containing "square".
 - **Readable code.** Code and documents sit on solid surfaces, never on glass, and are always highlighted.
 
 ## Colour tokens
@@ -27,7 +27,8 @@ The reference for Studio's look (decision `studio-design`). The approved mockups
 | `selected` | `rgba(14,25,21,.05)` | `rgba(255,255,255,.06)` | row hover |
 | `tint` | `rgba(15,92,76,.13)` | `rgba(23,120,95,.30)` | selected rows and tree nodes |
 | `text-selection` | `rgba(15,92,76,.26)` | `rgba(76,201,164,.30)` | selected text in the editor |
-| `accent` (phthalo) | `#0F5C4C` | `#17785F` | primary button, focus, selection icon, active underline |
+| `accent` (phthalo) | `#0F5C4C` | `#17785F` | primary button, selection icon, active underline |
+| `focus-ring` | `rgba(15,92,76,.55)` | `rgba(76,201,164,.60)` | the focus glow (`focus-glow`: a faint 1 px edge and an 8 px blur in this colour) |
 | `accent-2` (copper) | `#A4521F` | `#E08A4E` | small markers only |
 | `danger` | `#B3261E` | `#F2857C` | destructive actions, errors |
 
@@ -50,7 +51,7 @@ Text keeps a contrast of at least 4.5:1 on its background in both themes.
 | `com` | `#626F69` italic | `#8A9C95` italic | comments | comments |
 | `punct` | `#76817C` | `#7E908A` | `{ } ( ) [ ] / := ,` | `< > /> = <?` |
 
-**Matches take the token's own colour.** With the cursor on a tag, its partner (the opening or closing tag) gets a soft fill and a thin outline in the tag's own colour, and so does the bracket matching a bracket. The other places of a selected word get the same fill without the outline, again in each place's own colour, so a selected element name lights up blue wherever it is an element name. The fill is 14 % of the colour in light and 22 % in dark (`--match-tint`), the outline 50 % and 55 % (`--match-ring`), so the text keeps its contrast; plain text that matches is tinted in the text colour.
+**Matches take the token's own colour.** With the cursor on a tag, its partner (the opening or closing tag) gets a fill in the tag's own colour, and so does the bracket matching a bracket. The other places of a selected word get a lighter fill, again in each place's own colour, so a selected element name lights up blue wherever it is an element name. No outline: a coloured line never sits on a rounded corner. The match is 26 % of the colour in light and 38 % in dark (`--match-strong`), the other places 14 % and 22 % (`--match-tint`), so the text keeps its contrast; plain text that matches is tinted in the text colour.
 
 ## Type
 

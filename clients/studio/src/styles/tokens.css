@@ -17,14 +17,18 @@
   --tint: rgba(15, 92, 76, 0.13);
   /* Selected text in the editor. */
   --text-selection: rgba(15, 92, 76, 0.26);
-  /* A matching tag or bracket, and the other places of the selected word,
-     tinted in the token's own syntax colour: fill and outline strength. */
+  /* The other places of the selected word, and the tag or bracket matching
+     the one at the cursor, tinted in the token's own syntax colour. */
   --match-tint: 14%;
-  --match-ring: 50%;
+  --match-strong: 26%;
   --accent: #0f5c4c;
   --accent-2: #a4521f;
   --accent-2-tint: rgba(164, 82, 31, 0.1);
   --accent-ring: rgba(15, 92, 76, 0.22);
+  /* Focus: a glow around the control, never a coloured line on its rounded
+     border; strong enough to stand 3:1 against the window. */
+  --focus-ring: rgba(15, 92, 76, 0.55);
+  --focus-glow: 0 0 0 1px rgba(15, 92, 76, 0.25), 0 0 8px 2px var(--focus-ring);
   --danger: #b3261e;
   --ok: #0f6b55;
   --glass: rgba(255, 255, 255, 0.72);
@@ -71,11 +75,13 @@
   --tint: rgba(23, 120, 95, 0.3);
   --text-selection: rgba(76, 201, 164, 0.3);
   --match-tint: 22%;
-  --match-ring: 55%;
+  --match-strong: 38%;
   --accent: #17785f;
   --accent-2: #e08a4e;
   --accent-2-tint: rgba(224, 138, 78, 0.18);
   --accent-ring: rgba(23, 120, 95, 0.35);
+  --focus-ring: rgba(76, 201, 164, 0.6);
+  --focus-glow: 0 0 0 1px rgba(76, 201, 164, 0.25), 0 0 8px 2px var(--focus-ring);
   --danger: #f2857c;
   --ok: #4cc9a4;
   --glass: rgba(22, 34, 29, 0.72);
