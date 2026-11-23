@@ -11,7 +11,7 @@ predeclared. XSD keeps XQuery's own `validate` expression
 | `validate:rng($doc as node(), $schema as item())` | `true` when `$doc` is valid against the RELAX NG schema |
 | `validate:rng($doc, $schema, $options as map(*))` | The same; option `syntax`: `xml` (the default) or `compact` |
 | `validate:rng-report($doc, $schema)`, `validate:rng-report($doc, $schema, $options)` | A `validate:report` element (below) |
-| `validate:schematron($doc as node(), $schema as node())` | `true` when no assert fails and no report fires, leaving out messages whose role is `warning`, `warn`, `info` or `information` (decision `schematron-validity`) |
+| `validate:schematron($doc as node(), $schema as node())` | `true` when no assert fails and no report fires, leaving out messages whose role is `warning`, `warn`, `info`, `information` or `nonfatal` (decision `schematron-validity`) |
 | `validate:schematron($doc, $schema, $options as map(*))` | The same; option `phase`: the phase to run (`#ALL`, `#DEFAULT` or a phase id) |
 | `validate:schematron-report($doc, $schema)`, `validate:schematron-report($doc, $schema, $options)` | The SVRL report, an `svrl:schematron-output` element |
 

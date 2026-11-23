@@ -25,3 +25,19 @@ cargo test -p urdr-xml-validate --test tei -- --nocapture
 ```
 
 In a release build, `tei_all.rng` of TEI P5 4.12.0 loads in about 0.25 seconds and validates the fixture in under 1 ms.
+
+## TEI's Schematron rules
+
+`tei_all.rng` also carries TEI's Schematron rules. Two more tests in `tei.rs` run them with the query engine's XPath (package SA-12):
+
+- the fixture passes them, and a broken document gets the three messages it should;
+- for the fixture and for `tests/golden/tei-schematron/broken.xml`, Urdr's SVRL lists the same active patterns, fired rules and messages, in the same order, as the golden reports in `tests/golden/tei-schematron/`. Namespace declarations, formatting and metadata may differ.
+
+The golden reports come from a reference processor, SchXslt 1.10.1 on Saxon-HE 12.5, and are committed. Urdr, its tests and CI do not need Java. When the pinned TEI release changes, regenerate them by hand:
+
+```sh
+SAXON_CP=/abs/Saxon-HE-12.5.jar:/abs/xmlresolver-5.2.2.jar:/abs/xmlresolver-5.2.2-data.jar:/abs/schxslt-1.10.1.jar \
+  scripts/tei-schematron-golden.sh
+```
+
+The script pulls the embedded rules out of the grammar with `tests/golden/tei-schematron/extract-schematron.xsl`, the same elements `schematron::load_embedded` reads, has SchXslt compile them, runs the result on both documents, and drops the `documents` attribute, which holds a local path.

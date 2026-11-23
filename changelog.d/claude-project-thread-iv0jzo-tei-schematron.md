@@ -1,0 +1,2 @@
+- `urdr-xml-validate`: Schematron messages with `role="nonfatal"`, as TEI marks its advice, no longer make a document invalid (SA-12, decision `schematron-validity`).
+- `urdr-xml-validate`: check TEI's Schematron rules against golden SVRL reports from SchXslt on Saxon, with `scripts/tei-schematron-golden.sh` to regenerate them (SA-12).

@@ -1,0 +1,336 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svrl:schematron-output xmlns:error="https://doi.org/10.5281/zenodo.1495494#error"
+                        xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                        xmlns:rna="http://relaxng.org/ns/compatibility/annotations/1.0"
+                        xmlns:rng="http://relaxng.org/ns/structure/1.0"
+                        xmlns:sch="http://purl.oclc.org/dsdl/schematron"
+                        xmlns:sch1x="http://www.ascc.net/xml/schematron"
+                        xmlns:schxslt="https://doi.org/10.5281/zenodo.1495494"
+                        xmlns:schxslt-api="https://doi.org/10.5281/zenodo.1495494#api"
+                        xmlns:svrl="http://purl.oclc.org/dsdl/svrl"
+                        xmlns:tei="http://www.tei-c.org/ns/1.0"
+                        xmlns:teix="http://www.tei-c.org/ns/Examples"
+                        xmlns:xs="http://www.w3.org/2001/XMLSchema">
+   <svrl:ns-prefix-in-attribute-values prefix="teix" uri="http://www.tei-c.org/ns/Examples"/>
+   <svrl:ns-prefix-in-attribute-values prefix="tei" uri="http://www.tei-c.org/ns/1.0"/>
+   <svrl:ns-prefix-in-attribute-values prefix="xs" uri="http://www.w3.org/2001/XMLSchema"/>
+   <svrl:ns-prefix-in-attribute-values prefix="rng" uri="http://relaxng.org/ns/structure/1.0"/>
+   <svrl:ns-prefix-in-attribute-values prefix="rna" uri="http://relaxng.org/ns/compatibility/annotations/1.0"/>
+   <svrl:ns-prefix-in-attribute-values prefix="sch" uri="http://purl.oclc.org/dsdl/schematron"/>
+   <svrl:ns-prefix-in-attribute-values prefix="sch1x" uri="http://www.ascc.net/xml/schematron"/>
+   <svrl:metadata xmlns:dct="http://purl.org/dc/terms/"
+                  xmlns:skos="http://www.w3.org/2004/02/skos/core#">
+      <dct:creator>
+         <dct:Agent>
+            <skos:prefLabel>SAXON/HE 12.5</skos:prefLabel>
+         </dct:Agent>
+      </dct:creator>
+      <dct:created>2026-11-23T08:28:45.619137836Z</dct:created>
+      <dct:source>
+         <rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dct:creator>
+               <dct:Agent>
+                  <skos:prefLabel>SchXslt/1.10.1 SAXON/HE 12.5</skos:prefLabel>
+                  <schxslt.compile.typed-variables xmlns="https://doi.org/10.5281/zenodo.1495494#">true</schxslt.compile.typed-variables>
+               </dct:Agent>
+            </dct:creator>
+            <dct:created>2026-11-23T08:28:42.849300317Z</dct:created>
+         </rdf:Description>
+      </dct:source>
+   </svrl:metadata>
+   <svrl:active-pattern name="d9e129048-constraint"
+                        id="d9e129048-constraint"
+                       />
+   <svrl:active-pattern name="d9e130831-constraint"
+                        id="d9e130831-constraint"
+                       />
+   <svrl:active-pattern name="tei_all-att.cmc-generatedBy-CMC_generatedBy_within_post-constraint-rule-1"
+                        id="tei_all-att.cmc-generatedBy-CMC_generatedBy_within_post-constraint-rule-1"
+                       />
+   <svrl:active-pattern name="tei_all-att.datable.w3c-att-datable-w3c-when-constraint-rule-2"
+                        id="tei_all-att.datable.w3c-att-datable-w3c-when-constraint-rule-2"
+                       />
+   <svrl:fired-rule context="tei:*[@when]"/>
+   <svrl:successful-report location="/Q{http://www.tei-c.org/ns/1.0}TEI[1]/Q{http://www.tei-c.org/ns/1.0}text[1]/Q{http://www.tei-c.org/ns/1.0}body[1]/Q{http://www.tei-c.org/ns/1.0}p[1]/Q{http://www.tei-c.org/ns/1.0}date[1]"
+                           role="nonfatal"
+                           test="@notBefore|@notAfter|@from|@to">
+      <svrl:text>The @when attribute cannot be used with any other att.datable.w3c attributes.</svrl:text>
+   </svrl:successful-report>
+   <svrl:active-pattern name="tei_all-att.datable.w3c-att-datable-w3c-from-constraint-rule-3"
+                        id="tei_all-att.datable.w3c-att-datable-w3c-from-constraint-rule-3"
+                       />
+   <svrl:active-pattern name="tei_all-att.datable.w3c-att-datable-w3c-to-constraint-rule-4"
+                        id="tei_all-att.datable.w3c-att-datable-w3c-to-constraint-rule-4"
+                       />
+   <svrl:active-pattern name="tei_all-att.global.source-source-only_1_ODD_source-constraint-rule-5"
+                        id="tei_all-att.global.source-source-only_1_ODD_source-constraint-rule-5"
+                       />
+   <svrl:active-pattern name="tei_all-att.pointing-targetLang-targetLang-constraint-rule-6"
+                        id="tei_all-att.pointing-targetLang-targetLang-constraint-rule-6"
+                       />
+   <svrl:active-pattern name="tei_all-att.spanning-spanTo-spanTo-points-to-following-constraint-rule-7"
+                        id="tei_all-att.spanning-spanTo-spanTo-points-to-following-constraint-rule-7"
+                       />
+   <svrl:active-pattern name="tei_all-att.styleDef-schemeVersion-schemeVersionRequiresScheme-constraint-rule-8"
+                        id="tei_all-att.styleDef-schemeVersion-schemeVersionRequiresScheme-constraint-rule-8"
+                       />
+   <svrl:active-pattern name="tei_all-att.typed-subtypeTyped-constraint-rule-9"
+                        id="tei_all-att.typed-subtypeTyped-constraint-rule-9"
+                       />
+   <svrl:active-pattern name="tei_all-att.calendarSystem-calendar-calendar_attr_on_empty_element-constraint-rule-10"
+                        id="tei_all-att.calendarSystem-calendar-calendar_attr_on_empty_element-constraint-rule-10"
+                       />
+   <svrl:active-pattern name="tei_all-p-abstractModel-structure-p-in-ab-or-p-constraint-rule-11"
+                        id="tei_all-p-abstractModel-structure-p-in-ab-or-p-constraint-rule-11"
+                       />
+   <svrl:fired-rule context="tei:p"/>
+   <svrl:active-pattern name="tei_all-p-abstractModel-structure-p-in-l-constraint-rule-12"
+                        id="tei_all-p-abstractModel-structure-p-in-l-constraint-rule-12"
+                       />
+   <svrl:active-pattern name="tei_all-desc-deprecationInfo-only-in-deprecated-constraint-rule-13"
+                        id="tei_all-desc-deprecationInfo-only-in-deprecated-constraint-rule-13"
+                       />
+   <svrl:active-pattern name="tei_all-rt-target-rt-target-not-span-constraint-rule-14"
+                        id="tei_all-rt-target-rt-target-not-span-constraint-rule-14"
+                       />
+   <svrl:active-pattern name="tei_all-rt-from-rt-from-constraint-rule-15"
+                        id="tei_all-rt-from-rt-from-constraint-rule-15"
+                       />
+   <svrl:active-pattern name="tei_all-rt-to-rt-to-constraint-rule-16"
+                        id="tei_all-rt-to-rt-to-constraint-rule-16"
+                       />
+   <svrl:active-pattern name="tei_all-ptr-ptrAtts-constraint-rule-17"
+                        id="tei_all-ptr-ptrAtts-constraint-rule-17"
+                       />
+   <svrl:active-pattern name="tei_all-ref-refAtts-constraint-rule-18"
+                        id="tei_all-ref-refAtts-constraint-rule-18"
+                       />
+   <svrl:fired-rule context="tei:ref"/>
+   <svrl:successful-report location="/Q{http://www.tei-c.org/ns/1.0}TEI[1]/Q{http://www.tei-c.org/ns/1.0}text[1]/Q{http://www.tei-c.org/ns/1.0}body[1]/Q{http://www.tei-c.org/ns/1.0}p[1]/Q{http://www.tei-c.org/ns/1.0}ref[1]"
+                           test="@target and @cRef">
+      <svrl:text>Only one of the attributes @target and @cRef may be supplied on &lt;ref&gt;.</svrl:text>
+   </svrl:successful-report>
+   <svrl:active-pattern name="tei_all-list-gloss-list-must-have-labels-constraint-rule-19"
+                        id="tei_all-list-gloss-list-must-have-labels-constraint-rule-19"
+                       />
+   <svrl:active-pattern name="tei_all-relatedItem-targetorcontent1-constraint-rule-20"
+                        id="tei_all-relatedItem-targetorcontent1-constraint-rule-20"
+                       />
+   <svrl:active-pattern name="tei_all-l-abstractModel-structure-l-in-l-constraint-rule-21"
+                        id="tei_all-l-abstractModel-structure-l-in-l-constraint-rule-21"
+                       />
+   <svrl:fired-rule context="tei:l"/>
+   <svrl:fired-rule context="tei:l"/>
+   <svrl:successful-report location="/Q{http://www.tei-c.org/ns/1.0}TEI[1]/Q{http://www.tei-c.org/ns/1.0}text[1]/Q{http://www.tei-c.org/ns/1.0}body[1]/Q{http://www.tei-c.org/ns/1.0}p[1]/Q{http://www.tei-c.org/ns/1.0}l[1]/Q{http://www.tei-c.org/ns/1.0}l[1]"
+                           test="ancestor::tei:l[not(.//tei:note//tei:l[. = current()])]">
+      <svrl:text>Abstract model violation: Metrical lines (&lt;l&gt; elements) may not contain &lt;l&gt; or &lt;lg&gt; elements.</svrl:text>
+   </svrl:successful-report>
+   <svrl:active-pattern name="tei_all-lg-atleast1oflggapl-constraint-rule-22"
+                        id="tei_all-lg-atleast1oflggapl-constraint-rule-22"
+                       />
+   <svrl:active-pattern name="tei_all-lg-abstractModel-structure-lg-in-l-constraint-rule-23"
+                        id="tei_all-lg-abstractModel-structure-lg-in-l-constraint-rule-23"
+                       />
+   <svrl:active-pattern name="tei_all-quotation-quotationContents-constraint-rule-24"
+                        id="tei_all-quotation-quotationContents-constraint-rule-24"
+                       />
+   <svrl:active-pattern name="tei_all-citeStructure-match-citestructure-outer-match-constraint-rule-25"
+                        id="tei_all-citeStructure-match-citestructure-outer-match-constraint-rule-25"
+                       />
+   <svrl:active-pattern name="tei_all-citeStructure-match-citestructure-inner-match-constraint-rule-26"
+                        id="tei_all-citeStructure-match-citestructure-inner-match-constraint-rule-26"
+                       />
+   <svrl:active-pattern name="tei_all-div-abstractModel-structure-div-in-l-constraint-rule-27"
+                        id="tei_all-div-abstractModel-structure-div-in-l-constraint-rule-27"
+                       />
+   <svrl:active-pattern name="tei_all-div-abstractModel-structure-div-in-ab-or-p-constraint-rule-28"
+                        id="tei_all-div-abstractModel-structure-div-in-ab-or-p-constraint-rule-28"
+                       />
+   <svrl:active-pattern name="tei_all-shift-shiftNew-constraint-rule-29"
+                        id="tei_all-shift-shiftNew-constraint-rule-29"
+                       />
+   <svrl:active-pattern name="tei_all-s-noNestedS-constraint-rule-30"
+                        id="tei_all-s-noNestedS-constraint-rule-30"
+                       />
+   <svrl:active-pattern name="tei_all-span-target-from-constraint-rule-31"
+                        id="tei_all-span-target-from-constraint-rule-31"
+                       />
+   <svrl:active-pattern name="tei_all-span-targetto-constraint-rule-32"
+                        id="tei_all-span-targetto-constraint-rule-32"
+                       />
+   <svrl:active-pattern name="tei_all-span-tonotfrom-constraint-rule-33"
+                        id="tei_all-span-tonotfrom-constraint-rule-33"
+                       />
+   <svrl:active-pattern name="tei_all-span-tofrom-constraint-rule-34"
+                        id="tei_all-span-tofrom-constraint-rule-34"
+                       />
+   <svrl:active-pattern name="tei_all-msDesc-one_ms_singleton_max-constraint-rule-35"
+                        id="tei_all-msDesc-one_ms_singleton_max-constraint-rule-35"
+                       />
+   <svrl:active-pattern name="tei_all-catchwords-catchword_in_msDesc-constraint-rule-36"
+                        id="tei_all-catchwords-catchword_in_msDesc-constraint-rule-36"
+                       />
+   <svrl:active-pattern name="tei_all-dimensions-duplicateDim-constraint-rule-37"
+                        id="tei_all-dimensions-duplicateDim-constraint-rule-37"
+                       />
+   <svrl:active-pattern name="tei_all-secFol-secFol_in_msDesc-constraint-rule-38"
+                        id="tei_all-secFol-secFol_in_msDesc-constraint-rule-38"
+                       />
+   <svrl:active-pattern name="tei_all-signatures-signatures_in_msDesc-constraint-rule-39"
+                        id="tei_all-signatures-signatures_in_msDesc-constraint-rule-39"
+                       />
+   <svrl:active-pattern name="tei_all-msIdentifier-msId_minimal-constraint-rule-40"
+                        id="tei_all-msIdentifier-msId_minimal-constraint-rule-40"
+                       />
+   <svrl:active-pattern name="tei_all-facsimile-no_facsimile_text_nodes-constraint-rule-41"
+                        id="tei_all-facsimile-no_facsimile_text_nodes-constraint-rule-41"
+                       />
+   <svrl:active-pattern name="tei_all-path-pathmustnotbeclosed-constraint-rule-42"
+                        id="tei_all-path-pathmustnotbeclosed-constraint-rule-42"
+                       />
+   <svrl:active-pattern name="tei_all-addSpan-addSpan-requires-spanTo-constraint-rule-43"
+                        id="tei_all-addSpan-addSpan-requires-spanTo-constraint-rule-43"
+                       />
+   <svrl:active-pattern name="tei_all-addSpan-addSpan-requires-spanTo-fr-constraint-rule-44"
+                        id="tei_all-addSpan-addSpan-requires-spanTo-fr-constraint-rule-44"
+                       />
+   <svrl:active-pattern name="tei_all-damageSpan-damageSpan-requires-spanTo-constraint-rule-45"
+                        id="tei_all-damageSpan-damageSpan-requires-spanTo-constraint-rule-45"
+                       />
+   <svrl:active-pattern name="tei_all-damageSpan-damageSpan-requires-spanTo-fr-constraint-rule-46"
+                        id="tei_all-damageSpan-damageSpan-requires-spanTo-fr-constraint-rule-46"
+                       />
+   <svrl:active-pattern name="tei_all-delSpan-delSpan-requires-spanTo-constraint-rule-47"
+                        id="tei_all-delSpan-delSpan-requires-spanTo-constraint-rule-47"
+                       />
+   <svrl:active-pattern name="tei_all-delSpan-delSpan-requires-spanTo-fr-constraint-rule-48"
+                        id="tei_all-delSpan-delSpan-requires-spanTo-fr-constraint-rule-48"
+                       />
+   <svrl:active-pattern name="tei_all-subst-substContents1-constraint-rule-49"
+                        id="tei_all-subst-substContents1-constraint-rule-49"
+                       />
+   <svrl:active-pattern name="tei_all-rdgGrp-only1lem-constraint-rule-50"
+                        id="tei_all-rdgGrp-only1lem-constraint-rule-50"
+                       />
+   <svrl:active-pattern name="tei_all-variantEncoding-location-variantEncodingLocation-constraint-rule-51"
+                        id="tei_all-variantEncoding-location-variantEncodingLocation-constraint-rule-51"
+                       />
+   <svrl:active-pattern name="tei_all-relation-ref-or-key-or-name-constraint-rule-52"
+                        id="tei_all-relation-ref-or-key-or-name-constraint-rule-52"
+                       />
+   <svrl:active-pattern name="tei_all-relation-active-mutual-constraint-rule-53"
+                        id="tei_all-relation-active-mutual-constraint-rule-53"
+                       />
+   <svrl:active-pattern name="tei_all-relation-active-passive-constraint-rule-54"
+                        id="tei_all-relation-active-passive-constraint-rule-54"
+                       />
+   <svrl:active-pattern name="tei_all-link-linkTargets3-constraint-rule-55"
+                        id="tei_all-link-linkTargets3-constraint-rule-55"
+                       />
+   <svrl:active-pattern name="tei_all-ab-abstractModel-structure-ab-in-l-constraint-rule-56"
+                        id="tei_all-ab-abstractModel-structure-ab-in-l-constraint-rule-56"
+                       />
+   <svrl:active-pattern name="tei_all-join-joinTargets3-constraint-rule-57"
+                        id="tei_all-join-joinTargets3-constraint-rule-57"
+                       />
+   <svrl:active-pattern name="tei_all-att.repeatable-MINandMAXoccurs-constraint-rule-58"
+                        id="tei_all-att.repeatable-MINandMAXoccurs-constraint-rule-58"
+                       />
+   <svrl:active-pattern name="tei_all-att.identified-spec-in-module-constraint-rule-60"
+                        id="tei_all-att.identified-spec-in-module-constraint-rule-60"
+                       />
+   <svrl:active-pattern name="tei_all-att.deprecated-validUntil-deprecation-two-month-warning-constraint-rule-61"
+                        id="tei_all-att.deprecated-validUntil-deprecation-two-month-warning-constraint-rule-61"
+                       />
+   <svrl:active-pattern name="tei_all-att.deprecated-validUntil-deprecation-should-be-explained-constraint-rule-62"
+                        id="tei_all-att.deprecated-validUntil-deprecation-should-be-explained-constraint-rule-62"
+                       />
+   <svrl:active-pattern/>
+   <svrl:active-pattern name="tei_all-moduleRef-modref-constraint-rule-65"
+                        id="tei_all-moduleRef-modref-constraint-rule-65"
+                       />
+   <svrl:active-pattern name="tei_all-moduleRef-prefix-not-same-prefix-constraint-rule-66"
+                        id="tei_all-moduleRef-prefix-not-same-prefix-constraint-rule-66"
+                       />
+   <svrl:active-pattern name="tei_all-moduleRef-prefix-not-except-and-include-constraint-rule-67"
+                        id="tei_all-moduleRef-prefix-not-except-and-include-constraint-rule-67"
+                       />
+   <svrl:active-pattern name="tei_all-elementSpec-child-constraint-based-on-mode-constraint-rule-68"
+                        id="tei_all-elementSpec-child-constraint-based-on-mode-constraint-rule-68"
+                       />
+   <svrl:active-pattern name="tei_all-elementSpec-child-valList-deprecated-constraint-rule-70"
+                        id="tei_all-elementSpec-child-valList-deprecated-constraint-rule-70"
+                       />
+   <svrl:active-pattern name="tei_all-dataSpec-no_elements_in_data_content-constraint-rule-71"
+                        id="tei_all-dataSpec-no_elements_in_data_content-constraint-rule-71"
+                       />
+   <svrl:active-pattern name="tei_all-remarks-deprecate-identless-remarks-constraint-rule-72"
+                        id="tei_all-remarks-deprecate-identless-remarks-constraint-rule-72"
+                       />
+   <svrl:active-pattern name="tei_all-listRef-TagDocsNestinglistRef-constraint-rule-73"
+                        id="tei_all-listRef-TagDocsNestinglistRef-constraint-rule-73"
+                       />
+   <svrl:active-pattern name="tei_all-listRef-TagDocslistRefChildren-constraint-rule-74"
+                        id="tei_all-listRef-TagDocslistRefChildren-constraint-rule-74"
+                       />
+   <svrl:active-pattern name="tei_all-model-no_dup_default_models-constraint-rule-75"
+                        id="tei_all-model-no_dup_default_models-constraint-rule-75"
+                       />
+   <svrl:active-pattern name="tei_all-model-no_dup_models-constraint-rule-76"
+                        id="tei_all-model-no_dup_models-constraint-rule-76"
+                       />
+   <svrl:active-pattern name="tei_all-modelSequence-no_outputs_nor_predicates_4_my_kids-constraint-rule-77"
+                        id="tei_all-modelSequence-no_outputs_nor_predicates_4_my_kids-constraint-rule-77"
+                       />
+   <svrl:active-pattern name="tei_all-sequence-sequencechilden-constraint-rule-78"
+                        id="tei_all-sequence-sequencechilden-constraint-rule-78"
+                       />
+   <svrl:active-pattern name="tei_all-alternate-alternatechilden-constraint-rule-79"
+                        id="tei_all-alternate-alternatechilden-constraint-rule-79"
+                       />
+   <svrl:active-pattern name="tei_all-interleave-interleavechilden-constraint-rule-80"
+                        id="tei_all-interleave-interleavechilden-constraint-rule-80"
+                       />
+   <svrl:active-pattern name="tei_all-constraintDecl-one-constraintDecl-per-scheme-constraint-rule-81"
+                        id="tei_all-constraintDecl-one-constraintDecl-per-scheme-constraint-rule-81"
+                       />
+   <svrl:active-pattern name="tei_all-constraintSpec-empty-based-on-mode-constraint-rule-83"
+                        id="tei_all-constraintSpec-empty-based-on-mode-constraint-rule-83"
+                       />
+   <svrl:active-pattern name="tei_all-constraintSpec-sch_no_more-constraint-rule-86"
+                        id="tei_all-constraintSpec-sch_no_more-constraint-rule-86"
+                       />
+   <svrl:active-pattern name="tei_all-constraintSpec-isosch-constraint-rule-87"
+                        id="tei_all-constraintSpec-isosch-constraint-rule-87"
+                       />
+   <svrl:active-pattern name="tei_all-constraintSpec-context-required-constraint-rule-88"
+                        id="tei_all-constraintSpec-context-required-constraint-rule-88"
+                       />
+   <svrl:active-pattern name="tei_all-constraintSpec-unique-constraintSpec-ident-constraint-rule-89"
+                        id="tei_all-constraintSpec-unique-constraintSpec-ident-constraint-rule-89"
+                       />
+   <svrl:active-pattern name="tei_all-constraintSpec-scheme-usage_based_on_mode-constraint-rule-92"
+                        id="tei_all-constraintSpec-scheme-usage_based_on_mode-constraint-rule-92"
+                       />
+   <svrl:active-pattern name="tei_all-attList-no_duplicate_attrs-constraint-rule-93"
+                        id="tei_all-attList-no_duplicate_attrs-constraint-rule-93"
+                       />
+   <svrl:active-pattern name="tei_all-attDef-attDefContents-constraint-rule-94"
+                        id="tei_all-attDef-attDefContents-constraint-rule-94"
+                       />
+   <svrl:active-pattern name="tei_all-attDef-noDefault4Required-constraint-rule-95"
+                        id="tei_all-attDef-noDefault4Required-constraint-rule-95"
+                       />
+   <svrl:active-pattern name="tei_all-attDef-defaultIsInClosedList-twoOrMore-constraint-rule-96"
+                        id="tei_all-attDef-defaultIsInClosedList-twoOrMore-constraint-rule-96"
+                       />
+   <svrl:active-pattern name="tei_all-attDef-defaultIsInClosedList-one-constraint-rule-97"
+                        id="tei_all-attDef-defaultIsInClosedList-one-constraint-rule-97"
+                       />
+   <svrl:active-pattern name="tei_all-dataRef-restrictDataFacet-constraint-rule-98"
+                        id="tei_all-dataRef-restrictDataFacet-constraint-rule-98"
+                       />
+   <svrl:active-pattern name="tei_all-dataRef-restrictAttResctrictionName-constraint-rule-99"
+                        id="tei_all-dataRef-restrictAttResctrictionName-constraint-rule-99"
+                       />
+</svrl:schematron-output>

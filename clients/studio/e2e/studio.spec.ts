@@ -225,20 +225,22 @@ test("Home says what is in each database", async ({ page }) => {
   await expect(databases.locator(".home-row", { hasText: "shed" })).toContainText("empty");
 });
 
-test("a press on the login screen's marbled half ripples the ink", async ({ page, browser }) => {
+test("a press on the login screen's marbled half stirs the ink", async ({ page, browser }) => {
   await page.goto("./");
-  const push = page.locator(".hero feDisplacementMap").last();
-  await expect(push).toHaveAttribute("scale", "0");
+  const water = page.locator(".hero canvas");
+  await expect(water).toHaveCSS("opacity", "1");
+  await expect(water).toHaveAttribute("data-water", "still");
   await page.locator(".hero").click({ position: { x: 300, y: 400 } });
-  await expect.poll(async () => Number(await push.getAttribute("scale"))).toBeGreaterThan(5);
-  // It settles back.
-  await expect.poll(async () => Number(await push.getAttribute("scale")), { timeout: 5000 }).toBeLessThan(0.01);
+  await expect(water).toHaveAttribute("data-water", "moving");
+  // It settles.
+  await expect(water).toHaveAttribute("data-water", "still", { timeout: 8000 });
 
-  // Not with reduced motion.
+  // Not with reduced motion: the ink is drawn once and stays still.
   const still = await browser.newPage({ reducedMotion: "reduce" });
   await still.goto(new URL("./", page.url()).href);
+  await expect(still.locator(".hero canvas")).toHaveCSS("opacity", "1");
   await still.locator(".hero").click({ position: { x: 300, y: 400 } });
   await still.waitForTimeout(300);
-  await expect(still.locator(".hero feDisplacementMap").last()).toHaveAttribute("scale", "0");
+  await expect(still.locator(".hero canvas")).toHaveAttribute("data-water", "still");
   await still.close();
 });
