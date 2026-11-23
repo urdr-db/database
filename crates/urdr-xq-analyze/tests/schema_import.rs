@@ -31,7 +31,8 @@ fn schema() -> Arc<Schema> {
     Arc::new(xsd::load(&[doc]).unwrap())
 }
 
-/// Finds the test schema for `urn:t`, and an invalid one for `urn:bad`.
+/// Finds the test schema for `urn:t`, an invalid one for `urn:bad`, and
+/// says why it cannot read the one for `urn:refused`.
 struct Schemas;
 
 impl ModuleResolver for Schemas {
@@ -47,6 +48,7 @@ impl ModuleResolver for Schemas {
         match namespace {
             "urn:t" => Ok(Some(schema())),
             "urn:bad" => Err(SchemaImportError::Invalid("it breaks a rule".into())),
+            "urn:refused" => Err(SchemaImportError::NotFound("you may not read it".into())),
             _ => Ok(None),
         }
     }
@@ -121,6 +123,14 @@ fn schema_imports_must_be_found_valid_and_distinct() {
     let e = analyze_query("import schema 'urn:t'; 1", &ctx, &NoModules).unwrap_err();
     assert_eq!(e.code(), "XQST0009");
     assert_eq!(xquery("import schema 'urn:bad'; 1"), Err("XQST0012"));
+    assert_eq!(xquery("import schema 'urn:refused'; 1"), Err("XQST0059"));
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    let e = analyze_query("import schema 'urn:refused'; 1", &ctx, &Schemas).unwrap_err();
+    assert!(
+        e.message().contains("you may not read it"),
+        "{}",
+        e.message()
+    );
     assert_eq!(
         xquery("import schema 'urn:t'; import schema namespace u = 'urn:t'; 1"),
         Err("XQST0058")

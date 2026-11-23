@@ -9,13 +9,14 @@ use std::collections::HashMap;
 use urdr_xdm::{AtomicValue, Item, NodeHandle, NodeKey, NodeKind, Sequence, TreeSource};
 use urdr_xml_serialize::{JsonNodes, Method, Params, URDR_SERIALIZATION_NAMESPACE, serialize};
 use urdr_xq_analyze::{
-    ExpandedName, NoModules, OutputDeclarations, StaticContext, analyze_query, output_declarations,
+    ExpandedName, OutputDeclarations, StaticContext, analyze_program, output_declarations,
 };
 use urdr_xq_exec::{
     AvailableDocuments, DynamicContext, IndexResults, Interrupt, evaluate_updating,
 };
 use urdr_xq_plan::{
-    Op, VarName, document_calls, fulltext_scans, index_scans, lower, use_path_index,
+    LowerOptions, Op, VarName, document_calls, fulltext_scans, index_scans, lower_with,
+    use_path_index,
 };
 use urdr_xq_syntax::{Language, Version};
 use urdr_xq_update::PendingUpdates;
@@ -25,7 +26,9 @@ use crate::error::{EngineError, ErrorCode};
 use crate::query::{
     CancelToken, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest, SerializedItem,
 };
+use crate::query_schemas::QuerySchemas;
 use crate::resources::Resources;
+use crate::schemas::{Sources, Web};
 
 /// Result items, serialized one at a time as the caller pulls them.
 pub(crate) type ItemIter = Box<dyn Iterator<Item = Result<SerializedItem, EngineError>> + Send>;
@@ -36,8 +39,10 @@ pub(crate) type ItemIter = Box<dyn Iterator<Item = Result<SerializedItem, Engine
 /// In the open transaction `txn` (database and ID, U-05), the query reads
 /// that database as the transaction sees it, and saves its changes in the
 /// transaction.
+#[allow(clippy::too_many_arguments)] // Two call sites, the session's and the transaction's.
 pub(crate) fn execute(
     resources: &Arc<Resources>,
+    web: &Web,
     user: &str,
     request: &QueryRequest,
     limits: QueryLimits,
@@ -51,7 +56,7 @@ pub(crate) fn execute(
     };
     let language = check_language(request)?;
     let variables = crate::vars::convert(&request.variables)?;
-    let (plan, outputs) = plan(request, language, &variables)?;
+    let (plan, outputs) = plan(resources, web, user, request, language, &variables)?;
     let params = params(request, &outputs)?;
     let values = single_values(&variables);
     let plan = resources.use_fulltext(user, request.context.as_ref(), plan, &values)?;
@@ -270,7 +275,14 @@ fn single_values(variables: &HashMap<VarName, Sequence>) -> HashMap<VarName, Ato
 
 /// Analyzes and plans the query: everything up to reading storage. Also
 /// returns the serialization parameters the query declares.
+///
+/// `import schema` reads the schemas the query names as `user` may read
+/// them ([`QuerySchemas`]); relative locations resolve against the
+/// context document.
 fn plan(
+    resources: &Resources,
+    web: &Web,
+    user: &str,
     request: &QueryRequest,
     language: Language,
     variables: &HashMap<VarName, Sequence>,
@@ -286,7 +298,12 @@ fn plan(
             .map(|n| ExpandedName::new(&*n.namespace, &*n.local))
             .collect();
     }
-    let module = analyze_query(&request.query, &static_context, &NoModules).map_err(|e| {
+    let base = request
+        .context
+        .as_ref()
+        .map(|d| format!("/{}/{}", d.database, d.path));
+    let schemas = QuerySchemas::new(Sources::new(resources, web, user), base);
+    let program = analyze_program(&request.query, &static_context, &schemas).map_err(|e| {
         EngineError::query(
             crate::W3C_ERRORS,
             e.code(),
@@ -294,8 +311,13 @@ fn plan(
             (e.span().start, e.span().end),
         )
     })?;
-    let outputs = output_declarations(&module, &static_context);
-    let plan = lower(&module).map_err(|e| {
+    let module = &program.main;
+    let outputs = output_declarations(module, &static_context);
+    let options = LowerOptions {
+        schemas: &program.schemas,
+        ..LowerOptions::default()
+    };
+    let plan = lower_with(module, &options).map_err(|e| {
         EngineError::query(e.namespace, e.code, e.message, (e.span.start, e.span.end))
     })?;
     // Every path the path index can answer uses it (maintainer's choice);
@@ -308,12 +330,13 @@ fn plan(
 /// it (decision 58). Output options are ignored.
 pub(crate) fn explain(
     resources: &Resources,
+    web: &Web,
     user: &str,
     request: &QueryRequest,
 ) -> Result<String, EngineError> {
     let language = check_language(request)?;
     let variables = crate::vars::convert(&request.variables)?;
-    let (plan, _) = plan(request, language, &variables)?;
+    let (plan, _) = plan(resources, web, user, request, language, &variables)?;
     let mut plan = resources.use_fulltext(
         user,
         request.context.as_ref(),

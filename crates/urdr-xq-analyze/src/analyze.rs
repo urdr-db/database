@@ -754,6 +754,13 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                         Err(SchemaImportError::NotSupported) => {
                             return err("XQST0009", *span, "schema import is not supported");
                         }
+                        Err(SchemaImportError::NotFound(why)) => {
+                            return err(
+                                "XQST0059",
+                                *span,
+                                format!("no schema for '{uri}' was found: {why}"),
+                            );
+                        }
                         Err(SchemaImportError::Invalid(e)) => {
                             return err(
                                 "XQST0012",

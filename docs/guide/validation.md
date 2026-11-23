@@ -174,6 +174,63 @@ nothing was checked), `language` is `xsd`, `relax-ng`, `schematron` or
 `dtd`, and `severity` is `error`, `warning` or `info`.
 See [`docs/http-api.md`](../http-api.md#validation).
 
+## XML Schema in queries
+
+A query can load an XML Schema with `import schema` and check a document
+with the `validate { }` expression. Checking does more than say yes or
+no: it gives back a typed copy of the document, in which every value
+has the type the schema gives it. Numbers then add and compare as
+numbers, and dates as dates, instead of as text. Here the schema
+`schemas/catalog.xsd` of the `library` database has the target
+namespace `urn:example:catalog` and says that `year` is an `xs:gYear`
+and `price` an `xs:decimal`:
+
+```xquery
+import schema namespace c = "urn:example:catalog"
+  at "/library/schemas/catalog.xsd";
+
+let $checked := validate { doc('library/books/catalog.xml') }
+return sum($checked//c:price)
+```
+
+An invalid document stops the query with `err:XQDY0027`. Once imported,
+the schema's types work everywhere a built-in type does:
+`$x instance of element(*, c:book)`, `c:isbn('978-...')`,
+`schema-element(c:book)`.
+
+**Where the schema comes from.** The `at` part names it, as one or more
+locations:
+
+- `/database/collection/name.xsd`, a schema stored in any database;
+- a relative path such as `../schemas/catalog.xsd`, which is read from
+  next to the query's context document (`\context` in the shell, the
+  `context` field over HTTP); without a context document, write the
+  whole path;
+- an `https://` address on a [listed schema site](#schemas-on-the-web),
+  downloaded once and kept, like the schemas validation downloads.
+
+Includes and imports inside the schema are found the same way. The
+server does not look schemas up by namespace alone, so an `import
+schema` without `at` fails with `err:XQST0059`.
+
+**Who may use it.** You need `read` on the collection that holds the
+schema and every file it includes, as for any document. A query never
+agrees to plain `http:` by itself: a schema there is used only once the
+server keeps a copy, that is after someone checked a document against it
+and agreed (above). Until then the query fails with `err:XQST0059`,
+saying so.
+
+**Speed.** The server compiles each schema once and keeps it, for every
+user, so only the first query that imports a large schema waits for it.
+Before a kept schema is used, the server reads its files again as you
+may read them and compares their content, so a schema you edit takes
+effect at the next query, and a schema you may not read stays closed to
+you.
+
+Errors: `err:XQST0059` when no schema is found at the location, you may
+not read it, it has another target namespace, or the download was
+refused; `err:XQST0012` when it is not a valid schema.
+
 ## RELAX NG and Schematron in queries
 
 These two run inside a query, so you can check one document or a whole
@@ -304,5 +361,6 @@ Schema only.
   [Schema sites](studio.md#schema-sites)).
 - Suggestions from DTDs and RELAX NG compact syntax in `\describe-schema`
   and Studio.
-- The `validate { }` expression in queries with schemas on the web.
+- Finding a schema for `import schema` by its namespace alone.
+- `import module` of library modules stored in the database.
 - Checking documents automatically when they are stored.

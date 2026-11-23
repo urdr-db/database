@@ -63,8 +63,10 @@ mod keys;
 mod names;
 mod outline;
 mod query;
+mod query_schemas;
 mod resources;
 mod run;
+mod schema_cache;
 mod schema_store;
 mod schemas;
 mod topn;
@@ -965,6 +967,7 @@ impl Session {
     ) -> Result<Executed, EngineError> {
         let (items, documents_changed) = run::execute(
             &self.engine.resources,
+            &self.engine.web,
             &self.user,
             request,
             self.engine.limits,
@@ -1018,7 +1021,12 @@ impl Session {
     /// text is for people and may change between versions. Needs the same
     /// read access as running the query; output options are ignored.
     pub fn explain(&self, request: &QueryRequest) -> Result<String, EngineError> {
-        run::explain(&self.engine.resources, &self.user, request)
+        run::explain(
+            &self.engine.resources,
+            &self.engine.web,
+            &self.user,
+            request,
+        )
     }
 
     fn manage_users(&self) -> Result<&AccessControl, EngineError> {

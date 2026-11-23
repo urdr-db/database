@@ -181,6 +181,7 @@ impl Transaction {
     ) -> Result<Executed, EngineError> {
         let (items, documents_changed) = crate::run::execute(
             &self.engine.resources,
+            &self.engine.web,
             &self.user,
             request,
             self.engine.limits,
