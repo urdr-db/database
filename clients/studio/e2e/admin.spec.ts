@@ -107,7 +107,7 @@ test("manages users, roles and grants, which then apply", async ({ page, browser
   await expect(as.getByRole("button", { name: "Compact" })).toHaveCount(0);
   await expect(as.getByRole("button", { name: "Drop database" })).toHaveCount(0);
   await as.getByRole("row", { name: /1750 Collection/ }).click();
-  await expect(as.getByRole("button", { name: "Upload" })).toBeVisible();
+  await expect(as.getByRole("button", { name: "Upload", exact: true })).toBeVisible();
 
   // She changes her own password, and the new one works.
   await as.getByRole("button", { name: "Admin", exact: true }).click();

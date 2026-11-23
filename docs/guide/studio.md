@@ -337,6 +337,19 @@ documents, schemas (`.xsd`, `.rng`, `.sch`) and stylesheets (`.xsl`,
 `.xslt`) as XML, and XQuery and XPath files (`.xq`, `.xqm`, `.xquery`,
 `.xpath` and the like) exactly as written, as binary resources.
 
+**Upload folder** in a collection imports a whole folder from your
+computer into it, as `urdr import` does: the folder's files go straight
+into the collection, and each sub-folder becomes a sub-collection of the
+same name, created if it is missing. It stores the same kinds of files
+as Upload and skips the rest. Documents that exist are replaced, so
+uploading the folder again after editing the files brings the collection
+up to date. While it runs, Studio counts the files stored; **Stop** ends
+it after the file being sent, and the documents stored so far stay. At
+the end it says how many documents it stored, how many collections it
+created, what it skipped and which files failed, such as a document that
+is not well-formed. A big folder (16 MB of XML or more) is imported in
+bulk mode, as the shell does (decision `bulk-import`).
+
 ### Stored XQuery and XPath files
 
 A binary resource has no content type, so Studio goes by two things.
