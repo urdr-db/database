@@ -2252,10 +2252,11 @@ fn typed(
     span: Span,
 ) -> R<NodeTest> {
     let namespace = ty.uri.as_deref().unwrap_or("");
+    let definition = crate::type_named(sch, namespace, &ty.local);
     let known = (namespace == XS
         && (AtomicType::from_local_name(&ty.local).is_some()
             || BUILTIN_NON_ATOMIC.contains(&ty.local.as_str())))
-        || crate::type_named(sch, namespace, &ty.local).is_some();
+        || definition.is_some();
     if !known {
         return Err(PlanError::not_implemented(
             "a kind test with a schema-defined type",
@@ -2267,6 +2268,7 @@ fn typed(
         namespace: Arc::from(namespace),
         local: Arc::from(ty.local.as_str()),
         nillable,
+        ty: definition,
     })
 }
 

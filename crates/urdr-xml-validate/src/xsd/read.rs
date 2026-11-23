@@ -654,6 +654,7 @@ impl Reader {
                 name: None,
                 base: TypeAnnotation::AnySimpleType,
                 simple: true,
+                content: std::sync::OnceLock::new(),
             },
             TypeKind::Simple(SimpleType {
                 variety: Variety::List(TypeRef::Builtin(AtomicType::AnyUri)),
@@ -724,6 +725,7 @@ impl Reader {
             name: None,
             base: TypeAnnotation::Atomic(base),
             simple: true,
+            content: std::sync::OnceLock::new(),
         };
         let empty = self.schema.add_type(
             anonymous(AtomicType::String),
@@ -734,6 +736,7 @@ impl Reader {
                 name: None,
                 base: TypeAnnotation::AnySimpleType,
                 simple: true,
+                content: std::sync::OnceLock::new(),
             },
             TypeKind::Simple(SimpleType {
                 variety: Variety::Union(vec![
@@ -1750,6 +1753,7 @@ impl Reader {
             name: Some(to_qname(name)),
             base: TypeAnnotation::AnySimpleType,
             simple: true,
+            content: std::sync::OnceLock::new(),
         };
         let id = self.schema.add_type(
             info,
@@ -1776,6 +1780,7 @@ impl Reader {
             name: Some(to_qname(name)),
             base: TypeAnnotation::AnySimpleType,
             simple: true,
+            content: std::sync::OnceLock::new(),
         };
         let id = self.schema.add_type(
             info,
@@ -1979,6 +1984,7 @@ impl Reader {
             name: name.map(to_qname),
             base: self.schema.annotation(base),
             simple: false,
+            content: std::sync::OnceLock::new(),
         };
         let id = self.schema.add_type(
             info,
@@ -2205,6 +2211,12 @@ impl Reader {
             all.append(&mut asserts);
             asserts = all;
         }
+        // The data model's view of the content, for fn:deep-equal. Set
+        // once: a type's content is final here.
+        let _ = self.schema.types[id.0]
+            .info
+            .content
+            .set(content_type.variety());
         if let TypeKind::Complex(ct) = &mut self.schema.types[id.0].kind {
             ct.assertions = asserts;
             ct.content = content_type;
@@ -2569,6 +2581,7 @@ impl Reader {
             name: name.map(to_qname),
             base,
             simple: true,
+            content: std::sync::OnceLock::new(),
         };
         let id = self.schema.add_type(info, TypeKind::Simple(st));
         let def = &mut self.schema.types[id.0];

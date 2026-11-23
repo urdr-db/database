@@ -38,7 +38,7 @@ pub mod numeric;
 pub mod qname;
 pub mod sequence;
 
-pub use annotation::{SchemaType, SchemaTypeId, TypeAnnotation};
+pub use annotation::{ContentVariety, SchemaType, SchemaTypeId, TypeAnnotation};
 pub use array::XdmArray;
 pub use atomic::{AtomicType, AtomicValue, Payload, PayloadKind, XS_NAMESPACE};
 pub use datetime::{DateTime, Duration};

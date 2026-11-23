@@ -193,14 +193,17 @@ pub enum NodeTest {
         local: Arc<str>,
         /// `element(name, type?)`: also a nilled element.
         nillable: bool,
+        /// The type's definition, for subtyping by derivation (`None`
+        /// for `xs:numeric`, which has none).
+        ty: Option<SchemaTypeRef>,
     },
     /// `schema-element(N)` or `schema-attribute(N)`: a node of `kind`
     /// that one of `decls` accepts by name and type (SA-06).
     Schema {
         /// `Element` or `Attribute`.
         kind: NodeKind,
-        /// The declarations: `N` and the members of its substitution
-        /// group.
+        /// The declarations: `N` first, then the actual members of its
+        /// substitution group (not abstract or blocked ones).
         decls: Vec<SchemaDecl>,
     },
 }

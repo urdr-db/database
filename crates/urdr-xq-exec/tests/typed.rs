@@ -185,3 +185,63 @@ fn copies_that_would_lose_the_namespaces_of_a_qname_are_errors() {
         "declare copy-namespaces no-preserve, inherit; exists(<e>{/root/n}</e>)"
     ));
 }
+
+#[test]
+fn deep_equal_compares_typed_values_and_content_varieties() {
+    // Simple content: the typed values (F&O 3.1, section 14.2.1).
+    assert!(!boolean(
+        "deep-equal(validate type xs:integer {<e>2012</e>}, validate type xs:gYear {<e>2012</e>})"
+    ));
+    assert!(boolean(
+        "deep-equal(validate type xs:integer {<e>1</e>}, validate type xs:decimal {<e> 1.0</e>})"
+    ));
+    assert!(boolean("deep-equal(/root/n, /root/n)"));
+    // An untyped element has mixed content, unlike either of these.
+    assert!(!boolean(
+        "deep-equal(validate type xs:integer {<e>1</e>}, parse-xml('<e>1</e>')/e)"
+    ));
+    assert!(!boolean(
+        "deep-equal(/root/item[2], parse-xml('<item><key>y</key></item>')/item)"
+    ));
+    assert!(boolean("deep-equal(/root/item[2], /root/item[2])"));
+    // Attributes compare typed values too: an xs:IDREF value and an
+    // untyped one compare as strings.
+    assert!(boolean(
+        "deep-equal(/root/item[1]/@ref, parse-xml('<i ref=\"y\"/>')/i/@ref)"
+    ));
+}
+
+#[test]
+fn every_type_derives_from_any_type_in_function_types() {
+    // element(e) is element(e, xs:anyType?): it allows nilled elements.
+    let f = "declare function local:f() as element(e)? { <e/> }; \
+             declare function local:g() as element(e, xs:anyAtomicType) { error() }; ";
+    for (t, expected) in [
+        (
+            "local:f#0 instance of function() as element(e, xs:anyType?)?",
+            true,
+        ),
+        (
+            "local:f#0 instance of function() as element(*, xs:anyType?)*",
+            true,
+        ),
+        (
+            "local:f#0 instance of function() as element(*, xs:anyType)?",
+            false,
+        ),
+        (
+            "local:f#0 instance of function() as element(*, xs:untyped)?",
+            false,
+        ),
+        (
+            "local:g#0 instance of function() as element(*, xs:anyType)",
+            true,
+        ),
+        (
+            "local:g#0 instance of function() as element(e, xs:anyType)+",
+            true,
+        ),
+    ] {
+        assert_eq!(boolean(&format!("{f}{t}")), expected, "{t}");
+    }
+}

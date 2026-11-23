@@ -10,7 +10,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use urdr_xdm::{AtomicType, AtomicValue, QName, SchemaType, SchemaTypeId, TypeAnnotation};
+use urdr_xdm::{
+    AtomicType, AtomicValue, ContentVariety, QName, SchemaType, SchemaTypeId, TypeAnnotation,
+};
 use urdr_xsd_types::restriction::Facets;
 
 use super::identity::Paths;
@@ -57,6 +59,8 @@ pub enum TypeRef {
 pub struct TypeDef {
     /// The object validated nodes link to.
     pub annotation: TypeAnnotation,
+    /// The same object, with the fields reading the schema fills in.
+    pub(crate) info: Arc<TypeInfo>,
     /// What the type allows.
     pub kind: TypeKind,
 }
@@ -206,6 +210,36 @@ pub enum Content {
     },
     /// Anything: the content of `xs:anyType`.
     Any,
+}
+
+impl Content {
+    /// The variety of the content type (XSD 1.1 §3.4.1): an element-only
+    /// content model that allows nothing is empty.
+    pub fn variety(&self) -> ContentVariety {
+        match self {
+            Content::Empty => ContentVariety::Empty,
+            Content::Simple(_) => ContentVariety::Simple,
+            Content::Elements { mixed: true, .. } | Content::Any => ContentVariety::Mixed,
+            Content::Elements { particle, .. } if particle.allows_nothing() => {
+                ContentVariety::Empty
+            }
+            Content::Elements { .. } => ContentVariety::ElementOnly,
+        }
+    }
+}
+
+impl Particle {
+    /// Whether the particle matches only the empty sequence: a group with
+    /// no particles, or nothing but such groups.
+    fn allows_nothing(&self) -> bool {
+        self.max == Some(0)
+            || match &self.term {
+                Term::Sequence(ps) | Term::Choice(ps) | Term::All(ps) => {
+                    ps.iter().all(Particle::allows_nothing)
+                }
+                _ => false,
+            }
+    }
 }
 
 /// A term with its occurrence range.
@@ -635,8 +669,10 @@ impl Schema {
     }
 
     pub(crate) fn add_type(&mut self, info: TypeInfo, kind: TypeKind) -> TypeId {
+        let info = Arc::new(info);
         self.types.push(TypeDef {
-            annotation: TypeAnnotation::Schema(Arc::new(info)),
+            annotation: TypeAnnotation::Schema(Arc::clone(&info) as Arc<dyn SchemaType>),
+            info,
             kind,
         });
         TypeId(self.types.len() - 1)
@@ -689,6 +725,8 @@ pub(crate) struct TypeInfo {
     pub(crate) name: Option<QName>,
     pub(crate) base: TypeAnnotation,
     pub(crate) simple: bool,
+    /// The content type variety of a complex type, once it is known.
+    pub(crate) content: std::sync::OnceLock<ContentVariety>,
 }
 
 impl SchemaType for TypeInfo {
@@ -702,6 +740,14 @@ impl SchemaType for TypeInfo {
 
     fn is_simple(&self) -> bool {
         self.simple
+    }
+
+    fn content_variety(&self) -> ContentVariety {
+        match self.content.get() {
+            _ if self.simple => ContentVariety::Simple,
+            Some(v) => *v,
+            None => ContentVariety::Mixed,
+        }
     }
 }
 
