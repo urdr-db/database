@@ -12,6 +12,12 @@
 //! means the stylesheet is compiled again, which reports the error a
 //! fresh compile would.
 //!
+//! Packages that `xsl:use-package` found count as modules: an entry
+//! remembers the versions the package loader offered for each name and
+//! the digest of each package it read, and is used again only when the
+//! loader still offers the same versions and texts, so the same packages
+//! would be chosen.
+//!
 //! Stylesheets compiled with static parameters are not kept: their
 //! compiled form depends on the parameter values as well as the texts.
 
@@ -23,6 +29,7 @@ use sha2::{Digest, Sha256};
 use crate::compile::{CompileOptions, ModuleLoader, Stylesheet, read_stylesheet};
 use crate::error::Result;
 use crate::generate::Entry;
+use crate::package::PackageLoader;
 use crate::transform::{Prepared, prepare};
 
 /// How many compiled stylesheets [`StylesheetCache::default`] keeps.
@@ -45,6 +52,8 @@ pub struct Compiled {
     pub stylesheet: Arc<Stylesheet>,
     /// The modules it imported or included: URI and digest of the text.
     modules: Vec<(String, Digest32)>,
+    /// What it asked the package loader, and the answers.
+    packages: Vec<PackageRead>,
     /// The plans made for each entry point (`None`: the default one).
     prepared: Mutex<HashMap<Option<Entry>, Arc<Prepared>>>,
 }
@@ -54,13 +63,18 @@ impl Compiled {
     /// one.
     #[must_use]
     pub fn from_stylesheet(stylesheet: Stylesheet) -> Self {
-        Self::new(stylesheet, Vec::new())
+        Self::new(stylesheet, Vec::new(), Vec::new())
     }
 
-    fn new(stylesheet: Stylesheet, modules: Vec<(String, Digest32)>) -> Self {
+    fn new(
+        stylesheet: Stylesheet,
+        modules: Vec<(String, Digest32)>,
+        packages: Vec<PackageRead>,
+    ) -> Self {
         Self {
             stylesheet: Arc::new(stylesheet),
             modules,
+            packages,
             prepared: Mutex::new(HashMap::new()),
         }
     }
@@ -101,6 +115,49 @@ impl ModuleLoader for Recording<'_> {
             .unwrap_or_else(PoisonError::into_inner)
             .push((uri.to_owned(), digest(uri, &text)));
         Ok(text)
+    }
+}
+
+/// One question a compile asked its [`PackageLoader`], and the answer.
+#[derive(Debug, PartialEq, Eq)]
+enum PackageRead {
+    /// The versions offered for a package name.
+    Versions(String, Vec<String>),
+    /// A package read: name, version, and the digest of its base URI and
+    /// text.
+    Load(String, String, Digest32),
+}
+
+/// Records what a compile asks the package loader.
+struct RecordingPackages<'a> {
+    inner: &'a dyn PackageLoader,
+    seen: Mutex<Vec<PackageRead>>,
+}
+
+impl RecordingPackages<'_> {
+    fn record(&self, read: PackageRead) {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(read);
+    }
+}
+
+impl PackageLoader for RecordingPackages<'_> {
+    fn versions(&self, name: &str) -> Vec<String> {
+        let versions = self.inner.versions(name);
+        self.record(PackageRead::Versions(name.to_owned(), versions.clone()));
+        versions
+    }
+
+    fn load(&self, name: &str, version: &str) -> std::result::Result<(String, Vec<u8>), String> {
+        let (uri, text) = self.inner.load(name, version)?;
+        self.record(PackageRead::Load(
+            name.to_owned(),
+            version.to_owned(),
+            digest(&uri, &text),
+        ));
+        Ok((uri, text))
     }
 }
 
@@ -163,10 +220,10 @@ impl StylesheetCache {
         uri: &str,
         options: &CompileOptions<'_>,
     ) -> Result<Arc<Compiled>> {
-        // Stylesheets with static parameters or used packages are not kept.
-        if self.capacity == 0 || !options.static_params.is_empty() || options.packages.is_some() {
+        // Stylesheets with static parameters are not kept.
+        if self.capacity == 0 || !options.static_params.is_empty() {
             let s = read_stylesheet(text, uri, options)?;
-            return Ok(Arc::new(Compiled::new(s, Vec::new())));
+            return Ok(Arc::new(Compiled::new(s, Vec::new(), Vec::new())));
         }
         let key = digest(uri, text);
         let found = {
@@ -181,33 +238,34 @@ impl StylesheetCache {
         };
         if let Some(c) = found
             && unchanged(&c.modules, options.loader)
+            && packages_unchanged(&c.packages, options.packages)
         {
             return Ok(c);
         }
-        let (s, modules) = match options.loader {
-            Some(inner) => {
-                let recording = Recording {
-                    inner,
-                    seen: Mutex::new(Vec::new()),
-                };
-                let s = read_stylesheet(
-                    text,
-                    uri,
-                    &CompileOptions {
-                        static_params: HashMap::new(),
-                        loader: Some(&recording),
-                        packages: None,
-                    },
-                )?;
-                let seen = recording
-                    .seen
-                    .into_inner()
-                    .unwrap_or_else(PoisonError::into_inner);
-                (s, seen)
-            }
-            None => (read_stylesheet(text, uri, options)?, Vec::new()),
-        };
-        let c = Arc::new(Compiled::new(s, modules));
+        let modules = options.loader.map(|inner| Recording {
+            inner,
+            seen: Mutex::new(Vec::new()),
+        });
+        let packages = options.packages.map(|inner| RecordingPackages {
+            inner,
+            seen: Mutex::new(Vec::new()),
+        });
+        let s = read_stylesheet(
+            text,
+            uri,
+            &CompileOptions {
+                static_params: HashMap::new(),
+                loader: modules.as_ref().map(|r| r as &dyn ModuleLoader),
+                packages: packages.as_ref().map(|r| r as &dyn PackageLoader),
+            },
+        )?;
+        let modules = modules.map_or_else(Vec::new, |r| {
+            r.seen.into_inner().unwrap_or_else(PoisonError::into_inner)
+        });
+        let packages = packages.map_or_else(Vec::new, |r| {
+            r.seen.into_inner().unwrap_or_else(PoisonError::into_inner)
+        });
+        let c = Arc::new(Compiled::new(s, modules, packages));
         let mut entries = self.lock();
         entries.retain(|(k, _)| *k != key);
         entries.push((key, Arc::clone(&c)));
@@ -215,6 +273,18 @@ impl StylesheetCache {
         entries.drain(..excess);
         Ok(c)
     }
+}
+
+/// Whether `loader` still answers every question the compile asked as it
+/// did then.
+fn packages_unchanged(reads: &[PackageRead], loader: Option<&dyn PackageLoader>) -> bool {
+    reads.iter().all(|read| match (read, loader) {
+        (PackageRead::Versions(name, versions), Some(l)) => l.versions(name) == *versions,
+        (PackageRead::Load(name, version, d), Some(l)) => l
+            .load(name, version)
+            .is_ok_and(|(uri, text)| digest(&uri, &text) == *d),
+        (_, None) => false,
+    })
 }
 
 /// Whether every module still reads, through `loader`, as it did.
@@ -324,6 +394,74 @@ mod tests {
             &CompileOptions::default(),
         );
         assert!(none.is_err());
+    }
+
+    /// Packages in memory, by name: version and text.
+    struct Packages(Mutex<Vec<(String, String, String)>>);
+
+    impl PackageLoader for Packages {
+        fn versions(&self, name: &str) -> Vec<String> {
+            let all = self.0.lock().unwrap();
+            all.iter()
+                .filter(|(n, _, _)| n == name)
+                .map(|(_, v, _)| v.clone())
+                .collect()
+        }
+
+        fn load(
+            &self,
+            name: &str,
+            version: &str,
+        ) -> std::result::Result<(String, Vec<u8>), String> {
+            let all = self.0.lock().unwrap();
+            all.iter()
+                .find(|(n, v, _)| n == name && v == version)
+                .map(|(_, v, t)| (format!("file:///p/{v}.xsl"), t.clone().into_bytes()))
+                .ok_or_else(|| format!("no package {name} {version}"))
+        }
+    }
+
+    fn package(version: &str, template: &str) -> (String, String, String) {
+        let text = format!(
+            r#"<xsl:package name="urn:p" package-version="{version}" version="3.0"
+                   xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                 <xsl:template name="{template}" visibility="public"/></xsl:package>"#
+        );
+        ("urn:p".to_owned(), version.to_owned(), text)
+    }
+
+    #[test]
+    fn a_kept_stylesheet_notices_changed_packages() {
+        const USES: &str = r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+            <xsl:use-package name="urn:p" package-version="*"/></xsl:stylesheet>"#;
+        let mem = Mem::new(&[]);
+        let packages = Packages(Mutex::new(vec![package("1.0", "a")]));
+        let cache = StylesheetCache::default();
+        let compile = || {
+            cache.compile(
+                USES.as_bytes(),
+                "file:///s/main.xsl",
+                &CompileOptions {
+                    loader: Some(&mem),
+                    packages: Some(&packages),
+                    ..CompileOptions::default()
+                },
+            )
+        };
+        let one = compile().unwrap();
+        assert!(Arc::ptr_eq(&one, &compile().unwrap()));
+        // A changed package text compiles again.
+        *packages.0.lock().unwrap() = vec![package("1.0", "b")];
+        let two = compile().unwrap();
+        assert!(!Arc::ptr_eq(&one, &two));
+        // So does a new version, which would now be chosen.
+        packages.0.lock().unwrap().push(package("2.0", "c"));
+        let three = compile().unwrap();
+        assert!(!Arc::ptr_eq(&two, &three));
+        assert!(Arc::ptr_eq(&three, &compile().unwrap()));
+        // And a package that is gone fails as a fresh compile would.
+        packages.0.lock().unwrap().clear();
+        assert_eq!(compile().unwrap_err().code(), "XTSE3000");
     }
 
     #[test]

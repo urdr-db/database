@@ -158,6 +158,34 @@ such as `err:XTDE0700`, with its place in the message, and a document it
 may not read is `err:FOXT0003`; a query can catch either with
 `try`/`catch`.
 
+## Packages (`xsl:use-package`)
+
+A stylesheet can use XSLT 3.0 packages: libraries that say which of
+their templates, functions and variables others may use, and let them
+override some. Store each package in the collection `packages` of the
+database the stylesheet is in, or a collection below it, for example
+`/dict/packages/labels.xsl`:
+
+```xml
+<xsl:package name="http://example.org/labels" package-version="1.2"
+             version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template name="label" visibility="public">…</xsl:template>
+</xsl:package>
+```
+
+A stylesheet anywhere in that database then names it, with a range of
+versions it accepts:
+
+```xml
+<xsl:use-package name="http://example.org/labels" package-version="1.*"/>
+```
+
+When several stored versions match, the highest is used. The folder is
+read with your permissions: a package you may not read is not found,
+and the stylesheet fails with `err:XTSE3000`, as for one that is not
+stored. A changed package is picked up on the next run. This works for
+`fn:transform` in queries too (decision `stylesheet-packages`).
+
 ## Messages and assertions
 
 `xsl:message` with `terminate="yes"` stops the run with its error code
@@ -171,7 +199,5 @@ unless asked.
 
 - Running a stylesheet from Studio.
 - Streaming (`xsl:stream`) and schema-aware XSLT.
-- Stylesheet packages in the database. The XSLT engine understands
-  `xsl:package` and `xsl:use-package`, with visibility and overrides,
-  but a stylesheet run in the server cannot find a package yet; a
-  `packages/` folder in each database is planned.
+- Packages in another database than the stylesheet's, and running a
+  package directly (`fn:transform`'s `"package-name"`).
