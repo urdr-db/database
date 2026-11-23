@@ -1506,6 +1506,30 @@ impl<'a, 'o> Compiler<'a, 'o> {
         })?;
         resolve_names(&mut e, &settings.names).map_err(|x| self.at_span(x, pos))?;
         crate::pattern::check(&e).map_err(|x| self.at_span(x, pos))?;
+        // current-group() and current-grouping-key() have no value in a
+        // pattern.
+        let mut probe = e.clone();
+        crate::xpath::walk_exprs(&mut probe, &mut |x| match &x.kind {
+            urdr_xq_syntax::ast::ExprKind::FunctionCall { name, args }
+                if args.is_empty() && name.uri.as_deref() == Some(crate::names::FN_NS) =>
+            {
+                let code = match name.local.as_str() {
+                    "current-group" => "XTSE1060",
+                    "current-grouping-key" => "XTSE1070",
+                    _ => return Ok(()),
+                };
+                Err((
+                    XsltError::new(
+                        code,
+                        format!("{}() cannot be used in a pattern", name.local),
+                    ),
+                    x.span,
+                ))
+            }
+            _ => Ok(()),
+        })
+        .map_err(|x| self.at_span(x, pos))?;
+        self_document_steps(&mut e, &self.out.xpath);
         Ok(e)
     }
 
@@ -2354,4 +2378,41 @@ fn string_join(v: &Sequence, sep: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(sep)
+}
+
+/// Gives the first step of each relative path in pattern `e` the self
+/// axis when it tests `document-node()` without naming an axis
+/// (section 5.5.3): `document-node()/a` matches `a` children of a
+/// document.
+fn self_document_steps(e: &mut Expr, text: &crate::xpath::XPathText) {
+    use urdr_xq_syntax::ast::{Axis, BinaryOp, ExprKind, KindTest, NodeTest, PathRoot, StepKind};
+    match &mut e.kind {
+        ExprKind::Binary {
+            op: BinaryOp::Union | BinaryOp::Intersect | BinaryOp::Except,
+            lhs,
+            rhs,
+        } => {
+            self_document_steps(lhs, text);
+            self_document_steps(rhs, text);
+        }
+        ExprKind::Path {
+            root: PathRoot::Relative,
+            steps,
+        } => {
+            if let Some(first) = steps.first_mut() {
+                let explicit = text.slice(first.span).trim_start().starts_with("child");
+                if let StepKind::Axis {
+                    axis: axis @ Axis::Child,
+                    test: NodeTest::Kind(KindTest::Document(_)),
+                    ..
+                } = &mut first.kind
+                {
+                    if !explicit {
+                        *axis = Axis::SelfAxis;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
 }
