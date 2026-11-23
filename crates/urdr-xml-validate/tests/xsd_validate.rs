@@ -228,6 +228,79 @@ fn invalid_documents_name_the_broken_constraint() {
 }
 
 #[test]
+fn a_misfit_child_does_not_hide_the_problems_of_its_siblings() {
+    // Elements declared globally and referenced, as many editions write
+    // their schemas.
+    let s = schema(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="form">
+    <xs:complexType>
+      <xs:choice maxOccurs="unbounded">
+        <xs:element ref="lemma"/>
+        <xs:element name="note" type="xs:string"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="lemma">
+    <xs:complexType mixed="true">
+      <xs:attribute name="ant" type="xs:integer"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#,
+    );
+    let problems = |text: &str| -> Vec<(&'static str, String)> {
+        xsd::validate(&s, &doc(text))
+            .unwrap_err()
+            .into_iter()
+            .map(|e| match e.kind {
+                ValidationErrorKind::Invalid(c) => (c, e.path),
+                k => panic!("{k:?}"),
+            })
+            .collect()
+    };
+    // Before the misfit (by its local declaration too), in it, and after
+    // it: every problem in one check.
+    assert_eq!(
+        problems(
+            r#"<form><lemma ant="x">a</lemma><note><b/></note><bogus><lemma ant="y"/></bogus><lemma ant="z">b</lemma></form>"#
+        ),
+        [
+            ("cvc-complex-type.2.4", "/form[1]/bogus[1]".to_owned()),
+            ("cvc-datatype-valid.1", "/form[1]/lemma[1]/@ant".to_owned()),
+            ("cvc-type.3.1.2", "/form[1]/note[1]/b[1]".to_owned()),
+            (
+                "cvc-datatype-valid.1",
+                "/form[1]/bogus[1]/lemma[1]/@ant".to_owned()
+            ),
+            ("cvc-datatype-valid.1", "/form[1]/lemma[2]/@ant".to_owned()),
+        ]
+    );
+    // Content that ends too soon still checks what is there.
+    let s2 = schema(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="entry">
+    <xs:complexType>
+      <xs:sequence><xs:element ref="num"/><xs:element ref="num"/></xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="num" type="xs:integer"/>
+</xs:schema>"#,
+    );
+    let found: Vec<_> = xsd::validate(&s2, &doc("<entry><num>one</num></entry>"))
+        .unwrap_err()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ValidationErrorKind::Invalid("cvc-complex-type.2.4"),
+            ValidationErrorKind::Invalid("cvc-datatype-valid.1"),
+        ]
+    );
+}
+
+#[test]
 fn an_id_may_repeat_on_one_element_but_not_on_two() {
     // XSD 1.1: an ID belongs to the element whose attributes or children
     // hold it, so two t:id children of one t:root bind one element.

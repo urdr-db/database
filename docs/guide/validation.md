@@ -151,7 +151,9 @@ problem is shown with its place in the document. In
 constraint in square brackets names the XSD rule that was broken, or the
 `id` of a Schematron check. Warnings and information are marked so.
 `checked:` lists the languages the document was checked in, and `note:`
-what was left out.
+what was left out. One check lists every XSD problem in the document: an
+element out of place does not hide mistakes in the elements next to it
+or inside it.
 
 ## Over HTTP
 
