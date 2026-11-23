@@ -694,6 +694,72 @@ async fn validating_a_text_against_its_schema() {
 }
 
 #[tokio::test]
+async fn validating_against_schematron_and_a_dtd() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("arch").await.unwrap();
+    db.create_collection("arch", "c").await.unwrap();
+    db.store_document(
+        "arch",
+        "c/r.sch",
+        v1::StoreMode::Create,
+        br#"<schema xmlns="http://purl.oclc.org/dsdl/schematron" queryBinding="xslt2">
+            <pattern><rule context="e">
+              <assert id="pos" test="number(.) gt 0">positive</assert>
+              <report role="warning" test="number(.) gt 100">large</report>
+            </rule></pattern></schema>"#,
+    )
+    .await
+    .unwrap();
+    db.store_binary_if(
+        "arch",
+        "c/e.dtd",
+        v1::StoreMode::Create,
+        b"<!ELEMENT e (#PCDATA)>",
+        None,
+    )
+    .await
+    .unwrap();
+    let warned = db
+        .validate(
+            "arch",
+            "c/d.xml",
+            br#"<?xml-model href="r.sch"?><e>500</e>"#,
+            "",
+        )
+        .await
+        .unwrap();
+    assert_eq!(warned.status(), v1::ValidationStatus::Valid, "{warned:?}");
+    assert_eq!(warned.languages, [v1::SchemaLanguage::Schematron as i32]);
+    assert_eq!(warned.issues[0].severity(), v1::ValidationSeverity::Warning);
+    let bad = db
+        .validate(
+            "arch",
+            "c/d.xml",
+            br#"<?xml-model href="r.sch"?><e>0</e>"#,
+            "",
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), v1::ValidationStatus::Invalid);
+    assert_eq!(bad.issues[0].constraint, "pos");
+    assert_eq!(bad.issues[0].path, "/e[1]");
+
+    let dtd = db
+        .validate(
+            "arch",
+            "c/d.xml",
+            br#"<!DOCTYPE e SYSTEM "e.dtd"><e><x/></e>"#,
+            "",
+        )
+        .await
+        .unwrap();
+    assert_eq!(dtd.status(), v1::ValidationStatus::Invalid, "{dtd:?}");
+    assert_eq!(dtd.issues[0].language(), v1::SchemaLanguage::Dtd);
+    assert_eq!(dtd.schemas, ["/arch/c/e.dtd"]);
+}
+
+#[tokio::test]
 async fn describing_a_texts_schema() {
     let server = start().await;
     let mut db = admin(&server).await;

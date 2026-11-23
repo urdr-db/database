@@ -177,13 +177,38 @@ sees it; it only sees what you later choose to save into it.
   dropped, and files that are not text are left out and listed. A zip may
   hold up to 5000 entries and unpack to 64 MB. Zip files are how you keep
   a copy of a project or give it to someone else.
+- **Folders on disk.** In Chrome and Edge, a project can live in a folder
+  on your computer instead of in the browser, so other programs (an
+  editor, git, a backup) see the same files:
+  - **Open folder…** on the Projects page opens a folder as a project. A
+    folder that holds `.urdr-project.json` brings back its name, icon,
+    colour and bookmarks; any other folder becomes a project named after
+    it.
+  - **Keep in a folder on disk…** on a project's right-click menu moves a
+    browser project into an empty folder you pick. Its files are then
+    written there and no longer kept in the browser.
+  - Studio shows only XQuery, XPath, XSLT and XML files (`.xq`, `.xqy`,
+    `.xquery`, `.xql`, `.xqm`, `.xpath`, `.xp`, `.xsl`, `.xslt`, `.xml`),
+    and skips `.git`, `.svn`, `.hg`, `node_modules` and `__MACOSX`.
+    Other files stay as they are, and Studio refuses to delete or move a
+    folder that holds any of them.
+  - Files changed or added by other programs show when you come back to
+    Studio. If a file you are editing changed on disk, Studio stops
+    writing it and asks whether to **Use the file on disk** or **Keep
+    mine**.
+  - After a reload the browser asks again before Studio may open the
+    folder: the project panel shows **Allow access to** the folder, and
+    the project's tabs are read once you allow it.
+  - Deleting such a project only makes Studio forget it; the folder and
+    its files stay on disk.
 
 Projects are kept in this browser, for the address Studio is opened
 from, and belong to the browser profile, not to an Urdr user: anyone using
 the same profile sees them, and logging in does not protect them. Studio
 asks the browser not to clear them when space runs low, but clearing the
-browser's site data deletes them, so export the ones you want to keep.
-Folders on disk come next.
+browser's site data deletes them, so export the ones you want to keep, or
+keep them in a folder on disk. For a project in a folder, the browser
+keeps only where the folder is; the files themselves stay on disk.
 
 ## Opening the guide's examples
 
@@ -230,15 +255,18 @@ your query tabs. If it is open already, Studio switches to its tab.
   closed and nested right, attributes quoted. The first mistake is
   underlined, and **Problems** below the editor says what and where;
   click the line to jump to it.
-- Once the text is well-formed, the server checks it against its XML
-  Schema, if it names one: an `xsi:schemaLocation` or
-  `xsi:noNamespaceSchemaLocation` attribute, or an `xml-model`
-  processing instruction, pointing at a schema stored in Urðr or on a
-  site the administrator lists, which the server downloads once. A path
-  such as `../schemas/letters.xsd` is relative to the document, and
-  `/archive/schemas/letters.xsd` names a schema in any database. Schema
-  errors are listed in **Problems** with the rule they break, and the
-  state above the editor reads **Valid** when there are none. If no
+- Once the text is well-formed, the server checks it against the
+  schemas it names, in XML Schema, RELAX NG (with the Schematron rules a
+  grammar such as TEI's `tei_all.rng` carries), Schematron or a DTD: an
+  `xml-model` processing instruction, an `xsi:schemaLocation` or
+  `xsi:noNamespaceSchemaLocation` attribute, or a `<!DOCTYPE>`, pointing
+  at a schema stored in Urðr or on a site the administrator lists, which
+  the server downloads once ([Which schema is used](validation.md#which-schema-is-used)).
+  A path such as `../schemas/letters.xsd` is relative to the document,
+  and `/archive/schemas/letters.xsd` names a schema in any database.
+  Schema errors are listed in **Problems** with the rule they break,
+  Schematron advice as warnings, and the state above the editor reads
+  **Valid** when there are no errors. If no
   schema was checked, it reads **Well-formed** and says why, for example
   that the document names no schema or that it is not stored.
 - Studio also checks the document's ids and the references to them, with

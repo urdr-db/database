@@ -2,9 +2,9 @@
 //! between protocol messages and engine types.
 
 use urdr_engine::{
-    BackupInfo, CollectionIndexes, EngineError, ErrorCode, Grant, OutlineName, Privilege,
-    ResourceInfo, ResourceKind, SchemaDescription, ScramCredential, ServerPrivilege, UserInfo,
-    ValidationReport, ValidationStatus,
+    BackupInfo, CollectionIndexes, EngineError, ErrorCode, Grant, IssueSeverity, OutlineName,
+    Privilege, ResourceInfo, ResourceKind, SchemaDescription, SchemaLanguage, ScramCredential,
+    ServerPrivilege, UserInfo, ValidationReport, ValidationStatus,
 };
 use urdr_protocol::{Message, v1};
 
@@ -342,6 +342,12 @@ pub(crate) fn validation_reports(report: &ValidationReport, budget: usize) -> Ve
         constraint: i.constraint.clone(),
         path: i.path.clone(),
         message: i.message.clone(),
+        language: schema_language(i.language) as i32,
+        severity: match i.severity {
+            IssueSeverity::Error => v1::ValidationSeverity::Error,
+            IssueSeverity::Warning => v1::ValidationSeverity::Warning,
+            IssueSeverity::Info => v1::ValidationSeverity::Info,
+        } as i32,
     });
     let mut frames = split(issues, budget, |issues| {
         Message::ValidationReport(v1::ValidationReport {
@@ -353,8 +359,22 @@ pub(crate) fn validation_reports(report: &ValidationReport, budget: usize) -> Ve
         first.status = status as i32;
         first.schemas.clone_from(&report.schemas);
         first.note.clone_from(&report.note);
+        first.languages = report
+            .languages
+            .iter()
+            .map(|l| schema_language(*l) as i32)
+            .collect();
     }
     frames
+}
+
+fn schema_language(l: SchemaLanguage) -> v1::SchemaLanguage {
+    match l {
+        SchemaLanguage::Xsd => v1::SchemaLanguage::Xsd,
+        SchemaLanguage::RelaxNg => v1::SchemaLanguage::RelaxNg,
+        SchemaLanguage::Schematron => v1::SchemaLanguage::Schematron,
+        SchemaLanguage::Dtd => v1::SchemaLanguage::Dtd,
+    }
 }
 
 /// `SchemaOutline` frames for `d`, each at most about `budget` bytes: the

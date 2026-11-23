@@ -14,6 +14,11 @@ export default defineConfig({
     baseURL: `http://localhost:${PORT}/`,
     // The test server's certificate is self-signed.
     ignoreHTTPSErrors: true,
+    // On CI, the Google Chrome installed on the runner: the Chrome for
+    // Testing build Playwright 1.63 downloads (153.0.8010.12) crashes when a
+    // page reads a folder handle back from IndexedDB, which projects kept
+    // in a folder on disk do (ST-13 part 3). Later Chromes do not.
+    ...(process.env.CI ? { channel: "chrome" } : {}),
     trace: "off",
   },
   webServer: {

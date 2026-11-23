@@ -229,27 +229,54 @@ export interface FullTextIndex {
  * The indexes of one collection, as {@link Client.listIndexes} returns
  * them (decision `list-indexes`).
  */
+/** The language of a schema (protocol 1.7). */
+export type SchemaLanguage = "xsd" | "relax-ng" | "schematron" | "dtd";
+
 /** One way a document breaks its schema (decision `validate-request`). */
 export interface ValidationIssue {
-  /** The XSD constraint broken, such as `cvc-complex-type.2.4`; empty for what the validator cannot check yet. */
+  /**
+   * The constraint broken: for XML Schema its name, such as
+   * `cvc-complex-type.2.4`, empty for what the validator cannot check yet;
+   * for Schematron the check's `id`, if it has one; empty for RELAX NG and
+   * DTD.
+   */
   constraint: string;
   /**
    * The element or attribute, with each element's position among its
    * siblings of the same name: `/letters[1]/letter[2]/@n`. Names in a
-   * namespace without a prefix are written `Q{uri}local`.
+   * namespace without a prefix are written `Q{uri}local`. Every language
+   * gives paths in this form; empty for an error in a DTD's declarations.
    */
   path: string;
   message: string;
+  /** The language of the schema that found it; `xsd` from a server before protocol 1.7. */
+  language: SchemaLanguage;
+  /**
+   * `error` when the document breaks the schema; `warning` and `info` for
+   * Schematron checks whose role marks them as advice, which do not make
+   * the document invalid.
+   */
+  severity: "error" | "warning" | "info";
 }
 
 /** What {@link Client.validate} found. */
 export interface ValidationReport {
-  /** `no-schema` when no schema was named or found, so nothing was checked; `note` says why. */
+  /**
+   * `invalid` when an issue is an error; `no-schema` when no schema was
+   * named or found, so nothing was checked, and `note` says why.
+   */
   status: "valid" | "invalid" | "no-schema";
   /** The schema documents used, such as `/archive/letters.xsd`. */
   schemas: string[];
   issues: ValidationIssue[];
+  /** Why nothing was checked; otherwise what was left out, such as a schema that is not stored. */
   note: string;
+  /**
+   * The languages the document was checked in, in order. From a server
+   * before protocol 1.7, which checks XML Schema only, `["xsd"]` when
+   * something was checked.
+   */
+  languages: SchemaLanguage[];
 }
 
 /** An attribute a schema allows on an element (decision `describe-schema`). */
@@ -296,6 +323,27 @@ const VALIDATION_STATUS: Record<number, ValidationReport["status"]> = {
   [v1.ValidationStatus.INVALID]: "invalid",
   [v1.ValidationStatus.NO_SCHEMA]: "no-schema",
 };
+
+const SCHEMA_LANGUAGE: Record<number, SchemaLanguage> = {
+  [v1.SchemaLanguage.XSD]: "xsd",
+  [v1.SchemaLanguage.RELAX_NG]: "relax-ng",
+  [v1.SchemaLanguage.SCHEMATRON]: "schematron",
+  [v1.SchemaLanguage.DTD]: "dtd",
+};
+
+const VALIDATION_SEVERITY: Record<number, ValidationIssue["severity"]> = {
+  [v1.ValidationSeverity.WARNING]: "warning",
+  [v1.ValidationSeverity.INFO]: "info",
+};
+
+/** A report's first frame, as the client gives it. */
+function validationReport(r: v1.ValidationReport, issues: ValidationIssue[]): ValidationReport {
+  const status = VALIDATION_STATUS[r.status] ?? "no-schema";
+  let languages = r.languages.map((l) => SCHEMA_LANGUAGE[l] ?? "xsd");
+  // A server before 1.7 does not say, and checks XML Schema only.
+  if (languages.length === 0 && status !== "no-schema") languages = ["xsd"];
+  return { status, schemas: [...r.schemas], issues, note: r.note, languages };
+}
 
 export interface CollectionIndexes {
   /** The collection's path, such as `letters/1750`. */
@@ -1099,11 +1147,13 @@ export class Client {
   }
 
   /**
-   * Checks `content` against XML Schema as the document `path` of
+   * Checks `content` against its schemas as the document `path` of
    * `database` would be stored, without storing it (decision
    * `validate-request`). `schema` names the schema, such as
    * `/archive/letters.xsd` or a path relative to `path`; without it the
-   * server uses the one the document's location hints name. Needs `read`
+   * server uses the ones the document's location hints name: from protocol
+   * 1.7 in XML Schema, RELAX NG (with embedded Schematron rules),
+   * Schematron and DTD, before it XML Schema only. Needs `read`
    * on `path`'s collection and on the schema. A text that is not
    * well-formed fails with `urdr:DOC0001`, an unusable schema with
    * `urdr:SCHM0001`.
@@ -1136,9 +1186,15 @@ export class Client {
           onFrame: (f) => {
             if (f.type === v1.FrameType.VALIDATION_REPORT) {
               const r = f.message as v1.ValidationReport;
-              const issues = r.issues.map((i) => ({ constraint: i.constraint, path: i.path, message: i.message }));
+              const issues: ValidationIssue[] = r.issues.map((i) => ({
+                constraint: i.constraint,
+                path: i.path,
+                message: i.message,
+                language: SCHEMA_LANGUAGE[i.language] ?? "xsd",
+                severity: VALIDATION_SEVERITY[i.severity] ?? "error",
+              }));
               if (report) report.issues.push(...issues);
-              else report = { status: VALIDATION_STATUS[r.status] ?? "no-schema", schemas: [...r.schemas], issues, note: r.note };
+              else report = validationReport(r, issues);
               return false;
             }
             if (f.type === v1.FrameType.RESOURCE_DONE) {

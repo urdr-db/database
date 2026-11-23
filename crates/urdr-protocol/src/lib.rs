@@ -53,8 +53,11 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// Minor 5 added `DescribeSchema` and `SchemaOutline` (decision
 /// `describe-schema`). Minor 6 added binary resources to `StoreDocument`
 /// and `RetrieveDocument`: `StoreDocument.kind` and `ResourceDone.kind`
-/// (decision `binary-store`).
-pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 6 };
+/// (decision `binary-store`). Minor 7 has `Validate` check every schema
+/// hint in its own language (XML Schema, RELAX NG, Schematron, DTD), with
+/// `ValidationIssue.language`, `ValidationIssue.severity` and
+/// `ValidationReport.languages` (decision `validate-request`).
+pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 7 };
 
 /// The first minor version of major 1 whose servers honour
 /// `expected_version`. A server before it ignores the field, so a client
@@ -96,6 +99,13 @@ pub const DESCRIBE_SCHEMA_MINOR: u32 = 5;
 /// before it ignores `StoreDocument.kind` and would parse the bytes as
 /// XML, so a client must not store a binary resource there.
 pub const BINARY_STORE_MINOR: u32 = 6;
+
+/// The first minor version of major 1 whose servers check `Validate`
+/// against RELAX NG, Schematron and DTD hints too, and say each issue's
+/// language and severity. A server before it checks XML Schema only, and
+/// reports a document whose only hints are in other languages as having
+/// no schema.
+pub const VALIDATE_LANGUAGES_MINOR: u32 = 7;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]

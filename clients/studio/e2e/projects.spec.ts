@@ -360,3 +360,122 @@ test("exports a project as a zip and imports it back", async ({ page }) => {
   await expect(page.locator(".projects-page .notice")).toHaveText("notes.zip was not imported: This is not a zip archive.");
   await expect(cards(page).getByRole("listitem")).toHaveCount(2);
 });
+
+// Part 3: a project in a folder on disk (ST-D15). The browser's folder
+// picker is answered with a folder of the page's private file system,
+// which behaves as a folder on disk the user allowed.
+async function stubFolderPicker(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle>; nextFolder?: string };
+    w.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle(w.nextFolder ?? "picked", { create: true });
+  });
+}
+
+/** Reads or writes a file in the page's private file system. */
+async function onDisk(page: Page, path: string, text?: string): Promise<string | undefined> {
+  return page.evaluate(
+    async ({ path, text }) => {
+      const parts = path.split("/");
+      const name = parts.pop()!;
+      let dir = await navigator.storage.getDirectory();
+      for (const p of parts) dir = await dir.getDirectoryHandle(p, { create: text !== undefined });
+      if (text === undefined) return (await (await dir.getFileHandle(name)).getFile()).text();
+      const out = await (await dir.getFileHandle(name, { create: true })).createWritable();
+      await out.write(text);
+      await out.close();
+      return undefined;
+    },
+    { path, text },
+  );
+}
+
+test("keeps a project in a folder on disk, and asks before overwriting what changed there", async ({ page }) => {
+  await stubFolderPicker(page);
+  await login(page);
+  await rail(page, "Projects").click();
+  await newProject(page, "Letters", "Letter", "Plum");
+  await newFile(page, "count", "XQuery");
+  await replaceText(page, "Query", "count(//letter)");
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.locator(".statusline")).toContainText("Kept in the project");
+
+  // Moved into an empty folder: its files and settings are written there.
+  await rail(page, "Projects").click();
+  await page.evaluate(() => ((window as unknown as { nextFolder: string }).nextFolder = "letters"));
+  await cards(page).getByRole("listitem", { name: "Letters" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Keep in a folder on disk…" }).click();
+  await expect(page.locator(".projects-page .notice")).toHaveText("Letters is now kept in the folder letters on disk.");
+  await expect(cards(page).getByRole("listitem", { name: "Letters" })).toContainText("folder letters");
+  expect(await onDisk(page, "letters/count.xq")).toBe("count(//letter)");
+  expect(JSON.parse((await onDisk(page, "letters/.urdr-project.json"))!)).toMatchObject({ name: "Letters", icon: "letter" });
+
+  // Editing writes the file on disk.
+  await cards(page).getByRole("button", { name: "Open Letters" }).click();
+  await tree(page).getByRole("button", { name: "count.xq" }).click();
+  await replaceText(page, "Query", "count(//letter[@sent])");
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(() => onDisk(page, "letters/count.xq")).toBe("count(//letter[@sent])");
+
+  // Another program changes the file: Studio asks before writing over it.
+  await page.waitForTimeout(50);
+  await onDisk(page, "letters/count.xq", "count(//letter) (: from git :)");
+  await page.getByRole("textbox", { name: "Query" }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" ");
+  await expect(dialog(page).getByRole("heading", { name: "count.xq changed on disk" })).toBeVisible();
+  await dialog(page).getByRole("button", { name: "Use the file on disk" }).click();
+  await expect(page.getByRole("textbox", { name: "Query" })).toHaveText("count(//letter) (: from git :)");
+
+  // Files added on disk show when Studio is looked at again.
+  await onDisk(page, "letters/notes/first.xml", "<note/>");
+  await onDisk(page, "letters/notes/README.txt", "Notes for the edition.");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(tree(page).getByRole("button", { name: "notes" })).toBeVisible();
+  await tree(page).getByRole("button", { name: "notes" }).click();
+  await expect(tree(page).getByRole("button", { name: "first.xml" })).toBeVisible();
+  await expect(tree(page).getByRole("button", { name: "README.txt" })).toHaveCount(0);
+
+  // A folder holding files Studio does not show is not deleted.
+  await tree(page).getByRole("button", { name: "notes" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Delete…" }).click();
+  await dialog(page).getByRole("button", { name: "Delete folder" }).click();
+  await expect(dialog(page).getByRole("alert")).toContainText("notes also holds notes/README.txt");
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+  expect(await onDisk(page, "letters/notes/README.txt")).toBe("Notes for the edition.");
+
+  // Forgetting the project leaves the folder; opening it again brings
+  // back its name, icon and colour from the folder.
+  await rail(page, "Projects").click();
+  await cards(page).getByRole("button", { name: "Delete Letters" }).click();
+  await expect(dialog(page)).toContainText("Its files stay in the folder letters on disk");
+  await dialog(page).getByRole("button", { name: "Delete project" }).click();
+  await expect(cards(page).getByRole("listitem")).toHaveCount(0);
+  await page.getByRole("button", { name: "Open folder…" }).click();
+  await expect(panel(page).getByRole("button", { name: "Project Letters" })).toBeVisible();
+  await expect(tree(page).getByRole("button", { name: "count.xq" })).toBeVisible();
+  await rail(page, "Projects").click();
+  await cards(page).getByRole("button", { name: "Edit Letters" }).click();
+  await expect(dialog(page).getByRole("radio", { name: "Plum" })).toBeChecked();
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+
+  // After a reload the browser asks again before Studio may open the
+  // folder; the panel offers that, and the file tabs are read after it.
+  await rail(page, "Query").click();
+  await tree(page).getByRole("button", { name: "count.xq" }).click();
+  await page.waitForTimeout(600);
+  await page.addInitScript(() => {
+    const w = window as unknown as { folderAllowed?: boolean };
+    const proto = FileSystemHandle.prototype as unknown as Record<string, unknown>;
+    proto.queryPermission = async () => (w.folderAllowed ? "granted" : "prompt");
+    proto.requestPermission = async () => ((w.folderAllowed = true), "granted");
+  });
+  await page.reload();
+  await connect(page);
+  await rail(page, "Query").click();
+  await expect(panel(page)).toContainText("Studio may not open the folder letters yet.");
+  await page.getByRole("tab", { name: /count\.xq/ }).click();
+  await expect(page.getByRole("textbox", { name: "Query" })).toHaveText("");
+  await panel(page).getByRole("button", { name: "Allow access to letters" }).click();
+  await expect(tree(page).getByRole("button", { name: "count.xq" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Query" })).toHaveText("count(//letter) (: from git :)");
+});

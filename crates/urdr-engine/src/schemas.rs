@@ -15,13 +15,15 @@ use std::path::Path;
 
 use urdr_security::schema_sites::SchemaSites;
 use urdr_xdm::NodeHandle;
+use urdr_xml_parse::EntityResolver;
 use urdr_xml_parse::uri::{has_scheme, resolve_reference};
 use urdr_xml_parse::{ParseOptions, TreeBuilder, parse_tree};
+use urdr_xml_validate::rng;
 use urdr_xml_validate::xsd::SchemaResolver;
 
 use crate::error::{EngineError, ErrorCode};
 use crate::fetch::Fetcher;
-use crate::resources::Resources;
+use crate::resources::{Found, Resources};
 use crate::schema_store::{SchemaSiteList, SchemaStore};
 
 /// Schemas on the web: the sites, the downloader and the kept copies.
@@ -131,6 +133,14 @@ impl Web {
 /// `Err` with the absolute URI of a resource elsewhere. `base` is a path
 /// in the server, or the address of a schema fetched from the web.
 pub(crate) fn resolve(location: &str, base: &str) -> Result<String, String> {
+    // Stored schemas read as RELAX NG wants them have `urdr:` bases.
+    if let Some(path) = location.strip_prefix(STORED).filter(|p| p.starts_with('/')) {
+        return Ok(path.to_owned());
+    }
+    let base = base
+        .strip_prefix(STORED)
+        .filter(|p| p.starts_with('/'))
+        .unwrap_or(base);
     if has_scheme(location) {
         return Err(location.to_owned());
     }
@@ -207,6 +217,34 @@ impl<'a> Sources<'a> {
         Ok(tree.root_handle())
     }
 
+    /// The bytes of the stored resource at `path` (`/database/…`): a
+    /// binary resource as stored, such as a DTD or a RELAX NG schema in
+    /// compact syntax, which are not XML documents.
+    ///
+    /// # Errors
+    /// `urdr:RES0001` if there is none, `urdr:PERM0001` without `read`,
+    /// `urdr:SCHM0001` for an XML document.
+    pub(crate) fn stored_bytes(&self, path: &str) -> Result<Vec<u8>, EngineError> {
+        let Some((database, doc_path)) = split(path) else {
+            return Err(EngineError::new(
+                ErrorCode::RES0001,
+                format!("{path} names no document"),
+            ));
+        };
+        match self.resources.resource(self.user, database, doc_path)?.0 {
+            Found::Binary(bytes) => {
+                self.used.borrow_mut().push(path.to_owned());
+                Ok(bytes)
+            }
+            Found::Xml(_) => Err(EngineError::new(
+                ErrorCode::SCHM0001,
+                format!(
+                    "{path} is an XML document; store a DTD or compact syntax schema as a binary resource"
+                ),
+            )),
+        }
+    }
+
     /// The bytes of the schema at `url` and the address they came from:
     /// the server's copy, downloaded first if it has none.
     ///
@@ -261,7 +299,7 @@ impl<'a> Sources<'a> {
     }
 
     /// Keeps `e` as the failure to report, unless one is kept already.
-    fn remember(&self, e: EngineError) -> String {
+    pub(crate) fn remember(&self, e: EngineError) -> String {
         let message = e.message.clone();
         self.failure.borrow_mut().get_or_insert(e);
         message
@@ -279,6 +317,130 @@ impl SchemaResolver for Sources<'_> {
             return Ok(None);
         };
         self.document(location, base).map_err(|e| self.remember(e))
+    }
+}
+
+/// The scheme stored schemas are read under by RELAX NG and Schematron,
+/// which resolve references against URIs with a scheme.
+pub(crate) const STORED: &str = "urdr:";
+
+/// RELAX NG's `include` and `externalRef`, and Schematron's `include`,
+/// `extends` and `documents`, through [`Sources`]. Stored schemas are read
+/// with the base URI `urdr:/database/…`.
+pub(crate) struct UriSources<'a, 'b>(pub(crate) &'b Sources<'a>);
+
+impl UriSources<'_, '_> {
+    /// The schema document at `location` (a path in the server or an
+    /// address), written in a document whose base is `base`, read as
+    /// RELAX NG and Schematron want it. `Ok(None)` if it is not stored.
+    pub(crate) fn root(
+        &self,
+        location: &str,
+        base: &str,
+    ) -> Result<Option<NodeHandle>, EngineError> {
+        match resolve(location, base) {
+            Ok(path) => self.stored(&path),
+            Err(uri) => self.0.web(&uri).map(Some),
+        }
+    }
+
+    fn stored(&self, path: &str) -> Result<Option<NodeHandle>, EngineError> {
+        match self.0.stored_as(path, &format!("{STORED}{path}")) {
+            Ok(doc) => Ok(Some(doc)),
+            Err(e) if e.code == ErrorCode::RES0001 => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The text at `location`, for a RELAX NG schema in compact syntax,
+    /// and the base URI its own references resolve against. `Ok(None)` if
+    /// it is not stored.
+    pub(crate) fn text(
+        &self,
+        location: &str,
+        base: &str,
+    ) -> Result<Option<(String, String)>, EngineError> {
+        let (bytes, base) = match resolve(location, base) {
+            Ok(path) => match self.0.stored_bytes(&path) {
+                Ok(b) => (b, format!("{STORED}{path}")),
+                Err(e) if e.code == ErrorCode::RES0001 => return Ok(None),
+                Err(e) => return Err(e),
+            },
+            Err(uri) => self.0.web_bytes(&uri)?,
+        };
+        let text = String::from_utf8(bytes).map_err(|_| {
+            EngineError::new(
+                ErrorCode::SCHM0001,
+                format!("the schema {location} is not UTF-8 text"),
+            )
+        })?;
+        Ok(Some((text, base)))
+    }
+
+    /// A stored path or an address, as a URI a schema resolves to.
+    fn found(&self, uri: &str) -> Result<Option<NodeHandle>, EngineError> {
+        match uri.strip_prefix(STORED) {
+            Some(path) => self.stored(path),
+            // A document's own base is a plain path in the server.
+            None if uri.starts_with('/') => self.stored(uri),
+            None => self.0.web(uri).map(Some),
+        }
+    }
+}
+
+impl rng::Resolver for UriSources<'_, '_> {
+    fn resolve(&self, uri: &str) -> Result<Option<NodeHandle>, String> {
+        self.found(uri).map_err(|e| self.0.remember(e))
+    }
+
+    fn resolve_compact(&self, uri: &str) -> Result<Option<String>, String> {
+        let base = uri.strip_prefix(STORED).unwrap_or(uri);
+        self.text(base, base)
+            .map(|t| t.map(|(text, _)| text))
+            .map_err(|e| self.0.remember(e))
+    }
+}
+
+/// A DTD's external subset and external entities through [`Sources`]:
+/// stored binary resources, or copies from the web. Nothing is read from
+/// the server's file system (invariant 16).
+pub(crate) struct DtdSources<'a, 'b> {
+    pub(crate) sources: &'b Sources<'a>,
+    /// The first location that is not stored, for the report's note.
+    pub(crate) missing: RefCell<Option<String>>,
+}
+
+impl EntityResolver for DtdSources<'_, '_> {
+    fn resolve(
+        &self,
+        _public_id: Option<&str>,
+        system_id: &str,
+        base: Option<&str>,
+    ) -> std::io::Result<(Box<dyn std::io::Read>, String)> {
+        let base = base.unwrap_or("/");
+        let found = match resolve(system_id, base) {
+            Ok(path) => self.sources.stored_bytes(&path).map(|b| (b, path)),
+            Err(uri) => self.sources.web_bytes(&uri),
+        };
+        match found {
+            Ok((bytes, location)) => Ok((Box::new(std::io::Cursor::new(bytes)), location)),
+            Err(e) => {
+                let kind = if e.code == ErrorCode::RES0001 {
+                    self.missing
+                        .borrow_mut()
+                        .get_or_insert_with(|| resolve(system_id, base).unwrap_or_else(|u| u));
+                    std::io::ErrorKind::NotFound
+                } else {
+                    std::io::ErrorKind::PermissionDenied
+                };
+                let message = if kind == std::io::ErrorKind::NotFound {
+                    e.message
+                } else {
+                    self.sources.remember(e)
+                };
+                Err(std::io::Error::new(kind, message))
+            }
+        }
     }
 }
 
@@ -311,6 +473,14 @@ mod tests {
         assert_eq!(
             resolve("/etc/passwd", "https://example.org/s/a.xsd"),
             Err("https://example.org/etc/passwd".to_owned())
+        );
+        assert_eq!(
+            resolve("t.rng", "urdr:/db/s/a.rng"),
+            Ok("/db/s/t.rng".to_owned())
+        );
+        assert_eq!(
+            resolve("urdr:/db/s/t.rng", "/x/y"),
+            Ok("/db/s/t.rng".to_owned())
         );
         assert_eq!(split("/db/c/l.xsd"), Some(("db", "c/l.xsd")));
         assert_eq!(split("/db"), None);
