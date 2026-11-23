@@ -32,6 +32,26 @@ const TYPES_XSD: &str = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema
   <xs:simpleType name="number"><xs:restriction base="xs:integer"/></xs:simpleType>
 </xs:schema>"#;
 
+/// A RELAX NG grammar that includes another and embeds a Schematron rule.
+const MAIN_RNG: &str = r#"<grammar xmlns="http://relaxng.org/ns/structure/1.0"
+    xmlns:sch="http://purl.oclc.org/dsdl/schematron">
+  <include href="part.rng"/>
+  <start><element name="letter"><ref name="n"/>
+    <sch:pattern><sch:rule context="letter">
+      <sch:assert test="@n != '0'">n is not 0</sch:assert>
+    </sch:rule></sch:pattern>
+  </element></start>
+</grammar>"#;
+
+const PART_RNG: &str = r#"<grammar xmlns="http://relaxng.org/ns/structure/1.0">
+  <define name="n"><attribute name="n"/></define>
+</grammar>"#;
+
+/// A DTD with an external parameter entity of its own.
+const LETTER_DTD: &str =
+    "<!ENTITY % parts SYSTEM \"parts.ent\">%parts;\n<!ATTLIST letter n CDATA #REQUIRED>";
+const PARTS_ENT: &str = "<!ELEMENT letter EMPTY>";
+
 /// A local HTTPS server for `localhost` that counts the requests for each
 /// path.
 struct Site {
@@ -116,6 +136,10 @@ fn answer(path: &str, port: u16) -> Vec<u8> {
     match path {
         "/s/main.xsd" => ok(MAIN_XSD),
         "/s/types.xsd" => ok(TYPES_XSD),
+        "/s/main.rng" => ok(MAIN_RNG),
+        "/s/part.rng" => ok(PART_RNG),
+        "/s/letter.dtd" => ok(LETTER_DTD),
+        "/s/parts.ent" => ok(PARTS_ENT),
         "/chunked.xsd" => {
             let (a, b) = TYPES_XSD.split_at(40);
             format!(
@@ -258,6 +282,49 @@ fn listed_schema_is_fetched_once_and_kept() {
         admin.forget_schema(&url).unwrap_err().code,
         ErrorCode::RES0001
     );
+}
+
+#[test]
+fn relax_ng_and_dtd_come_from_listed_sites_too() {
+    let site = Site::start();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), &site, local(&["localhost"]));
+    let reader = engine.session("reader");
+    let rng = site.url("/s/main.rng");
+    let model = |n: &str| {
+        format!(r#"<?xml-model href="{rng}" schematypens="http://relaxng.org/ns/structure/1.0"?><letter n="{n}"/>"#)
+            .into_bytes()
+    };
+    let ok = reader.validate("db", "c/1.xml", &model("1"), "").unwrap();
+    assert_eq!(ok.status, ValidationStatus::Valid, "{ok:?}");
+    assert_eq!(ok.schemas, [rng.clone(), site.url("/s/part.rng")]);
+    // The embedded rule runs on the downloaded grammar.
+    let zero = reader.validate("db", "c/1.xml", &model("0"), "").unwrap();
+    assert_eq!(zero.status, ValidationStatus::Invalid, "{zero:?}");
+    assert_eq!(zero.issues[0].message, "n is not 0");
+    assert_eq!((site.hits("/s/main.rng"), site.hits("/s/part.rng")), (1, 1));
+
+    let dtd = site.url("/s/letter.dtd");
+    let doctype =
+        |attrs: &str| format!(r#"<!DOCTYPE letter SYSTEM "{dtd}"><letter{attrs}/>"#).into_bytes();
+    let ok = reader
+        .validate("db", "c/1.xml", &doctype(r#" n="1""#), "")
+        .unwrap();
+    assert_eq!(ok.status, ValidationStatus::Valid, "{ok:?}");
+    assert_eq!(ok.schemas, [dtd.clone(), site.url("/s/parts.ent")]);
+    let bad = reader.validate("db", "c/1.xml", &doctype(""), "").unwrap();
+    assert_eq!(bad.status, ValidationStatus::Invalid, "{bad:?}");
+    assert_eq!(
+        (site.hits("/s/letter.dtd"), site.hits("/s/parts.ent")),
+        (1, 1)
+    );
+
+    // An unlisted site is refused for these languages as for XSD.
+    let unlisted = r#"<!DOCTYPE letter SYSTEM "https://example.org/l.dtd"><letter/>"#;
+    let e = reader
+        .validate("db", "c/1.xml", unlisted.as_bytes(), "")
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::PERM0001, "{e:?}");
 }
 
 #[test]

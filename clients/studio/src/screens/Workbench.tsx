@@ -1016,9 +1016,10 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
         const report = await client.validate(ref.database, ref.path, text);
         schema = { status: report.status === "no-schema" ? "unchecked" : report.status, schemas: report.schemas, note: report.note };
         problems = report.issues.map((i) => ({
-          // An issue without a constraint is a part of the schema the
-          // server could not check.
-          severity: i.constraint ? "error" : "warning",
+          // Schematron advice is a warning, and so is an XSD issue
+          // without a constraint: a part of the schema the server could
+          // not check. RELAX NG and DTD errors have no constraint.
+          severity: i.severity === "error" && (i.language !== "xsd" || i.constraint) ? "error" : "warning",
           message: i.message,
           constraint: i.constraint || undefined,
           source: "schema",

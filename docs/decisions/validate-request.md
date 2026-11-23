@@ -29,3 +29,30 @@ Chosen, with the maintainer, over running validation through a query
 mix the editor's checks with query errors. Issues name their node by
 path rather than by line and column, which the parser does not keep for
 nodes; paths need no change to the parser or the tree.
+
+## Every schema language (protocol 1.7)
+
+Added on 23 Nov 2026, approved by the maintainer ("All three, plus web
+fetch"). From protocol 1.7 `Validate` checks each hint in its own
+language: XML Schema, RELAX NG in XML or compact syntax with the
+Schematron rules a grammar embeds, ISO Schematron, and DTD, all read
+through the same sources (stored documents, or copies from listed
+sites). A DOCTYPE with a system identifier, or with an internal subset
+that declares elements, is a hint too; one that only declares entities
+is not, since TEI files often carry one just for entities. The schema
+document's own element wins over a hint's `schematypens`, as real
+documents name an `.xsd` with RELAX NG's namespace.
+
+Issues gain `language` and `severity`; Schematron checks marked as advice
+(`role` `warning`, `warn`, `nonfatal`, `info`, `information`, as in
+decision `schematron-validity`) are warnings and information and leave
+the document valid. Every language reports paths in the form XSD gives
+them, so a client finds nodes one way. A hint whose schema is not stored
+no longer stops the others: they are checked, and the note names what
+was left out. A Schematron rule that fails while it runs stops that
+schema's check and is noted, not an error, so one bad rule does not hide
+everything else while someone types.
+
+The version is raised so clients can tell a server that checks only XSD
+(before 1.7) from one that checks all four; the new fields are ignored
+by older clients.

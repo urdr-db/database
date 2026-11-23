@@ -111,7 +111,9 @@ pub use urdr_security::scram::ScramCredential;
 /// names as `Q{urn:urdr:serialization}json-nodes` and `...json-arrays`.
 pub use urdr_xml_serialize::URDR_SERIALIZATION_NAMESPACE;
 pub use urdr_xml_validate::outline::{Outline, OutlineAttribute, OutlineElement, OutlineName};
-pub use validation::{ValidationIssue, ValidationReport, ValidationStatus};
+pub use validation::{
+    IssueSeverity, SchemaLanguage, ValidationIssue, ValidationReport, ValidationStatus,
+};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

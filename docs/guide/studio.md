@@ -230,15 +230,18 @@ your query tabs. If it is open already, Studio switches to its tab.
   closed and nested right, attributes quoted. The first mistake is
   underlined, and **Problems** below the editor says what and where;
   click the line to jump to it.
-- Once the text is well-formed, the server checks it against its XML
-  Schema, if it names one: an `xsi:schemaLocation` or
-  `xsi:noNamespaceSchemaLocation` attribute, or an `xml-model`
-  processing instruction, pointing at a schema stored in Urðr or on a
-  site the administrator lists, which the server downloads once. A path
-  such as `../schemas/letters.xsd` is relative to the document, and
-  `/archive/schemas/letters.xsd` names a schema in any database. Schema
-  errors are listed in **Problems** with the rule they break, and the
-  state above the editor reads **Valid** when there are none. If no
+- Once the text is well-formed, the server checks it against the
+  schemas it names, in XML Schema, RELAX NG (with the Schematron rules a
+  grammar such as TEI's `tei_all.rng` carries), Schematron or a DTD: an
+  `xml-model` processing instruction, an `xsi:schemaLocation` or
+  `xsi:noNamespaceSchemaLocation` attribute, or a `<!DOCTYPE>`, pointing
+  at a schema stored in Urðr or on a site the administrator lists, which
+  the server downloads once ([Which schema is used](validation.md#which-schema-is-used)).
+  A path such as `../schemas/letters.xsd` is relative to the document,
+  and `/archive/schemas/letters.xsd` names a schema in any database.
+  Schema errors are listed in **Problems** with the rule they break,
+  Schematron advice as warnings, and the state above the editor reads
+  **Valid** when there are no errors. If no
   schema was checked, it reads **Well-formed** and says why, for example
   that the document names no schema or that it is not stored.
 - Studio also checks the document's ids and the references to them, with

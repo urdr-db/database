@@ -1,4 +1,5 @@
-//! `POST /v1/validate`: check a document against XML Schema (decision
+//! `POST /v1/validate`: check a document against its schemas: XML Schema,
+//! RELAX NG, Schematron and DTD (decision
 //! `validate-request`).
 
 use std::sync::Arc;
@@ -7,7 +8,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use urdr_engine::{ValidationReport, ValidationStatus};
+use urdr_engine::{IssueSeverity, ValidationReport, ValidationStatus};
 
 use crate::auth::Caller;
 use crate::error::ApiError;
@@ -85,6 +86,12 @@ fn report_json(r: &ValidationReport) -> serde_json::Value {
                 "constraint": i.constraint,
                 "path": i.path,
                 "message": i.message,
+                "language": i.language.name(),
+                "severity": match i.severity {
+                    IssueSeverity::Error => "error",
+                    IssueSeverity::Warning => "warning",
+                    IssueSeverity::Info => "info",
+                },
             })
         })
         .collect();
@@ -93,5 +100,6 @@ fn report_json(r: &ValidationReport) -> serde_json::Value {
         "schemas": r.schemas,
         "issues": issues,
         "note": r.note,
+        "languages": r.languages.iter().map(|l| l.name()).collect::<Vec<_>>(),
     })
 }

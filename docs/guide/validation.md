@@ -6,36 +6,75 @@ number). **Validating** a document means checking it against that
 rulebook. It catches mistakes a well-formedness check cannot, like a
 `<letter>` without its `date`, or `n="twelve"` where a number belongs.
 
-Urdr knows three schema languages:
+Urdr knows four schema languages:
 
-- **XML Schema (XSD 1.1)**, the W3C's own. The `\validate` command, the
-  HTTP API, the clients and Studio check documents against it.
+- **XML Schema (XSD 1.1)**, the W3C's own.
 - **RELAX NG**, a shorter rulebook language that TEI and many editions
-  use. Queries check against it with `validate:rng` (below).
+  use, in its XML syntax (`.rng`) or its compact syntax (`.rnc`).
 - **Schematron**, which does not describe the whole document but adds
   rules a grammar cannot say, such as "every book needs a price" or "a
-  date must not be in the future". Queries run it with
-  `validate:schematron` (below).
+  date must not be in the future". TEI's `tei_all.rng` carries such rules
+  inside the RELAX NG grammar.
+- **DTDs**, the oldest kind, declared in a document's `<!DOCTYPE>`.
 
-DTDs are still being built. Nothing is stored when you check: you can
-check a draft before you save it.
+The `\validate` command, the HTTP API, the clients and Studio's check as
+you type use all four; queries have functions for them too (below).
+Nothing is stored when you check: you can check a draft before you save
+it.
 
 ## Which schema is used
 
-You can name the schema yourself. Otherwise Urdr uses the one the
-document points to, the way an XML editor would: an
-`xsi:noNamespaceSchemaLocation` or `xsi:schemaLocation` attribute, or an
-`xml-model` processing instruction. Paths work like links between web
-pages. In `/archive/letters/1752.xml`, `../schemas/letters.xsd` means
-`/archive/schemas/letters.xsd`, and `/other/schemas/x.xsd` names a schema
-in another database.
+You can name the schema yourself. Otherwise Urdr uses every schema the
+document points to, the way an XML editor would:
+
+- an `xml-model` processing instruction before the document element. Its
+  `schematypens` says the language (XSD, RELAX NG or Schematron); without
+  it, `type="application/xml-dtd"` means a DTD, and otherwise the file
+  name's ending does (`.xsd`, `.rng`, `.rnc`, `.sch`, `.dtd`). When the
+  file itself turns out to be in another language, as when a document
+  names an `.xsd` with RELAX NG's `schematypens`, the file wins. A
+  Schematron `phase` pseudo-attribute runs that phase;
+- an `xsi:noNamespaceSchemaLocation` or `xsi:schemaLocation` attribute
+  (XSD);
+- a `<!DOCTYPE ... SYSTEM "letters.dtd">`, or a DOCTYPE whose internal
+  subset declares elements. A DOCTYPE that only declares entities, as
+  many TEI files have, is not a schema.
+
+Each is checked in its own language, and the report lists the problems
+of all of them. A RELAX NG grammar's embedded Schematron rules run with
+it. TEI documents name `tei_all.rng` twice, once as RELAX NG and once as
+Schematron; the rules then run once.
+
+A schema you name yourself is read by its file name's ending, or, when
+the name has none of the endings above, by its document element. A DTD
+or a compact-syntax schema is not an XML document, so you store it as a
+binary resource (`\store-binary`, or Studio's upload).
+
+Paths work like links between web pages. In `/archive/letters/1752.xml`,
+`../schemas/letters.xsd` means `/archive/schemas/letters.xsd`, and
+`/other/schemas/x.xsd` names a schema in another database.
 
 A schema on the web, such as TEI's
 `https://tei-c.org/release/xml/tei/custom/schema/relaxng/tei_all.rng`,
 is downloaded by the server the first time anyone checks against it, if
 the administrator lists its site ([Schemas on the web](#schemas-on-the-web)).
+This works for every language, and for what a schema pulls in: XSD
+includes and imports, RELAX NG includes, Schematron includes, and the
+files a DTD names.
 
 Checking needs `read` on the document's collection and on each schema.
+
+**Errors and advice.** Schematron checks can be marked as advice with
+`role="warning"` (or `warn`, `nonfatal`) or `role="info"` (or
+`information`). Those are listed as warnings and information, and do not
+make the document invalid. Everything else is an error.
+
+**What is left out.** When one of the schemas a document names is not
+stored, the others are still checked, and the report's note says which
+was left out. When none could be checked, the answer is "not checked",
+with the note saying why. A Schematron rule that fails while it runs
+(say it compares a word with a number) stops that schema's check and the
+note says so; the other schemas still stand.
 
 ## Schemas on the web
 
@@ -73,10 +112,17 @@ server keeps at most 1,000 downloaded schemas, 512 MiB together.
 urdr> \validate archive letters/1752.xml
 invalid: 1 problem
   /letters[1]/letter[2]/@n: 'twelve' is not a valid xs:integer [cvc-datatype-valid.1.2.1]
+checked: xsd
 schemas: /archive/schemas/letters.xsd
 urdr> \validate-file draft.xml archive letters/1753.xml
 valid
+checked: xsd
 schemas: /archive/schemas/letters.xsd
+urdr> \validate editions sermons/s1.xml
+valid, 1 warning
+  warning: /Q{http://www.tei-c.org/ns/1.0}TEI[1]/Q{http://www.tei-c.org/ns/1.0}text[1]: ...
+checked: relax-ng, schematron
+schemas: https://tei-c.org/release/xml/tei/custom/schema/relaxng/tei_all.rng
 ```
 
 `\validate DB PATH [SCHEMA]` checks a stored document.
@@ -84,7 +130,10 @@ schemas: /archive/schemas/letters.xsd
 if it were stored at PATH, so its schema hints resolve from there. Each
 problem is shown with its place in the document. In
 `/letters[1]/letter[2]/@n`, `[2]` means "the second `letter`", and the
-constraint in square brackets names the XSD rule that was broken.
+constraint in square brackets names the XSD rule that was broken, or the
+`id` of a Schematron check. Warnings and information are marked so.
+`checked:` lists the languages the document was checked in, and `note:`
+what was left out.
 
 ## Over HTTP
 
@@ -96,8 +145,11 @@ curl -u admin -H 'Content-Type: application/json' https://localhost:7878/v1/vali
 Add `"text"` to check a draft instead of the stored document, and
 `"schema"` to name the schema. The answer is a JSON report:
 `{"status": "invalid", "schemas": [...], "issues": [{"constraint": ...,
-"path": ..., "message": ...}], "note": ""}`, where `status` is `valid`,
-`invalid` or `no-schema` (then `note` says why nothing was checked).
+"path": ..., "message": ..., "language": "relax-ng", "severity":
+"error"}], "note": "", "languages": ["relax-ng", "schematron"]}`, where
+`status` is `valid`, `invalid` or `no-schema` (then `note` says why
+nothing was checked), `language` is `xsd`, `relax-ng`, `schematron` or
+`dtd`, and `severity` is `error`, `warning` or `info`.
 See [`docs/http-api.md`](../http-api.md#validation).
 
 ## RELAX NG and Schematron in queries
@@ -213,16 +265,20 @@ not described yet: the answer says no schema was found, and why.
 ## From the clients and Studio
 
 The TypeScript client's `validate` and the Rust client's `validate` send
-a text the same way. Studio's XML editor checks as you type and lists
-problems under Problems ([Using Studio](studio.md)).
+a text the same way; each issue has its `language` and `severity`, and
+the report its `languages`. Studio's XML editor checks as you type and
+lists problems under Problems, Schematron advice as warnings
+([Using Studio](studio.md)). A server before protocol 1.7 checks XML
+Schema only.
 
 ## Not yet
 
-- DTD validation.
-- RELAX NG and Schematron from `\validate`, the HTTP API and Studio's
-  check as you type (they work in queries, above).
+- Schemas on the web over plain `http:` (most TEI documents still name
+  `http://www.tei-c.org/...`); for now, name the `https:` address.
 - Listing and refreshing downloaded schemas and the sites from the shell
   and the HTTP API (Studio and the protocol have them:
   [Schema sites](studio.md#schema-sites)).
+- Suggestions from DTDs and RELAX NG compact syntax in `\describe-schema`
+  and Studio.
 - The `validate { }` expression in queries with schemas on the web.
 - Checking documents automatically when they are stored.

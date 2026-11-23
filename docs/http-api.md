@@ -45,7 +45,7 @@ curl --cacert $CA -H "Authorization: Bearer $TOKEN" https://localhost:7878/v1/da
 | `DELETE /v1/databases/{database}/documents/{path}` | Delete one | `204` |
 | `POST /v1/query` | Run a query | `200` |
 | `POST /v1/transform` | Run an XSLT stylesheet | `200` |
-| `POST /v1/validate` | Check a document against XML Schema | `200` |
+| `POST /v1/validate` | Check a document against its schemas (XSD, RELAX NG, Schematron, DTD) | `200` |
 | `POST /v1/databases/{database}/transactions` | Begin a transaction | `201`, JSON |
 | `POST /v1/transactions/{id}/commit` | Commit it | `204` |
 | `DELETE /v1/transactions/{id}` | Roll it back | `204` |
@@ -168,22 +168,23 @@ The answer is the principal result as the stylesheet's output definition writes 
 
 ## Validation
 
-`POST /v1/validate` checks a document against XML Schema without storing anything (decision `validate-request`; guide page [Checking documents against a schema](guide/validation.md)). It takes a JSON body, sent with `Content-Type: application/json`:
+`POST /v1/validate` checks a document against its schemas, in XML Schema, RELAX NG (with embedded Schematron rules), Schematron and DTD, without storing anything (decision `validate-request`; guide page [Checking documents against a schema](guide/validation.md)). It takes a JSON body, sent with `Content-Type: application/json`:
 
 ```json
 {"database": "archive", "path": "letters/1752.xml", "schema": "../schemas/letters.xsd"}
 ```
 
-`database` and `path` are required. Without `text`, the stored document is checked; with `"text": "…"`, that text is checked as if stored at `path`. `schema` names the schema as `/database/path` or relative to `path`; without it, the one the document's `xsi:schemaLocation`, `xsi:noNamespaceSchemaLocation` or `xml-model` hint names is used. Checking needs `read` on the document's collection and on each schema. The answer is a report:
+`database` and `path` are required. Without `text`, the stored document is checked; with `"text": "…"`, that text is checked as if stored at `path`. `schema` names the schema as `/database/path` or relative to `path`; without it, every schema the document's `xml-model`, `xsi:schemaLocation`, `xsi:noNamespaceSchemaLocation` or DOCTYPE hint names is used, each in its own language ([Which schema is used](guide/validation.md#which-schema-is-used)). Checking needs `read` on the document's collection and on each schema. The answer is a report:
 
 ```json
 {"status": "invalid", "schemas": ["/archive/schemas/letters.xsd"],
  "issues": [{"constraint": "cvc-datatype-valid.1.2.1", "path": "/letters[1]/letter[2]/@n",
-             "message": "'twelve' is not a valid xs:integer"}],
- "note": ""}
+             "message": "'twelve' is not a valid xs:integer",
+             "language": "xsd", "severity": "error"}],
+ "note": "", "languages": ["xsd"]}
 ```
 
-`status` is `valid`, `invalid` or `no-schema`; with `no-schema`, `note` says why nothing was checked (the document names no schema, or names one that is not stored). A schema on the web is downloaded once from a site the administrator lists and kept (decision `schema-sources`); one on another site answers `403` with `urdr:PERM0001`, and one whose download fails `400` with `urdr:SCHM0001`. A path gives each element's position among its same-named siblings. A text that is not well-formed answers `400` with `urdr:DOC0001`, a schema that is not a usable schema `400` with `urdr:SCHM0001`, and a missing document `404`.
+`status` is `valid`, `invalid` or `no-schema`; with `no-schema`, `note` says why nothing was checked (the document names no schema, or names one that is not stored); otherwise it says what was left out, or is empty. Each issue's `language` is `xsd`, `relax-ng`, `schematron` or `dtd`, and its `severity` `error`, `warning` or `info`: Schematron checks marked as advice are warnings and information and leave the status `valid`. `languages` lists the languages checked. A schema on the web is downloaded once from a site the administrator lists and kept (decision `schema-sources`); one on another site answers `403` with `urdr:PERM0001`, and one whose download fails `400` with `urdr:SCHM0001`. A path gives each element's position among its same-named siblings. A text that is not well-formed answers `400` with `urdr:DOC0001`, a schema that is not a usable schema `400` with `urdr:SCHM0001`, and a missing document `404`.
 
 ## Errors
 

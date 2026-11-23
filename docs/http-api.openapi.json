@@ -804,10 +804,15 @@
                     {
                       "constraint": "cvc-datatype-valid.1.2.1",
                       "path": "/letters[1]/letter[2]/@n",
-                      "message": "'x' is not a valid xs:integer"
+                      "message": "'x' is not a valid xs:integer",
+                      "language": "xsd",
+                      "severity": "error"
                     }
                   ],
-                  "note": ""
+                  "note": "",
+                  "languages": [
+                    "xsd"
+                  ]
                 }
               }
             }
@@ -1269,7 +1274,8 @@
           "status",
           "schemas",
           "issues",
-          "note"
+          "note",
+          "languages"
         ],
         "properties": {
           "status": {
@@ -1294,11 +1300,14 @@
               "required": [
                 "constraint",
                 "path",
-                "message"
+                "message",
+                "language",
+                "severity"
               ],
               "properties": {
                 "constraint": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "For XSD the constraint's name; for Schematron the check's id; empty for RELAX NG and DTD."
                 },
                 "path": {
                   "type": "string",
@@ -1306,6 +1315,25 @@
                 },
                 "message": {
                   "type": "string"
+                },
+                "language": {
+                  "type": "string",
+                  "enum": [
+                    "xsd",
+                    "relax-ng",
+                    "schematron",
+                    "dtd"
+                  ],
+                  "description": "The language of the schema that found it."
+                },
+                "severity": {
+                  "type": "string",
+                  "enum": [
+                    "error",
+                    "warning",
+                    "info"
+                  ],
+                  "description": "Schematron checks marked as advice are warnings and information; they leave the status valid."
                 }
               }
             }
@@ -1313,6 +1341,19 @@
           "note": {
             "type": "string",
             "description": "Why nothing was checked, for no-schema."
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "xsd",
+                "relax-ng",
+                "schematron",
+                "dtd"
+              ]
+            },
+            "description": "The languages the document was checked in, in order."
           }
         }
       }

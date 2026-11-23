@@ -501,29 +501,84 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
     Ok(Next::Continue)
 }
 
-/// A validation report: `valid`, `invalid` with one line per issue, or
-/// `not checked` with the reason, then the schemas read.
+/// A validation report: `valid` or `invalid` with one line per issue, or
+/// `not checked` with the reason; then the languages checked (protocol
+/// 1.7), what was left out, and the schemas read. Issues that are only
+/// advice (Schematron warnings and information) are marked so and do not
+/// count as problems.
 fn print_report(r: &v1::ValidationReport, out: &mut dyn Write) -> Result<(), ClientError> {
-    match r.status() {
-        v1::ValidationStatus::Valid => writeln!(out, "valid")?,
-        v1::ValidationStatus::Invalid => {
-            let n = r.issues.len();
-            writeln!(out, "invalid: {n} problem{}", if n == 1 { "" } else { "s" })?;
+    let advice = |i: &v1::ValidationIssue| {
+        matches!(
+            i.severity(),
+            v1::ValidationSeverity::Warning | v1::ValidationSeverity::Info
+        )
+    };
+    let status = r.status();
+    match status {
+        v1::ValidationStatus::Valid | v1::ValidationStatus::Invalid => {
+            let problems = r.issues.iter().filter(|i| !advice(i)).count();
+            let notes = r.issues.len() - problems;
+            let mut line = if status == v1::ValidationStatus::Valid {
+                "valid".to_owned()
+            } else {
+                format!(
+                    "invalid: {problems} problem{}",
+                    if problems == 1 { "" } else { "s" }
+                )
+            };
+            if notes > 0 {
+                line.push_str(&format!(
+                    "{} {notes} warning{}",
+                    if status == v1::ValidationStatus::Valid {
+                        ","
+                    } else {
+                        " and"
+                    },
+                    if notes == 1 { "" } else { "s" }
+                ));
+            }
+            writeln!(out, "{line}")?;
             for i in &r.issues {
                 let constraint = if i.constraint.is_empty() {
                     String::new()
                 } else {
                     format!(" [{}]", i.constraint)
                 };
-                writeln!(out, "  {}: {}{constraint}", i.path, i.message)?;
+                let mark = match i.severity() {
+                    v1::ValidationSeverity::Warning => "warning: ",
+                    v1::ValidationSeverity::Info => "info: ",
+                    _ => "",
+                };
+                let path = if i.path.is_empty() {
+                    "(declarations)"
+                } else {
+                    &i.path
+                };
+                writeln!(out, "  {mark}{path}: {}{constraint}", i.message)?;
             }
         }
         _ => writeln!(out, "not checked: {}", r.note)?,
+    }
+    if !r.languages.is_empty() {
+        let names: Vec<&str> = r.languages().map(language_name).collect();
+        writeln!(out, "checked: {}", names.join(", "))?;
+    }
+    if status != v1::ValidationStatus::NoSchema && !r.note.is_empty() {
+        writeln!(out, "note: {}", r.note)?;
     }
     if !r.schemas.is_empty() {
         writeln!(out, "schemas: {}", r.schemas.join(", "))?;
     }
     Ok(())
+}
+
+fn language_name(l: v1::SchemaLanguage) -> &'static str {
+    match l {
+        v1::SchemaLanguage::Xsd | v1::SchemaLanguage::Unspecified => "xsd",
+        v1::SchemaLanguage::RelaxNg => "relax-ng",
+        v1::SchemaLanguage::Schematron => "schematron",
+        v1::SchemaLanguage::Dtd => "dtd",
+    }
 }
 
 /// A schema outline, one block per element: its name (`Q{ns}local` in a
@@ -957,6 +1012,7 @@ mod tests {
                 constraint: "cvc-datatype-valid.1.2.1".into(),
                 path: "/list[1]/n[2]".into(),
                 message: "'x' is not an xs:integer".into(),
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -970,6 +1026,27 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(print(none), "not checked: the document names no schema\n");
+        let tei = v1::ValidationReport {
+            status: v1::ValidationStatus::Valid.into(),
+            languages: vec![
+                v1::SchemaLanguage::RelaxNg.into(),
+                v1::SchemaLanguage::Schematron.into(),
+            ],
+            issues: vec![v1::ValidationIssue {
+                constraint: "tei-date".into(),
+                path: "/TEI[1]/@when".into(),
+                message: "a date is expected".into(),
+                language: v1::SchemaLanguage::Schematron.into(),
+                severity: v1::ValidationSeverity::Warning.into(),
+            }],
+            note: "the DTD /d/x.dtd is not stored".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            print(tei),
+            "valid, 1 warning\n  warning: /TEI[1]/@when: a date is expected [tei-date]\n\
+             checked: relax-ng, schematron\nnote: the DTD /d/x.dtd is not stored\n"
+        );
     }
 
     #[test]

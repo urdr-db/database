@@ -444,3 +444,35 @@ test("checks a text against the schema it names, in pieces when long", async () 
     (e: unknown) => e instanceof UrdrError && e.code === "urdr:DOC0001",
   );
 });
+
+test("checks a text against RELAX NG with embedded Schematron, and a DTD", async () => {
+  await db.createDatabase("languages");
+  await db.createCollection("languages", "c");
+  await db.storeDocument(
+    "languages",
+    "c/s.rng",
+    `<grammar xmlns="http://relaxng.org/ns/structure/1.0" xmlns:sch="http://purl.oclc.org/dsdl/schematron">
+       <start><element name="list"><oneOrMore><element name="n"><text/>
+         <sch:pattern><sch:rule context="n">
+           <sch:report role="warning" test="number(.) gt 100">large</sch:report>
+         </sch:rule></sch:pattern>
+       </element></oneOrMore></element></start></grammar>`,
+  );
+  const pi = `<?xml-model href="s.rng" schematypens="http://relaxng.org/ns/structure/1.0"?>`;
+  const warned = await db.validate("languages", "c/new.xml", `${pi}<list><n>500</n></list>`);
+  assert.equal(warned.status, "valid", JSON.stringify(warned));
+  assert.deepEqual(warned.languages, ["relax-ng", "schematron"]);
+  assert.equal(warned.issues[0]?.severity, "warning");
+  assert.equal(warned.issues[0]?.path, "/list[1]/n[1]");
+
+  const bad = await db.validate("languages", "c/new.xml", `${pi}<list/>`);
+  assert.equal(bad.status, "invalid");
+  assert.equal(bad.issues[0]?.language, "relax-ng");
+  assert.equal(bad.issues[0]?.severity, "error");
+
+  await db.storeBinary("languages", "c/l.dtd", "<!ELEMENT list (n*)><!ELEMENT n (#PCDATA)>");
+  const dtd = await db.validate("languages", "c/new.xml", `<!DOCTYPE list SYSTEM "l.dtd"><list><m/></list>`);
+  assert.equal(dtd.status, "invalid", JSON.stringify(dtd));
+  assert.deepEqual(dtd.languages, ["dtd"]);
+  assert.deepEqual(dtd.schemas, ["/languages/c/l.dtd"]);
+});
