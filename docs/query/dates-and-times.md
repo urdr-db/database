@@ -102,8 +102,19 @@ a width such as `,3-3`.
 
 `fn:format-integer` spells numbers in English, German, French and Italian
 (`format-integer(2, 'Ww;o', 'fr')` is `Deuxième`); another language falls
-back to English. The token `一` writes Japanese kanji numerals (二千二十五),
+back to English. German numbers of a million and more are written with
+separate words (`zwei Millionen einhundert...`), and an Italian ordinal
+also takes a CLDR rule set name (`;o(%spellout-ordinal-feminine)` gives
+`prima`). The token `一` writes Japanese kanji numerals (二千二十五),
 up to 10^16, after which it falls back to digits.
+
+A token that is a numbered Unicode symbol for one selects that symbol
+sequence, with zero where Unicode has a symbol for it: circled digits `①`
+(⓪ to ㊿), parenthesized `⑴`, with a full stop `⒈` or comma `🄂`, the
+dingbats `❶`, `➀` and `➊`, double-circled `⓵`, the ideographs `㈠` and
+`㊀`, and the Aegean, Coptic epact, Rumi, Brahmi, Sinhala archaic,
+counting-rod and Mende Kikakui digits. A number the sequence has no symbol
+for is written in ASCII digits.
 
 Names come in English, Czech and German (decision `format-date-languages`);
 another language falls back to English and the result starts with

@@ -193,8 +193,9 @@ pub(super) enum Numbering {
         upper: bool,
     },
     Words(Case),
-    /// A fixed list of symbols for 1, 2, 3...; digits past its end.
-    Table(&'static [char]),
+    /// A sequence of single-character symbols, such as `①`: ①, ②, ③...;
+    /// ASCII digits where it has no symbol.
+    Symbols(&'static Symbols),
     /// Letters of an alphabet, as `a`: a, b, ..., z, aa, ab...
     Letters(&'static [char]),
     /// Japanese kanji numerals, as `一`: 一, 二, ..., 十, 十一...
@@ -224,18 +225,146 @@ impl WordLang {
     }
 }
 
-const CIRCLED: [char; 20] = [
-    '①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪', '⑫', '⑬', '⑭', '⑮', '⑯', '⑰', '⑱', '⑲',
-    '⑳',
+/// A numbering sequence of single Unicode characters, such as circled
+/// digits: runs of consecutive code points, each standing for a run of
+/// consecutive numbers. Numbers no run covers are written in ASCII digits,
+/// as the specification of `xsl:number` and `fn:format-integer` allows.
+#[derive(Debug)]
+pub(super) struct Symbols {
+    /// `(first, last, char of first)`: `first..=last` are written with the
+    /// code points from `char of first` on.
+    runs: &'static [(u32, u32, char)],
+}
+
+impl Symbols {
+    fn get(&self, n: u128) -> Option<char> {
+        let n = u32::try_from(n).ok()?;
+        self.runs
+            .iter()
+            .find(|(first, last, _)| (*first..=*last).contains(&n))
+            .and_then(|(first, _, c)| char::from_u32(*c as u32 + (n - first)))
+    }
+}
+
+/// The sequences a format token of their symbol for one selects. Zero is
+/// included where Unicode has a matching symbol for it.
+const SYMBOLS: &[(char, Symbols)] = &[
+    // CIRCLED DIGIT ZERO, ONE to TWENTY, CIRCLED NUMBER TWENTY ONE to FIFTY.
+    (
+        '①',
+        Symbols {
+            runs: &[(0, 0, '⓪'), (1, 20, '①'), (21, 35, '㉑'), (36, 50, '㊱')],
+        },
+    ),
+    (
+        '⑴',
+        Symbols {
+            runs: &[(1, 20, '⑴')],
+        },
+    ),
+    // DIGIT ZERO FULL STOP, DIGIT ONE FULL STOP to NUMBER TWENTY FULL STOP.
+    (
+        '⒈',
+        Symbols {
+            runs: &[(0, 0, '\u{1F100}'), (1, 20, '⒈')],
+        },
+    ),
+    // DIGIT ZERO COMMA to DIGIT NINE COMMA.
+    (
+        '\u{1F102}',
+        Symbols {
+            runs: &[(0, 9, '\u{1F101}')],
+        },
+    ),
+    // NEGATIVE CIRCLED DIGIT ZERO, the dingbat ones to ten, then NEGATIVE
+    // CIRCLED NUMBER ELEVEN to TWENTY.
+    (
+        '❶',
+        Symbols {
+            runs: &[(0, 0, '⓿'), (1, 10, '❶'), (11, 20, '⓫')],
+        },
+    ),
+    (
+        '⓵',
+        Symbols {
+            runs: &[(1, 10, '⓵')],
+        },
+    ),
+    (
+        '➀',
+        Symbols {
+            runs: &[(0, 0, '\u{1F10B}'), (1, 10, '➀')],
+        },
+    ),
+    (
+        '➊',
+        Symbols {
+            runs: &[(0, 0, '\u{1F10C}'), (1, 10, '➊')],
+        },
+    ),
+    (
+        '㈠',
+        Symbols {
+            runs: &[(1, 10, '㈠')],
+        },
+    ),
+    (
+        '㊀',
+        Symbols {
+            runs: &[(1, 10, '㊀')],
+        },
+    ),
+    // AEGEAN NUMBER ONE to TEN.
+    (
+        '\u{10107}',
+        Symbols {
+            runs: &[(1, 10, '\u{10107}')],
+        },
+    ),
+    // COPTIC EPACT DIGIT ONE to NINE, then NUMBER TEN.
+    (
+        '\u{102E1}',
+        Symbols {
+            runs: &[(1, 10, '\u{102E1}')],
+        },
+    ),
+    // RUMI DIGIT ONE to NINE, then NUMBER TEN.
+    (
+        '\u{10E60}',
+        Symbols {
+            runs: &[(1, 10, '\u{10E60}')],
+        },
+    ),
+    // BRAHMI NUMBER ONE to TEN.
+    (
+        '\u{11052}',
+        Symbols {
+            runs: &[(1, 10, '\u{11052}')],
+        },
+    ),
+    // SINHALA ARCHAIC DIGIT ONE to NINE, then NUMBER TEN.
+    (
+        '\u{111E1}',
+        Symbols {
+            runs: &[(1, 10, '\u{111E1}')],
+        },
+    ),
+    // COUNTING ROD UNIT DIGIT ONE to NINE.
+    (
+        '\u{1D360}',
+        Symbols {
+            runs: &[(1, 9, '\u{1D360}')],
+        },
+    ),
+    // MENDE KIKAKUI DIGIT ONE to NINE.
+    (
+        '\u{1E8C7}',
+        Symbols {
+            runs: &[(1, 9, '\u{1E8C7}')],
+        },
+    ),
 ];
-const PARENTHESIZED: [char; 20] = [
-    '⑴', '⑵', '⑶', '⑷', '⑸', '⑹', '⑺', '⑻', '⑼', '⑽', '⑾', '⑿', '⒀', '⒁', '⒂', '⒃', '⒄', '⒅', '⒆',
-    '⒇',
-];
-const FULL_STOP: [char; 20] = [
-    '⒈', '⒉', '⒊', '⒋', '⒌', '⒍', '⒎', '⒏', '⒐', '⒑', '⒒', '⒓', '⒔', '⒕', '⒖', '⒗', '⒘', '⒙', '⒚',
-    '⒛',
-];
+
 const GREEK_UPPER: [char; 24] = [
     'Α', 'Β', 'Γ', 'Δ', 'Ε', 'Ζ', 'Η', 'Θ', 'Ι', 'Κ', 'Λ', 'Μ', 'Ν', 'Ξ', 'Ο', 'Π', 'Ρ', 'Σ', 'Τ',
     'Υ', 'Φ', 'Χ', 'Ψ', 'Ω',
@@ -291,6 +420,12 @@ impl Numbering {
     /// Reads a primary format token; `None` if it is not one of the
     /// recognized tokens.
     pub(super) fn parse(token: &str) -> Option<Numbering> {
+        let mut chars = token.chars();
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && let Some((_, symbols)) = SYMBOLS.iter().find(|(one, _)| *one == c)
+        {
+            return Some(Numbering::Symbols(symbols));
+        }
         Some(match token {
             "a" => Numbering::Alpha { upper: false },
             "A" => Numbering::Alpha { upper: true },
@@ -299,9 +434,6 @@ impl Numbering {
             "w" => Numbering::Words(Case::Lower),
             "W" => Numbering::Words(Case::Upper),
             "Ww" => Numbering::Words(Case::Title),
-            "①" => Numbering::Table(&CIRCLED),
-            "⑴" => Numbering::Table(&PARENTHESIZED),
-            "⒈" => Numbering::Table(&FULL_STOP),
             "Α" => Numbering::Letters(&GREEK_UPPER),
             "α" => Numbering::Letters(&GREEK_LOWER),
             "\u{4e00}" => Numbering::Kanji,
@@ -364,16 +496,17 @@ impl Numbering {
                 if *upper { r.to_uppercase() } else { r }
             }
             Numbering::Words(case) => match lang {
-                WordLang::German if n < 1_000_000 => case.apply(&german_words(n, ordinal)),
+                WordLang::German if n < 1_000_000_000_000_000 => {
+                    case.apply(&german_words(n, ordinal))
+                }
                 WordLang::French => case.apply(&super::number_words::french(n, ordinal)),
                 WordLang::Italian => case.apply(&super::number_words::italian(n, ordinal)),
                 _ => case.apply(&words(n, ordinal.is_some())),
             },
             Numbering::Kanji => super::number_words::kanji(n).unwrap_or_else(|| n.to_string()),
-            Numbering::Table(table) => match usize::try_from(n) {
-                Ok(i) if (1..=table.len()).contains(&i) => table[i - 1].to_string(),
-                _ => n.to_string(),
-            },
+            Numbering::Symbols(symbols) => symbols
+                .get(n)
+                .map_or_else(|| n.to_string(), |c| c.to_string()),
             Numbering::Letters(letters) => {
                 if n == 0 {
                     return "0".into();
@@ -570,6 +703,24 @@ fn german_cardinal(n: u128, compound: bool) -> String {
 /// German words for `n`, lower case; ordinals end in `e` unless the
 /// variant gives another ending (`-er` gives "erster").
 fn german_words(n: u128, ordinal: Option<&str>) -> String {
+    // Millions and milliards are separate words: "zwei Millionen
+    // einhundertvierunddreißigtausend...".
+    if n >= 1_000_000 {
+        let head = german_millions(n / 1_000_000);
+        return match (n % 1_000_000, ordinal) {
+            (0, None) => head,
+            (0, Some(variant)) => {
+                let ending = variant
+                    .strip_prefix('-')
+                    .filter(|e| !e.is_empty())
+                    .unwrap_or("e");
+                let stem = head.replace(' ', "").to_lowercase();
+                let stem = stem.strip_suffix("en").unwrap_or(&stem);
+                format!("{stem}st{ending}")
+            }
+            (rest, _) => format!("{head} {}", german_words(rest, ordinal)),
+        };
+    }
     let Some(variant) = ordinal else {
         return german_cardinal(n, false);
     };
@@ -596,6 +747,26 @@ fn german_words(n: u128, ordinal: Option<&str>) -> String {
         format!("{head}{tail}")
     };
     format!("{stem}{ending}")
+}
+
+/// `m` millions in German words: "eine Million", "zwei Millionen",
+/// "eine Milliarde drei Millionen". `m` is below 10^9.
+fn german_millions(m: u128) -> String {
+    let millions = match m % 1000 {
+        0 => String::new(),
+        1 => "eine Million".to_owned(),
+        k => format!("{} Millionen", german_cardinal(k, false)),
+    };
+    let milliards = match m / 1000 {
+        0 => String::new(),
+        1 => "eine Milliarde".to_owned(),
+        k => format!("{} Milliarden", german_cardinal(k, false)),
+    };
+    match (milliards.is_empty(), millions.is_empty()) {
+        (true, _) => millions,
+        (false, true) => milliards,
+        (false, false) => format!("{milliards} {millions}"),
+    }
 }
 
 /// Turns the last word of an English cardinal into its ordinal.
@@ -701,6 +872,15 @@ mod tests {
         assert_eq!(fi(3, "1;o"), "3rd");
         assert_eq!(fi(12, "W;o"), "TWELFTH");
         assert_eq!(fi(3, "①"), "③");
+        assert_eq!(fi(0, "①"), "⓪");
+        assert_eq!(fi(21, "①"), "㉑");
+        assert_eq!(fi(50, "①"), "㊿");
+        assert_eq!(fi(51, "①"), "51");
+        assert_eq!(fi(0, "❶"), "⓿");
+        assert_eq!(fi(11, "❶"), "⓫");
+        assert_eq!(fi(0, "⑴"), "0");
+        assert_eq!(fi(10, "\u{1D360}"), "10");
+        assert_eq!(fi(9, "\u{1D360}"), "\u{1D368}");
         assert_eq!(fi(25, "α"), "αα");
     }
 
@@ -716,5 +896,16 @@ mod tests {
         assert_eq!(de(3, "w;o"), "dritte");
         assert_eq!(de(20, "w;o"), "zwanzigste");
         assert_eq!(de(107, "w;o"), "einhundertsiebte");
+        assert_eq!(
+            de(2_134_816, "Ww"),
+            "Zwei Millionen Einhundertvierunddreißigtausendachthundertsechzehn"
+        );
+        assert_eq!(de(1_000_005, "w"), "eine million fünf");
+        assert_eq!(de(3_001_000_000, "w"), "drei milliarden eine million");
+        assert_eq!(
+            de(2_134_816, "w;o(-er)"),
+            "zwei millionen einhundertvierunddreißigtausendachthundertsechzehnter"
+        );
+        assert_eq!(de(2_000_000, "w;o"), "zweimillionste");
     }
 }
