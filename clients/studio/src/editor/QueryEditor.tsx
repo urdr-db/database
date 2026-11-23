@@ -16,9 +16,16 @@ import { bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import type { SourceSpan } from "@urdr/client";
 import { highlighter, xqueryLanguage } from "./highlight";
+import { completion } from "./complete";
+import { editingKeys } from "./keys";
+import { xqueryCompletions, type Lister } from "./xqueryComplete";
 
 export const editorTheme = EditorView.theme({
-  "&": { height: "100%", fontSize: "13px", backgroundColor: "var(--surface)", color: "var(--text)" },
+  // The theme's classes also go on the box CodeMirror adds to <body> for
+  // tooltips, so the editor's own size and surface are set on `.cm-editor`
+  // only: a full-height box after the app made the whole page scroll.
+  "&": { fontSize: "13px", color: "var(--text)" },
+  "&.cm-editor": { height: "100%", backgroundColor: "var(--surface)" },
   ".cm-scroller": { fontFamily: "var(--font-code)", lineHeight: "21px" },
   ".cm-content": { padding: "6px 0", caretColor: "var(--text)" },
   ".cm-gutters": { backgroundColor: "var(--surface)", border: "0", color: "var(--faint)" },
@@ -57,6 +64,8 @@ export interface EditorHandlers {
   onExplain(): void;
   onChange(text: string): void;
   onCursor(line: number, column: number): void;
+  /** Names on the server, for completion inside `collection("…")`. */
+  lister?: Lister;
 }
 
 /** The editor's extensions; handlers come through a ref so states stay valid. */
@@ -71,10 +80,12 @@ export function editorExtensions(handlers: { current: EditorHandlers }): Extensi
     bracketMatching(),
     lintGutter(),
     xqueryLanguage,
+    completion([xqueryCompletions(() => handlers.current.lister)]),
     syntaxHighlighting(highlighter),
     editorTheme,
     tooltips({ parent: document.body }),
     EditorView.contentAttributes.of({ "aria-label": "Query" }),
+    ...editingKeys(),
     keymap.of([
       { key: "Mod-Enter", run: () => (handlers.current.onRun(), true) },
       { key: "Shift-Mod-Enter", run: () => (handlers.current.onExplain(), true) },

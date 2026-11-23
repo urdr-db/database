@@ -9,7 +9,8 @@ of `docs/` stays the reference for people building Urdr.
 
 A scheduled session refreshes the guide once a day, early in the morning
 Prague time: it reads what merged since the commit recorded in
-`docs/guide/maintaining.md` and opens one pull request when anything
+`docs/user-guide-maintenance.md` (kept outside `docs/guide/` so Studio's
+Guides page does not show it) and opens one pull request when anything
 user-visible changed.
 
 Chosen over an mdBook website (a search box and navigation, but one more

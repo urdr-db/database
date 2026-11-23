@@ -55,8 +55,6 @@ you want the full detail, but you should not need to.
     `urdr upgrade`, which brings old databases up to date.
 - [How Urdr is measured](measurements.md): the disk size target, speed
   benchmarks and W3C conformance pass rates, and where to see them.
-- [Keeping this guide current](maintaining.md): how the guide is updated as
-  features land.
 
 Read the pages in this order, or jump to the one you need. The guide is
 plain Markdown, meant to be read on GitHub (decision `user-guide`). Urðr
