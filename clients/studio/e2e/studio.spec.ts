@@ -225,26 +225,32 @@ test("Home says what is in each database", async ({ page }) => {
   await expect(databases.locator(".home-row", { hasText: "shed" })).toContainText("empty");
 });
 
-test("a press on the login screen's left half kicks the particles", async ({ page, browser }) => {
+test("a press or drag on the login screen's left half moves the ink", async ({ page, browser }) => {
   await page.goto("./");
-  const water = page.locator(".hero canvas");
-  await expect(water).toHaveCSS("opacity", "1");
-  await expect(water).toHaveAttribute("data-motion", "running");
-  const count = Number(await water.getAttribute("data-particles"));
-  expect(count).toBeGreaterThanOrEqual(1000);
-  expect(count).toBeLessThanOrEqual(8000);
-  await expect(water).toHaveAttribute("data-water", "still");
-  await page.locator(".hero").click({ position: { x: 300, y: 400 } });
-  await expect(water).toHaveAttribute("data-water", "moving");
+  const ink = page.locator(".hero canvas");
+  await expect(ink).toHaveCSS("opacity", "1");
+  await expect(ink).toHaveAttribute("data-motion", "running");
+  await expect(ink).toHaveAttribute("data-ink", "still");
+  // A drag across the half, starting over the wordmark: the ink follows.
+  const box = (await page.locator(".hero").boundingBox())!;
+  await page.mouse.move(box.x + 120, box.y + box.height - 120);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(box.x + 120 + i * 30, box.y + box.height - 120 - i * 20);
+  await expect(ink).toHaveAttribute("data-ink", "moving");
+  await page.mouse.up();
   // It settles.
-  await expect(water).toHaveAttribute("data-water", "still", { timeout: 8000 });
+  await expect(ink).toHaveAttribute("data-ink", "still", { timeout: 8000 });
+  // A click alone moves it too.
+  await page.locator(".hero").click({ position: { x: 300, y: 400 } });
+  await expect(ink).toHaveAttribute("data-ink", "moving");
 
   // Not with reduced motion: the ink is drawn once and stays still.
   const still = await browser.newPage({ reducedMotion: "reduce" });
   await still.goto(new URL("./", page.url()).href);
   await expect(still.locator(".hero canvas")).toHaveCSS("opacity", "1");
+  await expect(still.locator(".hero canvas")).toHaveAttribute("data-motion", "still");
   await still.locator(".hero").click({ position: { x: 300, y: 400 } });
   await still.waitForTimeout(300);
-  await expect(still.locator(".hero canvas")).toHaveAttribute("data-water", "still");
+  await expect(still.locator(".hero canvas")).toHaveAttribute("data-ink", "still");
   await still.close();
 });
