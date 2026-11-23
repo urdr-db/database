@@ -208,7 +208,7 @@ pub(crate) fn print_log(
         if e.explain {
             line.push_str(" (explain)");
         }
-        // An HTTP API request (protocol 1.11): what was asked and answered.
+        // An HTTP API request (protocol 1.13): what was asked and answered.
         if e.transport == "http" {
             line.push_str(&format!(
                 " (http {} {} {})",

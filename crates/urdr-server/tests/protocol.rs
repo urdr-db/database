@@ -220,8 +220,9 @@ impl Backend for TestBackend {
         u: &str,
         r: &TransformRequest,
         cancel: &CancelToken,
+        messages: &mut Vec<String>,
     ) -> Result<TransformOutput, EngineError> {
-        self.0.transform(u, r, cancel)
+        self.0.transform(u, r, cancel, messages)
     }
     fn list_roles(&self, u: &str) -> Result<Vec<(String, Vec<Grant>)>, EngineError> {
         self.0.list_roles(u)
@@ -2541,7 +2542,7 @@ async fn welcome_offers_protocol_1_6_and_update_queries() {
         w.version,
         Some(v1::ProtocolVersion {
             major: 1,
-            minor: 11
+            minor: 13
         })
     );
     assert!(
@@ -3616,4 +3617,86 @@ async fn frames_before_login_keep_to_the_handshake_limit() {
     .await;
     let answer = c.recv().await.unwrap().message;
     assert_eq!(error_code(&answer), "urdr:PROT0004");
+}
+
+/// Sends a Transform and returns its TransformMessage texts and the
+/// frames that follow them.
+async fn transform_messages(
+    c: &mut Client,
+    rid: u32,
+    m: v1::Transform,
+) -> (Vec<String>, Vec<Message>) {
+    c.send(rid, Message::Transform(m)).await;
+    let (mut messages, mut rest) = (Vec::new(), Vec::new());
+    loop {
+        let frame = c.recv().await.unwrap();
+        assert_eq!(frame.request_id, rid);
+        match frame.message {
+            Message::TransformMessage(t) => {
+                assert!(rest.is_empty(), "a message after the results");
+                messages.push(t.text);
+            }
+            m @ (Message::ResultEnd(_) | Message::Error(_)) => {
+                rest.push(m);
+                return (messages, rest);
+            }
+            m => rest.push(m),
+        }
+    }
+}
+
+#[tokio::test]
+async fn transform_sends_messages_before_results_and_errors() {
+    let server = start().await;
+    let mut c = Client::ready_at(&server, 0, 12).await;
+    let done = c
+        .request(
+            1,
+            Message::CreateDatabase(v1::CreateDatabase {
+                name: "dict".into(),
+            }),
+        )
+        .await;
+    assert!(matches!(done, Message::ResourceDone(_)), "{done:?}");
+    let sheet = |stop: &str| v1::Transform {
+        stylesheet_database: "dict".into(),
+        stylesheet_path: "m.xsl".into(),
+        stylesheet_text: format!(
+            r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                 <xsl:template name="xsl:initial-template">
+                   <xsl:message>one</xsl:message>
+                   <xsl:assert test="false()">checked</xsl:assert>
+                   <xsl:message terminate="{stop}">two</xsl:message>
+                   <r/>
+                 </xsl:template>
+               </xsl:stylesheet>"#
+        )
+        .into_bytes(),
+        ..Default::default()
+    };
+    let (messages, rest) = transform_messages(&mut c, 2, sheet("no")).await;
+    assert_eq!(messages, ["one", "two"]);
+    assert!(matches!(rest[0], Message::TransformOutput(_)), "{rest:?}");
+    assert!(matches!(rest[1], Message::ResultEnd(_)), "{rest:?}");
+
+    // A terminating message arrives before the error.
+    let (messages, rest) = transform_messages(&mut c, 3, sheet("yes")).await;
+    assert_eq!(messages, ["one", "two"]);
+    assert_eq!(error_code(&rest[0]), "err:XTMM9000");
+
+    // Assertions are checked when the request asks.
+    let mut checked = sheet("no");
+    checked.assertions = true;
+    let (messages, rest) = transform_messages(&mut c, 4, checked).await;
+    assert_eq!(messages, ["one", "checked"]);
+    assert_eq!(error_code(&rest[0]), "err:XTMM9001");
+
+    // A client of protocol 1.11 gets no messages.
+    let mut old = Client::ready_at(&server, 0, 11).await;
+    let (messages, rest) = transform_messages(&mut old, 5, sheet("no")).await;
+    assert!(messages.is_empty());
+    assert!(
+        matches!(rest.last(), Some(Message::ResultEnd(_))),
+        "{rest:?}"
+    );
 }

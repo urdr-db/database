@@ -41,7 +41,8 @@ enum FrameType {
   // client).
   FRAME_TYPE_TRANSFORM = 20;         // client -> server
   FRAME_TYPE_TRANSFORM_OUTPUT = 21;  // server -> client
-  // 22-31 reserved for Prepare, Cursor and other query messages.
+  FRAME_TYPE_TRANSFORM_MESSAGE = 22; // server -> client, from 1.12
+  // 23-31 reserved for Prepare, Cursor and other query messages.
   // Transactions (protocol 1.2).
   FRAME_TYPE_BEGIN = 32;              // client -> server
   FRAME_TYPE_TRANSACTION_BEGUN = 33;  // server -> client
@@ -401,7 +402,9 @@ message ResultEnd {
 //
 // Needs `read` on the stylesheet, its modules and the source document.
 // The server answers with one or more TransformOutput frames, then
-// ResultEnd; or Error: an XSLT error with its W3C code (err:XTSE0010,
+// ResultEnd; or Error. From 1.12 it first sends a TransformMessage frame
+// for each message the stylesheet made, also before Error. Errors are
+// an XSLT error with its W3C code (err:XTSE0010,
 // err:XTDE0050...), urdr:DOC0001 if a sent text is not well-formed,
 // urdr:RES0001 if a document is missing, urdr:PERM0001 without `read`, and
 // the time, memory and size limits of queries.
@@ -425,6 +428,23 @@ message Transform {
   string initial_mode = 9;
   // Server-side time limit in milliseconds; 0 means the server default.
   uint32 timeout_ms = 10;
+  // True to check xsl:assert instructions (protocol 1.12); off, as the
+  // XSLT specification asks, they are not evaluated. A failed assertion
+  // stops the run with its error code (err:XTMM9001 unless it names
+  // another). A server before 1.12 ignores it.
+  bool assertions = 11;
+}
+
+// One message of a Transform (protocol 1.12): the output of an
+// xsl:message instruction, or of a failed xsl:assert, in the order the
+// stylesheet made them. They come before the TransformOutput frames, or
+// before the Error frame when the transformation fails, so the message
+// of an xsl:message with terminate="yes" arrives too.
+message TransformMessage {
+  // The message's document serialized as XML without an XML declaration;
+  // a message of plain text is that text. A message larger than the frame
+  // limit is cut short.
+  string text = 1;
 }
 
 // One result of a Transform, or a piece of one. The principal result
@@ -1553,7 +1573,7 @@ message ServerLogEntry {
   uint64 items = 14;
   // The error that ended it, without its span, when `outcome` is ERROR.
   Error error = 15;
-  // How the request came (protocol 1.11, decision `http-scope`): empty or
+  // How the request came (protocol 1.13, decision `http-scope`): empty or
   // "ratatoskr" for the raw protocol over TLS or WebSocket, "http" for an
   // HTTP API request. An HTTP request's `request` is the request that does
   // the same, such as EXECUTE for POST /v1/query, or UNSPECIFIED for a

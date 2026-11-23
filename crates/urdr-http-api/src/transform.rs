@@ -34,6 +34,9 @@ pub(crate) struct Body {
     initial_mode: Option<String>,
     #[serde(default)]
     timeout_ms: u32,
+    /// Check `xsl:assert` instructions.
+    #[serde(default)]
+    assertions: bool,
 }
 
 /// A stored document, or a text sent as if it were stored at `path`.
@@ -134,15 +137,44 @@ pub(crate) async fn run(
         initial_template: body.initial_template,
         initial_mode: body.initial_mode,
         timeout_ms: body.timeout_ms,
+        assertions: body.assertions,
     };
     let session = api.engine.session(&caller.user);
-    let output = blocking(move || session.transform(&request, &CancelToken::new())).await?;
+    let (output, messages) = blocking(move || {
+        let mut messages = Vec::new();
+        let output = session.transform_with_messages(&request, &CancelToken::new(), &mut messages);
+        Ok((output, messages))
+    })
+    .await?;
+    let output = match output {
+        Ok(output) => output,
+        // With every result asked for, the messages come with the error
+        // too: a terminating xsl:message says why the run stopped.
+        Err(e) if all && !messages.is_empty() => {
+            let e = ApiError::from(e);
+            if e.retry_after.is_none() {
+                let body = serde_json::json!({
+                    "code": e.code,
+                    "message": e.message,
+                    "messages": messages,
+                });
+                return Ok((
+                    e.status,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    body.to_string(),
+                )
+                    .into_response());
+            }
+            return Err(e);
+        }
+        Err(e) => return Err(e.into()),
+    };
     if all {
         let results: Vec<JsonValue> = std::iter::once(&output.principal)
             .chain(&output.result_documents)
             .map(result_json)
             .collect();
-        let body = serde_json::json!({ "results": results }).to_string();
+        let body = serde_json::json!({ "results": results, "messages": messages }).to_string();
         return Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response());
     }
     let p = output.principal;

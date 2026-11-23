@@ -24,7 +24,7 @@ use urdr_engine::{
 use urdr_protocol::v1::{self, FrameType};
 use urdr_protocol::{
     BINARY_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message,
-    PROTOCOL_VERSION, ProtocolError, TOKENS_MINOR,
+    PROTOCOL_VERSION, ProtocolError, TOKENS_MINOR, TRANSFORM_MESSAGES_MINOR,
 };
 use urdr_security::access::{ADMIN_ROLE, AccessControl, Action};
 use urdr_security::scram::{self, ChannelBinding, SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramServer};
@@ -1821,11 +1821,25 @@ fn transform_request(m: v1::Transform) -> TransformRequest {
         initial_template: name(m.initial_template),
         initial_mode: name(m.initial_mode),
         timeout_ms: m.timeout_ms,
+        assertions: m.assertions,
     }
 }
 
-/// Runs a stylesheet on a blocking thread and answers with its results as
-/// `TransformOutput` frames, then `ResultEnd`.
+/// `text` cut to at most `max` bytes, at a character boundary.
+fn cut_to(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let mut end = max;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
+}
+
+/// Runs a stylesheet on a blocking thread and answers with its messages as
+/// `TransformMessage` frames (from protocol 1.12), then its results as
+/// `TransformOutput` frames and `ResultEnd`, or `Error`.
 fn spawn_transform<B: Backend>(
     rid: u32,
     m: v1::Transform,
@@ -1835,12 +1849,27 @@ fn spawn_transform<B: Backend>(
     let backend = Arc::clone(&ctx.backend);
     let user = Arc::clone(&ctx.user);
     let piece_size = ctx.piece_size();
+    let send_messages = ctx.minor >= TRANSFORM_MESSAGES_MINOR;
     let out = ctx.out.clone();
     let ctx = ctx.detach();
     tokio::spawn(async move {
         let started = Instant::now();
         let result = tokio::task::spawn_blocking(move || {
-            let output = backend.transform(&user, &transform_request(m), &cancel)?;
+            let mut messages = Vec::new();
+            let output = backend.transform(&user, &transform_request(m), &cancel, &mut messages);
+            // Before the results, or before the error, so that the message
+            // of a terminating xsl:message arrives too.
+            if send_messages {
+                for text in messages {
+                    let message = Message::TransformMessage(v1::TransformMessage {
+                        text: cut_to(text, piece_size),
+                    });
+                    if !out.blocking_send(rid, message) {
+                        return Ok(None);
+                    }
+                }
+            }
+            let output = output?;
             let outputs = std::iter::once(output.principal).chain(output.result_documents);
             let mut count = 0u64;
             for doc in outputs {

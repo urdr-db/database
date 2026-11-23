@@ -131,6 +131,15 @@ export interface TransformOptions {
   initialMode?: string;
   /** Time limit on the server in milliseconds; `urdr:TIME0001` past it. */
   timeoutMs?: number;
+  /** Check `xsl:assert` instructions, which are off by default (protocol 1.12). */
+  assertions?: boolean;
+  /**
+   * Called with the text of each `xsl:message`, and of each failed
+   * `xsl:assert`, as XML, in the order the stylesheet made them; also
+   * before the promise rejects, so a terminating message says why
+   * (protocol 1.12; an older server sends none).
+   */
+  onMessage?: (text: string) => void;
   /** Cancels the transformation on the server when aborted. */
   signal?: AbortSignal;
 }
@@ -619,7 +628,7 @@ export interface ServerLogEntry {
   code?: string;
   /** The error's message. */
   error?: string;
-  /** How the request came (protocol 1.11, decision `http-scope`):
+  /** How the request came (protocol 1.13, decision `http-scope`):
    * `ratatoskr`, or `http` for an HTTP API request, whose `request` is the
    * request that does the same, such as `Execute` for `POST /v1/query`. */
   transport: "ratatoskr" | "http";
@@ -2229,9 +2238,14 @@ export class Client {
           initialTemplate: options.initialTemplate ?? "",
           initialMode: options.initialMode ?? "",
           timeoutMs: options.timeoutMs ?? 0,
+          assertions: options.assertions ?? false,
         },
         {
           onFrame: (f) => {
+            if (f.type === v1.FrameType.TRANSFORM_MESSAGE) {
+              options.onMessage?.((f.message as v1.TransformMessage).text);
+              return false;
+            }
             if (f.type === v1.FrameType.TRANSFORM_OUTPUT) {
               const o = f.message as v1.TransformOutput;
               pending ??= { head: o, parts: [] };

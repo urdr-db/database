@@ -120,6 +120,8 @@ pub(crate) struct Settings {
     pub(crate) timing: bool,
     pub(crate) timeout_ms: u32,
     pub(crate) raw: bool,
+    /// Check `xsl:assert` when stylesheets run (`\assertions`).
+    pub(crate) assertions: bool,
     /// The open transaction, from `\begin`: its id and database.
     /// Queries, `\store`, `\get` and `\delete` are its steps.
     pub(crate) txn: Option<(u64, String)>,
@@ -313,6 +315,7 @@ fn start(args: &ShellArgs) -> Result<i32, ClientError> {
             method,
             context: None,
             timing: false,
+            assertions: false,
             timeout_ms: 0,
             raw: args.raw,
             txn: None,

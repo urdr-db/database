@@ -64,12 +64,14 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// `Token` and `RevokeToken`, and the `TOKEN` login (decision
 /// `login-tokens`). Minor 10 added index administration:
 /// `CreateRangeIndex`, `DropRangeIndex`, `SetCollectionSettings` and
-/// `CollectionIndexes.range` (decision `index-admin`). Minor 11 added HTTP API requests in the
-/// server log: `ServerLogEntry.transport`, `http_method`, `http_path` and
+/// `CollectionIndexes.range` (decision `index-admin`). Minor 12 added
+/// `TransformMessage` and `Transform.assertions` (decision
+/// `transform-request`). Minor 13 added HTTP API requests in the server
+/// log: `ServerLogEntry.transport`, `http_method`, `http_path` and
 /// `http_status` (decision `http-scope`).
 pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion {
     major: 1,
-    minor: 11,
+    minor: 13,
 };
 
 /// The first minor version of major 1 whose servers honour
@@ -136,11 +138,17 @@ pub const TOKENS_MINOR: u32 = 9;
 /// to an older server.
 pub const INDEX_ADMIN_MINOR: u32 = 10;
 
+/// The first minor version of major 1 whose servers send
+/// `TransformMessage` frames and honour `Transform.assertions` (decision
+/// `transform-request`). An older server ignores `assertions`, and a
+/// server sends no `TransformMessage` to an older client.
+pub const TRANSFORM_MESSAGES_MINOR: u32 = 12;
+
 /// The first minor version of major 1 whose servers write HTTP API
 /// requests to the server log, marked by `ServerLogEntry.transport`
 /// (decision `http-scope`). Their entries reach older clients too, which
 /// show them as the request they match.
-pub const HTTP_LOG_MINOR: u32 = 11;
+pub const HTTP_LOG_MINOR: u32 = 13;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]
@@ -171,6 +179,8 @@ pub enum Message {
     Transform(v1::Transform),
     /// `FRAME_TYPE_TRANSFORM_OUTPUT` (protocol 1.1)
     TransformOutput(v1::TransformOutput),
+    /// `FRAME_TYPE_TRANSFORM_MESSAGE` (protocol 1.12)
+    TransformMessage(v1::TransformMessage),
     /// `FRAME_TYPE_BEGIN` (protocol 1.2)
     Begin(v1::Begin),
     /// `FRAME_TYPE_TRANSACTION_BEGUN` (protocol 1.2)
@@ -314,6 +324,7 @@ impl Message {
             Message::Cancel(_) => FrameType::Cancel,
             Message::Transform(_) => FrameType::Transform,
             Message::TransformOutput(_) => FrameType::TransformOutput,
+            Message::TransformMessage(_) => FrameType::TransformMessage,
             Message::Begin(_) => FrameType::Begin,
             Message::TransactionBegun(_) => FrameType::TransactionBegun,
             Message::Commit(_) => FrameType::Commit,
@@ -397,6 +408,7 @@ impl Message {
             Message::Cancel(m) => m.encode_raw(buf),
             Message::Transform(m) => m.encode_raw(buf),
             Message::TransformOutput(m) => m.encode_raw(buf),
+            Message::TransformMessage(m) => m.encode_raw(buf),
             Message::Begin(m) => m.encode_raw(buf),
             Message::TransactionBegun(m) => m.encode_raw(buf),
             Message::Commit(m) => m.encode_raw(buf),
@@ -478,6 +490,7 @@ impl Message {
             Message::Cancel(m) => m.encoded_len(),
             Message::Transform(m) => m.encoded_len(),
             Message::TransformOutput(m) => m.encoded_len(),
+            Message::TransformMessage(m) => m.encoded_len(),
             Message::Begin(m) => m.encoded_len(),
             Message::TransactionBegun(m) => m.encoded_len(),
             Message::Commit(m) => m.encoded_len(),
@@ -579,6 +592,9 @@ impl Message {
             }
             FrameType::TransformOutput => {
                 Message::TransformOutput(v1::TransformOutput::decode(payload).map_err(bad)?)
+            }
+            FrameType::TransformMessage => {
+                Message::TransformMessage(v1::TransformMessage::decode(payload).map_err(bad)?)
             }
             FrameType::Begin => Message::Begin(v1::Begin::decode(payload).map_err(bad)?),
             FrameType::TransactionBegun => {

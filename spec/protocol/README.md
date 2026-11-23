@@ -1,4 +1,4 @@
-# Ratatoskr wire protocol, version 1.11
+# Ratatoskr wire protocol, version 1.13
 
 Status: **draft for maintainer review** (work package P0-19). Nothing here is stable until the maintainer approves it.
 
@@ -67,6 +67,7 @@ Frame types:
 | 19 | `Cancel` | client → server | that of the request to cancel |
 | 20 | `Transform` | client → server | client-chosen, non-zero |
 | 21 | `TransformOutput` | server → client | that of the `Transform` |
+| 22 | `TransformMessage` | server → client, from 1.12 | that of the `Transform` |
 | 32 | `Begin` | client → server, from 1.2 | client-chosen, non-zero |
 | 33 | `TransactionBegun` | server → client, from 1.2 | that of the `Begin` |
 | 34 | `Commit` | client → server, from 1.2 | client-chosen, non-zero |
@@ -229,8 +230,11 @@ From 1.2 the server lists `XQUF30` in `Welcome.languages`: XQuery queries may us
 - **Parameters.** `parameters` binds the stylesheet's top-level `xsl:param`s, with values as for external variables. A required parameter that is missing fails with `err:XTDE0050`.
 - **Permissions and limits.** The server needs `read` on the stylesheet, its modules and the source document; a document named in `fn:doc` that the user may not read is not available (`FODC0002`). `timeout_ms` and the server's limits apply as for queries.
 - **Size.** The whole request travels in one frame, so sent texts must fit the server's frame limit.
+- **Assertions.** From 1.12, `assertions` asks the server to check `xsl:assert` instructions. Without it they are not evaluated, as the XSLT specification asks. A failed assertion stops the run with its error code, `err:XTMM9001` unless the instruction names another. A server before 1.12 ignores the field.
 
-The server answers with one or more `TransformOutput` frames, then `ResultEnd`, whose `item_count` is the number of results; or with `Error`. The principal result comes first, with an empty `href`, then the result of each `xsl:result-document`, in the order the stylesheet made them, with its `href` as written. Nothing is stored. Each result is serialized as its output definition says and carries its output method, media type and encoding. A result larger than the frame limit is split: every piece but the last has `continued = true`, the next `TransformOutput` carries the next piece, and only the first piece carries `href`, `method`, `media_type` and `encoding`. Errors carry XSLT's W3C codes (`err:XTSE0010`, `err:XTDE0050`), with the place in the stylesheet in the message.
+From 1.12 the server first sends one `TransformMessage` frame for each message the stylesheet made: the output of each `xsl:message`, and of each failed `xsl:assert`, in the order they were made. Its `text` is the message's document serialized as XML without an XML declaration, so a message of plain text is that text; one larger than the frame limit is cut short. The messages come before the results, and also before `Error` when the transformation fails, so the message of an `xsl:message` with `terminate="yes"` arrives too. They count toward the result size limit, and those past it are left out. A connection that negotiated an earlier version gets no `TransformMessage` frames.
+
+The server then answers with one or more `TransformOutput` frames, then `ResultEnd`, whose `item_count` is the number of results; or with `Error`. The principal result comes first, with an empty `href`, then the result of each `xsl:result-document`, in the order the stylesheet made them, with its `href` as written. Nothing is stored. Each result is serialized as its output definition says and carries its output method, media type and encoding. A result larger than the frame limit is split: every piece but the last has `continued = true`, the next `TransformOutput` carries the next piece, and only the first piece carries `href`, `method`, `media_type` and `encoding`. Errors carry XSLT's W3C codes (`err:XTSE0010`, `err:XTDE0050`), with the place in the stylesheet in the message.
 
 A 1.0 server does not know these frame types and ends the connection over them (§7), so a client MUST NOT send `Transform` unless the negotiated version is 1.1 or later.
 
@@ -314,7 +318,7 @@ A **backup** is a packed copy of one database's newest committed data, taken at 
 
 ## 4d. Server log
 
-The server keeps an entry for every login attempt and every request of a Ratatoskr session, over TCP or WebSocket, and from 1.11 for every HTTP API request (decision `http-scope`), in memory (decision `server-log`). It keeps the newest entries, at least 1,000 of them (Urdr keeps 10,000), and forgets them when it stops. An entry is written when its request ends, or for a login when the login succeeds or fails, and gets the next `id`, counted from 1 when the server starts.
+The server keeps an entry for every login attempt and every request of a Ratatoskr session, over TCP or WebSocket, and from 1.13 for every HTTP API request (decision `http-scope`), in memory (decision `server-log`). It keeps the newest entries, at least 1,000 of them (Urdr keeps 10,000), and forgets them when it stops. An entry is written when its request ends, or for a login when the login succeeds or fails, and gets the next `id`, counted from 1 when the server starts.
 
 | Request | Needs | Answer on success |
 | --- | --- | --- |
@@ -323,7 +327,7 @@ The server keeps an entry for every login attempt and every request of a Ratatos
 - **Reading.** `ReadServerLog` asks for the entries whose `id` is greater than `after`: at most `limit` of them, the newest, in `id` order. `after` 0 and `limit` 0 ask for every entry the server keeps. Every `ServerLog` frame carries `last_id`, the `id` of the newest entry the server has. A client polls by asking again with `after` set to the last `id` it has; when `last_id` comes back lower than that, the server has restarted, and the client asks again with `after` 0. A long answer may be split over several frames, and the client concatenates `entries` in order.
 - **What an entry holds.** When the request arrived; the session id from `Ready` (empty for a failed login); the user (for a login, the name the client gave); the client's IP address; the request's frame type (`AUTH_START` for a login); the database and path it named, or those of an `Execute`'s context document; in `detail`, what else it named, in words for people (a user, a role, a privilege granted, a full-text index, a backup id, a login's mechanism), whose wording may change between server versions; the first 4096 bytes of an `Execute`'s query and its `explain` flag; how it ended (`OK`, `ERROR` with the error, `CANCELLED`, or `DISCONNECTED` when the connection closed first); how long it took; and the items an `Execute` returned. An entry never holds a document's bytes, a credential or an external variable's value.
 - **Not logged.** A `ReadServerLog` that succeeds is not logged, so a client that polls does not fill the log; a refused one is. A login is logged once it succeeds or fails; a client that leaves before that, or never sends `AuthStart`, is not. The HTTP API's health check is not logged.
-- **HTTP API requests** (from 1.11). Each HTTP API request gets one entry when it is answered, also when its login fails. `transport` is `http`, `http_method`, `http_path` and `http_status` say what was asked and answered, and `session` is empty. `request` is the request that does the same: `EXECUTE` for `POST /v1/query`, `STORE_DOCUMENT`, `RETRIEVE_DOCUMENT` and `DELETE_DOCUMENT` for a document, `LIST_DATABASES`, `CREATE_DATABASE`, `DROP_DATABASE`, `LIST_COLLECTION`, `CREATE_COLLECTION` and `DROP_COLLECTION`, `TRANSFORM`, `VALIDATE`, `BEGIN`, `COMMIT` and `ROLLBACK` for transactions, `CREATE_TOKEN` and `REVOKE_TOKEN` for tokens, and `UNSPECIFIED` for a path that is no route. The database, path, query and error are filled in as for that request. A client that does not know `transport` shows the entry as that request. Entries of Ratatoskr requests leave the four fields empty or say `ratatoskr`.
+- **HTTP API requests** (from 1.13). Each HTTP API request gets one entry when it is answered, also when its login fails. `transport` is `http`, `http_method`, `http_path` and `http_status` say what was asked and answered, and `session` is empty. `request` is the request that does the same: `EXECUTE` for `POST /v1/query`, `STORE_DOCUMENT`, `RETRIEVE_DOCUMENT` and `DELETE_DOCUMENT` for a document, `LIST_DATABASES`, `CREATE_DATABASE`, `DROP_DATABASE`, `LIST_COLLECTION`, `CREATE_COLLECTION` and `DROP_COLLECTION`, `TRANSFORM`, `VALIDATE`, `BEGIN`, `COMMIT` and `ROLLBACK` for transactions, `CREATE_TOKEN` and `REVOKE_TOKEN` for tokens, and `UNSPECIFIED` for a path that is no route. The database, path, query and error are filled in as for that request. A client that does not know `transport` shows the entry as that request. Entries of Ratatoskr requests leave the four fields empty or say `ratatoskr`.
 - **Who may read it.** Only administrators: the built-in `admin` user and users with the `admin` role. The log shows every user's queries, so `MANAGE_USERS` alone is not enough. Anyone else gets `urdr:PERM0001`.
 - **A file.** A server MAY also write the entries to a file its administrator names. Urdr appends one JSON object per line, in the proto3 JSON mapping of `ServerLogEntry`. The file is not part of the protocol.
 
@@ -455,4 +459,6 @@ Within major version 1, the following are allowed in a minor version: new fields
 | 1.8 | Schemas on plain `http:` after the user agrees (§4, decision `schema-sources`): `Validate.allow_http`, `DescribeSchema.allow_http`, `ValidationReport.http_schemas`, `SchemaOutline.http_schemas` and `SchemaCopy.plain_http` |
 | 1.9 | Login tokens (§3, decision `login-tokens`): `CreateToken`, `Token` and `RevokeToken` (frame types 115 to 117), the `TOKEN` login and the error `urdr:AUTH0003` |
 | 1.10 | Index administration (§4, decision `index-admin`): `CreateRangeIndex`, `DropRangeIndex` and `SetCollectionSettings` (frame types 118 to 120), the enum `RangeKeyType`, and `CollectionIndexes.range` in `IndexList` |
-| 1.11 | HTTP API requests in the server log (§4d, decision `http-scope`): `ServerLogEntry.transport`, `http_method`, `http_path` and `http_status` |
+| 1.11 | Not used: two changes claimed it at once, and the second became 1.13 |
+| 1.12 | Stylesheet messages and assertions (§4, decision `transform-request`): `TransformMessage` (frame type 22) and `Transform.assertions` |
+| 1.13 | HTTP API requests in the server log (§4d, decision `http-scope`): `ServerLogEntry.transport`, `http_method`, `http_path` and `http_status` |

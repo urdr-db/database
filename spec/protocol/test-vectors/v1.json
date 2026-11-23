@@ -1307,6 +1307,15 @@
       "frame": "0000004015000000001d0a12656e74726965732f77617465722e68746d6c120468746d6c1a09746578742f68746d6c220c3c703e77617465723c2f703e32055554462d38"
     },
     {
+      "name": "transform-message",
+      "requestId": 29,
+      "type": "FRAME_TYPE_TRANSFORM_MESSAGE",
+      "message": {
+        "text": "<warning>no sense for entry 12</warning>"
+      },
+      "frame": "0000003016000000001d0a283c7761726e696e673e6e6f2073656e736520666f7220656e7472792031323c2f7761726e696e673e"
+    },
+    {
       "name": "begin",
       "requestId": 30,
       "type": "FRAME_TYPE_BEGIN",

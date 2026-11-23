@@ -21,7 +21,9 @@ use urdr_xdm::{Item, NodeHandle, Sequence, TreeSource};
 use urdr_xml_parse::ParseOptions;
 use urdr_xml_serialize::{Method, Params};
 use urdr_xq_exec::{AvailableDocuments, DynamicError, Interrupt, Span, Transformer};
-use urdr_xslt::{CompileOptions, Entry, ModuleLoader, SpaceRules, TransformOptions, XsltError};
+use urdr_xslt::{
+    CompileOptions, Entry, Messages, ModuleLoader, SpaceRules, TransformOptions, XsltError,
+};
 
 use crate::available::STORED_SCHEME;
 use crate::error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
@@ -62,6 +64,10 @@ pub struct TransformRequest {
     /// [`crate::QueryLimits::time`] still applies: a request can only
     /// shorten it.
     pub timeout_ms: u32,
+    /// Check `xsl:assert` instructions. Off by default, as the
+    /// specification asks: a failed assertion then stops the run with
+    /// its error code (`err:XTMM9001` unless it names another).
+    pub assertions: bool,
 }
 
 /// What a transformation produced (decision `transform-request`): its
@@ -94,7 +100,10 @@ pub struct OutputDocument {
     pub encoding: String,
 }
 
-/// Runs `request` for `user`: see [`crate::Session::transform`].
+/// Runs `request` for `user`: see [`crate::Session::transform`]. The
+/// texts of its `xsl:message` instructions, and of failed `xsl:assert`
+/// instructions, are added to `messages` in the order they were made,
+/// also when the transformation then fails.
 pub(crate) fn transform(
     resources: &Resources,
     user: &str,
@@ -102,6 +111,7 @@ pub(crate) fn transform(
     limits: QueryLimits,
     slots: &Slots,
     cancel: &CancelToken,
+    messages: &mut Vec<String>,
 ) -> Result<TransformOutput, EngineError> {
     let started = Instant::now();
     let deadline = limits.deadline(started, request.timeout_ms);
@@ -196,6 +206,7 @@ pub(crate) fn transform(
             "request cancelled by the client",
         ));
     }
+    let sink = Arc::new(Messages::default());
     let result = urdr_xslt::run(
         stylesheet,
         &prepared,
@@ -204,11 +215,24 @@ pub(crate) fn transform(
             params,
             documents: Some(Arc::new(available) as Arc<dyn AvailableDocuments>),
             interrupt: Interrupt::with_memory_limit(deadline, Some(cancel.flag()), limits.memory),
+            messages: Some(Arc::clone(&sink)),
+            assertions: request.assertions,
             ..TransformOptions::default()
         },
-    )
-    .map_err(xslt_error)?;
+    );
+    // Messages count toward the result size limit; those past it are
+    // left out.
     let mut returned: u64 = 0;
+    for m in sink.take() {
+        let text = message_text(&m);
+        let size = returned.saturating_add(text.len() as u64);
+        if limits.result_size.is_some_and(|max| size > max) {
+            break;
+        }
+        returned = size;
+        messages.push(text);
+    }
+    let result = result.map_err(xslt_error)?;
     let mut write = |href: String,
                      value: &Sequence,
                      params: Result<Params, XsltError>|
@@ -240,6 +264,24 @@ pub(crate) fn transform(
         principal,
         result_documents,
     })
+}
+
+/// The text of one message: its document serialized as XML without a
+/// declaration, or with the adaptive method if it cannot be (a message
+/// of attribute nodes, for example).
+fn message_text(message: &Sequence) -> String {
+    let xml = Params {
+        omit_xml_declaration: true,
+        ..Params::default()
+    };
+    let adaptive = Params {
+        method: Method::Adaptive,
+        ..xml.clone()
+    };
+    urdr_xml_serialize::serialize_to_bytes(message, &xml)
+        .or_else(|_| urdr_xml_serialize::serialize_to_bytes(message, &adaptive))
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default()
 }
 
 /// A result with its method and media type.

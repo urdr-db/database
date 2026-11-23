@@ -798,6 +798,40 @@ async fn stylesheets_run_over_stored_documents() {
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text());
     assert_eq!(r.json()["code"], "urdr:RES0001");
 
+    // Messages come with every result, and with the error when one stops
+    // the run; xsl:assert is checked when asked.
+    let messages = |assertions: bool| {
+        serde_json::json!({
+            "stylesheet": {"database": "dict", "path": "e/m.xsl", "text":
+                "<xsl:stylesheet version='3.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template name='xsl:initial-template'><xsl:message>one</xsl:message><xsl:assert test='false()'>two</xsl:assert><r/></xsl:template></xsl:stylesheet>"},
+            "assertions": assertions,
+        })
+        .to_string()
+        .into_bytes()
+    };
+    let r = call(
+        &s,
+        "POST",
+        "/v1/transform?results=all",
+        &a,
+        &json,
+        messages(false),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["messages"], serde_json::json!(["one"]));
+    let r = call(
+        &s,
+        "POST",
+        "/v1/transform?results=all",
+        &a,
+        &json,
+        messages(true),
+    )
+    .await;
+    assert_eq!(r.json()["code"], "err:XTMM9001", "{}", r.text());
+    assert_eq!(r.json()["messages"], serde_json::json!(["one", "two"]));
+
     // Not JSON: refused, as for queries.
     let r = call(
         &s,

@@ -1066,6 +1066,25 @@ impl Session {
         request: &TransformRequest,
         cancel: &CancelToken,
     ) -> Result<TransformOutput, EngineError> {
+        self.transform_with_messages(request, cancel, &mut Vec::new())
+    }
+
+    /// Runs a stylesheet as [`transform`](Self::transform) does, and adds
+    /// the texts of its messages to `messages`: those of `xsl:message`
+    /// and of failed `xsl:assert` instructions, in the order they were
+    /// made, also when the transformation then fails. Each is the
+    /// message's document serialized as XML without a declaration.
+    /// Messages count toward the result size limit; those past it are
+    /// left out.
+    ///
+    /// # Errors
+    /// As for [`transform`](Self::transform).
+    pub fn transform_with_messages(
+        &self,
+        request: &TransformRequest,
+        cancel: &CancelToken,
+        messages: &mut Vec<String>,
+    ) -> Result<TransformOutput, EngineError> {
         transform::transform(
             &self.engine.resources,
             &self.user,
@@ -1073,6 +1092,7 @@ impl Session {
             self.engine.limits,
             &self.engine.running,
             cancel,
+            messages,
         )
     }
 

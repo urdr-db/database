@@ -166,7 +166,7 @@ Every query answer carries `Urdr-Documents-Changed`: how many stored documents a
  "timeout_ms": 5000}
 ```
 
-Only `stylesheet`, with `database` and `path`, is required. Either object may add `"text"`: the document's text, sent instead of stored and read as if stored at its path, so the stylesheet's imports and includes resolve as they would for the stored one. A source may also be only `{"text": "…"}`. Without a source the stylesheet needs an initial template: `initial_template` names one (`main` or `Q{uri}main`), and `initial_mode` picks the mode templates are applied in. `parameters` sets the stylesheet's top-level `xsl:param`s, written as query variables are. Imports, includes and relative `doc()` URIs resolve against the stylesheet's path; `/database/path` names a document of any database. Running needs `read` on the stylesheet, its modules and the source.
+Only `stylesheet`, with `database` and `path`, is required. Either object may add `"text"`: the document's text, sent instead of stored and read as if stored at its path, so the stylesheet's imports and includes resolve as they would for the stored one. A source may also be only `{"text": "…"}`. Without a source the stylesheet needs an initial template: `initial_template` names one (`main` or `Q{uri}main`), and `initial_mode` picks the mode templates are applied in. `parameters` sets the stylesheet's top-level `xsl:param`s, written as query variables are. `"assertions": true` checks `xsl:assert` instructions, which are off otherwise. Imports, includes and relative `doc()` URIs resolve against the stylesheet's path; `/database/path` names a document of any database. Running needs `read` on the stylesheet, its modules and the source.
 
 The answer is the principal result as the stylesheet's output definition writes it, with its media type: `text/html; charset=utf-8` for the `html` method, `application/xml` for `xml`, `text/plain` for `text`. Nothing is stored. A stylesheet that writes more results with `xsl:result-document` gets the header `Urdr-Result-Documents` with their number. `?results=all` answers with every result in JSON instead, the principal one first with an empty `href`:
 
@@ -175,7 +175,7 @@ The answer is the principal result as the stylesheet's output definition writes 
              {"href": "entries/water.html", "method": "html", "media_type": "text/html", "encoding": "UTF-8", "data": "<p>water</p>"}]}
 ```
 
-`data` is the result as text; a stylesheet whose output names an encoding other than UTF-8 should be run without `results=all`. XSLT errors answer `400` with their W3C code (`err:XTSE0010`) and the place in the stylesheet in the message; the other errors are those of queries.
+`data` is the result as text; a stylesheet whose output names an encoding other than UTF-8 should be run without `results=all`. That answer also has `"messages"`: the text of each `xsl:message`, and of each failed `xsl:assert`, as XML, in the order the stylesheet made them. When the transformation fails, the error answer carries `"messages"` too, so a terminating `xsl:message` says why; the principal-only answer has no messages. XSLT errors answer `400` with their W3C code (`err:XTSE0010`) and the place in the stylesheet in the message; the other errors are those of queries.
 
 ## Validation
 

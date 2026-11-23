@@ -1091,6 +1091,33 @@ async fn stylesheets_run_on_the_server() {
 }
 
 #[tokio::test]
+async fn transform_returns_messages_also_when_it_fails() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    let sheet = br#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+        <xsl:template name="xsl:initial-template">
+          <xsl:message>looking at <b>water</b></xsl:message>
+          <xsl:assert test="false()">no senses</xsl:assert>
+          <r/>
+        </xsl:template>
+      </xsl:stylesheet>"#;
+    let t = Transform::sent("dict", "m.xsl", sheet);
+    let mut messages = Vec::new();
+    let results = db.transform_with_messages(&t, &mut messages).await.unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(messages, ["looking at <b>water</b>"]);
+
+    let mut messages = Vec::new();
+    let e = db
+        .transform_with_messages(&t.assertions(true), &mut messages)
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("XTMM9001"), "{e}");
+    assert_eq!(messages, ["looking at <b>water</b>", "no senses"]);
+}
+
+#[tokio::test]
 async fn transactions_commit_roll_back_and_conflict() {
     let server = start().await;
     let mut db = admin(&server).await;

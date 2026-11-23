@@ -481,6 +481,26 @@ test("runs a stylesheet and returns every result", async () => {
     db.transform({ database: "xslt", path: "c/missing.xsl" }, { source: { text: "<r/>" } }),
     (e: unknown) => e instanceof UrdrError && e.code === "urdr:RES0001",
   );
+
+  // Messages, also when a failed xsl:assert stops the run.
+  const sheet = {
+    database: "xslt",
+    path: "c/m.xsl",
+    text: `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+      <xsl:template name="xsl:initial-template">
+        <xsl:message>looking at <b>water</b></xsl:message>
+        <xsl:assert test="false()">no senses</xsl:assert><r/>
+      </xsl:template></xsl:stylesheet>`,
+  };
+  const messages: string[] = [];
+  await db.transform(sheet, { onMessage: (m) => messages.push(m) });
+  assert.deepEqual(messages, ["looking at <b>water</b>"]);
+  messages.length = 0;
+  await assert.rejects(
+    db.transform(sheet, { assertions: true, onMessage: (m) => messages.push(m) }),
+    (e: unknown) => e instanceof UrdrError && e.code === "err:XTMM9001",
+  );
+  assert.deepEqual(messages, ["looking at <b>water</b>", "no senses"]);
 });
 
 test("checks a text against the schema it names, in pieces when long", async () => {
