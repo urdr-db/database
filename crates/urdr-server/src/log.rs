@@ -398,6 +398,16 @@ fn describe(message: &Message, e: &mut ServerLogEntry) {
             at(&m.database, "");
             m.id.clone()
         }
+        Message::ManageSchemas(m) => {
+            let action =
+                v1::SchemaAction::try_from(m.action).map_or("unknown action", |a| a.as_str_name());
+            let what = if m.site.is_empty() {
+                m.urls.join(" ")
+            } else {
+                m.site.clone()
+            };
+            format!("{action} {what}").trim_end().to_owned()
+        }
         Message::Grant(m) => grant(&mut at, m.grant.as_ref(), holder(m.holder.as_ref()), "to"),
         Message::Revoke(m) => grant(
             &mut at,

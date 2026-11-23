@@ -6,19 +6,20 @@
 //! describes: named by the request, or found through the document's
 //! location hints (`xsi:schemaLocation`, `xsi:noNamespaceSchemaLocation`
 //! and `xml-model` processing instructions), resolved against the
-//! document's own path. Includes and imports resolve the same way.
-//! Schemas on the web are not fetched yet (package SA-08); a hint naming
-//! one gives [`ValidationStatus::NoSchema`] with a note saying so.
+//! document's own path. Includes and imports resolve the same way. A
+//! schema on the web is downloaded once from a site the administrator
+//! lists and read from the server's copy after that (package SA-08,
+//! [`crate::schemas`]).
 
 use urdr_security::access::Action;
 use urdr_xdm::{NodeHandle, NodeKind};
-use urdr_xml_parse::uri::{has_scheme, resolve_reference};
-use urdr_xml_parse::{ParseOptions, TreeBuilder, parse_tree};
-use urdr_xml_validate::xsd::{self, SchemaResolver, ValidationErrorKind};
+use urdr_xml_parse::{ParseOptions, parse_tree};
+use urdr_xml_validate::xsd::{self, ValidationErrorKind};
 
 use crate::available::join;
 use crate::error::{EngineError, ErrorCode};
 use crate::resources::Resources;
+use crate::schemas::{Sources, Web, resolve};
 
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
@@ -76,7 +77,7 @@ impl ValidationReport {
 /// The locations a document names for its XSD schema, in the order
 /// written: `xml-model` processing instructions before the document
 /// element, then the document element's `xsi:` hints.
-fn hints(doc: &NodeHandle) -> Vec<String> {
+pub(crate) fn hints(doc: &NodeHandle) -> Vec<String> {
     let mut out = Vec::new();
     for child in doc.children() {
         match child.kind() {
@@ -149,92 +150,13 @@ fn xml_model_xsd(data: &str) -> Option<String> {
     }
 }
 
-/// Where `location`, written in the document at `base` (a path such as
-/// `/archive/letters/one.xml`), points: a path in this server, or `Err`
-/// with the absolute URI of a resource elsewhere.
-fn resolve(location: &str, base: &str) -> Result<String, String> {
-    if has_scheme(location) {
-        return Err(location.to_owned());
-    }
-    // Paths in the server resolve like URIs; the scheme is only there for
-    // the resolution and is removed again.
-    match resolve_reference(location, &format!("urdr:{base}")) {
-        Some(r) => Ok(r.trim_start_matches("urdr:").to_owned()),
-        None => Err(location.to_owned()),
-    }
-}
-
-/// `/database/collection/name` as the database and the document's path in
-/// it.
-fn split(path: &str) -> Option<(&str, &str)> {
-    let path = path.strip_prefix('/')?;
-    let (database, rest) = path.split_once('/')?;
-    (!database.is_empty() && !rest.is_empty()).then_some((database, rest))
-}
-
-/// Schema documents read from the databases, as `user` may read them.
-struct Stored<'a> {
-    resources: &'a Resources,
-    user: &'a str,
-    used: std::cell::RefCell<Vec<String>>,
-}
-
-impl Stored<'_> {
-    /// The stored document at `path` (`/database/…`), as a tree whose base
-    /// URI is that path.
-    fn read(&self, path: &str) -> Result<NodeHandle, EngineError> {
-        let Some((database, doc_path)) = split(path) else {
-            return Err(EngineError::new(
-                ErrorCode::RES0001,
-                format!("{path} names no document"),
-            ));
-        };
-        let doc = self.resources.document(self.user, database, doc_path)?;
-        let mut builder = TreeBuilder::new().with_document_uri(Some(path));
-        for e in doc.events() {
-            builder
-                .event(e)
-                .map_err(|e| EngineError::new(ErrorCode::DOC0001, e.message().to_owned()))?;
-        }
-        let tree = builder
-            .finish()
-            .map_err(|e| EngineError::new(ErrorCode::DOC0001, e.message().to_owned()))?;
-        self.used.borrow_mut().push(path.to_owned());
-        Ok(tree.root_handle())
-    }
-}
-
-impl SchemaResolver for Stored<'_> {
-    fn resolve(
-        &self,
-        base: Option<&str>,
-        location: Option<&str>,
-        _namespace: Option<&str>,
-    ) -> Result<Option<NodeHandle>, String> {
-        let (Some(base), Some(location)) = (base, location) else {
-            return Ok(None);
-        };
-        let Ok(path) = resolve(location, base) else {
-            // On the web: not fetched yet (SA-08), so the import adds
-            // nothing, which the specification allows.
-            return Ok(None);
-        };
-        match self.read(&path) {
-            Ok(doc) => Ok(Some(doc)),
-            Err(e) if e.code == ErrorCode::DOC0001 => Err(e.message),
-            // Missing or not readable: not found, which is not an error
-            // by itself.
-            Err(_) => Ok(None),
-        }
-    }
-}
-
 /// Checks `data` as the document at `path` of `database` would be stored,
 /// against `schema` (a path in the server such as `/archive/letters.xsd`,
 /// or relative to the document) or, without one, the schema its location
 /// hints name.
 pub(crate) fn validate(
     resources: &Resources,
+    web: &Web,
     user: &str,
     database: &str,
     path: &str,
@@ -283,21 +205,12 @@ pub(crate) fn validate(
              xsi:schemaLocation or an xml-model processing instruction",
         ));
     }
-    let stored = Stored {
-        resources,
-        user,
-        used: std::cell::RefCell::default(),
-    };
+    let sources = Sources::new(resources, web, user);
     let mut roots = Vec::new();
     for location in &named {
         match resolve(location, &base) {
-            Err(uri) => {
-                return Ok(ValidationReport::no_schema(format!(
-                    "the schema {uri} is on the web, and Urdr does not fetch schemas yet; \
-                     store it in a database and point to it there"
-                )));
-            }
-            Ok(p) => match stored.read(&p) {
+            Err(uri) => roots.push(sources.web(&uri)?),
+            Ok(p) => match sources.stored(&p) {
                 Ok(root) => roots.push(root),
                 Err(e) if e.code == ErrorCode::RES0001 => {
                     return Ok(ValidationReport::no_schema(format!(
@@ -308,13 +221,20 @@ pub(crate) fn validate(
             },
         }
     }
-    let compiled = xsd::load_with(&roots, &stored).map_err(|e| {
-        EngineError::new(
-            ErrorCode::SCHM0001,
-            format!("the schema {} is not usable: {e}", named.join(", ")),
-        )
+    let compiled = xsd::load_with(&roots, &sources).map_err(|e| {
+        // A refused or failed download of an include or import is
+        // reported as itself, with its own code.
+        sources.failure.take().unwrap_or_else(|| {
+            EngineError::new(
+                ErrorCode::SCHM0001,
+                format!("the schema {} is not usable: {e}", named.join(", ")),
+            )
+        })
     })?;
-    let schemas = stored.used.into_inner();
+    if let Some(e) = sources.failure.take() {
+        return Err(e);
+    }
+    let schemas = sources.used.into_inner();
     let issues: Vec<ValidationIssue> = match xsd::validate(&compiled, &doc) {
         Ok(_) => Vec::new(),
         Err(errors) => errors
@@ -369,27 +289,5 @@ mod tests {
             xml_model_xsd(r#"href="a.xsd" broken"#).as_deref(),
             Some("a.xsd")
         );
-    }
-
-    #[test]
-    fn resolves_in_the_server() {
-        assert_eq!(
-            resolve("l.xsd", "/db/c/d.xml"),
-            Ok("/db/c/l.xsd".to_owned())
-        );
-        assert_eq!(
-            resolve("../s/l.xsd", "/db/c/d.xml"),
-            Ok("/db/s/l.xsd".to_owned())
-        );
-        assert_eq!(
-            resolve("/other/l.xsd", "/db/c/d.xml"),
-            Ok("/other/l.xsd".to_owned())
-        );
-        assert_eq!(
-            resolve("https://example.org/l.xsd", "/db/c/d.xml"),
-            Err("https://example.org/l.xsd".to_owned())
-        );
-        assert_eq!(split("/db/c/l.xsd"), Some(("db", "c/l.xsd")));
-        assert_eq!(split("/db"), None);
     }
 }

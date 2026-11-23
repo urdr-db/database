@@ -78,6 +78,13 @@ impl Backend for TestBackend {
     ) -> Result<(Arc<[u8]>, Version), EngineError> {
         self.0.retrieve_document(u, d, p)
     }
+    fn manage_schemas(
+        &self,
+        u: &str,
+        command: urdr_server::backend::SchemaCommand,
+    ) -> Result<(urdr_engine::SchemaSiteList, Vec<urdr_engine::CachedSchema>), EngineError> {
+        self.0.manage_schemas(u, command)
+    }
     fn delete_document(
         &self,
         u: &str,
@@ -2136,7 +2143,7 @@ async fn dict(server: &TestServer) -> Client {
 }
 
 #[tokio::test]
-async fn welcome_offers_protocol_1_3_and_update_queries() {
+async fn welcome_offers_protocol_1_4_and_update_queries() {
     let server = start().await;
     let mut c = Client::connect(&server).await;
     c.send(
@@ -2150,7 +2157,7 @@ async fn welcome_offers_protocol_1_3_and_update_queries() {
     let Message::Welcome(w) = c.recv().await.unwrap().message else {
         panic!("expected Welcome");
     };
-    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 3 }));
+    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 4 }));
     assert!(
         w.languages.iter().any(|l| l == "XQUF30"),
         "{:?}",
@@ -2483,4 +2490,76 @@ async fn administrators_read_the_metrics() {
     let ratatoskr = &m.connections[0];
     assert_eq!(ratatoskr.transport, "ratatoskr");
     assert_eq!(ratatoskr.open, 2);
+}
+
+#[tokio::test]
+async fn administrators_edit_the_schema_sites() {
+    let server = start().await;
+    let mut admin = Client::ready(&server, 0).await;
+    let ada = "ada's long password";
+    let created = admin
+        .request(
+            1,
+            Message::CreateUser(v1::CreateUser {
+                name: "ada".into(),
+                credential: Some(wire_credential(ada)),
+            }),
+        )
+        .await;
+    assert!(matches!(created, Message::ResourceDone(_)), "{created:?}");
+    let manage = |action: v1::SchemaAction, site: &str| {
+        Message::ManageSchemas(v1::ManageSchemas {
+            action: action as i32,
+            site: site.into(),
+            urls: Vec::new(),
+        })
+    };
+    admin
+        .send(2, manage(v1::SchemaAction::AddSite, "tei-c.org"))
+        .await;
+    let Message::SchemaState(state) = admin.recv().await.unwrap().message else {
+        panic!("expected SchemaState");
+    };
+    assert!(matches!(
+        admin.recv().await.unwrap().message,
+        Message::ResourceDone(_)
+    ));
+    assert_eq!(state.added_sites, ["tei-c.org"]);
+    assert!(state.copies.is_empty());
+    let bad = admin
+        .request(3, manage(v1::SchemaAction::AddSite, "a*b"))
+        .await;
+    assert_eq!(error_code(&bad), "urdr:RES0003");
+    let none = admin
+        .request(4, manage(v1::SchemaAction::Unspecified, ""))
+        .await;
+    assert_eq!(error_code(&none), "urdr:RES0003");
+
+    // Anyone may list; only administrators change.
+    let mut c = Client::connect(&server).await;
+    c.hello(0).await;
+    assert!(matches!(c.login("ada", ada, true).await, Message::Ready(_)));
+    c.send(1, manage(v1::SchemaAction::List, "")).await;
+    let Message::SchemaState(seen) = c.recv().await.unwrap().message else {
+        panic!("expected SchemaState");
+    };
+    assert_eq!(seen.added_sites, ["tei-c.org"]);
+    assert!(matches!(
+        c.recv().await.unwrap().message,
+        Message::ResourceDone(_)
+    ));
+    let denied = c
+        .request(2, manage(v1::SchemaAction::RemoveSite, "tei-c.org"))
+        .await;
+    assert_eq!(error_code(&denied), "urdr:PERM0001");
+    let denied = c.request(3, manage(v1::SchemaAction::Refresh, "")).await;
+    assert_eq!(error_code(&denied), "urdr:PERM0001");
+
+    admin
+        .send(5, manage(v1::SchemaAction::RemoveSite, "tei-c.org"))
+        .await;
+    let Message::SchemaState(state) = admin.recv().await.unwrap().message else {
+        panic!("expected SchemaState");
+    };
+    assert!(state.added_sites.is_empty());
 }

@@ -23,6 +23,7 @@ pub mod datadir;
 pub mod diagnostics;
 pub mod log;
 pub mod metrics;
+pub mod schema_tls;
 pub mod tls;
 pub mod web;
 pub mod websocket;

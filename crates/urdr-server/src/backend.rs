@@ -7,9 +7,10 @@
 use std::sync::Arc;
 
 use urdr_engine::{
-    BackupInfo, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError, Executed,
-    FullTextSpec, Grant, QueryRequest, ResourceInfo, ScramCredential, SerializedItem, StoreMode,
-    Transaction, TransformOutput, TransformRequest, UserInfo, ValidationReport, Version,
+    BackupInfo, CachedSchema, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError,
+    ErrorCode, Executed, FullTextSpec, Grant, QueryRequest, ResourceInfo, SchemaSiteList,
+    ScramCredential, SerializedItem, StoreMode, Transaction, TransformOutput, TransformRequest,
+    UserInfo, ValidationReport, Version,
 };
 
 /// Result items of a query, produced one at a time.
@@ -22,6 +23,22 @@ pub enum Holder {
     Role(String),
     /// A user, as a grant of their own.
     User(String),
+}
+
+/// What a `ManageSchemas` asks (spec/protocol §4d, decision
+/// `schema-sources`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SchemaCommand {
+    /// Only list the sites and the copies.
+    List,
+    /// Add a site pattern.
+    AddSite(String),
+    /// Remove a site pattern an administrator added.
+    RemoveSite(String),
+    /// Download these copies again, or all when empty.
+    Refresh(Vec<String>),
+    /// Remove these copies.
+    Forget(Vec<String>),
 }
 
 /// A change to users, roles or grants (spec/protocol §4b).
@@ -261,6 +278,18 @@ pub trait Backend: Send + Sync + 'static {
     ) -> Result<(), EngineError>;
     /// Deletes backup `id` of `database`.
     fn delete_backup(&self, user: &str, database: &str, id: &str) -> Result<(), EngineError>;
+    /// Does `command` and returns the schema sites and copies after it.
+    fn manage_schemas(
+        &self,
+        user: &str,
+        command: SchemaCommand,
+    ) -> Result<(SchemaSiteList, Vec<CachedSchema>), EngineError> {
+        let _ = (user, command);
+        Err(EngineError::new(
+            ErrorCode::NIMP0001,
+            "this server does not download schemas",
+        ))
+    }
 }
 
 /// Runs `command` in `session`; shared by [`Engine`] and test backends.
@@ -505,6 +534,32 @@ impl Backend for Engine {
 
     fn delete_backup(&self, user: &str, database: &str, id: &str) -> Result<(), EngineError> {
         self.session(user).delete_backup(database, id)
+    }
+
+    fn manage_schemas(
+        &self,
+        user: &str,
+        command: SchemaCommand,
+    ) -> Result<(SchemaSiteList, Vec<CachedSchema>), EngineError> {
+        let session = self.session(user);
+        match command {
+            SchemaCommand::List => {}
+            SchemaCommand::AddSite(site) => {
+                session.add_schema_site(&site)?;
+            }
+            SchemaCommand::RemoveSite(site) => {
+                session.remove_schema_site(&site)?;
+            }
+            SchemaCommand::Refresh(urls) => {
+                session.refresh_schemas(&urls)?;
+            }
+            SchemaCommand::Forget(urls) => {
+                for url in &urls {
+                    session.forget_schema(url)?;
+                }
+            }
+        }
+        Ok((session.schema_sites(), session.schema_copies()?))
     }
 }
 
