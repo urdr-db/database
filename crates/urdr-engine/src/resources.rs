@@ -706,6 +706,30 @@ impl Resources {
         )
     }
 
+    /// [`Resources::store_binary`] in `scope`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn store_binary_in(
+        &self,
+        user: &str,
+        scope: Scope,
+        database: &str,
+        path: &str,
+        mode: StoreMode,
+        data: Vec<u8>,
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError> {
+        self.store(
+            user,
+            database,
+            path,
+            mode,
+            data,
+            DocumentKind::Binary,
+            expected,
+            scope,
+        )
+    }
+
     /// Stores `data` at `path`; with `expected`, only if the document there
     /// has that version (`urdr:RES0004` otherwise). The check and the
     /// store run in one job on the database's thread, so no other store
@@ -935,6 +959,18 @@ impl Resources {
         database: &str,
         path: &str,
     ) -> Result<(Found, Version), EngineError> {
+        self.resource_in(user, Scope::Auto, database, path)
+    }
+
+    /// [`Resources::resource`] in `scope`: as an open transaction sees it,
+    /// its own changes included.
+    pub(crate) fn resource_in(
+        &self,
+        user: &str,
+        scope: Scope,
+        database: &str,
+        path: &str,
+    ) -> Result<(Found, Version), EngineError> {
         let (collection, name) = split_document(path)?;
         names::database(database)?;
         self.check(
@@ -945,9 +981,10 @@ impl Resources {
             },
         )?;
         let path = path.to_owned();
+        let user = user.to_owned();
         self.call(database, move |ctx| {
             Box::pin(async move {
-                let snapshot = ctx.db.snapshot();
+                let snapshot = crate::txns::snapshot(ctx, scope, &user)?;
                 let info = ctx.catalog.document(&snapshot, &collection, &name).await;
                 let info = info
                     .map_err(catalog_error)?

@@ -23,9 +23,11 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
  * (decision `validate-request`); minor 2 added transactions; minor 3
  * added `ReadMetrics` (decision `server-metrics`); minor 4 added
  * `ManageSchemas` (decision `schema-sources`); minor 5 added
- * `DescribeSchema` (decision `describe-schema`).
+ * `DescribeSchema` (decision `describe-schema`); minor 6 added binary
+ * resources to `StoreDocument` and `RetrieveDocument` (decision
+ * `binary-store`).
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 5 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 6 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.
@@ -61,6 +63,12 @@ export const SCHEMAS_MINOR = 4;
  * An older server ends the connection over a frame type it does not know.
  */
 export const DESCRIBE_SCHEMA_MINOR = 5;
+/**
+ * The first minor version of major 1 whose servers store and retrieve
+ * binary resources. An older server ignores `StoreDocument.kind` and would
+ * parse the bytes as XML, so the client refuses to store one there.
+ */
+export const BINARY_STORE_MINOR = 6;
 
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {

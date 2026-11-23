@@ -19,12 +19,12 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 use urdr_engine::{
     CancelToken, DocumentRef, EngineError, ErrorCode, Executed, FullTextSpec, QueryRequest,
-    StoreMode, TransformRequest, Value, Version,
+    Resource, StoreMode, TransformRequest, Value, Version,
 };
 use urdr_protocol::v1::{self, FrameType};
 use urdr_protocol::{
-    DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message, PROTOCOL_VERSION,
-    ProtocolError,
+    BINARY_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message,
+    PROTOCOL_VERSION, ProtocolError,
 };
 use urdr_security::access::{ADMIN_ROLE, AccessControl};
 use urdr_security::scram::{self, ChannelBinding, SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramServer};
@@ -302,8 +302,9 @@ struct Upload {
 
 /// What an upload is for.
 enum Then {
-    /// `StoreDocument`, in this mode.
-    Store(StoreMode),
+    /// `StoreDocument`, in this mode; `true` for a binary resource
+    /// (protocol 1.6).
+    Store(StoreMode, bool),
     /// `Validate`, against this schema (empty: the one the document names).
     Validate(String),
     /// `DescribeSchema`, of this schema (empty: the one the document names).
@@ -447,7 +448,7 @@ async fn run<R: AsyncRead + Unpin, B: Backend>(
     requests: &Requests,
 ) -> Result<(), Fatal> {
     let handshake = handshake(reader, out, binding, peer, shared, peer_max);
-    let (user, session) =
+    let (user, session, minor) =
         match tokio::time::timeout(shared.limits.handshake_timeout, handshake).await {
             Ok(Ok(Some(login))) => login,
             Ok(Ok(None)) => return Ok(()),
@@ -471,6 +472,7 @@ async fn run<R: AsyncRead + Unpin, B: Backend>(
         peer_max: Arc::clone(peer_max),
         requests: Arc::clone(requests),
         chunk_size: shared.limits.chunk_size,
+        minor,
     };
     // The connection's open transactions; dropped, and so rolled back,
     // when the connection ends (spec/protocol §4e).
@@ -483,7 +485,8 @@ async fn run<R: AsyncRead + Unpin, B: Backend>(
     Ok(())
 }
 
-/// Runs the handshake and login; returns the user name and session id, or
+/// Runs the handshake and login; returns the user name, the session id
+/// and the negotiated minor version, or
 /// `None` if the client said goodbye or closed the connection. Each login
 /// attempt, from `AuthStart` on, goes to the server log.
 async fn handshake<R: AsyncRead + Unpin, B: Backend>(
@@ -493,7 +496,7 @@ async fn handshake<R: AsyncRead + Unpin, B: Backend>(
     peer: Option<IpAddr>,
     shared: &Shared<B>,
     peer_max: &AtomicU32,
-) -> Result<Option<(String, String)>, Fatal> {
+) -> Result<Option<(String, String, u32)>, Fatal> {
     // Hello.
     let Some(frame) = reader.next(HANDSHAKE_MAX_FRAME_SIZE).await? else {
         return Ok(None);
@@ -607,7 +610,7 @@ async fn handshake<R: AsyncRead + Unpin, B: Backend>(
         // The client left halfway: there is nothing to report.
         Ok(None) => {}
     }
-    result
+    result.map(|r| r.map(|(user, session)| (user, session, minor)))
 }
 
 /// What a request task needs.
@@ -621,6 +624,8 @@ struct RequestContext<B> {
     peer_max: Arc<AtomicU32>,
     requests: Requests,
     chunk_size: usize,
+    /// The negotiated minor version of protocol 1.
+    minor: u32,
 }
 
 impl<B> RequestContext<B> {
@@ -782,7 +787,10 @@ async fn dispatch<B: Backend>(
             let upload = Upload {
                 database: m.database,
                 path: m.path,
-                then: Then::Store(store_mode(m.mode)),
+                then: Then::Store(
+                    store_mode(m.mode),
+                    ctx.minor >= BINARY_STORE_MINOR && m.kind == v1::ResourceKind::Binary as i32,
+                ),
                 data: m.data,
                 expected: expected(m.expected_version),
                 transaction: m.transaction,
@@ -1052,6 +1060,7 @@ async fn finish_versioned<B>(
         Ok((started, version)) => Message::ResourceDone(v1::ResourceDone {
             elapsed_micros: micros(started),
             version: version.map(|v| v.as_str().to_owned()).unwrap_or_default(),
+            kind: 0,
         }),
         Err(e) => Message::Error(engine_error(&e)),
     };
@@ -1162,12 +1171,17 @@ fn spawn_list<B: Backend>(
 fn spawn_store<B: Backend>(rid: u32, upload: Upload, ctx: &RequestContext<B>, txns: &Txns) {
     let started = upload.started;
     match upload.then {
-        Then::Store(mode) if upload.transaction != 0 => {
+        Then::Store(mode, binary) if upload.transaction != 0 => {
             let (id, database) = (upload.transaction, upload.database.clone());
             let ctx2 = ctx.detach();
             let job: Job = Box::new(move |slot| {
                 let result = open_slot(slot, id).and_then(|txn| {
-                    txn.store_document(&upload.path, mode, upload.data, upload.expected.as_ref())
+                    let expected = upload.expected.as_ref();
+                    if binary {
+                        txn.store_binary(&upload.path, mode, upload.data, expected)
+                    } else {
+                        txn.store_document(&upload.path, mode, upload.data, expected)
+                    }
                 });
                 Box::pin(async move {
                     finish_versioned(rid, &ctx2, result.map(|v| (started, Some(v)))).await;
@@ -1175,20 +1189,19 @@ fn spawn_store<B: Backend>(rid: u32, upload: Upload, ctx: &RequestContext<B>, tx
             });
             queue_step(rid, id, Some(&database), job, ctx, txns);
         }
-        Then::Store(mode) => {
+        Then::Store(mode, binary) => {
             let backend = Arc::clone(&ctx.backend);
             let user = Arc::clone(&ctx.user);
             let ctx = ctx.detach();
             tokio::spawn(async move {
                 let result = tokio::task::spawn_blocking(move || {
-                    backend.store_document(
-                        &user,
-                        &upload.database,
-                        &upload.path,
-                        mode,
-                        upload.data,
-                        upload.expected.as_ref(),
-                    )
+                    let (database, path) = (&upload.database, &upload.path);
+                    let expected = upload.expected.as_ref();
+                    if binary {
+                        backend.store_binary(&user, database, path, mode, upload.data, expected)
+                    } else {
+                        backend.store_document(&user, database, path, mode, upload.data, expected)
+                    }
                 })
                 .await
                 .unwrap_or_else(|_| Err(internal()));
@@ -1239,27 +1252,37 @@ fn spawn_retrieve<B: Backend>(
     let piece_size = ctx.piece_size();
     let ctx = ctx.detach();
     tokio::spawn(async move {
-        let fetched = tokio::task::spawn_blocking(move || {
-            backend.retrieve_document(&user, &m.database, &m.path)
-        })
-        .await
-        .unwrap_or_else(|_| Err(internal()));
+        let fetched =
+            tokio::task::spawn_blocking(move || backend.retrieve(&user, &m.database, &m.path))
+                .await
+                .unwrap_or_else(|_| Err(internal()));
         send_document(rid, fetched, started, piece_size, &ctx).await;
     });
 }
 
 /// Answers a `RetrieveDocument` with the document in `DocumentData`
-/// pieces, then `ResourceDone`; or with `Error`.
+/// pieces, then `ResourceDone` saying which kind it sent; or with `Error`.
+/// Before protocol 1.6 a binary resource is not sent (`urdr:RES0001`).
 async fn send_document<B>(
     rid: u32,
-    fetched: Result<(Arc<[u8]>, Version), EngineError>,
+    fetched: Result<(Resource, Version), EngineError>,
     started: Instant,
     piece_size: usize,
     ctx: &RequestContext<B>,
 ) {
-    let (data, version) = match fetched {
-        Ok(d) => d,
-        Err(e) => return finish(rid, ctx, Err(e)).await,
+    let (data, kind, version): (&[u8], _, _) = match &fetched {
+        Ok((Resource::Xml(d), v)) => (d, v1::ResourceKind::Xml, v),
+        Ok((Resource::Binary(d), v)) if ctx.minor >= BINARY_STORE_MINOR => {
+            (d, v1::ResourceKind::Binary, v)
+        }
+        Ok((Resource::Binary(_), _)) => {
+            let e = EngineError::new(
+                ErrorCode::RES0001,
+                "this is a binary resource, not an XML document; protocol 1.6 retrieves it",
+            );
+            return finish(rid, ctx, Err(e)).await;
+        }
+        Err(e) => return finish(rid, ctx, Err(e.clone())).await,
     };
     let cancel = lock(&ctx.requests).get(&rid).map(|r| r.cancel.clone());
     let mut pieces = data.chunks(piece_size).peekable();
@@ -1280,7 +1303,18 @@ async fn send_document<B>(
             return;
         }
     }
-    finish_versioned(rid, ctx, Ok((started, Some(version)))).await;
+    let kind = if ctx.minor >= BINARY_STORE_MINOR {
+        kind
+    } else {
+        v1::ResourceKind::Unspecified
+    };
+    lock(&ctx.requests).remove(&rid);
+    let done = Message::ResourceDone(v1::ResourceDone {
+        elapsed_micros: micros(started),
+        version: version.as_str().to_owned(),
+        kind: kind as i32,
+    });
+    ctx.out.send(rid, done).await;
 }
 
 fn internal() -> EngineError {
@@ -1301,6 +1335,7 @@ impl<B> RequestContext<B> {
             peer_max: Arc::clone(&self.peer_max),
             requests: Arc::clone(&self.requests),
             chunk_size: self.chunk_size,
+            minor: self.minor,
         }
     }
 }
@@ -1803,7 +1838,7 @@ fn retrieve_job<B: Backend>(
     let piece_size = ctx.piece_size();
     let ctx = ctx.detach();
     Box::new(move |slot| {
-        let fetched = open_slot(slot, m.transaction).and_then(|txn| txn.retrieve_document(&m.path));
+        let fetched = open_slot(slot, m.transaction).and_then(|txn| txn.retrieve(&m.path));
         Box::pin(async move { send_document(rid, fetched, started, piece_size, &ctx).await })
     })
 }

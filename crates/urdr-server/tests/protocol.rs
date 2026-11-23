@@ -14,7 +14,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_engine::{
     BackupInfo, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError, Executed,
-    FullTextSpec, Grant, ItemKind, QueryRequest, ResourceInfo, SerializedItem, StoreMode,
+    FullTextSpec, Grant, ItemKind, QueryRequest, Resource, ResourceInfo, SerializedItem, StoreMode,
     TransformOutput, TransformRequest, UserInfo, Version,
 };
 use urdr_protocol::v1;
@@ -80,13 +80,19 @@ impl Backend for TestBackend {
     ) -> Result<urdr_engine::SchemaDescription, EngineError> {
         self.0.describe_schema(u, d, p, data, schema)
     }
-    fn retrieve_document(
+    fn store_binary(
         &self,
         u: &str,
         d: &str,
         p: &str,
-    ) -> Result<(Arc<[u8]>, Version), EngineError> {
-        self.0.retrieve_document(u, d, p)
+        m: StoreMode,
+        data: Vec<u8>,
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError> {
+        self.0.store_binary(u, d, p, m, data, expected)
+    }
+    fn retrieve(&self, u: &str, d: &str, p: &str) -> Result<(Resource, Version), EngineError> {
+        self.0.retrieve(u, d, p)
     }
     fn manage_schemas(
         &self,
@@ -324,10 +330,15 @@ impl Client {
     }
 
     async fn hello(&mut self, max_frame_size: u32) -> v1::Welcome {
+        self.hello_at(max_frame_size, 0).await
+    }
+
+    /// Says hello offering protocol 1.`minor`.
+    async fn hello_at(&mut self, max_frame_size: u32, minor: u32) -> v1::Welcome {
         self.send(
             0,
             Message::Hello(v1::Hello {
-                versions: vec![v1::ProtocolVersion { major: 1, minor: 0 }],
+                versions: vec![v1::ProtocolVersion { major: 1, minor }],
                 client_name: "test".into(),
                 client_version: "0".into(),
                 max_frame_size,
@@ -370,8 +381,13 @@ impl Client {
     }
 
     async fn ready(server: &TestServer, max_frame_size: u32) -> Client {
+        Client::ready_at(server, max_frame_size, 0).await
+    }
+
+    /// Like [`Client::ready`], at protocol 1.`minor`.
+    async fn ready_at(server: &TestServer, max_frame_size: u32, minor: u32) -> Client {
         let mut c = Client::connect(server).await;
-        c.hello(max_frame_size).await;
+        c.hello_at(max_frame_size, minor).await;
         let answer = c.login("admin", PASSWORD, true).await;
         assert!(matches!(answer, Message::Ready(_)), "{answer:?}");
         c
@@ -2280,7 +2296,7 @@ async fn dict(server: &TestServer) -> Client {
 }
 
 #[tokio::test]
-async fn welcome_offers_protocol_1_4_and_update_queries() {
+async fn welcome_offers_protocol_1_6_and_update_queries() {
     let server = start().await;
     let mut c = Client::connect(&server).await;
     c.send(
@@ -2294,7 +2310,7 @@ async fn welcome_offers_protocol_1_4_and_update_queries() {
     let Message::Welcome(w) = c.recv().await.unwrap().message else {
         panic!("expected Welcome");
     };
-    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 5 }));
+    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 6 }));
     assert!(
         w.languages.iter().any(|l| l == "XQUF30"),
         "{:?}",
@@ -2699,4 +2715,180 @@ async fn administrators_edit_the_schema_sites() {
         panic!("expected SchemaState");
     };
     assert!(state.added_sites.is_empty());
+}
+
+/// Sends a RetrieveDocument and joins its pieces; returns them with the
+/// final frame.
+async fn retrieve_all(c: &mut Client, rid: u32, m: Message) -> (Vec<u8>, Message) {
+    c.send(rid, m).await;
+    let mut data = Vec::new();
+    loop {
+        let frame = c.recv().await.unwrap();
+        assert_eq!(frame.request_id, rid);
+        match frame.message {
+            Message::DocumentData(d) => data.extend_from_slice(&d.data),
+            other => return (data, other),
+        }
+    }
+}
+
+fn store_binary(path: &str, data: &[u8], expected: &str, txn: u64) -> Message {
+    Message::StoreDocument(v1::StoreDocument {
+        database: "dict".into(),
+        path: path.into(),
+        data: data.to_vec(),
+        expected_version: expected.into(),
+        transaction: txn,
+        kind: v1::ResourceKind::Binary as i32,
+        ..Default::default()
+    })
+}
+
+fn resource_done(m: Message) -> v1::ResourceDone {
+    match m {
+        Message::ResourceDone(d) => d,
+        other => panic!("expected ResourceDone, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn binary_resources_are_stored_and_retrieved_byte_for_byte() {
+    let server = start().await;
+    // A 64 KiB client limit makes the server send the resource in pieces.
+    let mut c = Client::ready_at(&server, 64 << 10, 6).await;
+    let m = Message::CreateDatabase(v1::CreateDatabase {
+        name: "dict".into(),
+    });
+    resource_done(c.request(1, m).await);
+    let m = Message::CreateCollection(v1::CreateCollection {
+        database: "dict".into(),
+        path: "q".into(),
+    });
+    resource_done(c.request(2, m).await);
+
+    // Bytes no XML parser would take, sent in pieces.
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    let pieces: Vec<&[u8]> = data.chunks(data.len() / 3 + 1).collect();
+    let mut first = store_binary("q/blob.bin", pieces[0], "", 0);
+    if let Message::StoreDocument(s) = &mut first {
+        s.continued = true;
+    }
+    c.send(3, first).await;
+    for (i, piece) in pieces[1..].iter().enumerate() {
+        let m = Message::DocumentData(v1::DocumentData {
+            data: piece.to_vec(),
+            continued: i + 2 < pieces.len(),
+        });
+        c.send(3, m).await;
+    }
+    let frame = c.recv().await.unwrap();
+    assert_eq!(frame.request_id, 3);
+    let stored = resource_done(frame.message).version;
+    assert!(!stored.is_empty());
+
+    let get = Message::RetrieveDocument(v1::RetrieveDocument {
+        database: "dict".into(),
+        path: "q/blob.bin".into(),
+        transaction: 0,
+    });
+    let (got, end) = retrieve_all(&mut c, 4, get.clone()).await;
+    assert!(got == data, "the bytes came back changed");
+    let end = resource_done(end);
+    assert_eq!(end.kind, v1::ResourceKind::Binary as i32);
+    assert_eq!(end.version, stored);
+
+    // The version check applies as for XML.
+    let stale = c
+        .request(5, store_binary("q/blob.bin", b"x", "nope", 0))
+        .await;
+    assert_eq!(error_code(&stale), "urdr:RES0004");
+    let text = b"for $l in //lemma return string($l)";
+    let second = resource_done(
+        c.request(6, store_binary("q/blob.bin", text, &stored, 0))
+            .await,
+    )
+    .version;
+    assert_ne!(second, stored);
+
+    // An XML document may replace it, and is retrieved as XML.
+    let xml = Message::StoreDocument(v1::StoreDocument {
+        database: "dict".into(),
+        path: "q/blob.bin".into(),
+        data: b"<a/>".to_vec(),
+        expected_version: second,
+        ..Default::default()
+    });
+    resource_done(c.request(7, xml).await);
+    let (got, end) = retrieve_all(&mut c, 8, get.clone()).await;
+    assert_eq!(got, b"<a/>");
+    assert_eq!(resource_done(end).kind, v1::ResourceKind::Xml as i32);
+
+    // In a transaction, the store is seen by the transaction at once and
+    // by others after Commit.
+    let txn = begin(&mut c, 9, "dict").await;
+    resource_done(c.request(10, store_binary("q/t.xq", text, "", txn)).await);
+    let m = Message::RetrieveDocument(v1::RetrieveDocument {
+        database: "dict".into(),
+        path: "q/t.xq".into(),
+        transaction: txn,
+    });
+    let (got, end) = retrieve_all(&mut c, 11, m).await;
+    assert_eq!(got, text);
+    assert_eq!(resource_done(end).kind, v1::ResourceKind::Binary as i32);
+    let outside = Message::RetrieveDocument(v1::RetrieveDocument {
+        database: "dict".into(),
+        path: "q/t.xq".into(),
+        transaction: 0,
+    });
+    let (_, end) = retrieve_all(&mut c, 12, outside.clone()).await;
+    assert_eq!(error_code(&end), "urdr:RES0001");
+    let m = Message::Commit(v1::Commit { transaction: txn });
+    resource_done(c.request(13, m).await);
+    let (got, _) = retrieve_all(&mut c, 14, outside).await;
+    assert_eq!(got, text);
+}
+
+#[tokio::test]
+async fn before_1_6_binary_resources_are_neither_stored_nor_sent() {
+    let server = start().await;
+    let mut new = Client::ready_at(&server, 0, 6).await;
+    let m = Message::CreateDatabase(v1::CreateDatabase {
+        name: "dict".into(),
+    });
+    resource_done(new.request(1, m).await);
+    let m = Message::CreateCollection(v1::CreateCollection {
+        database: "dict".into(),
+        path: "q".into(),
+    });
+    resource_done(new.request(2, m).await);
+    resource_done(
+        new.request(3, store_binary("q/a.xq", b"1 + 1", "", 0))
+            .await,
+    );
+
+    let mut old = Client::ready_at(&server, 0, 5).await;
+    let get = |path: &str| {
+        Message::RetrieveDocument(v1::RetrieveDocument {
+            database: "dict".into(),
+            path: path.into(),
+            transaction: 0,
+        })
+    };
+    let (_, end) = retrieve_all(&mut old, 1, get("q/a.xq")).await;
+    assert_eq!(error_code(&end), "urdr:RES0001");
+    // A 1.5 connection's `kind` is ignored, so the bytes are parsed as XML.
+    let refused = old
+        .request(2, store_binary("q/b.xq", b"1 + 1", "", 0))
+        .await;
+    assert_eq!(error_code(&refused), "urdr:DOC0001");
+    resource_done(
+        old.request(3, store_binary("q/c.xml", b"<c/>", "", 0))
+            .await,
+    );
+    let (got, end) = retrieve_all(&mut old, 4, get("q/c.xml")).await;
+    assert_eq!(got, b"<c/>");
+    assert_eq!(
+        resource_done(end).kind,
+        v1::ResourceKind::Unspecified as i32
+    );
 }

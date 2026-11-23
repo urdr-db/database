@@ -2,7 +2,7 @@
 
 use urdr_protocol::{Message, TRANSACTIONS_MINOR};
 
-use crate::{Client, ClientError, Query, QueryResult, unexpected, v1};
+use crate::{Client, ClientError, Query, QueryResult, Retrieved, unexpected, v1};
 
 /// A transaction on one database, open across requests: its steps see
 /// each other's changes, and nobody else sees them until
@@ -122,8 +122,25 @@ impl Transaction<'_> {
         expected: Option<&str>,
     ) -> Result<String, ClientError> {
         let database = self.database.clone();
+        let kind = v1::ResourceKind::Xml;
         self.client
-            .store_in(&database, path, mode, data, expected, self.id)
+            .store_in(&database, path, mode, data, expected, kind, self.id)
+            .await
+    }
+
+    /// Stores a binary resource in the transaction, as
+    /// [`Client::store_binary_if`](crate::Client::store_binary_if).
+    pub async fn store_binary_if(
+        &mut self,
+        path: &str,
+        mode: v1::StoreMode,
+        data: &[u8],
+        expected: Option<&str>,
+    ) -> Result<String, ClientError> {
+        let database = self.database.clone();
+        let kind = v1::ResourceKind::Binary;
+        self.client
+            .store_in(&database, path, mode, data, expected, kind, self.id)
             .await
     }
 
@@ -137,6 +154,14 @@ impl Transaction<'_> {
         &mut self,
         path: &str,
     ) -> Result<(Vec<u8>, String), ClientError> {
+        let database = self.database.clone();
+        let r = self.client.retrieve_in(&database, path, self.id).await?;
+        Ok((r.data, r.version))
+    }
+
+    /// An XML document or a binary resource as the transaction sees it,
+    /// as [`Client::retrieve`](crate::Client::retrieve).
+    pub async fn retrieve(&mut self, path: &str) -> Result<Retrieved, ClientError> {
         let database = self.database.clone();
         self.client.retrieve_in(&database, path, self.id).await
     }

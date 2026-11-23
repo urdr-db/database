@@ -9,6 +9,7 @@ import {
   HANDSHAKE_MAX_FRAME_SIZE,
   MESSAGE_SCHEMAS,
   PROTOCOL_VERSION,
+  BINARY_STORE_MINOR,
   CONDITIONAL_STORE_MINOR,
   DESCRIBE_SCHEMA_MINOR,
   TRANSACTIONS_MINOR,
@@ -1022,15 +1023,39 @@ export class Client {
     return this.storeIn(database, path, content, options, 0n);
   }
 
+  /**
+   * Stores a binary resource: the bytes are kept exactly as sent and not
+   * parsed (decision `binary-store`). A string is sent as UTF-8, so an
+   * XQuery or XPath file can be stored as text. An XML document and a
+   * binary resource share one name space, so either may replace the
+   * other. `mode` and `expectedVersion` work as for {@link storeDocument}.
+   * Resolves with the new version. Needs protocol 1.6: an older server
+   * would parse the bytes as XML, so the client refuses.
+   */
+  storeBinary(
+    database: string,
+    path: string,
+    content: string | Uint8Array,
+    options: { mode?: StoreMode; expectedVersion?: string } = {},
+  ): Promise<string> {
+    return this.storeIn(database, path, content, { ...options, binary: true }, 0n);
+  }
+
   private storeIn(
     database: string,
     path: string,
     content: string | Uint8Array,
-    options: { mode?: StoreMode; expectedVersion?: string },
+    options: { mode?: StoreMode; expectedVersion?: string; binary?: boolean },
     transaction: bigint,
   ): Promise<string> {
     try {
       this.checkConditional(options.expectedVersion);
+      const v = this.welcome?.version;
+      if (options.binary && v && v.major === 1 && v.minor < BINARY_STORE_MINOR) {
+        throw new Error(
+          `the server speaks protocol ${v.major}.${v.minor}, which cannot store binary resources; it needs 1.${BINARY_STORE_MINOR}`,
+        );
+      }
     } catch (e) {
       return Promise.reject(e as Error);
     }
@@ -1047,6 +1072,7 @@ export class Client {
           continued: data.length > piece,
           expectedVersion: options.expectedVersion ?? "",
           transaction,
+          kind: options.binary ? v1.ResourceKind.BINARY : v1.ResourceKind.UNSPECIFIED,
         },
         {
           onFrame: (f) => {
@@ -1222,7 +1248,9 @@ export class Client {
    * Fetches a stored document as UTF-8 XML. It is the same document in the
    * sense of architecture invariant 21: comments, processing instructions,
    * entity references, CDATA sections and the DOCTYPE come back as written;
-   * whitespace inside tags and between top-level nodes may differ.
+   * whitespace inside tags and between top-level nodes may differ. From
+   * protocol 1.6 a binary resource comes back too, byte for byte;
+   * {@link retrieve} says which it is.
    */
   async retrieveDocument(database: string, path: string): Promise<Uint8Array> {
     return (await this.retrieveDocumentVersioned(database, path)).data;
@@ -1241,11 +1269,17 @@ export class Client {
     return this.retrieveIn(database, path, 0n);
   }
 
-  private retrieveIn(
-    database: string,
-    path: string,
-    transaction: bigint,
-  ): Promise<{ data: Uint8Array; version: string }> {
+  /**
+   * Fetches an XML document or, from protocol 1.6, a binary resource,
+   * exactly as stored, with its version and which of the two it is
+   * (decision `binary-store`). `kind` is undefined from an older server,
+   * which fetches XML documents only.
+   */
+  retrieve(database: string, path: string): Promise<Retrieved> {
+    return this.retrieveIn(database, path, 0n);
+  }
+
+  private retrieveIn(database: string, path: string, transaction: bigint): Promise<Retrieved> {
     return new Promise((resolve, reject) => {
       const pieces: Uint8Array[] = [];
       this.request(
@@ -1258,7 +1292,8 @@ export class Client {
               return false;
             }
             if (f.type === v1.FrameType.RESOURCE_DONE) {
-              resolve({ data: concat(pieces), version: (f.message as v1.ResourceDone).version });
+              const done = f.message as v1.ResourceDone;
+              resolve({ data: concat(pieces), version: done.version, kind: resourceKind(done.kind) });
               return true;
             }
             return false;
@@ -1671,6 +1706,7 @@ export class Client {
       query: (q, o) => this.queryIn(q, o, id),
       stream: (q, o) => this.streamIn(q, o, id),
       store: (p, c, o) => this.storeIn(database, p, c, o, id),
+      storeBinary: (p, c, o) => this.storeIn(database, p, c, { ...o, binary: true }, id),
       retrieve: (p) => this.retrieveIn(database, p, id),
       remove: (p, o) => this.deleteIn(database, p, o, id),
       end: (commit) =>
@@ -1966,11 +2002,28 @@ function executeInit(query: string, o: QueryOptions): MessageInitShape<typeof v1
 }
 
 /** What a {@link Transaction} asks its client to do, with its id. */
+/** A stored XML document or binary resource, as {@link Client.retrieve} gives it. */
+export interface Retrieved {
+  /** Its bytes, exactly as stored. */
+  data: Uint8Array;
+  /** Its version, for a later `expectedVersion`. */
+  version: string;
+  /** Which it is; undefined from a server before protocol 1.6. */
+  kind?: "xml" | "binary";
+}
+
+function resourceKind(kind: v1.ResourceKind): "xml" | "binary" | undefined {
+  if (kind === v1.ResourceKind.BINARY) return "binary";
+  if (kind === v1.ResourceKind.XML) return "xml";
+  return undefined;
+}
+
 interface TransactionSteps {
   query(query: string, options: QueryOptions): Promise<QueryResult>;
   stream(query: string, options: QueryOptions): AsyncGenerator<ResultItem, QuerySummary>;
   store(path: string, content: string | Uint8Array, options: { mode?: StoreMode; expectedVersion?: string }): Promise<string>;
-  retrieve(path: string): Promise<{ data: Uint8Array; version: string }>;
+  storeBinary(path: string, content: string | Uint8Array, options: { mode?: StoreMode; expectedVersion?: string }): Promise<string>;
+  retrieve(path: string): Promise<Retrieved>;
   remove(path: string, options: { expectedVersion?: string }): Promise<void>;
   end(commit: boolean): Promise<void>;
 }
@@ -2039,6 +2092,20 @@ export class Transaction {
     options: { mode?: StoreMode; expectedVersion?: string } = {},
   ): Promise<string> {
     return this.steps.store(path, content, options);
+  }
+
+  /** Stores a binary resource in the transaction, as {@link Client.storeBinary}. */
+  storeBinary(
+    path: string,
+    content: string | Uint8Array,
+    options: { mode?: StoreMode; expectedVersion?: string } = {},
+  ): Promise<string> {
+    return this.steps.storeBinary(path, content, options);
+  }
+
+  /** An XML document or binary resource as the transaction sees it, as {@link Client.retrieve}. */
+  retrieve(path: string): Promise<Retrieved> {
+    return this.steps.retrieve(path);
   }
 
   /** A document as the transaction sees it. */

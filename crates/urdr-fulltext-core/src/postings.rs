@@ -10,12 +10,12 @@
 
 /// A unit: document and the unit's number in it (its place in document
 /// order among the document's units).
-pub(crate) type UnitKey = (u64, u32);
+pub type UnitKey = (u64, u32);
 
 /// The units holding a word, in (document, unit) order, with each unit's
 /// number of words and the word's positions in it, in order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Postings {
+pub struct Postings {
     units: Vec<UnitKey>,
     /// Each unit's number of words, which ranking needs.
     lens: Vec<u32>,
@@ -28,7 +28,7 @@ pub(crate) struct Postings {
 }
 
 impl Postings {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             sorted: true,
             ..Self::default()
@@ -37,7 +37,7 @@ impl Postings {
 
     /// Postings with room for `units` units and `positions` positions, so
     /// that filling them moves nothing.
-    pub(crate) fn with_capacity(units: usize, positions: usize) -> Self {
+    pub fn with_capacity(units: usize, positions: usize) -> Self {
         Self {
             units: Vec::with_capacity(units),
             lens: Vec::with_capacity(units),
@@ -48,17 +48,22 @@ impl Postings {
     }
 
     /// How many units.
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.units.len()
     }
 
+    /// Whether no unit holds the word.
+    pub fn is_empty(&self) -> bool {
+        self.units.is_empty()
+    }
+
     /// Unit number `i` (in order).
-    pub(crate) fn unit(&self, i: usize) -> Option<UnitKey> {
+    pub fn unit(&self, i: usize) -> Option<UnitKey> {
         self.units.get(i).copied()
     }
 
     /// The postings of the units that `keep` holds too.
-    pub(crate) fn within(&self, keep: &Postings) -> Postings {
+    pub fn within(&self, keep: &Postings) -> Postings {
         let mut keep = Within::new(keep);
         let mut out = Postings::new();
         for (i, (unit, ps)) in self.iter().enumerate() {
@@ -70,19 +75,19 @@ impl Postings {
     }
 
     /// Unit number `i` (in order) and its positions.
-    pub(crate) fn get(&self, i: usize) -> Option<(UnitKey, &[u32])> {
+    pub fn get(&self, i: usize) -> Option<(UnitKey, &[u32])> {
         let unit = *self.units.get(i)?;
         let start = if i == 0 { 0 } else { self.ends[i - 1] };
         Some((unit, &self.positions[start..self.ends[i]]))
     }
 
     /// The number of words of unit number `i` (in order).
-    pub(crate) fn words(&self, i: usize) -> u32 {
+    pub fn words(&self, i: usize) -> u32 {
         self.lens.get(i).copied().unwrap_or(0)
     }
 
     /// Each unit, in order, with its positions.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (UnitKey, &[u32])> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = (UnitKey, &[u32])> + '_ {
         (0..self.units.len()).filter_map(|i| self.get(i))
     }
 
@@ -90,7 +95,7 @@ impl Postings {
     /// Units may come in any order, and a unit more than once; added in
     /// order, with a unit's later positions following its earlier ones,
     /// they cost nothing more to put in order.
-    pub(crate) fn push(&mut self, unit: UnitKey, words: u32, ps: &[u32]) {
+    pub fn push(&mut self, unit: UnitKey, words: u32, ps: &[u32]) {
         if let Some(&last) = self.units.last() {
             if last == unit {
                 // The last unit's positions start where the one before
@@ -120,7 +125,7 @@ impl Postings {
 
     /// The postings in order: each unit once, with its positions in
     /// order, each once.
-    pub(crate) fn finish(self) -> Self {
+    pub fn finish(self) -> Self {
         if self.sorted {
             return self;
         }
@@ -162,7 +167,7 @@ impl Postings {
     /// The place of the first unit at or after `unit`, looking from place
     /// `from` on: a step that doubles until it passes `unit`, then a
     /// binary search, so seeking far costs little more than seeking near.
-    pub(crate) fn seek(&self, from: usize, unit: UnitKey) -> usize {
+    pub fn seek(&self, from: usize, unit: UnitKey) -> usize {
         let rest = self.units.get(from..).unwrap_or_default();
         let mut lo = 0;
         let mut step = 1;
@@ -177,14 +182,15 @@ impl Postings {
 
 /// Asks of units in increasing order whether some postings hold them,
 /// seeking forward through those postings from the last unit asked.
-pub(crate) struct Within<'a> {
+#[derive(Debug)]
+pub struct Within<'a> {
     keep: &'a Postings,
     at: usize,
     last: Option<UnitKey>,
 }
 
 impl<'a> Within<'a> {
-    pub(crate) fn new(keep: &'a Postings) -> Self {
+    pub fn new(keep: &'a Postings) -> Self {
         Self {
             keep,
             at: 0,
@@ -211,12 +217,12 @@ impl<'a> Within<'a> {
     }
 
     /// Whether the postings hold `unit`.
-    pub(crate) fn has(&mut self, unit: UnitKey) -> bool {
+    pub fn has(&mut self, unit: UnitKey) -> bool {
         self.seek(unit) == Some(unit)
     }
 
     /// Whether the postings hold a unit in `from..=to`.
-    pub(crate) fn any_in(&mut self, from: UnitKey, to: UnitKey) -> bool {
+    pub fn any_in(&mut self, from: UnitKey, to: UnitKey) -> bool {
         self.seek(from).is_some_and(|u| u <= to)
     }
 }
@@ -225,7 +231,7 @@ impl<'a> Within<'a> {
 /// (two or more) occur one right after the other, the unit's number of
 /// words, and how often they do. The rarest word's units are walked, in
 /// order, and each other word's list is sought forward to the same unit.
-pub(crate) fn phrases(words: &[&Postings], mut f: impl FnMut(UnitKey, u32, u32)) {
+pub fn phrases(words: &[&Postings], mut f: impl FnMut(UnitKey, u32, u32)) {
     let Some(rare) = (0..words.len()).min_by_key(|&w| words[w].len()) else {
         return;
     };

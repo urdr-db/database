@@ -129,6 +129,18 @@ pub enum Resource {
     Binary(Vec<u8>),
 }
 
+/// What a lookup found, as a [`Resource`]: an XML document serialized.
+fn resource_of(found: resources::Found) -> Resource {
+    match found {
+        resources::Found::Xml(doc) => Resource::Xml(
+            urdr_xml_serialize::write_events(&doc.events())
+                .into_bytes()
+                .into(),
+        ),
+        resources::Found::Binary(data) => Resource::Binary(data),
+    }
+}
+
 /// A database engine instance. Cheap to clone; clones share the data.
 ///
 /// Each open database has a thread of its own. The threads stop, and the
@@ -776,15 +788,7 @@ impl Session {
         path: &str,
     ) -> Result<(Resource, Version), EngineError> {
         let (found, version) = self.engine.resources.resource(&self.user, database, path)?;
-        let resource = match found {
-            resources::Found::Xml(doc) => Resource::Xml(
-                urdr_xml_serialize::write_events(&doc.events())
-                    .into_bytes()
-                    .into(),
-            ),
-            resources::Found::Binary(data) => Resource::Binary(data),
-        };
-        Ok((resource, version))
+        Ok((resource_of(found), version))
     }
 
     /// The databases this user can see, by name: those they may drop, or

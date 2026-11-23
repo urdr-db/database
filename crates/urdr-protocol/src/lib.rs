@@ -51,8 +51,10 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// added `ReadMetrics` and `Metrics` (decision `server-metrics`). Minor 4
 /// added `ManageSchemas` and `SchemaState` (decision `schema-sources`).
 /// Minor 5 added `DescribeSchema` and `SchemaOutline` (decision
-/// `describe-schema`).
-pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 5 };
+/// `describe-schema`). Minor 6 added binary resources to `StoreDocument`
+/// and `RetrieveDocument`: `StoreDocument.kind` and `ResourceDone.kind`
+/// (decision `binary-store`).
+pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 6 };
 
 /// The first minor version of major 1 whose servers honour
 /// `expected_version`. A server before it ignores the field, so a client
@@ -88,6 +90,12 @@ pub const SCHEMAS_MINOR: u32 = 4;
 /// The first minor version of major 1 whose servers know `DescribeSchema`
 /// and `SchemaOutline`. A client must not send it to an older server.
 pub const DESCRIBE_SCHEMA_MINOR: u32 = 5;
+
+/// The first minor version of major 1 whose servers store and retrieve
+/// binary resources with `StoreDocument` and `RetrieveDocument`. A server
+/// before it ignores `StoreDocument.kind` and would parse the bytes as
+/// XML, so a client must not store a binary resource there.
+pub const BINARY_STORE_MINOR: u32 = 6;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]

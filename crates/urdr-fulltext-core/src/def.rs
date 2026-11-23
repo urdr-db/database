@@ -13,7 +13,8 @@
 //! the `prefer` list, or the first child when none is (decision
 //! `fulltext-choice-readings`).
 
-use urdr_index::{IndexError, NameTest, NodeTest, Result, Step, StepAxis};
+use crate::error::{Result, TextError};
+use crate::path::{NameTest, NodeTest, Step, StepAxis};
 
 use crate::analysis::{AnalysisConfig, Language};
 
@@ -131,7 +132,7 @@ impl FullTextDef {
     /// [`MAX_DEF_BYTES`] when stored.
     pub fn check(&self) -> Result<()> {
         if self.units.is_empty() || self.units.iter().any(Vec::is_empty) {
-            return Err(IndexError::Definition(
+            return Err(TextError::Definition(
                 "a full-text index needs a unit path".into(),
             ));
         }
@@ -141,13 +142,13 @@ impl FullTextDef {
             .flatten()
             .any(|s| s.kind != NodeTest::Element)
         {
-            return Err(IndexError::Definition(
+            return Err(TextError::Definition(
                 "a full-text unit is an element: its path has no attribute step".into(),
             ));
         }
         let len = self.encode().len();
         if len > MAX_DEF_BYTES {
-            return Err(IndexError::Definition(format!(
+            return Err(TextError::Definition(format!(
                 "the full-text index definition takes {len} bytes, more than {MAX_DEF_BYTES}; \
                  list fewer elements"
             )));
@@ -257,8 +258,8 @@ impl FullTextDef {
     }
 }
 
-pub(crate) fn corrupt(w: impl Into<String>) -> IndexError {
-    IndexError::Corrupt(w.into())
+pub(crate) fn corrupt(w: impl Into<String>) -> TextError {
+    TextError::Corrupt(w.into())
 }
 
 /// A reference to no string.
@@ -361,7 +362,7 @@ mod tests {
         for i in 0..100 {
             big.skip.push(NameTest::local(&format!("element{i}")));
         }
-        assert!(matches!(big.check(), Err(IndexError::Definition(_))));
+        assert!(matches!(big.check(), Err(TextError::Definition(_))));
     }
 
     #[test]

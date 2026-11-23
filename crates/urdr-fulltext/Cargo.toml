@@ -15,6 +15,7 @@ workspace = true
 foldhash = "0.2.0"
 unicode-segmentation = "1.13.3"
 urdr-collation = { path = "../urdr-collation" }
+urdr-fulltext-core = { path = "../urdr-fulltext-core" }
 urdr-index = { path = "../urdr-index" }
 urdr-io = { path = "../urdr-io" }
 urdr-nodestore = { path = "../urdr-nodestore" }
