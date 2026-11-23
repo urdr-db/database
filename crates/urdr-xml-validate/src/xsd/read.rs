@@ -118,6 +118,20 @@ pub fn load_with_xpath(
     read(documents, resolver, Some(xpath))
 }
 
+/// The schema of no schema documents: only the components every schema
+/// has, the built-in types and the four `xsi:` attributes (XSD 1.1
+/// §3.2.7). It is what a document is validated against when no schema is
+/// in scope, for example by `validate lax` or `validate type xs:ID`.
+#[must_use]
+pub fn builtin_schema() -> Arc<Schema> {
+    static BUILTIN: std::sync::OnceLock<Arc<Schema>> = std::sync::OnceLock::new();
+    Arc::clone(BUILTIN.get_or_init(|| {
+        let mut reader = Reader::default();
+        reader.declare_xsi_attributes();
+        Arc::new(reader.build().unwrap_or_default())
+    }))
+}
+
 fn read(
     documents: &[NodeHandle],
     resolver: &dyn SchemaResolver,

@@ -311,7 +311,7 @@ pub fn type_named(schemas: &[Arc<xsd::Schema>], ns: &str, local: &str) -> Option
         })
         .or_else(|| {
             // A built-in type is in scope without any schema.
-            let empty = Arc::new(xsd::Schema::default());
+            let empty = xsd::builtin_schema();
             let ty = empty.type_named(ns, local)?;
             Some(SchemaTypeRef { schema: empty, ty })
         })
