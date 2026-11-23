@@ -264,6 +264,7 @@ export function App() {
                 project={own}
                 onSwitchProject={openProject}
                 onProjects={showProjects}
+                onBrowse={(database, path) => browse(database, path)}
                 open={open?.to === key ? open : undefined}
                 canWrite={(database, path) => perms.canWrite(database, path)}
                 onReveal={(ref) => {
@@ -308,6 +309,11 @@ export function App() {
                 setPage("query");
               }}
               goto={goto}
+              project={project}
+              onOpenFile={(file) => {
+                setOpen((o) => ({ file, context: null, n: (o?.n ?? 0) + 1, to: projectId ?? "" }));
+                setPage("query");
+              }}
             />
           </div>
         )}

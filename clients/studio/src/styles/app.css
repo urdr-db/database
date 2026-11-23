@@ -3159,3 +3159,17 @@ textarea.input.mono {
   gap: 1px;
   min-height: 40px;
 }
+
+/* A project file linked to a stored document (ST-D16). */
+.row .link-mark {
+  margin-left: auto;
+  flex: none;
+  display: flex;
+  color: var(--faint);
+}
+
+.bookmarks {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}

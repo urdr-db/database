@@ -33,8 +33,27 @@ export interface Project {
   color: string;
   /** Folders, as paths without a trailing slash, such as `queries/old`. */
   folders: string[];
+  /** Shortcuts to databases, collections and documents (ST-D17). */
+  bookmarks: Bookmark[];
   created: number;
   updated: number;
+}
+
+/** A shortcut from a project to a place in a database. Only its place is
+ * kept: the item is read live when opened (ST-D19). */
+export interface Bookmark {
+  kind: "database" | "collection" | "document";
+  database: string;
+  /** Empty for a database. */
+  path: string;
+}
+
+/** The stored document a project file is linked to (ST-D16), with the
+ * version Studio last read or saved, which a save is checked against. */
+export interface FileLink {
+  database: string;
+  path: string;
+  version?: string;
 }
 
 export interface ProjectFile {
@@ -42,6 +61,7 @@ export interface ProjectFile {
   path: string;
   text: string;
   updated: number;
+  link?: FileLink;
 }
 
 /** A project file as a workbench tab names it. */
@@ -196,6 +216,7 @@ function clean(p: Project): Project {
     icon: PROJECT_ICONS.includes(p.icon) ? p.icon : "book",
     color: PROJECT_COLOURS.some((c) => c.value === p.color) ? p.color : PROJECT_COLOURS[0]!.value,
     folders: Array.isArray(p.folders) ? p.folders : [],
+    bookmarks: Array.isArray(p.bookmarks) ? p.bookmarks : [],
   };
 }
 
@@ -231,7 +252,7 @@ export async function createProject(name: string, icon: ProjectIcon, color: stri
   persist();
   const now = Date.now();
   const id = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${now}-${Math.random().toString(36).slice(2)}`;
-  const project: Project = { id, name, icon, color, folders: [], created: now, updated: now };
+  const project: Project = { id, name, icon, color, folders: [], bookmarks: [], created: now, updated: now };
   await write((projects) => void projects.add(project));
   return project;
 }
@@ -288,8 +309,44 @@ export async function writeFile(ref: FileRef, text: string): Promise<void> {
   persist();
   await write(async (projects, files) => {
     await touch(projects, ref.project);
-    files.put({ project: ref.project, path: ref.path, text, updated: Date.now() } satisfies ProjectFile);
+    // A file keeps its link to a stored document.
+    const old = await done(files.get([ref.project, ref.path]) as IDBRequest<ProjectFile | undefined>);
+    files.put({ ...old, project: ref.project, path: ref.path, text, updated: Date.now() } satisfies ProjectFile);
   });
+}
+
+/** Links a file to a stored document, or unlinks it (undefined). With
+ * `text`, the file's text changes in the same step, such as to the stored
+ * document's when it is copied in. */
+export async function setLink(ref: FileRef, link: FileLink | undefined, text?: string): Promise<void> {
+  await write(async (projects, files) => {
+    const old = await done(files.get([ref.project, ref.path]) as IDBRequest<ProjectFile | undefined>);
+    if (!old && text === undefined) throw new Error(`${nameOf(ref.path)} is no longer in the project.`);
+    await touch(projects, ref.project);
+    const f: ProjectFile = { project: ref.project, path: ref.path, text: text ?? old!.text, updated: Date.now() };
+    if (link) f.link = link;
+    files.put(f);
+  });
+}
+
+/** Adds a bookmark, once. */
+export async function addBookmark(project: string, b: Bookmark): Promise<void> {
+  await write(async (projects) => {
+    await touch(projects, project, (p) => {
+      const list = Array.isArray(p.bookmarks) ? p.bookmarks : [];
+      return list.some((x) => sameBookmark(x, b)) ? p : { ...p, bookmarks: [...list, b] };
+    });
+  });
+}
+
+export async function removeBookmark(project: string, b: Bookmark): Promise<void> {
+  await write(async (projects) => {
+    await touch(projects, project, (p) => ({ ...p, bookmarks: (p.bookmarks ?? []).filter((x) => !sameBookmark(x, b)) }));
+  });
+}
+
+export function sameBookmark(a: Bookmark, b: Bookmark): boolean {
+  return a.kind === b.kind && a.database === b.database && a.path === b.path;
 }
 
 /** Creates a file; fails if a file or folder of that path exists. */
