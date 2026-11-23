@@ -27,6 +27,7 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 | ST-D20 | How far projects reach | Decided (decision `studio-projects`): Studio code only, no protocol, server, engine or storage change. Extending the server for Studio may be proposed, but always needs Martin's review |
 | ST-D21 | Whose projects they are on a shared browser | Decided (decision `studio-projects`): the browser profile's. Per server and user was turned down: it would only filter, not protect, and offline no user is known |
 | ST-D22 | When Studio opens projects without a login | Decided (decision `studio-projects`): only in a separate offline build; a Studio served by a server always asks for a login first. The others were offering it whenever no server answers, and always |
+| ST-D23 | What open tabs do when the user switches projects | Decided (23 Nov 2026, decision `studio-projects`): each project keeps its own tabs; plain queries live in a scratch space with no project open. The others were one shared set of tabs (files of two projects side by side) and closing the old project's tabs (the user loses their place) |
 | ST-D11 | Where Studio runs XSLT and checks stored documents | Decided (decision `studio-transform-check`): stylesheet tabs in the workbench; "Check against schema…" in Browse, one `Validate` per document, no new request |
 
 ## Packages
@@ -96,11 +97,11 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 - **Status:** done (`e2e/keys.spec.ts`).
 
 ### ST-13 Projects
-- **Location:** `clients/studio` only (ST-D20). **Depends on:** ST-08, ST-10. **Decisions:** ST-D15 to ST-D22.
-- **Do, part 1:** a project store in IndexedDB; a Projects panel in the workbench beside History, to create, rename and delete projects, folders and files; XQuery, XPath, XML and XSLT files that open in workbench tabs, are kept as the user types and run as their kind (XPath with the XPath language).
+- **Location:** `clients/studio` only (ST-D20). **Depends on:** ST-08, ST-10. **Decisions:** ST-D15 to ST-D23.
+- **Do, part 1:** a project store in IndexedDB; a Projects page on the rail listing projects with a curated icon and colour, to create, edit and delete them; Query showing one open project, with its own tabs (ST-D23), whose explorer creates, renames and deletes folders and files; XQuery, XPath, XML and XSLT files that open in workbench tabs, are kept as the user types and run as their kind (XPath with the XPath language).
 - **Do, part 2:** bookmarks to databases, collections and documents in a project; linking a file to a stored document, opening the stored text into it, and Save to database with the version last read, offered only where the user may write.
 - **Do, part 3:** export and import of a project as a zip; a project kept in a folder on disk through the File System Access API where the browser has it.
 - **Do, part 4:** a separate, installable offline build of Studio (ST-D22) that opens projects and the editors without a login; its start screen shows projects and the login together; Run, schema checks and database suggestions wait for a login.
-- **Done when:** end-to-end tests create a project with a folder and files of each kind, find them again after a reload, run an XPath file, and delete them (part 1); open a bookmark, and save a linked file to the database, seeing a conflict when the stored document changed (part 2); export a project and import it back (part 3); the offline build opens and edits a project with no server running (part 4).
+- **Done when:** end-to-end tests create a project with an icon and colour, a folder and files of each kind, switch to another project and back to find its tabs, find them again after a reload, run an XPath file, and delete them (part 1); open a bookmark, and save a linked file to the database, seeing a conflict when the stored document changed (part 2); export a project and import it back (part 3); the offline build opens and edits a project with no server running (part 4).
 - **Status:** part 1 done (`e2e/projects.spec.ts`).
 
