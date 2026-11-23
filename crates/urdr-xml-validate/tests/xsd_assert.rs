@@ -1,4 +1,4 @@
-//! SA-09: XSD assertions, run with the query engine's XPath.
+//! SA-09: XSD assertions and type alternatives, run with the query engine's XPath.
 #![allow(clippy::unwrap_used, clippy::panic)] // Tests may unwrap (CLAUDE.md).
 
 use std::sync::Arc;
@@ -120,4 +120,96 @@ fn assertion_xpath_is_checked_when_the_schema_loads() {
     // Without an XPath implementation, assertions are not supported.
     let e = xsd::load(&[doc(SCHEMA)]).unwrap_err();
     assert_eq!(e.kind, SchemaErrorKind::Unsupported);
+}
+
+const ALTERNATIVES: &str = r#"
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="doc">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="value" minOccurs="0" maxOccurs="unbounded"/>
+        <xs:element name="group" minOccurs="0" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:sequence><xs:element ref="value" maxOccurs="unbounded"/></xs:sequence>
+            <xs:attribute name="kind" type="xs:string" inheritable="true"/>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <xs:complexType name="tagged">
+    <xs:simpleContent>
+      <xs:extension base="xs:string">
+        <xs:attribute name="kind" type="xs:string"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+  <xs:element name="value" type="xs:anyType">
+    <xs:alternative test="@kind = 'int'" type="xs:integer"/>
+    <xs:alternative test="@kind = 'date'" type="xs:date"/>
+    <xs:alternative test="@kind = 'never' or exists(node())" type="xs:error"/>
+    <xs:alternative type="tagged"/>
+  </xs:element>
+</xs:schema>"#;
+
+#[test]
+fn type_alternatives_pick_the_type_from_attributes() {
+    let s = schema(ALTERNATIVES);
+    let doc = |body: &str| format!("<doc>{body}</doc>");
+    let group = |kind: &str, body: &str| doc(&format!(r#"<group kind="{kind}">{body}</group>"#));
+    // The default alternative; the test sees no children, so
+    // `exists(node())` is false.
+    assert!(broken(&s, &doc(r#"<value kind="x">text</value>"#)).is_empty());
+    // An inheritable attribute of an ancestor selects the type.
+    assert!(broken(&s, &group("int", "<value>42</value>")).is_empty());
+    assert!(broken(&s, &group("date", "<value>2026-11-23</value>")).is_empty());
+    assert_eq!(
+        broken(&s, &group("int", "<value>x</value>")),
+        ["cvc-datatype-valid.1"]
+    );
+    // Unless the element has the attribute itself.
+    assert!(broken(&s, &group("int", r#"<value kind="x">x</value>"#)).is_empty());
+    // xs:error makes the element invalid.
+    assert_eq!(
+        broken(&s, &group("never", "<value>1</value>")),
+        ["cvc-type.1"]
+    );
+    // The selected type gives the typed value.
+    let v = xsd::validate(&s, &self::doc(&group("int", "<value>7</value>"))).unwrap();
+    // document / doc / group / value
+    let value = (0..3).fold(v, |n, _| n.children().next().unwrap());
+    assert_eq!(
+        value.typed_value(),
+        Some(vec![urdr_xdm::AtomicValue::integer(7)])
+    );
+}
+
+#[test]
+fn type_alternatives_are_checked_when_the_schema_loads() {
+    let load = |text: &str| xsd::load_with_xpath(&[doc(text)], &NoDocuments, Arc::new(SchemaXPath));
+    // Each alternative's type must derive from the declared type.
+    let e = load(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+             <xs:element name="e" type="xs:integer">
+               <xs:alternative test="@a" type="xs:date"/>
+             </xs:element>
+           </xs:schema>"#,
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, SchemaErrorKind::Invalid("e-props-correct.7"));
+    // Like-named element particles must have equivalent type tables.
+    let e = load(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+             <xs:element name="r">
+               <xs:complexType>
+                 <xs:choice>
+                   <xs:element name="e"><xs:alternative test="@a" type="xs:string"/></xs:element>
+                   <xs:element name="e"><xs:alternative test="@b" type="xs:string"/></xs:element>
+                 </xs:choice>
+               </xs:complexType>
+             </xs:element>
+           </xs:schema>"#,
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, SchemaErrorKind::Invalid("cos-element-consistent"));
 }

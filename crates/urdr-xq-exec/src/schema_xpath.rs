@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use urdr_xdm::{Item, QName, Sequence};
+use urdr_xdm::{Item, NodeHandle, QName, Sequence};
 use urdr_xml_validate::xpath::{
     CompiledXPath, XPathCompiler, XPathError, XPathLanguage, XPathStaticContext,
 };
@@ -16,7 +16,9 @@ use urdr_xq_analyze::{ExpandedName, NoModules, StaticContext, analyze_query};
 use urdr_xq_plan::{Op, lower_with_base};
 use urdr_xq_syntax::{Language, Version};
 
-use crate::{DynamicContext, DynamicError, VarName, evaluate_to_sequence};
+use crate::{
+    AvailableDocuments, DynamicContext, DynamicError, Span, VarName, evaluate_to_sequence,
+};
 
 /// Compiles XPath for validators with the query engine. Pass it wherever a
 /// validator takes a `&dyn XPathCompiler`.
@@ -89,6 +91,7 @@ impl CompiledXPath for Compiled {
                     )
                 })
                 .collect(),
+            documents: Some(Arc::new(NoDocuments)),
             ..DynamicContext::default()
         };
         evaluate_to_sequence(&self.plan, &context).map_err(|e| error(&e))
@@ -101,6 +104,36 @@ impl CompiledXPath for Compiled {
     ) -> Result<bool, XPathError> {
         let value = self.evaluate(context_item, variables)?;
         urdr_xq_functions::builtins::ebv(&value).map_err(|e| XPathError::new(e.code(), e.message()))
+    }
+}
+
+/// What XPath in a schema may read (XSD 1.1, §3.13.4.1 and §3.12.4): no
+/// documents and no collections, and an empty default collection.
+#[derive(Debug)]
+struct NoDocuments;
+
+impl AvailableDocuments for NoDocuments {
+    fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
+        Err(DynamicError::w3c(
+            "FODC0002",
+            format!("XPath in a schema cannot read the document {uri}"),
+            Span::default(),
+        ))
+    }
+
+    fn collection(&self, uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
+        match uri {
+            None => Ok(Vec::new()),
+            Some(uri) => Err(DynamicError::w3c(
+                "FODC0002",
+                format!("XPath in a schema cannot read the collection {uri}"),
+                Span::default(),
+            )),
+        }
+    }
+
+    fn uri_collection(&self, uri: Option<&str>) -> Result<Vec<String>, DynamicError> {
+        self.collection(uri).map(|_| Vec::new())
     }
 }
 
