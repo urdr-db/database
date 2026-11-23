@@ -407,7 +407,11 @@ impl Processor for Urdr {
                 Err(e) => return (Verdict::NotSupported(format!("{doc}: {e}")), None),
             }
         }
-        match xsd::load_with(&roots, &files) {
+        match xsd::load_with_xpath(
+            &roots,
+            &files,
+            std::sync::Arc::new(urdr_xq_exec::SchemaXPath),
+        ) {
             Ok(schema) => (Verdict::Valid, Some(schema)),
             Err(e) => match e.kind {
                 SchemaErrorKind::Invalid(_) => (Verdict::Invalid, None),

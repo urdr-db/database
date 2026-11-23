@@ -14,6 +14,7 @@ use urdr_xdm::{AtomicType, AtomicValue, QName, SchemaType, SchemaTypeId, TypeAnn
 use urdr_xsd_types::restriction::Facets;
 
 use super::identity::Paths;
+use crate::xpath::CompiledXPath;
 
 /// An expanded name: namespace URI (empty for none) and local name.
 pub type Name = (Arc<str>, Arc<str>);
@@ -86,6 +87,19 @@ pub struct SimpleType {
     /// For an atomic type, the number its values link to (decision
     /// `user-type-values`).
     pub value_type: Option<SchemaTypeId>,
+    /// Its assertion facets (`xs:assertion`), its base's included: XPath
+    /// tests every value must pass, with the value bound to `$value`.
+    pub assertions: Vec<Assertion>,
+}
+
+/// An assertion: an `xs:assert` on a complex type or an `xs:assertion`
+/// facet on a simple type, compiled through the caller's
+/// [`XPathCompiler`](crate::xpath::XPathCompiler) (SA-09).
+#[derive(Debug, Clone)]
+pub struct Assertion {
+    /// The XPath expression, as written.
+    pub test: Arc<str>,
+    pub(crate) compiled: Arc<dyn CompiledXPath>,
 }
 
 /// The variety of a simple type.
@@ -128,6 +142,10 @@ pub struct ComplexType {
     /// Elements it allows besides those of its content model
     /// (`xs:openContent`, `xs:defaultOpenContent`).
     pub open_content: Option<OpenContent>,
+    /// Its assertions (`xs:assert`), its base's included: XPath tests an
+    /// element of the type must pass, run on the element's validated
+    /// subtree.
+    pub assertions: Vec<Assertion>,
 }
 
 /// Open content: a wildcard whose elements may appear among the children

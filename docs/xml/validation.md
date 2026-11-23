@@ -22,7 +22,8 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   an inline simple type, `form`, `use`), and the four built-in `xsi:`
   attributes;
 - named and anonymous simple types (SA-02): restrictions with every facet
-  but `xs:assertion`, lists and unions, `final` and `finalDefault`;
+  (`xs:assertion` through SA-09's trait, below), lists and unions, `final`
+  and `finalDefault`;
 - named and anonymous complex types with `xs:sequence`, `xs:choice` and
   `xs:all` (nested), `mixed` and `final`. A particle with
   `maxOccurs="0"` is no particle at all, as XSD 1.1 says;
@@ -144,9 +145,9 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   children the restriction allows, through either, its base must allow
   too. `mode="none"` with a wildcard is `src-ct.6`.
 
-Abstract complex types are read too. Everything else (`xs:assertion`,
-restrictions of `xs:NOTATION`, `targetNamespace` on local declarations,
-assertions, type alternatives and the rest) gives
+Abstract complex types are read too. Everything else (restrictions of
+`xs:NOTATION`, `targetNamespace` on local declarations, type alternatives
+and the rest) gives
 `SchemaErrorKind::Unsupported`,
 never a schema that silently leaves it out. A schema that breaks a rule the reader checks gives
 `SchemaErrorKind::Invalid` with the name of the constraint, as the
@@ -328,9 +329,39 @@ a lower layer), so `xpath::XPathCompiler` is the trait through which a
 validator compiles an expression (with the schema's namespaces, default
 element namespace and the variables it may use, such as `$value`) and
 `xpath::CompiledXPath` runs it on a context item, giving a sequence or its
-effective boolean value. The query engine implements it; a caller without
-an implementation passes none, and a schema that needs full XPath then
-fails with an error that says so.
+effective boolean value. The query engine implements it
+(`urdr_xq_exec::SchemaXPath`); a caller without an implementation passes
+none, and a schema that needs full XPath then fails with an error that
+says so.
+
+### Assertions
+
+`xsd::load_with_xpath` reads a schema as `load_with` does and compiles its
+assertions through the implementation it is given; `load` and `load_with`
+report a schema with assertions as unsupported. An assertion whose XPath
+has a static error makes the schema invalid (`as-props-correct`). The
+XPath sees the namespaces in scope where the assertion is written, and
+`xpathDefaultNamespace` (on the assertion, else on `xs:schema`) gives the
+default namespace of element names. One limit for now: an assertion that
+names one of the schema's own types (`instance of my:type`) is reported as
+unsupported, because the schema's types are not yet in the XPath static
+context.
+
+- An `xs:assertion` facet holds when its test is true with the value
+  bound to `$value` (a list type's whole list) and no context item. A
+  restriction keeps its base's assertion facets. A value that fails one
+  breaks `cvc-assertions-valid`.
+- An `xs:assert` on a complex type holds when its test is true with the
+  element as context item. A type keeps its base's assertions, by
+  extension and by restriction. Like an everyday inspector who is handed
+  one parcel and not the whole truck, the test sees a tree of its own: the
+  element, its attributes and descendants with their types, and nothing
+  outside them (no parent, no siblings, no document). The element itself
+  has the type `xs:anyType` there, since its own validation is not over;
+  comments and processing instructions are left out (bug 13935).
+  `$value` is the element's typed value when its type has simple content,
+  else empty. A failing test, or one that raises an error, breaks
+  `cvc-assertion`. Assertions run once the rest of the document is valid.
 
 ## RELAX NG (SA-11, first part)
 

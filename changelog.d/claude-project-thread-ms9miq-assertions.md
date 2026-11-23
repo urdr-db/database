@@ -1,0 +1,1 @@
+- `urdr-xml-validate`: read and check XSD 1.1 assertions (`xs:assert` and the `xs:assertion` facet) through `xsd::load_with_xpath` and the query engine's XPath (SA-09).

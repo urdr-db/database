@@ -61,7 +61,11 @@ fn names_use_the_schema_namespaces() {
         ..XPathStaticContext::default()
     };
     let test = SchemaXPath
-        .compile("exists(x) and exists(p:y)", XPathLanguage::XPath20, &ctx)
+        .compile(
+            "exists(x) and exists(p:y) and xs:QName('p:z') eq QName('urn:p', 'z')",
+            XPathLanguage::XPath20,
+            &ctx,
+        )
         .unwrap();
     let doc = item("<r xmlns='urn:d' xmlns:q='urn:p'><x/><q:y/></r>");
     let Item::Node(n) = &doc else { unreachable!() };

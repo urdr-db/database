@@ -13,7 +13,7 @@ use urdr_xml_validate::xpath::{
     CompiledXPath, XPathCompiler, XPathError, XPathLanguage, XPathStaticContext,
 };
 use urdr_xq_analyze::{ExpandedName, NoModules, StaticContext, analyze_query};
-use urdr_xq_plan::{Op, lower};
+use urdr_xq_plan::{Op, lower_with_base};
 use urdr_xq_syntax::{Language, Version};
 
 use crate::{DynamicContext, DynamicError, VarName, evaluate_to_sequence};
@@ -53,7 +53,10 @@ impl XPathCompiler for SchemaXPath {
             .collect();
         let module = analyze_query(expr, &sc, &NoModules)
             .map_err(|e| XPathError::new(e.code(), e.message()))?;
-        let plan = lower(&module).map_err(|e| error(&DynamicError::from(e)))?;
+        // Lowering resolves the prefixes only it sees, as in
+        // `xs:QName('p:n')`, with the same namespaces.
+        let plan = lower_with_base(&module, &ctx.namespaces, ctx.base_uri.as_deref())
+            .map_err(|e| error(&DynamicError::from(e)))?;
         Ok(Arc::new(Compiled {
             plan: Arc::new(plan),
         }))

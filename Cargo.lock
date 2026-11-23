@@ -3046,6 +3046,7 @@ version = "0.1.2"
 dependencies = [
  "urdr-xdm",
  "urdr-xml-parse",
+ "urdr-xq-exec",
  "urdr-xsd-regex",
  "urdr-xsd-types",
 ]

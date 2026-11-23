@@ -16,3 +16,8 @@ urdr-xdm = { path = "../urdr-xdm" }
 urdr-xsd-types = { path = "../urdr-xsd-types" }
 urdr-xsd-regex = { path = "../urdr-xsd-regex" }
 urdr-xml-parse = { path = "../urdr-xml-parse" }
+
+[dev-dependencies]
+# The W3C suite harness runs assertions with the query engine's XPath
+# (SA-09). Test-only: the library never depends on layer 5.
+urdr-xq-exec = { path = "../urdr-xq-exec" }
