@@ -402,6 +402,13 @@ pub struct Schema {
     pub(crate) identity_constraints: Vec<IdentityConstraint>,
     pub(crate) global_elements: HashMap<Name, ElementId>,
     pub(crate) global_attributes: HashMap<Name, AttributeId>,
+    /// The attributes of the XML namespace (`xml:lang`, `xml:space`,
+    /// `xml:base`, `xml:id`) that every schema knows for lax assessment and
+    /// wildcards without importing that namespace, when its documents do
+    /// not declare them (maintainer's choice, 23 Nov 2026). They are not
+    /// global declarations of the schema: `schema-attribute(xml:id)` and
+    /// a `ref` still need an import.
+    pub(crate) builtin_xml_attributes: HashMap<Name, AttributeId>,
     pub(crate) global_types: HashMap<Name, TypeRef>,
     /// The notation declarations (`xs:notation`), by name: their public
     /// and system identifiers. Values of `xs:NOTATION` types name them.
@@ -423,6 +430,16 @@ impl Schema {
     pub fn element(&self, namespace: &str, local: &str) -> Option<ElementId> {
         self.global_elements
             .get(&(Arc::from(namespace), Arc::from(local)))
+            .copied()
+    }
+
+    /// The attribute declaration lax assessment and wildcards use for an
+    /// attribute named `name`: the global declaration, or for the XML
+    /// namespace the built-in one.
+    pub(crate) fn lax_attribute_decl(&self, name: &Name) -> Option<AttributeId> {
+        self.global_attributes
+            .get(name)
+            .or_else(|| self.builtin_xml_attributes.get(name))
             .copied()
     }
 

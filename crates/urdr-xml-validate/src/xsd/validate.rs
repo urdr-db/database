@@ -579,9 +579,8 @@ impl Validator<'_> {
                     w.process != Process::Skip
                         && self
                             .schema
-                            .global_attributes
-                            .get(&name)
-                            .is_some_and(|d| self.schema.attribute_decl(*d).inheritable)
+                            .lax_attribute_decl(&name)
+                            .is_some_and(|d| self.schema.attribute_decl(d).inheritable)
                 }),
             };
             if inheritable {
@@ -1610,7 +1609,7 @@ impl Validator<'_> {
     /// is one.
     fn lax_attribute(&mut self, a: &NodeHandle) {
         let name = expanded(a);
-        if let Some(id) = self.schema.global_attributes.get(&name).copied() {
+        if let Some(id) = self.schema.lax_attribute_decl(&name) {
             let decl = self.schema.attribute_decl(id);
             self.attribute(a, decl.type_def, decl.value.as_ref());
         }
@@ -1643,7 +1642,7 @@ impl Validator<'_> {
             } else if let Some(w) = wildcard
                 && self.schema.wildcard_allows(w, &name, false)
             {
-                let decl = self.schema.global_attributes.get(&name).copied();
+                let decl = self.schema.lax_attribute_decl(&name);
                 match (w.process, decl) {
                     (Process::Skip, _) => {}
                     (_, Some(id)) => {
