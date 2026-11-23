@@ -134,8 +134,9 @@ fn number(arg: &Sequence) -> XdmResult<Sequence> {
             Err(_) => f64::NAN,
         },
         Ok(None) => f64::NAN,
-        Err(e) if e.code() == "XPTY0004" => return Err(e),
-        Err(_) => f64::NAN,
+        // Atomizing the argument can fail (a map or function item, or an
+        // element with element-only content); that error is raised.
+        Err(e) => return Err(e),
     };
     Ok(Sequence::one(AtomicValue::double(d)))
 }

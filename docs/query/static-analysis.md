@@ -110,7 +110,11 @@ In an older version:
   `xs:anySimpleType` or an unknown type is `XPST0051`), cast a string to
   `xs:QName` or `xs:NOTATION` only when it is a literal (otherwise
   `XPTY0004`, and `castable as` is false), and cannot convert an untyped
-  argument to `xs:QName` (`XPTY0004` rather than 3.0's `XPTY0117`).
+  argument to `xs:QName`, of a built-in or a user function
+  (`XPTY0004` rather than 3.0's `XPTY0117`).
+- In XQuery 1.0 an option name needs a prefix (`declare option opt "v"`
+  is `XPST0081`); 3.0 puts an unprefixed one in the
+  `http://www.w3.org/2012/xquery` namespace.
 - In XQuery 1.0 a prolog variable is in scope only after its declaration,
   in later declarations and the query body (`XPST0008` before it). A
   variable whose initializer depends on the variable itself, through
