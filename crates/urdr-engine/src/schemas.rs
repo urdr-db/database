@@ -34,8 +34,8 @@ pub(crate) struct Web {
     /// Held while the list of added sites changes, so two changes at
     /// once do not lose one.
     pub(crate) editing: std::sync::Mutex<()>,
-    /// Compiled XML Schemas, kept by content (decision cards of 23 Nov
-    /// 2026).
+    /// Compiled XML Schemas, kept by content (decision
+    /// `query-schema-import`).
     pub(crate) compiled: crate::schema_cache::SchemaCache,
 }
 

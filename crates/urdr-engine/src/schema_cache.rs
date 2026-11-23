@@ -1,5 +1,5 @@
-//! Compiled XML Schemas, kept by content (package SA-08, decision cards of
-//! 23 Nov 2026).
+//! Compiled XML Schemas, kept by content (package SA-08, decision
+//! `query-schema-import`).
 //!
 //! Compiling a schema is slow for large ones, and every compile lists its
 //! simple types in a process-wide table that never shrinks (decision

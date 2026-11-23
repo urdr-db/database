@@ -1,5 +1,5 @@
 //! `import schema` in queries the server runs (package SA-08, audit item
-//! 1 of 23 Nov 2026, decision cards of the same day).
+//! 1 of 23 Nov 2026, decision `query-schema-import`).
 //!
 //! A query names its schema with location hints:
 //!
