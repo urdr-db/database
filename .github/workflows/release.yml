@@ -54,6 +54,10 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # As in ci.yml: debug and test builds keep only file and line numbers.
+  # With full debugger info the workspace's test binaries no longer fit
+  # on the runner's disk, and the linker dies with a bus error.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   test:

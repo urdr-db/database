@@ -1,1 +1,0 @@
-- `urdr-xml-validate`: ISO Schematron (`schematron::load`, `load_embedded` for rules inside RELAX NG such as TEI's, `validate`): patterns, rules, phases, variables, abstract patterns and rules, includes, diagnostics, properties and SVRL reports, with XPath through the schema XPath trait; 45 of the 50 cases of the Schematron conformance suite pass, and TEI's own rules run (SA-12).

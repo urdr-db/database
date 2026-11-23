@@ -1,1 +1,0 @@
-- `urdr-xml-validate`: read RELAX NG schemas in compact syntax (`rng::load_compact`); all of James Clark's compact syntax tests pass, and TEI's `tei_all.rng` and `tei_all.rnc`, fetched at a pinned release, give the TEI fixture the same results (SA-11).

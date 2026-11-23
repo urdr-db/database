@@ -40,6 +40,10 @@ const STILL = 1;
 /** No water moves faster than this, and no ink is carried further (units). */
 const MAX_SPEED = 600;
 const MAX_REACH = 400;
+/** The longest single simulation step, in seconds. */
+const MAX_STEP = 0.05;
+/** The most simulated time one frame may cover, in seconds. */
+const MAX_FRAME = 0.25;
 
 const VERTEX = `#version 300 es
 in vec2 a;
@@ -364,11 +368,17 @@ export function Marble() {
       // While the water moves, every frame; the slow drift and the ink
       // easing back need only about 30 frames a second.
       if (!bath.moving && now - drawn < 32) return;
-      const dt = Math.min(0.05, (now - drawn) / 1000);
+      // The water follows the clock, not the frame rate: a slow frame is
+      // simulated in several short steps, each short enough for the
+      // viscosity step to stay stable, so the ink settles in the same time
+      // on a slow machine.
+      const elapsed = Math.min(MAX_FRAME, (now - drawn) / 1000);
       drawn = now;
-      time += dt * FLOW;
+      time += elapsed * FLOW;
       if (bath.busy) {
-        bath.step(dt);
+        for (let left = elapsed; left > 1e-6 && bath.busy; left -= MAX_STEP) {
+          bath.step(Math.min(MAX_STEP, left));
+        }
         upload();
         el.dataset.water = bath.moving ? "moving" : "still";
       }

@@ -12,6 +12,9 @@ import { xml } from "@codemirror/lang-xml";
 import { highlighter } from "./highlight";
 import { editorTheme } from "./QueryEditor";
 import { checkWellFormed, type Problem } from "./xmlcheck";
+import { completion } from "./complete";
+import { editingKeys } from "./keys";
+import { documentCompletions } from "./xmlComplete";
 
 export interface DocumentHandlers {
   onSave(): void;
@@ -74,11 +77,14 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
     bracketMatching(),
     lintGutter(),
     xml(),
+    // Overrides the XML support's own source, which knows no names.
+    completion([documentCompletions()]),
     syntaxHighlighting(highlighter),
     editorTheme,
     tooltips({ parent: document.body }),
     editable.of(EditorState.readOnly.of(false)),
     EditorView.contentAttributes.of({ "aria-label": "Document" }),
+    ...editingKeys(),
     keymap.of([
       { key: "Mod-s", preventDefault: true, run: () => (handlers.current.onSave(), true) },
       { key: "Shift-Alt-f", run: () => (handlers.current.onFormat(), true) },

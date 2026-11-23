@@ -1,2 +1,0 @@
-- `urdr-server`: write the server's own events to standard error as text or, with `--log-format json`, JSON lines, filtered by `--log-level` (PR-02, decision `diagnostic-log`).
-- `urdr-server`: count connections, requests, logins and HTTP API requests with their durations, and serve them with database sizes to Prometheus on an opt-in `--metrics-listen` address (PR-03, decision `server-metrics`).

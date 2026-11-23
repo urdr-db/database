@@ -1,1 +1,0 @@
-- `urdr-engine`: queries can call `fn:transform`; stored stylesheets, their imports and the documents they name are read from the databases when the call runs, with the caller's permissions and the query's limits (X-03, decision `fn-transform`). `urdr-xslt` gains `call_transform` for hosts, and `urdr-xq-exec` a `Transformer` hook.

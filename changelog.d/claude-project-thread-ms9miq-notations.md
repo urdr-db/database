@@ -1,1 +1,0 @@
-- `urdr-xml-validate`: read notation declarations (`xs:notation`) and check `xs:NOTATION` values and uses (SA-01).

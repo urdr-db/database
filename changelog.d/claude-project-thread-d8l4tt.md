@@ -1,1 +1,0 @@
-- `docs`: plan the XQuery Update and multi-step transactions track (U-00 to U-06).
