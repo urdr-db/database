@@ -1,0 +1,1 @@
+- `urdr-xq-plan`, `urdr-xq-exec`: queries can cast to the simple types of imported schemas, call their constructor functions, and test values and nodes against schema types with `instance of`, `element(N, T)`, `schema-element()` and `schema-attribute()` (SA-06, first part).

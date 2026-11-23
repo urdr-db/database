@@ -19,6 +19,7 @@ fn run(compatible: bool, q: &str) -> String {
     };
     let options = LowerOptions {
         libraries: &program.libraries,
+        schemas: &program.schemas,
         ..LowerOptions::default()
     };
     let plan = lower_with(&program.main, &options).unwrap();

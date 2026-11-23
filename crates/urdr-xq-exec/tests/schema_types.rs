@@ -1,0 +1,172 @@
+//! SA-06: queries that name the types and declarations of the in-scope
+//! schema definitions: casts, constructor functions, sequence types,
+//! `element(N, T)` and `schema-element(N)`.
+#![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+use std::sync::Arc;
+
+use urdr_xdm::Item;
+use urdr_xml_parse::{ParseOptions, parse_tree};
+use urdr_xml_validate::xsd::{self, Schema};
+use urdr_xq_analyze::{NoModules, StaticContext, analyze_program};
+use urdr_xq_exec::{DynamicContext, evaluate_to_sequence};
+use urdr_xq_plan::{LowerOptions, lower_with};
+use urdr_xq_syntax::{Language, Version};
+
+const SCHEMA: &str = r#"
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    targetNamespace="urn:t" xmlns:t="urn:t" elementFormDefault="qualified">
+  <xs:simpleType name="small">
+    <xs:restriction base="xs:integer"><xs:maxInclusive value="9"/></xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="tiny">
+    <xs:restriction base="t:small"><xs:maxInclusive value="3"/></xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="smalls"><xs:list itemType="t:small"/></xs:simpleType>
+  <xs:simpleType name="either"><xs:union memberTypes="xs:date t:small"/></xs:simpleType>
+  <xs:simpleType name="code">
+    <xs:restriction base="xs:string"><xs:pattern value="[A-Z]{2}"/></xs:restriction>
+  </xs:simpleType>
+  <xs:complexType name="pair">
+    <xs:sequence><xs:element name="a" type="t:small"/></xs:sequence>
+  </xs:complexType>
+  <xs:element name="head" type="t:pair"/>
+  <xs:element name="member" type="t:pair" substitutionGroup="t:head"/>
+  <xs:element name="other" type="t:pair"/>
+  <xs:element name="list">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="t:head" maxOccurs="unbounded"/>
+        <xs:element ref="t:other"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+
+const DOC: &str = r#"<list xmlns="urn:t"><head><a>1</a></head><member><a>2</a></member><other><a>3</a></other></list>"#;
+
+fn schema() -> Arc<Schema> {
+    let doc = parse_tree(SCHEMA.as_bytes(), ParseOptions::default())
+        .unwrap()
+        .root_handle();
+    Arc::new(xsd::load(&[doc]).unwrap())
+}
+
+/// Runs `q` with the test schema in scope and the validated test
+/// document as context item, giving its result as text or its error code.
+fn run(q: &str) -> String {
+    let schema = schema();
+    let mut ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    ctx.schema = Some(Arc::clone(&schema));
+    ctx.namespaces.push(("t".into(), "urn:t".into()));
+    let program = match analyze_program(q, &ctx, &NoModules) {
+        Ok(p) => p,
+        Err(e) => return e.code().to_owned(),
+    };
+    let namespaces = [("t".to_owned(), "urn:t".to_owned())];
+    let plan = match lower_with(
+        &program.main,
+        &LowerOptions {
+            namespaces: &namespaces,
+            schemas: &program.schemas,
+            ..LowerOptions::default()
+        },
+    ) {
+        Ok(p) => p,
+        Err(e) => return e.to_string(),
+    };
+    let doc = parse_tree(DOC.as_bytes(), ParseOptions::default())
+        .unwrap()
+        .root_handle();
+    let doc = xsd::validate(&schema, &doc).unwrap();
+    let dc = DynamicContext {
+        context_item: Some(Item::Node(doc)),
+        ..DynamicContext::default()
+    };
+    match evaluate_to_sequence(&plan, &dc) {
+        Ok(seq) => seq
+            .iter()
+            .map(|i| match i {
+                Item::Atomic(a) => urdr_xsd_types::to_string(a),
+                _ => "?".into(),
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        Err(e) => e.prefixed_code().trim_start_matches("err:").to_owned(),
+    }
+}
+
+#[test]
+fn casts_check_facets() {
+    assert_eq!(run("'7' cast as t:small"), "7");
+    assert_eq!(run("'12' cast as t:small"), "FORG0001");
+    assert_eq!(run("7 cast as t:small"), "7");
+    assert_eq!(run("7.0 cast as t:small"), "7");
+    assert_eq!(run("true() cast as t:small"), "1");
+    assert_eq!(run("current-date() cast as t:small"), "XPTY0004");
+    assert_eq!(run("'12' castable as t:small"), "false");
+    assert_eq!(run("() cast as t:small?"), "");
+    assert_eq!(run("'AB' cast as t:code"), "AB");
+    assert_eq!(run("'ab' castable as t:code"), "false");
+}
+
+#[test]
+fn cast_values_carry_their_type() {
+    assert_eq!(run("('3' cast as t:small) instance of t:small"), "true");
+    assert_eq!(run("('3' cast as t:tiny) instance of t:small"), "true");
+    assert_eq!(run("('3' cast as t:small) instance of t:tiny"), "false");
+    assert_eq!(run("('3' cast as t:small) instance of xs:integer"), "true");
+    assert_eq!(run("3 instance of t:small"), "false");
+}
+
+#[test]
+fn constructor_functions_and_references() {
+    assert_eq!(run("t:small('4') + 1"), "5");
+    assert_eq!(run("t:small(())"), "");
+    assert_eq!(run("t:small#1('5')"), "5");
+    assert_eq!(run("('1', '2') ! t:tiny(.)"), "1 2");
+    assert_eq!(run("t:tiny('5')"), "FORG0001");
+}
+
+#[test]
+fn lists_and_unions() {
+    assert_eq!(run("count('1 2 3' cast as t:smalls)"), "3");
+    assert_eq!(run("'1 12' castable as t:smalls"), "false");
+    assert_eq!(run("'2024-01-02' cast as t:either"), "2024-01-02");
+    assert_eq!(
+        run("('2024-01-02' cast as t:either) instance of xs:date"),
+        "true"
+    );
+    assert_eq!(run("('7' cast as t:either) instance of t:either"), "true");
+    assert_eq!(run("xs:date('2024-01-02') instance of t:either"), "true");
+    assert_eq!(run("'x' castable as t:either"), "false");
+}
+
+#[test]
+fn element_type_and_schema_element_tests() {
+    assert_eq!(run("count(//element(*, t:pair))"), "3");
+    assert_eq!(run("count(//schema-element(t:head))"), "2");
+    assert_eq!(run("count(//schema-element(t:other))"), "1");
+    assert_eq!(run("count(//element(*, t:small))"), "3");
+    assert_eq!(
+        run("/t:list/t:head instance of schema-element(t:head)"),
+        "true"
+    );
+    assert_eq!(
+        run("/t:list/t:other instance of schema-element(t:head)"),
+        "false"
+    );
+    assert_eq!(
+        run(". instance of document-node(schema-element(t:list))"),
+        "true"
+    );
+}
+
+#[test]
+fn untyped_nodes_do_not_match_schema_types() {
+    assert_eq!(
+        run("<t:head><t:a>1</t:a></t:head> instance of schema-element(t:head)"),
+        "false"
+    );
+    assert_eq!(run("<a/> instance of element(*, t:pair)"), "false");
+}

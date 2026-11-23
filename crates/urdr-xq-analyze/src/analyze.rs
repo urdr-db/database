@@ -43,6 +43,9 @@ pub struct Program {
     pub main: Module,
     /// Each library module file once, in the order they were loaded.
     pub libraries: Vec<Module>,
+    /// The in-scope schema definitions (SA-05): the host's, then each
+    /// schema a module imports, once each.
+    pub schemas: Vec<Arc<xsd::Schema>>,
 }
 
 /// Parses and analyzes a query and keeps the library modules it imports,
@@ -64,8 +67,12 @@ pub fn analyze_program(
             update: ctx.update,
         },
     )?;
-    let libraries = analyze_with_libraries(&mut main, ctx, resolver)?;
-    Ok(Program { main, libraries })
+    let (libraries, schemas) = analyze_all(&mut main, ctx, resolver)?;
+    Ok(Program {
+        main,
+        libraries,
+        schemas,
+    })
 }
 
 /// Analyzes a parsed main module in `ctx`, resolving names in place.
@@ -95,6 +102,15 @@ pub fn analyze_with_libraries(
     ctx: &StaticContext,
     resolver: &dyn ModuleResolver,
 ) -> Result<Vec<Module>, StaticError> {
+    analyze_all(module, ctx, resolver).map(|(libraries, _)| libraries)
+}
+
+/// [`analyze_with_libraries`], also giving the in-scope schemas.
+fn analyze_all(
+    module: &mut Module,
+    ctx: &StaticContext,
+    resolver: &dyn ModuleResolver,
+) -> Result<(Vec<Module>, Vec<Arc<xsd::Schema>>), StaticError> {
     let mut global = Global {
         ctx,
         resolver,
@@ -102,6 +118,7 @@ pub fn analyze_with_libraries(
         files: 0,
         libraries: Vec::new(),
         declarations: Vec::new(),
+        schemas: ctx.schema.iter().cloned().collect(),
     };
     ModuleAnalyzer::new(&mut global, None, 0).run(module)?;
     if ctx.language == Language::XQuery && ctx.version < Version::V3_0 {
@@ -118,7 +135,7 @@ pub fn analyze_with_libraries(
         }
         crate::update::check_module(module, &updating)?;
     }
-    Ok(global.libraries)
+    Ok((global.libraries, global.schemas))
 }
 
 /// What a library module makes visible to modules that import it.
@@ -145,6 +162,8 @@ struct Global<'c> {
     /// XQuery 1.0 only: each variable and function declaration with the
     /// file it is in, what it refers to and where it is.
     declarations: Vec<DeclRefs>,
+    /// The in-scope schema definitions of all modules together.
+    schemas: Vec<Arc<xsd::Schema>>,
 }
 
 /// A declaration, the file it is in, the declarations it refers to and its
@@ -673,7 +692,12 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                         );
                     }
                     match self.g.resolver.schema(&uri, locations) {
-                        Ok(Some(schema)) => self.schemas.push(schema),
+                        Ok(Some(schema)) => {
+                            if !self.g.schemas.iter().any(|s| Arc::ptr_eq(s, &schema)) {
+                                self.g.schemas.push(Arc::clone(&schema));
+                            }
+                            self.schemas.push(schema);
+                        }
                         Ok(None) => {
                             return err(
                                 "XQST0059",

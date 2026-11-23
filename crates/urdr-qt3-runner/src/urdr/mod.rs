@@ -30,8 +30,8 @@ use urdr_xml_parse::tree::{Tree, parse_tree};
 use urdr_xml_serialize::Params;
 use urdr_xml_validate::xsd;
 use urdr_xq_analyze::{
-    ExpandedName, ModuleResolver, OutputDeclarations, StaticContext, analyze_program,
-    output_declarations,
+    ExpandedName, ModuleResolver, OutputDeclarations, SchemaImportError, StaticContext,
+    analyze_program, output_declarations,
 };
 use urdr_xq_exec::{
     DynamicContext, DynamicError, Interrupt, ModuleSource, VarName, evaluate_to_sequence,
@@ -225,8 +225,13 @@ impl QueryValue for UrdrValue {
 }
 
 /// Library modules of a test case, by namespace.
-#[derive(Debug, Clone)]
-pub(crate) struct Modules(pub(crate) Vec<(String, PathBuf)>);
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Modules(
+    pub(crate) Vec<(String, PathBuf)>,
+    /// The environment's schema and the target namespaces of its schema
+    /// documents, which `import schema` finds.
+    pub(crate) Option<(Vec<String>, Arc<xsd::Schema>)>,
+);
 
 impl Modules {
     fn sources(&self, namespace: &str) -> Vec<String> {
@@ -241,6 +246,20 @@ impl Modules {
 impl ModuleResolver for Modules {
     fn resolve(&self, namespace: &str, _locations: &[String]) -> Vec<String> {
         self.sources(namespace)
+    }
+
+    /// The environment's schema, when one of its documents has the
+    /// namespace as its target namespace; location hints are not followed.
+    fn schema(
+        &self,
+        namespace: &str,
+        _locations: &[String],
+    ) -> Result<Option<Arc<xsd::Schema>>, SchemaImportError> {
+        Ok(self
+            .1
+            .as_ref()
+            .filter(|(uris, _)| uris.iter().any(|u| u == namespace))
+            .map(|(_, s)| Arc::clone(s)))
     }
 }
 
@@ -433,6 +452,7 @@ impl UrdrProcessor {
                     base_uri,
                     default_collation: static_context.default_collation.as_deref(),
                     libraries: &program.libraries,
+                    schemas: &program.schemas,
                     collations: &host_collations(&static_context.collations),
                 },
             )
@@ -454,7 +474,7 @@ impl UrdrProcessor {
         for (name, _) in variables {
             sc.variables.push(ExpandedName::new("", *name));
         }
-        let (plan, _) = Self::compile(expr, &sc, &Modules(Vec::new()))?;
+        let (plan, _) = Self::compile(expr, &sc, &Modules::default())?;
         let mut dc = DynamicContext {
             context_item,
             interrupt: Interrupt::with_memory_limit(
@@ -488,7 +508,7 @@ impl UrdrProcessor {
         let mut sc = StaticContext::new(Language::XPath, Version::V3_1);
         sc.namespaces.extend(self.namespaces.iter().cloned());
         sc.base_uri = base_uri.map(str::to_owned);
-        let (plan, _) = Self::compile(expr, &sc, &Modules(Vec::new()))?;
+        let (plan, _) = Self::compile(expr, &sc, &Modules::default())?;
         let dc = DynamicContext {
             interrupt: Interrupt::with_memory_limit(
                 Some(Instant::now() + TIME_LIMIT),
@@ -591,6 +611,11 @@ impl UrdrProcessor {
                 .iter()
                 .map(|m| (m.uri.clone(), m.file.clone()))
                 .collect(),
+            env.filter(|e| !e.schemas.is_empty()).and_then(|e| {
+                let schema = sc.schema.clone()?;
+                let uris = e.schemas.iter().map(|s| s.uri.clone().unwrap_or_default());
+                Some((uris.collect(), schema))
+            }),
         );
         let (plan, outputs) = Self::compile(&request.query, &sc, &modules)?;
         // A test that needs the static typing feature runs with it.
@@ -654,6 +679,9 @@ impl UrdrProcessor {
         } else {
             Some(self.schema(&env.schemas, &available.root)?)
         };
+        // The environment's schema is in scope; `import schema` finds it
+        // too.
+        sc.schema = schema.as_ref().map(|(_, s)| Arc::clone(s));
         match env.static_base_uri.as_deref() {
             Some("#UNDEFINED") => sc.base_uri = None,
             Some(u) => sc.base_uri = Some(u.to_owned()),

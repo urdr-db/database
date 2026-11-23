@@ -145,6 +145,7 @@ Slice status: the four parts have landed. Over the whole QT3 suite (visible and 
 - **Crates:** `urdr-xq-exec`, `urdr-xq-functions`. **Depends on:** SA-03, SA-04, SA-05.
 - **Do:** the `validate` expression (strict, lax, `type`), with its dynamic errors (`XQDY0027`, `XQDY0061`, `XQDY0084`, `XQTY0030`); typed atomization (list types give several values, element-only content raises `FOTY0012`); sequence-type matching on annotations; `fn:data`, `fn:nilled`, `fn:id`, `fn:idref`, `fn:element-with-id`; comparisons, arithmetic, `order by` and `group by` on typed values; constructed elements under construction mode `preserve` and `strip`. The features `schemaImport`, `schemaValidation` and `typedData` are reported in the protocol handshake.
 - **Done when:** with SA-07, 85% or more of the 1,146 QT3 tests this track brings in pass on the visible set, and the holdout rate is within 3 points of it; no other QT3 result changes.
+- **Status:** first part: plans name schema types through `urdr_xq_plan::SchemaTypeRef` (from `LowerOptions::schemas`): casts and constructor functions to schema simple types, atomic and union schema types in sequence types, `element(N, T)` and `attribute(N, T)` with schema types, `schema-element()` and `schema-attribute()`. The QT3 runner puts an environment's schema in scope and lets `import schema` find it. Next: the `validate` expression, typed atomization and construction modes, then the features.
 
 ### SA-07 Schema environments in the QT3 runner
 - **Crate:** `urdr-qt3-runner`. **Depends on:** SA-03, SA-04.

@@ -195,7 +195,8 @@ impl SType {
                 ItemTest::Atomic(_) | ItemTest::Numeric | ItemTest::Error => {
                     push(&mut t, i.clone())
                 }
-                ItemTest::Node(NodeTest::Typed { .. })
+                ItemTest::Node(NodeTest::Typed { .. } | NodeTest::Schema { .. })
+                | ItemTest::Schema(_)
                 | ItemTest::AnyArray
                 | ItemTest::Array(_) => {
                     t.unknown = true;
@@ -511,6 +512,16 @@ impl Checker {
                     }
                     let max = if *list { 2 } else { 1 };
                     SType::atomic(*target).with_count(u8::from(!*optional && !*list), max)
+                }
+            }
+            OpKind::CastSchema {
+                input, castable, ..
+            } => {
+                self.atomized(input, focus)?;
+                if *castable {
+                    SType::boolean()
+                } else {
+                    SType::unknown()
                 }
             }
             OpKind::CastNumeric {
@@ -1306,6 +1317,7 @@ fn show(item: &ItemTest) -> String {
         ItemTest::AnyArray | ItemTest::Array(_) => "array(*)".into(),
         ItemTest::AnyFunction | ItemTest::Function { .. } => "function(*)".into(),
         ItemTest::Error => "xs:error".into(),
+        ItemTest::Schema(t) => t.to_string(),
     }
 }
 

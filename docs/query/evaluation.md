@@ -782,9 +782,45 @@ validation every element is `xs:untyped` and every attribute
 `xs:untypedAtomic`, so a test for a narrower type matches only nodes from
 a validated document. `document-node(element(a))` matches a document whose
 only element child matches the inner test; comments and processing
-instructions may sit beside it, text may not. Only the built-in XSD types
-can be named so far: a type from an imported schema is reported as not
-implemented (`urdr:NIMP0001`) until schema imports exist.
+instructions may sit beside it, text may not. The type may be a built-in
+XSD type or one of the in-scope schema definitions (below).
+
+### Schema types (SA-06, first part)
+
+The types and declarations of the in-scope schema definitions (the
+host's `StaticContext::schema` and what `import schema` brings in) reach
+the plan through `LowerOptions::schemas`, as references into the
+`urdr_xml_validate::xsd::Schema` that defines them. Think of a library
+catalogue card that points at the book on its shelf rather than copying it.
+
+- **Casts and constructor functions.** `e cast as t:small`,
+  `castable as` and `t:small(e)` (also `t:small#1`) check the value
+  against the type with the schema's own rules: a string or untyped
+  value is validated as the type's lexical form (whitespace, patterns,
+  facets), any other value is first cast to the type's built-in base and
+  its canonical form validated. A value that breaks a facet is
+  `FORG0001`, a cast with no rule from the value's type is `XPTY0004`. A
+  list type gives one value per item; a union tries its members in order
+  and the value keeps the member type that accepted it. Values carry
+  their schema type, so `('3' cast as t:small) instance of t:small` holds
+  while `3 instance of t:small` does not.
+- **Sequence types.** An atomic schema type, or a union of atomic types,
+  matches a value whose type is it or derives from it (for a union, from
+  one of its members). `element(N, T)` and `attribute(N, T)` match by the
+  node's type annotation. `schema-element(N)` matches an element named
+  `N` or a member of `N`'s substitution group whose type is that
+  declaration's type or derives from it, nilled only when the
+  declaration is nillable; `schema-attribute(N)` likewise for an
+  attribute. Types are compared by identity, and named types also by name
+  along the base types, so a node validated against another copy of the
+  same schema still matches.
+- **`import schema`** binds its prefix, and `default element namespace`
+  sets the default element namespace, as the analyzer resolved them.
+
+Only validated nodes carry schema types: a constructed or unvalidated
+element is `xs:untyped` and matches none of these tests. The `validate`
+expression, typed atomization of schema types and construction mode
+`preserve` come next.
 
 `xs:numeric` (XPath 3.1, section 2.5.6) is the union of `xs:double`,
 `xs:float` and `xs:decimal`, with the types derived from them. It can be

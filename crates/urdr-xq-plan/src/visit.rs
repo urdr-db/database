@@ -150,6 +150,7 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
         | OpKind::InstanceOf { input: e, .. }
         | OpKind::TreatAs { input: e, .. }
         | OpKind::Cast { input: e, .. }
+        | OpKind::CastSchema { input: e, .. }
         | OpKind::CastNumeric { input: e, .. }
         | OpKind::CastError { input: e, .. } => vec![e],
         OpKind::Switch {
@@ -455,6 +456,19 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
             optional,
             castable,
             list,
+            namespaces,
+        },
+        OpKind::CastSchema {
+            input,
+            target,
+            optional,
+            castable,
+            namespaces,
+        } => OpKind::CastSchema {
+            input: r!(input),
+            target,
+            optional,
+            castable,
             namespaces,
         },
         OpKind::CastNumeric {

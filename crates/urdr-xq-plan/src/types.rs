@@ -223,6 +223,14 @@ pub fn is_item_subtype(a: &ItemTest, b: &ItemTest) -> bool {
         (T::Atomic(x), T::Numeric) => is_numeric_type(*x),
         (T::Numeric, T::Numeric) => true,
         (T::Numeric, T::Atomic(y)) => *y == AtomicType::AnyAtomicType,
+        // A schema-defined type: by its derivation, and through the
+        // nearest built-in type of an atomic type.
+        (T::Schema(x), T::Schema(y)) => y.admits_atomic(&x.annotation()),
+        (T::Schema(x), T::Atomic(y)) => x.builtin().is_subtype_of(*y),
+        (T::Schema(x), T::Numeric) => {
+            x.builtin() != AtomicType::AnyAtomicType && is_numeric_type(x.builtin())
+        }
+        (T::Atomic(x), T::Schema(y)) => y.admits_atomic(&urdr_xdm::TypeAnnotation::Atomic(*x)),
         (T::Node(x), T::Node(y)) => is_node_subtype(x, y),
         (
             T::AnyFunction
@@ -304,6 +312,7 @@ pub(crate) fn kind_of(t: &NodeTest) -> Option<NodeKind> {
         NodeTest::Pi(_) => Some(NodeKind::ProcessingInstruction),
         NodeTest::Document(_) => Some(NodeKind::Document),
         NodeTest::Typed { test, .. } => kind_of(test),
+        NodeTest::Schema { kind, .. } => Some(*kind),
     }
 }
 

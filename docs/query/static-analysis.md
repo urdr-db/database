@@ -201,8 +201,10 @@ checked.
   types as cast targets, any type in `element(N, T)` and
   `attribute(N, T)`, and simple types as constructor functions;
   `schema-element(N)` and `schema-attribute(N)` need a global
-  declaration of `N`. Planning and evaluating them come with SA-06: until
-  then such a query fails with `urdr:NIMP0001`.
+  declaration of `N`. `urdr_xq_analyze::Program::schemas` gives them to
+  the planner, which evaluates them (SA-06, see `evaluation.md`); the
+  `validate` expression is still reported as not implemented
+  (`urdr:NIMP0001`).
 - **Static typing** is optional (below); by default type errors are
   raised at run time.
 - **`fn:error`.** Static error codes a query raises itself at run time are

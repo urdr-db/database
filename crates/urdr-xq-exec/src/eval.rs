@@ -1046,6 +1046,24 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             Ok(items) => from_vec(items),
             Err(e) => fail(e),
         },
+        OpKind::CastSchema {
+            input,
+            target,
+            optional,
+            castable,
+            namespaces,
+        } => match cast_schema(
+            input,
+            target,
+            *optional,
+            *castable,
+            &Prefixes(namespaces),
+            &cx,
+            span,
+        ) {
+            Ok(items) => from_vec(items),
+            Err(e) => fail(e),
+        },
         OpKind::CastNumeric {
             input,
             optional,
@@ -1159,6 +1177,7 @@ pub(crate) fn matches_item(item: &Item, test: &ItemTest) -> bool {
         (ItemTest::Any, _) => true,
         (ItemTest::Atomic(t), Item::Atomic(a)) => a.type_annotation().is_subtype_of(*t),
         (ItemTest::Numeric, Item::Atomic(a)) => a.is_numeric(),
+        (ItemTest::Schema(t), Item::Atomic(a)) => t.matches_value(a),
         (ItemTest::Node(t), Item::Node(n)) => matches(n, t),
         (ItemTest::AnyMap, Item::Map(_)) | (ItemTest::AnyArray, Item::Array(_)) => true,
         // Maps and arrays are functions too.
@@ -1269,6 +1288,21 @@ fn matches(node: &NodeHandle, test: &NodeTest) -> bool {
             matches(node, test)
                 && (*nillable || node.nilled() != Some(true))
                 && has_type(node, namespace, local)
+        }
+        NodeTest::Schema { kind, decls } => {
+            node.kind() == *kind && {
+                let name = node.name();
+                let (ns, local) = name
+                    .as_ref()
+                    .map(|n| (n.namespace().unwrap_or(""), n.local_name()))
+                    .unwrap_or_default();
+                decls.iter().any(|d| {
+                    &*d.namespace == ns
+                        && &*d.local == local
+                        && (d.nillable || node.nilled() != Some(true))
+                        && node.type_annotation().is_some_and(|a| d.ty.admits(&a))
+                })
+            }
         }
     }
 }
@@ -2249,6 +2283,45 @@ pub(crate) fn split_list(value: &AtomicValue, item: AtomicType, span: Span) -> R
 /// order, and a value that already is one of them stays as it is.
 /// `cast as xs:error` and `castable as xs:error`: only the empty
 /// sequence, where `?` allows it, gets through.
+/// `input cast as T` (or `castable as`) for a simple type `T` of the
+/// in-scope schema definitions.
+fn cast_schema(
+    input: &Op,
+    target: &urdr_xq_plan::SchemaTypeRef,
+    optional: bool,
+    castable: bool,
+    prefixes: &Prefixes<'_>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Vec<Item>> {
+    let atoms = match castable_operand(eval(input, cx.clone()), input.span) {
+        Ok(Some(a)) => a,
+        Ok(None) if castable => return Ok(vec![Item::Atomic(AtomicValue::boolean(false))]),
+        Ok(None) => atomize_first(eval(input, cx.clone()), 2, input.span)?,
+        Err(e) => return Err(e),
+    };
+    let result = (|| {
+        let value = match atoms.as_slice() {
+            [] if optional => return Ok(Vec::new()),
+            [v] => v,
+            _ => {
+                return Err(type_error(
+                    "the operand of 'cast as' is not a single atomic value",
+                    input.span,
+                ));
+            }
+        };
+        target
+            .cast(value, prefixes)
+            .map(|values| values.into_iter().map(Item::Atomic).collect())
+            .map_err(|(code, message)| DynamicError::w3c(code, message, span))
+    })();
+    if castable {
+        return Ok(vec![Item::Atomic(AtomicValue::boolean(result.is_ok()))]);
+    }
+    result
+}
+
 fn cast_error(input: &Op, optional: bool, castable: bool, cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     let atoms = match castable_operand(eval(input, cx.clone()), input.span) {
         Ok(Some(a)) => a,

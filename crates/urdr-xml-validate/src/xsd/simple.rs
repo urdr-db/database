@@ -176,3 +176,50 @@ pub(super) fn builtin(schema: &Schema, t: TypeRef) -> Option<AtomicType> {
         TypeRef::AnyType | TypeRef::AnySimpleType => None,
     }
 }
+
+impl Schema {
+    /// The typed value of `text` as a value of the simple type `t`: one
+    /// value for an atomic type or a union, one per item for a list. A
+    /// query's `cast as` and constructor functions use it for
+    /// schema-defined types. `prefixes` resolves prefixes in `xs:QName`
+    /// and `xs:NOTATION` values.
+    ///
+    /// # Errors
+    /// Why `text` is not a value of `t`.
+    pub fn simple_value(
+        &self,
+        t: TypeRef,
+        text: &str,
+        prefixes: &dyn PrefixResolver,
+    ) -> Result<Vec<AtomicValue>, String> {
+        value(self, t, text, prefixes).map_err(|(rule, message)| format!("{message} ({rule})"))
+    }
+
+    /// The atomic types a value of the simple type `t` can have: `t`
+    /// itself for an atomic type, the members of a union (and of unions
+    /// among them), and nothing for a list or complex type.
+    pub fn atomic_members(&self, t: TypeRef) -> Vec<TypeRef> {
+        let mut out = Vec::new();
+        self.collect_members(t, &mut out);
+        out
+    }
+
+    fn collect_members(&self, t: TypeRef, out: &mut Vec<TypeRef>) {
+        match t {
+            TypeRef::Builtin(_) => out.push(t),
+            TypeRef::Defined(id) => match &self.type_def(id).kind {
+                TypeKind::Simple(st) => match &st.variety {
+                    Variety::Atomic(_) => out.push(t),
+                    Variety::Union(members) => {
+                        for m in members {
+                            self.collect_members(*m, out);
+                        }
+                    }
+                    Variety::List(_) => {}
+                },
+                TypeKind::Complex(_) => {}
+            },
+            TypeRef::AnyType | TypeRef::AnySimpleType => {}
+        }
+    }
+}

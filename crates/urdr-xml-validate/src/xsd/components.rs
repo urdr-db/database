@@ -463,7 +463,7 @@ impl Schema {
 
     /// Every declaration in the substitution group of `particle`, itself
     /// included.
-    pub(crate) fn whole_group(&self, particle: ElementId) -> Vec<ElementId> {
+    pub fn whole_group(&self, particle: ElementId) -> Vec<ElementId> {
         match self.groups.get(&particle) {
             Some(members) => {
                 let mut v: Vec<ElementId> = members.values().copied().collect();
