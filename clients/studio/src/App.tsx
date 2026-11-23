@@ -15,6 +15,10 @@ import { Guides } from "./screens/Guides";
 import { Home } from "./screens/Home";
 import { Logs } from "./screens/Logs";
 import { Workbench, type OpenRequest } from "./screens/Workbench";
+import { ProjectsPage } from "./screens/ProjectsPage";
+import { ProjectMark, useProjects } from "./components/Projects";
+import { openProjectId, setOpenProjectId } from "./lib/projects";
+import { forgetTabs } from "./lib/storage";
 
 const THEME_ICON = { system: "monitor", light: "sun", dark: "moon" } as const;
 const THEME_NAME = { system: "System", light: "Light", dark: "Dark" } as const;
@@ -26,7 +30,42 @@ export function App() {
   const [status, setStatus] = useState("Ready");
   const [cursor, setCursor] = useState("Ln 1, Col 1");
   const [language, setLanguage] = useState("XQuery 3.1");
-  const [page, setPage] = useState<"home" | "query" | "browse" | "admin" | "logs" | "guides">("home");
+  const [page, setPage] = useState<"home" | "query" | "projects" | "browse" | "admin" | "logs" | "guides">("home");
+  // The project open in Query (ST-13): one at a time. Each project keeps
+  // its own tabs, so every project opened this visit keeps its workbench
+  // mounted, with its runs and transactions; "" is the scratch space.
+  const { projects } = useProjects();
+  const [projectId, setProjectId] = useState(openProjectId);
+  const [workbenches, setWorkbenches] = useState<string[]>(() => [projectId ?? ""]);
+  const [creating, setCreating] = useState(0);
+  const project = projects?.find((p) => p.id === projectId);
+  const openProject = (id: string | undefined) => {
+    setProjectId(id);
+    setOpenProjectId(id);
+    setWorkbenches((w) => (w.includes(id ?? "") ? w : [...w, id ?? ""]));
+    setPage("query");
+  };
+  const projectDeleted = (id: string) => {
+    forgetTabs(id);
+    setWorkbenches((w) => w.filter((k) => k !== id));
+    if (projectId === id) {
+      setProjectId(undefined);
+      setOpenProjectId(undefined);
+      setWorkbenches((w) => (w.includes("") ? w : [...w, ""]));
+    }
+  };
+  // A project deleted elsewhere, or never there, is not open. Checked
+  // when the list is read again, not when a project opens: a new project
+  // opens before the list that has it arrives.
+  useEffect(() => {
+    if (projects && projectId && !projects.some((p) => p.id === projectId)) projectDeleted(projectId);
+    // projectDeleted only sets state; projectId is read as it is now.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projects]);
+  const showProjects = (create?: boolean) => {
+    if (create) setCreating((n) => n + 1);
+    setPage("projects");
+  };
   const [guide, setGuide] = useState<{ file: string; n: number }>();
   // Guides keep their place once opened.
   const [read, setRead] = useState(false);
@@ -41,7 +80,8 @@ export function App() {
     if (session) void loadPermissions(session.client).then(setPerms);
   };
   const [perms, setPerms] = useState<Permissions>(UNKNOWN);
-  const [open, setOpen] = useState<OpenRequest>();
+  // A request for the workbench of the project open when it was made.
+  const [open, setOpen] = useState<OpenRequest & { to: string }>();
 
   useEffect(() => {
     setBrowsed(false);
@@ -50,11 +90,11 @@ export function App() {
   }, [session]);
 
   const openQuery = (text: string, context: DocumentRef | null) => {
-    setOpen((o) => ({ text, context, n: (o?.n ?? 0) + 1 }));
+    setOpen((o) => ({ text, context, n: (o?.n ?? 0) + 1, to: projectId ?? "" }));
     setPage("query");
   };
   const newStylesheet = () => {
-    setOpen((o) => ({ stylesheet: true, context: null, n: (o?.n ?? 0) + 1 }));
+    setOpen((o) => ({ stylesheet: true, context: null, n: (o?.n ?? 0) + 1, to: projectId ?? "" }));
     setPage("query");
   };
   const browse = (database: string, path = "", document?: string) => {
@@ -87,6 +127,8 @@ export function App() {
       { label: "New stylesheet", words: "xslt transform tab", icon: "transform", run: () => newStylesheet() },
       go("Go to Home", "home", "home"),
       go("Go to Query", "query", "query", "workbench editor"),
+      go("Go to Projects", "projects", "archive", "files folders own"),
+      { label: "New project", words: "files folders", icon: "archive", run: () => showProjects(true) },
       go("Go to Browse", "browse", "browse", "databases collections documents"),
       go("Go to Admin", "admin", "settings", "users roles backups indexes account password"),
       go("Go to Logs", "logs", "logs", "requests history"),
@@ -150,6 +192,12 @@ export function App() {
           <span className="address" title={session.name}>
             {session.address}
           </span>
+          {project && (
+            <button type="button" className="title-project" title="Open the Projects page" onClick={() => setPage("projects")}>
+              <ProjectMark project={project} size={12} />
+              <span>{project.name}</span>
+            </button>
+          )}
         </span>
         <Search client={session.client} commands={commands} onBrowse={browse} onGuide={openGuide} />
         <span className="side">
@@ -169,6 +217,9 @@ export function App() {
           </button>
           <button type="button" className="item" aria-label="Query" title="Query" aria-current={page === "query" ? "page" : undefined} onClick={() => setPage("query")}>
             <Icon name="query" size={18} />
+          </button>
+          <button type="button" className="item" aria-label="Projects" title="Projects" aria-current={page === "projects" ? "page" : undefined} onClick={() => setPage("projects")}>
+            <Icon name="archive" size={18} />
           </button>
           <button type="button" className="item" aria-label="Browse" title="Browse" aria-current={page === "browse" ? "page" : undefined} onClick={() => setPage("browse")}>
             <Icon name="browse" size={18} />
@@ -201,21 +252,43 @@ export function App() {
           </div>
         )}
         {/* Query and Browse stay mounted, so they keep their state. */}
-        <div className="page" hidden={page !== "query"}>
-          <Workbench
-            client={session.client}
-            open={open}
-            canWrite={(database, path) => perms.canWrite(database, path)}
-            onReveal={(ref) => {
-              const cut = ref.path.lastIndexOf("/");
-              browse(ref.database, cut < 0 ? "" : ref.path.slice(0, cut), ref.path.slice(cut + 1));
-            }}
-            onStatus={setStatus}
-            onCursor={setCursor}
-            onLanguage={setLanguage}
-            onDisconnected={() => setConnected(false)}
-          />
-        </div>
+        {workbenches.map((key) => {
+          const current = key === (projectId ?? "");
+          const own = key ? projects?.find((p) => p.id === key) : undefined;
+          // A project's workbench waits for the project to be read.
+          if (key && !own) return null;
+          return (
+            <div key={key} className="page" hidden={page !== "query" || !current}>
+              <Workbench
+                client={session.client}
+                project={own}
+                onSwitchProject={openProject}
+                onProjects={showProjects}
+                open={open?.to === key ? open : undefined}
+                canWrite={(database, path) => perms.canWrite(database, path)}
+                onReveal={(ref) => {
+                  const cut = ref.path.lastIndexOf("/");
+                  browse(ref.database, cut < 0 ? "" : ref.path.slice(0, cut), ref.path.slice(cut + 1));
+                }}
+                onStatus={(s) => {
+                  if (current) setStatus(s);
+                }}
+                onCursor={(c) => {
+                  if (current) setCursor(c);
+                }}
+                onLanguage={(l) => {
+                  if (current) setLanguage(l);
+                }}
+                onDisconnected={() => setConnected(false)}
+              />
+            </div>
+          );
+        })}
+        {page === "projects" && (
+          <div className="page">
+            <ProjectsPage open={projectId} create={creating} onCreating={() => setCreating(0)} onOpen={openProject} onDeleted={projectDeleted} />
+          </div>
+        )}
         {browsed && (
           <div className="page" hidden={page !== "browse"}>
             <Browse
@@ -223,15 +296,15 @@ export function App() {
               perms={perms}
               onQuery={openQuery}
               onEdit={(edit) => {
-                setOpen((o) => ({ edit, context: null, n: (o?.n ?? 0) + 1 }));
+                setOpen((o) => ({ edit, context: null, n: (o?.n ?? 0) + 1, to: projectId ?? "" }));
                 setPage("query");
               }}
               onTransform={(context) => {
-                setOpen((o) => ({ stylesheet: true, context, n: (o?.n ?? 0) + 1 }));
+                setOpen((o) => ({ stylesheet: true, context, n: (o?.n ?? 0) + 1, to: projectId ?? "" }));
                 setPage("query");
               }}
               onContext={(context) => {
-                setOpen((o) => ({ context, n: (o?.n ?? 0) + 1 }));
+                setOpen((o) => ({ context, n: (o?.n ?? 0) + 1, to: projectId ?? "" }));
                 setPage("query");
               }}
               goto={goto}

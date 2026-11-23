@@ -124,18 +124,29 @@ XQuery (`.xq`), XPath (`.xpath`), XML (`.xml`) and XSLT (`.xsl`) files,
 in folders. Think of it as a drawer on your workbench. The database never
 sees it; it only sees what you later choose to save into it.
 
-The **Projects** panel sits above History on the Query page.
-
-- **New project** (the + button) makes one. **New file** and **New
-  folder** add to the project or folder you last clicked; right-click a
-  project, folder or file for the same, and for **Rename** and **Delete**.
-- A new file's **Kind** gives it an extension if its name has none. The
-  extension decides how its tab works: an XQuery or XPath file runs with
-  **Run** (an XPath file as XPath), an XML file is checked as you type and
-  can be formatted, and an XSLT file runs as a stylesheet.
-- Click a file to open it in a tab. What you type is kept in the project
-  a moment later; Ctrl+S (⌘S) keeps it at once. Renaming a file renames
-  its tab, and deleting it closes the tab.
+- **The Projects page** (the box icon on the left rail) lists your
+  projects. **New project** asks for a name, an icon and a colour; the
+  pencil changes them, and the bin deletes a project with its files.
+  Click a project to open it.
+- **Query shows one project at a time.** Its files are in the panel at
+  the top left, under the project's name, and its icon and colour show in
+  the title bar. Click the name to switch to another project, close it,
+  or go to all projects. With no project open, the panel offers to make
+  or open one.
+- **Each project has its own tabs.** Switching projects puts away one
+  project's tabs and brings back the other's, as you left them. Queries
+  with no project open have tabs of their own too.
+- **Files and folders.** **New file** and **New folder** in the panel
+  head add to the folder you last clicked; right-click a folder or file
+  for the same, and for **Rename** and **Delete**, and right-click the
+  empty space below the files to add at the top. A new file's **Kind**
+  gives it an extension if its name has none. The extension decides how
+  its tab works: an XQuery or XPath file runs with **Run** (an XPath file
+  as XPath), an XML file is checked as you type and can be formatted, and
+  an XSLT file runs as a stylesheet.
+- **Keeping.** What you type is kept in the project a moment later;
+  Ctrl+S (⌘S) keeps it at once. Renaming a file renames its tab, and
+  deleting it closes the tab.
 
 Projects are kept in this browser, for the address Studio is opened
 from, and belong to the browser profile, not to an Urdr user: anyone using

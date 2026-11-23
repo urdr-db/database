@@ -61,14 +61,26 @@ function read<T>(key: string): T | undefined {
   }
 }
 
-export function loadTabs(): StoredTab[] {
-  const tabs = read<StoredTab[]>(TABS);
-  if (Array.isArray(tabs) && tabs.length > 0) return tabs;
-  return [{ id: 1, title: "Query 1", text: FIRST_QUERY, context: null, output: "auto", timeoutMs: 30_000 }];
+/** Where a project's tabs are kept; no project is the scratch space. */
+function tabsKey(project?: string): string {
+  return project ? `${TABS}.${project}` : TABS;
 }
 
-export function saveTabs(tabs: StoredTab[]): void {
-  localStorage.setItem(TABS, JSON.stringify(tabs));
+/** The tabs of `project`, or of the scratch space without one: each
+ * project keeps its own tabs (ST-D23). */
+export function loadTabs(project?: string): StoredTab[] {
+  const tabs = read<StoredTab[]>(tabsKey(project));
+  if (Array.isArray(tabs) && tabs.length > 0) return tabs;
+  return [{ id: 1, title: "Query 1", text: project ? "" : FIRST_QUERY, context: null, output: "auto", timeoutMs: 30_000 }];
+}
+
+export function saveTabs(tabs: StoredTab[], project?: string): void {
+  localStorage.setItem(tabsKey(project), JSON.stringify(tabs));
+}
+
+/** Forgets a deleted project's tabs. */
+export function forgetTabs(project: string): void {
+  localStorage.removeItem(tabsKey(project));
 }
 
 export function loadHistory(): string[] {
