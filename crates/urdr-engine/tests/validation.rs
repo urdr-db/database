@@ -186,3 +186,86 @@ fn errors_and_permissions() {
         "urdr:PERM0001"
     );
 }
+
+/// Compiled schemas are kept between checks (decision
+/// `query-schema-import`): the report is the same each time, an edit
+/// takes effect at once, and a user who may not read the schema is still
+/// refused.
+#[test]
+fn kept_schemas_follow_edits_and_permissions() {
+    let (_dir, e) = engine();
+    let a = e.session("admin");
+    let rng = |element: &str| {
+        format!(
+            r#"<element name="{element}" xmlns="http://relaxng.org/ns/structure/1.0"><text/></element>"#
+        )
+    };
+    a.store_document(
+        "d",
+        "schemas/n.rng",
+        StoreMode::Upsert,
+        rng("note").into_bytes(),
+    )
+    .unwrap();
+    let letter =
+        br#"<letters xmlns="urn:example:letters"><letter n="1"><to>A</to></letter></letters>"#;
+    for (schema, doc) in [
+        ("/d/schemas/letters.xsd", &letter[..]),
+        ("/d/schemas/n.rng", &b"<note>x</note>"[..]),
+    ] {
+        let first = a.validate("d", "letters/one.xml", doc, schema).unwrap();
+        let again = a.validate("d", "letters/one.xml", doc, schema).unwrap();
+        assert_eq!(first.status, ValidationStatus::Valid, "{first:?}");
+        assert_eq!(first, again);
+    }
+
+    // Edits: the include of the XSD, and the grammar.
+    a.store_document(
+        "d",
+        "schemas/types.xsd",
+        StoreMode::Upsert,
+        TYPES
+            .replace("positiveInteger", "negativeInteger")
+            .into_bytes(),
+    )
+    .unwrap();
+    let r = a
+        .validate("d", "letters/one.xml", letter, "/d/schemas/letters.xsd")
+        .unwrap();
+    assert_eq!(r.status, ValidationStatus::Invalid, "{r:?}");
+    a.store_document(
+        "d",
+        "schemas/n.rng",
+        StoreMode::Upsert,
+        rng("memo").into_bytes(),
+    )
+    .unwrap();
+    let r = a
+        .validate(
+            "d",
+            "letters/one.xml",
+            b"<note>x</note>",
+            "/d/schemas/n.rng",
+        )
+        .unwrap();
+    assert_eq!(r.status, ValidationStatus::Invalid, "{r:?}");
+
+    // A reader without `read` on the schemas is refused, kept or not.
+    a.create_user("reader", "reader password").unwrap();
+    a.grant_user(
+        "reader",
+        Grant::Collection {
+            database: "d".into(),
+            collection: "letters".into(),
+            privilege: Privilege::Read,
+        },
+    )
+    .unwrap();
+    let r = e.session("reader");
+    for schema in ["/d/schemas/letters.xsd", "/d/schemas/n.rng"] {
+        let err = r
+            .validate("d", "letters/one.xml", b"<note/>", schema)
+            .unwrap_err();
+        assert_eq!(err.code.to_string(), "urdr:PERM0001", "{schema}");
+    }
+}

@@ -675,7 +675,8 @@ impl Session {
     ) -> Result<ValidationReport, EngineError> {
         validation::validate(
             schemas::Sources::new(&self.engine.resources, &self.engine.web, &self.user)
-                .allowing_http(plain_http),
+                .allowing_http(plain_http)
+                .fingerprinting(),
             database,
             path,
             data,
