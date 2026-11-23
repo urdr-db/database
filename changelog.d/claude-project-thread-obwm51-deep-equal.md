@@ -1,1 +1,0 @@
-- `urdr-xq-functions`: `fn:deep-equal` compares the typed values of attributes and of elements with simple content, and elements only when their types have the same content variety, which `urdr_xdm::SchemaType::content_variety` now gives (SA-06).
