@@ -85,6 +85,7 @@ test("the index is listed as declared", async () => {
           noLatinRules: false,
         },
       ],
+      range: [],
     },
   ]);
   assert.deepEqual(await db.listIndexes("dict", "haller"), listed);
