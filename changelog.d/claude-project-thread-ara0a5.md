@@ -1,0 +1,1 @@
+- `ci`: the Release workflow builds its tests with line tables only, as CI does, so the Linux test job no longer runs out of disk while linking (P1-26).
