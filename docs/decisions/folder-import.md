@@ -15,9 +15,9 @@ It stores the files Studio's Upload takes: XML documents, schemas (`.xsd`,
 and XPath files (`.xq`, `.xqy`, `.xquery`, `.xql`, `.xqm`, `.xpath`, `.xp`)
 byte for byte as binary resources (decision `binary-store`). Other files
 are skipped and reported. Every tool should give the same result from the
-same folder: the TypeScript client and Studio follow this from the start,
-and the Rust client and the shell follow it in their own pull request.
-Until then they store only `.xml` files.
+same folder, so the shell (`urdr import`, `\import`), the Rust client,
+the engine's `Session::import`, the TypeScript client and Studio all use
+this list.
 
 Chosen over a new collection named after the folder, which is what
 uploading a folder does in file managers but differs from the shell, and

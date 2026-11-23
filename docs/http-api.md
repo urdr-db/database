@@ -149,7 +149,7 @@ curl -X POST https://localhost:7878/v1/transactions/$T/commit -u admin          
 - **Conflicts.** When two transactions change the same document, the second to write it gets `409` with `urdr:TXN0001`, and its transaction is rolled back; begin again and retry. A step that fails before it changed anything (a missing document, a query error) leaves the transaction open.
 - **One database.** A document step on another database answers `400` with `urdr:TXN0002`; so does an update query that would change one. Queries may read other databases as they are now.
 - **Steps take turns.** Steps of one transaction run one at a time.
-- Binary resources cannot be stored in a transaction yet (`501`).
+- **Binary resources too.** A `PUT` with a non-XML content type stores a binary resource as a step, and `GET` in the transaction returns it, like an XML document.
 
 Every query answer carries `Urdr-Documents-Changed`: how many stored documents an update query created, changed, renamed or deleted, `0` for others.
 
