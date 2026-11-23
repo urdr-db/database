@@ -15,6 +15,4 @@ workspace = true
 urdr-xdm = { path = "../urdr-xdm" }
 urdr-xsd-types = { path = "../urdr-xsd-types" }
 urdr-xsd-regex = { path = "../urdr-xsd-regex" }
-
-[dev-dependencies]
 urdr-xml-parse = { path = "../urdr-xml-parse" }

@@ -36,9 +36,9 @@ A schema case passes when the processor accepts a correct schema or rejects an i
 
 The pass rate is passed divided by passed, failed and not supported together.
 
-| Cases | Required | Raised by |
+| Cases | Required | Today |
 | --- | --- | --- |
-| Schema cases | 0% today | SA-11, to 95% |
-| Instance cases | 0% today | SA-11, to 95% |
+| Schema cases | 95% (SA-11) | 100% |
+| Instance cases | 95% (SA-11) | 100% |
 
-There is no RELAX NG validator yet, so every case is "not supported".
+The processor is `rng::load_with` and `rng::validate` (`docs/xml/validation.md`). Every case gives the expected verdict.
