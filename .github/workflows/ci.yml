@@ -35,7 +35,7 @@ jobs:
   # client, Studio and the Docker files changes; the QT3 report, TypeScript
   # client and cargo deny jobs run only when files they cover change, or
   # when a `ci: qt3`, `ci: typescript`, `ci: deny` or `ci: everything`
-  # label asks for them. Pushes to main run everything.
+  # label asks for them; the XSLT 3.0 report likewise, with `ci: xslt30`. Pushes to main run everything.
   # A skipped job counts as passed for branch protection, so required checks
   # still clear.
   changes:
@@ -45,6 +45,7 @@ jobs:
     outputs:
       rust: ${{ steps.select.outputs.rust }}
       qt3: ${{ steps.select.outputs.qt3 }}
+      xslt30: ${{ steps.select.outputs.xslt30 }}
       typescript: ${{ steps.select.outputs.typescript }}
       deny: ${{ steps.select.outputs.deny }}
     steps:
@@ -204,6 +205,23 @@ jobs:
           CHARTBOOK_URL: https://workspaces.rocek.dev/api/data/6afe07a3daab77a0829f9d83
           CHARTBOOK_TOKEN: ${{ secrets.CHARTBOOK_TOKEN }}
         run: bash scripts/chartbook.sh qt3 target/qt3-report target/qt3-holdout
+
+  # The XSLT 3.0 suite, visible set and holdout (counts only), as the QT3
+  # report does for XQuery. Measures and never fails on a pass rate; the
+  # run summary compares the two rates.
+  xslt30-report:
+    name: XSLT 3.0 report
+    needs: changes
+    if: needs.changes.outputs.xslt30 == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      # Shared with extras.yml.
+      - uses: ./.github/actions/xslt30
+        with:
+          holdout-seed: ${{ secrets.QT3_HOLDOUT_SEED }}
+          retention-days: ${{ github.event_name == 'push' && 7 || 1 }}
 
   msrv:
     name: Minimum supported Rust (1.88)

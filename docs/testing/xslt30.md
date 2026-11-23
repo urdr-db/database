@@ -10,7 +10,7 @@ scripts/fetch-xslt30.sh
 
 This downloads the suite at the commit pinned in `crates/urdr-qt3-runner/xslt30-commit.txt` into `testdata/xslt30/` (ignored by git) and writes the commit to `testdata/xslt30/.urdr-commit`. Only `catalog.xml` and `tests/` are checked out, about 300 MB; the implementation reports and admin files of the repository are left out. Running it again is a no-op until the pin changes. Set `URDR_XSLT30_DIR` to keep the suite elsewhere; the tests read the same variable.
 
-`scripts/fetch-testdata.sh` fetches it along with the other suites, so CI has it and its tests run there. CI caches the download by the pinned commit, so it is fetched once per pin. CI does not publish an XSLT report yet.
+`scripts/fetch-testdata.sh` fetches it along with the other suites, so CI has it and its tests run there. CI caches the download by the pinned commit, so it is fetched once per pin. The XSLT 3.0 report job publishes the reports (see [Reports in CI](#reports-in-ci)).
 
 Pinned now: `fddf1cf920087e791f13315d68dfbe874d97dc56` (10 June 2026). Its catalog lists 234 test sets with 14,601 test cases. A few test-set files in the repository are not listed in the catalog; the catalog decides what runs.
 
@@ -54,3 +54,9 @@ The reports are the same as QT3's (`write_suite_reports`): `<test-set>.json` and
 ## Holdout split
 
 The XSLT suite uses the QT3 holdout rule and seed (`docs/testing/qt3.md#holdout-split`): a test case is in the holdout when the first 8 bytes of `SHA-256(seed || 0x00 || name)` fall in the lowest tenth of their range. Test-case names are unique across the suite, so membership is well defined. `--select visible` and `--select holdout` need `URDR_QT3_HOLDOUT_SEED`; holdout reports carry counts only.
+
+## Reports in CI
+
+The **XSLT 3.0 report** job in `ci.yml` (steps in `.github/actions/xslt30`, shared with `extras.yml`) runs on pushes to `main`, and on pull requests that change `urdr-qt3-runner` or a crate it depends on, or carry the `ci: xslt30` label (decision `ci-labels`). It builds `urdr-xslt30` in release mode and, with the `QT3_HOLDOUT_SEED` secret, runs the visible set in full and the holdout as counts only, exactly as the QT3 job does; the seed reaches the runner only through the environment, and the holdout's case names appear neither in the log nor in the artifacts. Without the secret (pull requests from forks) it reports on the whole suite.
+
+The run summary shows the pass rate of each selection and, with the holdout, how many points apart the two are; a gap of more than 3 points (the X-04 target) adds a warning but never fails the job. The reports are the `xslt30-report` and `xslt30-holdout-totals` artifacts, kept for 7 days from `main` and 1 day from pull requests. Both runs together took 5 minutes on a 4-core machine (November 2026). Each run has a time budget (20 minutes for the visible set, 5 for the holdout, 25 for the whole suite) after which the cases not yet run count as errors, so a slowdown lowers the pass rate instead of cancelling the job. Like QT3, each run is capped at about 5 GB of memory.

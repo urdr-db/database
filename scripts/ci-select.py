@@ -7,6 +7,9 @@ Prints `key=true|false` lines for GitHub Actions outputs:
               Studio and the Docker files changed: the Rust build, lint,
               test, MSRV and cross-check jobs
   qt3         a crate the QT3 runner uses changed: the QT3 report
+  xslt30      a crate the XSLT 3.0 runner uses changed: the XSLT 3.0
+              report (the runner is a binary of the same crate, so for
+              now this follows qt3)
   typescript  the TypeScript client, Studio, the user guide Studio shows, the
               protocol spec, the server or a crate it depends on changed
   deny        a Cargo manifest, Cargo.lock or deny.toml changed: cargo deny
@@ -15,8 +18,9 @@ Usage: scripts/ci-select.py <event> <base> <head>
 
 <event> is the GitHub event name. Pushes (to main) and any change to shared
 build files run everything. Labels on the pull request, as a JSON list in
-the LABELS environment variable, force a job on: `ci: qt3`, `ci: typescript`,
-`ci: deny`, or `ci: everything` for all of them, the Rust jobs included.
+the LABELS environment variable, force a job on: `ci: qt3`, `ci: xslt30`,
+`ci: typescript`, `ci: deny`, or `ci: everything` for all of them, the Rust
+jobs included.
 
 A file that no rule below names counts as Rust, so a new kind of file runs
 the Rust jobs until a rule says otherwise.
@@ -51,7 +55,7 @@ DENY = re.compile(r"(^|/)Cargo\.(toml|lock)$|^deny\.toml$")
 # change runs the TypeScript job even though it is Markdown.
 TYPESCRIPT_PATHS = re.compile(r"^(clients/typescript/|clients/studio/|spec/protocol/|tests/slice1/|docs/guide/)")
 
-JOBS = ("rust", "qt3", "typescript", "deny")
+JOBS = ("rust", "qt3", "xslt30", "typescript", "deny")
 
 
 def changed_files(base, head):
@@ -121,13 +125,14 @@ def select(event, files, labels, dirs, deps):
     crates = {c for c in (crate_of(f, dirs) for f in code) if c}
     result["rust"] = any(not NOT_RUST.search(f) for f in code)
     result["qt3"] = bool(crates & closure("urdr-qt3-runner", deps))
+    result["xslt30"] = result["qt3"]
     result["typescript"] = bool(crates & closure("urdr-server", deps)) or any(
         TYPESCRIPT_PATHS.search(f) for f in files
     )
     result["deny"] = any(DENY.search(f) for f in code)
     if "ci: everything" in labels:
         return every
-    for job in ("qt3", "typescript", "deny"):
+    for job in ("qt3", "xslt30", "typescript", "deny"):
         if f"ci: {job}" in labels:
             result[job] = True
     return result

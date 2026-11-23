@@ -1,0 +1,103 @@
+name: XSLT 3.0 report
+description: >-
+  Runs the W3C XSLT 3.0 test suite (urdr-xslt30) and uploads the reports.
+  Shared by ci.yml and extras.yml; expects the repository to be checked out.
+
+inputs:
+  holdout-seed:
+    description: The QT3_HOLDOUT_SEED secret, which the XSLT suite shares; empty for forks.
+    required: false
+    default: ""
+  retention-days:
+    description: How long to keep the report artifacts.
+    required: false
+    default: "1"
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    - name: Cache XSLT 3.0 suite
+      uses: actions/cache@v4
+      with:
+        path: testdata/xslt30
+        key: xslt30-${{ hashFiles('crates/urdr-qt3-runner/xslt30-commit.txt') }}
+    - name: Fetch XSLT 3.0 suite
+      shell: bash
+      run: bash scripts/fetch-xslt30.sh
+    # As for QT3 (.github/actions/qt3): with the holdout seed (pushes and
+    # same-repository pull requests), the visible set in full and the
+    # holdout as counts only; without it (forks), the whole suite. The
+    # holdout's case names never appear in the log or the artifacts.
+    #
+    # The memory cap and `timeout` are QT3's too. Each run also has its own
+    # time budget (--budget), after which the cases not yet run count as
+    # errors, so a slowdown shows up as a lower pass rate rather than a
+    # cancelled job.
+    - name: Run XSLT 3.0 suite
+      shell: bash
+      env:
+        URDR_QT3_HOLDOUT_SEED: ${{ inputs.holdout-seed }}
+      run: |
+        set -euo pipefail
+        cargo build --release -p urdr-qt3-runner --bin urdr-xslt30
+        ulimit -v 5000000 # KiB of address space per process, about 5 GB
+        xslt30() { timeout 1500 target/release/urdr-xslt30 "$@"; }
+        if [ -n "$URDR_QT3_HOLDOUT_SEED" ]; then
+          xslt30 --select visible --budget 1200 --out target/xslt30-report
+          xslt30 --select holdout --budget 300 --out target/xslt30-holdout
+        else
+          echo "QT3_HOLDOUT_SEED not available; reporting on the whole suite"
+          xslt30 --select all --budget 1500 --out target/xslt30-report
+        fi
+    # Pass rates over the applicable tests, visible next to holdout, in the
+    # run summary. The X-04 target is a holdout within 3 points of the
+    # visible set; a wider gap is a warning, not a failure, because the
+    # report job measures and never gates.
+    - name: Summarise
+      shell: bash
+      run: |
+        set -euo pipefail
+        # row <report-dir> <name>: a table row with the pass rate, and the
+        # rate alone in $rate (empty when no test applied).
+        row() {
+          rate=$(jq -r '.totals | (.pass + .fail + .error) as $a
+            | if $a == 0 then "" else (10000 * .pass / $a | round / 100) end' "$1/index.json")
+          jq -r --arg name "$2" --arg rate "${rate:--}" \
+            '.totals | "| \($name) | \(.pass) | \(.pass + .fail + .error) | \($rate)% |"' "$1/index.json"
+        }
+        summary="$GITHUB_STEP_SUMMARY"
+        {
+          echo "### XSLT 3.0 suite"
+          echo
+          echo "| Selection | Passed | Applicable | Pass rate |"
+          echo "|---|---|---|---|"
+        } >> "$summary"
+        row target/xslt30-report "$(jq -r '.run.selection' target/xslt30-report/index.json)" >> "$summary"
+        visible=$rate
+        if [ -f target/xslt30-holdout/index.json ]; then
+          row target/xslt30-holdout holdout >> "$summary"
+          holdout=$rate
+          if [ -n "$visible" ] && [ -n "$holdout" ]; then
+            gap=$(jq -n "$visible - $holdout | if . < 0 then -. else . end | . * 100 | round / 100")
+            printf '\nThe holdout is %s points from the visible set (target: within 3).\n' "$gap" >> "$summary"
+            echo "Visible $visible%, holdout $holdout%, gap $gap points"
+            if jq -e -n "$gap > 3" > /dev/null; then
+              echo "::warning::XSLT 3.0 holdout pass rate is $gap points from the visible set (target: within 3)"
+            fi
+          fi
+        fi
+    - uses: actions/upload-artifact@v4
+      with:
+        name: xslt30-report
+        retention-days: ${{ inputs.retention-days }}
+        path: target/xslt30-report
+    - uses: actions/upload-artifact@v4
+      with:
+        name: xslt30-holdout-totals
+        retention-days: ${{ inputs.retention-days }}
+        path: target/xslt30-holdout
+        if-no-files-found: ignore
