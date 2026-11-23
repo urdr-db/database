@@ -598,7 +598,8 @@ fetch a URL this way (a reference to an external entity is skipped).
 `random-number-generator` returns the map of F&O 17.3 with SplitMix64
 numbers: the same seed gives the same numbers, and without a seed the
 query's current date and time is the seed, so every call in one query
-agrees. It is not meant for cryptography.
+agrees. Where no time is available (see `dates-and-times.md`), the seed is
+fixed. It is not meant for cryptography.
 
 Functions that read the dynamic context go through `builtins::Context`:
 `default-collation`, `default-language` (`en` unless the host sets
