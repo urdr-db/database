@@ -226,7 +226,7 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
     }
 }
 
-fn clause_children(c: &Clause) -> Vec<&Op> {
+pub(crate) fn clause_children(c: &Clause) -> Vec<&Op> {
     match c {
         Clause::For { input: e, .. } | Clause::Let { value: e, .. } | Clause::Where(e) => vec![e],
         Clause::OrderBy { specs, .. } => specs.iter().map(|s| &s.key).collect(),
@@ -610,7 +610,7 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
     Op::new(kind, span)
 }
 
-fn map_clause(c: Clause, f: &mut impl FnMut(Op) -> Op) -> Clause {
+pub(crate) fn map_clause(c: Clause, f: &mut impl FnMut(Op) -> Op) -> Clause {
     match c {
         Clause::For {
             var,

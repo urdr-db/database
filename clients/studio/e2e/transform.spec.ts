@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { connect } from "@urdr/client";
 import { PASSWORD } from "./server";
+import { newStylesheetTab } from "./controls";
 
 function admin() {
   return connect({
@@ -61,7 +62,7 @@ test("runs a new stylesheet over a stored document", async ({ page }) => {
 
   await login(page);
   await page.getByRole("button", { name: "Query", exact: true }).click();
-  await page.getByRole("button", { name: "New stylesheet tab" }).click();
+  await newStylesheetTab(page);
   const tab = page.getByRole("tab", { name: /Stylesheet 1/ });
   await expect(tab).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".statusline")).toContainText("XSLT");
@@ -118,7 +119,7 @@ test("runs a new stylesheet over a stored document", async ({ page }) => {
 test("says a schema in a stylesheet tab is not a stylesheet, without running it", async ({ page }) => {
   await login(page);
   await page.getByRole("button", { name: "Query", exact: true }).click();
-  await page.getByRole("button", { name: "New stylesheet tab" }).click();
+  await newStylesheetTab(page);
   await typeAll(
     page,
     `<?xml version="1.0" encoding="UTF-8"?>
