@@ -449,7 +449,7 @@ fn to_qname(name: &Name) -> QName {
 
 /// Attributes on schema elements whose meaning this version does not
 /// apply yet; a schema using them is reported unsupported.
-const UNSUPPORTED_ATTRIBUTES: &[&str] = &["substitutionGroup", "targetNamespace"];
+const UNSUPPORTED_ATTRIBUTES: &[&str] = &["targetNamespace"];
 
 /// `@default` or `@fixed` (whether fixed, and the value); both together
 /// break `constraint`.
@@ -519,12 +519,6 @@ fn derivation_of(node: &NodeHandle) -> R<Option<(NodeHandle, NodeHandle)>> {
 }
 
 fn check_supported_attributes(node: &NodeHandle) -> R<()> {
-    if boolean(node, "abstract")? {
-        return Err(unsupported(format!(
-            "abstract xs:{} is not supported yet",
-            local_name(node)
-        )));
-    }
     for name in UNSUPPORTED_ATTRIBUTES {
         if attr(node, name).is_some() {
             return Err(unsupported(format!(
@@ -534,6 +528,19 @@ fn check_supported_attributes(node: &NodeHandle) -> R<()> {
         }
     }
     Ok(())
+}
+
+/// An element declaration's or complex type's `final`, else its
+/// document's `finalDefault`, as far as it names `extension` and
+/// `restriction`.
+fn final_set(node: &NodeHandle, ctx: &DocContext) -> Vec<&'static str> {
+    match attr(node, "final") {
+        Some(v) => derivations(Some(&v)),
+        None => ctx.final_default.clone(),
+    }
+    .into_iter()
+    .filter(|d| matches!(*d, "extension" | "restriction"))
+    .collect()
 }
 
 impl Reader {
@@ -762,6 +769,9 @@ impl Reader {
                                 value: None,
                                 block: Vec::new(),
                                 identity_constraints: Vec::new(),
+                                is_abstract: false,
+                                final_derivations: Vec::new(),
+                                heads: Vec::new(),
                             });
                             self.elements.push((child.clone(), ctx.clone(), id));
                             self.schema
@@ -922,16 +932,48 @@ impl Reader {
             self.named_attribute_group(&name)?;
         }
         let elements = std::mem::take(&mut self.elements);
+        // Elements without a type of their own take their first head's
+        // type, once it is known.
+        let mut untyped: Vec<(NodeHandle, ElementId)> = Vec::new();
         for (node, ctx, id) in elements {
             check_supported_attributes(&node)?;
+            let mut heads = Vec::new();
+            if let Some(v) = attr(&node, "substitutionGroup") {
+                for q in v.split_ascii_whitespace() {
+                    let name = self.qname(&node, q)?;
+                    let head =
+                        self.schema
+                            .global_elements
+                            .get(&name)
+                            .copied()
+                            .ok_or_else(|| {
+                                self.missing(
+                                    &name,
+                                    format!("no element named {} is declared", display(&name)),
+                                )
+                            })?;
+                    heads.push(head);
+                }
+            }
+            let own_type = attr(&node, "type").is_some()
+                || content(&node).any(|c| is_xs(&c, "complexType") || is_xs(&c, "simpleType"));
             let type_def = self.element_type(&node, &ctx)?;
             let decl = &mut self.schema.elements[id.0];
             decl.type_def = type_def;
             decl.nillable = boolean(&node, "nillable")?;
             decl.block = block_set(&node, &ctx);
+            decl.is_abstract = boolean(&node, "abstract")?;
+            decl.final_derivations = final_set(&node, &ctx);
+            decl.heads = heads;
+            if !own_type && !decl.heads.is_empty() {
+                untyped.push((node.clone(), id));
+            }
             self.identity_constraints(&node, &ctx, id)?;
-            self.element_value_when_complete(&node, id)?;
+            if own_type || self.schema.elements[id.0].heads.is_empty() {
+                self.element_value_when_complete(&node, id)?;
+            }
         }
+        self.head_types(untyped)?;
         // The types whose base was not complete, and the local elements of
         // named groups. Building either can add more of both.
         let mut next = 0;
@@ -963,6 +1005,7 @@ impl Reader {
             self.schema.elements[id.0].value = self.element_value(&node, type_def)?;
         }
         self.resolve_constraint_references()?;
+        self.substitution_groups()?;
         // The constraints on model groups hold for named groups too, even
         // those no type uses.
         let mut groups: Vec<&Name> = self.built_groups.keys().collect();
@@ -983,6 +1026,145 @@ impl Reader {
             self.check_restriction(TypeId(id))?;
         }
         Ok(self.schema)
+    }
+
+    /// Gives each element declaration without a type of its own the type
+    /// of its first head (§3.3.2.3), heads before members.
+    fn head_types(&mut self, mut untyped: Vec<(NodeHandle, ElementId)>) -> R<()> {
+        while !untyped.is_empty() {
+            let waiting: HashSet<ElementId> = untyped.iter().map(|(_, id)| *id).collect();
+            let before = untyped.len();
+            let mut i = 0;
+            while i < untyped.len() {
+                let id = untyped[i].1;
+                let head = self.schema.elements[id.0].heads[0];
+                if waiting.contains(&head) && head != id {
+                    i += 1;
+                    continue;
+                }
+                let (node, id) = untyped.remove(i);
+                if head == id {
+                    return Err(invalid(
+                        "e-props-correct.6",
+                        format!(
+                            "{} is in its own substitution group",
+                            display(&self.schema.elements[id.0].name)
+                        ),
+                    ));
+                }
+                self.schema.elements[id.0].type_def = self.schema.elements[head.0].type_def;
+                self.element_value_when_complete(&node, id)?;
+            }
+            if untyped.len() == before {
+                return Err(invalid(
+                    "e-props-correct.6",
+                    "substitution groups form a circle",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the substitution groups (`e-props-correct.4`,
+    /// `e-props-correct.6`) and works out, for each head and each abstract
+    /// element, the declarations an element particle naming it matches.
+    fn substitution_groups(&mut self) -> R<()> {
+        let n = self.schema.elements.len();
+        // Each declaration's heads, transitively; no declaration may reach
+        // itself.
+        let mut members: HashMap<ElementId, Vec<ElementId>> = HashMap::new();
+        for e in 0..n {
+            let e = ElementId(e);
+            let decl = &self.schema.elements[e.0];
+            for &h in &decl.heads {
+                let head = &self.schema.elements[h.0];
+                if !self.schema.derives(decl.type_def, head.type_def, true) {
+                    return Err(invalid(
+                        "e-props-correct.4",
+                        format!(
+                            "the type of {} is not derived from the type of its head {}",
+                            display(&decl.name),
+                            display(&head.name)
+                        ),
+                    ));
+                }
+                if !self.schema.derives_avoiding(
+                    decl.type_def,
+                    head.type_def,
+                    &head.final_derivations,
+                ) {
+                    return Err(invalid(
+                        "e-props-correct.4",
+                        format!(
+                            "{} cannot join the substitution group of {}: its @final forbids the derivation",
+                            display(&decl.name),
+                            display(&head.name)
+                        ),
+                    ));
+                }
+            }
+            let mut seen: HashSet<ElementId> = HashSet::new();
+            let mut stack: Vec<ElementId> = decl.heads.clone();
+            while let Some(h) = stack.pop() {
+                if h == e {
+                    return Err(invalid(
+                        "e-props-correct.6",
+                        format!(
+                            "{} is in its own substitution group",
+                            display(&self.schema.elements[e.0].name)
+                        ),
+                    ));
+                }
+                if seen.insert(h) {
+                    members.entry(h).or_default().push(e);
+                    stack.extend(self.schema.elements[h.0].heads.iter().copied());
+                }
+            }
+        }
+        let mut groups: HashMap<ElementId, HashMap<Name, ElementId>> = HashMap::new();
+        let mut substitutes: HashMap<ElementId, HashMap<Name, ElementId>> = HashMap::new();
+        for e in 0..n {
+            let h = ElementId(e);
+            let head = &self.schema.elements[e];
+            let group = members.get(&h);
+            if group.is_none() && !head.is_abstract {
+                continue;
+            }
+            let mut allowed: HashMap<Name, ElementId> = HashMap::new();
+            // The group Element Declarations Consistent and Unique
+            // Particle Attribution count: abstract members too (bug 4337).
+            let mut counted: HashMap<Name, ElementId> = HashMap::new();
+            counted.insert(head.name.clone(), h);
+            if !head.is_abstract {
+                allowed.insert(head.name.clone(), h);
+            }
+            if !head.block.contains(&"substitution") {
+                let mut blocked: Vec<&'static str> = head.block.clone();
+                if let TypeRef::Defined(t) = head.type_def
+                    && let TypeKind::Complex(ct) = &self.schema.types[t.0].kind
+                {
+                    blocked.extend(ct.block.iter().copied());
+                }
+                for &m in group.into_iter().flatten() {
+                    let decl = &self.schema.elements[m.0];
+                    if !self
+                        .schema
+                        .derives_avoiding(decl.type_def, head.type_def, &blocked)
+                    {
+                        continue;
+                    }
+                    counted.insert(decl.name.clone(), m);
+                    if !decl.is_abstract {
+                        allowed.insert(decl.name.clone(), m);
+                    }
+                }
+            }
+            substitutes.insert(h, allowed);
+            groups.insert(h, counted);
+        }
+        self.schema.substitutes = substitutes;
+        self.schema.groups = groups;
+        Ok(())
     }
 
     /// Resolves a QName in a schema document: against the element's
@@ -1221,13 +1403,11 @@ impl Reader {
         name: Option<&Name>,
     ) -> R<TypeId> {
         let is_abstract = boolean(node, "abstract")?;
-        let final_derivations: Vec<&'static str> = match attr(node, "final") {
-            Some(v) => derivations(Some(&v)),
-            None => ctx.final_default.clone(),
-        }
-        .into_iter()
-        .filter(|d| matches!(*d, "extension" | "restriction"))
-        .collect();
+        let final_derivations = final_set(node, ctx);
+        let block: Vec<&'static str> = block_set(node, ctx)
+            .into_iter()
+            .filter(|d| matches!(*d, "extension" | "restriction"))
+            .collect();
         let (base, derivation) = match derivation_of(node)? {
             Some((_, d)) => {
                 let Some(b) = attr(&d, "base") else {
@@ -1277,6 +1457,7 @@ impl Reader {
                 derivation,
                 final_derivations,
                 is_abstract,
+                block,
                 content: Content::Empty,
                 attributes: Vec::new(),
                 attribute_wildcard: None,
@@ -2237,6 +2418,9 @@ impl Reader {
             value: None,
             block: block_set(node, ctx),
             identity_constraints: Vec::new(),
+            is_abstract: false,
+            final_derivations: Vec::new(),
+            heads: Vec::new(),
         });
         self.identity_constraints(node, ctx, id)?;
         if in_group {

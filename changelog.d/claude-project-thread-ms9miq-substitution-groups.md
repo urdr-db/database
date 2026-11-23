@@ -1,0 +1,1 @@
+- `urdr-xml-validate`: read and check substitution groups, abstract elements, `block` and `final` on elements and complex types, and validate with `xsi:type`; W3C XSD suite at 95.8% of schema tests and 96.7% of instance tests (SA-01, SA-03).

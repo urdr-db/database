@@ -114,6 +114,11 @@ pub struct ComplexType {
     /// Whether the type is abstract: no element may have it as its type
     /// (only types derived from it, through `xsi:type`).
     pub is_abstract: bool,
+    /// The substitutions it prohibits (`block`, else `blockDefault`):
+    /// `extension`, `restriction` or both. A type derived from it by a
+    /// prohibited method cannot replace it through `xsi:type` or a
+    /// substitution group.
+    pub block: Vec<&'static str>,
     /// What the element's children may be.
     pub content: Content,
     /// The attributes the type declares.
@@ -264,6 +269,15 @@ pub struct ElementDecl {
     pub block: Vec<&'static str>,
     /// Its identity constraints (`xs:unique`, `xs:key`, `xs:keyref`).
     pub identity_constraints: Vec<ConstraintId>,
+    /// Whether it is abstract: an element must use a member of its
+    /// substitution group instead.
+    pub is_abstract: bool,
+    /// The derivations its substitution group's members may not use
+    /// (`final`, else `finalDefault`): `extension`, `restriction` or both.
+    pub final_derivations: Vec<&'static str>,
+    /// The heads of the substitution groups it belongs to
+    /// (`substitutionGroup`).
+    pub heads: Vec<ElementId>,
 }
 
 /// An identity constraint: the elements its selector selects, below an
@@ -315,6 +329,16 @@ pub struct Schema {
     pub(crate) global_elements: HashMap<Name, ElementId>,
     pub(crate) global_attributes: HashMap<Name, AttributeId>,
     pub(crate) global_types: HashMap<Name, TypeRef>,
+    /// For each global element declaration that is abstract or the head
+    /// of a substitution group: the declarations an element particle
+    /// naming it matches (itself unless abstract, and the members of its
+    /// group that it does not block), by name.
+    pub(crate) substitutes: HashMap<ElementId, HashMap<Name, ElementId>>,
+    /// For each head of a substitution group: every declaration in its
+    /// group, itself included, abstract and blocked ones too, by name.
+    /// Element Declarations Consistent and Unique Particle Attribution
+    /// count them all (XSD 1.1, bug 4337).
+    pub(crate) groups: HashMap<ElementId, HashMap<Name, ElementId>>,
 }
 
 impl Schema {
@@ -331,6 +355,51 @@ impl Schema {
             .get(&(Arc::from(namespace), Arc::from(local)))
             .copied()
             .or_else(|| builtin(namespace, local))
+    }
+
+    /// The declaration an element named `name` matches where a content
+    /// model has the element particle `particle`: the particle's own, or a
+    /// member of its substitution group (Substitution Group OK
+    /// (Transitive), §3.3.6.3).
+    pub fn substitute(&self, particle: ElementId, name: &Name) -> Option<ElementId> {
+        match self.substitutes.get(&particle) {
+            Some(members) => members.get(name).copied(),
+            None => (self.elements[particle.0].name == *name).then_some(particle),
+        }
+    }
+
+    /// The declaration named `name` in the substitution group of
+    /// `particle`, whether or not it may appear in its place.
+    pub(crate) fn in_group(&self, particle: ElementId, name: &Name) -> Option<ElementId> {
+        match self.groups.get(&particle) {
+            Some(members) => members.get(name).copied(),
+            None => (self.elements[particle.0].name == *name).then_some(particle),
+        }
+    }
+
+    /// Every declaration in the substitution group of `particle`, itself
+    /// included.
+    pub(crate) fn whole_group(&self, particle: ElementId) -> Vec<ElementId> {
+        match self.groups.get(&particle) {
+            Some(members) => {
+                let mut v: Vec<ElementId> = members.values().copied().collect();
+                v.sort_by_key(|e| e.0);
+                v
+            }
+            None => vec![particle],
+        }
+    }
+
+    /// The declarations an element particle naming `particle` matches.
+    pub fn substitution_group(&self, particle: ElementId) -> Vec<ElementId> {
+        match self.substitutes.get(&particle) {
+            Some(members) => {
+                let mut v: Vec<ElementId> = members.values().copied().collect();
+                v.sort_by_key(|e| e.0);
+                v
+            }
+            None => vec![particle],
+        }
     }
 
     /// An element declaration.
@@ -409,14 +478,59 @@ impl Schema {
         }
         match base {
             TypeRef::Defined(id) => match &self.types[id.0].kind {
+                // Only a union without facets of its own (§3.16.6.3,
+                // 2.2.4.3): one restricted by facets may reject what its
+                // members accept.
                 TypeKind::Simple(SimpleType {
                     variety: Variety::Union(members),
+                    facets,
                     ..
-                }) => members.iter().any(|m| self.derives(t, *m, extension)),
+                }) if no_facets(facets) => members.iter().any(|m| self.derives(t, *m, extension)),
                 _ => false,
             },
             _ => false,
         }
+    }
+
+    /// The derivation methods used on the way from `t` up to `base`;
+    /// `None` if `t` is not derived from `base`. Derivations of simple
+    /// types count as `restriction`.
+    fn derivation_methods(&self, t: TypeRef, base: TypeRef) -> Option<Vec<&'static str>> {
+        let mut methods = Vec::new();
+        let mut cur = t;
+        // Each step goes up one base; a chain is never longer than the
+        // table (the reader rejects circular derivations).
+        for _ in 0..=self.types.len() + 1 {
+            if cur == base {
+                return Some(methods);
+            }
+            if let TypeRef::Defined(id) = cur
+                && let TypeKind::Complex(ct) = &self.types[id.0].kind
+            {
+                methods.push(match ct.derivation {
+                    Derivation::Extension => "extension",
+                    Derivation::Restriction => "restriction",
+                });
+                if ct.base == cur {
+                    return None;
+                }
+                cur = ct.base;
+                continue;
+            }
+            // A simple type: derived by restriction, list or union.
+            return (cur != TypeRef::AnyType && self.derives(cur, base, false)).then(|| {
+                methods.push("restriction");
+                methods
+            });
+        }
+        None
+    }
+
+    /// Whether `t` is derived from `base` without any of the methods in
+    /// `blocked` (Type Derivation OK, §3.4.6.5 and §3.16.6.3).
+    pub(crate) fn derives_avoiding(&self, t: TypeRef, base: TypeRef, blocked: &[&str]) -> bool {
+        self.derivation_methods(t, base)
+            .is_some_and(|methods| !methods.iter().any(|m| blocked.contains(m)))
     }
 
     pub(crate) fn add_type(&mut self, info: TypeInfo, kind: TypeKind) -> TypeId {
@@ -426,6 +540,23 @@ impl Schema {
         });
         TypeId(self.types.len() - 1)
     }
+}
+
+/// Whether a simple type has no facets at all.
+fn no_facets(f: &Facets) -> bool {
+    f.length.is_none()
+        && f.min_length.is_none()
+        && f.max_length.is_none()
+        && f.patterns.is_empty()
+        && f.enumeration.is_none()
+        && f.white_space.is_none()
+        && f.max_inclusive.is_none()
+        && f.max_exclusive.is_none()
+        && f.min_inclusive.is_none()
+        && f.min_exclusive.is_none()
+        && f.total_digits.is_none()
+        && f.fraction_digits.is_none()
+        && f.explicit_timezone.is_none()
 }
 
 /// The built-in types an XSD document can name, other than the list types

@@ -24,8 +24,11 @@ pub(super) enum Matched {
 /// `##definedSibling`.
 fn siblings(schema: &Schema, p: &Particle, out: &mut HashSet<Name>) {
     match &p.term {
+        // With the elements substitutable for it (§3.10.1).
         Term::Element(id) => {
-            out.insert(schema.element_decl(*id).name.clone());
+            for e in schema.substitution_group(*id) {
+                out.insert(schema.element_decl(e).name.clone());
+            }
         }
         Term::Sequence(ps) | Term::Choice(ps) | Term::All(ps) => {
             for p in ps {
@@ -180,24 +183,44 @@ impl Nfa {
     /// The moves from `states` that read `name`: those of element
     /// particles if any match, else those of wildcards. Each with its
     /// particle and target state.
-    fn step<'a>(
-        &'a self,
+    fn step(
+        &self,
         schema: &Schema,
         states: impl Iterator<Item = usize>,
         name: &Name,
-    ) -> Vec<&'a (Matched, usize, usize)> {
+    ) -> Vec<(Matched, usize, usize)> {
+        self.step_in(schema, states, name, false)
+    }
+
+    /// [`Nfa::step`], with element particles matching every member of
+    /// their substitution groups when `whole`, as the constraints on
+    /// schemas count them.
+    fn step_in(
+        &self,
+        schema: &Schema,
+        states: impl Iterator<Item = usize>,
+        name: &Name,
+        whole: bool,
+    ) -> Vec<(Matched, usize, usize)> {
         let mut elements = Vec::new();
         let mut wildcards = Vec::new();
         for s in states {
             for m in &self.moves[s] {
                 match m.0 {
-                    Matched::Element(id) if schema.element_decl(id).name == *name => {
-                        elements.push(m);
+                    Matched::Element(id) => {
+                        let d = if whole {
+                            schema.in_group(id, name)
+                        } else {
+                            schema.substitute(id, name)
+                        };
+                        if let Some(d) = d {
+                            elements.push((Matched::Element(d), m.1, m.2));
+                        }
                     }
                     Matched::Any(w) if wildcard_allows(schema, w, &self.siblings, name) => {
-                        wildcards.push(m);
+                        wildcards.push(*m);
                     }
-                    _ => {}
+                    Matched::Any(_) => {}
                 }
             }
         }
@@ -257,7 +280,7 @@ pub(super) fn all_group(
     for (i, name) in names.iter().enumerate() {
         let room = |k: usize, p: &Particle| p.max.is_none_or(|m| counts[k] < m);
         let element = ps.iter().enumerate().position(|(k, p)| {
-            matches!(p.term, Term::Element(id) if schema.element_decl(id).name == *name)
+            matches!(p.term, Term::Element(id) if schema.substitute(id, name).is_some())
                 && room(k, p)
         });
         let k = element.or_else(|| {
@@ -270,7 +293,10 @@ pub(super) fn all_group(
             Some(k) => {
                 counts[k] += 1;
                 matched.push(match ps[k].term {
-                    Term::Element(id) => Matched::Element(id),
+                    Term::Element(id) => match schema.substitute(id, name) {
+                        Some(d) => Matched::Element(d),
+                        None => return Err(i),
+                    },
                     Term::Any(w) => Matched::Any(w),
                     _ => return Err(i),
                 });
@@ -343,7 +369,9 @@ impl Nfa {
                 for (m, _, _) in &self.moves[s] {
                     match m {
                         Matched::Element(id) => {
-                            names.insert(&schema.element_decl(*id).name);
+                            for d in schema.whole_group(*id) {
+                                names.insert(&schema.element_decl(d).name);
+                            }
                         }
                         Matched::Any(_) => any = true,
                     }
@@ -354,7 +382,7 @@ impl Nfa {
             }
             let mut by_name: BTreeMap<&Name, Vec<usize>> = BTreeMap::new();
             for name in names {
-                let moves = self.step(schema, states.iter().copied(), name);
+                let moves = self.step_in(schema, states.iter().copied(), name, true);
                 if let Some(first) = moves.first()
                     && moves.iter().any(|m| m.1 != first.1)
                 {
@@ -394,17 +422,19 @@ pub(super) fn check_model(schema: &Schema, p: &Particle) -> Result<(), SchemaErr
     while let Some(p) = stack.pop() {
         match &p.term {
             Term::Element(id) => {
-                let d = schema.element_decl(*id);
-                if let Some(t) = types.insert(d.name.clone(), d.type_def)
-                    && t != d.type_def
-                {
-                    return Err(invalid(
-                        "cos-element-consistent",
-                        format!(
-                            "two declarations of {} in one content model have different types",
-                            show(&d.name)
-                        ),
-                    ));
+                for e in schema.whole_group(*id) {
+                    let d = schema.element_decl(e);
+                    if let Some(t) = types.insert(d.name.clone(), d.type_def)
+                        && t != d.type_def
+                    {
+                        return Err(invalid(
+                            "cos-element-consistent",
+                            format!(
+                                "two declarations of {} in one content model have different types",
+                                show(&d.name)
+                            ),
+                        ));
+                    }
                 }
             }
             Term::Sequence(ps) | Term::Choice(ps) | Term::All(ps) => stack.extend(ps),
@@ -430,10 +460,10 @@ pub(super) fn check_model(schema: &Schema, p: &Particle) -> Result<(), SchemaErr
                 Some((Arc::from(""), Arc::from("*")))
             } else {
                 ps.iter().find_map(|q| match q.term {
-                    Term::Element(id) => {
-                        let n = &schema.element_decl(id).name;
+                    Term::Element(id) => schema.whole_group(id).into_iter().find_map(|e| {
+                        let n = &schema.element_decl(e).name;
                         (!names.insert(n.clone())).then(|| n.clone())
-                    }
+                    }),
                     _ => None,
                 })
             }
@@ -573,6 +603,33 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// The names of the members of substitution groups of the model's
+    /// element particles.
+    fn members(&self, schema: &Schema) -> Vec<Name> {
+        let ids: Vec<ElementId> = match self {
+            Machine::Nfa(n, _) => n
+                .moves
+                .iter()
+                .flatten()
+                .filter_map(|(m, _, _)| match m {
+                    Matched::Element(e) => Some(*e),
+                    Matched::Any(_) => None,
+                })
+                .collect(),
+            Machine::All { particles, .. } => particles
+                .iter()
+                .filter_map(|q| match q.term {
+                    Term::Element(e) => Some(e),
+                    _ => None,
+                })
+                .collect(),
+        };
+        ids.into_iter()
+            .flat_map(|e| schema.substitution_group(e))
+            .map(|e| schema.element_decl(e).name.clone())
+            .collect()
+    }
+
     /// The wildcards of the model.
     fn wildcards(&self) -> Vec<WildcardId> {
         match self {
@@ -647,7 +704,7 @@ impl<'a> Machine<'a> {
                     .iter()
                     .enumerate()
                     .position(|(k, p)| {
-                        matches!(p.term, Term::Element(id) if schema.element_decl(id).name == *name)
+                        matches!(p.term, Term::Element(id) if schema.substitute(id, name).is_some())
                             && room(k, p)
                     })
                     .or_else(|| {
@@ -663,7 +720,7 @@ impl<'a> Machine<'a> {
                 let cap = p.max.unwrap_or(p.min).max(1) as usize;
                 next[k] = (next[k] + 1).min(cap);
                 let matched = match p.term {
-                    Term::Element(id) => Matched::Element(id),
+                    Term::Element(id) => Matched::Element(schema.substitute(id, name)?),
                     Term::Any(w) => Matched::Any(w),
                     _ => return None,
                 };
@@ -678,6 +735,8 @@ impl<'a> Machine<'a> {
         // names their wildcards leave out, and one fresh name per
         // namespace they name and for every other.
         let mut names: BTreeSet<Name> = self.siblings().union(base.siblings()).cloned().collect();
+        names.extend(self.members(schema));
+        names.extend(base.members(schema));
         let mut namespaces: BTreeSet<Arc<str>> = names.iter().map(|n| n.0.clone()).collect();
         namespaces.insert(Arc::from("\u{1}"));
         namespaces.insert(Arc::from(""));

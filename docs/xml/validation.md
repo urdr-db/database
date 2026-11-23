@@ -99,11 +99,26 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   `vc:typeAvailable`, `vc:typeUnavailable`, `vc:facetAvailable`,
   `vc:facetUnavailable`), as an XSD 1.1 processor.
 
-Abstract complex types and the `block` of element declarations are read
-too. Everything else (`xs:assertion`, restrictions of `xs:NOTATION`,
-`xs:redefine` and `xs:override`, open content, substitution groups,
-abstract elements, `targetNamespace` on local declarations, assertions,
-type alternatives and the rest) gives `SchemaErrorKind::Unsupported`,
+- substitution groups (`substitutionGroup`, with several heads as XSD
+  1.1 allows), abstract elements, and the `block` and `final` of element
+  declarations and complex types (with `blockDefault` and
+  `finalDefault`). A member without a type of its own takes its first
+  head's. A member's type must be derived from each head's type without a
+  method the head's `final` forbids (`e-props-correct.4`), and no element
+  may be in its own group (`e-props-correct.6`). Where a content model
+  names a head, an element may be the head (unless abstract) or any
+  member that is not abstract and that the head does not block: a head
+  whose `block` says `substitution` takes no members, and one that blocks
+  `extension` or `restriction`, or whose type does, takes no member whose
+  type is derived by that method. Element Declarations Consistent and
+  Unique Particle Attribution count every member a head does not block,
+  abstract ones too, as XSD 1.1 says (bug 4337), and `##definedSibling`
+  excludes the members too.
+
+Abstract complex types are read too. Everything else (`xs:assertion`,
+restrictions of `xs:NOTATION`, `xs:redefine` and `xs:override`, open
+content, `targetNamespace` on local declarations, assertions, type
+alternatives and the rest) gives `SchemaErrorKind::Unsupported`,
 never a schema that silently leaves it out. A schema that breaks a rule the reader checks gives
 `SchemaErrorKind::Invalid` with the name of the constraint, as the
 specification writes it (for example `src-resolve` or
@@ -207,7 +222,17 @@ What it checks so far:
   fixed value cannot be nilled (`cvc-elt.3.2.2`). Values of types derived
   from `xs:ENTITY` are reported unsupported, since checking them needs
   the document's unparsed entities, which the tree does not give yet;
-- `xsi:nil`, and abstract types;
+- `xsi:nil`, and abstract types and elements (`cvc-elt.2`);
+- `xsi:type`: the type it names must exist (`cvc-elt.4.2`) and, where the
+  element has a declaration, be derived from the declared type without a
+  method the declaration's `block` or the declared type's `block` names
+  (`cvc-elt.4.3`); the element is then validated against it, and a
+  default or fixed value of the declaration must be a value of it
+  (`cvc-elt.5.1.1`). An element a `lax` or `strict` wildcard matches, or
+  the document element, may have no declaration and be validated by its
+  `xsi:type` alone. The dynamic Element Declarations Consistent check
+  uses the `xsi:type` when there is one;
+- members of substitution groups in place of their heads (see above);
 - IDs and IDREFs, the XSD 1.1 way: every value of a type derived from
   `xs:ID` or `xs:IDREF` counts, also inside lists and unions; an ID belongs
   to the element that holds it as an attribute or child (an ID in the
@@ -243,6 +268,10 @@ Typed values follow the data model: element-only content has none
 `xs:anyType` content gives the string value as `xs:untypedAtomic`, a
 nilled element gives the empty sequence.
 
+A simple type counts as derived from a union only when the union has no
+facets of its own (§3.16.6.3): a restriction of a union may reject values
+its members accept.
+
 A content model is matched by a nondeterministic automaton built from
 it, so matching takes time in proportion to the children times the
 model's size, whatever the model. `minOccurs` and `maxOccurs` are
@@ -254,9 +283,8 @@ Errors name the constraint (`cvc-complex-type.2.4`, `cvc-datatype-valid.1`,
 ...) and the path of the node. Each step of the path gives the node's
 position among its siblings of the same name, such as
 `/Q{urn:example:letters}letters[1]/Q{urn:example:letters}letter[2]/@n`,
-so that an editor can find it in the text. `xsi:type` and schema location
-hints are not followed inside the validator; a document that needs
-`xsi:type` gets `ValidationErrorKind::Unsupported`. The protocol's
+so that an editor can find it in the text. Schema location hints are not
+followed inside the validator. The protocol's
 `Validate` request reads the location hints itself to pick the schema
 (decision `validate-request`).
 
