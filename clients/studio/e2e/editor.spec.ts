@@ -128,8 +128,8 @@ test("a reader can open a document but not change it", async ({ page }) => {
   await login(page, "reader-ed", "reader password");
   await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "readonly" }).click();
   await page.getByRole("row", { name: /c Collection/ }).click();
-  await page.getByRole("row", { name: /r\.xml/ }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Edit as XML" }).click();
+  // A double-click opens it as Edit as XML does, read only.
+  await page.getByRole("row", { name: /r\.xml/ }).dblclick();
   await expect(editor(page)).toHaveText("<r/>");
   await expect(page.getByText("Read only")).toBeVisible();
   await expect(page.getByRole("button", { name: /^Save/ })).toBeDisabled();
@@ -215,10 +215,15 @@ test("opens, runs and saves a stored query file", async ({ page }) => {
   await expect(page.getByRole("tab", { name: /sum\.xq/ })).toHaveCount(1);
   await expect(tab).toHaveAttribute("aria-selected", "true");
 
-  // The schema opens as XML.
+  // The schema opens as XML, from its menu or with a double-click.
   await page.getByRole("button", { name: "Browse", exact: true }).click();
   await page.getByRole("row", { name: /letters\.xsd/ }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Edit as XML" }).click();
+  await expect(page.getByRole("tab", { name: /letters\.xsd/ })).toHaveAttribute("aria-selected", "true");
+  await expect(editor(page)).toContainText("xs:schema");
+  await page.getByRole("tab", { name: /letters\.xsd/ }).getByRole("button", { name: "Close letters.xsd" }).click();
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
+  await page.getByRole("row", { name: /letters\.xsd/ }).dblclick();
   await expect(page.getByRole("tab", { name: /letters\.xsd/ })).toHaveAttribute("aria-selected", "true");
   await expect(editor(page)).toContainText("xs:schema");
   c.close();
