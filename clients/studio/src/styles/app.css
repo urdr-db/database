@@ -3456,3 +3456,11 @@ textarea.input.mono {
   background: var(--accent);
   filter: brightness(0.92);
 }
+
+/* A suggestion's kind, after its name (Combobox). */
+.listbox .option .detail {
+  margin-left: auto;
+  padding-left: 16px;
+  font-size: var(--xs);
+  opacity: 0.6;
+}

@@ -20,7 +20,10 @@
 //!
 //! 4. A document read only for scan hits is read in part (decision
 //!    `partial-reads`): each hit's subtree and its ancestors, when
-//!    [`stays_inside_hits`] shows the query never looks elsewhere.
+//!    [`stays_inside_hits`] shows the query never looks elsewhere and
+//!    the query changes no stored node in place
+//!    ([`changes_nodes_in_place`]): the new version of a changed document
+//!    is built from the tree the query read.
 //!
 //! Documents are read in path order, so nodes of different documents come
 //! out in path order too. Each document is read once per query: the same
@@ -42,8 +45,8 @@ use urdr_xdm::{AtomicValue, NodeHandle, NodeKey, TreeId, TreeSource};
 use urdr_xq_exec::{AvailableDocuments, DynamicError, IndexResults};
 use urdr_xq_plan::{
     Axis, DocumentCall, IndexPath, KeyKind, Op, OpKind, ScanRef, UserFunction, ValueTest, VarName,
-    VarSource, any_operator, document_calls, fulltext_scans, index_scans, operand_fits,
-    range_scans, use_range_indexes,
+    VarSource, any_operator, changes_nodes_in_place, document_calls, fulltext_scans, index_scans,
+    operand_fits, range_scans, use_range_indexes,
 };
 
 use crate::error::{EngineError, ErrorCode};
@@ -101,7 +104,8 @@ pub(crate) struct Wanted {
     /// The collections the user may read, from [`crate::resources::Resources::collections`].
     pub(crate) readable: BTreeSet<String>,
     /// Whether documents read only for scan hits may be read in part:
-    /// [`stays_inside_hits`] holds for the query.
+    /// [`stays_inside_hits`] holds for the query and it changes no node
+    /// in place ([`changes_nodes_in_place`]).
     pub(crate) partial: bool,
 }
 
@@ -397,7 +401,9 @@ impl Plan {
                 top: top_searches.get(&s.id).copied(),
             });
         }
-        let partial = stays_inside_hits(plan);
+        // A document an update changes in place is rebuilt from the tree
+        // the query saw, so it must be read whole.
+        let partial = stays_inside_hits(plan) && !changes_nodes_in_place(plan);
         for w in out.databases.values_mut() {
             w.partial = partial;
         }
@@ -1787,6 +1793,43 @@ mod tests {
         assert!(!inside(&format!(
             "declare function local:f($n) {{ $n }}; {hits} ! local:f#1(.)"
         )));
+    }
+
+    /// Queries that change stored nodes in place read their documents
+    /// whole, since the changed document is built from the tree the
+    /// query read; changes to copies keep partial reads on.
+    #[test]
+    fn updates_in_place_turn_partial_reads_off() {
+        let changes = |q: &str| {
+            let mut context = urdr_xq_analyze::StaticContext::new(
+                urdr_xq_syntax::Language::XQuery,
+                urdr_xq_syntax::Version::V3_1,
+            );
+            context.update = true;
+            let module =
+                urdr_xq_analyze::analyze_query(q, &context, &urdr_xq_analyze::NoModules).unwrap();
+            changes_nodes_in_place(&urdr_xq_plan::lower(&module).unwrap())
+        };
+        let hits = "doc('d/c/t.xml')//c";
+        for q in [
+            format!("replace value of node {hits} with 'X'"),
+            format!("replace node {hits} with <x/>"),
+            format!("insert node <x/> into {hits}"),
+            format!("delete node {hits}"),
+            format!("rename node {hits} as 'x'"),
+            format!("for $c in {hits} return delete node $c"),
+            format!("declare updating function local:f($n) {{ delete node $n }}; local:f({hits})"),
+        ] {
+            assert!(changes(&q), "{q}");
+        }
+        for q in [
+            hits.to_owned(),
+            format!("copy $c := {hits} modify delete node $c/y return $c"),
+            format!("{hits} transform with {{ delete node y }}"),
+            format!("put({hits}, 'd/c/u.xml')"),
+        ] {
+            assert!(!changes(&q), "{q}");
+        }
     }
 
     /// `keep_top` gives the first `n` of sorting every hit it can order,

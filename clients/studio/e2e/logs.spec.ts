@@ -72,7 +72,8 @@ test("shows the server's own log to administrators", async ({ page }) => {
   await page.getByRole("radio", { name: "Server" }).click();
   await expect(page.getByText(/kept by the server/)).toBeVisible();
   const rows = page.getByRole("table").getByRole("row");
-  const query = rows.filter({ hasText: "count((1 to 5)[. > 2])" });
+  // The editor's live checks are in the server's log too, as Explain.
+  const query = rows.filter({ hasText: "count((1 to 5)[. > 2])" }).filter({ hasText: "Run query" });
   await expect(query).toContainText("admin");
   await expect(query).toContainText("Run query");
   await expect(query).toContainText("1 item");
@@ -84,7 +85,7 @@ test("shows the server's own log to administrators", async ({ page }) => {
   await expect(page.getByRole("alert")).toBeVisible();
   await rail(page, "Logs").click();
   await page.getByRole("radio", { name: "Server" }).click();
-  await expect(rows.filter({ hasText: "2 *" })).toContainText("XPST0003", { timeout: 10_000 });
+  await expect(rows.filter({ hasText: "2 *" }).filter({ hasText: "Run query" })).toContainText("XPST0003", { timeout: 10_000 });
 
   // A logged query opens again from the server's log too.
   await query.click({ button: "right" });

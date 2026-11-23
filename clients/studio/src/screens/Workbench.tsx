@@ -29,7 +29,7 @@
 // like a query tab, an XML file is checked like a document tab, and an
 // XSLT file runs like a stylesheet tab. Its text goes to the project a
 // moment after each change, never to the server.
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
@@ -43,6 +43,8 @@ import { HeadButton, PanelHead } from "../components/PanelHead";
 import { useContextMenu } from "../components/Menu";
 import { PlanLegend, PlanTree } from "../components/PlanTree";
 import { Select } from "../components/Select";
+import { Combobox, rank, type Suggestion } from "../components/Combobox";
+import type { Lister } from "../editor/xqueryComplete";
 import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
 import { documentExtensions, editableSwitch, goToProblem, recheck, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
@@ -53,6 +55,12 @@ import { EDITOR, EXPLORER, explorerName, HISTORY, MINIMIZED, useStoredSize } fro
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
 import { createFile, fileKind, kindMismatch, nameOf, onProjects as onProjectChange, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
 import { tabName } from "../lib/tabname";
+import { textActions } from "../lib/editmenu";
+import { pathAt } from "../editor/pathAt";
+import { toggleComment } from "@codemirror/commands";
+import { gotoLine, openSearchPanel } from "@codemirror/search";
+import { unlogged } from "../lib/requests";
+import { currentChecker, serverChecker } from "../editor/queryCheck";
 import { isStylesheet, NEW_STYLESHEET, schemaNotStylesheet, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
 /** Items shown before the user asks for all of them. */
@@ -304,6 +312,21 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const handlers = useRef<EditorHandlers>({ onRun() {}, onExplain() {}, onChange() {}, onCursor() {} });
   const docHandlers = useRef<DocumentHandlers>({ onSave() {}, onFormat() {}, onChange() {}, onCursor() {}, onProblems() {} });
   const extensions = useMemo(() => editorExtensions(handlers), []);
+  // Checks the query tabs as the user types (decision `live-query-check`).
+  const checker = useMemo(() => (client ? serverChecker(unlogged(client)) : undefined), [client]);
+  // Names on the server, for suggestions in the editor and the context form.
+  const lister = useMemo<Lister>(
+    () => ({
+      // Without a server there is nothing to suggest.
+      databases: async () => (client ? client.listDatabases() : []),
+      collection: async (database, path) => {
+        if (!client) return { collections: [], documents: [] };
+        const l = await client.listCollection(database, path);
+        return { collections: l.collections, documents: l.resources.filter((r) => r.kind === "xml").map((r) => r.name) };
+      },
+    }),
+    [client],
+  );
   const docState = (id: number, text: string) => newState(text, documentExtensions(docHandlers, id));
   /** A stored query file's editor: a query's, which turns read-only
    * without write permission. */
@@ -1286,15 +1309,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       save(tabs);
     },
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
-    lister: {
-      // Without a server there is nothing to suggest.
-      databases: async () => (client ? client.listDatabases() : []),
-      collection: async (database, path) => {
-        if (!client) return { collections: [], documents: [] };
-        const l = await client.listCollection(database, path);
-        return { collections: l.collections, documents: l.resources.filter((r) => r.kind === "xml").map((r) => r.name) };
-      },
-    },
+    checker: () => currentChecker(checker),
+    language: () => (active.file && fileKind(active.file.path) === "xpath" ? "xpath" : "xquery"),
+    lister,
   };
 
   useEffect(() => {
@@ -1505,6 +1522,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                         <ContextForm
                           trigger={contextButton}
                           value={active.context}
+                          lister={lister}
                           title="Source document"
                           hint="The document the stylesheet transforms. Without one, name an initial template under Parameters."
                           onDone={(context) => {
@@ -1568,6 +1586,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                 <ContextForm
                   trigger={contextButton}
                   value={active.context}
+                  lister={lister}
                   onDone={(context) => {
                     if (context !== undefined) patch(active.id, () => ({ context }));
                     setContextOpen(false);
@@ -1665,7 +1684,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               <span>{active.kindWarning}</span>
             </div>
           )}
-          <QueryEditor state={editorState} onView={(v) => (view.current = v)} />
+          <div style={{ display: "contents" }} onContextMenu={editorMenu}>
+            <QueryEditor state={editorState} onView={(v) => (view.current = v)} />
+          </div>
         </section>
         <Splitter axis="y" label="Resize the editor" value={editorHeight} size={EDITOR} onChange={setEditorHeight} />
         <section className="panel results" aria-label={isXml(active) ? "Checks" : "Results"}>
@@ -1785,7 +1806,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               ) : (
                 <ol style={{ listStyle: "none", margin: 0, padding: 0 }}>
                   {shown.map((item, i) => (
-                    <li key={i} className="result">
+                    <li key={i} className="result" onContextMenu={(e) => resultMenu(e, item, i)}>
                       <span className="n">{i + 1}</span>
                       <pre>{highlighted(item.text, item.kind)}</pre>
                     </li>
@@ -1931,6 +1952,57 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       )}
     </>
   );
+
+  /** The editor's right-click menu: the text actions, then what the tab
+   * does, then editing helpers, and for a path in collection("…") or
+   * doc("…") under the pointer, where it leads. */
+  function editorMenu(e: MouseEvent) {
+    const v = view.current;
+    if (!v) return;
+    const mod = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
+    const text = v.state.doc.toString();
+    const xml = editsXml(active);
+    const at = v.posAtCoords({ x: e.clientX, y: e.clientY });
+    const path = !xml && at !== null ? pathAt(text, at) : undefined;
+    const writable = active.document ? canWrite(active.document.database, active.document.path) : false;
+    const where = path && (path.path ? `${path.database}/${path.path}` : path.database);
+    const command = (run: (view: EditorView) => boolean) => () => {
+      v.focus();
+      run(v);
+    };
+    contextMenu.open(e, active.title, [
+      ...textActions(e.target),
+      "-",
+      !xml && { label: "Run", hint: `${mod}Enter`, onSelect: () => void execute("run") },
+      !xml && { label: "Explain", hint: `Shift+${mod}Enter`, onSelect: () => void execute("explain") },
+      !!active.stylesheet && { label: "Run stylesheet", hint: `${mod}Enter`, onSelect: () => void execute("run") },
+      !!active.document && writable && { label: "Save", hint: `${mod}S`, onSelect: () => void saveDocument() },
+      xml && !readOnly && { label: "Format", hint: "Shift+Alt+F", onSelect: formatDocument },
+      { label: xml ? "Copy text" : "Copy query", onSelect: () => void navigator.clipboard?.writeText(text) },
+      !xml && { label: "Open a copy in a new tab", onSelect: () => addTab(text, active.context) },
+      "-",
+      { label: "Comment line", hint: `${mod}/`, onSelect: command(toggleComment) },
+      { label: "Find and replace", hint: `${mod}F`, onSelect: command(openSearchPanel) },
+      { label: "Go to line", hint: `${mod}G`, onSelect: command(gotoLine) },
+      !!path && "-",
+      !!path && { label: <>Show <span className="mono">{where}</span> in Browse</>, onSelect: () => (path.kind === "document" ? onReveal({ database: path.database, path: path.path }) : onBrowse(path.database, path.path)) },
+      !!path && path.kind === "document" && !!path.path && { label: "Use as the query's context", onSelect: () => patch(active.id, () => ({ context: { database: path.database, path: path.path } })) },
+      !!path && { label: "Copy path", hint: where, onSelect: () => void navigator.clipboard?.writeText(where!) },
+    ]);
+  }
+
+  /** A result item's right-click menu. */
+  function resultMenu(e: MouseEvent, item: Item, i: number) {
+    // Selected text keeps the plain Copy of the text actions.
+    const text = textActions(e.target);
+    contextMenu.open(e, `Item ${i + 1}`, [
+      ...text,
+      "-",
+      { label: "Copy item", onSelect: () => void navigator.clipboard?.writeText(item.text) },
+      { label: "Copy all results", onSelect: () => void navigator.clipboard?.writeText(resultText()) },
+      { label: "Download results", onSelect: download },
+    ]);
+  }
 
   function stylesheetTabMenu(t: Tab) {
     return [
@@ -2164,21 +2236,28 @@ function ContextForm({
   value,
   title = "Context document",
   hint = "Run queries against a stored document, so that // searches it.",
+  lister,
   onDone,
 }: {
   trigger: RefObject<HTMLButtonElement | null>;
   value: StoredTab["context"];
   title?: string;
   hint?: string;
+  /** Names on the server, suggested as the user types. */
+  lister?: Lister;
   onDone: (v: StoredTab["context"] | undefined) => void;
 }) {
   const [database, setDatabase] = useState(value?.database ?? "");
   const [path, setPath] = useState(value?.path ?? "");
   const form = useRef<HTMLFormElement>(null);
-  // A press outside or Escape closes it unchanged.
-  useDismiss([form, trigger], () => onDone(undefined));
+  const databaseList = useRef<HTMLDivElement>(null);
+  const pathList = useRef<HTMLDivElement>(null);
+  // A press outside or Escape closes it unchanged; the suggestion lists
+  // float outside the form but belong to it.
+  useDismiss([form, trigger, databaseList, pathList], () => onDone(undefined));
   // Under its button, on the page's body so that its glass blurs.
   const [at] = useState(() => (trigger.current ? below(trigger.current, 6, POPOVER_WIDTH) : undefined));
+  const suggestions = useMemo(() => contextSuggestions(lister), [lister]);
   return createPortal(
     <form
       ref={form}
@@ -2193,11 +2272,19 @@ function ContextForm({
       <span style={{ color: "var(--muted)" }}>{hint}</span>
       <label className="field">
         <span>Database</span>
-        <input className="input small" value={database} onChange={(e) => setDatabase(e.target.value)} autoFocus spellCheck={false} />
+        <Combobox label="Database" value={database} onChange={setDatabase} suggest={suggestions.databases} listRef={databaseList} autoFocus />
       </label>
       <label className="field">
         <span>Document path</span>
-        <input className="input small mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="collection/document.xml" spellCheck={false} />
+        <Combobox
+          label="Document path"
+          className="input small mono"
+          value={path}
+          onChange={setPath}
+          suggest={(typed) => suggestions.paths(database.trim(), typed)}
+          listRef={pathList}
+          placeholder="collection/document.xml"
+        />
       </label>
       <div className="buttons">
         <button type="button" className="btn ghost" onClick={() => onDone(null)}>
@@ -2210,6 +2297,37 @@ function ContextForm({
     </form>,
     document.body,
   );
+}
+
+/** What the context form suggests: the databases, then one collection
+ * level at a time and its XML documents. Listings are kept while the form
+ * is open. */
+function contextSuggestions(lister: Lister | undefined) {
+  const listings = new Map<string, Promise<{ collections: string[]; documents: string[] }>>();
+  let databases: Promise<string[]> | undefined;
+  return {
+    async databases(typed: string): Promise<Suggestion[]> {
+      if (!lister) return [];
+      databases ??= lister.databases().catch(() => []);
+      return rank((await databases).map((d) => ({ value: d })), typed.trim());
+    },
+    async paths(database: string, typed: string): Promise<Suggestion[]> {
+      if (!lister || !database) return [];
+      const cut = typed.lastIndexOf("/");
+      const dir = typed.slice(0, cut + 1).replace(/^\//, "");
+      const key = `${database}\n${dir}`;
+      if (!listings.has(key)) listings.set(key, lister.collection(database, dir.replace(/\/$/, "")).catch(() => ({ collections: [], documents: [] })));
+      const l = await listings.get(key)!;
+      const own = (full: string) => full.slice(full.lastIndexOf("/") + 1);
+      return rank(
+        [
+          ...l.collections.map((c) => ({ value: `${dir}${own(c)}/`, label: `${own(c)}/`, detail: "collection" })),
+          ...l.documents.map((d) => ({ value: `${dir}${d}`, label: d, detail: "document" })),
+        ],
+        typed.slice(cut + 1),
+      );
+    },
+  };
 }
 
 /** "2 set", "main", or "none": what the Parameters picker shows. */

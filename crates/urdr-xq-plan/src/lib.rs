@@ -80,7 +80,7 @@ pub use types::{any_sequence, empty_sequence, is_item_subtype, is_subtype, parse
 pub use urdr_xq_functions::ops::ArithOp;
 pub use urdr_xq_syntax::Span;
 pub use urdr_xsd_types::Comparison;
-pub use visit::any_operator;
+pub use visit::{any_operator, changes_nodes_in_place};
 
 use urdr_xdm::{AtomicType, AtomicValue, NodeKind};
 

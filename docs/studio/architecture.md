@@ -85,6 +85,21 @@ declares. TEI pointers, and xml:id under RELAX NG (which checks the form
 of ids, not their targets), stay Studio's. The same scan gives the ids
 that completion suggests in those attributes.
 
+**Checking queries** (`queryCheck.ts`, decision `live-query-check`).
+A moment after the user stops typing, a query tab asks the server to
+explain the query, which compiles it without running it, and marks the
+error it reports at its span, with plain words added for common slips
+(`=` for `:=`, an unbound variable, a function with the wrong number of
+arguments). Studio's own hints are found in the browser: today an
+element given to `ft:search` as its query. Who checks is a
+`QueryChecker`; `setLocalChecker` puts one that runs in the browser
+(such as the server's parser compiled to WebAssembly) in front of the
+server's, which is the seam for checking offline later. The pause before
+a check grows with how long checks take, a newer edit cancels the check
+in flight, and very long texts are not checked. The checks go through
+the unlogged client (`unlogged` in `lib/requests.ts`), so they stay out
+of the Logs page.
+
 ## What stays in the browser
 
 Studio stores nothing on the server that the user did not store on
