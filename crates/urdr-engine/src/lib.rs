@@ -90,7 +90,7 @@ pub const DEFAULT_CACHE_BYTES: u64 = 1 << 30;
 pub use bulk::{BULK_IMPORT_BYTES, Bulk};
 pub use fulltext::FullTextSpec;
 pub use import::{COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportOptions, ImportReport};
-pub use index_list::CollectionIndexes;
+pub use index_list::{CollectionIndexes, RangeIndexInfo};
 pub use outline::SchemaDescription;
 pub use query::{
     CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest,
