@@ -118,6 +118,21 @@ pub fn load_with_xpath(
     read(documents, resolver, Some(xpath))
 }
 
+/// The schema of no schema documents: only the components every schema
+/// has, the built-in types and the four `xsi:` attributes (XSD 1.1
+/// §3.2.7). It is what a document is validated against when no schema is
+/// in scope, for example by `validate lax` or `validate type xs:ID`.
+#[must_use]
+pub fn builtin_schema() -> Arc<Schema> {
+    static BUILTIN: std::sync::OnceLock<Arc<Schema>> = std::sync::OnceLock::new();
+    Arc::clone(BUILTIN.get_or_init(|| {
+        let mut reader = Reader::default();
+        reader.declare_xsi_attributes();
+        reader.declare_xml_attributes(false);
+        Arc::new(reader.build().unwrap_or_default())
+    }))
+}
+
 fn read(
     documents: &[NodeHandle],
     resolver: &dyn SchemaResolver,
@@ -131,6 +146,7 @@ fn read(
     for doc in documents {
         reader.collect(doc, resolver, None)?;
     }
+    reader.declare_xml_attributes(false);
     reader.build()
 }
 
@@ -674,9 +690,10 @@ impl Reader {
     }
 
     /// The attributes of the XML namespace, as the schema document the
-    /// W3C publishes for it declares them, for an import of that namespace
-    /// whose document the resolver does not find.
-    fn declare_xml_attributes(&mut self) {
+    /// W3C publishes for it declares them: as global declarations for an
+    /// import of that namespace whose document the resolver does not find
+    /// (`global`), otherwise as the built-in ones lax assessment uses.
+    fn declare_xml_attributes(&mut self, global: bool) {
         let lang: Name = (Arc::from(XML_NAMESPACE), Arc::from("lang"));
         if self.schema.global_attributes.contains_key(&lang) || self.attributes.contains_key(&lang)
         {
@@ -749,7 +766,11 @@ impl Reader {
                 value: None,
                 inheritable: false,
             });
-            self.schema.global_attributes.insert(name, id);
+            if global {
+                self.schema.global_attributes.insert(name, id);
+            } else {
+                self.schema.builtin_xml_attributes.insert(name, id);
+            }
         }
     }
 
@@ -1132,7 +1153,7 @@ impl Reader {
                             )
                         })?;
                     if found.is_none() && *ns == *XML_NAMESPACE {
-                        self.declare_xml_attributes();
+                        self.declare_xml_attributes(true);
                     } else if found.is_none() && location.is_some() {
                         self.unread.insert(Arc::clone(&ns));
                     }

@@ -602,7 +602,8 @@ fetch a URL this way (a reference to an external entity is skipped).
 `random-number-generator` returns the map of F&O 17.3 with SplitMix64
 numbers: the same seed gives the same numbers, and without a seed the
 query's current date and time is the seed, so every call in one query
-agrees. It is not meant for cryptography.
+agrees. Where no time is available (see `dates-and-times.md`), the seed is
+fixed. It is not meant for cryptography.
 
 Functions that read the dynamic context go through `builtins::Context`:
 `default-collation`, `default-language` (`en` unless the host sets
@@ -805,15 +806,33 @@ catalogue card that points at the book on its shelf rather than copying it.
   its canonical form validated. A value that breaks a facet is
   `FORG0001`, a cast with no rule from the value's type is `XPTY0004`. A
   list type gives one value per item; a union tries its members in order
-  and the value keeps the member type that accepted it. Values carry
+  and the value keeps the member type that accepted it. A value that
+  already is of one of a union's member types is returned unchanged,
+  provided it meets the union's own facets (Functions and Operators 3.1,
+  section 19.3.5). An `xs:QName` keeps its own namespace when cast: its
+  prefix resolves to the namespace it carries, not to what the query
+  binds that prefix to. Values carry
   their schema type, so `('3' cast as t:small) instance of t:small` holds
   while `3 instance of t:small` does not.
+- **Constructor functions as function items.** `t:small#1` and
+  `fn:function-lookup(xs:QName('t:small'), 1)` give the constructor
+  function of a schema simple type, named after the type. Its signature
+  is `function(xs:anyAtomicType?) as t:small?`; for a list type the
+  result is the item type with `*` (`t:small*` for a list of `t:small`),
+  and for a union with a list member `xs:anyAtomicType*`. A prefix in a
+  string argument resolves with the namespaces of the module that calls
+  the function item, as for `xs:QName#1`. `fn:function-lookup` finds the
+  types of the in-scope schema definitions of the module that calls it.
 - **Sequence types.** An atomic schema type, or a union of atomic types,
   matches a value whose type is it or derives from it (for a union, from
-  one of its members). `element(N, T)` and `attribute(N, T)` match by the
+  one of its members). One sequence type is a subtype of another, as in
+  function types, when every value of the first is one of the second: a
+  union is a subtype of a type that admits each of its atomic members. `element(N, T)` and `attribute(N, T)` match by the
   node's type annotation. `schema-element(N)` matches an element named
   `N` or a member of `N`'s substitution group whose type is that
-  declaration's type or derives from it, nilled only when the
+  declaration's type or derives from it (a member type of a union without
+  facets counts, as `derives-from` in XPath 3.1, section 2.5.6.1, says),
+  nilled only when the
   declaration is nillable; `schema-attribute(N)` likewise for an
   attribute. Types are compared by identity, and named types also by name
   along the base types, so a node validated against another copy of the
@@ -823,7 +842,8 @@ catalogue card that points at the book on its shelf rather than copying it.
 
 - **Function conversion.** Where a parameter or result is declared with
   an atomic schema type, an untyped value is cast to it (`XPTY0117` for a
-  type derived from `xs:QName` or `xs:NOTATION`).
+  namespace-sensitive type: one derived from `xs:QName` or `xs:NOTATION`,
+  or a list or union with such an item or member type).
 
 Only validated nodes carry schema types: a constructed or unvalidated
 element is `xs:untyped` and matches none of these tests.
@@ -848,7 +868,9 @@ properties, so atomizing them gives typed values. Errors:
 - `XQST0104` (static): `validate type T` with a type that is not in scope.
 
 `lax` validates an element without a declaration as `xs:anyType` and its
-content laxly. Something the validator cannot check yet (schema location
+content laxly. With no schema in scope it validates against the built-in
+components alone (`xsd::builtin_schema`), so `xsi:type="xs:ID"` on an
+element makes it an ID for `fn:id`. Something the validator cannot check yet (schema location
 hints, for one) makes the expression fail with `urdr:NIMP0001`.
 Construction mode `preserve` is not done yet.
 

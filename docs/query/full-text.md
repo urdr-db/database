@@ -10,7 +10,8 @@ first (decision 67).
 
 Before text is indexed or searched, an *analyzer* turns it into words in
 one search form. A search finds a word when the query word has the same
-form. The analyzers live in `urdr-fulltext`, module `analysis`.
+form. The analyzers live in `urdr-fulltext-core`, module `analysis`, and
+`urdr-fulltext` re-exports them.
 
 **Steps.**
 
@@ -82,6 +83,14 @@ in `urdr-fulltext` (`FullTextIndex`), in versioned B+trees, so it is
 updated in the same transaction as the documents and each snapshot sees it
 as it was when its data was committed. The byte layout is in
 [`docs/storage/fulltext.md`](../storage/fulltext.md).
+
+Everything that needs no storage sits one layer down, in
+`urdr-fulltext-core`: the analyzers, `FullTextDef`, reading units, query
+matching (`search::combine`), BM25 ranking (`search::rank`) and snippets.
+The index looks up the postings a query needs and hands them to the same
+matching and ranking code, so a search ranks alike with or without an
+index. The query engine depends only on `urdr-fulltext-core`, so it builds
+without the storage engine (for WebAssembly, for one).
 
 **Declaring an index.** A collection declares full-text indexes in the
 catalog, like range indexes: `Catalog::create_fulltext_index` builds the

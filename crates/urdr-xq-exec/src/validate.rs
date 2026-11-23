@@ -44,7 +44,10 @@ pub(crate) fn validate(
     let (schema, mode) = match mode {
         ValidateMode::Type(t) => (Arc::clone(&t.schema), ValidationMode::Type(t.ty)),
         ValidateMode::Lax => (
-            declaring.or(schemas.0.first()).cloned().unwrap_or_default(),
+            declaring
+                .or(schemas.0.first())
+                .cloned()
+                .unwrap_or_else(xsd::builtin_schema),
             ValidationMode::Lax,
         ),
         ValidateMode::Strict => match declaring {

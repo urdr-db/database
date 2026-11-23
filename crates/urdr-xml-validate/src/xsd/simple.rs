@@ -161,22 +161,6 @@ fn atomic(
     urdr_xsd_types::parse(a, text, prefixes).map_err(|e| ("cvc-datatype-valid.1", e.to_string()))
 }
 
-/// The nearest built-in atomic type of an atomic type, `None` for list and
-/// union types.
-pub(super) fn builtin(schema: &Schema, t: TypeRef) -> Option<AtomicType> {
-    match t {
-        TypeRef::Builtin(a) => Some(a),
-        TypeRef::Defined(id) => match &schema.type_def(id).kind {
-            TypeKind::Simple(st) => match st.variety {
-                Variety::Atomic(a) => Some(a),
-                _ => None,
-            },
-            TypeKind::Complex(_) => None,
-        },
-        TypeRef::AnyType | TypeRef::AnySimpleType => None,
-    }
-}
-
 impl Schema {
     /// The typed value of `text` as a value of the simple type `t`: one
     /// value for an atomic type or a union, one per item for a list. A

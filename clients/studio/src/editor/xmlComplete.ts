@@ -11,6 +11,7 @@ import type { OutlineElement, SchemaOutline } from "@urdr/client";
 import { startCompletion, type Completion, type CompletionResult, type CompletionSource } from "@codemirror/autocomplete";
 import { withGhost } from "./complete";
 import { completeFromSchema, type AttrSpec, type ElementSpec } from "@codemirror/lang-xml";
+import { analyse, namespaceAt, referenceKind, type Analysis } from "./xmlrefs";
 
 /** Only this much of a document is read for names. */
 export const SCAN_LIMIT = 4 * 1024 * 1024;
@@ -170,6 +171,7 @@ function merge(schema: ElementSpec[], seen: ElementSpec[]): ElementSpec[] {
  * outline when the server has described it. */
 export function documentCompletions(outline: () => SchemaOutline | undefined = () => undefined): CompletionSource {
   const sources = new WeakMap<Text, { outline: SchemaOutline | undefined; elements: ElementSpec[]; source: CompletionSource }>();
+  const analyses = new WeakMap<Text, Analysis>();
   return (ctx) => {
     const schema = outline();
     let known = sources.get(ctx.state.doc);
@@ -188,6 +190,16 @@ export function documentCompletions(outline: () => SchemaOutline | undefined = (
     const value = ATTRIBUTE_VALUE.exec(ctx.state.doc.sliceString(Math.max(line.from, ctx.pos - 2000), ctx.pos));
     if (value) {
       const [, element, attr, quote, typed] = value;
+      const validFor = quote === '"' ? /^[^"<]*$/ : /^[^'<]*$/;
+      let analysis = analyses.get(ctx.state.doc);
+      if (!analysis) analyses.set(ctx.state.doc, (analysis = analyse(ctx.state.doc.sliceString(0, SCAN_LIMIT))));
+      const ids = idOptions(analysis, element!, attr!, namespaceAt(ctx.state.doc.sliceString(Math.max(0, ctx.pos - SCAN_LIMIT), ctx.pos), element!));
+      if (ids) {
+        // The part of the value being typed: IDREFS and pointers hold
+        // several, separated by spaces.
+        const word = /[^\s]*$/.exec(typed!)![0];
+        return { from: ctx.pos - word.length, to: ctx.pos, options: ids, validFor: /^[^\s"'<]*$/ };
+      }
       const spec = known.elements.find((e) => e.name === element)?.attributes?.find((a) => typeof a !== "string" && a.name === attr);
       const values = typeof spec === "object" ? (spec.values ?? []) : [];
       if (!values.length) return null;
@@ -195,13 +207,30 @@ export function documentCompletions(outline: () => SchemaOutline | undefined = (
         from: ctx.pos - typed!.length,
         to: ctx.pos,
         options: values.map((v) => (typeof v === "string" ? { label: v, type: "constant", detail: "value" } : v)),
-        validFor: quote === '"' ? /^[^"<]*$/ : /^[^'<]*$/,
+        validFor,
       };
     }
     const source = known.source;
     const result = source(ctx) as CompletionResult | null;
     return result && { ...result, options: result.options.map(withValue) };
   };
+}
+
+/** The ids the document has, as an attribute that refers to them takes
+ * them: bare for `IDREF` and `IDREFS`, as `#id` for a TEI pointer. Each
+ * names the element that has the id. */
+function idOptions(a: Analysis, element: string, attr: string, namespace: string): Completion[] | undefined {
+  const kind = referenceKind(element, namespace, attr, a.declared);
+  if (!kind) return undefined;
+  const seen = new Set<string>();
+  const out: Completion[] = [];
+  for (const d of a.ids) {
+    if (seen.has(d.id)) continue;
+    seen.add(d.id);
+    const label = kind === "pointer" ? `#${d.id}` : d.id;
+    out.push({ label, type: "constant", detail: `<${d.element}>` });
+  }
+  return out.length ? out : undefined;
 }
 
 const withValues = new WeakMap<Completion, Completion>();

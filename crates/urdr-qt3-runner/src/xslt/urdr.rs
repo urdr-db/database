@@ -523,6 +523,7 @@ impl UrdrXsltProcessor {
                     Some(std::time::Instant::now() + std::time::Duration::from_secs(CASE_SECONDS)),
                     None,
                 ),
+                current_datetime: None,
                 ..TransformOptions::default()
             },
         )?;

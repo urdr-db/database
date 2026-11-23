@@ -207,6 +207,7 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
             namespaces: settings.namespaces.as_slice().into(),
             decimal_formats: decimal_formats.into(),
             base_uri: settings.base_uri.clone(),
+            schemas: crate::Schemas(Arc::clone(&l.schemas)),
         }));
     }
     l.scoped = modules.len() > 1;
@@ -826,29 +827,15 @@ impl<'m> Lower<'m> {
                 )),
             };
         }
-        // The constructor function of a schema-defined simple type, as
-        // `function($v as xs:anyAtomicType?) as T? { $v cast as T? }`.
-        if arity == 1 && uri != FN && crate::type_named(&self.schemas, uri, &name.local).is_some() {
-            let depth = self.scope.len();
-            let var = self.bind_name(VarName {
-                namespace: Arc::from(""),
-                local: Arc::from("value"),
-            });
-            self.scope.truncate(depth);
-            let input = Box::new(Op::new(OpKind::LocalVariable(var.clone()), span));
-            let body = Op::new(self.cast_schema(input, name, true, false, span)?, span);
-            return Ok(OpKind::InlineFunction(Arc::new(InlineFunction {
-                params: vec![Param {
-                    var,
-                    ty: Some(SeqType {
-                        item: Some(ItemTest::Atomic(AtomicType::AnyAtomicType)),
-                        occurrence: Occurrence::Optional,
-                    }),
-                }],
-                ret: None,
-                body: Arc::new(body),
-                updating: false,
-            })));
+        // The constructor function of a schema-defined simple type.
+        if arity == 1
+            && uri != FN
+            && let Some(t) = crate::type_named(&self.schemas, uri, &name.local)
+        {
+            return Ok(OpKind::FunctionRef(FunctionRef::SchemaConstructor(
+                t,
+                urdr_xdm::QName::new((!uri.is_empty()).then_some(uri), None, &name.local),
+            )));
         }
         match urdr_xq_functions::lookup(uri, &name.local, Version::V4_0)
             .filter(|f| f.accepts(arity))

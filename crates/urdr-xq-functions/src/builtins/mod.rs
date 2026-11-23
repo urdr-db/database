@@ -61,7 +61,11 @@ pub trait Context {
 
     /// The current date and time, with the implicit timezone. It must
     /// stay the same for the whole query (`fn:current-dateTime`).
-    fn current_datetime(&self) -> urdr_xdm::DateTime;
+    ///
+    /// # Errors
+    /// When the time is not available, such as on a platform with no
+    /// clock where the host gave none.
+    fn current_datetime(&self) -> XdmResult<urdr_xdm::DateTime>;
 
     /// The default collation, which functions use when no collation
     /// argument is given. The codepoint collation unless the query

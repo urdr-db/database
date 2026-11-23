@@ -113,6 +113,7 @@ pub(crate) fn signature(f: &FunctionItem) -> Signature {
             )],
             optional(*t, urdr_xq_plan::Occurrence::Optional),
         ),
+        Some(Callable::SchemaConstructor(t)) => t.constructor_signature(),
         // The record fn:random-number-generator returns (Functions and
         // Operators 3.1, section 17.3).
         Some(Callable::RandomNext(_)) => (
@@ -155,6 +156,9 @@ pub(crate) enum Callable {
     Coerced(Item, Arc<Signature>),
     /// The constructor function of a built-in list type, by its item type.
     ListConstructor(AtomicType),
+    /// The constructor function of a simple type of the in-scope schema
+    /// definitions.
+    SchemaConstructor(urdr_xq_plan::SchemaTypeRef),
     /// The `next` function of a random number generator, with its state.
     RandomNext(u64),
     /// The `permute` function of a random number generator, with its
@@ -202,6 +206,7 @@ pub(crate) fn reference(r: FunctionRef, cx: &Cx<'_>) -> Item {
             ),
             1,
         ),
+        FunctionRef::SchemaConstructor(t, name) => (Callable::SchemaConstructor(t), name, 1),
         FunctionRef::User(i) => {
             let f = &cx.q.functions[i];
             let ns = (!f.name.namespace.is_empty()).then_some(&*f.name.namespace);
@@ -250,7 +255,7 @@ fn convert(value: Vec<Item>, ty: Option<&SeqType>, what: &str, span: Span) -> R<
                 if a.type_annotation() != AtomicType::UntypedAtomic {
                     return Ok(vec![a]);
                 }
-                if matches!(t.builtin(), AtomicType::QName | AtomicType::Notation) {
+                if t.is_namespace_sensitive() {
                     return Err(DynamicError::w3c(
                         "XPTY0117",
                         format!("an untyped value cannot become a value of {t}"),
@@ -488,6 +493,7 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
                     }
                 }
                 Some(Callable::ListConstructor(t)) => construct_list(*t, args, span),
+                Some(Callable::SchemaConstructor(t)) => construct_schema(t, args, cx, span),
                 Some(Callable::RandomNext(state)) => Ok(crate::random::next_generator(*state)),
                 Some(Callable::RandomPermute(state)) => Ok(crate::random::permute(
                     *state,
@@ -607,6 +613,31 @@ fn focused(
             args.push(vec![focus.item.clone()]);
             builtin(f, args, cx, span)
         }
+    }
+}
+
+/// `s:T($v)`, for a simple type `T` of the in-scope schema definitions,
+/// called through a function item: `$v cast as s:T?`. A prefix resolves
+/// with the namespaces of the module that calls the function item, as for
+/// `xs:QName#1`.
+fn construct_schema(
+    target: &urdr_xq_plan::SchemaTypeRef,
+    args: Vec<Vec<Item>>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Vec<Item>> {
+    let arg = args.into_iter().next().unwrap_or_default();
+    let atoms = atomize_all(Box::new(arg.into_iter().map(Ok)), span)?;
+    match atoms.as_slice() {
+        [] => Ok(Vec::new()),
+        [v] => target
+            .cast(v, &cx.prefixes())
+            .map(|values| values.into_iter().map(Item::Atomic).collect())
+            .map_err(|(code, message)| DynamicError::w3c(code, message, span)),
+        _ => Err(type_error(
+            format!("the constructor function of {target} takes at most one value"),
+            span,
+        )),
     }
 }
 
@@ -1387,6 +1418,15 @@ fn function_lookup(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> 
             }
             _ => Vec::new(),
         });
+    }
+    // The constructor function of a simple type of the in-scope schema
+    // definitions of the module that calls fn:function-lookup.
+    if arity == 1
+        && ns != "http://www.w3.org/2005/xpath-functions"
+        && let Some(t) = urdr_xq_plan::type_named(&cx.scope().schemas.0, ns, name.local_name())
+    {
+        let name = QName::new((!ns.is_empty()).then_some(ns), None, name.local_name());
+        return Ok(vec![reference(FunctionRef::SchemaConstructor(t, name), cx)]);
     }
     let found = urdr_xq_functions::lookup(ns, name.local_name(), urdr_xq_syntax::Version::V4_0)
         .filter(|f| f.accepts(arity));

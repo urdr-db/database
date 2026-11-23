@@ -872,3 +872,76 @@ fn notation_values_name_declared_notations() {
         Err(xsd::SchemaErrorKind::Invalid("src-notation"))
     );
 }
+
+const ID_KINDS: &str = r#"
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="ids"><xs:list itemType="xs:ID"/></xs:simpleType>
+  <xs:simpleType name="id-or-int"><xs:union memberTypes="xs:ID xs:integer"/></xs:simpleType>
+  <xs:simpleType name="name-or-ref"><xs:union memberTypes="xs:integer xs:IDREF"/></xs:simpleType>
+  <xs:simpleType name="names-or-refs"><xs:list itemType="name-or-ref"/></xs:simpleType>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="list" type="ids" maxOccurs="unbounded"/>
+        <xs:element name="union" type="id-or-int" maxOccurs="unbounded"/>
+        <xs:element name="refs" type="names-or-refs"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+
+#[test]
+fn is_id_and_is_idrefs_follow_the_typed_value() {
+    let s = schema(ID_KINDS);
+    let root = xsd::validate(
+        &s,
+        &doc(
+            "<root><list>a</list><list>b c</list><union>d</union><union>7</union>\
+              <refs>1 a</refs></root>",
+        ),
+    )
+    .unwrap();
+    let root = element(&root, "root");
+    let kids: Vec<NodeHandle> = root.children().collect();
+    // A list of xs:ID is an ID only when it holds exactly one value.
+    assert!(kids[0].is_id());
+    assert!(!kids[1].is_id());
+    // A union value is an ID only when its xs:ID member accepted it.
+    assert!(kids[2].is_id());
+    assert!(!kids[3].is_id());
+    // One IDREF among the values makes the node an IDREFS node.
+    assert!(kids[4].is_idrefs());
+    assert!(!kids[4].is_id());
+}
+
+#[test]
+fn xsi_attributes_are_declared_without_a_schema() {
+    // The xsi: attributes are part of every schema, also the one of no
+    // schema documents (XSD 1.1 §3.2.7).
+    let s = xsd::builtin_schema();
+    let d = doc(r#"<e xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+              xmlns:xs="http://www.w3.org/2001/XMLSchema" xsi:type="xs:ID">x</e>"#);
+    let e = element(&xsd::validate(&s, &d).unwrap(), "e");
+    assert!(e.is_id());
+}
+
+#[test]
+fn lax_validation_knows_the_xml_attributes() {
+    // The xml: attributes are built in for lax assessment, so xml:id is an
+    // ID and an IDREF can point at it, without importing the namespace.
+    let s = xsd::builtin_schema();
+    let d = doc(r#"<a xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+              xmlns:xs="http://www.w3.org/2001/XMLSchema" xml:id="x1">
+              <r xsi:type="xs:IDREF">x1</r></a>"#);
+    let a = element(
+        &xsd::validate_with(&s, &d, xsd::ValidationMode::Lax).unwrap(),
+        "a",
+    );
+    assert!(attribute(&a, "id").is_id());
+    // They are not global declarations of a schema.
+    assert!(
+        schema(ID_KINDS)
+            .attribute("http://www.w3.org/XML/1998/namespace", "id")
+            .is_none()
+    );
+}

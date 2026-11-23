@@ -1,0 +1,22 @@
+[package]
+name = "urdr-fulltext-core"
+description = "Full-text search without storage: analyzers, unit reading, matching, ranking and snippets."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+foldhash = "0.2.0"
+unicode-segmentation = "1.13.3"
+urdr-collation = { path = "../urdr-collation" }
+urdr-xdm = { path = "../urdr-xdm" }
+
+[dev-dependencies]
+proptest = "1.11.0"
+urdr-xml-parse = { path = "../urdr-xml-parse" }

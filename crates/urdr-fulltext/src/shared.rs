@@ -22,7 +22,7 @@
 use urdr_index::Result;
 use urdr_txn::VTree;
 
-use crate::def::corrupt;
+use crate::index::corrupt;
 use crate::index::{RECORD_BYTES, put_doc, put_varint, skip_varints, varint};
 
 /// One unit's postings: document, unit, the unit's number of words, and

@@ -7,7 +7,7 @@ use crate::error::EngineError;
 use crate::query::{CancelToken, QueryRequest};
 use crate::resources::{StoreMode, Version};
 use crate::txns::Scope;
-use crate::{Engine, Executed};
+use crate::{Engine, Executed, Resource};
 
 /// A transaction on one database, open across calls: stores, deletions,
 /// retrievals and queries made through it see each other's changes, and
@@ -94,6 +94,37 @@ impl Transaction {
             data,
             expected,
         )
+    }
+
+    /// Stores a binary resource in the transaction, like
+    /// [`crate::Session::store_binary_if`]. Returns its new version, which
+    /// others see once the transaction commits.
+    pub fn store_binary_if(
+        &self,
+        path: &str,
+        mode: StoreMode,
+        data: Vec<u8>,
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError> {
+        self.engine.resources.store_binary_in(
+            &self.user,
+            self.scope(),
+            &self.database,
+            path,
+            mode,
+            data,
+            expected,
+        )
+    }
+
+    /// An XML document or a binary resource as the transaction sees it,
+    /// with its version, like [`crate::Session::retrieve_versioned`].
+    pub fn retrieve_versioned(&self, path: &str) -> Result<(Resource, Version), EngineError> {
+        let (found, version) =
+            self.engine
+                .resources
+                .resource_in(&self.user, self.scope(), &self.database, path)?;
+        Ok((crate::resource_of(found), version))
     }
 
     /// Deletes a document in the transaction (`urdr:RES0001` if missing).

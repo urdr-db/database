@@ -390,6 +390,20 @@
       "frame": "0000003f3400000000090a0c64696374696f6e6172696573120f68616c6c65722f303030312e786d6c180222103c656e747279206e756d3d2231222f3e320431663430"
     },
     {
+      "name": "store-binary",
+      "requestId": 11,
+      "type": "FRAME_TYPE_STORE_DOCUMENT",
+      "message": {
+        "database": "dictionaries",
+        "path": "queries/lemmas.xq",
+        "mode": "STORE_MODE_UPSERT",
+        "data": "Ly9sZW1tYSAhIHN0cmluZygp",
+        "expectedVersion": "1f40",
+        "kind": "RESOURCE_KIND_BINARY"
+      },
+      "frame": "0000004534000000000b0a0c64696374696f6e61726965731211717565726965732f6c656d6d61732e7871180322122f2f6c656d6d61202120737472696e6728293204316634304002"
+    },
+    {
       "name": "store-document-first-piece",
       "requestId": 6,
       "type": "FRAME_TYPE_STORE_DOCUMENT",
@@ -469,6 +483,17 @@
         "version": "1f41"
       },
       "frame": "0000000f38000000000908e209120431663431"
+    },
+    {
+      "name": "resource-done-binary",
+      "requestId": 12,
+      "type": "FRAME_TYPE_RESOURCE_DONE",
+      "message": {
+        "elapsedMicros": "1250",
+        "version": "1f42",
+        "kind": "RESOURCE_KIND_BINARY"
+      },
+      "frame": "0000001138000000000c08e2091204316634321802"
     },
     {
       "name": "resource-done-empty",

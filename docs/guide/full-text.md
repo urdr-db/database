@@ -123,7 +123,7 @@ Latin `et`, `in`; English `the`, `of`. Urdr **keeps** them in the index and
 only ignores them when ranking a plain word search (decision
 `fulltext-stop-words`). Dropping them would make the index about a quarter
 smaller, but the phrase "of the sea" would then also match "sea" alone. The
-lists are fixed for now (`crates/urdr-fulltext/src/analysis/stop.rs`);
+lists are fixed for now (`crates/urdr-fulltext-core/src/analysis/stop.rs`);
 words that are also real terms, such as Czech `byt` ("flat"), are left off.
 
 ## Searching and ranking

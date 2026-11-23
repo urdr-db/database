@@ -730,6 +730,46 @@ async fn describing_a_texts_schema() {
 }
 
 #[tokio::test]
+async fn stores_and_retrieves_binary_resources() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    db.create_collection("dict", "q").await.unwrap();
+    let upsert = v1::StoreMode::Upsert;
+    // Larger than a frame, and not text.
+    let data: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
+    let first = db
+        .store_binary_if("dict", "q/blob", upsert, &data, None)
+        .await
+        .unwrap();
+    let got = db.retrieve("dict", "q/blob").await.unwrap();
+    assert!(got.data == data, "the bytes came back changed");
+    assert_eq!(got.version, first);
+    assert_eq!(got.kind, v1::ResourceKind::Binary);
+    let stale = db
+        .store_binary_if("dict", "q/blob", upsert, b"x", Some("nope"))
+        .await;
+    assert!(matches!(stale, Err(ClientError::Server(e)) if e.is_version_conflict()));
+
+    let query = b"//lemma ! string()";
+    let mut tx = db.begin("dict").await.unwrap();
+    tx.store_binary_if("q/l.xq", v1::StoreMode::Create, query, None)
+        .await
+        .unwrap();
+    let seen = tx.retrieve("q/l.xq").await.unwrap();
+    assert_eq!(seen.data, query);
+    assert_eq!(seen.kind, v1::ResourceKind::Binary);
+    tx.commit().await.unwrap();
+    assert_eq!(db.retrieve_document("dict", "q/l.xq").await.unwrap(), query);
+
+    db.store_document("dict", "q/d.xml", upsert, b"<d/>")
+        .await
+        .unwrap();
+    let xml = db.retrieve("dict", "q/d.xml").await.unwrap();
+    assert_eq!(xml.kind, v1::ResourceKind::Xml);
+}
+
+#[tokio::test]
 async fn saves_only_if_unchanged() {
     let server = start().await;
     let mut db = admin(&server).await;

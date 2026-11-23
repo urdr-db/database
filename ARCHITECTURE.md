@@ -13,7 +13,7 @@ The workspace is split into layers. A crate may depend only on crates in its own
 | Layer | Crates | Responsibility |
 | --- | --- | --- |
 | 1. Foundations | `urdr-xdm`, `urdr-xsd-types`, `urdr-xsd-regex`, `urdr-collation` | Data model, atomic types, regex dialect, collations |
-| 2. XML I/O | `urdr-xml-parse`, `urdr-xml-serialize`, `urdr-xml-validate` | Parsing, Serialization 3.1, validation |
+| 2. XML I/O | `urdr-xml-parse`, `urdr-xml-serialize`, `urdr-xml-validate`, `urdr-fulltext-core` | Parsing, Serialization 3.1, validation, full-text analysis and matching |
 | 3. Storage | `urdr-storage-api`, `urdr-storage-mem`, `urdr-storage-page`, `urdr-wal`, `urdr-bufmgr`, `urdr-io` | Pages, log, buffer manager, platform I/O |
 | 4. Data services | `urdr-txn`, `urdr-nodestore`, `urdr-index`, `urdr-index-vector`, `urdr-fulltext`, `urdr-catalog` | MVCC, node encoding, indexes, metadata |
 | 5. Languages | `urdr-xq-syntax`, `urdr-xq-analyze`, `urdr-xq-plan`, `urdr-xq-exec`, `urdr-xq-functions`, `urdr-xq-update`, `urdr-xslt` | XPath, XQuery, Update, XSLT |

@@ -27,8 +27,8 @@ use urdr_xdm::{
 
 use super::components::{
     AttributeUse, Category, ComplexType, ConstraintId, Content, Derivation, ElementDecl, ElementId,
-    IdentityConstraint, Name, Particle, Process, Schema, SimpleType, Term, TypeId, TypeKind,
-    TypeRef, ValueConstraint, Variety, Wildcard, WildcardId,
+    IdentityConstraint, Name, Particle, Process, Schema, Term, TypeId, TypeKind, TypeRef,
+    ValueConstraint, Wildcard, WildcardId,
 };
 use super::content::{Matched, Nfa, all_group};
 use super::error::{ValidationError, ValidationErrorKind};
@@ -579,9 +579,8 @@ impl Validator<'_> {
                     w.process != Process::Skip
                         && self
                             .schema
-                            .global_attributes
-                            .get(&name)
-                            .is_some_and(|d| self.schema.attribute_decl(*d).inheritable)
+                            .lax_attribute_decl(&name)
+                            .is_some_and(|d| self.schema.attribute_decl(d).inheritable)
                 }),
             };
             if inheritable {
@@ -903,7 +902,11 @@ impl Validator<'_> {
         {
             self.fixed_content(node, t, c, typed.as_deref());
         }
-        let (is_id, is_idrefs) = id_kinds(self.schema, t, &typed);
+        let (is_id, is_idrefs) = if nil {
+            (false, false)
+        } else {
+            id_kinds(typed.as_deref())
+        };
         if !nil && let Some(values) = &typed {
             self.entities(node, values);
             self.ids_and_refs(node, values);
@@ -1606,7 +1609,7 @@ impl Validator<'_> {
     /// is one.
     fn lax_attribute(&mut self, a: &NodeHandle) {
         let name = expanded(a);
-        if let Some(id) = self.schema.global_attributes.get(&name).copied() {
+        if let Some(id) = self.schema.lax_attribute_decl(&name) {
             let decl = self.schema.attribute_decl(id);
             self.attribute(a, decl.type_def, decl.value.as_ref());
         }
@@ -1639,7 +1642,7 @@ impl Validator<'_> {
             } else if let Some(w) = wildcard
                 && self.schema.wildcard_allows(w, &name, false)
             {
-                let decl = self.schema.global_attributes.get(&name).copied();
+                let decl = self.schema.lax_attribute_decl(&name);
                 match (w.process, decl) {
                     (Process::Skip, _) => {}
                     (_, Some(id)) => {
@@ -1721,7 +1724,7 @@ impl Validator<'_> {
         }
         let name = QName::new((!ns.is_empty()).then_some(&**ns), prefix.as_deref(), local);
         let t = decl.type_def;
-        let (is_id, is_idrefs) = id_kinds(self.schema, t, &Some(Vec::new()));
+        let (is_id, is_idrefs) = id_kinds(Some(&c.values));
         for value in &c.values {
             let vt = value.type_annotation();
             let text = urdr_xsd_types::to_string(value);
@@ -1766,7 +1769,7 @@ impl Validator<'_> {
                 format!("{} must have the fixed value '{}'", show(a), c.lexical),
             );
         }
-        let (is_id, is_idrefs) = id_kinds(self.schema, t, &Some(Vec::new()));
+        let (is_id, is_idrefs) = id_kinds(Some(&typed));
         self.entities(a, &typed);
         self.ids_and_refs(a, &typed);
         self.info.insert(
@@ -1782,39 +1785,20 @@ impl Validator<'_> {
     }
 }
 
-/// Whether a node of type `t` is an ID or holds IDREFs. Only nodes with a
-/// typed value count.
-fn id_kinds(schema: &Schema, t: TypeRef, typed: &Option<Vec<AtomicValue>>) -> (bool, bool) {
-    if typed.is_none() {
+/// The `is-id` and `is-idrefs` properties of a node with the typed value
+/// `typed` (XDM 3.1, sections 6.2.4 and 6.3.4): `is-id` when the typed
+/// value is a single `xs:ID` (so not a list of two, nor a union value of
+/// another member type), `is-idrefs` when any of its values is an
+/// `xs:IDREF`. A node without a typed value is neither.
+fn id_kinds(typed: Option<&[AtomicValue]>) -> (bool, bool) {
+    let Some(values) = typed else {
         return (false, false);
-    }
-    let simple = match t {
-        TypeRef::Defined(id) => match &schema.type_def(id).kind {
-            TypeKind::Complex(ct) => match ct.content {
-                Content::Simple(s) => s,
-                _ => return (false, false),
-            },
-            TypeKind::Simple(_) => t,
-        },
-        other => other,
     };
-    let is =
-        |t: TypeRef, a: AtomicType| simple::builtin(schema, t).is_some_and(|b| b.is_subtype_of(a));
-    if is(simple, AtomicType::Id) {
-        return (true, false);
-    }
-    if is(simple, AtomicType::IdRef) {
-        return (false, true);
-    }
-    if let TypeRef::Defined(id) = simple
-        && let TypeKind::Simple(SimpleType {
-            variety: Variety::List(item),
-            ..
-        }) = &schema.type_def(id).kind
-    {
-        return (false, is(*item, AtomicType::IdRef));
-    }
-    (false, false)
+    let is_id = matches!(values, [v] if v.type_annotation().is_subtype_of(AtomicType::Id));
+    let is_idrefs = values
+        .iter()
+        .any(|v| v.type_annotation().is_subtype_of(AtomicType::IdRef));
+    (is_id, is_idrefs)
 }
 
 /// The string value of `node` in `tree` with the text children of the

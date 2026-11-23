@@ -876,6 +876,9 @@ pub struct StaticScope {
     pub decimal_formats: Arc<[DecimalFormatDecl]>,
     /// The module's static base URI, which nodes constructed in it get.
     pub base_uri: Option<Arc<str>>,
+    /// The in-scope schema definitions, whose simple types
+    /// `fn:function-lookup` finds the constructor functions of.
+    pub schemas: Schemas,
 }
 
 impl StaticScope {
@@ -891,6 +894,7 @@ impl StaticScope {
                 .collect(),
             decimal_formats: Arc::from(Vec::new()),
             base_uri: None,
+            schemas: Schemas::default(),
         }
     }
 }
@@ -948,7 +952,7 @@ pub enum InsertPosition {
 }
 
 /// What a named function reference names.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FunctionRef {
     /// A built-in function with this arity.
     Builtin(&'static urdr_xq_functions::BuiltinFunction, usize),
@@ -966,6 +970,9 @@ pub enum FunctionRef {
     /// The constructor function of a built-in list type, by its item
     /// type: `xs:NMTOKENS#1` is `ListConstructor(NmToken)`.
     ListConstructor(AtomicType),
+    /// The constructor function of a simple type of the in-scope schema
+    /// definitions, `s:T#1`: `$v cast as s:T?`, with `T` as its name.
+    SchemaConstructor(SchemaTypeRef, urdr_xdm::QName),
 }
 
 /// The built-in list type whose items are of type `item`

@@ -30,8 +30,36 @@ select {
   color: inherit;
 }
 
+/* Studio behaves as a desktop app, not a web page (docs/studio/design.md,
+   "Desktop, not web"): controls keep the arrow, and only a link that opens
+   a page shows the hand. The interface's own words cannot be selected;
+   what the user works with (fields, the editor, results, messages, tables
+   and guides) can. */
 button {
+  cursor: default;
+}
+
+a[href] {
   cursor: pointer;
+}
+
+body {
+  user-select: none;
+}
+
+input,
+textarea,
+.cm-content,
+.result,
+.plan,
+.message,
+.output,
+.guide-text,
+.table td,
+.notice,
+.check-results,
+.admin-text {
+  user-select: text;
 }
 
 button:disabled {
@@ -39,9 +67,11 @@ button:disabled {
   opacity: 0.55;
 }
 
+/* Focus is a glow, never a coloured line: Studio's controls are rounded,
+   and no coloured border sits on a rounded corner (docs/studio/design.md). */
 :focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: none;
+  box-shadow: var(--focus-glow);
 }
 
 .sr-only {
@@ -100,7 +130,8 @@ button:disabled {
 
 .btn.primary {
   background: var(--accent);
-  border-color: var(--accent);
+  /* The fill shows through, so the button is solid to its edge. */
+  border-color: transparent;
   color: #fff;
 }
 
@@ -183,8 +214,7 @@ button:disabled {
 }
 
 .input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-ring);
+  box-shadow: var(--focus-glow);
 }
 
 .input.small {
@@ -472,7 +502,8 @@ button:disabled {
   gap: 8px;
 }
 
-/* Rounded, so no border: the ring shows the pick (docs/studio/design.md). */
+/* Rounded, so no border and no ring: the picked swatch shows its check (an
+   icon swatch, its solid fill), see docs/studio/design.md. */
 .swatch {
   height: 36px;
   border: 0;
@@ -481,15 +512,6 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: center;
-}
-
-.swatch[aria-checked="true"] {
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px currentColor;
-}
-
-.swatch:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
 }
 
 /* ---------- window frame ---------- */
@@ -547,8 +569,7 @@ button:disabled {
 }
 
 .search-field:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-ring);
+  box-shadow: var(--focus-glow);
 }
 
 .search-field input {
@@ -959,7 +980,7 @@ button:disabled {
   color: var(--text);
   font: inherit;
   outline: none;
-  box-shadow: 0 0 0 2px var(--accent-ring);
+  box-shadow: var(--focus-glow);
 }
 
 .tab + .tab:not([aria-selected="true"])::before,
@@ -1210,7 +1231,7 @@ button:disabled {
 
 .ptab[aria-selected="true"] {
   color: var(--text);
-  box-shadow: inset 0 -2px 0 var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent); /* square: results tabs have no radius */
 }
 
 .ptab .count {
@@ -1289,7 +1310,7 @@ button:disabled {
   background: transparent;
   padding: 0;
   text-align: left;
-  text-decoration: underline;
+  color: var(--accent);
 }
 
 .placeholder {
@@ -1349,7 +1370,6 @@ button:disabled {
 .code .cm-foldGutter .cm-gutterElement {
   padding: 0 2px;
   color: var(--faint);
-  cursor: pointer;
 }
 
 .code .cm-foldPlaceholder {
@@ -1367,7 +1387,8 @@ button:disabled {
 
 .cm-diagnostic {
   padding: 4px 8px;
-  border-left: 3px solid var(--danger);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
   font-family: var(--font-ui);
   font-size: var(--sm);
 }
@@ -1403,6 +1424,10 @@ button:disabled {
 }
 .t-punct {
   color: var(--punct);
+}
+/* What a command printed, in a transcript. */
+.t-out {
+  color: var(--muted);
 }
 
 /* ---------- pages ---------- */
@@ -1475,14 +1500,16 @@ button:disabled {
 
 .crumb {
   border: 0;
+  border-radius: 5px;
   background: transparent;
-  padding: 0;
+  padding: 1px 4px;
+  margin: 0 -4px;
   color: var(--muted);
 }
 
 .crumb:hover {
   color: var(--text);
-  text-decoration: underline;
+  background: var(--hover);
 }
 
 .crumbs .here {
@@ -1540,10 +1567,6 @@ button:disabled {
 .table .num {
   text-align: right;
   font-variant-numeric: tabular-nums;
-}
-
-.table tr.clickable {
-  cursor: pointer;
 }
 
 .table tr.clickable:hover td {
@@ -2156,8 +2179,7 @@ button:disabled {
 }
 
 .input.select[aria-expanded="true"] {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-ring);
+  box-shadow: var(--focus-glow);
 }
 
 .quiet.select[aria-expanded="true"] {
@@ -2565,7 +2587,7 @@ body[data-resizing="y"] {
 }
 
 .guides-list .search:focus-within {
-  box-shadow: 0 0 0 2px var(--accent-ring);
+  box-shadow: var(--focus-glow);
 }
 
 .guides-list .search input {
@@ -3042,7 +3064,6 @@ textarea.input.mono {
 .icon-swatch[aria-checked="true"] {
   color: #fff;
   background: var(--project);
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--project);
 }
 
 .project-head {
@@ -3117,8 +3138,9 @@ textarea.input.mono {
   padding: 12px 10px 12px 14px;
 }
 
+/* The open project: tinted in its colour, not a bar along its edge. */
 .project-card[aria-current="true"] {
-  box-shadow: inset 3px 0 0 var(--project);
+  background: color-mix(in srgb, var(--project) 14%, var(--line));
 }
 
 .project-open {
@@ -3186,4 +3208,24 @@ textarea.input.mono {
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+
+/* ---------- pressed ---------- */
+/* A step darker than hover, as a desktop control is while held. Last in
+   the file, so it wins over every hover. */
+.btn:active:not(:disabled),
+.btn.ghost:active:not(:disabled),
+.quiet:active,
+.pickers .quiet:active,
+.row:active,
+.saved-row:active,
+.home-row:active,
+.code-chip:active,
+.project-switch:active {
+  background: var(--pressed);
+}
+
+.btn.primary:active:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(0.92);
 }

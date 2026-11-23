@@ -88,3 +88,36 @@ fn current_datetime_comes_from_the_host_and_stays_fixed() {
     );
     assert_eq!(run("timezone-from-dateTime(current-dateTime())"), "PT0S");
 }
+
+#[test]
+fn current_datetime_is_read_once_and_shared_by_function_calls() {
+    let now = DateTime {
+        year: 2026,
+        month: 11,
+        day: 23,
+        hour: 12,
+        minute: 0,
+        second: 0,
+        nanosecond: 0,
+        timezone: Some(0),
+    };
+    let ctx = DynamicContext {
+        current_datetime: Some(now),
+        ..DynamicContext::default()
+    };
+    // A user function and the main expression see one value.
+    assert_eq!(
+        run_in(
+            "declare function local:t() { current-dateTime() }; \
+             local:t() eq current-dateTime(), string(local:t())",
+            &ctx
+        ),
+        "true 2026-11-23T12:00:00Z"
+    );
+    // The system clock gives one value for the whole query as well.
+    assert_eq!(
+        run("declare function local:t() { current-dateTime() }; \
+             every $i in 1 to 100 satisfies local:t() eq current-dateTime()"),
+        "true"
+    );
+}

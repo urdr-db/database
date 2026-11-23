@@ -12,9 +12,13 @@ export interface Problem {
   message: string;
   line: number;
   column: number;
-  /** Where the problem was found: the browser's parser or the server's
-   * schema validator. */
-  source: "well-formedness" | "schema";
+  /** Where the problem was found: the browser's parser, the server's
+   * schema validator, or the browser's check of ids and references
+   * (`xmlrefs.ts`). */
+  source: "well-formedness" | "schema" | "references";
+  /** How many characters to mark; without it, the word or tag the
+   * problem starts at. */
+  length?: number;
   /** The schema constraint broken, such as `cvc-datatype-valid.1.2.1`. */
   constraint?: string;
 }
@@ -62,7 +66,7 @@ export function checkWellFormed(text: string): Problem[] {
 
 const INDENT = "  ";
 
-type Token =
+export type Token =
   | { kind: "start"; text: string; empty: boolean; preserve: boolean }
   | { kind: "end"; text: string }
   | { kind: "text"; text: string }
@@ -70,7 +74,7 @@ type Token =
 
 /** Splits well-formed XML into its markup and text, each kept exactly as
  * written. */
-function tokens(text: string): Token[] {
+export function tokens(text: string): Token[] {
   const out: Token[] = [];
   let i = 0;
   const until = (end: string, from: number) => {

@@ -71,8 +71,9 @@ pub(crate) struct Query<'a> {
     /// How deeply function calls are nested right now, counted across
     /// every program of the run.
     depth: Rc<std::cell::Cell<usize>>,
-    /// The current date and time, fixed for the whole run.
-    pub(crate) now: urdr_xdm::DateTime,
+    /// The current date and time, fixed for the whole run. Read on first
+    /// use, so a query that never asks for it never reads the clock.
+    now: Rc<std::cell::OnceCell<urdr_xdm::DateTime>>,
     /// The default collation (`declare default collation`).
     pub(crate) collation: Collation,
     /// Collations the host defines, as `(uri, known)`.
@@ -151,7 +152,7 @@ impl<'a> Query<'a> {
             scope: program.scope,
             base_uri: program.base_uri,
             depth: Rc::clone(&self.depth),
-            now: self.now,
+            now: Rc::clone(&self.now),
             collation: program.collation,
             collations: program.collations,
             scores: Rc::clone(&self.scores),
@@ -238,17 +239,46 @@ impl<'o> Parts<'o> {
     }
 }
 
-/// The current date and time for a query: the host's value, or the system
-/// clock read now, as local time in the implicit timezone.
-fn query_now(ctx: &DynamicContext) -> urdr_xdm::DateTime {
-    if let Some(now) = ctx.current_datetime {
-        return now;
+impl Query<'_> {
+    /// The current date and time of the run: the host's value, or the
+    /// system clock read on the first call, as local time in the implicit
+    /// timezone. Every later call returns the same value.
+    ///
+    /// # Errors
+    /// `urdr:NIMP0001` on a platform with no clock (WebAssembly in a
+    /// browser) when the host gives no `current_datetime`.
+    pub(crate) fn now(&self) -> urdr_xdm::XdmResult<urdr_xdm::DateTime> {
+        if let Some(now) = self.now.get() {
+            return Ok(*now);
+        }
+        let now = match self.ctx.current_datetime {
+            Some(now) => now,
+            None => system_now(self.ctx.implicit_timezone)?,
+        };
+        Ok(*self.now.get_or_init(|| now))
     }
+}
+
+/// The system clock as local time in `timezone`.
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+fn system_now(timezone: i16) -> urdr_xdm::XdmResult<urdr_xdm::DateTime> {
     let since_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i128::try_from(d.as_nanos()).unwrap_or(0));
-    urdr_xq_functions::builtins::datetime_from_unix_nanos(since_epoch, ctx.implicit_timezone)
-        .unwrap_or(urdr_xdm::DateTime::REFERENCE)
+    Ok(
+        urdr_xq_functions::builtins::datetime_from_unix_nanos(since_epoch, timezone)
+            .unwrap_or(urdr_xdm::DateTime::REFERENCE),
+    )
+}
+
+/// WebAssembly without an operating system has no clock, and
+/// `SystemTime::now` panics there: the host must give the time.
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+fn system_now(_timezone: i16) -> urdr_xdm::XdmResult<urdr_xdm::DateTime> {
+    Err(urdr_xdm::XdmError::new(
+        "urdr:NIMP0001",
+        "this platform has no clock: the host must supply the current date and time",
+    ))
 }
 
 /// The default of [`DynamicContext::max_call_depth`].
@@ -351,8 +381,8 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
         self.0.ctx.implicit_timezone
     }
 
-    fn current_datetime(&self) -> urdr_xdm::DateTime {
-        self.0.now
+    fn current_datetime(&self) -> urdr_xdm::XdmResult<urdr_xdm::DateTime> {
+        self.0.now()
     }
 
     fn default_collation(&self) -> Collation {
@@ -497,7 +527,7 @@ pub(crate) fn run_updating<'a>(
         scope: Arc::new(StaticScope::predeclared()),
         base_uri: None,
         depth: Rc::default(),
-        now: query_now(ctx),
+        now: Rc::default(),
         collation: Collation::codepoint(),
         collations: Arc::from(Vec::new()),
         scores: Rc::default(),
@@ -747,7 +777,7 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
                 .collect::<R<Vec<_>>>()
                 .and_then(|args| crate::functions::call_user(*function, args, &cx, span)),
         ),
-        OpKind::FunctionRef(r) => one(crate::functions::reference(*r, &cx)),
+        OpKind::FunctionRef(r) => one(crate::functions::reference(r.clone(), &cx)),
         OpKind::InlineFunction(f) => one(crate::functions::closure(f, &cx)),
         OpKind::MapConstructor(entries) => result(crate::functions::map_constructor(entries, &cx)),
         OpKind::ArrayConstructor { members, curly } => {
@@ -1321,7 +1351,7 @@ fn matches(node: &NodeHandle, test: &NodeTest) -> bool {
                     &*d.namespace == ns
                         && &*d.local == local
                         && (d.nillable || node.nilled() != Some(true))
-                        && node.type_annotation().is_some_and(|a| d.ty.admits(&a))
+                        && node.type_annotation().is_some_and(|a| d.ty.derives(&a))
                 })
             }
         }

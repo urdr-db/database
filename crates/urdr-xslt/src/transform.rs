@@ -48,6 +48,12 @@ pub struct TransformOptions {
     /// Stops the transformation when cancelled or past a deadline, with
     /// `urdr:CANC0001` or `urdr:TIME0001`.
     pub interrupt: Interrupt,
+    /// The current date and time that `fn:current-dateTime` and its
+    /// relatives return; `None` reads the system clock the first time the
+    /// stylesheet asks. A platform with no clock (WebAssembly in a
+    /// browser) needs this set, or those functions fail with
+    /// `urdr:NIMP0001`.
+    pub current_datetime: Option<urdr_xdm::DateTime>,
 }
 
 impl Default for Entry {
@@ -238,6 +244,7 @@ pub fn run(
         // compatibility. Regions with another `[xsl:]version` follow the
         // stylesheet as a whole for now.
         xpath1_compatibility: stylesheet.settings.backwards_compatible(),
+        current_datetime: options.current_datetime,
         ..DynamicContext::default()
     };
     let raw = evaluate_to_sequence(&prepared.plan, &dc).map_err(|e| {
