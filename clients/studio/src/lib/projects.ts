@@ -106,9 +106,14 @@ export function starter(kind: FileKind): string {
   }
 }
 
+/** The file a project's settings travel in, in a zip or a folder on disk:
+ * its icon, colour, bookmarks and links. */
+export const MANIFEST = ".urdr-project.json";
+
 /** Why a name cannot be a file or folder name, or undefined if it can. */
 export function badName(name: string): string | undefined {
   if (!name.trim()) return "Give it a name.";
+  if (name === MANIFEST) return "That name is kept for the project's own settings.";
   if (name !== name.trim()) return "A name cannot start or end with a space.";
   if (/[/\\]/.test(name)) return "A name cannot hold / or \\.";
   if (name === "." || name === "..") return "That name is taken by the folder itself.";
@@ -254,6 +259,43 @@ export async function createProject(name: string, icon: ProjectIcon, color: stri
   const id = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${now}-${Math.random().toString(36).slice(2)}`;
   const project: Project = { id, name, icon, color, folders: [], bookmarks: [], created: now, updated: now };
   await write((projects) => void projects.add(project));
+  return project;
+}
+
+/** What an imported project brings: its settings, files and folders. */
+export interface ProjectContent {
+  name: string;
+  icon: ProjectIcon;
+  color: string;
+  bookmarks: Bookmark[];
+  folders: string[];
+  files: { path: string; text: string; updated: number; link?: FileLink }[];
+}
+
+/** Creates a project with its files, all in one step: if any part is
+ * refused, nothing is kept. */
+export async function createProjectWith(content: ProjectContent): Promise<Project> {
+  persist();
+  const now = Date.now();
+  const id = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${now}-${Math.random().toString(36).slice(2)}`;
+  const project = clean({
+    id,
+    name: content.name,
+    icon: content.icon,
+    color: content.color,
+    folders: [...new Set(content.folders)].sort(),
+    bookmarks: content.bookmarks,
+    created: now,
+    updated: now,
+  });
+  await write((projects, files) => {
+    projects.add(project);
+    for (const f of content.files) {
+      const record: ProjectFile = { project: id, path: f.path, text: f.text, updated: f.updated };
+      if (f.link) record.link = f.link;
+      files.add(record);
+    }
+  });
   return project;
 }
 

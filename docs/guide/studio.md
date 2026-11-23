@@ -168,13 +168,22 @@ sees it; it only sees what you later choose to save into it.
   document since you last read or saved it, Studio asks before replacing
   it. **Unlink from the database** forgets the link; the stored document
   stays.
+- **Zip files.** On the Projects page, the arrow on a project's card (or
+  **Export as zip** on its right-click menu) downloads the project as a
+  zip: its files in their folders, and `.urdr-project.json` with its
+  icon, colour, bookmarks and links to stored documents. **Import…** makes
+  a new project from such a zip, or from any zip of text files, such as a
+  folder you zipped yourself: a single folder around everything is
+  dropped, and files that are not text are left out and listed. A zip may
+  hold up to 5000 entries and unpack to 64 MB. Zip files are how you keep
+  a copy of a project or give it to someone else.
 
 Projects are kept in this browser, for the address Studio is opened
 from, and belong to the browser profile, not to an Urdr user: anyone using
 the same profile sees them, and logging in does not protect them. Studio
 asks the browser not to clear them when space runs low, but clearing the
-browser's site data deletes them. Zip export and folders on disk come
-next.
+browser's site data deletes them, so export the ones you want to keep.
+Folders on disk come next.
 
 ## Opening the guide's examples
 

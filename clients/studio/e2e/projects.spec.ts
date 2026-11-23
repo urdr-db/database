@@ -6,6 +6,7 @@
 // as their kind, and can be renamed and deleted.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import { connect as connectClient } from "@urdr/client";
 import { choose } from "./controls";
@@ -297,4 +298,65 @@ test("saves XQuery and XPath files to the database as they are, and copies them 
   await expect(tree(page).getByRole("button", { name: /count\.xpath/ }).getByLabel("Linked to the database")).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Query" })).toHaveText("count(//letter)");
   c.close();
+});
+
+// Part 3: a project as a zip (ST-D18). Export and import keep its files,
+// empty folders, icon and colour; any zip of text files imports.
+test("exports a project as a zip and imports it back", async ({ page }) => {
+  await login(page);
+  await rail(page, "Projects").click();
+  await newProject(page, "Atlas", "Map", "Lake");
+  await panel(page).getByRole("button", { name: "New folder" }).click();
+  await dialog(page).getByLabel(/^In /).fill("empty");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await atTop(page);
+  await page.getByRole("menuitem", { name: "New folder…" }).click();
+  await dialog(page).getByLabel(/^In /).fill("queries");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await newFile(page, "rivers", "XQuery");
+  await replaceText(page, "Query", '"Vltava, Labe"');
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.locator(".statusline")).toContainText("Kept in the project");
+
+  await rail(page, "Projects").click();
+  const download = page.waitForEvent("download");
+  await cards(page).getByRole("button", { name: "Export Atlas" }).click();
+  const zip = await download;
+  expect(zip.suggestedFilename()).toBe("Atlas.zip");
+  const saved = test.info().outputPath("Atlas.zip");
+  await zip.saveAs(saved);
+
+  // Deleted, then imported back from the archive.
+  await cards(page).getByRole("button", { name: "Delete Atlas" }).click();
+  await dialog(page).getByRole("button", { name: "Delete project" }).click();
+  await expect(cards(page).getByRole("listitem")).toHaveCount(0);
+  await page.getByLabel("Project archive to import").setInputFiles(saved);
+  await expect(page.locator(".projects-page .notice")).toHaveText("Imported Atlas, with 1 file.");
+  await expect(cards(page).getByRole("listitem", { name: "Atlas" })).toContainText("1 file");
+  await cards(page).getByRole("button", { name: "Edit Atlas" }).click();
+  await expect(dialog(page).getByRole("radio", { name: "Map" })).toBeChecked();
+  await expect(dialog(page).getByRole("radio", { name: "Lake" })).toBeChecked();
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+  await cards(page).getByRole("button", { name: "Open Atlas" }).click();
+  await expect(tree(page).getByRole("button", { name: "empty" })).toBeVisible();
+  await tree(page).getByRole("button", { name: "queries" }).click();
+  await tree(page).getByRole("button", { name: "rivers.xq" }).click();
+  await expect(page.getByRole("textbox", { name: "Query" })).toHaveText('"Vltava, Labe"');
+
+  // A folder zipped by hand: its one top folder is dropped, and what is
+  // not text, or clutter other tools add, is left out.
+  await rail(page, "Projects").click();
+  await page.getByLabel("Project archive to import").setInputFiles(fileURLToPath(new URL("fixtures/handmade.zip", import.meta.url)));
+  await expect(page.locator(".projects-page .notice")).toHaveText("Imported handmade, with 2 files. Left out: seal.png (not text).");
+  await cards(page).getByRole("button", { name: "Open handmade" }).click();
+  await expect(tree(page).getByRole("button", { name: "count.xq" })).toBeVisible();
+  await tree(page).getByRole("button", { name: "data" }).click();
+  await tree(page).getByRole("button", { name: "one.xml" }).click();
+  await expect(page.getByRole("textbox", { name: "Document" })).toContainText('<letter n="1">');
+
+  // What is not a zip is refused, and nothing is made.
+  await rail(page, "Projects").click();
+  await page.getByLabel("Project archive to import").setInputFiles({ name: "notes.zip", mimeType: "application/zip", buffer: Buffer.from("not a zip") });
+  await expect(page.locator(".projects-page .notice")).toHaveText("notes.zip was not imported: This is not a zip archive.");
+  await expect(cards(page).getByRole("listitem")).toHaveCount(2);
 });
