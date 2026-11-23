@@ -323,12 +323,14 @@ Right-click a database, a collection or a document for everything you can
 do with it. For a document:
 
 - **Query this document** opens a new tab with the document as the
-  context (a double-click does the same);
+  context;
 - **Use as query context** makes it the context of the tab you have open;
 - **Bind to `$doc` in a new query** opens a tab that starts with
   `let $doc := doc("library/books/catalog.xml")`;
 - **Edit as XML** opens it in a document tab of the workbench (see
-  below);
+  below). A double-click does the same, for documents, schemas and
+  stylesheets alike; a stylesheet's tab can also run it. A document
+  over 16 MB stays in the preview; download it instead;
 - **Copy path**, **Download** and **Delete**. Delete asks first, and
   cannot be undone.
 

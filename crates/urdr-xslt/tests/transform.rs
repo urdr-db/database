@@ -314,3 +314,14 @@ fn current_datetime_comes_from_the_host() {
         "<t>2026-11-23T12:30:00Z 2026-11-23Z</t>"
     );
 }
+
+#[test]
+fn separators_keep_their_spaces() {
+    // `separator` is an attribute value template, read as written: the
+    // spaces of ", " are part of the separator.
+    let body = r#"<xsl:template match="/"><out><xsl:attribute name="x" select="//b" separator=", "/><xsl:value-of select="//b" separator=" {'-'} "/></out></xsl:template>"#;
+    assert_eq!(
+        run(body, "<a><b>1</b><b>2</b></a>"),
+        r#"<out x="1, 2">1 - 2</out>"#
+    );
+}

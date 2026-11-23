@@ -9,7 +9,8 @@
 //! and logs in with SCRAM-SHA-256-PLUS, checking the server's signature
 //! before anything else is sent. After that the client runs one request at
 //! a time: queries, databases, collections, listings, full-text indexes, documents,
-//! and users, roles and grants. [`Client::begin`] opens a [`Transaction`]
+//! users, roles and grants, backups, the server log and metrics, and the
+//! sites schemas are downloaded from. [`Client::begin`] opens a [`Transaction`]
 //! whose steps are saved together or not at all (protocol 1.2). New passwords are turned into SCRAM credentials here and never
 //! sent (decision 50).
 //!
@@ -45,8 +46,8 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_protocol::{
     BINARY_STORE_MINOR, CONDITIONAL_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, DESCRIBE_SCHEMA_MINOR,
-    Frame, HANDSHAKE_MAX_FRAME_SIZE, INDEX_ADMIN_MINOR, Message, TOKENS_MINOR, TRANSFORM_MINOR,
-    VALIDATE_MINOR,
+    Frame, HANDSHAKE_MAX_FRAME_SIZE, INDEX_ADMIN_MINOR, METRICS_MINOR, Message, SCHEMAS_MINOR,
+    TOKENS_MINOR, TRANSFORM_MINOR, VALIDATE_MINOR,
 };
 use urdr_security::scram::{
     ChannelBinding, DEFAULT_ITERATIONS, ScramClient, ScramCredential, TLS_EXPORTER_LABEL,
@@ -638,7 +639,8 @@ impl Client {
                 m @ (Message::ResultEnd(_)
                 | Message::ResourceDone(_)
                 | Message::Token(_)
-                | Message::DatabaseCompacted(_)) => return Ok(m),
+                | Message::DatabaseCompacted(_)
+                | Message::DatabaseBackedUp(_)) => return Ok(m),
                 m => each(m)?,
             }
         }
@@ -977,6 +979,170 @@ impl Client {
         })
         .await?;
         Ok((entries, last_id))
+    }
+
+    /// Backs up a database into the server's backups folder: a packed
+    /// copy of its newest committed data, taken at one moment (decision
+    /// `database-backup`). Writes to the database wait meanwhile; reads go
+    /// on. Needs `manage` on the database. Fails with `urdr:NIMP0001` when
+    /// the server keeps no backups.
+    pub async fn backup_database(&mut self, name: &str) -> Result<v1::BackupInfo, ClientError> {
+        let message = Message::BackupDatabase(v1::BackupDatabase { name: name.into() });
+        match self
+            .request(message, |m| Err(unexpected("DatabaseBackedUp", &m)))
+            .await?
+        {
+            Message::DatabaseBackedUp(v1::DatabaseBackedUp {
+                backup: Some(backup),
+                ..
+            }) => Ok(backup),
+            m => Err(unexpected("DatabaseBackedUp", &m)),
+        }
+    }
+
+    /// The backups this user may see, of `database` or of every database
+    /// when it is empty, by database name, then id. An administrator sees
+    /// every backup; any other user those of the databases they may
+    /// manage.
+    pub async fn list_backups(
+        &mut self,
+        database: &str,
+    ) -> Result<Vec<v1::BackupInfo>, ClientError> {
+        let mut out = Vec::new();
+        let msg = Message::ListBackups(v1::ListBackups {
+            database: database.into(),
+        });
+        self.request(msg, |m| match m {
+            Message::BackupList(l) => {
+                out.extend(l.backups);
+                Ok(())
+            }
+            m => Err(unexpected("BackupList", &m)),
+        })
+        .await?;
+        Ok(out)
+    }
+
+    /// Creates database `name` from backup `id` of `database`. `name` must
+    /// not exist: a restore never replaces a database, so drop it first to
+    /// put a backup in its place. Grants are not restored; the caller gets
+    /// `manage` on the new database. Administrators only.
+    pub async fn restore_database(
+        &mut self,
+        database: &str,
+        id: &str,
+        name: &str,
+    ) -> Result<(), ClientError> {
+        self.resource(Message::RestoreDatabase(v1::RestoreDatabase {
+            database: database.into(),
+            id: id.into(),
+            name: name.into(),
+        }))
+        .await
+    }
+
+    /// Deletes backup `id` of `database`. Administrators only.
+    pub async fn delete_backup(&mut self, database: &str, id: &str) -> Result<(), ClientError> {
+        self.resource(Message::DeleteBackup(v1::DeleteBackup {
+            database: database.into(),
+            id: id.into(),
+        }))
+        .await
+    }
+
+    /// What the server has counted since it started (protocol 1.3,
+    /// decision `server-metrics`): connections, requests and logins by
+    /// outcome with their durations, HTTP API requests by status, and each
+    /// database's size. Only administrators may read them; a successful
+    /// read is not logged, so polling is fine.
+    pub async fn read_metrics(&mut self) -> Result<v1::Metrics, ClientError> {
+        if self.minor() < METRICS_MINOR {
+            return Err(ClientError::Config(format!(
+                "this server does not offer metrics (it needs protocol 1.{METRICS_MINOR})"
+            )));
+        }
+        let mut metrics = None;
+        self.request(Message::ReadMetrics(v1::ReadMetrics {}), |m| match m {
+            Message::Metrics(m) => {
+                metrics = Some(m);
+                Ok(())
+            }
+            m => Err(unexpected("Metrics", &m)),
+        })
+        .await?;
+        metrics.ok_or_else(|| ClientError::Protocol("the server sent no metrics".into()))
+    }
+
+    /// The sites the server downloads schemas from and the copies it keeps
+    /// (protocol 1.4, decision `schema-sources`). Any user may list them.
+    pub async fn list_schemas(&mut self) -> Result<v1::SchemaState, ClientError> {
+        self.manage_schemas(v1::SchemaAction::List, "", &[]).await
+    }
+
+    /// Adds a site schemas may be downloaded from: `tei-c.org`,
+    /// `*.example.org` (subdomains only), optionally with `:PORT`. It
+    /// applies at once, for every user and client. Administrators only;
+    /// addresses inside the server's own network stay refused whatever the
+    /// list says. Fails with `urdr:RES0003` for a malformed site.
+    pub async fn add_schema_site(&mut self, site: &str) -> Result<v1::SchemaState, ClientError> {
+        self.manage_schemas(v1::SchemaAction::AddSite, site, &[])
+            .await
+    }
+
+    /// Removes a site an administrator added. Sites from the server's
+    /// configuration fail with `urdr:PERM0001`. Administrators only.
+    pub async fn remove_schema_site(&mut self, site: &str) -> Result<v1::SchemaState, ClientError> {
+        self.manage_schemas(v1::SchemaAction::RemoveSite, site, &[])
+            .await
+    }
+
+    /// Downloads the copies at `urls` again, or every copy when `urls` is
+    /// empty. A failed download keeps the old copy and fails with
+    /// `urdr:SCHM0001`. Administrators only.
+    pub async fn refresh_schemas(
+        &mut self,
+        urls: &[String],
+    ) -> Result<v1::SchemaState, ClientError> {
+        self.manage_schemas(v1::SchemaAction::Refresh, "", urls)
+            .await
+    }
+
+    /// Removes the copies at `urls`; the next use downloads them again.
+    /// Administrators only.
+    pub async fn forget_schemas(
+        &mut self,
+        urls: &[String],
+    ) -> Result<v1::SchemaState, ClientError> {
+        self.manage_schemas(v1::SchemaAction::Forget, "", urls)
+            .await
+    }
+
+    async fn manage_schemas(
+        &mut self,
+        action: v1::SchemaAction,
+        site: &str,
+        urls: &[String],
+    ) -> Result<v1::SchemaState, ClientError> {
+        if self.minor() < SCHEMAS_MINOR {
+            return Err(ClientError::Config(format!(
+                "this server cannot manage schemas (it needs protocol 1.{SCHEMAS_MINOR})"
+            )));
+        }
+        let mut state = None;
+        let msg = Message::ManageSchemas(v1::ManageSchemas {
+            action: action as i32,
+            site: site.into(),
+            urls: urls.to_vec(),
+        });
+        self.request(msg, |m| match m {
+            Message::SchemaState(s) => {
+                state = Some(s);
+                Ok(())
+            }
+            m => Err(unexpected("SchemaState", &m)),
+        })
+        .await?;
+        state.ok_or_else(|| ClientError::Protocol("the server sent no schema state".into()))
     }
 
     /// Stores a document, in pieces if it is larger than a frame. Returns

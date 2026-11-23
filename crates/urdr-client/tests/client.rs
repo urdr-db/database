@@ -1137,3 +1137,125 @@ async fn login_tokens() {
     assert!(e.to_string().contains("AUTH0001"), "{e}");
     db.revoke_token(&fresh.token).await.unwrap();
 }
+
+#[tokio::test]
+async fn backups_are_made_listed_restored_and_deleted() {
+    let backups = tempfile::tempdir().unwrap();
+    let folder = backups.path().join("backups");
+    let server = start_with(move |e| e.with_backups(folder).unwrap()).await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    db.create_collection("dict", "c").await.unwrap();
+    db.store_document("dict", "c/a.xml", v1::StoreMode::Create, b"<a>1</a>")
+        .await
+        .unwrap();
+
+    let made = db.backup_database("dict").await.unwrap();
+    assert_eq!(made.database, "dict");
+    assert!(!made.id.is_empty());
+    assert!(made.records > 0 && made.bytes > 0, "{made:?}");
+    assert_eq!(
+        db.list_backups("").await.unwrap(),
+        std::slice::from_ref(&made)
+    );
+    assert_eq!(
+        db.list_backups("dict").await.unwrap(),
+        std::slice::from_ref(&made)
+    );
+    assert!(db.list_backups("other").await.unwrap().is_empty());
+
+    // A restore makes a new database; it never replaces one.
+    let e = db
+        .restore_database("dict", &made.id, "dict")
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0002"), "{e}");
+    db.restore_database("dict", &made.id, "copy").await.unwrap();
+    assert_eq!(
+        db.retrieve_document("copy", "c/a.xml").await.unwrap(),
+        b"<a>1</a>"
+    );
+
+    db.delete_backup("dict", &made.id).await.unwrap();
+    assert!(db.list_backups("").await.unwrap().is_empty());
+    let e = db.delete_backup("dict", &made.id).await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"), "{e}");
+    let e = db.backup_database("missing").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"), "{e}");
+}
+
+#[tokio::test]
+async fn without_a_backups_folder_nothing_is_backed_up() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    let e = db.backup_database("dict").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:NIMP0001"), "{e}");
+}
+
+#[tokio::test]
+async fn reading_the_metrics() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    let m = db.read_metrics().await.unwrap();
+    assert!(!m.server_version.is_empty());
+    let created = m
+        .requests
+        .iter()
+        .find(|r| r.request() == v1::FrameType::CreateDatabase)
+        .expect("CreateDatabase counted");
+    assert_eq!((created.ok, created.error), (1, 0));
+    assert_eq!(created.buckets.len(), m.bucket_bounds_seconds.len() + 1);
+    let ratatoskr = m
+        .connections
+        .iter()
+        .find(|c| c.transport == "ratatoskr")
+        .expect("Ratatoskr connections counted");
+    assert_eq!(ratatoskr.open, 1);
+
+    // Only administrators.
+    db.create_user("ada", "ada's long password").await.unwrap();
+    let mut ada = Client::connect(&options(&server, "ada", "ada's long password"))
+        .await
+        .unwrap();
+    let e = ada.read_metrics().await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"), "{e}");
+}
+
+#[tokio::test]
+async fn administrators_edit_the_schema_sites() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    let state = db.list_schemas().await.unwrap();
+    assert!(state.added_sites.is_empty() && state.copies.is_empty());
+
+    let state = db.add_schema_site("tei-c.org").await.unwrap();
+    assert_eq!(state.added_sites, ["tei-c.org"]);
+    let e = db.add_schema_site("a*b").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0003"), "{e}");
+    // Nothing downloaded yet: refreshing every copy refreshes none, and a
+    // copy that is not there cannot be forgotten.
+    assert!(db.refresh_schemas(&[]).await.unwrap().copies.is_empty());
+    let e = db
+        .forget_schemas(&["https://tei-c.org/none.rng".into()])
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"), "{e}");
+
+    // Anyone may list; only administrators change.
+    db.create_user("ada", "ada's long password").await.unwrap();
+    let mut ada = Client::connect(&options(&server, "ada", "ada's long password"))
+        .await
+        .unwrap();
+    assert_eq!(ada.list_schemas().await.unwrap().added_sites, ["tei-c.org"]);
+    let e = ada.remove_schema_site("tei-c.org").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"), "{e}");
+    let e = ada.refresh_schemas(&[]).await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"), "{e}");
+
+    let state = db.remove_schema_site("tei-c.org").await.unwrap();
+    assert!(state.added_sites.is_empty());
+    let e = db.remove_schema_site("tei-c.org").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"), "{e}");
+}
