@@ -19,9 +19,9 @@ use urdr_xdm::{
 
 use super::components::{
     AttributeDecl, AttributeId, AttributeUse, Category, ComplexType, ConstraintId, Content,
-    Derivation, ElementDecl, ElementId, IdentityConstraint, Name, Namespaces, Particle, Process,
-    Schema, SimpleType, Term, TypeId, TypeInfo, TypeKind, TypeRef, ValueConstraint, Variety,
-    Wildcard, WildcardId, builtin,
+    Derivation, ElementDecl, ElementId, IdentityConstraint, Name, Namespaces, OpenContent,
+    Particle, Process, Schema, SimpleType, Term, TypeId, TypeInfo, TypeKind, TypeRef,
+    ValueConstraint, Variety, Wildcard, WildcardId, builtin,
 };
 use super::content::Restricts;
 use super::error::{SchemaError, SchemaErrorKind};
@@ -136,6 +136,9 @@ struct DocContext {
     /// `defaultAttributes`: the attribute group complex types take unless
     /// they say otherwise, as written on the `xs:schema` element.
     default_attributes: Option<(NodeHandle, String)>,
+    /// `xs:defaultOpenContent`: the open content complex types take
+    /// unless they say otherwise.
+    default_open_content: Option<NodeHandle>,
 }
 
 /// The attributes an attribute group or complex type allows: its
@@ -915,6 +918,7 @@ impl Reader {
             block_default: blocked(attr(&root, "blockDefault").as_deref()),
             xpath_default: attr(&root, "xpathDefaultNamespace"),
             default_attributes: attr(&root, "defaultAttributes").map(|v| (root.clone(), v)),
+            default_open_content: content(&root).find(|c| is_xs(c, "defaultOpenContent")),
         };
         if let Some(d) = &ctx.default_attributes {
             self.default_attributes.push(d.clone());
@@ -1093,7 +1097,8 @@ impl Reader {
                         self.collect(&d, resolver, None)?;
                     }
                 }
-                "notation" | "defaultOpenContent" => {
+                "defaultOpenContent" => {}
+                "notation" => {
                     return Err(unsupported(format!("xs:{kind} is not supported yet")));
                 }
                 other => {
@@ -1883,6 +1888,7 @@ impl Reader {
                 content: Content::Empty,
                 attributes: Vec::new(),
                 attribute_wildcard: None,
+                open_content: None,
             }),
         );
         if let Some(n) = name {
@@ -1925,6 +1931,14 @@ impl Reader {
             },
             _ => None,
         };
+        let base_open = match base {
+            TypeRef::Defined(b) => match &self.schema.types[b.0].kind {
+                TypeKind::Complex(b) => b.open_content,
+                TypeKind::Simple(_) => None,
+            },
+            _ => None,
+        };
+        let mut open_element: Option<NodeHandle> = None;
         let derived = derivation_of(node)?;
         let simple = derived
             .as_ref()
@@ -1965,7 +1979,8 @@ impl Reader {
                 },
                 "attributeGroup" if xs => groups.add(self.attribute_group_ref(&c)?),
                 "anyAttribute" if xs => own_wildcard = Some(self.wildcard(&c, ctx, false)?),
-                "assert" | "openContent" if xs => {
+                "openContent" if xs && !simple => open_element = Some(c),
+                "assert" if xs => {
                     return Err(unsupported(format!("xs:{k} is not supported yet")));
                 }
                 "simpleType"
@@ -1989,11 +2004,55 @@ impl Reader {
             }
         }
         let base_content = base_type.as_ref().map(|b| &b.0);
-        let content_type = if simple {
+        let mut content_type = if simple {
             self.simple_content_type(base, derivation, base_content, inline_simple, &facets, ctx)?
         } else {
             self.complex_content_type(derivation, base_content, particle, mixed)?
         };
+        // Open content (§3.4.2.3.3): the type's own, else its document's
+        // default, merged with the base's for an extension.
+        let own_open = match &open_element {
+            Some(e) => self.open_content(e, ctx)?,
+            None => match &ctx.default_open_content {
+                Some(d)
+                    if !simple
+                        && (!matches!(content_type, Content::Empty)
+                            || boolean(d, "appliesToEmpty")?) =>
+                {
+                    self.open_content(d, ctx)?
+                }
+                _ => None,
+            },
+        };
+        let open_content = match (derivation, base_open, own_open) {
+            (Derivation::Extension, Some(b), None) => Some(b),
+            (Derivation::Extension, Some(b), Some(w)) => {
+                if b.interleave && !w.interleave {
+                    return Err(invalid(
+                        "cos-ct-extends.1.4.3.2.2.3",
+                        "an extension of a type with interleaved open content cannot make it a suffix",
+                    ));
+                }
+                let union =
+                    self.schema.wildcards[w.wildcard.0].union(&self.schema.wildcards[b.wildcard.0]);
+                self.schema.wildcards.push(union);
+                Some(OpenContent {
+                    interleave: w.interleave,
+                    wildcard: WildcardId(self.schema.wildcards.len() - 1),
+                })
+            }
+            (_, _, w) => w,
+        };
+        if open_content.is_some() && matches!(content_type, Content::Empty) {
+            content_type = Content::Elements {
+                particle: Particle {
+                    min: 1,
+                    max: Some(1),
+                    term: Term::Sequence(Vec::new()),
+                },
+                mixed,
+            };
+        }
         let applies = attr(node, "defaultAttributesApply").is_none()
             || boolean(node, "defaultAttributesApply")?;
         if applies && let Some((root, value)) = &ctx.default_attributes {
@@ -2039,9 +2098,38 @@ impl Reader {
             ct.content = content_type;
             ct.attributes = attributes;
             ct.attribute_wildcard = wildcard;
+            ct.open_content = open_content;
         }
         self.incomplete.remove(&id);
         Ok(())
+    }
+
+    /// The open content an `xs:openContent` or `xs:defaultOpenContent`
+    /// gives: none for `mode="none"`.
+    fn open_content(&mut self, node: &NodeHandle, ctx: &DocContext) -> R<Option<OpenContent>> {
+        let interleave = match attr(node, "mode").map(|m| collapse(&m)).as_deref() {
+            None | Some("interleave") => true,
+            Some("suffix") => false,
+            _ if content(node).any(|c| is_xs(&c, "any")) => {
+                return Err(invalid(
+                    "src-ct.6",
+                    "open content with mode=\"none\" cannot have an xs:any",
+                ));
+            }
+            _ => return Ok(None),
+        };
+        let Some(any) = content(node).find(|c| is_xs(c, "any")) else {
+            return Err(invalid(
+                "src-ct.6",
+                "open content other than mode=\"none\" needs an xs:any",
+            ));
+        };
+        let w = self.wildcard(&any, ctx, true)?;
+        self.schema.wildcards.push(w);
+        Ok(Some(OpenContent {
+            interleave,
+            wildcard: WildcardId(self.schema.wildcards.len() - 1),
+        }))
     }
 
     /// The content type of a complex type with simple content
@@ -3130,6 +3218,9 @@ impl Reader {
                 ));
             }
         }
+        // Open content is checked with the content models below: every
+        // sequence of children the restriction allows, through its model
+        // or its open content, the base must allow too (§3.4.6.4).
         let content = |m: &str| invalid("derivation-ok-restriction.5", m.to_owned());
         match (&r.content, &b.content) {
             (_, Content::Any) => Ok(()),
@@ -3178,7 +3269,7 @@ impl Reader {
                         "mixed content cannot restrict element-only content",
                     ));
                 }
-                match super::content::restricts(s, rp, bp) {
+                match super::content::restricts_open(s, rp, r.open_content, bp, b.open_content) {
                     Restricts::Yes => Ok(()),
                     Restricts::No(m) => Err(invalid("derivation-ok-restriction.5.4.2", m)),
                     Restricts::Unchecked => Err(unsupported(

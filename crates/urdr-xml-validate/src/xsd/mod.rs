@@ -17,9 +17,9 @@ mod validate;
 
 pub use components::{
     AttributeDecl, AttributeId, AttributeUse, Category, ComplexType, ConstraintId, Content,
-    Derivation, ElementDecl, ElementId, IdentityConstraint, Name, Namespaces, Particle, Process,
-    Schema, SimpleType, Term, TypeDef, TypeId, TypeKind, TypeRef, ValueConstraint, Variety,
-    Wildcard, WildcardId,
+    Derivation, ElementDecl, ElementId, IdentityConstraint, Name, Namespaces, OpenContent,
+    Particle, Process, Schema, SimpleType, Term, TypeDef, TypeId, TypeKind, TypeRef,
+    ValueConstraint, Variety, Wildcard, WildcardId,
 };
 pub use error::{SchemaError, SchemaErrorKind, ValidationError, ValidationErrorKind};
 pub use identity::{NameTest, Path, Paths, Step};

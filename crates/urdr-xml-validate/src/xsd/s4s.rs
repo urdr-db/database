@@ -364,6 +364,16 @@ fn model(node: &NodeHandle, scope: Scope) -> Option<(Vec<&'static str>, Vec<Slot
             attributes = vec!["id", "value", "fixed"];
             slots = vec![ANNOTATION];
         }
+        "any" if parent_is(node, "openContent") || parent_is(node, "defaultOpenContent") => {
+            attributes = vec![
+                "id",
+                "namespace",
+                "notNamespace",
+                "notQName",
+                "processContents",
+            ];
+            slots = vec![ANNOTATION];
+        }
         "any" => {
             attributes = vec![
                 "id",
@@ -375,6 +385,14 @@ fn model(node: &NodeHandle, scope: Scope) -> Option<(Vec<&'static str>, Vec<Slot
                 "processContents",
             ];
             slots = vec![ANNOTATION];
+        }
+        "openContent" => {
+            attributes = vec!["id", "mode"];
+            slots = vec![ANNOTATION, Slot(&["any"], 0, Some(1))];
+        }
+        "defaultOpenContent" => {
+            attributes = vec!["id", "appliesToEmpty", "mode"];
+            slots = vec![ANNOTATION, Slot(&["any"], 1, Some(1))];
         }
         "anyAttribute" => {
             attributes = vec![
@@ -600,6 +618,9 @@ fn attributes(node: &NodeHandle, allowed: &[&str], ids: &mut HashSet<String>) ->
             }
             "use" => matches!(v, "optional" | "prohibited" | "required"),
             "processContents" => matches!(v, "strict" | "lax" | "skip"),
+            "mode" if element == "openContent" => matches!(v, "none" | "interleave" | "suffix"),
+            "mode" => matches!(v, "interleave" | "suffix"),
+            "appliesToEmpty" => matches!(v, "true" | "false" | "1" | "0"),
             "abstract" | "nillable" | "mixed" | "inheritable" | "defaultAttributesApply" => {
                 matches!(v, "true" | "false" | "1" | "0")
             }

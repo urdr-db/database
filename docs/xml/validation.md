@@ -133,9 +133,20 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   and redefined or overridden, or redefined twice, is reported
   unsupported.
 
+- open content: `xs:openContent` in a complex type (`interleave`,
+  `suffix` or `none`) and `xs:defaultOpenContent` for every complex type
+  of its document (on types with empty content only with
+  `appliesToEmpty="true"`). An extension keeps its base's open content,
+  with the union of the two wildcards if it has its own; a suffix cannot
+  extend an interleave (`cos-ct-extends.1.4.3.2.2.3`). A type with empty
+  content and open content has element-only content. A restriction's
+  open content is checked with its content model: every sequence of
+  children the restriction allows, through either, its base must allow
+  too. `mode="none"` with a wildcard is `src-ct.6`.
+
 Abstract complex types are read too. Everything else (`xs:assertion`,
-restrictions of `xs:NOTATION`, open content, `targetNamespace` on local
-declarations, assertions, type alternatives and the rest) gives
+restrictions of `xs:NOTATION`, `targetNamespace` on local declarations,
+assertions, type alternatives and the rest) gives
 `SchemaErrorKind::Unsupported`,
 never a schema that silently leaves it out. A schema that breaks a rule the reader checks gives
 `SchemaErrorKind::Invalid` with the name of the constraint, as the
@@ -206,7 +217,10 @@ XQuery's `validate` requires. Nothing is stored: types live in memory only
 What it checks so far:
 
 - content models: sequences, choices and all groups with their
-  occurrence ranges, text in element-only content, empty content;
+  occurrence ranges, text in element-only content, empty content; open
+  content takes a child the model cannot take at that point, anywhere
+  (`interleave`) or once the model is complete and from then on
+  (`suffix`);
 - wildcards: an element particle that matches a child takes precedence
   over a wildcard that also does, as in XSD 1.1, so the two never compete
   in Unique Particle Attribution (two wildcards that can match one name

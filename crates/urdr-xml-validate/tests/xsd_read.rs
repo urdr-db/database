@@ -247,7 +247,6 @@ fn constructs_not_read_yet_are_reported_not_ignored() {
         r#"<xs:simpleType name="s"><xs:restriction base="xs:int">
              <xs:assertion test="$value gt 0"/>
            </xs:restriction></xs:simpleType>"#,
-        r#"<xs:complexType name="t"><xs:openContent><xs:any/></xs:openContent><xs:sequence/></xs:complexType>"#,
         r#"<xs:complexType name="t"><xs:sequence>
              <xs:element name="a" maxOccurs="99999999999999"/>
            </xs:sequence></xs:complexType>"#,
