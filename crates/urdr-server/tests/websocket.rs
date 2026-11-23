@@ -48,6 +48,11 @@ async fn start_with(web: Web) -> TestServer {
 
 /// A server with `web`, and the HTTP API if `api`.
 async fn start_full(web: Web, api: bool) -> TestServer {
+    start_framed(web, api, MAX_FRAME).await
+}
+
+/// [`start_full`], taking frames up to `max_frame` bytes after login.
+async fn start_framed(web: Web, api: bool, max_frame: u32) -> TestServer {
     let dir = tempfile::tempdir().unwrap();
     let (cert_pem, key_pem) = tls::generate_self_signed(&["localhost".into()]).unwrap();
     let cert_path = dir.path().join("c.pem");
@@ -75,11 +80,12 @@ async fn start_full(web: Web, api: bool) -> TestServer {
         users,
         login_secret: vec![1; 32],
         limits: Limits {
-            max_frame_size: MAX_FRAME,
+            max_frame_size: max_frame,
             ..Limits::default()
         },
         http,
         tokens,
+        logins: Default::default(),
         web,
         log: Default::default(),
     };
@@ -651,4 +657,77 @@ async fn http_and_websocket_share_login_tokens() {
     stream.write_all(request.as_bytes()).await.unwrap();
     let (head, _) = response(&mut stream, false).await;
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+}
+
+/// Logs in as the administrator over `ws`, after `Hello`.
+async fn login(ws: &mut Ws) {
+    let (scram, first) = ScramClient::start("admin", PASSWORD, ChannelBinding::None).unwrap();
+    send(
+        ws,
+        0,
+        Message::AuthStart(v1::AuthStart {
+            mechanism: scram.mechanism().into(),
+            initial_response: first,
+        }),
+    )
+    .await;
+    let Message::AuthChallenge(challenge) = recv(ws).await.unwrap().message else {
+        panic!("expected AuthChallenge");
+    };
+    let (_, last) = scram.respond(&challenge.data).unwrap();
+    send(
+        ws,
+        0,
+        Message::AuthResponse(v1::AuthResponse { data: last }),
+    )
+    .await;
+    assert!(matches!(recv(ws).await.unwrap().message, Message::Ready(_)));
+}
+
+#[tokio::test]
+async fn large_messages_wait_for_login() {
+    // Frames up to 1 MiB after login.
+    let server = start_framed(Web::default(), false, 1 << 20).await;
+    // Before login the server does not read a large message whole: it
+    // stops at what the handshake frames may hold, as if the frame were
+    // over the 64 KiB handshake limit.
+    let mut ws = connect(&server, &[tls::ALPN_HTTP]).await;
+    send(&mut ws, 0, hello()).await;
+    assert!(matches!(
+        recv(&mut ws).await.unwrap().message,
+        Message::Welcome(_)
+    ));
+    let payload: u32 = 512 << 10;
+    let mut message = (payload + 6).to_be_bytes().to_vec();
+    message.extend_from_slice(&[1, 0, 0, 0, 0, 0]);
+    message.resize(message.len() + payload as usize, 0);
+    ws.send(WsMessage::Binary(message.into())).await.unwrap();
+    match recv(&mut ws).await.unwrap().message {
+        Message::Error(e) => {
+            assert_eq!(e.local_name, "PROT0004", "{}", e.message);
+            let limit = (HANDSHAKE_MAX_FRAME_SIZE + 1).to_string();
+            assert!(e.message.contains(&limit), "{}", e.message);
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
+    // After login, the same size is fine.
+    let mut ws = connect(&server, &[tls::ALPN_HTTP]).await;
+    send(&mut ws, 0, hello()).await;
+    recv(&mut ws).await.unwrap();
+    login(&mut ws).await;
+    let text = "a".repeat(512 << 10);
+    let frame = Frame::new(
+        1,
+        Message::Execute(v1::Execute {
+            query: format!("string-length('{text}')"),
+            ..Default::default()
+        }),
+    )
+    .to_bytes(1 << 20)
+    .unwrap();
+    ws.send(WsMessage::Binary(frame.into())).await.unwrap();
+    let Message::ResultChunk(chunk) = recv(&mut ws).await.unwrap().message else {
+        panic!("expected ResultChunk");
+    };
+    assert_eq!(chunk.items[0].data, (512 << 10).to_string().as_bytes());
 }

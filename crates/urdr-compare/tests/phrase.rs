@@ -35,6 +35,7 @@ fn start(dir: &std::path::Path) -> (u16, std::path::PathBuf) {
         limits: Limits::default(),
         http: None,
         tokens: Default::default(),
+        logins: Default::default(),
         web: Default::default(),
         log: Default::default(),
     };

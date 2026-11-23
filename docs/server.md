@@ -154,6 +154,13 @@ timezone = "+01:00"                # --timezone; Z (UTC) by default
 [limits]
 query_memory = "1GiB"              # --max-query-memory; 0 for no limit
 result_size = "256MiB"             # --max-result-size; 0 for no limit
+query_time = "5m"                  # --max-query-time; 0 for no limit
+running_queries = 16               # --max-running-queries; 2 per core by default
+connections = 512                  # --max-connections
+connections_per_address = 64       # --max-connections-per-address
+requests_per_connection = 64       # --max-requests-per-connection
+upload_buffer = "512MiB"           # --max-upload-buffer
+upload_timeout = "60s"             # --upload-timeout
 document_size = "512MiB"           # --max-document-size; 0 for no limit
 transaction_idle_time = "5m"       # --transaction-idle-time; at least 1s
 
@@ -191,15 +198,31 @@ keep = 10000                               # --log-keep; entries kept in memory
 
 | Limit | Default |
 | --- | --- |
-| Largest frame payload accepted | 16 MiB |
+| Largest frame payload accepted | 16 MiB, and 64 KiB until login |
 | Largest stored document, and HTTP body (`--max-document-size`) | 512 MiB |
 | Time an open transaction may go unused (`--transaction-idle-time`) | 5 minutes |
 | Time from connect to login | 30 s |
-| Time a query may run | No limit, unless the client sets one (decision 45) |
+| Time a query may run (`--max-query-time`) | 5 minutes, or less if the client asks (decision `server-limits`) |
+| Queries running at once, all users together (`--max-running-queries`) | 2 per processor core |
 | Memory a query may hold (`--max-query-memory`) | 1 GiB |
 | Results a query may return (`--max-result-size`) | 256 MiB |
+| Connections open at once (`--max-connections`) | 512 |
+| Connections open at once from one address (`--max-connections-per-address`) | 64 |
+| Requests in flight on one connection (`--max-requests-per-connection`) | 64 |
+| Bytes one connection's unfinished uploads hold (`--max-upload-buffer`) | 512 MiB |
+| Time an unfinished upload waits for its next piece (`--upload-timeout`) | 60 s |
 
-A client sets a query's time limit with `Execute.timeout_ms`. A query still evaluating when it runs out stops with `urdr:TIME0001`; the connection stays open. The limit covers evaluating the query, not sending the results: a client that reads slowly does not use up its own limit. `Cancel` stops a query the same way, with `urdr:CANC0001`, even one that has not produced a result yet.
+Each limit is also a setting in `[limits]` of the configuration file, and `0` turns it off. Times are seconds, or a string with `ms`, `s`, `m` or `h` such as `"90s"` or `"5m"`. The server prints the limits it runs with when it starts.
+
+A query may evaluate for at most `query_time`; a client can ask for less with `Execute.timeout_ms` (or `"timeout_ms"` over HTTP), never more. A query still evaluating when it runs out stops with `urdr:TIME0001`; the connection stays open. The limit covers evaluating the query, not sending the results: a client that reads slowly does not use up its own limit. `Cancel` stops a query the same way, with `urdr:CANC0001`, even one that has not produced a result yet. Transformations have the same limits. Raise `query_time` for long batch jobs, such as an update over a whole corpus.
+
+At most `running_queries` queries and transformations evaluate at once, from all connections and the HTTP API together. One more waits for its turn, and the wait counts against its time limit, so under heavy load a query can fail with `urdr:TIME0001` before it starts; its message says so. Queries that are steps of an open transaction never wait, since queries in line may be waiting for what the transaction holds. Sending results does not hold a turn. Every query may hold up to its memory limit, so `running_queries` × `query_memory` bounds what queries take together.
+
+The connection caps count connections on the server's port, whatever they carry: Ratatoskr, WebSocket or the HTTP API. A connection over either cap is closed straight away, before its TLS handshake, and the server writes a warning to its diagnostic log at most once a minute. An IPv6 address counts by its `/64` network. Behind a proxy every client has the proxy's address: raise or turn off `connections_per_address` there. A request beyond `requests_per_connection` fails with `urdr:LIMT0003` and the connection stays open.
+
+A document, `Validate` or `DescribeSchema` text sent in pieces is held in memory until its last piece. Its first piece is refused with `urdr:PERM0001` when the user may not write (or read, to validate) in its collection, an upload that would take the connection's unfinished uploads over `upload_buffer` fails with `urdr:LIMT0004`, and one whose next piece takes longer than `upload_timeout` is dropped with `urdr:TIME0002`.
+
+After five failed password logins from one address, on the Ratatoskr port or the HTTP API alike, the address waits before its next one: 1 second, doubling up to 60 seconds (`urdr:AUTH0004` on Ratatoskr, `429` over HTTP). See [authentication](security/authentication.md).
 
 The memory and result-size limits apply to every query, and a client cannot raise them (decision 64). Sizes are given in bytes or with `KiB`, `MiB` or `GiB`; `0` turns a limit off. The memory limit counts the items a query holds at once while it evaluates, such as a path result it must sort or a variable's value. The count is an estimate: it is there to stop a runaway query before it takes the server's memory, not to measure it exactly. A query over it stops with `urdr:LIMT0001`. The result-size limit counts the bytes of serialized results; the results sent before the limit stay sent, and the request ends with `urdr:LIMT0002`. Both leave the connection open.
 

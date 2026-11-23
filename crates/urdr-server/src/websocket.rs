@@ -19,6 +19,7 @@ use std::io;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, ready};
 
 use futures_util::stream::{SplitSink, SplitStream};
@@ -29,6 +30,7 @@ use tokio_tungstenite::tungstenite::error::{CapacityError, Error as WsError};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{Bytes, Message};
+use urdr_protocol::HANDSHAKE_MAX_FRAME_SIZE;
 use urdr_security::scram::ChannelBinding;
 
 use crate::backend::Backend;
@@ -50,6 +52,14 @@ const MAX_HEADERS: usize = 64;
 
 /// Bytes of a frame before its payload: length prefix and header.
 const FRAME_OVERHEAD: usize = 4 + 6;
+
+/// Most bytes a WebSocket client may send before it has logged in: room
+/// for the three handshake frames at the 64 KiB limit and their
+/// WebSocket framing, and a little more. The WebSocket layer buffers a
+/// whole message before the frame reader sees its length, so without this
+/// a client that has not logged in could make the server hold a message
+/// as large as the limit after login (security report L1).
+const PRE_LOGIN_BYTES: usize = 4 * (HANDSHAKE_MAX_FRAME_SIZE as usize + 64);
 
 /// Serves one HTTP/1.1 connection from `peer`: Studio's files, if the
 /// server has them, then the WebSocket upgrade and the Ratatoskr session
@@ -91,6 +101,12 @@ where
     let config = WebSocketConfig::default()
         .max_message_size(Some(limit))
         .max_frame_size(Some(limit));
+    let logged_in = Arc::new(AtomicBool::new(false));
+    let stream = Capped {
+        inner: stream,
+        read: rest.len(),
+        logged_in: Arc::clone(&logged_in),
+    };
     let ws = WebSocketStream::from_partially_read(stream, rest, Role::Server, Some(config)).await;
     let (sink, stream) = ws.split();
     let reader = WsRead {
@@ -104,15 +120,22 @@ where
     };
     // A browser cannot reach TLS keying material, so there is no channel
     // binding and the server offers plain `SCRAM-SHA-256`.
-    let Some((reader, writer)) =
-        connection::serve_halves(reader, writer, ChannelBinding::None, Some(peer), shared).await
+    let Some((reader, writer)) = connection::serve_halves(
+        reader,
+        writer,
+        ChannelBinding::None,
+        Some(peer),
+        shared,
+        Some(logged_in),
+    )
+    .await
     else {
         return;
     };
     // Linger on the TLS stream itself: after a refused message the
     // WebSocket layer cannot read on.
     if let Ok(mut ws) = reader.inner.reunite(writer.inner) {
-        connection::linger(ws.get_mut()).await;
+        connection::linger(&mut ws.get_mut().inner).await;
     }
 }
 
@@ -437,6 +460,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for WsRead<S> {
                     return Poll::Ready(Err(malformed("text WebSocket message")));
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+                Some(Err(WsError::Io(e))) if is_pre_login_limit(&e) => {
+                    // More than the handshake frames may hold: refused
+                    // like a frame over the handshake limit, whose length
+                    // counts the 6-byte header too.
+                    let length = HANDSHAKE_MAX_FRAME_SIZE + 6 + 1;
+                    this.pending = Bytes::copy_from_slice(&length.to_be_bytes());
+                }
                 Some(Err(WsError::Capacity(CapacityError::MessageTooLong { size, .. }))) => {
                     // Too large to buffer: hand on a length prefix of that
                     // size, which the frame reader refuses with
@@ -447,6 +477,74 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for WsRead<S> {
                 Some(Err(e)) => return Poll::Ready(Err(io::Error::other(e))),
             }
         }
+    }
+}
+
+/// The connection under the WebSocket layer, which refuses to read more
+/// than [`PRE_LOGIN_BYTES`] until `logged_in` is set.
+struct Capped<S> {
+    inner: S,
+    /// Bytes read so far, until login.
+    read: usize,
+    logged_in: Arc<AtomicBool>,
+}
+
+/// The read error [`Capped`] gives.
+#[derive(Debug)]
+struct PreLoginLimit;
+
+impl std::fmt::Display for PreLoginLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "more than {PRE_LOGIN_BYTES} bytes before login")
+    }
+}
+
+impl std::error::Error for PreLoginLimit {}
+
+fn is_pre_login_limit(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<PreLoginLimit>())
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Capped<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = &mut *self;
+        if this.logged_in.load(Ordering::Acquire) {
+            return Pin::new(&mut this.inner).poll_read(cx, buf);
+        }
+        let left = PRE_LOGIN_BYTES.saturating_sub(this.read);
+        if left == 0 {
+            return Poll::Ready(Err(io::Error::other(PreLoginLimit)));
+        }
+        // Read no more than is left into the start of the free space.
+        let room = buf.initialize_unfilled_to(left.min(buf.remaining()));
+        let mut part = ReadBuf::new(room);
+        ready!(Pin::new(&mut this.inner).poll_read(cx, &mut part))?;
+        let n = part.filled().len();
+        buf.advance(n);
+        this.read += n;
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Capped<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 
