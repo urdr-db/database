@@ -2,14 +2,21 @@
 //! subsets, and the entity and attribute-list declarations the parser needs
 //! (XML 1.0 sections 2.8, 3.2, 3.3, 3.4, 4.1 to 4.7).
 //!
-//! The parser does not validate. It reads element declarations only to
-//! check their syntax, and keeps entities, attribute types and defaults.
+//! The parser does not validate. It keeps entities, attribute types and
+//! defaults for its own use, and every declaration in a
+//! [`DocumentType`] for DTD validation, with the validity problems only
+//! it can see, such as parameter-entity nesting (decision
+//! `dtd-validation`).
 
 use std::collections::HashMap;
 
 use crate::chars::{
     is_char, is_name, is_name_char, is_name_start, is_pubid_char, is_referable, is_restricted,
     is_space,
+};
+use crate::doctype::{
+    AttType, AttributeDecl, ContentParticle, ContentSpec, ContentTerm, DefaultDecl, DocumentType,
+    ElementDecl, EntityDecl, NotationDecl, Occurs,
 };
 use crate::error::{Result, limit, wf};
 use crate::{Budget, EntityResolver, Limits};
@@ -45,6 +52,8 @@ pub(crate) struct AttDef {
     pub(crate) default: Option<String>,
     /// The declared type, as far as identifiers are concerned.
     pub(crate) ty: crate::AttributeType,
+    /// Declared in the external subset or an external parameter entity.
+    pub(crate) external: bool,
 }
 
 /// What the parser keeps from the DTD.
@@ -63,6 +72,23 @@ pub(crate) struct Dtd {
     /// The document is XML 1.1, so character references may produce C0
     /// controls.
     pub(crate) xml11: bool,
+    /// Every declaration, for validation.
+    pub(crate) model: DocumentType,
+    /// The content of each declared element type (the first declaration).
+    pub(crate) content: HashMap<String, ContentKind>,
+}
+
+/// What an element type's declaration lets its content be, as far as the
+/// parser's validity notes are concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContentKind {
+    /// `EMPTY`: nothing at all, not even an entity reference.
+    Empty,
+    /// Element content: elements and whitespace, but no CDATA section and
+    /// no character reference.
+    Elements,
+    /// `ANY`, mixed content, or not declared.
+    Other,
 }
 
 /// How a general entity reference resolves.
@@ -241,6 +267,9 @@ struct Src {
     pos: usize,
     external: bool,
     base: Option<String>,
+    /// Where the replacement texts of parameter entities spliced in sit,
+    /// as `start..end` character positions, for the PE nesting rules.
+    regions: Vec<(usize, usize)>,
 }
 
 impl Src {
@@ -250,7 +279,15 @@ impl Src {
             pos: 0,
             external,
             base,
+            regions: Vec::new(),
         }
+    }
+
+    /// The replacement texts that hold position `pos`.
+    fn regions_at(&self, pos: usize) -> Vec<usize> {
+        (0..self.regions.len())
+            .filter(|i| (self.regions[*i].0..self.regions[*i].1).contains(&pos))
+            .collect()
     }
 
     fn peek(&self) -> Option<char> {
@@ -436,6 +473,7 @@ impl<'p> DtdReader<'p> {
             if !s.external && s.at("]") {
                 return Ok(());
             }
+            let start = s.pos;
             if s.at("%") {
                 self.decl_sep_reference(s)?;
             } else if s.eat("<!--") {
@@ -444,12 +482,16 @@ impl<'p> DtdReader<'p> {
                 pi(s)?;
             } else if s.eat("<!ELEMENT") {
                 self.element_decl(s)?;
+                self.nesting(s, start, s.pos - 1, "an element type declaration");
             } else if s.eat("<!ATTLIST") {
                 self.attlist_decl(s)?;
+                self.nesting(s, start, s.pos - 1, "an attribute-list declaration");
             } else if s.eat("<!ENTITY") {
                 self.entity_decl(s)?;
+                self.nesting(s, start, s.pos - 1, "an entity declaration");
             } else if s.eat("<!NOTATION") {
                 self.notation_decl(s)?;
+                self.nesting(s, start, s.pos - 1, "a notation declaration");
             } else if s.at("<![") {
                 if !s.external {
                     return Err(wf(
@@ -457,7 +499,7 @@ impl<'p> DtdReader<'p> {
                     ));
                 }
                 s.pos += 3;
-                self.conditional(s, sections)?;
+                self.conditional(s, sections, start)?;
             } else {
                 return Err(wf("a markup declaration is expected in the DTD"));
             }
@@ -546,7 +588,18 @@ impl<'p> DtdReader<'p> {
         let mut replacement = vec![' '];
         replacement.extend(text.chars());
         replacement.push(' ');
+        let len = replacement.len();
         s.chars.splice(start..end, replacement);
+        for r in &mut s.regions {
+            if r.0 >= end {
+                r.0 = r.0 + len - (end - start);
+            }
+            if r.1 >= end {
+                r.1 = r.1 + len - (end - start);
+            }
+        }
+        // The padding spaces are outside the replacement text.
+        s.regions.push((start + 1, start + len - 1));
         s.pos = start;
         Ok(())
     }
@@ -564,6 +617,18 @@ impl<'p> DtdReader<'p> {
                 continue;
             }
             return Ok(any);
+        }
+    }
+
+    /// Notes a validity problem when `open` and `close` are not in the
+    /// same parameter-entity replacement texts (the VCs Proper
+    /// Declaration/PE Nesting, Proper Group/PE Nesting and Proper
+    /// Conditional Section/PE Nesting).
+    fn nesting(&mut self, s: &Src, open: usize, close: usize, what: &str) {
+        if !s.regions.is_empty() && s.regions_at(open) != s.regions_at(close) {
+            self.dtd.model.problems.push(format!(
+                "{what} starts and ends in different parameter-entity replacement texts"
+            ));
         }
     }
 
@@ -585,48 +650,70 @@ impl<'p> DtdReader<'p> {
     }
 
     fn element_decl(&mut self, s: &mut Src) -> Result<()> {
+        let external = s.external;
         self.require_space(s, "'<!ELEMENT'")?;
-        s.name()?;
+        let name = s.name()?;
         self.require_space(s, "the element name")?;
-        if !(s.eat("EMPTY") || s.eat("ANY")) {
+        let content = if s.eat("EMPTY") {
+            ContentSpec::Empty
+        } else if s.eat("ANY") {
+            ContentSpec::Any
+        } else {
+            let open = s.pos;
             if !s.eat("(") {
                 return Err(wf("a content model is expected"));
             }
             self.space(s)?;
             if s.eat("#PCDATA") {
                 self.space(s)?;
-                let mut names = false;
+                let mut names = Vec::new();
                 while s.eat("|") {
                     self.space(s)?;
-                    s.name()?;
+                    names.push(s.name()?);
                     self.space(s)?;
-                    names = true;
                 }
+                let close = s.pos;
                 if !s.eat(")") {
                     return Err(wf("a mixed content model must end with ')'"));
                 }
-                if names {
-                    if !s.eat("*") {
-                        return Err(wf("a mixed content model with names must end with ')*'"));
-                    }
-                } else {
+                self.nesting(s, open, close, "a content model group");
+                if names.is_empty() {
                     s.eat("*");
+                } else if !s.eat("*") {
+                    return Err(wf("a mixed content model with names must end with ')*'"));
                 }
+                ContentSpec::Mixed(names)
             } else {
-                self.content_group(s)?;
+                ContentSpec::Children(self.content_group(s, open)?)
             }
+        };
+        self.end_decl(s, "element")?;
+        if !self.dtd.skipping {
+            let kind = match content {
+                ContentSpec::Empty => ContentKind::Empty,
+                ContentSpec::Children(_) => ContentKind::Elements,
+                _ => ContentKind::Other,
+            };
+            self.dtd.content.entry(name.clone()).or_insert(kind);
+            self.dtd.model.elements.push(ElementDecl {
+                name,
+                content,
+                external,
+            });
         }
-        self.end_decl(s, "element")
+        Ok(())
     }
 
     /// The rest of a `choice` or `seq` after `(` and whitespace.
-    fn content_group(&mut self, s: &mut Src) -> Result<()> {
+    fn content_group(&mut self, s: &mut Src, open: usize) -> Result<ContentParticle> {
         let mut separator = None;
+        let mut items = Vec::new();
         loop {
-            self.content_particle(s)?;
+            items.push(self.content_particle(s)?);
             self.space(s)?;
             match s.peek() {
                 Some(')') => {
+                    self.nesting(s, open, s.pos, "a content model group");
                     s.pos += 1;
                     break;
                 }
@@ -641,26 +728,33 @@ impl<'p> DtdReader<'p> {
                 _ => return Err(wf("'|', ',' or ')' is expected in a content model")),
             }
         }
-        if matches!(s.peek(), Some('?' | '*' | '+')) {
-            s.pos += 1;
-        }
-        Ok(())
+        let term = if separator == Some('|') {
+            ContentTerm::Choice(items)
+        } else {
+            ContentTerm::Sequence(items)
+        };
+        Ok(ContentParticle {
+            term,
+            occurs: occurs(s),
+        })
     }
 
-    fn content_particle(&mut self, s: &mut Src) -> Result<()> {
+    fn content_particle(&mut self, s: &mut Src) -> Result<ContentParticle> {
+        let open = s.pos;
         if s.eat("(") {
             self.space(s)?;
-            self.content_group(s)
+            self.content_group(s, open)
         } else {
-            s.name()?;
-            if matches!(s.peek(), Some('?' | '*' | '+')) {
-                s.pos += 1;
-            }
-            Ok(())
+            let name = s.name()?;
+            Ok(ContentParticle {
+                term: ContentTerm::Name(name),
+                occurs: occurs(s),
+            })
         }
     }
 
     fn attlist_decl(&mut self, s: &mut Src) -> Result<()> {
+        let external = s.external;
         self.require_space(s, "'<!ATTLIST'")?;
         let element = s.name()?;
         loop {
@@ -674,36 +768,52 @@ impl<'p> DtdReader<'p> {
             let name = s.name()?;
             self.require_space(s, "the attribute name")?;
             use crate::AttributeType;
-            let (tokenized, ty) = if s.eat("CDATA") {
-                (false, AttributeType::Cdata)
+            let (tokenized, ty, att_type) = if s.eat("CDATA") {
+                (false, AttributeType::Cdata, AttType::Cdata)
             } else if s.eat("NOTATION") {
                 self.require_space(s, "NOTATION")?;
-                self.enumeration(s, true)?;
-                (true, AttributeType::Other)
+                let names = self.enumeration(s, true)?;
+                (true, AttributeType::Other, AttType::Notation(names))
             } else if s.at("(") {
-                self.enumeration(s, false)?;
-                (true, AttributeType::Other)
+                let tokens = self.enumeration(s, false)?;
+                (true, AttributeType::Other, AttType::Enumeration(tokens))
             } else {
                 let types = [
-                    ("IDREFS", AttributeType::Idrefs),
-                    ("IDREF", AttributeType::Idref),
-                    ("ID", AttributeType::Id),
-                    ("ENTITY", AttributeType::Other),
-                    ("ENTITIES", AttributeType::Other),
-                    ("NMTOKENS", AttributeType::Other),
-                    ("NMTOKEN", AttributeType::Other),
+                    ("IDREFS", AttributeType::Idrefs, AttType::Idrefs),
+                    ("IDREF", AttributeType::Idref, AttType::Idref),
+                    ("ID", AttributeType::Id, AttType::Id),
+                    ("ENTITY", AttributeType::Other, AttType::Entity),
+                    ("ENTITIES", AttributeType::Other, AttType::Entities),
+                    ("NMTOKENS", AttributeType::Other, AttType::Nmtokens),
+                    ("NMTOKEN", AttributeType::Other, AttType::Nmtoken),
                 ];
-                match types.iter().find(|(t, _)| s.eat(t)) {
-                    Some((_, ty)) => (true, *ty),
+                // ENTITIES before ENTITY, so the longer name wins.
+                let found = types
+                    .iter()
+                    .filter(|(t, _, _)| s.at(t))
+                    .max_by_key(|(t, _, _)| t.len());
+                match found {
+                    Some((t, ty, att)) => {
+                        s.pos += t.len();
+                        (true, *ty, att.clone())
+                    }
                     None => return Err(wf("an attribute type is expected")),
                 }
             };
             self.require_space(s, "the attribute type")?;
-            let default = if s.eat("#REQUIRED") || s.eat("#IMPLIED") {
+            let mut decl = if s.eat("#REQUIRED") {
+                DefaultDecl::Required
+            } else if s.eat("#IMPLIED") {
+                DefaultDecl::Implied
+            } else {
+                DefaultDecl::Value(String::new())
+            };
+            let default = if decl.value().is_none() {
                 None
             } else {
                 if s.eat("#FIXED") {
                     self.require_space(s, "#FIXED")?;
+                    decl = DefaultDecl::Fixed(String::new());
                 }
                 let raw = s.quoted()?;
                 let mut value = String::new();
@@ -718,6 +828,18 @@ impl<'p> DtdReader<'p> {
             if self.dtd.skipping {
                 continue;
             }
+            let decl = match (decl, &default) {
+                (DefaultDecl::Fixed(_), Some(v)) => DefaultDecl::Fixed(v.clone()),
+                (DefaultDecl::Value(_), Some(v)) => DefaultDecl::Value(v.clone()),
+                (d, _) => d,
+            };
+            self.dtd.model.attributes.push(AttributeDecl {
+                element: element.clone(),
+                name: name.clone(),
+                ty: att_type,
+                default: decl,
+                external,
+            });
             let defs = self.dtd.attlists.entry(element.clone()).or_default();
             if !defs.iter().any(|d| d.name == name) {
                 if defs.len() >= self.limits.max_attributes {
@@ -728,26 +850,24 @@ impl<'p> DtdReader<'p> {
                     tokenized,
                     default,
                     ty,
+                    external,
                 });
             }
         }
     }
 
     /// `(a|b|c)` after `NOTATION S` or at `(`.
-    fn enumeration(&mut self, s: &mut Src, names: bool) -> Result<()> {
+    fn enumeration(&mut self, s: &mut Src, names: bool) -> Result<Vec<String>> {
         if !s.eat("(") {
             return Err(wf("'(' is expected"));
         }
+        let mut out = Vec::new();
         loop {
             self.space(s)?;
-            if names {
-                s.name()?;
-            } else {
-                s.nmtoken()?;
-            }
+            out.push(if names { s.name()? } else { s.nmtoken()? });
             self.space(s)?;
             if s.eat(")") {
-                return Ok(());
+                return Ok(out);
             }
             if !s.eat("|") {
                 return Err(wf("'|' or ')' is expected in an enumeration"));
@@ -775,6 +895,7 @@ impl<'p> DtdReader<'p> {
             )));
         }
         self.require_space(s, "the entity name")?;
+        let mut notation = None;
         let kind = if matches!(s.peek(), Some('"' | '\'')) {
             EntityKind::Internal(self.entity_value(s)?)
         } else {
@@ -792,7 +913,7 @@ impl<'p> DtdReader<'p> {
                 }
                 s.pos += 5;
                 self.require_space(s, "NDATA")?;
-                s.name()?;
+                notation = Some(s.name()?);
                 EntityKind::Unparsed
             } else {
                 EntityKind::External {
@@ -805,6 +926,13 @@ impl<'p> DtdReader<'p> {
         self.end_decl(s, "entity")?;
         if self.dtd.skipping {
             return Ok(());
+        }
+        if !parameter {
+            self.dtd.model.entities.push(EntityDecl {
+                name: name.clone(),
+                notation,
+                external,
+            });
         }
         let map = if parameter {
             &mut self.dtd.parameter
@@ -896,27 +1024,41 @@ impl<'p> DtdReader<'p> {
             )));
         }
         self.require_space(s, "the notation name")?;
-        let (_, _) = external_id(s, true)?;
-        self.end_decl(s, "notation")
+        let (public_id, system_id) = external_id(s, true)?;
+        self.end_decl(s, "notation")?;
+        if !self.dtd.skipping {
+            self.dtd.model.notations.push(NotationDecl {
+                name,
+                public_id,
+                system_id,
+            });
+        }
+        Ok(())
     }
 
     /// After `<![`.
-    fn conditional(&mut self, s: &mut Src, sections: usize) -> Result<()> {
+    fn conditional(&mut self, s: &mut Src, sections: usize, start: usize) -> Result<()> {
         self.space(s)?;
         if s.eat("INCLUDE") {
             self.space(s)?;
+            let bracket = s.pos;
             if !s.eat("[") {
                 return Err(wf("'[' is expected after INCLUDE"));
             }
+            self.nesting(s, start, bracket, "a conditional section");
             self.subset(s, sections + 1)?;
+            let end = s.pos;
             if !s.eat("]]>") {
                 return Err(wf("an INCLUDE section is not closed"));
             }
+            self.nesting(s, start, end, "a conditional section");
         } else if s.eat("IGNORE") {
             self.space(s)?;
+            let bracket = s.pos;
             if !s.eat("[") {
                 return Err(wf("'[' is expected after IGNORE"));
             }
+            self.nesting(s, start, bracket, "a conditional section");
             let mut depth = 1;
             while depth > 0 {
                 if s.eof() {
@@ -953,6 +1095,18 @@ impl<'p> DtdReader<'p> {
         }
         Ok(Some((text, base)))
     }
+}
+
+/// `?`, `*` or `+` after a content particle, if there is one.
+fn occurs(s: &mut Src) -> Occurs {
+    let o = match s.peek() {
+        Some('?') => Occurs::Optional,
+        Some('*') => Occurs::ZeroOrMore,
+        Some('+') => Occurs::OneOrMore,
+        _ => return Occurs::Once,
+    };
+    s.pos += 1;
+    o
 }
 
 fn unreachable_unparsed() -> Result<()> {

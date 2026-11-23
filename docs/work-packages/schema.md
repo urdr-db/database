@@ -170,6 +170,7 @@ Slice status: the four parts have landed. Over the whole QT3 suite (visible and 
 - **Crates:** `urdr-xml-parse` (keep element declarations, which the parser reads and drops today), `urdr-xml-validate` (module `dtd`). **Depends on:** SA-00.
 - **Do:** the validity constraints of XML 1.0: element content models (with the same counter automata as SA-01), mixed content, attribute types, required and fixed attributes, defaults, ID uniqueness and IDREF targets, notations, the standalone declaration; external subsets loaded only through the caller's resolver (invariant 16); DTD-declared ID and IDREF attributes reported as is-id and is-idrefs, so `fn:id` finds them without XSD (through SA-04).
 - **Done when:** 95% or more of the XML conformance suite's valid and invalid documents get the expected verdict; well-formedness results of `urdr-xml-parse` do not change.
+- **Status:** done (`dtd` module, `docs/xml/validation.md`, decision `dtd-validation`): 956 of 957 valid and invalid tests of the XML conformance suite give the expected verdict (`docs/testing/dtd.md`), and the parser's well-formedness results are unchanged. DTD-declared IDs already reached `fn:id` through the parser.
 
 ### SA-11 RELAX NG
 - **Crate:** `urdr-xml-validate` (module `rng`). **Depends on:** SA-00; SA-02 for the XSD datatype library.

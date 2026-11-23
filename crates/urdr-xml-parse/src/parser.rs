@@ -12,7 +12,7 @@ use quick_xml::events::Event as Raw;
 use crate::chars::{
     is_name, is_ncname, is_referable, is_restricted, is_space, normalize_line_ends,
 };
-use crate::dtd::{Dtd, DtdReader, Lookup, char_reference, collapse};
+use crate::dtd::{ContentKind, Dtd, DtdReader, Lookup, char_reference, collapse};
 use crate::encoding::{self, Detected};
 use crate::error::{ErrorKind, Result, XmlError, limit, ns, wf};
 use crate::{
@@ -186,6 +186,8 @@ struct Open {
     raw: String,
     name: QName,
     ns_mark: usize,
+    /// What the DTD lets the content be.
+    content: ContentKind,
 }
 
 /// A pull parser over one document. Call [`Parser::next_event`] until it
@@ -350,6 +352,13 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The declarations of the document's DTD, once its document type
+    /// declaration has been read; `None` for a document without one.
+    #[must_use]
+    pub fn document_type(&self) -> Option<&crate::doctype::DocumentType> {
+        self.doctype_seen.then_some(&self.dtd.model)
+    }
+
     /// How far the parser has read the document entity, in bytes. For UTF-8
     /// input this is an offset into the input after any byte order mark;
     /// for other encodings it counts the decoded text. Right
@@ -416,6 +425,7 @@ impl<'a> Parser<'a> {
                 let text = utf8(&c)?;
                 check_chars(text, self.xml11, self.frames.len() == 1)?;
                 let text = self.newlines(text).into_owned();
+                self.note_content("a CDATA section", |k| k != ContentKind::Other);
                 self.queue.push_back(Event::CData(text));
                 Ok(())
             }
@@ -495,6 +505,14 @@ impl<'a> Parser<'a> {
                 reader.external_subset(&subset, Some(location))?;
             }
         }
+        let model = &mut self.dtd.model;
+        model.name.clone_from(&doctype.name);
+        model.public_id.clone_from(&doctype.public_id);
+        model.system_id.clone_from(&doctype.system_id);
+        model.standalone = self.standalone;
+        model.namespaces = self.options.namespaces;
+        model.complete =
+            !self.dtd.skipping && (doctype.system_id.is_none() || self.options.resolver.is_some());
         self.queue.push_back(Event::Doctype {
             name: doctype.name,
             public_id: doctype.public_id,
@@ -531,18 +549,42 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// Notes `what` as a validity problem when the DTD does not allow it
+    /// in the content of the open element (`bad` says for which kinds of
+    /// content). A tree cannot show these: CDATA sections, references and
+    /// entity boundaries are gone from it.
+    fn note_content(&mut self, what: &str, bad: impl Fn(ContentKind) -> bool) {
+        let Some(open) = self.elements.last() else {
+            return;
+        };
+        if bad(open.content) {
+            let why = if open.content == ContentKind::Empty {
+                "declared EMPTY"
+            } else {
+                "declared with element content"
+            };
+            let message = format!("'{}' is {why} but holds {what}", open.raw);
+            self.dtd.model.problems.push(message);
+        }
+    }
+
     fn reference(&mut self, name: &str) -> Result<()> {
         if self.elements.is_empty() {
             return Err(wf("a reference is not allowed outside the root element"));
         }
         if let Some(num) = name.strip_prefix('#') {
             let c = char_reference(num, self.xml11)?;
+            let space = matches!(c, ' ' | '\t' | '\n' | '\r');
+            self.note_content("a character reference", |k| {
+                k == ContentKind::Empty || (k == ContentKind::Elements && space)
+            });
             self.queue.push_back(Event::Text(c.to_string()));
             return Ok(());
         }
         if !is_name(name) {
             return Err(wf(format!("'&{name};' is not a valid reference")));
         }
+        self.note_content("an entity reference", |k| k == ContentKind::Empty);
         let text = match self.dtd.lookup(name, self.standalone)? {
             Lookup::Predefined(c) => {
                 self.queue.push_back(Event::Text(c.to_string()));
@@ -570,6 +612,12 @@ impl<'a> Parser<'a> {
                 )));
             }
             Lookup::Skipped => {
+                if !self.dtd.skipping {
+                    self.dtd
+                        .model
+                        .problems
+                        .push(format!("the entity '{name}' is not declared"));
+                }
                 self.queue.push_back(Event::SkippedEntity(name.to_owned()));
                 return Ok(());
             }
@@ -664,12 +712,20 @@ impl<'a> Parser<'a> {
             };
             attributes.push((attr.to_owned(), normalized, written, true, ty));
         }
+        let mut problems = Vec::new();
         if let Some(defs) = self.dtd.attlists.get(name) {
             for def in defs {
                 match attributes.iter_mut().find(|a| a.0 == def.name) {
                     Some(a) => {
                         if def.tokenized {
-                            a.1 = collapse(&a.1);
+                            let collapsed = collapse(&a.1);
+                            if self.standalone && def.external && collapsed != a.1 {
+                                problems.push(format!(
+                                    "the standalone document relies on the external declaration of attribute '{}' of '{name}' to normalize its value",
+                                    def.name
+                                ));
+                            }
+                            a.1 = collapsed;
                         }
                         if a.4 == AttributeType::Cdata {
                             a.4 = def.ty;
@@ -677,6 +733,12 @@ impl<'a> Parser<'a> {
                     }
                     None => {
                         if let Some(default) = &def.default {
+                            if self.standalone && def.external {
+                                problems.push(format!(
+                                    "the standalone document takes the default of attribute '{}' of '{name}' from an external declaration",
+                                    def.name
+                                ));
+                            }
                             attributes.push((
                                 def.name.clone(),
                                 default.clone(),
@@ -689,6 +751,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        self.dtd.model.problems.extend(problems);
         if attributes.len() > self.options.limits.max_attributes {
             return Err(limit("too many attributes"));
         }
@@ -762,10 +825,17 @@ impl<'a> Parser<'a> {
                 self.state = State::Epilog;
             }
         } else {
+            let content = self
+                .dtd
+                .content
+                .get(name)
+                .copied()
+                .unwrap_or(ContentKind::Other);
             self.elements.push(Open {
                 raw: name.to_owned(),
                 name: element,
                 ns_mark,
+                content,
             });
         }
         Ok(())
