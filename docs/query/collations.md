@@ -70,8 +70,13 @@ are kept, so `e-mail` and `email` differ. Stored folded keys carry
 `=`, `eq` and the other comparisons, `order by`, `group by`, `fn:compare`,
 `fn:sort`, `distinct-values`, `index-of`, `min` and `max` use the default
 collation (`declare default collation`) or the one named in the query.
-`deep-equal` compares strings and the string values of text, comment,
-attribute and processing instruction nodes under the collation.
+`deep-equal` compares strings and the string values of text, comment
+and processing instruction nodes under the collation, and the typed
+values of attributes and of elements with simple content (untyped values
+as strings, under the collation). Two elements are deep-equal only when
+their types have the same content variety (simple, empty, element-only,
+or mixed as for untyped elements), so a validated `xs:integer` element
+never equals an untyped one.
 `collation-key` returns the collation's sort key as `xs:base64Binary`.
 
 A collation URI that is relative (`collation/codepoint`) is resolved

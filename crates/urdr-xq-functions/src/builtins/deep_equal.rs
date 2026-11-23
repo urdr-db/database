@@ -1,10 +1,16 @@
 //! `fn:deep-equal` (Functions and Operators 3.1, section 14.2.1). Strings,
-//! and the string values of text, comment, attribute and processing
-//! instruction nodes, compare under the collation; map keys always compare
-//! as map keys do.
+//! and the string values of text, comment and processing instruction
+//! nodes, compare under the collation; map keys always compare as map keys
+//! do. Attributes, and elements of simple content, compare their typed
+//! values; two elements compare only when their types have the same
+//! content variety (simple, empty, element-only or mixed, which untyped
+//! elements are).
 
 use urdr_collation::Collation;
-use urdr_xdm::{AtomicValue, Item, NodeHandle, NodeKind, Payload, Sequence, XdmError, XdmResult};
+use urdr_xdm::{
+    AtomicType, AtomicValue, ContentVariety, Item, NodeHandle, NodeKind, Payload, Sequence,
+    XdmError, XdmResult,
+};
 use urdr_xsd_types::Comparison;
 
 /// Whether two sequences are deep-equal, with the codepoint collation.
@@ -116,13 +122,46 @@ impl Cx<'_> {
                 {
                     return false;
                 }
-                self.children(a, b)
+                // Both types must have the same content variety: typed
+                // values are compared for simple content, children for
+                // element-only and mixed content (F&O 3.1, 14.2.1).
+                let variety = |n: &NodeHandle| {
+                    n.type_annotation()
+                        .map_or(ContentVariety::Mixed, |t| t.content_variety())
+                };
+                match (variety(a), variety(b)) {
+                    (va, vb) if va != vb => false,
+                    (ContentVariety::Simple, _) => self.typed(a, b),
+                    (ContentVariety::Empty, _) => true,
+                    _ => self.children(a, b),
+                }
             }
-            NodeKind::Attribute | NodeKind::ProcessingInstruction | NodeKind::Namespace => {
+            NodeKind::Attribute => a.name() == b.name() && self.typed(a, b),
+            NodeKind::ProcessingInstruction | NodeKind::Namespace => {
                 a.name() == b.name() && self.strings(&a.string_value(), &b.string_value())
             }
             _ => self.strings(&a.string_value(), &b.string_value()),
         }
+    }
+
+    /// Whether the typed values of two nodes are deep-equal. Untyped
+    /// values compare as strings, with the collation.
+    fn typed(self, a: &NodeHandle, b: &NodeHandle) -> bool {
+        let (Some(ta), Some(tb)) = (a.typed_value(), b.typed_value()) else {
+            return false;
+        };
+        let untyped = |v: &AtomicValue| v.type_annotation() == AtomicType::UntypedAtomic;
+        ta.len() == tb.len()
+            && ta.iter().zip(&tb).all(|(x, y)| {
+                if untyped(x) && untyped(y) {
+                    self.strings(
+                        x.as_str().unwrap_or_default(),
+                        y.as_str().unwrap_or_default(),
+                    )
+                } else {
+                    self.atomic(x, y)
+                }
+            })
     }
 
     fn children(self, a: &NodeHandle, b: &NodeHandle) -> bool {

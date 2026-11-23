@@ -35,6 +35,12 @@ const SCHEMA: &str = r#"
   <xs:element name="head" type="t:pair"/>
   <xs:element name="member" type="t:pair" substitutionGroup="t:head"/>
   <xs:element name="other" type="t:pair"/>
+  <xs:element name="ghost" type="t:pair" abstract="true" substitutionGroup="t:head"/>
+  <xs:element name="box">
+    <xs:complexType>
+      <xs:sequence><xs:element name="ghost" type="t:pair"/></xs:sequence>
+    </xs:complexType>
+  </xs:element>
   <xs:element name="list">
     <xs:complexType>
       <xs:sequence>
@@ -257,6 +263,10 @@ fn validate_expression() {
     );
     assert_eq!(run("validate strict { <x/> }"), "XQDY0084");
     assert_eq!(
+        run("validate strict { <x xsi:type='t:pair'><t:a>1</t:a></x> }"),
+        "XQDY0084"
+    );
+    assert_eq!(
         run("validate lax { <x/> } instance of element(x, xs:anyType)"),
         "true"
     );
@@ -278,4 +288,41 @@ fn validate_expression() {
         "true"
     );
     assert_eq!(run("validate type t:nothing { <a/> }"), "XQST0104");
+}
+
+#[test]
+fn typed_node_tests_are_subtypes_by_derivation() {
+    // `t:tiny` derives from `t:small`, so a function that takes any
+    // `element(*, t:small)` also takes every `element(*, t:tiny)`.
+    assert_eq!(
+        run("function($e as element(*, t:small)) { 1 } \
+             instance of function(element(*, t:tiny)) as item()*"),
+        "true"
+    );
+    assert_eq!(
+        run("function($e as element(*, t:tiny)) { 1 } \
+             instance of function(element(*, t:small)) as item()*"),
+        "false"
+    );
+    assert_eq!(
+        run("function($e as attribute(*, t:small)) { 1 } \
+             instance of function(attribute(*, t:tiny)) as item()*"),
+        "true"
+    );
+}
+
+#[test]
+fn abstract_members_are_not_in_the_substitution_group() {
+    // A local `t:ghost` has the type of the abstract global `t:ghost`, a
+    // member of `t:head`'s group, but only actual members count (W3C bug
+    // 10207). The head itself is matched by its name.
+    let ghost = "(validate { <t:box><t:ghost><t:a>1</t:a></t:ghost></t:box> })/t:ghost";
+    assert_eq!(
+        run(&format!("{ghost} instance of schema-element(t:head)")),
+        "false"
+    );
+    assert_eq!(
+        run(&format!("{ghost} instance of schema-element(t:ghost)")),
+        "true"
+    );
 }
