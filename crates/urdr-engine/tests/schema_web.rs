@@ -418,3 +418,70 @@ fn nothing_is_fetched_without_a_list() {
     assert_eq!(e.code, ErrorCode::PERM0001);
     assert_eq!(site.hits("/s/main.xsd"), 0);
 }
+
+#[test]
+fn administrators_edit_the_list_while_the_server_runs() {
+    let site = Site::start();
+    let dir = tempfile::tempdir().unwrap();
+    let url = site.url("/s/main.xsd");
+    {
+        let engine = engine(dir.path(), &site, local(&["schemas.example.org"]));
+        let reader = engine.session("reader");
+        let admin = engine.session("admin");
+        assert_eq!(refused(&engine, &url).code, ErrorCode::PERM0001);
+        let e = reader.add_schema_site("localhost").unwrap_err();
+        assert_eq!(e.code, ErrorCode::PERM0001);
+        assert_eq!(
+            admin.add_schema_site("a*b").unwrap_err().code,
+            ErrorCode::RES0003
+        );
+        let list = admin.add_schema_site("LocalHost").unwrap();
+        assert_eq!(list.fixed, ["schemas.example.org"]);
+        assert_eq!(list.added, ["localhost"]);
+        // At once, for everyone.
+        let report = reader
+            .validate("db", "c/1.xml", &letter(&url, "1"), "")
+            .unwrap();
+        assert_eq!(report.status, ValidationStatus::Valid, "{report:?}");
+        assert_eq!(reader.schema_sites(), list);
+        // Sites from the configuration change only there.
+        let e = admin.remove_schema_site("schemas.example.org").unwrap_err();
+        assert_eq!(e.code, ErrorCode::PERM0001);
+        assert!(e.message.contains("configuration"), "{}", e.message);
+        assert_eq!(
+            admin.remove_schema_site("nowhere.test").unwrap_err().code,
+            ErrorCode::RES0001
+        );
+    }
+    // The server kept the added site.
+    let engine = engine(dir.path(), &site, local(&["schemas.example.org"]));
+    let admin = engine.session("admin");
+    assert_eq!(admin.schema_sites().added, ["localhost"]);
+    let reader = engine.session("reader");
+    reader
+        .validate("db", "c/1.xml", &letter(&url, "1"), "")
+        .unwrap();
+    assert_eq!(site.hits("/s/main.xsd"), 1);
+    // Removed, its kept copies are no longer used.
+    let list = admin.remove_schema_site("localhost").unwrap();
+    assert!(list.added.is_empty());
+    assert_eq!(refused(&engine, &url).code, ErrorCode::PERM0001);
+}
+
+#[test]
+fn an_added_site_still_never_reaches_internal_addresses() {
+    let site = Site::start();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), &site, sites(&[], |_| {}));
+    engine
+        .session("admin")
+        .add_schema_site("localhost")
+        .unwrap();
+    let e = refused(&engine, &site.url("/s/main.xsd"));
+    assert_eq!(e.code, ErrorCode::PERM0001);
+    assert!(
+        e.message.contains("inside the server's own network"),
+        "{}",
+        e.message
+    );
+}

@@ -30,7 +30,19 @@ use crate::resources::{io_error, storage_error};
 /// directory names, so no database has this directory.
 pub(crate) const STORE_DIR: &str = "#schemas";
 const INDEX: &str = "index.json";
+/// The sites administrators added while the server runs.
+const SITES: &str = "sites.json";
 const TEMP: &str = ".tmp";
+
+/// The sites schemas may be downloaded from (package SA-08).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SchemaSiteList {
+    /// From the server's configuration (`[schemas] hosts`,
+    /// `--allow-schema-host`); only it can change them.
+    pub fixed: Vec<String>,
+    /// Added by administrators while the server runs, kept by the server.
+    pub added: Vec<String>,
+}
 
 /// A schema the server keeps a copy of.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,6 +186,30 @@ impl SchemaStore {
         write_atomic(&self.dir.join(INDEX), &text)
     }
 
+    /// The sites administrators added, as last saved. A file that cannot
+    /// be read adds none, so a damaged file never opens more.
+    pub(crate) fn added_sites(&self) -> Vec<String> {
+        fs::read(self.dir.join(SITES))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| {
+                v.get("added")?
+                    .as_array()?
+                    .iter()
+                    .map(|h| h.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Saves the sites administrators added.
+    pub(crate) fn save_added_sites(&self, added: &[String]) -> Result<(), EngineError> {
+        fs::create_dir_all(&self.dir).map_err(|e| io_error("create", &self.dir, &e))?;
+        let text = serde_json::to_vec_pretty(&json!({ "version": 1, "added": added }))
+            .map_err(|e| storage_error(e.to_string()))?;
+        write_atomic(&self.dir.join(SITES), &text)
+    }
+
     /// The kept copy of `url` and the address it came from, if there is
     /// one.
     fn read(&self, url: &str) -> Result<Option<(Vec<u8>, String)>, EngineError> {
@@ -222,7 +258,8 @@ impl SchemaStore {
         url: &str,
         replace: bool,
     ) -> Result<(Vec<u8>, String), EngineError> {
-        let limits = fetcher.sites().limits();
+        let sites = fetcher.sites();
+        let limits = sites.limits();
         {
             let guard = self.index()?;
             let index = guard.as_ref().ok_or_else(|| storage_error("no index"))?;

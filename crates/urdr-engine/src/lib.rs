@@ -94,7 +94,7 @@ pub use query::{
     SerializedItem, Value, parse_timezone,
 };
 pub use resources::{ResourceInfo, ResourceKind, StoreMode, Version};
-pub use schema_store::CachedSchema;
+pub use schema_store::{CachedSchema, SchemaSiteList};
 pub use transaction::Transaction;
 pub use transform::{OutputDocument, TransformOutput, TransformRequest};
 pub use txns::DEFAULT_IDLE_TIMEOUT;
@@ -266,10 +266,11 @@ impl Engine {
     pub fn with_schema_roots_pem(mut self, pem: &[u8]) -> Result<Self, EngineError> {
         let root = self.resources.root().to_path_buf();
         let web = Arc::try_unwrap(self.web)
-            .unwrap_or_else(|shared| schemas::Web::new(&root, shared.fetcher.sites().clone()));
+            .unwrap_or_else(|shared| schemas::Web::new(&root, shared.fetcher.sites()));
         self.web = Arc::new(schemas::Web {
             fetcher: web.fetcher.with_roots_pem(pem)?,
             store: web.store,
+            editing: web.editing,
         });
         Ok(self)
     }
@@ -645,6 +646,40 @@ impl Session {
     pub fn forget_schema(&self, url: &str) -> Result<(), EngineError> {
         self.admin_only("remove downloaded schemas")?;
         self.engine.web.store.remove(url)
+    }
+
+    /// The sites schemas may be downloaded from: those of the server's
+    /// configuration, which only it can change, and those administrators
+    /// added. Any user may list them, so a message can say whom to ask.
+    pub fn schema_sites(&self) -> SchemaSiteList {
+        self.engine.web.sites()
+    }
+
+    /// Adds a site schemas may be downloaded from, a pattern such as
+    /// `tei-c.org` or `*.example.org` (with `:PORT` if needed). The
+    /// server keeps it, and it applies at once, to every user and client.
+    /// Internal network addresses stay refused whatever the list says.
+    /// Only an administrator may.
+    ///
+    /// # Errors
+    /// `urdr:PERM0001` for a user who is not an administrator;
+    /// `urdr:RES0003` for a malformed pattern; `urdr:STOR0001` if the
+    /// list cannot be saved, and then nothing changes.
+    pub fn add_schema_site(&self, pattern: &str) -> Result<SchemaSiteList, EngineError> {
+        self.admin_only("change the schema sites")?;
+        self.engine.web.add_site(pattern)
+    }
+
+    /// Removes a site an administrator added. Copies kept from it are no
+    /// longer used. Only an administrator may.
+    ///
+    /// # Errors
+    /// `urdr:PERM0001` for a user who is not an administrator, or a site
+    /// from the server's configuration; `urdr:RES0001` for a site not on
+    /// the list.
+    pub fn remove_schema_site(&self, pattern: &str) -> Result<SchemaSiteList, EngineError> {
+        self.admin_only("change the schema sites")?;
+        self.engine.web.remove_site(pattern)
     }
 
     fn admin_only(&self, what: &str) -> Result<(), EngineError> {

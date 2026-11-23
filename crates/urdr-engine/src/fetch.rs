@@ -22,7 +22,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use rustls::pki_types::pem::PemObject as _;
@@ -49,7 +49,8 @@ pub(crate) struct Fetched {
 /// The schema sites, and the TLS setup built on first use.
 #[derive(Debug)]
 pub(crate) struct Fetcher {
-    sites: SchemaSites,
+    /// Replaced whole when an administrator changes the list.
+    sites: RwLock<SchemaSites>,
     extra_roots: Vec<CertificateDer<'static>>,
     tls: OnceLock<Result<Arc<ClientConfig>, String>>,
 }
@@ -73,7 +74,7 @@ fn failed(url: &str, why: impl std::fmt::Display) -> EngineError {
 impl Fetcher {
     pub(crate) fn new(sites: SchemaSites) -> Self {
         Self {
-            sites,
+            sites: RwLock::new(sites),
             extra_roots: Vec::new(),
             tls: OnceLock::new(),
         }
@@ -94,8 +95,14 @@ impl Fetcher {
         Ok(self)
     }
 
-    pub(crate) fn sites(&self) -> &SchemaSites {
-        &self.sites
+    /// The sites as they are now.
+    pub(crate) fn sites(&self) -> SchemaSites {
+        self.sites.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Puts `sites` in place of the list.
+    pub(crate) fn set_sites(&self, sites: SchemaSites) {
+        *self.sites.write().unwrap_or_else(|e| e.into_inner()) = sites;
     }
 
     fn tls(&self) -> Result<Arc<ClientConfig>, String> {
@@ -130,7 +137,7 @@ impl Fetcher {
     /// Checks `url` without downloading it: `urdr:PERM0001` if it is not
     /// an `https:` address on a listed site.
     pub(crate) fn check(&self, url: &str) -> Result<SchemaUrl, EngineError> {
-        self.sites.check(url).map_err(denied)
+        self.sites().check(url).map_err(denied)
     }
 
     /// Downloads `url`, following up to [`MAX_REDIRECTS`] redirects.
@@ -139,11 +146,13 @@ impl Fetcher {
     /// `urdr:PERM0001` if an address on the way is not allowed;
     /// `urdr:SCHM0001` if the download fails, is too large or too slow.
     pub(crate) fn get(&self, url: &str) -> Result<Fetched, EngineError> {
-        let limits = self.sites.limits();
+        // One list for the whole download, redirects included.
+        let sites = self.sites();
+        let limits = sites.limits();
         let deadline = Instant::now() + limits.timeout;
-        let mut current = self.check(url)?;
+        let mut current = sites.check(url).map_err(denied)?;
         for _ in 0..=MAX_REDIRECTS {
-            match self.once(&current, deadline, limits.max_file_bytes)? {
+            match self.once(&sites, &current, deadline, limits.max_file_bytes)? {
                 Reply::Body(bytes) => {
                     return Ok(Fetched {
                         url: current.url,
@@ -153,14 +162,20 @@ impl Fetcher {
                 Reply::Redirect(location) => {
                     let next = resolve_reference(&location, &current.url)
                         .ok_or_else(|| failed(url, format!("bad redirect to {location:?}")))?;
-                    current = self.check(&next)?;
+                    current = sites.check(&next).map_err(denied)?;
                 }
             }
         }
         Err(failed(url, format!("more than {MAX_REDIRECTS} redirects")))
     }
 
-    fn once(&self, target: &SchemaUrl, deadline: Instant, max: u64) -> Result<Reply, EngineError> {
+    fn once(
+        &self,
+        sites: &SchemaSites,
+        target: &SchemaUrl,
+        deadline: Instant,
+        max: u64,
+    ) -> Result<Reply, EngineError> {
         let url = target.url.as_str();
         let io = |e: std::io::Error| {
             if matches!(
@@ -182,7 +197,7 @@ impl Fetcher {
         // Every address must be allowed, not only the one used: a name
         // that resolves inside the server's network is refused outright.
         for a in &addresses {
-            self.sites.check_address(target, a.ip()).map_err(denied)?;
+            sites.check_address(target, a.ip()).map_err(denied)?;
         }
         let mut last = None;
         let mut tcp = None;

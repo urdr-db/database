@@ -91,6 +91,9 @@ pub struct SchemaUrl {
 pub struct SchemaSites {
     hosts: Vec<HostPattern>,
     config: SchemaSitesConfig,
+    /// Patterns an administrator added while the server runs, besides
+    /// the configuration's.
+    added: Vec<String>,
     internal: bool,
 }
 
@@ -113,6 +116,7 @@ impl SchemaSites {
         Self {
             hosts: Vec::new(),
             config: SchemaSitesConfig::default(),
+            added: Vec::new(),
             internal: false,
         }
     }
@@ -137,8 +141,44 @@ impl SchemaSites {
         Ok(Self {
             hosts,
             config: config.clone(),
+            added: Vec::new(),
             internal: false,
         })
+    }
+
+    /// Checks a host pattern as [`SchemaSitesConfig::hosts`] takes them
+    /// and returns it in lower case. `AccessError::Invalid` if malformed.
+    pub fn pattern(text: &str) -> Result<String, AccessError> {
+        HostPattern::parse(text.trim())?;
+        Ok(text.trim().to_ascii_lowercase())
+    }
+
+    /// These sites with `added`, the patterns an administrator added
+    /// while the server runs, in place of any added before. The
+    /// configuration's own patterns stay ([`SchemaSites::fixed`]).
+    pub fn with_added(&self, added: &[String]) -> Result<Self, AccessError> {
+        let mut out = self.clone();
+        out.hosts = self
+            .config
+            .hosts
+            .iter()
+            .chain(added)
+            .map(|h| HostPattern::parse(h))
+            .collect::<Result<Vec<_>, _>>()?;
+        out.added = added.to_vec();
+        Ok(out)
+    }
+
+    /// The patterns from the configuration, which only it can change.
+    #[must_use]
+    pub fn fixed(&self) -> &[String] {
+        &self.config.hosts
+    }
+
+    /// The patterns an administrator added while the server runs.
+    #[must_use]
+    pub fn added(&self) -> &[String] {
+        &self.added
     }
 
     /// Lets downloads reach addresses inside the server's own network,
@@ -497,6 +537,22 @@ mod tests {
                 .check_address(&u, lo)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn added_patterns_extend_the_fixed_ones() {
+        let s = sites(&["tei-c.org"]);
+        assert!(s.check("https://www.example.org/a").is_err());
+        let more = s.with_added(&["*.example.org".to_owned()]).unwrap();
+        assert!(more.check("https://www.example.org/a").is_ok());
+        assert!(more.check("https://tei-c.org/a").is_ok());
+        assert_eq!(more.fixed(), ["tei-c.org"]);
+        assert_eq!(more.added(), ["*.example.org"]);
+        let fewer = more.with_added(&[]).unwrap();
+        assert!(fewer.check("https://www.example.org/a").is_err());
+        assert!(s.with_added(&["a*b".to_owned()]).is_err());
+        assert_eq!(SchemaSites::pattern(" TEI-C.org ").unwrap(), "tei-c.org");
+        assert!(SchemaSites::pattern("*").is_err());
     }
 
     #[test]

@@ -22,21 +22,103 @@ use urdr_xml_validate::xsd::SchemaResolver;
 use crate::error::{EngineError, ErrorCode};
 use crate::fetch::Fetcher;
 use crate::resources::Resources;
-use crate::schema_store::SchemaStore;
+use crate::schema_store::{SchemaSiteList, SchemaStore};
 
 /// Schemas on the web: the sites, the downloader and the kept copies.
 #[derive(Debug)]
 pub(crate) struct Web {
     pub(crate) fetcher: Fetcher,
     pub(crate) store: SchemaStore,
+    /// Held while the list of added sites changes, so two changes at
+    /// once do not lose one.
+    pub(crate) editing: std::sync::Mutex<()>,
 }
 
 impl Web {
+    /// The sites `sites` allows, with those administrators added before,
+    /// as the store kept them.
     pub(crate) fn new(root: &Path, sites: SchemaSites) -> Self {
+        let store = SchemaStore::new(root);
+        let added = store.added_sites();
+        // Patterns that no longer read add nothing.
+        let added: Vec<String> = added
+            .into_iter()
+            .filter(|h| SchemaSites::pattern(h).is_ok())
+            .collect();
+        let sites = sites.with_added(&added).unwrap_or(sites);
         Self {
             fetcher: Fetcher::new(sites),
-            store: SchemaStore::new(root),
+            store,
+            editing: std::sync::Mutex::default(),
         }
+    }
+
+    /// The sites, fixed and added.
+    pub(crate) fn sites(&self) -> SchemaSiteList {
+        let sites = self.fetcher.sites();
+        SchemaSiteList {
+            fixed: sites.fixed().to_vec(),
+            added: sites.added().to_vec(),
+        }
+    }
+
+    /// Adds `pattern` to the sites administrators added, saving the list
+    /// before it takes effect. Adding one already listed changes nothing.
+    pub(crate) fn add_site(&self, pattern: &str) -> Result<SchemaSiteList, EngineError> {
+        let pattern = SchemaSites::pattern(pattern)
+            .map_err(|e| EngineError::new(ErrorCode::RES0003, e.to_string()))?;
+        let _one_at_a_time = self.editing.lock().unwrap_or_else(|e| e.into_inner());
+        let sites = self.fetcher.sites();
+        if sites.fixed().contains(&pattern) || sites.added().contains(&pattern) {
+            return Ok(self.sites());
+        }
+        let mut added = sites.added().to_vec();
+        added.push(pattern);
+        self.set_added(&sites, &added)
+    }
+
+    /// Removes `pattern` from the sites administrators added. Copies
+    /// already kept from it are no longer used, since every use checks
+    /// the list first.
+    pub(crate) fn remove_site(&self, pattern: &str) -> Result<SchemaSiteList, EngineError> {
+        let pattern = pattern.trim().to_ascii_lowercase();
+        let _one_at_a_time = self.editing.lock().unwrap_or_else(|e| e.into_inner());
+        let sites = self.fetcher.sites();
+        if sites.fixed().contains(&pattern) {
+            return Err(EngineError::new(
+                ErrorCode::PERM0001,
+                format!(
+                    "{pattern} is set in the server's configuration ([schemas] hosts or \
+                     --allow-schema-host) and can only be removed there"
+                ),
+            ));
+        }
+        if !sites.added().contains(&pattern) {
+            return Err(EngineError::new(
+                ErrorCode::RES0001,
+                format!("{pattern} is not on the list of schema sites"),
+            ));
+        }
+        let added: Vec<String> = sites
+            .added()
+            .iter()
+            .filter(|h| **h != pattern)
+            .cloned()
+            .collect();
+        self.set_added(&sites, &added)
+    }
+
+    fn set_added(
+        &self,
+        sites: &SchemaSites,
+        added: &[String],
+    ) -> Result<SchemaSiteList, EngineError> {
+        let next = sites
+            .with_added(added)
+            .map_err(|e| EngineError::new(ErrorCode::RES0003, e.to_string()))?;
+        self.store.save_added_sites(added)?;
+        self.fetcher.set_sites(next);
+        Ok(self.sites())
     }
 }
 
