@@ -108,7 +108,7 @@ test("runs a new stylesheet over a stored document", async ({ page }) => {
 
   // The tab comes back after a reload, with its source and parameters.
   await page.reload();
-  await login(page);
+  // A reload stays logged in (decision `login-tokens`).
   await page.getByRole("button", { name: "Query", exact: true }).click();
   await page.getByRole("tab", { name: /Stylesheet 1/ }).click();
   await expect(page.getByRole("button", { name: /^Source xslt \/ letters\/l7\.xml/ })).toBeVisible();

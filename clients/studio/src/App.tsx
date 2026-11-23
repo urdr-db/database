@@ -6,7 +6,7 @@ import { useContextMenu } from "./components/Menu";
 import { Search, SEARCH_KEY, type Command } from "./components/Search";
 import { textActions } from "./lib/editmenu";
 import { nextTheme, useTheme } from "./lib/theme";
-import type { Session } from "./lib/session";
+import { hasKeptSession, logOut, renewToken, resumeSession, RENEW_EVERY_MS, type Session } from "./lib/session";
 import { loadPermissions, UNKNOWN, type Permissions } from "./lib/perms";
 import { Admin } from "./screens/Admin";
 import { Browse } from "./screens/Browse";
@@ -27,6 +27,24 @@ const THEME_NAME = { system: "System", light: "Light", dark: "Dark" } as const;
 export function App() {
   const [theme, setTheme] = useTheme();
   const [session, setSession] = useState<Session>();
+  // A reload logs in again with the token this tab kept (decision
+  // `login-tokens`); the login screen waits for that.
+  const [resuming, setResuming] = useState(hasKeptSession);
+  useEffect(() => {
+    if (!resuming) return;
+    void resumeSession().then((s) => {
+      if (s) setSession(s);
+      setResuming(false);
+    });
+    // Runs once, on the first render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // The kept token lasts an hour: swap it for a fresh one while logged in.
+  useEffect(() => {
+    if (!session) return;
+    const timer = setInterval(() => void renewToken(session), RENEW_EVERY_MS);
+    return () => clearInterval(timer);
+  }, [session]);
   // The offline app (ST-13 part 4, ST-D22): Studio opened without a
   // login, and the login screen shown over it.
   const [offline, setOffline] = useState(false);
@@ -165,7 +183,7 @@ export function App() {
         words: "log out sign out leave",
         icon: "logout",
         run: () => {
-          session?.client.close();
+          void logOut(session);
           setSession(undefined);
         },
       },
@@ -207,6 +225,7 @@ export function App() {
       }
     />
   );
+  if (resuming) return null;
   if (!session && !offline) {
     return (
       <div style={{ display: "contents" }} onContextMenu={onContextMenu}>
@@ -217,7 +236,7 @@ export function App() {
   }
 
   const leave = () => {
-    session?.client.close();
+    void logOut(session);
     setSession(undefined);
     setOffline(false);
   };
