@@ -70,6 +70,26 @@ A step with steps under it folds when you click it. **Show as text**
 shows the plan as the server writes it. **Messages** shows errors; an
 error with a position is also marked in the editor.
 
+### Errors while you type
+
+When you stop typing for a moment, Studio has the server check the query
+without running it, and marks the first mistake it finds: a red wavy
+line under it and a red dot beside its line. Point at the line to read
+what is wrong, with a hint for common slips, such as `let $x = 1` where
+XQuery needs `:=`. The mark goes away once the query is fixed.
+
+A yellow wavy line is a hint from Studio about code that works but
+probably does not do what you meant. For example, `ft:search` takes its
+query as a string, such as `"vod*"`; an element such as
+`<query><wildcard>vod*</wildcard></query>`, the way eXist-db writes
+queries, is turned into its text and its structure is ignored (see
+[Full-text search](full-text.md)).
+
+The checks need a login, are light on the server (each takes a few
+milliseconds), wait longer between checks when the server answers
+slowly, and are not listed on the Logs page. Very long queries, over
+200,000 characters, are checked only when you run them.
+
 ### Suggestions while you type
 
 As you type, a list under the cursor offers what fits there, and the
@@ -423,7 +443,7 @@ project open, it asks once per visit ([Plain http](validation.md#schemas-on-the-
 ## Logs
 
 The **Logs** page lists every request Studio sent to the server since
-you opened the page: when, what it asked for, how long it took, and how
+you opened the page, except the checks made while you type: when, what it asked for, how long it took, and how
 it ended. A query shows how many items it returned; a failure shows its
 error code and message. **Failed** shows only the failures, **Download**
 saves the list as text, and **Clear** empties it. Right-click a logged

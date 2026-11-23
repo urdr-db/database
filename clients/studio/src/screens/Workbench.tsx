@@ -48,6 +48,8 @@ import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
 import { fileKind, nameOf, onProjects as onProjectChange, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
 import { tabName } from "../lib/tabname";
+import { unlogged } from "../lib/requests";
+import { currentChecker, serverChecker } from "../editor/queryCheck";
 import { isStylesheet, NEW_STYLESHEET, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
 /** Items shown before the user asks for all of them. */
@@ -296,6 +298,8 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const handlers = useRef<EditorHandlers>({ onRun() {}, onExplain() {}, onChange() {}, onCursor() {} });
   const docHandlers = useRef<DocumentHandlers>({ onSave() {}, onFormat() {}, onChange() {}, onCursor() {}, onProblems() {} });
   const extensions = useMemo(() => editorExtensions(handlers), []);
+  // Checks the query tabs as the user types (decision `live-query-check`).
+  const checker = useMemo(() => (client ? serverChecker(unlogged(client)) : undefined), [client]);
   const docState = (id: number, text: string) => newState(text, documentExtensions(docHandlers, id));
   const states = useRef(new Map<number, EditorState>());
   const aborts = useRef(new Map<number, AbortController>());
@@ -1181,6 +1185,8 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       save(tabs);
     },
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
+    checker: () => currentChecker(checker),
+    language: () => (active.file && fileKind(active.file.path) === "xpath" ? "xpath" : "xquery"),
     lister: {
       // Without a server there is nothing to suggest.
       databases: async () => (client ? client.listDatabases() : []),
