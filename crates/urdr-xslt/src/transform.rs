@@ -227,10 +227,18 @@ pub fn run(
     options: TransformOptions,
 ) -> Result<TransformResult> {
     let mut variables = HashMap::new();
-    for ((uri, local), required) in &prepared.params {
-        match options.params.get(&(uri.clone(), local.clone())) {
+    for (i, ((uri, local), required)) in prepared.params.iter().enumerate() {
+        // A static parameter keeps the value it had when the stylesheet
+        // was compiled.
+        let key = (uri.clone(), local.clone());
+        let value = stylesheet
+            .statics
+            .values
+            .get(&key)
+            .or_else(|| options.params.get(&key));
+        match value {
             Some(v) => {
-                variables.insert(var_name(uri, local), v.clone());
+                variables.insert(var_name(GEN_NS, &crate::generate::param_var(i)), v.clone());
             }
             None if *required => {
                 return Err(XsltError::new(
@@ -302,6 +310,14 @@ pub fn run(
     };
     let raw = evaluate_to_sequence(&prepared.plan, &dc).map_err(|e| {
         let (_, code) = e.code_name();
+        // The XQuery errors of node construction that XSLT names itself.
+        let code = match code {
+            // Two namespace nodes for one prefix.
+            "XQDY0102" => "XTDE0430",
+            // A map or function item in the content of a node.
+            "XQTY0105" => "XTDE0450",
+            c => c,
+        };
         XsltError::new(code.to_owned(), e.message.clone())
     })?;
     split_result_documents(

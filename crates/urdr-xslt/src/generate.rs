@@ -239,6 +239,14 @@ fn map_of(entries: Vec<(String, Expr)>) -> Expr {
 /// value that does not convert raises `code` (an XSLT type error such as
 /// `XTTE0570`) rather than XQuery's `XPTY0004`; errors raised while
 /// computing the value itself pass through unchanged.
+/// The local name, in the generated namespace, of the external variable
+/// that holds the value supplied for the `i`th stylesheet parameter
+/// ([`Generated::params`]).
+#[must_use]
+pub fn param_var(i: usize) -> String {
+    format!("p{i}")
+}
+
 fn coerce(value: Expr, ty: Option<&SequenceType>, code: &str) -> Expr {
     let Some(ty) = ty else { return value };
     let v = gname("v");
@@ -358,6 +366,235 @@ fn hole_or_empty(holes: &[(&str, Expr)], name: &str) -> String {
     } else {
         "()".to_owned()
     }
+}
+
+/// An XQuery string literal.
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Replaces calls to `system-property`, `element-available`,
+/// `type-available` and `function-available` whose name argument is not a
+/// string literal (those were replaced by their values already) by code
+/// that resolves the name when the call runs, with the namespaces in
+/// scope where the call is.
+fn dynamic_xslt_functions(e: &mut Expr, names: &crate::xpath::NameContext) {
+    let _ = walk_exprs(e, &mut |x| {
+        // A cast to xs:QName resolves a prefix with the namespaces of the
+        // stylesheet element, which the engine does not know.
+        let cast_to_qname = match &x.kind {
+            ExprKind::FunctionCall { name, args }
+                if name.uri.as_deref() == Some(crate::names::XS_NS)
+                    && name.local == "QName"
+                    && args.len() == 1 =>
+            {
+                match &args[0] {
+                    Argument::Expr(a) => Some(a.clone()),
+                    Argument::Placeholder(_) => None,
+                }
+            }
+            ExprKind::CastAs(a, t)
+                if t.name.uri.as_deref() == Some(crate::names::XS_NS)
+                    && t.name.local == "QName" =>
+            {
+                Some((**a).clone())
+            }
+            _ => None,
+        };
+        if let Some(arg) = cast_to_qname {
+            if let Ok(t) = parse_template(&qname_cast(names), vec![("_value", arg)]) {
+                *x = t;
+            }
+            return Ok(());
+        }
+        let ExprKind::FunctionCall { name, args } = &x.kind else {
+            return Ok(());
+        };
+        if !(name.uri.as_deref() == Some(FN_NS) || name.uri.is_none() && name.prefix.is_none()) {
+            return Ok(());
+        }
+        let local = name.local.as_str();
+        // A decimal format named with a prefix: the prefix is resolved
+        // here, where the stylesheet declares it.
+        if local == "format-number" && args.len() == 3 {
+            let ExprKind::FunctionCall { args, .. } = &mut x.kind else {
+                return Ok(());
+            };
+            if let Some(Argument::Expr(Expr {
+                kind: ExprKind::Literal(urdr_xq_syntax::ast::Literal::String(f)),
+                ..
+            })) = args.get_mut(2)
+            {
+                let t = f.trim();
+                if let Some((prefix, local)) = t.split_once(':') {
+                    if !t.starts_with("Q{") {
+                        if let Some(uri) = names.lookup(prefix) {
+                            *f = format!("Q{{{uri}}}{local}");
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if !matches!(
+            local,
+            "system-property" | "element-available" | "type-available" | "function-available"
+        ) || !crate::static_eval::xslt_function(local, args.len())
+        {
+            return Ok(());
+        }
+        let mut holes = Vec::new();
+        for (a, hole) in args.iter().zip(["_name", "_arity"]) {
+            let Argument::Expr(a) = a else { return Ok(()) };
+            holes.push((hole, a.clone()));
+        }
+        let text = dynamic_call(local, args.len() == 2, names);
+        if let Ok(t) = parse_template(&text, holes) {
+            *x = t;
+        }
+        Ok(())
+    });
+}
+
+/// The code of a cast of `$_value` to `xs:QName`, with the prefixes of
+/// `names`: an unprefixed name is in the default element namespace.
+fn qname_cast(names: &crate::xpath::NameContext) -> String {
+    let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
+    let mut bound: Vec<(&str, &str)> = vec![("xml", crate::names::XML_NS)];
+    for (p, u) in names.namespaces.iter() {
+        bound.retain(|(q, _)| q != p);
+        if !p.is_empty() && !u.is_empty() {
+            bound.push((p, u));
+        }
+    }
+    let map = bound
+        .iter()
+        .map(|(p, u)| format!("{}: {}", quote(p), quote(u)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (v, s, p, u) = (g("v"), g("s"), g("p"), g("u"));
+    let xs = crate::names::XS_NS;
+    format!(
+        "for {v} in data({value}) return \
+         if ({v} instance of Q{{{xs}}}QName) then {v} else \
+         let {s} := normalize-space(string({v})) \
+         let {p} := if (contains({s}, ':')) then substring-before({s}, ':') else '' \
+         let {u} := if ({p} eq '') then {default} else map {{ {map} }}({p}) \
+         return if (empty({u})) \
+           then error(QName('http://www.w3.org/2005/xqt-errors', 'err:FONS0004'), \
+                      'the prefix ''' || {p} || ''' is not declared') \
+           else QName({u}, {s})",
+        value = g("_value"),
+        default = quote(&names.default_element_namespace),
+    )
+}
+
+/// The code for a call of [`dynamic_xslt_functions`]: `$_name` is the
+/// name argument and, when `arity`, `$_arity` the arity argument of
+/// `function-available`.
+fn dynamic_call(local: &str, arity: bool, names: &crate::xpath::NameContext) -> String {
+    let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
+    // The in-scope namespaces, as `NameContext::lookup` sees them.
+    let mut bound: Vec<(&str, &str)> = vec![("xml", crate::names::XML_NS)];
+    for (p, u) in names.namespaces.iter() {
+        bound.retain(|(q, _)| q != p);
+        if !p.is_empty() && !u.is_empty() {
+            bound.push((p, u));
+        }
+    }
+    let map = bound
+        .iter()
+        .map(|(p, u)| format!("{}: {}", quote(p), quote(u)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (default, code) = match local {
+        "function-available" => (FN_NS, "XTDE1400"),
+        "element-available" => ("", "XTDE1440"),
+        "type-available" => ("", "XTDE1428"),
+        _ => ("", "XTDE1390"),
+    };
+    let list = |items: &mut dyn Iterator<Item = &str>| {
+        let items: Vec<String> = items.map(quote).collect();
+        format!("({})", items.join(", "))
+    };
+    let (s, p, l, u) = (g("s"), g("p"), g("l"), g("u"));
+    let xslt = quote(XSLT_NS);
+    let value = match local {
+        "system-property" => {
+            let cases: String = crate::static_eval::PROPERTIES
+                .iter()
+                .map(|n| {
+                    format!(
+                        "case {} return {} ",
+                        quote(n),
+                        quote(crate::static_eval::system_property(n))
+                    )
+                })
+                .collect();
+            format!("if ({u} eq {xslt}) then switch ({l}) {cases}default return '' else ''")
+        }
+        "element-available" => format!(
+            "{u} eq {xslt} and {l} = {}",
+            list(
+                &mut crate::names::ELEMENTS
+                    .iter()
+                    .map(|e| e.name)
+                    .filter(|n| crate::static_eval::element_available(n))
+            )
+        ),
+        "type-available" => format!(
+            "{u} eq {} and {l} = {}",
+            quote(crate::names::XS_NS),
+            list(&mut urdr_xdm::AtomicType::ALL.iter().map(|t| t.local_name()))
+        ),
+        _ => {
+            // The XSLT functions the engine does not have, then the
+            // engine's own and the stylesheet's.
+            let (n, a) = (g("n"), g("a"));
+            let arities = if arity {
+                format!("Q{{{}}}integer({})", crate::names::XS_NS, g("_arity"))
+            } else {
+                "0 to 20".to_owned()
+            };
+            let xslt_functions = [
+                ("system-property", "1"),
+                ("element-available", "1"),
+                ("type-available", "1"),
+                ("function-available", "(1, 2)"),
+                ("available-system-properties", "0"),
+            ]
+            .iter()
+            .map(|(f, k)| format!("({l} eq {} and {a} = {k})", quote(f)))
+            .collect::<Vec<_>>()
+            .join(" or ");
+            format!(
+                "let {a} := {arities} return \
+                 ({u} = ({xslt}, {}) and ({xslt_functions})) or \
+                 (some {n} in {a} satisfies exists(function-lookup(QName({u}, {l}), {n})))",
+                quote(FN_NS)
+            )
+        }
+    };
+    let xs = crate::names::XS_NS;
+    let name = g("_name");
+    let error = format!(
+        "error(QName('http://www.w3.org/2005/xqt-errors', '{code}'), \
+         '''' || {s} || ''' is not a valid QName with a declared prefix')"
+    );
+    format!(
+        "let {s} := string({name}) \
+         let {p} := if (starts-with({s}, 'Q{{')) then () \
+                    else if (contains({s}, ':')) then substring-before({s}, ':') else '' \
+         let {l} := if (starts-with({s}, 'Q{{')) then substring-after({s}, '}}') \
+                    else if (contains({s}, ':')) then substring-after({s}, ':') else {s} \
+         let {u} := if (starts-with({s}, 'Q{{')) then substring-before(substring-after({s}, 'Q{{'), '}}') \
+                    else if ({p} eq '') then {} else map {{ {map} }}({p}) \
+         return if (not({l} castable as Q{{{xs}}}NCName) \
+                    or not(empty({p}) or {p} eq '' or {p} castable as Q{{{xs}}}NCName) \
+                    or empty({u}) or (starts-with({s}, 'Q{{') and not(contains({s}, '}}')))) \
+                then {error} else ({value})",
+        quote(default)
+    )
 }
 
 /// Replaces calls to the XSLT functions the engine does not have by
@@ -675,6 +912,8 @@ struct Rule {
 struct Mode {
     rules: Vec<Rule>,
     on_no_match: String,
+    /// `on-multiple-match="fail"`: two best rules are `XTDE0540`.
+    fail_on_multiple: bool,
 }
 
 struct Gen<'s> {
@@ -723,6 +962,8 @@ struct Gen<'s> {
     all_modes: Vec<Rule>,
     /// Counter for fresh variable names.
     fresh: usize,
+    /// `xsl:namespace-alias`: stylesheet URI, result URI, result prefix.
+    aliases: Vec<(String, String, Option<String>)>,
 }
 
 /// Generates the module for a stylesheet.
@@ -750,6 +991,7 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         base_uri: s.settings.base_uri.clone(),
         chains: Vec::new(),
         fresh: 0,
+        aliases: namespace_aliases(s)?,
     };
     g.collect()?;
     for d in &s.declarations {
@@ -786,6 +1028,57 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         value: Some(false_()),
         span: sp(),
     });
+    // Decimal formats, each merged over its declarations: the highest
+    // precedence wins for each property.
+    type Declarations<'a> = Vec<(u32, &'a XslElement)>;
+    let mut formats: Vec<(Option<QName>, Declarations)> = Vec::new();
+    for d in s
+        .declarations
+        .iter()
+        // Only the top package's: a used package's decimal formats belong
+        // to that package alone, and are not yet applied inside it.
+        .filter(|d| d.element.name == "decimal-format" && d.package == 0)
+    {
+        let n = qname_of(&d.element, "name");
+        match formats.iter_mut().find(|(m, _)| *m == n) {
+            Some((_, decls)) => decls.push((d.precedence, &d.element)),
+            None => formats.push((n, vec![(d.precedence, &d.element)])),
+        }
+    }
+    for (n, decls) in formats {
+        let properties = [
+            "decimal-separator",
+            "grouping-separator",
+            "infinity",
+            "minus-sign",
+            "NaN",
+            "percent",
+            "per-mille",
+            "zero-digit",
+            "digit",
+            "pattern-separator",
+            "exponent-separator",
+        ]
+        .iter()
+        .filter_map(|p| {
+            decls
+                .iter()
+                .filter_map(|(k, e)| match e.attr(p).map(|a| &a.value) {
+                    // The value was trimmed: it was a space.
+                    Some(Value::Text(t)) if t.is_empty() => Some((*k, " ".to_owned())),
+                    Some(Value::Text(t)) => Some((*k, t.clone())),
+                    _ => None,
+                })
+                .max_by_key(|(k, _)| *k)
+                .map(|(_, t)| ((*p).to_owned(), t))
+        })
+        .collect();
+        prolog.push(PrologDecl::DecimalFormat {
+            name: n.map(|n| name(&n.0, &n.1)),
+            properties,
+            span: sp(),
+        });
+    }
     // Global variables and parameters, ordered so that each comes after
     // the ones it refers to.
     for d in g.globals_in_order()? {
@@ -795,16 +1088,27 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         let ty = type_attr(d);
         if is_param {
             let required = yes(d, "required");
+            // The value the host supplies is the external variable
+            // `p{i}`, with the default as its value when the host
+            // supplies none; the parameter is that value converted to its
+            // type.
+            let external = gname(&param_var(params.len()));
             params.push((n.clone(), required));
-            // External, with the default as the value when the host
-            // supplies none.
             let default = if required { None } else { Some(value) };
+            prolog.push(PrologDecl::Variable {
+                annotations: Vec::new(),
+                name: external.clone(),
+                ty: None,
+                external: true,
+                value: default,
+                span: sp(),
+            });
             prolog.push(PrologDecl::Variable {
                 annotations: Vec::new(),
                 name: name(&n.0, &n.1),
                 ty: None,
-                external: true,
-                value: default.map(|v| coerce(v, ty.as_ref(), "XTTE0590")),
+                external: false,
+                value: Some(coerce(var(external), ty.as_ref(), "XTTE0590")),
                 span: sp(),
             });
         } else {
@@ -1074,6 +1378,134 @@ fn default_priority(p: &Expr) -> f64 {
     }
 }
 
+/// The paths of path pattern `p` with each step that is a union of
+/// relative paths, `(a|b)`, replaced by each of its operands; `None` if it
+/// has no such step.
+fn distribute_unions(p: &Expr) -> Option<Vec<Expr>> {
+    let ExprKind::Path { root, steps } = &p.kind else {
+        return None;
+    };
+    let i = steps.iter().position(|s| match &s.kind {
+        StepKind::Expr(e) => {
+            matches!(e.kind, ExprKind::Binary { op: BinaryOp::Union, .. })
+                && alternatives(e).iter().all(|a| {
+                    matches!(&a.kind, ExprKind::Path { root: PathRoot::Relative, steps } if !steps.is_empty())
+                })
+        }
+        StepKind::Axis { .. } => false,
+    })?;
+    let StepKind::Expr(e) = &steps[i].kind else {
+        return None;
+    };
+    let mut out = Vec::new();
+    for a in alternatives(e) {
+        let ExprKind::Path { steps: inner, .. } = a.kind else {
+            return None;
+        };
+        let mut spliced = steps[..i].to_vec();
+        for (k, mut st) in inner.into_iter().enumerate() {
+            if k == 0 {
+                st.descendants = steps[i].descendants;
+            }
+            spliced.push(st);
+        }
+        spliced.extend_from_slice(&steps[i + 1..]);
+        out.push(Expr::new(
+            ExprKind::Path {
+                root: *root,
+                steps: spliced,
+            },
+            p.span,
+        ));
+    }
+    Some(out)
+}
+
+/// The namespace aliases of a stylesheet (section 11.1.4): for each
+/// stylesheet URI, the result URI and the result prefix (`None` for
+/// `#default`). Of several aliases for one URI the highest precedence wins;
+/// two at that precedence that differ are `XTSE0810`.
+fn namespace_aliases(s: &Stylesheet) -> Result<Vec<(String, String, Option<String>)>> {
+    let mut found: Vec<(u32, String, String, Option<String>)> = Vec::new();
+    // A used package's aliases are its own (not applied yet).
+    for d in s
+        .declarations
+        .iter()
+        .filter(|d| d.element.name == "namespace-alias" && d.package == 0)
+    {
+        let e = &d.element;
+        let names = &e.settings.names;
+        let resolve = |attr: &str| -> Result<(String, Option<String>)> {
+            let p = e.text(attr).unwrap_or_default().trim().to_owned();
+            if p == "#default" {
+                let uri = names
+                    .namespaces
+                    .iter()
+                    .rev()
+                    .find(|(q, _)| q.is_empty())
+                    .map(|(_, u)| u.clone())
+                    .unwrap_or_default();
+                return Ok((uri, None));
+            }
+            match names.lookup(&p) {
+                Some(u) => Ok((u.to_owned(), Some(p))),
+                None => Err(XsltError::new(
+                    "XTSE0812",
+                    format!("the prefix '{p}' of xsl:namespace-alias is not declared"),
+                )),
+            }
+        };
+        let (from, _) = resolve("stylesheet-prefix")?;
+        let (to, prefix) = resolve("result-prefix")?;
+        match found.iter_mut().find(|(_, f, _, _)| *f == from) {
+            Some(a) if a.0 == d.precedence && (a.2 != to || a.3 != prefix) => {
+                return Err(XsltError::new(
+                    "XTSE0810",
+                    format!("two xsl:namespace-alias declarations for '{from}' conflict"),
+                ));
+            }
+            Some(a) if a.0 <= d.precedence => *a = (d.precedence, from, to, prefix),
+            Some(_) => {}
+            None => found.push((d.precedence, from, to, prefix)),
+        }
+    }
+    Ok(found.into_iter().map(|(_, f, t, p)| (f, t, p)).collect())
+}
+
+/// Gives the functions in `e` that compare strings and are called
+/// without a collation the element's `[xsl:]default-collation`, which the
+/// engine, with one default collation per module, does not know. The
+/// comparison operators still use the codepoint collation.
+fn default_collation(e: &mut Expr, collation: &str) {
+    if collation == "http://www.w3.org/2005/xpath-functions/collation/codepoint" {
+        return;
+    }
+    let _ = walk_exprs(e, &mut |x| {
+        let ExprKind::FunctionCall { name, args } = &mut x.kind else {
+            return Ok(());
+        };
+        if name.uri.as_deref() != Some(FN_NS) {
+            return Ok(());
+        }
+        let arity = match name.local.as_str() {
+            "default-collation" => {
+                if args.is_empty() {
+                    *x = string(collation);
+                }
+                return Ok(());
+            }
+            "distinct-values" | "max" | "min" | "sort" | "collation-key" => 1,
+            "compare" | "contains" | "starts-with" | "ends-with" | "substring-before"
+            | "substring-after" | "index-of" | "deep-equal" | "contains-token" => 2,
+            _ => return Ok(()),
+        };
+        if args.len() == arity {
+            args.push(Argument::Expr(string(collation)));
+        }
+        Ok(())
+    });
+}
+
 /// The alternatives of a pattern: the operands of top-level unions.
 fn alternatives(p: &Expr) -> Vec<Expr> {
     match &p.kind {
@@ -1115,6 +1547,7 @@ impl<'s> Gen<'s> {
                 self.base_uri.clone_from(&t.settings.base_uri);
                 let mut p = self.modes[m].1.rules[r].pattern.clone();
                 let _ = crate::static_eval::substitute_xslt_functions(&mut p, &self.names, false);
+                dynamic_xslt_functions(&mut p, &self.names);
                 xslt_functions(&mut p, &self.base_uri);
                 self.bind_keys(&mut p);
                 self.modes[m].1.rules[r].pattern = p;
@@ -1154,6 +1587,9 @@ impl<'s> Gen<'s> {
                     let i = self.mode_index(qname_of(e, "name"));
                     if let Some(v) = e.text("on-no-match") {
                         self.modes[i].1.on_no_match = v.to_owned();
+                    }
+                    if let Some(v) = e.text("on-multiple-match") {
+                        self.modes[i].1.fail_on_multiple = v.trim() == "fail";
                     }
                 }
                 "template" => {
@@ -1463,6 +1899,7 @@ impl<'s> Gen<'s> {
     /// it is: `current()` bound to the context item.
     fn prepare(&mut self, mut e: Expr) -> Expr {
         let _ = crate::static_eval::substitute_xslt_functions(&mut e, &self.names, false);
+        dynamic_xslt_functions(&mut e, &self.names);
         xslt_functions(&mut e, &self.base_uri);
         self.bind_keys(&mut e);
         self.bind_accumulators(&mut e);
@@ -1559,22 +1996,32 @@ impl<'s> Gen<'s> {
                 expr: coerce(value, type_attr(p).as_ref(), "XTTE0590"),
             });
         }
-        // The body runs with the node as context item when there is one.
-        let focused = if_(
+        let b = if bindings.is_empty() {
+            b
+        } else {
+            ex(ExprKind::Flwor {
+                clauses: vec![Clause::Let(bindings)],
+                ret: Box::new(b),
+            })
+        };
+        // The body, and the parameters' defaults, run with the node as
+        // context item when there is one.
+        let mut result = if_(
             fn_("exists", vec![gvar("node")]),
             map_op(gvar("node"), b.clone()),
             b,
         );
-        let mut result = if bindings.is_empty() {
-            focused
-        } else {
-            ex(ExprKind::Flwor {
-                clauses: vec![Clause::Let(bindings)],
-                ret: Box::new(focused),
-            })
-        };
         if let Some(ty) = type_attr(e) {
             result = coerce(result, Some(&ty), "XTTE0505");
+        }
+        // `xsl:context-item use="required"`: called without one is a
+        // type error.
+        if children(e, "context-item").any(|c| c.text("use").map(str::trim) == Some("required")) {
+            result = if_(
+                fn_("empty", vec![gvar("node")]),
+                error_call("XTTE3090", "the template requires a context item"),
+                result,
+            );
         }
         if is_abstract(e) {
             result = abstract_call(e);
@@ -1698,19 +2145,46 @@ impl<'s> Gen<'s> {
             ]
         };
         let from = k.min(self.modes[i].1.rules.len());
-        let rules: Vec<(Expr, usize, usize)> = self.modes[i].1.rules[from..]
+        let all = &self.modes[i].1.rules;
+        let fail = self.modes[i].1.fail_on_multiple;
+        let rules: Vec<(Expr, usize, usize, Vec<Expr>)> = all[from..]
             .iter()
             .enumerate()
-            .map(|(j, r)| (r.pattern.clone(), r.template, from + j))
+            .map(|(j, r)| {
+                // Later rules of other templates as good as this one.
+                let ties = if fail {
+                    all[from + j + 1..]
+                        .iter()
+                        .filter(|o| {
+                            o.template != r.template
+                                && o.precedence == r.precedence
+                                && o.priority == r.priority
+                        })
+                        .map(|o| o.pattern.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                (r.pattern.clone(), r.template, from + j, ties)
+            })
             .collect();
         let mut dispatch = self.builtin_rule(i);
-        for (pattern, t, j) in rules.into_iter().rev() {
+        for (pattern, t, j, ties) in rules.into_iter().rev() {
             let test = self.matches(&pattern, gvar("node"));
-            dispatch = if_(
-                test,
-                call(GEN_NS, &template_fn(t, Some((i, j))), args()),
-                dispatch,
-            );
+            let mut chosen = call(GEN_NS, &template_fn(t, Some((i, j))), args());
+            if !ties.is_empty() {
+                let tests: Vec<Expr> = ties.iter().map(|p| self.matches(p, gvar("node"))).collect();
+                let any = tests
+                    .into_iter()
+                    .reduce(|a, b| binary(BinaryOp::Or, a, b))
+                    .unwrap_or_else(false_);
+                chosen = if_(
+                    any,
+                    error_call("XTDE0540", "several template rules match equally well"),
+                    chosen,
+                );
+            }
+            dispatch = if_(test, chosen, dispatch);
         }
         dispatch
     }
@@ -1888,6 +2362,13 @@ impl Gen<'_> {
 
     fn match_expr(&mut self, p: &Expr, x: Expr) -> Expr {
         use urdr_xq_syntax::ast::Axis;
+        // A union inside a path, `x/(a|b)`, is the union of the paths
+        // through each operand.
+        if let Some(alternatives) = distribute_unions(p) {
+            let mut tests = alternatives.iter().map(|a| self.match_expr(a, x.clone()));
+            let first = tests.next().unwrap_or_else(false_);
+            return tests.fold(first, |a, b| binary(BinaryOp::Or, a, b));
+        }
         match &p.kind {
             ExprKind::ContextItem => fn_("exists", vec![x]),
             ExprKind::Filter { .. } if filter_on_context(p) => {
@@ -2129,7 +2610,10 @@ impl Gen<'_> {
         self.names = e.settings.names.clone();
         self.base_uri.clone_from(&e.settings.base_uri);
         Ok(expr_attr(e, attr)?.map(|x| {
-            let x = self.prepare(x);
+            let mut x = self.prepare(x);
+            if let Some(c) = &e.settings.default_collation {
+                default_collation(&mut x, c);
+            }
             self.compat(&e.settings, x)
         }))
     }
@@ -2366,7 +2850,20 @@ impl Gen<'_> {
         self.base_uri.clone_from(&l.settings.base_uri);
         let mut content = Vec::new();
         let excluded = &l.settings.excluded_namespaces;
+        let aliases = self.aliases.clone();
+        let alias = |uri: &str| aliases.iter().find(|(f, _, _)| f == uri).cloned();
         for (p, u) in l.settings.names.namespaces.iter() {
+            // A namespace with an alias is replaced by its result
+            // namespace.
+            if let Some((_, to, prefix)) = alias(u) {
+                if !to.is_empty() {
+                    content.push(ex(ExprKind::CompNamespace(
+                        CompName::Name(name("", prefix.as_deref().unwrap_or(""))),
+                        Some(Box::new(string(&to))),
+                    )));
+                }
+                continue;
+            }
             if p.is_empty()
                 || p == "xml"
                 || u == XSLT_NS
@@ -2394,15 +2891,35 @@ impl Gen<'_> {
                 sets = true;
             }
         }
+        // The name of the element or of an attribute, with its alias.
+        // An attribute without a prefix is in no namespace, never an
+        // alias's.
+        let aliased = |n: &crate::tree::XName, attribute: bool| match alias(&n.uri)
+            .filter(|_| !(attribute && n.uri.is_empty()))
+        {
+            Some((_, to, _)) if to.is_empty() => Name {
+                prefix: None,
+                uri: Some(String::new()),
+                local: n.local.clone(),
+                span: sp(),
+            },
+            Some((_, to, prefix)) => Name {
+                prefix,
+                uri: Some(to),
+                local: n.local.clone(),
+                span: sp(),
+            },
+            None => Name {
+                prefix: n.prefix.clone(),
+                uri: Some(n.uri.clone()),
+                local: n.local.clone(),
+                span: sp(),
+            },
+        };
         for (n, parts, _) in &l.attrs {
             let v = self.avt(parts);
             content.push(ex(ExprKind::CompAttribute(
-                CompName::Name(Name {
-                    prefix: n.prefix.clone(),
-                    uri: Some(n.uri.clone()),
-                    local: n.local.clone(),
-                    span: sp(),
-                }),
+                CompName::Name(aliased(n, true)),
                 Some(Box::new(v)),
             )));
         }
@@ -2413,18 +2930,16 @@ impl Gen<'_> {
             content = attributes_first(content)?;
         }
         Ok(ex(ExprKind::CompElement(
-            CompName::Name(Name {
-                prefix: l.name.prefix.clone(),
-                uri: Some(l.name.uri.clone()),
-                local: l.name.local.clone(),
-                span: sp(),
-            }),
+            CompName::Name(aliased(&l.name, false)),
             Some(Box::new(content)),
         )))
     }
 
     /// A QName computed from the lexical name `lexical`, resolved against
-    /// the namespaces in scope of `e` (`namespace` given: in it).
+    /// the namespaces in scope of `e` (`namespace` given: in it). For an
+    /// element (`use_default`) an invalid name is `XTDE0820` and an
+    /// undeclared prefix `XTDE0830`; for an attribute `XTDE0850`,
+    /// `XTDE0860`, and `xmlns` without a namespace is `XTDE0855`.
     fn computed_name(
         &mut self,
         e: &XslElement,
@@ -2432,34 +2947,64 @@ impl Gen<'_> {
         namespace: Option<Expr>,
         use_default: bool,
     ) -> Expr {
-        let l = self.fresh("name");
-        let uri = match namespace {
-            Some(ns) => ns,
-            None => {
-                let entries = e
-                    .settings
-                    .names
-                    .namespaces
-                    .iter()
-                    .filter(|(p, _)| use_default || !p.is_empty())
-                    .map(|(p, u)| (string(p), string(u)))
-                    .collect();
-                let prefix = if_(
-                    fn_("contains", vec![var(l.clone()), string(":")]),
-                    fn_("substring-before", vec![var(l.clone()), string(":")]),
-                    string(""),
-                );
-                ex(ExprKind::DynamicCall {
-                    base: Box::new(ex(ExprKind::Map(entries))),
-                    args: vec![Argument::Expr(prefix)],
-                })
-            }
+        let entries = e
+            .settings
+            .names
+            .namespaces
+            .iter()
+            .filter(|(p, _)| use_default || !p.is_empty())
+            .map(|(p, u)| (string(p), string(u)))
+            .collect();
+        let (invalid, undeclared) = if use_default {
+            ("XTDE0820", "XTDE0830")
+        } else {
+            ("XTDE0850", "XTDE0860")
         };
-        let_(
-            l.clone(),
-            fn_("normalize-space", vec![lexical]),
-            fn_("QName", vec![uri, var(l)]),
-        )
+        let given = namespace.is_some();
+        let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
+        let (l, p, n, u) = (g("l"), g("p"), g("n"), g("u"));
+        let xs = crate::names::XS_NS;
+        let err = |code: &str, msg: &str| {
+            format!("error(QName('http://www.w3.org/2005/xqt-errors', 'err:{code}'), {msg})")
+        };
+        let xmlns = if use_default || given {
+            String::new()
+        } else {
+            format!(
+                "else if ({l} eq 'xmlns') then {} ",
+                err("XTDE0855", "'xmlns cannot name an attribute'")
+            )
+        };
+        let uri = if given {
+            g("_ns")
+        } else {
+            format!("{}({p})", g("_map"))
+        };
+        let bad = err(
+            invalid,
+            &format!("'''' || {l} || ''' is not a valid QName'"),
+        );
+        let undeclared = err(
+            undeclared,
+            &format!("'the prefix ''' || {p} || ''' is not declared'"),
+        );
+        let text = format!(
+            "let {l} := normalize-space({lex}) \
+             let {p} := if (contains({l}, ':')) then substring-before({l}, ':') else '' \
+             let {n} := if (contains({l}, ':')) then substring-after({l}, ':') else {l} \
+             return if (not({n} castable as Q{{{xs}}}NCName) \
+                        or not({p} eq '' or {p} castable as Q{{{xs}}}NCName)) \
+                    then {bad} {xmlns}\
+                    else let {u} := {uri} return \
+                      if (empty({u}) and {p} ne '') then {undeclared} \
+                      else QName({u}, {l})",
+            lex = g("_lex"),
+        );
+        let mut holes = vec![("_lex", lexical), ("_map", ex(ExprKind::Map(entries)))];
+        if let Some(ns) = namespace {
+            holes.push(("_ns", ns));
+        }
+        parse_template(&text, holes).unwrap_or_else(|_| empty())
     }
 
     fn params_map(&mut self, e: &XslElement, tunnel: bool) -> Result<Expr> {
@@ -2539,7 +3084,7 @@ impl Gen<'_> {
                     Some(c) => Some(c),
                     None => return Err(nimp("a computed collation")),
                 },
-                None => None,
+                None => s.settings.default_collation.clone(),
             };
             specs.push(OrderSpec {
                 expr: key,
@@ -2559,7 +3104,7 @@ impl Gen<'_> {
         let composite = yes(x, "composite");
         let collation = match x.attr("collation") {
             Some(_) => Some(avt_text(x, "collation").ok_or_else(|| nimp("a computed collation"))?),
-            None => None,
+            None => x.settings.default_collation.clone(),
         };
         let [s, n, kl, ks, starts, order, j, grp, key, pos, last] = [
             "s", "n", "kl", "ks", "st", "order", "j", "grp", "key", "pos", "last",
@@ -2931,11 +3476,10 @@ impl Gen<'_> {
                 None => self.constructor(&body(d))?,
             };
             let collation = match d.attr("collation") {
-                Some(_) => {
-                    avt_text(d, "collation").map(|c| format!(", '{}'", c.replace('\'', "''")))
-                }
-                None => None,
+                Some(_) => avt_text(d, "collation"),
+                None => d.settings.default_collation.clone(),
             }
+            .map(|c| format!(", '{}'", c.replace('\'', "''")))
             .unwrap_or_default();
             let compare = if yes(d, "composite") {
                 format!("deep-equal($Q{{{GEN_NS}}}u, data($Q{{{GEN_NS}}}values){collation})")
@@ -3386,18 +3930,48 @@ impl Gen<'_> {
             "processing-instruction" => {
                 let n = self.avt_attr(x, "name")?.unwrap_or_else(|| string(""));
                 let v = self.string_value(x)?;
+                let text = "let $Q{urn:urdr:xslt}n := normalize-space($Q{urn:urdr:xslt}_name) \
+                     return if ($Q{urn:urdr:xslt}n castable as Q{http://www.w3.org/2001/XMLSchema}NCName \
+                                and lower-case($Q{urn:urdr:xslt}n) ne 'xml') then $Q{urn:urdr:xslt}n \
+                     else error(QName('http://www.w3.org/2005/xqt-errors', 'err:XTDE0890'), \
+                                '''' || $Q{urn:urdr:xslt}n || ''' is not a valid processing-instruction name')";
+                let name = parse_template(text, vec![("_name", n)])?;
                 ex(ExprKind::CompPi(
-                    CompName::Expr(Box::new(fn_("normalize-space", vec![n]))),
+                    CompName::Expr(Box::new(name)),
                     Some(Box::new(v)),
                 ))
             }
             "namespace" => {
                 let n = self.avt_attr(x, "name")?.unwrap_or_else(|| string(""));
                 let v = self.string_value(x)?;
-                ex(ExprKind::CompNamespace(
-                    CompName::Expr(Box::new(fn_("normalize-space", vec![n]))),
-                    Some(Box::new(v)),
-                ))
+                // XTDE0920: not a prefix, or xmlns; XTDE0925: the xml
+                // prefix and namespace not together; XTDE0930: an empty
+                // namespace for a prefix; XTDE0905: the xmlns namespace.
+                let text = "let $Q{urn:urdr:xslt}n := normalize-space($Q{urn:urdr:xslt}_name) \
+                     let $Q{urn:urdr:xslt}v := string($Q{urn:urdr:xslt}_value) \
+                     let $Q{urn:urdr:xslt}x := 'http://www.w3.org/XML/1998/namespace' \
+                     let $Q{urn:urdr:xslt}c := \
+                       if (not($Q{urn:urdr:xslt}n eq '' or $Q{urn:urdr:xslt}n castable as Q{http://www.w3.org/2001/XMLSchema}NCName) \
+                           or $Q{urn:urdr:xslt}n eq 'xmlns') then 'XTDE0920' \
+                       else if (($Q{urn:urdr:xslt}n eq 'xml') ne ($Q{urn:urdr:xslt}v eq $Q{urn:urdr:xslt}x)) then 'XTDE0925' \
+                       else if ($Q{urn:urdr:xslt}v eq '') then 'XTDE0930' \
+                       else if ($Q{urn:urdr:xslt}v eq 'http://www.w3.org/2000/xmlns/') then 'XTDE0905' \
+                       else () \
+                     return if (exists($Q{urn:urdr:xslt}c)) \
+                       then error(QName('http://www.w3.org/2005/xqt-errors', 'err:' || $Q{urn:urdr:xslt}c), \
+                                  'xsl:namespace cannot bind ''' || $Q{urn:urdr:xslt}n || ''' to ''' || $Q{urn:urdr:xslt}v || '''') \
+                     else $Q{urn:urdr:xslt}n";
+                let value = self.fresh("nsvalue");
+                let name =
+                    parse_template(text, vec![("_name", n), ("_value", var(value.clone()))])?;
+                let_(
+                    value.clone(),
+                    v,
+                    ex(ExprKind::CompNamespace(
+                        CompName::Expr(Box::new(name)),
+                        Some(Box::new(var(value))),
+                    )),
+                )
             }
             "document" => {
                 let c = content(self)?;
@@ -3428,7 +4002,21 @@ impl Gen<'_> {
                 );
                 match sel {
                     Some(s) => map_op(s, copy),
-                    None => copy,
+                    // Without a context item it is a type error.
+                    None => {
+                        let item = ex(ExprKind::TryCatch {
+                            body: Some(Box::new(dot())),
+                            catches: vec![urdr_xq_syntax::ast::CatchClause {
+                                tests: vec![NameTest::Name(name(crate::names::ERR_NS, "XPDY0002"))],
+                                body: error_call(
+                                    "XTTE0945",
+                                    "xsl:copy has no context item to copy",
+                                ),
+                            }],
+                        });
+                        // The focus does not change: position() stays.
+                        if_(fn_("exists", vec![item]), copy, empty())
+                    }
                 }
             }
             "try" => {
@@ -3897,7 +4485,7 @@ impl Gen<'_> {
                     Some(_) => {
                         Some(avt_text(k, "collation").ok_or_else(|| nimp("a computed collation"))?)
                     }
-                    None => None,
+                    None => k.settings.default_collation.clone(),
                 });
             }
         }

@@ -113,6 +113,13 @@ impl XPathText {
             .map_err(|e| (syntax_error(&e), e.span()))
     }
 
+    /// The text a span of a parsed expression covers.
+    pub(crate) fn slice(&self, span: Span) -> &str {
+        self.text
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or("")
+    }
+
     /// Parses a sequence type written at `pos`.
     ///
     /// # Errors

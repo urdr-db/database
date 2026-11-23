@@ -23,6 +23,25 @@ pub struct StaticScope {
     pub values: HashMap<(String, String), Sequence>,
 }
 
+/// The `xsl` system properties, as `available-system-properties` lists
+/// them.
+pub(crate) const PROPERTIES: &[&str] = &[
+    "version",
+    "vendor",
+    "vendor-url",
+    "product-name",
+    "product-version",
+    "is-schema-aware",
+    "supports-serialization",
+    "supports-backwards-compatibility",
+    "supports-namespace-axis",
+    "supports-streaming",
+    "supports-dynamic-evaluation",
+    "supports-higher-order-functions",
+    "xpath-version",
+    "xsd-version",
+];
+
 /// Values of `system-property` for the `xsl` properties (section 20.4.3).
 #[must_use]
 pub fn system_property(local: &str) -> &'static str {
@@ -53,7 +72,7 @@ pub fn element_available(local: &str) -> bool {
 
 /// XSLT functions a static expression may call, and whether a call with
 /// `arity` arguments exists.
-fn xslt_function(local: &str, arity: usize) -> bool {
+pub(crate) fn xslt_function(local: &str, arity: usize) -> bool {
     match local {
         "system-property" | "element-available" | "type-available" => arity == 1,
         "function-available" => arity == 1 || arity == 2,
@@ -136,23 +155,7 @@ pub(crate) fn substitute_xslt_functions(e: &mut Expr, ctx: &NameContext, strict:
         };
         let replacement = match name.local.as_str() {
             "available-system-properties" => {
-                let names = [
-                    "version",
-                    "vendor",
-                    "vendor-url",
-                    "product-name",
-                    "product-version",
-                    "is-schema-aware",
-                    "supports-serialization",
-                    "supports-backwards-compatibility",
-                    "supports-namespace-axis",
-                    "supports-streaming",
-                    "supports-dynamic-evaluation",
-                    "supports-higher-order-functions",
-                    "xpath-version",
-                    "xsd-version",
-                ];
-                let items = names
+                let items = PROPERTIES
                     .iter()
                     .map(|n| {
                         let qname = urdr_xq_syntax::ast::Name {

@@ -52,6 +52,21 @@ fn file_uri(path: &Path) -> String {
     }
 }
 
+/// A parameter's `select`, converted to the atomic type its `as` names
+/// (the catalog gives most values as strings this way).
+fn typed_select(p: &XsltParam) -> String {
+    match p.as_type.as_deref().map(str::trim) {
+        Some(t) if !t.contains('(') => {
+            let atomic = t.trim_end_matches(['?', '*', '+']);
+            format!(
+                "for $Q{{urn:urdr:runner}}v in ({}) return $Q{{urn:urdr:runner}}v cast as {atomic}",
+                p.select
+            )
+        }
+        _ => p.select.clone(),
+    }
+}
+
 /// Evaluates a static parameter's value from the catalog.
 fn static_param(p: &XsltParam) -> Result<((String, String), urdr_xdm::Sequence), String> {
     let ctx = NameContext {
@@ -65,7 +80,7 @@ fn static_param(p: &XsltParam) -> Result<((String, String), urdr_xdm::Sequence),
     let qname = resolve_qname(name, &ctx, None).map_err(|e| e.to_string())?;
     let mut x = XPathText::default();
     let mut e = x
-        .expr(&p.select, Pos::default())
+        .expr(&typed_select(p), Pos::default())
         .map_err(|e| e.0.to_string())?;
     resolve_names(&mut e, &ctx).map_err(|e| e.0.to_string())?;
     let v = static_eval::evaluate(e, &ctx, &StaticScope::default(), None)
@@ -136,6 +151,9 @@ impl XsltProcessor for UrdrXsltProcessor {
     fn supports(&self, kind: &str, value: &str) -> bool {
         match kind {
             "feature" => TARGET_FEATURES.contains(&value),
+            // The one Unicode version the character data comes from, as
+            // for QT3 (docs/testing/qt3.md).
+            "unicode-version" => value == urdr_collation::UNICODE_VERSION,
             _ => true,
         }
     }
@@ -477,7 +495,9 @@ impl UrdrXsltProcessor {
             if src.defines_stylesheet {
                 continue;
             }
-            if src.select.is_some() || src.streaming || src.validation.is_some() {
+            // A source to stream is read whole: a processor without
+            // streaming runs streamable stylesheets that way.
+            if src.validation.as_deref().is_some_and(|v| v != "skip") {
                 return Err(Failure::Unsupported("this source document setup".into()));
             }
             let (bytes, file) = match (&src.file, &src.content) {
@@ -501,9 +521,22 @@ impl UrdrXsltProcessor {
                 space,
             )
             .map_err(|e| Failure::Unsupported(format!("cannot parse the source: {e}")))?;
-            let node = tree.root_handle();
+            let mut node = tree.root_handle();
             for u in [&src.uri, &file].into_iter().flatten() {
                 out.available.documents.insert(u.clone(), node.clone());
+            }
+            if let Some(select) = &src.select {
+                let selected =
+                    xpath_text(select, &[], &[], Some(Item::Node(node)), Language::XPath)
+                        .map_err(Failure::Unsupported)?;
+                node = match selected.iter().next() {
+                    Some(Item::Node(n)) if selected.len() == 1 => n.clone(),
+                    _ => {
+                        return Err(Failure::Unsupported(
+                            "a source select that is not one node".into(),
+                        ));
+                    }
+                };
             }
             match src.role.as_deref() {
                 Some(".") => out.context_item = Some(Item::Node(node)),
@@ -547,7 +580,7 @@ impl UrdrXsltProcessor {
             let q =
                 resolve_qname(name, &ctx, None).map_err(|e| Failure::Unsupported(e.to_string()))?;
             let check = XPathCheck {
-                xpath: p.select.clone(),
+                xpath: typed_select(p),
                 namespaces: p.namespaces.clone(),
             };
             let v = xpath(&check, &[], context_item.clone()).map_err(Failure::Unsupported)?;
