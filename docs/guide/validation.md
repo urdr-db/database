@@ -39,7 +39,9 @@ max_file_size = "32MiB"                  # --max-schema-size
 ```
 
 The list is empty at first, so nothing is downloaded until a site is on
-it. A schema is downloaded once, over `https:` only, and kept by the
+it. Administrators can also add and remove sites while the server runs,
+in Studio under **Admin › Schema sites**; the server keeps those, and the
+sites of `urdr.toml` stay fixed. A schema is downloaded once, over `https:` only, and kept by the
 server; every later check, by any user and from any client, uses that
 copy, so results do not change when the site does and checks still work
 when it is down. An administrator downloads a newer copy on purpose.
@@ -97,6 +99,8 @@ problems under Problems ([Using Studio](studio.md)).
 ## Not yet
 
 - RELAX NG, Schematron and DTD validation.
-- Listing and refreshing downloaded schemas from the shell, HTTP and Studio.
+- Listing and refreshing downloaded schemas and the sites from the shell
+  and the HTTP API (Studio and the protocol have them:
+  [Schema sites](studio.md#schema-sites)).
 - The `validate { }` expression in queries with schemas on the web.
 - Checking documents automatically when they are stored.

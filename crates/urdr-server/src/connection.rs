@@ -844,6 +844,29 @@ async fn dispatch<B: Backend>(
                 finish(rid, ctx, Err(error)).await;
             }
         }
+        Message::ManageSchemas(m) => {
+            use crate::backend::SchemaCommand;
+            use v1::SchemaAction;
+            let command = match SchemaAction::try_from(m.action) {
+                Ok(SchemaAction::List) => Some(SchemaCommand::List),
+                Ok(SchemaAction::AddSite) => Some(SchemaCommand::AddSite(m.site)),
+                Ok(SchemaAction::RemoveSite) => Some(SchemaCommand::RemoveSite(m.site)),
+                Ok(SchemaAction::Refresh) => Some(SchemaCommand::Refresh(m.urls)),
+                Ok(SchemaAction::Forget) => Some(SchemaCommand::Forget(m.urls)),
+                Ok(SchemaAction::Unspecified) | Err(_) => None,
+            };
+            match command {
+                Some(command) => spawn_list(rid, started, ctx, move |b, u, _| {
+                    b.manage_schemas(u, command)
+                        .map(|(sites, copies)| vec![admin::schema_state(sites, &copies)])
+                }),
+                None => {
+                    let error =
+                        EngineError::new(ErrorCode::RES0003, "ManageSchemas needs an action");
+                    finish(rid, ctx, Err(error)).await;
+                }
+            }
+        }
         Message::ListCollection(m) => spawn_list(rid, started, ctx, move |b, u, budget| {
             b.list_collection(u, &m.database, &m.path)
                 .map(|(c, r)| admin::collection_lists(c, &r, budget))
@@ -901,6 +924,7 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::ShowPrivileges
             | FrameType::ReadServerLog
             | FrameType::ReadMetrics
+            | FrameType::ManageSchemas
     )
 }
 

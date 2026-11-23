@@ -117,9 +117,11 @@ Frame types:
 | 92 | `ValidationReport` | server → client, from 1.1 | that of the `Validate` |
 | 93 | `ReadMetrics` | client → server, from 1.3 | client-chosen, non-zero |
 | 94 | `Metrics` | server → client, from 1.3 | that of the `ReadMetrics` |
+| 95 | `ManageSchemas` | client → server, from 1.4 | client-chosen, non-zero |
+| 112 | `SchemaState` | server → client, from 1.4 | that of the `ManageSchemas` |
 | 127 | `Error` | server → client | that of the failed request, or 0 |
 
-Ranges 22–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions), 95 (more admin messages) and 96–111 (change streams) are reserved for later packages.
+Ranges 22–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions) and 96–111 (change streams) are reserved for later packages.
 
 A receiver MUST treat these as protocol errors: a length below 6, an unknown type, a set flag, a payload that does not decode as the message for its type, and a payload larger than the limit it announced.
 
@@ -305,6 +307,17 @@ From 1.3 an administrator can also read what the server has counted since it sta
 
 `Metrics` gives the server's version and uptime; for each transport (`ratatoskr`, and `http` for HTTP/1.1 and WebSocket) the connections open now and accepted since the start; for each kind of request the server log counts, logins included as `AUTH_START`, how many ended with each outcome, their durations added up, and how many fell in each duration bucket; HTTP API requests by status code with the same duration figures; and each database's size on disk, named by its folder in the data directory. Buckets are not cumulative: entry *i* counts durations above bound *i*−1 and at most bound *i* of `bucket_bounds_seconds`, and one more entry counts those above every bound. Like `ReadServerLog`, a `ReadMetrics` that succeeds is not logged, so a client may poll. A client MUST NOT send `ReadMetrics` unless the negotiated version is 1.3 or later.
 
+### Schemas from the web
+
+From 1.4 a client can see and change where the server downloads schemas from (decision `schema-sources`). A `Validate` whose schema is an `https:` address on a listed site has the server download it once and keep the copy; every later check, by any user, uses that copy until an administrator refreshes it. The list holds the sites of the server's configuration, which only it can change, and those administrators add with `ManageSchemas`, which the server keeps and applies at once. Downloads never reach addresses inside the server's own network (loopback, private, link-local and other special ranges), whatever the list says, and every redirect is checked again.
+
+| Request | Needs | Answer on success |
+| --- | --- | --- |
+| `ManageSchemas` with `LIST` | a login | `SchemaState`, then `ResourceDone` |
+| `ManageSchemas` with `ADD_SITE`, `REMOVE_SITE`, `REFRESH` or `FORGET` | the `admin` role | `SchemaState`, then `ResourceDone` |
+
+`SchemaState` gives the state after the action: `fixed_sites`, `added_sites` and the `copies`, each with the address documents name it by, where it came from after redirects, its size and when it was downloaded. `ADD_SITE` takes a host pattern in `site`, such as `tei-c.org` or `*.example.org` (subdomains only), optionally with `:PORT`; adding one already listed changes nothing, and a malformed one fails with `urdr:RES0003`. `REMOVE_SITE` removes one an administrator added; one of the configuration fails with `urdr:PERM0001`, one not listed with `urdr:RES0001`. Copies from a removed site stay but are not used. `REFRESH` downloads the copies at `urls` again, or all of them when `urls` is empty; a download that fails keeps the old copy and fails the request with `urdr:SCHM0001`. `FORGET` removes the copies at `urls`. A client MUST NOT send `ManageSchemas` unless the negotiated version is 1.4 or later.
+
 ## 4e. Transactions
 
 From 1.2, a client can group several steps on one database into a transaction that is saved all together or not at all, and that sees its own changes before they are saved. `Begin` opens one on a database and is answered with `TransactionBegun`, whose `transaction` id the steps then carry. `Execute`, `StoreDocument`, `RetrieveDocument` and `DeleteDocument` are steps when their `transaction` field is set; with it 0 they run in their own transaction as before. `Commit` saves the changes and `Rollback` throws them away; each is answered with `ResourceDone`, `Commit` once the changes are durable.
@@ -390,3 +403,4 @@ Within major version 1, the following are allowed in a minor version: new fields
 | 1.1 | Document versions: `StoreDocument.expected_version`, `DeleteDocument.expected_version`, `ResourceDone.version`, `ResourceEntry.version` and the error `urdr:RES0004` (decision `conditional-store`); `Validate` and `ValidationReport` (frame types 91 and 92) and the error `urdr:SCHM0001` (decision `validate-request`). Stylesheets: `Transform` and `TransformOutput` (frame types 20 and 21, §4, decision `transform-request`) |
 | 1.2 | Transactions (§4e, work package U-06): `Begin`, `TransactionBegun`, `Commit` and `Rollback` (frame types 32 to 35), the `transaction` field of `Execute`, `StoreDocument`, `RetrieveDocument` and `DeleteDocument`, and the errors `urdr:TXN0001`, `urdr:TXN0002` and `urdr:TXN0003`. Updates (§4): `XQUF30` in `Welcome.languages`, `ResultEnd.documents_changed` and the error `urdr:UPD0001` |
 | 1.3 | Metrics (§4d, decision `server-metrics`): `ReadMetrics` and `Metrics` (frame types 93 and 94) |
+| 1.4 | Schemas from the web (§4d, decision `schema-sources`): `ManageSchemas` and `SchemaState` (frame types 95 and 112) |

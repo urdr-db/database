@@ -1622,6 +1622,21 @@ button:disabled {
   font-weight: 600;
 }
 
+/* Schema sites (decision `schema-sources`). */
+.schema-note {
+  margin: 0;
+  padding: 12px 16px;
+  max-width: 72ch;
+  color: var(--muted);
+}
+
+.section-subtitle {
+  margin: 0;
+  padding: 20px 16px 8px;
+  font-size: var(--md);
+  font-weight: 600;
+}
+
 .admin-body {
   display: flex;
   flex-direction: column;

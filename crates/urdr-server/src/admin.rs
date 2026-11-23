@@ -212,6 +212,30 @@ pub(crate) fn backup_lists(backups: &[BackupInfo], budget: usize) -> Vec<Message
     })
 }
 
+/// The schema sites and copies as one `SchemaState` (spec/protocol §4d).
+pub(crate) fn schema_state(
+    sites: urdr_engine::SchemaSiteList,
+    copies: &[urdr_engine::CachedSchema],
+) -> Message {
+    let millis = |t: std::time::SystemTime| {
+        t.duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+    };
+    Message::SchemaState(v1::SchemaState {
+        fixed_sites: sites.fixed,
+        added_sites: sites.added,
+        copies: copies
+            .iter()
+            .map(|c| v1::SchemaCopy {
+                url: c.url.clone(),
+                source: c.source.clone(),
+                bytes: c.bytes,
+                fetched_millis: millis(c.fetched),
+            })
+            .collect(),
+    })
+}
+
 /// The server log's entries as `ServerLog` frames (spec/protocol §4d),
 /// each carrying `last_id`.
 pub(crate) fn server_log_frames(

@@ -222,6 +222,23 @@ document to the editor. Studio reads each document and sends it to the
 server's checker a few at a time, so a collection of thousands takes a
 while; **Cancel** stops it. Nothing is changed.
 
+### Schema sites
+
+A document can name its schema by a web address, such as TEI's
+`https://tei-c.org/release/xml/tei/custom/schema/relaxng/tei_all.rng`.
+The server downloads it once and keeps the copy, but only from sites on
+its list ([Schemas on the web](validation.md#schemas-on-the-web)).
+Administrators manage the list under **Admin › Schema sites**: **Add
+site** takes a site such as `tei-c.org` or `*.example.org` (every
+subdomain), and it applies at once, for every user and client. Sites
+set in the server's configuration (`urdr.toml` or
+`--allow-schema-host`) are listed as **Server configuration** and can
+only be changed there. **Downloaded schemas** lists the copies the server
+keeps; **Refresh** downloads one again, **Refresh all** every one, and
+the bin removes a copy, so the next check downloads it again. Even a
+listed site is never reached when its name leads inside the server's
+own network.
+
 ## Logs
 
 The **Logs** page lists every request Studio sent to the server since
