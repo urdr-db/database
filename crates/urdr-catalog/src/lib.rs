@@ -283,7 +283,7 @@ impl FullTextInfo {
             collection,
             name,
             id: u64::from_le_bytes(id),
-            def: FullTextDef::decode(&v[8..])?,
+            def: FullTextDef::decode(&v[8..]).map_err(urdr_index::IndexError::from)?,
         })
     }
 }
@@ -622,7 +622,7 @@ impl<F: Fs + Clone> Catalog<F> {
         {
             return Err(CatalogError::Exists(format!("full-text index {name}")));
         }
-        def.check()?;
+        def.check().map_err(urdr_index::IndexError::from)?;
         let info = FullTextInfo {
             collection: coll.id,
             name: name.to_owned(),

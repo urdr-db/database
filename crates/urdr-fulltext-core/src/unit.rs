@@ -46,7 +46,7 @@ const CHOICE: u8 = 4;
 /// local name, so that an element's name is looked up once instead of
 /// compared with every entry of every list.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct NameLists {
+pub struct NameLists {
     /// Per local name: the namespace of each entry (`None` for any) and
     /// its list.
     by_local: HashMap<String, Vec<(Option<String>, u8)>>,
@@ -55,7 +55,8 @@ pub(crate) struct NameLists {
 }
 
 impl NameLists {
-    pub(crate) fn new(def: &FullTextDef) -> Self {
+    /// The lists of `def`.
+    pub fn new(def: &FullTextDef) -> Self {
         let mut out = Self::default();
         for (list, bit) in [
             (&def.skip, SKIP),
@@ -95,7 +96,7 @@ impl NameLists {
 
 /// The `xml:lang` in force at nodes of one tree already looked at, so
 /// that units sharing ancestors walk up through them once.
-pub(crate) type Langs = HashMap<NodeKey, Option<String>, foldhash::fast::RandomState>;
+pub type Langs = HashMap<NodeKey, Option<String>, foldhash::fast::RandomState>;
 
 /// The `xml:lang` attribute of element `k`, if it has one.
 fn own_lang<T: TreeSource + ?Sized>(tree: &T, k: NodeKey) -> Option<String> {
@@ -140,7 +141,7 @@ fn inherited_lang<T: TreeSource + ?Sized>(
 }
 
 /// Takes the words of a unit as [`read_into`] finds them.
-pub(crate) trait Words {
+pub trait Words {
     /// A word: the analyzer that read it, its search form, its byte range
     /// in the unit's text and its position.
     fn word(&mut self, analyzer: &Analyzer, term: &str, start: usize, end: usize, position: u32);
@@ -154,16 +155,25 @@ impl Words for Vec<Token> {
 
 /// Where [`read_into`] puts a unit: its text, its words, and buffers kept
 /// from one unit to the next.
-pub(crate) struct Out<W> {
+pub struct Out<W> {
     /// The unit's text: its runs, each followed by a space.
-    pub(crate) text: String,
+    pub text: String,
     /// Takes the words.
-    pub(crate) words: W,
+    pub words: W,
     scratch: Scratch,
 }
 
+impl<W> std::fmt::Debug for Out<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Out")
+            .field("text", &self.text)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<W> Out<W> {
-    pub(crate) fn new(words: W) -> Self {
+    /// Empty buffers giving words to `words`.
+    pub fn new(words: W) -> Self {
         Out {
             text: String::new(),
             words,
@@ -263,7 +273,7 @@ pub fn read_unit<T: TreeSource + ?Sized>(
 
 /// [`read_unit`], with `def`'s lists sorted out in `lists` and the
 /// languages of `tree` met so far in `langs`.
-pub(crate) fn read<T: TreeSource + ?Sized>(
+pub fn read<T: TreeSource + ?Sized>(
     tree: &T,
     node: NodeKey,
     def: &FullTextDef,
@@ -285,7 +295,7 @@ pub(crate) fn read<T: TreeSource + ?Sized>(
 /// [`read`], giving the words to `out.words` and the text to `out.text`
 /// (cleared first; each run followed by a space), so reading many units
 /// can reuse its buffers.
-pub(crate) fn read_into<T: TreeSource + ?Sized, W: Words>(
+pub fn read_into<T: TreeSource + ?Sized, W: Words>(
     tree: &T,
     node: NodeKey,
     def: &FullTextDef,
@@ -378,7 +388,7 @@ fn push_children<T: TreeSource + ?Sized>(tree: &T, k: NodeKey, stack: &mut Vec<F
 mod tests {
     #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
-    use urdr_index::NameTest;
+    use crate::path::NameTest;
     use urdr_xml_parse::{ParseOptions, parse_tree};
 
     use super::*;
