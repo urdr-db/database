@@ -351,8 +351,8 @@ pub struct ImportArgs {
     /// The server to import into.
     #[command(flatten)]
     pub connect: ConnectArgs,
-    /// A file, or a folder whose `.xml` files are imported, with each
-    /// sub-folder as a sub-collection.
+    /// A file, or a folder whose XML documents, schemas, stylesheets and
+    /// query files are imported, with each sub-folder as a sub-collection.
     pub source: PathBuf,
     /// The database.
     pub database: String,
