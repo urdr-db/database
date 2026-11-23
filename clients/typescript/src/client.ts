@@ -28,7 +28,7 @@ import { ConnectionClosedError, UrdrError } from "./errors.js";
 import { SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramClient, scramCredential } from "./scram.js";
 
 export const CLIENT_NAME = "@urdr/client";
-export const CLIENT_VERSION = "0.3.0";
+export const CLIENT_VERSION = "0.3.1";
 
 /** A byte stream to the server. */
 export interface Transport {

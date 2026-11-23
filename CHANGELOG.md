@@ -4,6 +4,21 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.3.1
+
+- `urdr-studio`: with reduced motion, the login screen's still ink frame appears at once instead of fading in, and the ink's end-to-end test no longer lets the moving page slow down the reduced-motion one.
+- `urdr-xq-plan`: in sequence-type subtyping, every element type derives from `xs:anyType`, so `element(e)` is a subtype of `element(*, xs:anyType?)` in function types, and `element(*, T1)` is a subtype of `element(*, T2)` when `T1` derives from `T2` (SA-06).
+- `urdr-xq-functions`: `fn:deep-equal` compares the typed values of attributes and of elements with simple content, and elements only when their types have the same content variety, which `urdr_xdm::SchemaType::content_variety` now gives (SA-06).
+- `urdr-xq-exec`: `validate strict` raises `XQDY0084` for an element without a top-level declaration even when the element has `xsi:type`, as XQuery 3.1 §3.21.1 requires (SA-06).
+- `urdr-xq-plan`: `schema-element(N)` no longer matches elements named like abstract members of `N`'s substitution group, only its actual members (SA-06).
+- `urdr-engine`: `ft:search` with a full-text index now uses the default
+  value of an external variable the request leaves out, instead of
+  finding nothing; a default that is not a literal is searched directly.
+- `urdr-xq-analyze`: calling an unknown `ft:` function, such as eXist-db's
+  `ft:query`, fails with an `XPST0017` message that names `ft:search`,
+  `ft:score` and `ft:snippet` and shows how to rewrite `ft:query`.
+
+
 ## 0.3.0
 
 - `docs`: user guide pages "Error codes", what each `err:` and `urdr:`
