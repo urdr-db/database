@@ -54,6 +54,7 @@ pub(crate) fn execute(
 ) -> Result<(ItemIter, u64), EngineError> {
     let (sequence, params, changed) = evaluate_and_save(
         resources,
+        web,
         user,
         request,
         limits,
@@ -91,8 +92,10 @@ pub(crate) fn execute(
 /// document, as Serialization 3.1 serializes a query's result: with the
 /// method and parameters the query declares, or those of the request.
 /// Also returns how many documents changed.
+#[allow(clippy::too_many_arguments)] // Two call sites, the session's and the transaction's.
 pub(crate) fn execute_document(
     resources: &Arc<Resources>,
+    web: &Web,
     user: &str,
     request: &QueryRequest,
     limits: QueryLimits,
@@ -102,6 +105,7 @@ pub(crate) fn execute_document(
 ) -> Result<(crate::OutputDocument, u64), EngineError> {
     let (sequence, params, changed) = evaluate_and_save(
         resources,
+        web,
         user,
         request,
         limits,
@@ -134,8 +138,10 @@ fn too_large(max: u64) -> EngineError {
 /// Evaluates a query, saves what an updating query changed, and returns
 /// the result, the serialization parameters for it, and how
 /// many documents changed.
+#[allow(clippy::too_many_arguments)] // Shared by `execute` and `execute_document`.
 fn evaluate_and_save(
     resources: &Arc<Resources>,
+    web: &Web,
     user: &str,
     request: &QueryRequest,
     limits: QueryLimits,

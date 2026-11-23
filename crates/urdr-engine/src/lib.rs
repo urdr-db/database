@@ -1003,6 +1003,7 @@ impl Session {
     ) -> Result<(OutputDocument, u64), EngineError> {
         run::execute_document(
             &self.engine.resources,
+            &self.engine.web,
             &self.user,
             request,
             self.engine.limits,
