@@ -184,7 +184,8 @@ test("every floating box is drawn on the page's body, on glass", async ({ page }
 test("panels resize by dragging, and keep their size", async ({ page }) => {
   await login(page);
   await rail(page, "Query").click();
-  const history = page.getByRole("complementary", { name: "History" });
+  // The workbench's explorer holds Projects and History.
+  const history = page.locator(".panel.explorer").filter({ has: page.getByRole("complementary", { name: "History" }) });
   const before = (await history.boundingBox())!.width;
   const splitter = page.getByRole("separator", { name: "Resize the history" });
   const box = (await splitter.boundingBox())!;
