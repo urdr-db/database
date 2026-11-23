@@ -163,6 +163,10 @@ folders = ["/srv/urdr/import"]     # --allow-folder
 hosts = ["*.example.org"]          # --allow-host
 programs = []                      # --allow-program
 
+[schemas]
+hosts = ["tei-c.org"]              # --allow-schema-host; none by default
+max_file_size = "32MiB"            # --max-schema-size
+
 [studio]
 dir = "/usr/share/urdr/studio"     # --studio; no Studio by default
 
@@ -173,7 +177,7 @@ origins = ["https://studio.example.org"]   # --allow-origin
 file = "/var/log/urdr/requests.jsonl"      # --log-file; memory only by default
 ```
 
-`studio` names the folder of a built Urðr Studio, served under `/studio/`; the files are read when the server starts. `origins` lists the origins, `scheme://host[:port]` with nothing after it, whose web pages may connect over WebSocket besides the server's own. Sizes are bytes, or a string with `KiB`, `MiB` or `GiB`. `timezone` is the implicit timezone of queries, an offset such as `+01:00`, `-05:00` or `Z`: dates and times written without a timezone are taken to be in it, and `current-dateTime()` reports it (decision `implicit-timezone`). It is a fixed offset, so a server that should follow daylight saving needs it changed twice a year. A query sent over HTTP can ask for its own with `"timezone"`. The data directory itself is chosen with `--data-dir` only, since the file lives in it.
+`[schemas] hosts` lists the sites schemas may be downloaded from, with the same patterns as `[sandbox] hosts`, for every user who validates and with no grant needed (decision `schema-sources`); a schema is downloaded once over HTTPS, kept in `databases/#schemas` in the data directory and reused until an administrator refreshes it. Downloads never go to addresses inside the server's own network, even for a listed site, and redirects are checked the same way. See [Schemas on the web](guide/validation.md#schemas-on-the-web). `studio` names the folder of a built Urðr Studio, served under `/studio/`; the files are read when the server starts. `origins` lists the origins, `scheme://host[:port]` with nothing after it, whose web pages may connect over WebSocket besides the server's own. Sizes are bytes, or a string with `KiB`, `MiB` or `GiB`. `timezone` is the implicit timezone of queries, an offset such as `+01:00`, `-05:00` or `Z`: dates and times written without a timezone are taken to be in it, and `current-dateTime()` reports it (decision `implicit-timezone`). It is a fixed offset, so a server that should follow daylight saving needs it changed twice a year. A query sent over HTTP can ask for its own with `"timezone"`. The data directory itself is chosen with `--data-dir` only, since the file lives in it.
 
 `cache` is how much memory each database may keep its pages in (decision `page-cache-size`). The memory is taken only as pages are read, so a small database uses little of it, but every large open database can grow to the full amount. A cache smaller than a database slows bulk loads most: each new document adds value-index entries all over the index, and an entry whose page is not in memory waits for the disk. At 100 MB of dictionary XML, a 128 MiB cache made the load take 92 s and 1 GiB took 56 s. Values below 512 KiB count as 512 KiB. While a database is compacted, its copy keeps up to 128 MiB of pages besides (or the cache size, if smaller).
 

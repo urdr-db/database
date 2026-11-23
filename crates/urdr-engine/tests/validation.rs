@@ -116,13 +116,19 @@ fn says_why_nothing_was_checked() {
     assert_eq!(none.status, ValidationStatus::NoSchema);
     assert!(none.note.contains("names no schema"));
 
-    let web = check(
-        &a,
-        r#"<letters xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-            xsi:noNamespaceSchemaLocation="https://example.org/l.xsd"/>"#,
-    );
-    assert_eq!(web.status, ValidationStatus::NoSchema);
-    assert!(web.note.contains("https://example.org/l.xsd"));
+    // A schema on the web is downloaded only from a listed site (SA-08,
+    // decision `schema-sources`); this engine lists none.
+    let web = a
+        .validate(
+            "d",
+            "letters/one.xml",
+            br#"<letters xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                xsi:noNamespaceSchemaLocation="https://example.org/l.xsd"/>"#,
+            "",
+        )
+        .unwrap_err();
+    assert_eq!(web.code.to_string(), "urdr:PERM0001");
+    assert!(web.message.contains("example.org"), "{}", web.message);
 
     let missing = check(
         &a,

@@ -54,6 +54,7 @@ mod backup;
 mod bulk;
 mod compact;
 mod error;
+mod fetch;
 mod format;
 mod fulltext;
 mod import;
@@ -63,6 +64,8 @@ mod names;
 mod query;
 mod resources;
 mod run;
+mod schema_store;
+mod schemas;
 mod topn;
 mod transaction;
 mod transform;
@@ -75,6 +78,7 @@ mod worker;
 pub use backup::BackupInfo;
 pub use compact::CompactReport;
 pub use error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
+pub use fetch::{SchemaStream, SchemaTls};
 pub use format::{DATA_FORMAT_VERSION, RecordStep, UpgradeReport, UpgradeStep};
 /// How much of each database's pages the engine keeps in memory unless
 /// told otherwise: 1 GiB (decision `page-cache-size`). A bulk load builds
@@ -91,6 +95,7 @@ pub use query::{
     SerializedItem, Value, parse_timezone,
 };
 pub use resources::{ResourceInfo, ResourceKind, StoreMode, Version};
+pub use schema_store::{CachedSchema, SchemaSiteList};
 pub use transaction::Transaction;
 pub use transform::{OutputDocument, TransformOutput, TransformRequest};
 pub use txns::DEFAULT_IDLE_TIMEOUT;
@@ -98,6 +103,7 @@ pub use urdr_fulltext::{FullTextDef, Language as FullTextLanguage};
 pub use urdr_index::{KeyField, KeyType};
 pub use urdr_security::access::{AccessControl, Grant, Privilege, ServerPrivilege, UserInfo};
 pub use urdr_security::sandbox::{Sandbox, SandboxConfig};
+pub use urdr_security::schema_sites::{SchemaSites, SchemaSitesConfig};
 pub use urdr_security::scram::ScramCredential;
 /// The namespace of Urdr's own serialization parameters, which a request
 /// names as `Q{urn:urdr:serialization}json-nodes` and `...json-arrays`.
@@ -128,6 +134,8 @@ pub enum Resource {
 pub struct Engine {
     resources: Arc<Resources>,
     sandbox: Arc<Sandbox>,
+    /// Schemas on the web: the sites, the downloader and the kept copies.
+    web: Arc<schemas::Web>,
     limits: QueryLimits,
     implicit_timezone: i16,
     /// How long an open [`Transaction`] may go untouched.
@@ -163,6 +171,7 @@ impl Engine {
         Ok(Self {
             resources: Arc::new(Resources::open(root.as_ref(), access, cache_bytes)?),
             sandbox: Arc::new(Sandbox::deny_all()),
+            web: Arc::new(schemas::Web::new(root.as_ref(), SchemaSites::none(), None)),
             limits: QueryLimits::default(),
             implicit_timezone: 0,
             txn_idle: txns::DEFAULT_IDLE_TIMEOUT,
@@ -234,6 +243,19 @@ impl Engine {
     #[must_use]
     pub fn with_sandbox(mut self, sandbox: Sandbox) -> Self {
         self.sandbox = Arc::new(sandbox);
+        self
+    }
+
+    /// Sets the sites schemas may be downloaded from, and the download
+    /// limits (package SA-08, decision `schema-sources`), and the TLS to
+    /// download over, which must check certificates ([`SchemaTls`]; the
+    /// server's is rustls with the system's roots). Without this call no
+    /// schema is ever fetched. Downloaded copies are kept in the folder
+    /// `#schemas` under the engine's root and reused until an
+    /// administrator refreshes them ([`Session::refresh_schemas`]).
+    #[must_use]
+    pub fn with_schema_sites(mut self, sites: SchemaSites, tls: Arc<dyn SchemaTls>) -> Self {
+        self.web = Arc::new(schemas::Web::new(self.resources.root(), sites, Some(tls)));
         self
     }
 
@@ -565,12 +587,94 @@ impl Session {
     ) -> Result<ValidationReport, EngineError> {
         validation::validate(
             &self.engine.resources,
+            &self.engine.web,
             &self.user,
             database,
             path,
             data,
             schema,
         )
+    }
+
+    /// The schemas the server keeps copies of, downloaded from the web
+    /// (package SA-08), by address. Any user may list them: they are
+    /// copies of public documents.
+    ///
+    /// # Errors
+    /// `urdr:STOR0001` if the store cannot be read.
+    pub fn schema_copies(&self) -> Result<Vec<CachedSchema>, EngineError> {
+        self.engine.web.store.list()
+    }
+
+    /// Downloads the schemas at `urls` again, or every kept one when
+    /// `urls` is empty, and replaces the copies. A copy whose download
+    /// fails stays as it was, and the refresh stops there. Only an
+    /// administrator may refresh.
+    ///
+    /// # Errors
+    /// `urdr:PERM0001` for a user who is not an administrator, or an
+    /// address the server's list of schema sites does not allow;
+    /// `urdr:SCHM0001` if a download fails.
+    pub fn refresh_schemas(&self, urls: &[String]) -> Result<Vec<CachedSchema>, EngineError> {
+        self.admin_only("refresh downloaded schemas")?;
+        let web = &self.engine.web;
+        web.store.refresh(&web.fetcher, urls)
+    }
+
+    /// Removes the server's copy of the schema at `url`; the next use
+    /// downloads it again. Only an administrator may.
+    ///
+    /// # Errors
+    /// `urdr:PERM0001` for a user who is not an administrator;
+    /// `urdr:RES0001` if there is no copy.
+    pub fn forget_schema(&self, url: &str) -> Result<(), EngineError> {
+        self.admin_only("remove downloaded schemas")?;
+        self.engine.web.store.remove(url)
+    }
+
+    /// The sites schemas may be downloaded from: those of the server's
+    /// configuration, which only it can change, and those administrators
+    /// added. Any user may list them, so a message can say whom to ask.
+    pub fn schema_sites(&self) -> SchemaSiteList {
+        self.engine.web.sites()
+    }
+
+    /// Adds a site schemas may be downloaded from, a pattern such as
+    /// `tei-c.org` or `*.example.org` (with `:PORT` if needed). The
+    /// server keeps it, and it applies at once, to every user and client.
+    /// Internal network addresses stay refused whatever the list says.
+    /// Only an administrator may.
+    ///
+    /// # Errors
+    /// `urdr:PERM0001` for a user who is not an administrator;
+    /// `urdr:RES0003` for a malformed pattern; `urdr:STOR0001` if the
+    /// list cannot be saved, and then nothing changes.
+    pub fn add_schema_site(&self, pattern: &str) -> Result<SchemaSiteList, EngineError> {
+        self.admin_only("change the schema sites")?;
+        self.engine.web.add_site(pattern)
+    }
+
+    /// Removes a site an administrator added. Copies kept from it are no
+    /// longer used. Only an administrator may.
+    ///
+    /// # Errors
+    /// `urdr:PERM0001` for a user who is not an administrator, or a site
+    /// from the server's configuration; `urdr:RES0001` for a site not on
+    /// the list.
+    pub fn remove_schema_site(&self, pattern: &str) -> Result<SchemaSiteList, EngineError> {
+        self.admin_only("change the schema sites")?;
+        self.engine.web.remove_site(pattern)
+    }
+
+    fn admin_only(&self, what: &str) -> Result<(), EngineError> {
+        if self.engine.resources.access().is_admin(&self.user) {
+            Ok(())
+        } else {
+            Err(EngineError::new(
+                ErrorCode::PERM0001,
+                format!("only an administrator may {what}"),
+            ))
+        }
     }
 
     /// Like [`Session::retrieve_document`], with the document's version,

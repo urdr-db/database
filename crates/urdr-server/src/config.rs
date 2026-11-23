@@ -24,6 +24,10 @@
 //! hosts = ["*.example.org"]
 //! programs = []
 //!
+//! [schemas]
+//! hosts = ["tei-c.org", "www.tei-c.org"]
+//! max_file_size = "32MiB"
+//!
 //! [studio]
 //! dir = "/usr/share/urdr/studio"
 //!
@@ -73,6 +77,8 @@ struct File {
     storage: FileStorage,
     #[serde(default)]
     sandbox: FileSandbox,
+    #[serde(default)]
+    schemas: FileSchemas,
     #[serde(default)]
     studio: FileStudio,
     #[serde(default)]
@@ -186,6 +192,13 @@ struct FileSandbox {
     programs: Option<Vec<PathBuf>>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileSchemas {
+    hosts: Option<Vec<String>>,
+    max_file_size: Option<Size>,
+}
+
 /// A size written as a number of bytes or a string such as `"256MiB"`.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
@@ -226,6 +239,10 @@ pub struct Overrides {
     pub hosts: Vec<String>,
     /// `--allow-program`.
     pub programs: Vec<PathBuf>,
+    /// `--allow-schema-host`.
+    pub schema_hosts: Vec<String>,
+    /// `--max-schema-size`.
+    pub schema_max_file: Option<u64>,
     /// `--studio`.
     pub studio: Option<PathBuf>,
     /// `--allow-origin`.
@@ -264,6 +281,11 @@ pub struct Config {
     pub hosts: Vec<String>,
     /// Programs open to queries.
     pub programs: Vec<PathBuf>,
+    /// Sites schemas may be downloaded from (decision `schema-sources`),
+    /// separate from `hosts` and needing no grant.
+    pub schema_hosts: Vec<String>,
+    /// Largest schema document downloaded, in bytes.
+    pub schema_max_file: u64,
     /// The folder of a built Urðr Studio, served under `/studio/`; `None`
     /// serves no Studio.
     pub studio: Option<PathBuf>,
@@ -382,6 +404,17 @@ pub fn load(
     } else {
         overrides.hosts
     };
+    let schema_hosts = if overrides.schema_hosts.is_empty() {
+        file.schemas.hosts.unwrap_or_default()
+    } else {
+        overrides.schema_hosts
+    };
+    let schema_max_file = size(
+        overrides.schema_max_file,
+        file.schemas.max_file_size.as_ref(),
+        urdr_engine::SchemaSitesConfig::default().max_file_bytes,
+        "schemas.max_file_size",
+    )?;
     let studio = overrides.studio.or_else(|| file.studio.dir.map(relative));
     let log_file = overrides.log_file.or_else(|| file.log.file.map(relative));
     let log_format = match (overrides.log_format, &file.log.format) {
@@ -423,6 +456,8 @@ pub fn load(
         folders,
         hosts,
         programs,
+        schema_hosts,
+        schema_max_file,
         studio,
         origins,
         log_file,

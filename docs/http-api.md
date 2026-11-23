@@ -183,7 +183,7 @@ The answer is the principal result as the stylesheet's output definition writes 
  "note": ""}
 ```
 
-`status` is `valid`, `invalid` or `no-schema`; with `no-schema`, `note` says why nothing was checked (the document names no schema, or the schema is on the web). A path gives each element's position among its same-named siblings. A text that is not well-formed answers `400` with `urdr:DOC0001`, a schema that is not a usable schema `400` with `urdr:SCHM0001`, and a missing document `404`.
+`status` is `valid`, `invalid` or `no-schema`; with `no-schema`, `note` says why nothing was checked (the document names no schema, or names one that is not stored). A schema on the web is downloaded once from a site the administrator lists and kept (decision `schema-sources`); one on another site answers `403` with `urdr:PERM0001`, and one whose download fails `400` with `urdr:SCHM0001`. A path gives each element's position among its same-named siblings. A text that is not well-formed answers `400` with `urdr:DOC0001`, a schema that is not a usable schema `400` with `urdr:SCHM0001`, and a missing document `404`.
 
 ## Errors
 

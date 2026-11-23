@@ -32,6 +32,8 @@ export {
   type QuerySummary,
   type ResourceEntry,
   type RoleInfo,
+  type SchemaCopy,
+  type SchemaState,
   type Durations,
   type RequestMetrics,
   type ServerMetrics,

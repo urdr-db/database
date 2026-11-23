@@ -165,14 +165,14 @@ your query tabs. If it is open already, Studio switches to its tab.
 - Once the text is well-formed, the server checks it against its XML
   Schema, if it names one: an `xsi:schemaLocation` or
   `xsi:noNamespaceSchemaLocation` attribute, or an `xml-model`
-  processing instruction, pointing at a schema stored in Urðr. A path
+  processing instruction, pointing at a schema stored in Urðr or on a
+  site the administrator lists, which the server downloads once. A path
   such as `../schemas/letters.xsd` is relative to the document, and
   `/archive/schemas/letters.xsd` names a schema in any database. Schema
   errors are listed in **Problems** with the rule they break, and the
   state above the editor reads **Valid** when there are none. If no
   schema was checked, it reads **Well-formed** and says why, for example
-  that the document names no schema or that the schema is on the web,
-  which Urðr does not fetch yet.
+  that the document names no schema or that it is not stored.
 - As you type, Studio suggests element names after `<`, attributes in a
   tag and the values an attribute already has, from the names the
   document already uses: under an element, the children that other
@@ -241,6 +241,23 @@ reason; **Only show problems** hides the valid ones and **Open** takes a
 document to the editor. Studio reads each document and sends it to the
 server's checker a few at a time, so a collection of thousands takes a
 while; **Cancel** stops it. Nothing is changed.
+
+### Schema sites
+
+A document can name its schema by a web address, such as TEI's
+`https://tei-c.org/release/xml/tei/custom/schema/relaxng/tei_all.rng`.
+The server downloads it once and keeps the copy, but only from sites on
+its list ([Schemas on the web](validation.md#schemas-on-the-web)).
+Administrators manage the list under **Admin › Schema sites**: **Add
+site** takes a site such as `tei-c.org` or `*.example.org` (every
+subdomain), and it applies at once, for every user and client. Sites
+set in the server's configuration (`urdr.toml` or
+`--allow-schema-host`) are listed as **Server configuration** and can
+only be changed there. **Downloaded schemas** lists the copies the server
+keeps; **Refresh** downloads one again, **Refresh all** every one, and
+the bin removes a copy, so the next check downloads it again. Even a
+listed site is never reached when its name leads inside the server's
+own network.
 
 ## Logs
 

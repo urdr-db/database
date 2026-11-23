@@ -1,6 +1,7 @@
 // The admin screens against a live server: users, roles and grants,
-// backups and compaction, and indexes, each through the UI, with the
-// permission rules of spec/protocol §4a, §4b and §4c (work package ST-06).
+// backups and compaction, schema sites, and indexes, each through the UI,
+// with the permission rules of spec/protocol §4a, §4b, §4c and §4d (work
+// packages ST-06 and SA-08).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Browser, type Page } from "@playwright/test";
@@ -257,4 +258,52 @@ test("lists, creates and drops full-text indexes and defers and builds value ind
   await dialog(page).getByRole("button", { name: "Drop" }).click();
   await expect(detail.getByRole("group", { name: "Full-text index lemmas" })).toHaveCount(0);
   await expect(detail).toContainText("None. ft:search reads the documents directly.");
+});
+
+test("administrators add and remove schema sites; the configuration's stay fixed", async ({ page, browser }) => {
+  const setup = await admin();
+  await setup.createUser("noor", "noor's password");
+  await setup.close();
+
+  await login(page);
+  await page.getByRole("button", { name: "Admin", exact: true }).click();
+  await sections(page).getByRole("button", { name: "Schema sites" }).click();
+  const sites = page.getByRole("table", { name: "Schema sites" });
+  const fixed = sites.getByRole("row", { name: /tei-c\.org/ });
+  await expect(fixed).toContainText("Server configuration");
+  await expect(fixed.getByRole("button", { name: /^Remove/ })).toHaveCount(0);
+  await expect(page.getByText("No schema downloaded yet.")).toBeVisible();
+
+  await page.getByRole("button", { name: "Add site" }).click();
+  await dialog(page).getByLabel(/^Site/).fill("*.Example.org");
+  await dialog(page).getByRole("button", { name: "Add" }).click();
+  await expect(page.getByText("Schemas may now be downloaded from *.Example.org.")).toBeVisible();
+  const added = sites.getByRole("row", { name: /\*\.example\.org/ });
+  await expect(added).toContainText("Studio");
+
+  // A malformed site is refused by the server, and the dialog says why.
+  await page.getByRole("button", { name: "Add site" }).click();
+  await dialog(page).getByLabel(/^Site/).fill("a*b");
+  await dialog(page).getByRole("button", { name: "Add" }).click();
+  await expect(dialog(page).getByText(/invalid host pattern/)).toBeVisible();
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+
+  // Others do not see the section, and the server refuses them a change.
+  const as = await loginAs(browser, "noor", "noor's password");
+  await as.getByRole("button", { name: "Admin", exact: true }).click();
+  await expect(sections(as).getByRole("button", { name: "Schema sites" })).toHaveCount(0);
+  await as.context().close();
+  const noor = await connect({
+    port: Number(process.env.URDR_PORT),
+    ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+    username: "noor",
+    password: "noor's password",
+  });
+  expect((await noor.listSchemas()).addedSites).toEqual(["*.example.org"]);
+  await expect(noor.addSchemaSite("evil.test")).rejects.toThrow(/administrator/);
+  await noor.close();
+
+  await added.getByRole("button", { name: "Remove *.example.org" }).click();
+  await dialog(page).getByRole("button", { name: "Remove" }).click();
+  await expect(sites.getByRole("row")).toHaveCount(2);
 });

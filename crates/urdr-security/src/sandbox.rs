@@ -43,7 +43,7 @@ pub struct SandboxConfig {
 
 /// One allowed host pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct HostPattern {
+pub(crate) struct HostPattern {
     /// Lowercase name, without a leading `*.`.
     name: String,
     /// True for `*.name`: subdomains of `name`.
@@ -52,7 +52,7 @@ struct HostPattern {
 }
 
 impl HostPattern {
-    fn parse(text: &str) -> Result<Self, AccessError> {
+    pub(crate) fn parse(text: &str) -> Result<Self, AccessError> {
         let invalid = || AccessError::Invalid(format!("invalid host pattern {text:?}"));
         let (host, port) = match text.rsplit_once(':') {
             // An IPv6 literal is written in brackets: `[::1]:8080`.
@@ -75,7 +75,7 @@ impl HostPattern {
         })
     }
 
-    fn matches(&self, host: &str, port: u16) -> bool {
+    pub(crate) fn matches(&self, host: &str, port: u16) -> bool {
         if self.port.is_some_and(|p| p != port) {
             return false;
         }
