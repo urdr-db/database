@@ -59,7 +59,17 @@ async fn start_full(web: Web, api: bool) -> TestServer {
         ScramCredential::new(PASSWORD, 4096).unwrap(),
     ));
     let engine = Engine::open(dir.path().join("db"), users.clone()).unwrap();
-    let http = api.then(|| Api::new(engine.clone(), users.clone(), vec![2; 32], 1 << 20).service());
+    let tokens: Arc<urdr_http_api::Tokens> = Arc::default();
+    let http = api.then(|| {
+        Api::new(
+            engine.clone(),
+            users.clone(),
+            vec![2; 32],
+            1 << 20,
+            Arc::clone(&tokens),
+        )
+        .service()
+    });
     let shared = Shared {
         backend: Arc::new(engine),
         users,
@@ -69,6 +79,7 @@ async fn start_full(web: Web, api: bool) -> TestServer {
             ..Limits::default()
         },
         http,
+        tokens,
         web,
         log: Default::default(),
     };
@@ -586,4 +597,58 @@ async fn without_studio_its_path_is_not_found() {
         http(&server, &[tls::ALPN_HTTP], request).await,
         "HTTP/1.1 404 Not Found"
     );
+}
+
+/// A WebSocket at protocol 1.9 that logged in with `token`.
+async fn token_session(server: &TestServer, token: &str) -> Ws {
+    let mut ws = connect(server, &[tls::ALPN_HTTP]).await;
+    let Message::Hello(mut h) = hello() else {
+        unreachable!()
+    };
+    h.versions[0].minor = 9;
+    send(&mut ws, 0, Message::Hello(h)).await;
+    let Message::Welcome(welcome) = recv(&mut ws).await.unwrap().message else {
+        panic!("expected Welcome");
+    };
+    assert_eq!(welcome.auth_mechanisms, ["SCRAM-SHA-256", "TOKEN"]);
+    send(
+        &mut ws,
+        0,
+        Message::AuthStart(v1::AuthStart {
+            mechanism: "TOKEN".into(),
+            initial_response: token.as_bytes().to_vec(),
+        }),
+    )
+    .await;
+    let answer = recv(&mut ws).await.unwrap().message;
+    assert!(matches!(answer, Message::Ready(_)), "{answer:?}");
+    ws
+}
+
+#[tokio::test]
+async fn http_and_websocket_share_login_tokens() {
+    let server = start_full(Web::default(), true).await;
+    let mut stream = tls(&server, &[tls::ALPN_HTTP]).await;
+    // admin:correct horse battery
+    let request = "POST /v1/tokens HTTP/1.1\r\nHost: localhost\r\nAuthorization: Basic YWRtaW46Y29ycmVjdCBob3JzZSBiYXR0ZXJ5\r\nContent-Length: 0\r\n\r\n";
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let (head, body) = response(&mut stream, false).await;
+    assert!(head.starts_with("HTTP/1.1 201"), "{head}");
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let from_http = json["token"].as_str().unwrap().to_owned();
+
+    // The HTTP API's token logs in over the WebSocket...
+    let mut ws = token_session(&server, &from_http).await;
+    send(&mut ws, 1, Message::CreateToken(v1::CreateToken {})).await;
+    let Message::Token(from_ws) = recv(&mut ws).await.unwrap().message else {
+        panic!("expected Token");
+    };
+    // ...and a Ratatoskr token is an HTTP bearer token.
+    let request = format!(
+        "GET /v1/databases HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\n\r\n",
+        from_ws.token
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let (head, _) = response(&mut stream, false).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
 }

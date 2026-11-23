@@ -123,6 +123,11 @@ enum FrameType {
   // 1.5 (request id chosen by the client).
   FRAME_TYPE_DESCRIBE_SCHEMA = 113;  // client -> server
   FRAME_TYPE_SCHEMA_OUTLINE = 114;   // server -> client
+  // Login tokens, from 1.9 (request id chosen by the client): a token for
+  // the TOKEN login, and ending one.
+  FRAME_TYPE_CREATE_TOKEN = 115;  // client -> server
+  FRAME_TYPE_TOKEN = 116;         // server -> client
+  FRAME_TYPE_REVOKE_TOKEN = 117;  // client -> server
 
   FRAME_TYPE_ERROR = 127;         // server -> client
 }
@@ -1244,6 +1249,23 @@ message Privileges {
 // ReadMetrics that succeeds is not written to the server log, so a client
 // that polls does not fill it.
 message ReadMetrics {}
+
+// Asks for a login token for the connection's own user (protocol 1.9,
+// decision `login-tokens`). Answered with Token.
+message CreateToken {}
+
+// A login token: a secret for the TOKEN login and for the HTTP API's
+// bearer tokens, valid for `expires_in_seconds` from now.
+message Token {
+  string token = 1;
+  uint32 expires_in_seconds = 2;
+}
+
+// Ends a login token (protocol 1.9). Answered with ResourceDone, also when
+// the token was no longer valid.
+message RevokeToken {
+  string token = 1;
+}
 
 // Connections over one transport.
 message ConnectionMetrics {

@@ -70,6 +70,7 @@ async fn a_big_document_stores_in_time() {
             ..Limits::default()
         },
         http: None,
+        tokens: Default::default(),
         web: Default::default(),
         log: Default::default(),
     };

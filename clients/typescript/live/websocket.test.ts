@@ -32,7 +32,8 @@ test("logs in and queries over WebSocket", async () => {
   });
   assert.deepEqual(JSON.parse(stdout), {
     user: "admin",
-    mechanisms: ["SCRAM-SHA-256"],
+    // No channel binding in a browser; TOKEN from protocol 1.9.
+    mechanisms: ["SCRAM-SHA-256", "TOKEN"],
     values: [1, 2, 3],
     error: "err:XPST0003",
     wrongPassword: "urdr:AUTH0001",

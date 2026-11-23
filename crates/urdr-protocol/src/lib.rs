@@ -60,8 +60,10 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// added schemas on plain `http:` after the user agrees:
 /// `Validate.allow_http`, `DescribeSchema.allow_http`, `http_schemas` on
 /// `ValidationReport` and `SchemaOutline`, and `SchemaCopy.plain_http`
-/// (decision `schema-sources`).
-pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 8 };
+/// (decision `schema-sources`). Minor 9 added login tokens: `CreateToken`,
+/// `Token` and `RevokeToken`, and the `TOKEN` login (decision
+/// `login-tokens`).
+pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 9 };
 
 /// The first minor version of major 1 whose servers honour
 /// `expected_version`. A server before it ignores the field, so a client
@@ -115,6 +117,11 @@ pub const VALIDATE_LANGUAGES_MINOR: u32 = 7;
 /// plain `http:` when a request says the user agreed, and list those not
 /// downloaded in `http_schemas`. A server before it ignores `allow_http`.
 pub const HTTP_SCHEMAS_MINOR: u32 = 8;
+
+/// The first minor version of major 1 whose servers offer the `TOKEN`
+/// login and know `CreateToken`, `Token` and `RevokeToken` (decision
+/// `login-tokens`). A client must not send them to an older server.
+pub const TOKENS_MINOR: u32 = 9;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]
@@ -239,6 +246,12 @@ pub enum Message {
     DescribeSchema(v1::DescribeSchema),
     /// `FRAME_TYPE_SCHEMA_OUTLINE`
     SchemaOutline(v1::SchemaOutline),
+    /// `FRAME_TYPE_CREATE_TOKEN`
+    CreateToken(v1::CreateToken),
+    /// `FRAME_TYPE_TOKEN`
+    Token(v1::Token),
+    /// `FRAME_TYPE_REVOKE_TOKEN`
+    RevokeToken(v1::RevokeToken),
     /// `FRAME_TYPE_BACKUP_DATABASE`
     BackupDatabase(v1::BackupDatabase),
     /// `FRAME_TYPE_DATABASE_BACKED_UP`
@@ -323,6 +336,9 @@ impl Message {
             Message::SchemaState(_) => FrameType::SchemaState,
             Message::DescribeSchema(_) => FrameType::DescribeSchema,
             Message::SchemaOutline(_) => FrameType::SchemaOutline,
+            Message::CreateToken(_) => FrameType::CreateToken,
+            Message::Token(_) => FrameType::Token,
+            Message::RevokeToken(_) => FrameType::RevokeToken,
             Message::BackupDatabase(_) => FrameType::BackupDatabase,
             Message::DatabaseBackedUp(_) => FrameType::DatabaseBackedUp,
             Message::ListBackups(_) => FrameType::ListBackups,
@@ -400,6 +416,9 @@ impl Message {
             Message::SchemaState(m) => m.encode_raw(buf),
             Message::DescribeSchema(m) => m.encode_raw(buf),
             Message::SchemaOutline(m) => m.encode_raw(buf),
+            Message::CreateToken(m) => m.encode_raw(buf),
+            Message::Token(m) => m.encode_raw(buf),
+            Message::RevokeToken(m) => m.encode_raw(buf),
             Message::BackupDatabase(m) => m.encode_raw(buf),
             Message::DatabaseBackedUp(m) => m.encode_raw(buf),
             Message::ListBackups(m) => m.encode_raw(buf),
@@ -475,6 +494,9 @@ impl Message {
             Message::SchemaState(m) => m.encoded_len(),
             Message::DescribeSchema(m) => m.encoded_len(),
             Message::SchemaOutline(m) => m.encoded_len(),
+            Message::CreateToken(m) => m.encoded_len(),
+            Message::Token(m) => m.encoded_len(),
+            Message::RevokeToken(m) => m.encoded_len(),
             Message::BackupDatabase(m) => m.encoded_len(),
             Message::DatabaseBackedUp(m) => m.encoded_len(),
             Message::ListBackups(m) => m.encoded_len(),
@@ -640,6 +662,13 @@ impl Message {
             }
             FrameType::SchemaOutline => {
                 Message::SchemaOutline(v1::SchemaOutline::decode(payload).map_err(bad)?)
+            }
+            FrameType::CreateToken => {
+                Message::CreateToken(v1::CreateToken::decode(payload).map_err(bad)?)
+            }
+            FrameType::Token => Message::Token(v1::Token::decode(payload).map_err(bad)?),
+            FrameType::RevokeToken => {
+                Message::RevokeToken(v1::RevokeToken::decode(payload).map_err(bad)?)
             }
             FrameType::BackupDatabase => {
                 Message::BackupDatabase(v1::BackupDatabase::decode(payload).map_err(bad)?)

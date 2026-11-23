@@ -303,6 +303,7 @@ impl Journal {
         let (outcome, error, items) = match message {
             Message::ResultEnd(r) => (ServerLogOutcome::Ok, None, r.item_count),
             Message::ResourceDone(_)
+            | Message::Token(_)
             | Message::DatabaseCompacted(_)
             | Message::DatabaseBackedUp(_) => (ServerLogOutcome::Ok, None, 0),
             Message::Error(e) if is_cancel(e) => (ServerLogOutcome::Cancelled, None, 0),

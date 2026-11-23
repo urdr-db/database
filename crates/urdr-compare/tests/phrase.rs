@@ -34,6 +34,7 @@ fn start(dir: &std::path::Path) -> (u16, std::path::PathBuf) {
         login_secret: vec![7; 32],
         limits: Limits::default(),
         http: None,
+        tokens: Default::default(),
         web: Default::default(),
         log: Default::default(),
     };

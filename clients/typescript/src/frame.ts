@@ -28,9 +28,11 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
  * `binary-store`); minor 7 has `Validate` check RELAX NG, Schematron and
  * DTD hints too, with each issue's language and severity (decision
  * `validate-request`); minor 8 added schemas on plain `http:` after the
- * user agrees: `allowHttp` and `httpSchemas` (decision `schema-sources`).
+ * user agrees: `allowHttp` and `httpSchemas` (decision `schema-sources`);
+ * minor 9 added login tokens: `CreateToken`, `RevokeToken` and the `TOKEN`
+ * login (decision `login-tokens`).
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 8 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 9 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.
@@ -84,6 +86,12 @@ export const VALIDATE_LANGUAGES_MINOR = 7;
  * ignores it.
  */
 export const HTTP_SCHEMAS_MINOR = 8;
+/**
+ * The first minor version of major 1 whose servers offer the `TOKEN` login
+ * and know `CreateToken` and `RevokeToken`. An older server ends the
+ * connection over a frame type it does not know.
+ */
+export const TOKENS_MINOR = 9;
 
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {
@@ -153,6 +161,9 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.SCHEMA_STATE]: v1.SchemaStateSchema,
   [v1.FrameType.DESCRIBE_SCHEMA]: v1.DescribeSchemaSchema,
   [v1.FrameType.SCHEMA_OUTLINE]: v1.SchemaOutlineSchema,
+  [v1.FrameType.CREATE_TOKEN]: v1.CreateTokenSchema,
+  [v1.FrameType.TOKEN]: v1.TokenSchema,
+  [v1.FrameType.REVOKE_TOKEN]: v1.RevokeTokenSchema,
   [v1.FrameType.VALIDATE]: v1.ValidateSchema,
   [v1.FrameType.VALIDATION_REPORT]: v1.ValidationReportSchema,
   [v1.FrameType.ERROR]: v1.ErrorSchema,

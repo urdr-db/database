@@ -64,10 +64,20 @@ struct TokenEntry {
 }
 
 /// Tokens handed out, by the SHA-256 of the token, so the map never holds
-/// one that could be used as is.
+/// one that could be used as is. One store serves the HTTP API's bearer
+/// tokens and Ratatoskr's `TOKEN` login (decision `login-tokens`).
 #[derive(Default)]
-pub(crate) struct Tokens {
+pub struct Tokens {
     map: Mutex<HashMap<[u8; 32], TokenEntry>>,
+}
+
+impl std::fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never the hashes, only how many.
+        f.debug_struct("Tokens")
+            .field("held", &lock(&self.map).len())
+            .finish()
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -79,9 +89,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Tokens {
     /// A new token for `user`, whose credential's `StoredKey` is
     /// `stored_key`.
-    pub(crate) fn issue(&self, user: &str, stored_key: [u8; 32]) -> Result<String, ApiError> {
+    ///
+    /// # Errors
+    /// When the system's random source fails.
+    pub fn issue(&self, user: &str, stored_key: [u8; 32]) -> Result<String, getrandom::Error> {
         let mut raw = [0u8; 32];
-        getrandom::fill(&mut raw).map_err(|_| ApiError::internal("no random token"))?;
+        getrandom::fill(&mut raw)?;
         let token = URL_SAFE_NO_PAD.encode(raw);
         let now = Instant::now();
         let mut map = lock(&self.map);
@@ -116,7 +129,12 @@ impl Tokens {
 
     /// The user a token belongs to, while it is valid and the user's
     /// credential is still the one it was made with.
-    fn user(&self, token: &str, current: impl FnOnce(&str) -> Option<[u8; 32]>) -> Option<String> {
+    /// `current` gives a user's `StoredKey` now.
+    pub fn user(
+        &self,
+        token: &str,
+        current: impl FnOnce(&str) -> Option<[u8; 32]>,
+    ) -> Option<String> {
         let key = digest(token);
         let mut map = lock(&self.map);
         let entry = map.get(&key)?;
@@ -128,7 +146,7 @@ impl Tokens {
     }
 
     /// Ends a token; `false` if it was not valid.
-    pub(crate) fn revoke(&self, token: &str) -> bool {
+    pub fn revoke(&self, token: &str) -> bool {
         lock(&self.map).remove(&digest(token)).is_some()
     }
 }

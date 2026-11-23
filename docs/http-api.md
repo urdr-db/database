@@ -9,7 +9,7 @@
 Every request needs a user, sent in one of two ways:
 
 - **HTTP Basic:** `Authorization: Basic base64(user:password)`. TLS protects the password on the way, and the server checks it against the stored SCRAM credential (`docs/security/authentication.md`). Each check costs some milliseconds of CPU, so for repeated requests use a token.
-- **A token:** `POST /v1/tokens` with Basic returns `{"token": "…", "expires_in": 3600}`. Send it as `Authorization: Bearer …` for an hour. Tokens live in the server's memory only. A restart, `DELETE /v1/tokens/current` with the token, a new password for the user, or dropping the user ends them. A user holds at most 20 tokens at once; a new one ends their oldest.
+- **A token:** `POST /v1/tokens` with Basic returns `{"token": "…", "expires_in": 3600}`. Send it as `Authorization: Bearer …` for an hour. Tokens live in the server's memory only. A restart, `DELETE /v1/tokens/current` with the token, a new password for the user, or dropping the user ends them. A user holds at most 20 tokens at once; a new one ends their oldest. The same tokens log in over Ratatoskr with the `TOKEN` login, and Ratatoskr's `CreateToken` makes tokens this API takes (decision `login-tokens`).
 
 A missing or wrong login gets `401` with `WWW-Authenticate: Basic`. What a user may do is the same as over the wire protocol (`docs/security/permissions.md`). A refusal is `403`.
 

@@ -251,6 +251,7 @@ async fn start() -> TestServer {
             ..Limits::default()
         },
         http: None,
+        tokens: Default::default(),
         web: Default::default(),
         log: Default::default(),
     };
@@ -2317,7 +2318,7 @@ async fn welcome_offers_protocol_1_6_and_update_queries() {
     let Message::Welcome(w) = c.recv().await.unwrap().message else {
         panic!("expected Welcome");
     };
-    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 8 }));
+    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 9 }));
     assert!(
         w.languages.iter().any(|l| l == "XQUF30"),
         "{:?}",
@@ -2898,4 +2899,170 @@ async fn before_1_6_binary_resources_are_neither_stored_nor_sent() {
         resource_done(end).kind,
         v1::ResourceKind::Unspecified as i32
     );
+}
+
+impl Client {
+    /// Logs in with a login token (protocol 1.9); returns the answer.
+    async fn login_token(&mut self, token: &str) -> Message {
+        self.send(
+            0,
+            Message::AuthStart(v1::AuthStart {
+                mechanism: "TOKEN".into(),
+                initial_response: token.as_bytes().to_vec(),
+            }),
+        )
+        .await;
+        self.recv().await.unwrap().message
+    }
+
+    /// Asks for a login token; panics unless one comes.
+    async fn create_token(&mut self, rid: u32) -> v1::Token {
+        match self
+            .request(rid, Message::CreateToken(v1::CreateToken {}))
+            .await
+        {
+            Message::Token(t) => t,
+            other => panic!("expected Token, got {other:?}"),
+        }
+    }
+}
+
+/// Expects a fatal `urdr:AUTH000n` and the Goodbye after it.
+async fn refused_login(c: &mut Client, answer: Message, code: &str) {
+    assert_eq!(error_code(&answer), code);
+    let Message::Error(e) = answer else {
+        unreachable!()
+    };
+    assert!(e.fatal);
+    assert!(matches!(
+        c.recv().await.unwrap().message,
+        Message::Goodbye(_)
+    ));
+}
+
+#[tokio::test]
+async fn login_tokens_log_in_again_and_end_when_revoked() {
+    let server = start().await;
+    let mut admin = Client::ready_at(&server, 0, 9).await;
+    let token = admin.create_token(1).await;
+    assert_eq!(token.expires_in_seconds, 3600);
+    assert_eq!(token.token.len(), 43, "256 random bits, base64url");
+
+    // From 1.9 the server offers TOKEN, after the SCRAM mechanisms.
+    let mut c = Client::connect(&server).await;
+    let welcome = c.hello_at(0, 9).await;
+    assert_eq!(
+        welcome.auth_mechanisms,
+        ["SCRAM-SHA-256-PLUS", "SCRAM-SHA-256", "TOKEN"]
+    );
+    let Message::Ready(ready) = c.login_token(&token.token).await else {
+        panic!("token login failed");
+    };
+    assert_eq!(ready.user, "admin");
+    assert!(ready.final_data.is_empty());
+    assert_eq!(ready.session_id.len(), 16);
+    // A connection that logged in with a token renews it.
+    let fresh = c.create_token(1).await;
+    assert_ne!(fresh.token, token.token);
+    let created = c
+        .request(
+            2,
+            Message::CreateDatabase(v1::CreateDatabase { name: "d".into() }),
+        )
+        .await;
+    assert!(matches!(created, Message::ResourceDone(_)), "{created:?}");
+
+    // Revoked, it logs in no more; revoking again still succeeds.
+    for rid in [3, 4] {
+        let done = c
+            .request(
+                rid,
+                Message::RevokeToken(v1::RevokeToken {
+                    token: token.token.clone(),
+                }),
+            )
+            .await;
+        assert!(matches!(done, Message::ResourceDone(_)), "{done:?}");
+    }
+    let mut again = Client::connect(&server).await;
+    again.hello_at(0, 9).await;
+    let answer = again.login_token(&token.token).await;
+    refused_login(&mut again, answer, "urdr:AUTH0001").await;
+    // The fresh one still works, and a made-up one does not.
+    let mut renewed = Client::connect(&server).await;
+    renewed.hello_at(0, 9).await;
+    assert!(matches!(
+        renewed.login_token(&fresh.token).await,
+        Message::Ready(_)
+    ));
+    let mut guess = Client::connect(&server).await;
+    guess.hello_at(0, 9).await;
+    let answer = guess.login_token("not-a-token").await;
+    refused_login(&mut guess, answer, "urdr:AUTH0001").await;
+
+    // The log names the token login but never holds a token.
+    let (entries, _) = read_log(&mut admin, 2, 0, 0).await;
+    let text = format!("{entries:?}");
+    assert!(!text.contains(&token.token) && !text.contains(&fresh.token));
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.detail == "TOKEN" && e.user == "admin")
+    );
+}
+
+#[tokio::test]
+async fn token_login_needs_protocol_1_9() {
+    let server = start().await;
+    let mut admin = Client::ready_at(&server, 0, 9).await;
+    let token = admin.create_token(1).await;
+    let mut c = Client::connect(&server).await;
+    let welcome = c.hello_at(0, 8).await;
+    assert!(!welcome.auth_mechanisms.contains(&"TOKEN".to_owned()));
+    let answer = c.login_token(&token.token).await;
+    refused_login(&mut c, answer, "urdr:AUTH0002").await;
+}
+
+#[tokio::test]
+async fn a_new_password_ends_tokens_for_good() {
+    let server = start().await;
+    let mut admin = Client::ready(&server, 0).await;
+    let ada = "ada's long password";
+    let created = admin
+        .request(
+            1,
+            Message::CreateUser(v1::CreateUser {
+                name: "ada".into(),
+                credential: Some(wire_credential(ada)),
+            }),
+        )
+        .await;
+    assert!(matches!(created, Message::ResourceDone(_)), "{created:?}");
+    let mut c = Client::connect(&server).await;
+    c.hello_at(0, 9).await;
+    assert!(matches!(c.login("ada", ada, true).await, Message::Ready(_)));
+    let token = c.create_token(1).await;
+    let changed = c
+        .request(
+            2,
+            Message::SetCredential(v1::SetCredential {
+                name: "ada".into(),
+                credential: Some(wire_credential("a new long password")),
+            }),
+        )
+        .await;
+    assert!(matches!(changed, Message::ResourceDone(_)), "{changed:?}");
+
+    // The open connection may not renew: that would outlive the change.
+    let refused = c.request(3, Message::CreateToken(v1::CreateToken {})).await;
+    assert_eq!(error_code(&refused), "urdr:AUTH0003");
+    let Message::Error(e) = refused else {
+        unreachable!()
+    };
+    assert!(!e.fatal);
+    // The old token logs in no more.
+    let mut old = Client::connect(&server).await;
+    old.hello_at(0, 9).await;
+    let answer = old.login_token(&token.token).await;
+    refused_login(&mut old, answer, "urdr:AUTH0001").await;
 }
