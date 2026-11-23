@@ -172,6 +172,35 @@ test("saves only if nobody changed the document since it was read", async () => 
   await db.deleteDocument("dict", path, { expectedVersion: mine });
 });
 
+test("stores and fetches binary resources byte for byte", async () => {
+  // Bytes no XML parser would take, larger than a frame.
+  const data = Uint8Array.from({ length: 300_000 }, (_, i) => i % 251);
+  const first = await db.storeBinary("dict", "haller/blob.bin", data);
+  const got = await db.retrieve("dict", "haller/blob.bin");
+  assert.equal(got.kind, "binary");
+  assert.equal(got.version, first);
+  assert.ok(Buffer.from(got.data).equals(Buffer.from(data)), "the bytes came back changed");
+
+  // A string is stored as UTF-8 and not parsed; versions are checked.
+  const query = "for $l in //lemma return string($l) (: všemír :)";
+  await assert.rejects(
+    db.storeBinary("dict", "haller/blob.bin", query, { expectedVersion: "nope" }),
+    (e: unknown) => e instanceof UrdrError && e.isVersionConflict,
+  );
+  await db.storeBinary("dict", "haller/lemmas.xq", query, { mode: "create" });
+  assert.equal(await db.retrieveDocumentText("dict", "haller/lemmas.xq"), query);
+  const listed = (await db.listCollection("dict", "haller")).resources.find((r) => r.name === "lemmas.xq");
+  assert.equal(listed?.kind, "binary");
+
+  // In a transaction too.
+  const tx = await db.begin("dict");
+  await tx.storeBinary("haller/tx.xq", "1 + 1");
+  assert.equal((await tx.retrieve("haller/tx.xq")).kind, "binary");
+  await tx.commit();
+  assert.equal(await db.retrieveDocumentText("dict", "haller/tx.xq"), "1 + 1");
+  assert.equal((await db.retrieve("dict", context.path)).kind, "xml");
+});
+
 test("manages users, roles and grants", async () => {
   await db.createDatabase("notes");
   await db.createUser("ada", "ada's long password");

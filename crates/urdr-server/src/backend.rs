@@ -4,13 +4,11 @@
 //! can be tested on its own. [`urdr_engine::Engine`] is the real
 //! implementation.
 
-use std::sync::Arc;
-
 use urdr_engine::{
     BackupInfo, CachedSchema, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError,
-    ErrorCode, Executed, FullTextSpec, Grant, QueryRequest, ResourceInfo, SchemaDescription,
-    SchemaSiteList, ScramCredential, SerializedItem, StoreMode, Transaction, TransformOutput,
-    TransformRequest, UserInfo, ValidationReport, Version,
+    ErrorCode, Executed, FullTextSpec, Grant, QueryRequest, Resource, ResourceInfo,
+    SchemaDescription, SchemaSiteList, ScramCredential, SerializedItem, StoreMode, Transaction,
+    TransformOutput, TransformRequest, UserInfo, ValidationReport, Version,
 };
 
 /// Result items of a query, produced one at a time.
@@ -87,7 +85,15 @@ pub trait TxnHandle: Send + 'static {
         data: Vec<u8>,
         expected: Option<&Version>,
     ) -> Result<Version, EngineError>;
-    fn retrieve_document(&self, path: &str) -> Result<(Arc<[u8]>, Version), EngineError>;
+    fn store_binary(
+        &self,
+        path: &str,
+        mode: StoreMode,
+        data: Vec<u8>,
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError>;
+    /// An XML document or a binary resource, with its version.
+    fn retrieve(&self, path: &str) -> Result<(Resource, Version), EngineError>;
     fn delete_document(&self, path: &str, expected: Option<&Version>) -> Result<(), EngineError>;
     fn execute(
         &self,
@@ -113,8 +119,18 @@ impl TxnHandle for Transaction {
         self.store_document_if(path, mode, data, expected)
     }
 
-    fn retrieve_document(&self, path: &str) -> Result<(Arc<[u8]>, Version), EngineError> {
-        self.retrieve_document_versioned(path)
+    fn store_binary(
+        &self,
+        path: &str,
+        mode: StoreMode,
+        data: Vec<u8>,
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError> {
+        self.store_binary_if(path, mode, data, expected)
+    }
+
+    fn retrieve(&self, path: &str) -> Result<(Resource, Version), EngineError> {
+        self.retrieve_versioned(path)
     }
 
     fn delete_document(&self, path: &str, expected: Option<&Version>) -> Result<(), EngineError> {
@@ -177,13 +193,24 @@ pub trait Backend: Send + Sync + 'static {
         data: &[u8],
         schema: &str,
     ) -> Result<SchemaDescription, EngineError>;
-    /// A document with its version.
-    fn retrieve_document(
+    /// Stores a binary resource, byte for byte; with `expected`, only if
+    /// what is there is at that version (decision `binary-store`).
+    fn store_binary(
         &self,
         user: &str,
         database: &str,
         path: &str,
-    ) -> Result<(Arc<[u8]>, Version), EngineError>;
+        mode: StoreMode,
+        data: Vec<u8>,
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError>;
+    /// An XML document or a binary resource, with its version.
+    fn retrieve(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+    ) -> Result<(Resource, Version), EngineError>;
     /// Deletes a document; with `expected`, only if it is at that version.
     fn delete_document(
         &self,
@@ -391,14 +418,26 @@ impl Backend for Engine {
             .describe_schema(database, path, data, schema)
     }
 
-    fn retrieve_document(
+    fn store_binary(
         &self,
         user: &str,
         database: &str,
         path: &str,
-    ) -> Result<(Arc<[u8]>, Version), EngineError> {
+        mode: StoreMode,
+        data: Vec<u8>,
+        expected: Option<&Version>,
+    ) -> Result<Version, EngineError> {
         self.session(user)
-            .retrieve_document_versioned(database, path)
+            .store_binary_if(database, path, mode, data, expected)
+    }
+
+    fn retrieve(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+    ) -> Result<(Resource, Version), EngineError> {
+        self.session(user).retrieve_versioned(database, path)
     }
 
     fn delete_document(

@@ -60,9 +60,14 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "store a file as a document, replacing one that exists; with VERSION (see ls), only if it is still at that version",
     ),
     (
+        "store-binary",
+        "DB PATH FILE [VERSION]",
+        "store a file byte for byte as a binary resource, replacing what is there; with VERSION, only if it is still at that version",
+    ),
+    (
         "get",
         "DB PATH [FILE]",
-        "print a stored document, or save it to FILE",
+        "print a stored document or binary resource, or save it to FILE",
     ),
     (
         "delete",
@@ -222,6 +227,19 @@ fn transaction_command(
             ));
             shell.step_ended(stored)?;
         }
+        ("store-binary", [d, p, file, version @ ..], Some((id, db))) if version.len() <= 1 => {
+            let data =
+                std::fs::read(file).map_err(|e| ClientError::Config(format!("{file}: {e}")))?;
+            same_database(d, &db)?;
+            let expected = version.first().copied();
+            let stored = rt.block_on(shell.client.transaction(id, &db).store_binary_if(
+                p,
+                v1::StoreMode::Upsert,
+                &data,
+                expected,
+            ));
+            shell.step_ended(stored)?;
+        }
         ("get", [d, p, file @ ..], Some((id, db))) if file.len() <= 1 => {
             same_database(d, &db)?;
             let got = rt.block_on(shell.client.transaction(id, &db).retrieve_document(p));
@@ -339,6 +357,12 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
                 std::fs::read(file).map_err(|e| ClientError::Config(format!("{file}: {e}")))?;
             let expected = version.first().copied();
             rt.block_on(client.store_document_if(d, p, v1::StoreMode::Upsert, &data, expected))?;
+        }
+        ("store-binary", [d, p, file, version @ ..]) if version.len() <= 1 => {
+            let data =
+                std::fs::read(file).map_err(|e| ClientError::Config(format!("{file}: {e}")))?;
+            let expected = version.first().copied();
+            rt.block_on(client.store_binary_if(d, p, v1::StoreMode::Upsert, &data, expected))?;
         }
         ("get", [d, p]) => {
             let data = rt.block_on(client.retrieve_document(d, p))?;

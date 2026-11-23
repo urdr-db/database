@@ -541,3 +541,36 @@ fn describe_schema_in_the_shell() {
         "no outline: the schema /d/c/gone.xsd is not stored\n"
     );
 }
+
+#[test]
+fn binary_resources_in_the_shell() {
+    let (dir, data) = init();
+    let live = serve(&data);
+    let file = dir.path().join("lemmas.xq");
+    std::fs::write(&file, "//lemma ! string()").unwrap();
+    let back = dir.path().join("back.xq");
+    let run = |statements: &[String]| {
+        let args: Vec<&str> = statements.iter().flat_map(|s| ["-c", s.as_str()]).collect();
+        shell(&data, live.port, &args, None)
+    };
+    stdout(&run(&[
+        "\\create-database d".into(),
+        "\\create-collection d q".into(),
+        format!("\\store-binary d q/lemmas.xq {}", file.display()),
+        format!("\\get d q/lemmas.xq {}", back.display()),
+    ]));
+    assert_eq!(std::fs::read(&back).unwrap(), b"//lemma ! string()");
+    assert_eq!(
+        stdout(&run(&["\\get d q/lemmas.xq".into()])),
+        "//lemma ! string()\n"
+    );
+    // The same in a transaction.
+    let other = dir.path().join("other.xq");
+    std::fs::write(&other, "1 + 1").unwrap();
+    stdout(&run(&[
+        "\\begin d".into(),
+        format!("\\store-binary d q/other.xq {}", other.display()),
+        "\\commit".into(),
+    ]));
+    assert_eq!(stdout(&run(&["\\get d q/other.xq".into()])), "1 + 1\n");
+}

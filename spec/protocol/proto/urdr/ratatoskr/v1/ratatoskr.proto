@@ -529,8 +529,10 @@ enum StoreMode {
   STORE_MODE_UPSERT = 3;
 }
 
-// Stores an XML document. `data` holds the document's bytes as they are to
-// be stored (any encoding its XML declaration names). A document larger than
+// Stores an XML document, or from protocol 1.6 a binary resource. `data`
+// holds the document's bytes as they are to be stored (any encoding its XML
+// declaration names); a binary resource's bytes are kept exactly as sent,
+// and are not parsed. A document larger than
 // the server's frame limit is sent in pieces: this frame carries the first
 // piece with `continued = true`, and DocumentData frames with the same
 // request id carry the rest, the last with `continued = false`.
@@ -550,12 +552,19 @@ message StoreDocument {
   // The open transaction this store is a step of (protocol 1.2); 0 means
   // none.
   uint64 transaction = 7;
+  // What to store (protocol 1.6): RESOURCE_KIND_BINARY for a binary
+  // resource; unspecified or RESOURCE_KIND_XML for an XML document. An XML
+  // document and a binary resource share one name space, so either may
+  // replace the other.
+  ResourceKind kind = 8;
 }
 
 // Fetches a stored document exactly as stored (architecture invariant 21).
 // The server answers with one or more DocumentData frames, the last with
 // `continued = false`, then ResourceDone carrying the version of the
-// document sent.
+// document sent. From protocol 1.6 it also fetches a binary resource, byte
+// for byte, and ResourceDone.kind says which it sent; before 1.6 a binary
+// resource fails with urdr:RES0001.
 message RetrieveDocument {
   string database = 1;
   string path = 2;
@@ -722,6 +731,9 @@ message ResourceDone {
   // the version of the document sent. Empty for other requests. A version
   // is an opaque token: compare it for equality only.
   string version = 2;
+  // For RetrieveDocument (protocol 1.6), whether an XML document or a
+  // binary resource was sent. Unspecified for other requests.
+  ResourceKind kind = 3;
 }
 
 // Compacts a database: copies the newest version of every record, packed,
