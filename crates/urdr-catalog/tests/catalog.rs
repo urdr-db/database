@@ -747,6 +747,83 @@ async fn ids(
     out
 }
 
+/// A collection's value index can be turned off and on again after it is
+/// created: either way the index is unused until the next build, which
+/// drops the old entries or adds the documents' entries.
+#[test]
+fn the_value_index_setting_can_change_after_creation() {
+    let sim = Sim::new(15);
+    let fs = sim.fs();
+    let h = sim.handle();
+    h.block_on(async {
+        let (db, cat) = open(&fs, true).await;
+        let t = db.begin().await.unwrap();
+        for c in ["a", "b"] {
+            cat.create_collection(&t, c, CollectionSettings::default())
+                .await
+                .unwrap();
+            for d in ["d1", "d2"] {
+                cat.store_xml(&t, c, d, b"<r><k>x</k></r>").await.unwrap();
+            }
+        }
+        t.commit().await.unwrap();
+        let s = db.snapshot();
+        let a = ids(&cat, &s, "a", &["d1", "d2"]).await;
+        let b = ids(&cat, &s, "b", &["d1", "d2"]).await;
+        drop(s);
+
+        // Off: unused at once, its entries gone after the build.
+        let t = db.begin().await.unwrap();
+        assert!(cat.set_value_index(&t, "b", false).await.unwrap());
+        assert!(!cat.set_value_index(&t, "b", false).await.unwrap());
+        assert!(matches!(
+            cat.set_value_index(&t, "none", false).await,
+            Err(CatalogError::NotFound(_))
+        ));
+        t.commit().await.unwrap();
+        let s = db.snapshot();
+        let info = cat.collection(&s, "b").await.unwrap().unwrap();
+        assert!(!info.settings.path_index && !info.has_value_index());
+        drop(s);
+        cat.build_value_indexes().await.unwrap();
+        let s = db.snapshot();
+        assert_eq!(docs_with(&cat, &s, "x").await, a);
+        drop(s);
+
+        // Stored while off: no entries.
+        let t = db.begin().await.unwrap();
+        cat.store_xml(&t, "b", "d3", b"<r><k>x</k></r>")
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        let s = db.snapshot();
+        assert_eq!(docs_with(&cat, &s, "x").await, a);
+        let b3 = ids(&cat, &s, "b", &["d3"]).await;
+        drop(s);
+
+        // On: unused until the build, then it has every document.
+        let t = db.begin().await.unwrap();
+        assert!(cat.set_value_index(&t, "b", true).await.unwrap());
+        t.commit().await.unwrap();
+        let s = db.snapshot();
+        let info = cat.collection(&s, "b").await.unwrap().unwrap();
+        assert!(info.settings.path_index && info.values_deferred && !info.has_value_index());
+        drop(s);
+        cat.build_value_indexes().await.unwrap();
+        let s = db.snapshot();
+        assert!(
+            cat.collection(&s, "b")
+                .await
+                .unwrap()
+                .unwrap()
+                .has_value_index()
+        );
+        let all: BTreeSet<u64> = a.iter().chain(&b).chain(&b3).copied().collect();
+        assert_eq!(docs_with(&cat, &s, "x").await, all);
+    })
+    .unwrap();
+}
+
 /// A bulk import defers a collection's value index (decision
 /// `bulk-import`): documents stored, replaced and deleted meanwhile write
 /// no value entries, the collection reports it, and the build at the end

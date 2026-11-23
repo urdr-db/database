@@ -907,6 +907,37 @@ impl<F: Fs + Clone> Catalog<F> {
         Ok(true)
     }
 
+    /// Turns the value index of `collection` on or off (its `path_index`
+    /// setting) in `txn`. Returns whether the setting changed.
+    ///
+    /// Either way the collection is marked as for a bulk import, before
+    /// the setting is written: turned on, the index stays unused until
+    /// [`build_value_indexes`](Self::build_value_indexes) has built it from
+    /// the documents; turned off, that build drops its old entries, so
+    /// their space comes back then. Until then lookups in the collection
+    /// use the path index. Like [`defer_value_index`](Self::defer_value_index),
+    /// the mark is not transactional: if `txn` aborts, the mark only makes
+    /// the next build rebuild the collection's entries as they are.
+    ///
+    /// # Errors
+    /// [`CatalogError::NotFound`] for an unknown collection; storage
+    /// errors.
+    pub async fn set_value_index(&self, txn: &Txn<F>, collection: &str, on: bool) -> Result<bool> {
+        let mut c = self.need_collection(txn.snapshot(), collection).await?;
+        if c.settings.path_index == on {
+            return Ok(false);
+        }
+        self.deferred_tree
+            .put(self.db.trees(), &c.id.to_be_bytes(), &[])
+            .await?;
+        c.settings.path_index = on;
+        c.changed = self.clock.now_micros();
+        self.meta
+            .put(txn, &coll_key(collection), &c.encode())
+            .await?;
+        Ok(true)
+    }
+
     /// Builds the value index of every collection whose index is deferred,
     /// from its documents, page by page, keeping the entries of the other
     /// collections, and turns it on again. The database's open does this
