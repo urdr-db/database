@@ -1085,12 +1085,14 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     onProblems: (id, problems) => patch(id, (t) => ({ problems, schema: problems.some((p) => p.source === "well-formedness") ? undefined : t.schema })),
     validate: async (id, text) => {
       const ref = tabs.find((t) => t.id === id)?.document;
-      if (!ref || !client) return [];
+      if (!ref || !client) return { problems: [], languages: [] };
       let schema: SchemaCheck;
       let problems: Problem[] = [];
+      let languages: readonly string[] = [];
       try {
         const report = await client.validate(ref.database, ref.path, text);
         schema = { status: report.status === "no-schema" ? "unchecked" : report.status, schemas: report.schemas, note: report.note };
+        languages = report.languages;
         problems = report.issues.map((i) => ({
           // Schematron advice is a warning, and so is an XSD issue
           // without a constraint: a part of the schema the server could
@@ -1109,7 +1111,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       }
       patch(id, () => ({ schema }));
       refreshOutline(id, ref, text, schema.schemas.join("\n"));
-      return problems;
+      return { problems, languages };
     },
     checkReferences: (id) => !tabs.find((t) => t.id === id)?.stylesheet,
     outline: (id) => outlines.current.get(id)?.outline,

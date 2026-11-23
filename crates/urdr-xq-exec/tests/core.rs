@@ -738,7 +738,16 @@ fn kind_tests_with_types_and_document_tests() {
              $e/@x instance of attribute(*, xs:anySimpleType), \
              $e/@x instance of attribute(*, xs:integer))"
         ),
-        "true true false true true false"
+        // Under construction mode preserve, the default, a constructed
+        // element is xs:anyType; under strip it is xs:untyped.
+        "false true false true true false"
+    );
+    assert_eq!(
+        eval(
+            "declare construction strip; <a/> instance of element(*, xs:untyped), \
+             <a/> instance of element(a, xs:anyType)"
+        ),
+        "true true"
     );
     assert_eq!(
         eval(

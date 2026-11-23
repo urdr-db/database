@@ -771,6 +771,19 @@ raises `XQDY0102`. An attribute in a namespace constructed on its own
 gets a prefix too, and `xml:id` values are whitespace-collapsed. Building
 counts against the query's memory limit and checks the interrupt.
 
+The construction mode (XQuery 3.1, sections 3.9.1.3 and 4.6) decides the
+types of constructed trees. Under `preserve`, the default, a constructed
+element is `xs:anyType` and a copied element or attribute keeps its type
+annotation, typed value and `nilled`, `is-id` and `is-idrefs` properties,
+so `<e>{$typed/n}</e>/n` is still an `xs:integer` element. Copying a node
+whose typed value holds a QName or NOTATION raises `XQTY0086` when the
+copy cannot keep the namespaces it needs: under `copy-namespaces
+no-preserve`, or for an attribute copied on its own. Under `declare
+construction strip` every constructed and copied node is untyped
+(`xs:untyped`, `xs:untypedAtomic`). Stylesheets compile with `strip`,
+since XSLT result trees are untyped unless a `validation` attribute says
+otherwise.
+
 ### String constructors
 
 A string constructor (``` ``[Hello `{$name}`!]`` ```, XQuery 3.1 section

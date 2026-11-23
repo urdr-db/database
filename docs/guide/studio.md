@@ -312,6 +312,10 @@ your query tabs. If it is open already, Studio switches to its tab.
   warning, since the document may still be valid against its schema;
   the other findings are errors. Studio does not read an external DTD,
   so if the document has one, a missing IDREF target is only a warning.
+  When the server validates the document against its DTD, it checks the
+  DTD's ids and IDREFs itself, and Studio leaves those to it so nothing
+  is listed twice. RELAX NG checks only that ids look right, not that
+  references reach them, so Studio still checks those.
   Stylesheet tabs are not checked this way.
 - As you type, Studio suggests element names after `<`, attributes in a
   tag and attribute values. When the document names its schema (as for
