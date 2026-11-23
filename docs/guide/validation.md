@@ -6,9 +6,19 @@ number). **Validating** a document means checking it against that
 rulebook. It catches mistakes a well-formedness check cannot, like a
 `<letter>` without its `date`, or `n="twelve"` where a number belongs.
 
-Urdr checks documents against **XML Schema (XSD 1.1)** on the server.
-RELAX NG, Schematron and DTDs are still being built. Nothing is stored
-when you check: you can check a draft before you save it.
+Urdr knows three schema languages:
+
+- **XML Schema (XSD 1.1)**, the W3C's own. The `\validate` command, the
+  HTTP API, the clients and Studio check documents against it.
+- **RELAX NG**, a shorter rulebook language that TEI and many editions
+  use. Queries check against it with `validate:rng` (below).
+- **Schematron**, which does not describe the whole document but adds
+  rules a grammar cannot say, such as "every book needs a price" or "a
+  date must not be in the future". Queries run it with
+  `validate:schematron` (below).
+
+DTDs are still being built. Nothing is stored when you check: you can
+check a draft before you save it.
 
 ## Which schema is used
 
@@ -90,6 +100,116 @@ Add `"text"` to check a draft instead of the stored document, and
 `invalid` or `no-schema` (then `note` says why nothing was checked).
 See [`docs/http-api.md`](../http-api.md#validation).
 
+## RELAX NG and Schematron in queries
+
+These two run inside a query, so you can check one document or a whole
+collection, and use the answer like any other value. You hand the
+functions the document and the schema, here both stored in the
+`library` database of [Your first database](first-database.md), with a
+RELAX NG schema at `schemas/catalog.rng` that wants `year` to be a year
+and a Schematron schema at `schemas/catalog.sch` that wants every book
+to have a price:
+
+```xquery
+validate:rng(doc('library/books/catalog.xml'), doc('library/schemas/catalog.rng'))
+```
+
+The answer is `true` or `false`. To see why, ask for the report:
+
+```xquery
+validate:rng-report(doc('library/books/catalog.xml'), doc('library/schemas/catalog.rng'))
+```
+
+```xml
+<validate:report xmlns:validate="urn:urdr:validate" valid="false">
+  <validate:error path="/catalog/book[2]/@year">the value 'MDCCCXIII' of attribute 'year' is not valid</validate:error>
+</validate:report>
+```
+
+`validate:schematron` and `validate:schematron-report` work the same
+way. The report is SVRL, Schematron's standard report format, which
+lists each rule that fired and each assertion that failed, with its
+message:
+
+```xquery
+validate:schematron-report(doc('library/books/catalog.xml'), doc('library/schemas/catalog.sch'))
+```
+
+```xml
+<svrl:schematron-output xmlns:svrl="http://purl.oclc.org/dsdl/svrl" phase="#ALL">
+  <svrl:active-pattern/>
+  <svrl:fired-rule context="book"/>
+  <svrl:fired-rule context="book"/>
+  <svrl:failed-assert test="price" location="/Q{}catalog[1]/Q{}book[2]">
+    <svrl:text>Every book needs a price.</svrl:text>
+  </svrl:failed-assert>
+</svrl:schematron-output>
+```
+
+To find every document in a collection that breaks the rules:
+
+```xquery
+for $d in collection('library/books')
+where not(validate:rng($d, doc('library/schemas/catalog.rng')))
+return document-uri($d)
+```
+
+A few things to know:
+
+- The prefix `validate` needs no declaration.
+- A RELAX NG schema in **compact syntax** (`.rnc`) is a string: pass
+  `unparsed-text(...)` or the text itself, with
+  `map { 'syntax': 'compact' }` as a third argument.
+- A RELAX NG grammar with **embedded Schematron rules**, as TEI's
+  `tei_all.rng` has, can be passed to `validate:schematron` to run those
+  rules.
+- `validate:schematron` answers `false` only for real errors: a message
+  marked `role="warning"`, `"info"` or `"nonfatal"` shows in the report
+  but does not make the document invalid. A third argument
+  `map { 'phase': 'ID' }` runs one phase of the schema.
+- `include` and `import` inside these schemas are not followed yet, and
+  the schema has to be passed as a node: these functions do not download
+  schemas from the web.
+- A broken schema answers `urdr:VALS0001`, with the reason and place; a
+  Schematron schema that cannot run (an unknown phase, an error in a
+  rule's XPath) answers `urdr:VALS0002`.
+
+The full list of signatures is in
+[`docs/query/validation.md`](../query/validation.md).
+
+## What a schema allows
+
+Sometimes you want the rulebook itself rather than a verdict: which
+elements may go inside a `book`, which attributes it needs. The
+`\describe-schema` command lists that, one block per element, for an
+XML Schema or a RELAX NG schema in XML syntax:
+
+```text
+urdr> \describe-schema library books/catalog.xml /library/schemas/catalog.rng
+schemas: /library/schemas/catalog.rng
+author
+  text
+book
+  children: author, price, title
+  attributes: id (required), year (required)
+catalog (root)
+  children: book
+price
+  text
+title
+  text
+```
+
+`(root)` marks an element that may be the document element. Listed
+values show as `= a | b`, and `*` means a wildcard lets in more than is
+listed. The schema is found as for `\validate`: the one you name, or the
+one the document points to. `\describe-schema-file FILE DB PATH
+[SCHEMA]` does the same for a file on your computer. Studio uses the same
+outline to suggest elements and attributes as you type
+([Using Studio](studio.md)). The clients have `describe_schema` (Rust)
+and `describeSchema` (TypeScript). RELAX NG compact syntax and DTDs are
+not described yet: the answer says no schema was found, and why.
+
 ## From the clients and Studio
 
 The TypeScript client's `validate` and the Rust client's `validate` send
@@ -98,7 +218,9 @@ problems under Problems ([Using Studio](studio.md)).
 
 ## Not yet
 
-- RELAX NG, Schematron and DTD validation.
+- DTD validation.
+- RELAX NG and Schematron from `\validate`, the HTTP API and Studio's
+  check as you type (they work in queries, above).
 - Listing and refreshing downloaded schemas and the sites from the shell
   and the HTTP API (Studio and the protocol have them:
   [Schema sites](studio.md#schema-sites)).
