@@ -1,0 +1,1 @@
+- `urdr-xq-exec`: `castable as` raises the error of an operand that cannot be atomized (`FOTY0013` for a map or function item) instead of answering false, and `fn:number` does the same. In XQuery 1.0 mode, an untyped value passed as a user function's `xs:QName` argument is `XPTY0004`, and an option name without a prefix is `XPST0081`.

@@ -770,12 +770,22 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             source,
             position,
             target,
-        } => vacuous(crate::update::insert(source, *position, target, &cx, span)),
+            copy,
+        } => vacuous(crate::update::insert(
+            source, *position, target, *copy, &cx, span,
+        )),
         OpKind::Delete(target) => vacuous(crate::update::delete(target, &cx)),
         OpKind::ReplaceNode {
             target,
             replacement,
-        } => vacuous(crate::update::replace_node(target, replacement, &cx, span)),
+            copy,
+        } => vacuous(crate::update::replace_node(
+            target,
+            replacement,
+            *copy,
+            &cx,
+            span,
+        )),
         OpKind::ReplaceValue { target, value } => {
             vacuous(crate::update::replace_value(target, value, &cx, span))
         }
@@ -783,7 +793,10 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             target,
             name,
             namespaces,
-        } => vacuous(crate::update::rename(target, name, namespaces, &cx, span)),
+            copy,
+        } => vacuous(crate::update::rename(
+            target, name, namespaces, *copy, &cx, span,
+        )),
         OpKind::CopyModify {
             copies,
             modify,
@@ -1720,22 +1733,6 @@ fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span
 }
 
 /// The first `n` atomic values of `items` (or fewer).
-/// Up to two atomic values of a cast operand. An error in evaluating the
-/// operand is raised, also for `castable as`; an item that cannot be
-/// atomized gives `None`.
-fn castable_operand(items: Items<'_>, span: Span) -> R<Option<Vec<AtomicValue>>> {
-    let mut v = Vec::new();
-    for item in items {
-        if atomize(item?, &mut v, span).is_err() {
-            return Ok(None);
-        }
-        if v.len() >= 2 {
-            break;
-        }
-    }
-    Ok(Some(v))
-}
-
 fn atomize_first(items: Items<'_>, n: usize, span: Span) -> R<Vec<AtomicValue>> {
     let mut v = Vec::new();
     for item in items {
@@ -2166,15 +2163,10 @@ fn cast<'a>(
     cx: &Cx<'a>,
     span: Span,
 ) -> Items<'a> {
-    // Two values are enough to know the operand is too long.
-    let atoms = match castable_operand(eval(input, cx.clone()), input.span) {
-        Ok(Some(a)) => a,
-        // An operand that cannot be atomized is not castable either.
-        Ok(None) if castable => return boolean(Ok(false)),
-        Ok(None) => match atomize_first(eval(input, cx.clone()), 2, input.span) {
-            Ok(a) => a,
-            Err(e) => return fail(e),
-        },
+    // Two values are enough to know the operand is too long. An operand
+    // that cannot be atomized raises its error, also for `castable as`.
+    let atoms = match atomize_first(eval(input, cx.clone()), 2, input.span) {
+        Ok(a) => a,
         Err(e) => return fail(e),
     };
     let value = match atoms.as_slice() {
@@ -2229,13 +2221,9 @@ fn cast_list(
     cx: &Cx<'_>,
     span: Span,
 ) -> R<Vec<Item>> {
-    let atoms = match castable_operand(eval(input, cx.clone()), input.span) {
-        Ok(Some(a)) => a,
-        // An operand that cannot be atomized is not castable either.
-        Ok(None) if castable => return Ok(vec![Item::Atomic(AtomicValue::boolean(false))]),
-        Ok(None) => atomize_first(eval(input, cx.clone()), 2, input.span)?,
-        Err(e) => return Err(e),
-    };
+    // Two values are enough to know the operand is too long. An operand
+    // that cannot be atomized raises its error, also for `castable as`.
+    let atoms = atomize_first(eval(input, cx.clone()), 2, input.span)?;
     let result = (|| {
         let value = match atoms.as_slice() {
             [] if optional => return Ok(Vec::new()),
@@ -2302,12 +2290,9 @@ fn cast_schema(
     cx: &Cx<'_>,
     span: Span,
 ) -> R<Vec<Item>> {
-    let atoms = match castable_operand(eval(input, cx.clone()), input.span) {
-        Ok(Some(a)) => a,
-        Ok(None) if castable => return Ok(vec![Item::Atomic(AtomicValue::boolean(false))]),
-        Ok(None) => atomize_first(eval(input, cx.clone()), 2, input.span)?,
-        Err(e) => return Err(e),
-    };
+    // Two values are enough to know the operand is too long. An operand
+    // that cannot be atomized raises its error, also for `castable as`.
+    let atoms = atomize_first(eval(input, cx.clone()), 2, input.span)?;
     let result = (|| {
         let value = match atoms.as_slice() {
             [] if optional => return Ok(Vec::new()),
@@ -2331,13 +2316,9 @@ fn cast_schema(
 }
 
 fn cast_error(input: &Op, optional: bool, castable: bool, cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
-    let atoms = match castable_operand(eval(input, cx.clone()), input.span) {
-        Ok(Some(a)) => a,
-        // An operand that cannot be atomized is not castable either.
-        Ok(None) if castable => return Ok(vec![Item::Atomic(AtomicValue::boolean(false))]),
-        Ok(None) => atomize_first(eval(input, cx.clone()), 2, input.span)?,
-        Err(e) => return Err(e),
-    };
+    // Two values are enough to know the operand is too long. An operand
+    // that cannot be atomized raises its error, also for `castable as`.
+    let atoms = atomize_first(eval(input, cx.clone()), 2, input.span)?;
     if castable {
         return Ok(vec![Item::Atomic(AtomicValue::boolean(
             atoms.is_empty() && optional,
@@ -2364,14 +2345,10 @@ fn cast_numeric<'a>(
     cx: &Cx<'a>,
     span: Span,
 ) -> Items<'a> {
-    let atoms = match castable_operand(eval(input, cx.clone()), input.span) {
-        Ok(Some(a)) => a,
-        // An operand that cannot be atomized is not castable either.
-        Ok(None) if castable => return boolean(Ok(false)),
-        Ok(None) => match atomize_first(eval(input, cx.clone()), 2, input.span) {
-            Ok(a) => a,
-            Err(e) => return fail(e),
-        },
+    // Two values are enough to know the operand is too long. An operand
+    // that cannot be atomized raises its error, also for `castable as`.
+    let atoms = match atomize_first(eval(input, cx.clone()), 2, input.span) {
+        Ok(a) => a,
         Err(e) => return fail(e),
     };
     let value = match atoms.as_slice() {

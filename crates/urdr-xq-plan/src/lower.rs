@@ -1427,6 +1427,7 @@ impl<'m> Lower<'m> {
                     ast::InsertPosition::Before => InsertPosition::Before,
                 },
                 target: self.boxed(target)?,
+                copy: self.copy,
             },
             ExprKind::Delete { target, .. } => OpKind::Delete(self.boxed(target)?),
             ExprKind::Replace {
@@ -1436,6 +1437,7 @@ impl<'m> Lower<'m> {
             } => OpKind::ReplaceNode {
                 target: self.boxed(target)?,
                 replacement: self.boxed(replacement)?,
+                copy: self.copy,
             },
             ExprKind::Replace {
                 value_of: true,
@@ -1455,6 +1457,7 @@ impl<'m> Lower<'m> {
                     target: self.boxed(target)?,
                     name: expr,
                     namespaces,
+                    copy: self.copy,
                 }
             }
             ExprKind::CopyModify {

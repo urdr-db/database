@@ -18,12 +18,19 @@
 // Transform; each output, the principal one first, is listed under
 // Results, where an HTML page can be previewed. A stylesheet opened from
 // Browse is a document tab that also runs, so it can be saved too.
+//
+// A file tab edits a file of one of the user's projects (ST-13, decision
+// `studio-projects`), kept in the browser: an XQuery or XPath file runs
+// like a query tab, an XML file is checked like a document tab, and an
+// XSLT file runs like a stylesheet tab. Its text goes to the project a
+// moment after each change, never to the server.
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SourceSpan, type Transaction, type TransformOptions } from "@urdr/client";
 import { ConfirmDialog } from "../components/Dialog";
+import { iconFor, Projects } from "../components/Projects";
 import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
 import { useContextMenu } from "../components/Menu";
@@ -37,6 +44,7 @@ import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
 import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
+import { fileKind, nameOf, readFile, within, writeFile, type FileRef } from "../lib/projects";
 import { tabName } from "../lib/tabname";
 import { isStylesheet, NEW_STYLESHEET, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
@@ -141,6 +149,21 @@ function sameDocument(a: DocumentRef, b: DocumentRef): boolean {
   return a.database === b.database && a.path === b.path;
 }
 
+
+/** Whether a tab edits XML that is not a stylesheet: a stored document,
+ * or an XML file of a project. */
+function isXml(t: Pick<StoredTab, "document" | "file" | "stylesheet">): boolean {
+  return !t.stylesheet && (!!t.document || (!!t.file && fileKind(t.file.path) === "xml"));
+}
+
+/** Whether a tab edits XML: a document, a stylesheet or an XML file. */
+function editsXml(t: Pick<StoredTab, "document" | "file" | "stylesheet">): boolean {
+  return !!t.stylesheet || isXml(t);
+}
+
+function sameFile(a: FileRef, b: FileRef): boolean {
+  return a.project === b.project && a.path === b.path;
+}
 
 function clock(): string {
   return new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -267,9 +290,9 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
 
   const [tabs, setTabs] = useState<Tab[]>(() =>
     loadTabs().map((t) => {
-      states.current.set(t.id, t.document || t.stylesheet ? docState(t.id, t.text) : newState(t.text, extensions));
-      const view = t.document && !t.stylesheet ? ("problems" as const) : ("results" as const);
-      return { ...t, run: IDLE, explained: UNEXPLAINED, view, messages: [], loading: t.document ? "loading" : undefined };
+      states.current.set(t.id, editsXml(t) ? docState(t.id, t.text) : newState(t.text, extensions));
+      const view = isXml(t) ? ("problems" as const) : ("results" as const);
+      return { ...t, run: IDLE, explained: UNEXPLAINED, view, messages: [], loading: t.document || t.file ? "loading" : undefined };
     }),
   );
   const [activeId, setActiveId] = useState(tabs[0]!.id);
@@ -299,12 +322,13 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     window.clearTimeout(persist.current);
     persist.current = window.setTimeout(() => {
       saveTabs(
-        list.map(({ id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate }) => {
+        list.map(({ id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, file }) => {
           const text = (id === activeRef.current && view.current ? view.current.state : states.current.get(id))?.doc.toString() ?? "";
           // A document tab keeps its text only while it has unsaved
-          // changes; otherwise it opens the stored document again.
-          const keep = !document || (document.dirty && text.length <= KEEP_UNSAVED);
-          return { id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, text: keep ? text : "" };
+          // changes; otherwise it opens the stored document again. A
+          // project file's text is kept in its project.
+          const keep = !file && (!document || (document.dirty && text.length <= KEEP_UNSAVED));
+          return { id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, file, text: keep ? text : "" };
         }),
       );
     }, 300);
@@ -312,9 +336,19 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   useEffect(() => save(tabs), [tabs, save]);
   const activeRef = useRef(activeId);
   activeRef.current = activeId;
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+
+  /** Keeps the active tab's editor state, and writes a file tab's
+   * pending changes, before another tab shows. */
+  const leaveActive = () => {
+    if (!view.current) return;
+    states.current.set(activeId, view.current.state);
+    if (writes.current.has(activeId)) void writeNow(activeId);
+  };
 
   const switchTo = (id: number) => {
-    if (view.current) states.current.set(activeId, view.current.state);
+    leaveActive();
     setActiveId(id);
     setEditorState(states.current.get(id)!);
     setContextOpen(false);
@@ -323,7 +357,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   };
 
   const addTab = (text = "", context?: StoredTab["context"]) => {
-    if (view.current) states.current.set(activeId, view.current.state);
+    leaveActive();
     const id = Math.max(0, ...tabs.map((t) => t.id)) + 1;
     states.current.set(id, newState(text, extensions));
     const used = new Set(tabs.map((t) => t.title));
@@ -349,7 +383,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
 
   /** Opens a new stylesheet tab, over `source` if given. */
   const addStylesheet = (text = NEW_STYLESHEET, source: StoredTab["context"] = null, parameters?: string, initialTemplate?: string) => {
-    if (view.current) states.current.set(activeId, view.current.state);
+    leaveActive();
     const id = Math.max(0, ...tabs.map((t) => t.id)) + 1;
     states.current.set(id, docState(id, text));
     const used = new Set(tabs.map((t) => t.title));
@@ -407,13 +441,137 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** Reads a file tab's text from its project. */
+  const loadFile = async (id: number, ref: FileRef) => {
+    try {
+      const f = await readFile(ref);
+      if (!f) throw new Error(`${ref.path} is no longer in the project.`);
+      const tab = tabsRef.current.find((t) => t.id === id);
+      const state = tab && editsXml(tab) ? docState(id, f.text) : newState(f.text, extensions);
+      states.current.set(id, state);
+      if (id === activeRef.current) setEditorState(state);
+      patch(id, () => ({ loading: undefined }));
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e));
+      patch(id, (t) => ({ loading: "failed", view: "messages", messages: [{ kind: "error", text: err.message }, ...t.messages] }));
+    }
+  };
+
+  // Project files kept from the last visit are read again.
+  useEffect(() => {
+    for (const t of tabs) if (t.file) void loadFile(t.id, t.file);
+    // Only once, for the tabs the workbench started with.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** A file tab's text is written to its project a moment after the last
+   * change, and at once on Ctrl/⌘S or when the tab closes. */
+  const writes = useRef(new Map<number, number>());
+  const writeNow = (id: number) => {
+    window.clearTimeout(writes.current.get(id));
+    writes.current.delete(id);
+    const tab = tabsRef.current.find((t) => t.id === id);
+    if (!tab?.file || tab.loading) return Promise.resolve();
+    const ref = tab.file;
+    return writeFile(ref, tabText(id)).catch((e: unknown) => {
+      note(id, { kind: "error", text: `Not kept in the project: ${e instanceof Error ? e.message : String(e)}` }, true);
+      onStatus("Not kept");
+    });
+  };
+  const writeSoon = (id: number) => {
+    window.clearTimeout(writes.current.get(id));
+    writes.current.set(id, window.setTimeout(() => void writeNow(id), 400));
+  };
+
+  /** Opens a project file in a tab, or switches to its tab. */
+  const openFile = (ref: FileRef) => {
+    const there = tabs.find((t) => t.file && sameFile(t.file, ref));
+    if (there) {
+      switchTo(there.id);
+      return;
+    }
+    leaveActive();
+    const id = Math.max(0, ...tabs.map((t) => t.id)) + 1;
+    const kind = fileKind(ref.path);
+    const tab: Tab = {
+      id,
+      title: nameOf(ref.path),
+      named: true,
+      file: ref,
+      stylesheet: kind === "xslt" || undefined,
+      context: kind === "xml" ? null : active.context,
+      output: "auto",
+      timeoutMs: active.timeoutMs,
+      run: IDLE,
+      explained: UNEXPLAINED,
+      view: kind === "xml" ? "problems" : "results",
+      messages: [],
+      loading: "loading",
+    };
+    states.current.set(id, editsXml(tab) ? docState(id, "") : newState("", extensions));
+    tabsRef.current = [...tabsRef.current, tab];
+    setTabs((all) => [...all, tab]);
+    setActiveId(id);
+    setEditorState(states.current.get(id)!);
+    void loadFile(id, ref);
+  };
+
+  /** Tabs follow a file or folder that moved in its project; changes not
+   * written yet go to the new place. */
+  const fileMoved = (project: string, from: string, to: string) => {
+    const moves = (t: Tab) => t.file?.project === project && within(t.file.path, from);
+    const pending = tabsRef.current.filter((t) => moves(t) && writes.current.has(t.id)).map((t) => t.id);
+    for (const id of pending) window.clearTimeout(writes.current.get(id));
+    const next = tabsRef.current.map((t) => {
+      if (!moves(t)) return t;
+      const path = to + t.file!.path.slice(from.length);
+      return { ...t, file: { project, path }, title: nameOf(path) };
+    });
+    tabsRef.current = next;
+    setTabs(next);
+    for (const id of pending) void writeNow(id);
+  };
+
+  /** Tabs of deleted files close; `path` undefined is the whole project. */
+  const fileDeleted = (project: string, path?: string) => {
+    const gone = (t: Tab) => t.file?.project === project && (path === undefined || within(t.file.path, path));
+    const all = tabsRef.current;
+    if (!all.some(gone)) return;
+    // The files are gone, so nothing is written for them any more.
+    for (const t of all.filter(gone)) {
+      window.clearTimeout(writes.current.get(t.id));
+      writes.current.delete(t.id);
+    }
+    leaveActive();
+    for (const t of all.filter(gone)) {
+      aborts.current.get(t.id)?.abort();
+      if (t.tx) void t.tx.tx.rollback().catch(() => {});
+      states.current.delete(t.id);
+    }
+    let rest = all.filter((t) => !gone(t));
+    if (rest.length === 0) {
+      // The last tab is emptied, not closed, as closing it would.
+      const id = Math.max(...all.map((t) => t.id)) + 1;
+      states.current.set(id, newState("", extensions));
+      rest = [{ id, title: "Query 1", context: null, output: "auto", timeoutMs: 30_000, run: IDLE, explained: UNEXPLAINED, view: "results", messages: [] }];
+    }
+    tabsRef.current = rest;
+    setTabs(rest);
+    if (!rest.some((t) => t.id === activeRef.current)) {
+      const i = Math.max(0, all.findIndex((t) => t.id === activeRef.current));
+      const next = rest[Math.min(i, rest.length - 1)]!;
+      setActiveId(next.id);
+      setEditorState(states.current.get(next.id)!);
+    }
+  };
+
   const openDocument = (ref: DocumentRef) => {
     const there = tabs.find((t) => t.document && sameDocument(t.document, ref));
     if (there) {
       switchTo(there.id);
       return;
     }
-    if (view.current) states.current.set(activeId, view.current.state);
+    leaveActive();
     const id = Math.max(0, ...tabs.map((t) => t.id)) + 1;
     states.current.set(id, docState(id, ""));
     const document: StoredDocument = { database: ref.database, path: ref.path };
@@ -452,12 +610,14 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     // Closing a tab rolls its transaction back; the server would anyway
     // after its idle timeout, but other work should not wait for that.
     if (tab?.tx) void tab.tx.tx.rollback().catch(() => {});
+    // A file tab's last changes go to its project first.
+    if (tab?.file) void writeNow(id);
     saved.current.delete(id);
     aborts.current.get(id)?.abort();
     if (tabs.length === 1) {
       // The last tab is emptied, not closed; a document tab becomes a query.
       states.current.set(id, newState("", extensions));
-      patch(id, () => ({ run: IDLE, explained: UNEXPLAINED, messages: [], document: undefined, stylesheet: undefined, outputs: undefined, problems: undefined, loading: undefined, tx: undefined, view: "results", title: "Query 1", named: false }));
+      patch(id, () => ({ run: IDLE, explained: UNEXPLAINED, messages: [], document: undefined, file: undefined, stylesheet: undefined, outputs: undefined, problems: undefined, loading: undefined, tx: undefined, view: "results", title: "Query 1", named: false }));
       setEditorState(states.current.get(id)!);
       return;
     }
@@ -473,11 +633,12 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   };
 
   const closeOthers = (id: number) => {
-    if (view.current) states.current.set(activeId, view.current.state);
+    leaveActive();
     // Documents with unsaved changes and open transactions stay open.
     const kept = (t: Tab) => t.id === id || !!t.document?.dirty || !!t.tx;
     for (const t of tabs) {
       if (kept(t)) continue;
+      if (t.file) void writeNow(t.id);
       aborts.current.get(t.id)?.abort();
       states.current.delete(t.id);
     }
@@ -486,7 +647,9 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     setEditorState(states.current.get(id)!);
   };
 
-  const tabText = (id: number) => (id === activeId && view.current ? view.current.state : states.current.get(id))?.doc.toString() ?? "";
+  // The active tab as of now, not of this render: a file tab's text is
+  // written a moment after the last change, perhaps from another tab.
+  const tabText = (id: number) => (id === activeRef.current && view.current ? view.current.state : states.current.get(id))?.doc.toString() ?? "";
 
   const note = (id: number, m: Message, show = false) => patch(id, (t) => ({ messages: [m, ...t.messages], ...(show ? { view: "messages" as const } : {}) }));
 
@@ -534,7 +697,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   /** Indents the active document; one undo step takes it back. */
   const formatDocument = () => {
     const v = view.current;
-    if (!(active.document || active.stylesheet) || !v || v.state.readOnly) return;
+    if (!editsXml(active) || !v || v.state.readOnly) return;
     const out = formatXml(v.state.doc.toString());
     if ("error" in out) {
       note(active.id, { kind: "error", text: out.error }, true);
@@ -572,6 +735,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     if (tab.context) options.context = tab.context;
     if (tab.output !== "auto") options.output = tab.output;
     if (tab.timeoutMs > 0) options.timeoutMs = tab.timeoutMs;
+    if (tab.file && fileKind(tab.file.path) === "xpath") options.language = "xpath";
     setHistory(pushHistory(text));
     const title = tab.named ? tab.title : tabName(text) || tab.title;
     // Explain runs nothing, so it does not need the transaction.
@@ -778,8 +942,15 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     );
   }, [client]);
 
+  /** Ctrl/⌘S in a file tab: its text goes to its project at once. */
+  const keepFile = async () => {
+    if (!active.file || active.loading) return;
+    await writeNow(active.id);
+    onStatus(`Kept in the project at ${clock()}`);
+  };
+
   docHandlers.current = {
-    onSave: () => void saveDocument(),
+    onSave: () => void (active.file ? keepFile() : saveDocument()),
     onFormat: formatDocument,
     onRun: () => {
       if (active.stylesheet) void execute("run");
@@ -788,6 +959,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
       const dirty = text !== saved.current.get(id);
       const tab = tabs.find((t) => t.id === id);
       if (tab?.document && !tab.loading && !!tab.document.dirty !== dirty) patch(id, (t) => ({ document: { ...t.document!, dirty } }));
+      if (tab?.file) writeSoon(id);
       save(tabs);
     },
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
@@ -820,14 +992,15 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     },
   };
 
-  const language = active.stylesheet ? "XSLT" : active.document ? "XML" : "XQuery 3.1";
+  const language = active.stylesheet ? "XSLT" : isXml(active) ? "XML" : active.file && fileKind(active.file.path) === "xpath" ? "XPath 3.1" : "XQuery 3.1";
   useEffect(() => onLanguage?.(language), [language, onLanguage]);
 
   // Permissions can arrive after a document opens.
-  const readOnly = !!active.document && (!!active.loading || !canWrite(active.document.database, active.document.path));
+  const readOnly = active.document ? !!active.loading || !canWrite(active.document.database, active.document.path) : !!active.file && !!active.loading;
+  const xmlEditor = editsXml(active);
   useEffect(() => {
-    if (view.current && active.document) setReadOnly(view.current, readOnly);
-  }, [readOnly, editorState, active.document]);
+    if (view.current && xmlEditor) setReadOnly(view.current, readOnly);
+  }, [readOnly, editorState, xmlEditor]);
 
   // Leaving the page with unsaved text Studio cannot keep asks first.
   useEffect(() => {
@@ -842,7 +1015,10 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   handlers.current = {
     onRun: () => void execute("run"),
     onExplain: () => void execute("explain"),
-    onChange: () => save(tabs),
+    onChange: () => {
+      if (active.file) writeSoon(active.id);
+      save(tabs);
+    },
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
     lister: {
       databases: () => client.listDatabases(),
@@ -862,6 +1038,12 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
       if (shown && active.document && (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s" && !view.current!.hasFocus) {
         e.preventDefault();
         void saveDocument();
+      }
+      // A file tab keeps its text in its project; Ctrl/⌘S writes it at
+      // once, also from a query editor, which has no key for it.
+      if (shown && active.file && (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s" && !(editsXml(active) && view.current!.hasFocus)) {
+        e.preventDefault();
+        void keepFile();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -895,7 +1077,9 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
 
   return (
     <>
-      <aside className="panel explorer" aria-label="History" style={{ flexBasis: explorerWidth }}>
+      <div className="panel explorer" style={{ flexBasis: explorerWidth }}>
+        <Projects active={active.file} onOpen={openFile} onMoved={fileMoved} onDeleted={fileDeleted} />
+        <aside aria-label="History" className="explorer-part">
         <PanelHead label="History">{history.length > 0 && <HeadButton label="Clear" onClick={() => setHistory(clearHistory())} />}</PanelHead>
         {history.length === 0 && <div className="empty">Queries you run appear here.</div>}
         <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
@@ -920,7 +1104,8 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
             </button>
           ))}
         </div>
-      </aside>
+        </aside>
+      </div>
       <Splitter axis="x" label="Resize the history" value={explorerWidth} size={EXPLORER} onChange={setExplorerWidth} />
       <main className="workbench">
         <section className="panel editor-panel" aria-label="Editor" style={{ "--editor-height": `${editorHeight}px` } as CSSProperties}>
@@ -936,9 +1121,9 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
                   onClick={() => switchTo(t.id)}
                   onKeyDown={(e) => e.key === "Enter" && switchTo(t.id)}
                   onAuxClick={(e) => e.button === 1 && closeTab(t.id)}
-                  title={t.document ? `${t.document.database} / ${t.document.path}` : undefined}
+                  title={t.document ? `${t.document.database} / ${t.document.path}` : t.file ? `Project file ${t.file.path}` : undefined}
                   onContextMenu={(e) =>
-                    contextMenu.open(e, t.title, t.document ? documentTabMenu(t, t.document) : t.stylesheet ? stylesheetTabMenu(t) : [
+                    contextMenu.open(e, t.title, t.document ? documentTabMenu(t, t.document) : t.file ? fileTabMenu(t) : t.stylesheet ? stylesheetTabMenu(t) : [
                       { label: "Rename", onSelect: () => setRenaming(t.id) },
                       { label: "Duplicate", onSelect: () => addTab(tabText(t.id), t.context) },
                       { label: "Copy query", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
@@ -949,7 +1134,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
                   }
                 >
                   <span className="flare left" />
-                  <Icon name={t.stylesheet ? "transform" : t.document ? "xml" : "file"} size={14} />
+                  <Icon name={t.file ? iconFor(fileKind(t.file.path)) : t.stylesheet ? "transform" : t.document ? "xml" : "file"} size={14} />
                   {renaming === t.id ? (
                     <input
                       className="title rename"
@@ -966,7 +1151,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
                       }}
                     />
                   ) : (
-                    <span className="title" title={t.document ? undefined : "Double-click to rename"} onDoubleClick={() => !t.document && setRenaming(t.id)}>
+                    <span className="title" title={t.document || t.file ? undefined : "Double-click to rename"} onDoubleClick={() => !t.document && !t.file && setRenaming(t.id)}>
                       {t.title}
                     </span>
                   )}
@@ -996,10 +1181,11 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
               <Icon name="transform" size={14} />
             </button>
           </div>
-          {active.document || active.stylesheet ? (
+          {editsXml(active) ? (
             <DocumentBar
               tab={active}
               document={active.document}
+              file={active.file}
               readOnly={readOnly}
               onReveal={() => onReveal(active.document!)}
               onFormat={formatDocument}
@@ -1139,7 +1325,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
             </span>
           </div>
           )}
-          {!active.document && active.tx && (
+          {!editsXml(active) && active.tx && (
             <TransactionBar
               tx={active.tx}
               running={running}
@@ -1150,12 +1336,12 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
           <QueryEditor state={editorState} onView={(v) => (view.current = v)} />
         </section>
         <Splitter axis="y" label="Resize the editor" value={editorHeight} size={EDITOR} onChange={setEditorHeight} />
-        <section className="panel results" aria-label={active.document && !active.stylesheet ? "Checks" : "Results"}>
+        <section className="panel results" aria-label={isXml(active) ? "Checks" : "Results"}>
           <div className="results-head">
             <div role="tablist" aria-label="Output" style={{ display: "flex", gap: 20 }}>
               {(active.stylesheet
                 ? (["results", "problems", "messages"] as const)
-                : active.document
+                : isXml(active)
                   ? (["problems", "messages"] as const)
                   : (["results", "plan", "messages"] as const)
               ).map((v) => (
@@ -1363,6 +1549,19 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     ];
   }
 
+  function fileTabMenu(t: Tab) {
+    const xml = editsXml(t);
+    return [
+      t.id === activeId && { label: "Keep in the project now", hint: navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S", onSelect: () => void keepFile() },
+      t.id === activeId && xml && { label: "Format", hint: "Shift+Alt+F", onSelect: formatDocument },
+      { label: xml ? "Copy text" : "Copy query", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
+      { label: "Copy path", hint: t.file!.path, onSelect: () => void navigator.clipboard?.writeText(t.file!.path) },
+      "-" as const,
+      { label: "Close", hint: "Middle-click", onSelect: () => closeTab(t.id) },
+      tabs.length > 1 && { label: "Close other tabs", onSelect: () => closeOthers(t.id) },
+    ];
+  }
+
   function documentTabMenu(t: Tab, ref: StoredDocument) {
     const writable = canWrite(ref.database, ref.path);
     return [
@@ -1386,6 +1585,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
 function DocumentBar({
   tab,
   document: ref,
+  file,
   readOnly,
   onReveal,
   onFormat,
@@ -1396,6 +1596,8 @@ function DocumentBar({
 }: {
   tab: Tab;
   document?: StoredDocument;
+  /** A project file's place, shown where a document's would be. */
+  file?: FileRef;
   readOnly: boolean;
   onReveal(): void;
   onFormat(): void;
@@ -1415,6 +1617,11 @@ function DocumentBar({
         <button type="button" className="quiet" title={`Show ${ref.database} / ${ref.path} in Browse`} onClick={onReveal}>
           {tab.stylesheet ? "Stylesheet" : "Document"} <span className="value mono">{tab.stylesheet ? basename(ref.path) : `${ref.database} / ${ref.path}`}</span>
         </button>
+      )}
+      {file && (
+        <span className="quiet" title="Kept in this browser as you type">
+          {tab.stylesheet ? "Stylesheet" : "File"} <span className="value mono">{file.path}</span>
+        </span>
       )}
       {tab.loading === undefined && (
         <button

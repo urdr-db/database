@@ -669,6 +669,15 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                     check_decimal_format(properties, *span)?;
                 }
                 PrologDecl::Option { name, span, .. } => {
+                    // XQuery 1.0 has no default namespace for option names:
+                    // the name must have a prefix.
+                    if self.xquery10 && name.prefix.is_none() && name.uri.is_none() {
+                        return err(
+                            "XPST0081",
+                            name.span,
+                            format!("the option name '{}' needs a prefix", name.local),
+                        );
+                    }
                     let n = self.resolve(name, ns::XQUERY)?;
                     if n.ns == ns::OUTPUT {
                         if library {
