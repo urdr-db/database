@@ -65,7 +65,10 @@ pub(crate) fn xml_bytes(source: &Path) -> u64 {
             let path = entry.path();
             match entry.file_type() {
                 Ok(t) if t.is_dir() => pending.push(path),
-                Ok(t) if t.is_file() && crate::import::is_xml(&path) => {
+                Ok(t)
+                    if t.is_file()
+                        && crate::import::import_kind(&path) == crate::import::ImportKind::Xml =>
+                {
                     total += entry.metadata().map_or(0, |m| m.len());
                 }
                 _ => {}

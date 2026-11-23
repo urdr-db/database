@@ -1008,6 +1008,50 @@ async fn transactions_group_requests_until_they_commit() {
     );
 }
 
+/// A binary resource stored in a transaction is seen by the transaction
+/// alone, and by everyone once it commits; a rollback throws it away.
+#[tokio::test]
+async fn binary_resources_are_steps_of_a_transaction() {
+    let s = setup();
+    dict(&s).await;
+    let png: &[u8] = &[0x89, b'P', b'N', b'G', 0, 1, 2, 0xff];
+    let put = |txn: String, name: &'static str| {
+        let s = &s;
+        async move {
+            let headers = [
+                ("urdr-transaction", txn.as_str()),
+                (header::CONTENT_TYPE.as_str(), "image/png"),
+            ];
+            call(s, "PUT", &doc_uri(name), &admin(), &headers, png.to_vec()).await
+        }
+    };
+    let t = begin(&s, &admin(), "dict").await;
+    let stored = put(t.clone(), "logo.png").await;
+    assert_eq!(stored.status, StatusCode::NO_CONTENT, "{}", stored.text());
+    let inside = step(&s, "GET", &doc_uri("logo.png"), &t, b"").await;
+    assert_eq!(inside.status, StatusCode::OK);
+    assert_eq!(inside.content_type, "application/octet-stream");
+    assert_eq!(inside.body, png);
+    let outside = step(&s, "GET", &doc_uri("logo.png"), "", b"").await;
+    assert_eq!(outside.status, StatusCode::NOT_FOUND);
+    let commit = format!("/v1/transactions/{t}/commit");
+    let committed = call(&s, "POST", &commit, &admin(), &[], vec![]).await;
+    assert_eq!(committed.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        step(&s, "GET", &doc_uri("logo.png"), "", b"").await.body,
+        png
+    );
+
+    let t = begin(&s, &admin(), "dict").await;
+    let stored = put(t.clone(), "other.png").await;
+    assert_eq!(stored.status, StatusCode::NO_CONTENT, "{}", stored.text());
+    let rollback = format!("/v1/transactions/{t}");
+    let answer = call(&s, "DELETE", &rollback, &admin(), &[], vec![]).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    let gone = step(&s, "GET", &doc_uri("other.png"), "", b"").await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn rollback_throws_every_step_away() {
     let s = setup();

@@ -274,6 +274,19 @@ async fn import_a_folder_tree() {
     assert_eq!(one.stored, 1);
     assert!(db.retrieve_document("dict", "new/a/b/2.XML").await.is_ok());
 
+    // Schemas and stylesheets are stored as XML, query files byte for
+    // byte (decision `folder-import`).
+    std::fs::write(root.join("letters.xsl"), "<stylesheet/>").unwrap();
+    std::fs::write(root.join("count.xq"), "count(collection())").unwrap();
+    let more = db.import(root, "dict", "new").await.unwrap();
+    assert_eq!(more.stored, 5);
+    assert_eq!(more.skipped, [root.join("notes.txt")]);
+    let xsl = db.retrieve("dict", "new/letters.xsl").await.unwrap();
+    assert_eq!(xsl.kind, urdr_client::v1::ResourceKind::Xml);
+    let xq = db.retrieve("dict", "new/count.xq").await.unwrap();
+    assert_eq!(xq.kind, urdr_client::v1::ResourceKind::Binary);
+    assert_eq!(xq.data, b"count(collection())");
+
     // A collection whose parent is missing cannot be created.
     let e = db.import(root, "dict", "missing/child").await.unwrap_err();
     assert_eq!(e.code(), Some("urdr:RES0001"), "{e:?}");

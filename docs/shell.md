@@ -49,6 +49,8 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\explain QUERY` | show the plan QUERY would run with, one operator per line, without running it; uses the current `\context`, so it shows the indexes the query would use there (decision 58) |
 | `\timing on\|off` | show how long each query took |
 | `\timeout MS` | stop queries after MS milliseconds (0: no limit) |
+| `\bind NAME VALUE`, `\bind NAME as TYPE VALUE` | give the external variable NAME a value, sent with every query and `\explain` until `\unbind` (see [Passing input to a query](#passing-input-to-a-query)); without arguments, list the bound variables |
+| `\unbind [NAME]` | forget NAME's value, or every value |
 | `\ls [DB [PATH]]` | list the databases you may read; with DB, its top-level collections; with PATH, that collection's sub-collections (ending in `/`) and its documents with their sizes and versions. Only what you may read is shown (decision `listing-requests`) |
 | `\create-database NAME`, `\drop-database NAME` | databases |
 | `\create-collection DB PATH`, `\drop-collection DB PATH` | collections |
@@ -111,6 +113,28 @@ urdr shell --ca server.crt < load.urdr
 
 A query given with `-c` needs no `;`. The first failing statement stops the script; its error, with code and, for query errors, line and column, goes to standard error. Exit codes: 0 when everything ran, 1 when a statement failed, 2 when the shell could not connect or log in. For `\create-user` and `\password` in scripts, set the new password in `URDR_NEW_PASSWORD`.
 
+## Passing input to a query
+
+Input such as a search word belongs in an external variable, never pasted into the query text: a quote in the input could then change what the query does. The query declares the variable, and `\bind` gives it a value:
+
+```
+urdr> \bind word všemír
+urdr> declare variable $word external;
+   ..> //lemma[. = $word];
+```
+
+The value is the rest of the line, spaces included, and a string (`xs:string`). `\bind NAME as TYPE VALUE` sends another type: an atomic type such as `xs:integer`, `xs:double`, `xs:boolean` or `xs:date`, `xml` for an XML document, or `json` for a JSON text, read as `parse-json` would:
+
+```sh
+urdr shell --ca server.crt --format text \
+  -c '\bind limit as xs:integer 10' \
+  -c "\bind word $WORD" \
+  -c 'declare variable $word external; declare variable $limit as xs:integer external;
+      (//lemma[. = $word])[position() le $limit]'
+```
+
+NAME is written with or without `$`, as `word` or `Q{uri}word` for a name in a namespace. Binding a name again replaces its value. Values stay bound for the rest of the session and are sent with every query; a query that does not declare a variable ignores it. A variable the query declares as `external` without a default and that is not bound fails with `err:XPDY0002`, and a value of the wrong type for the declared one with `err:XPTY0004`. `\bind` without arguments lists the values; `\unbind NAME` forgets one, `\unbind` all.
+
 ## Importing files
 
 `urdr import` loads a file, or a whole folder tree, into a running server (decision 65). It takes the same connection options as the shell:
@@ -119,7 +143,7 @@ A query given with `-c` needs no `;`. The first failing statement stops the scri
 URDR_PASSWORD=... urdr import --ca server.crt ./dictionary dict haller
 ```
 
-A folder's `.xml` files (any case) are stored in the collection, and each sub-folder becomes a sub-collection of the same name, recursively. The collection and sub-collections are created when missing; the collection's parent must exist. Documents that exist are replaced, so importing the same folder again brings the database up to date with it. Other files are skipped, and symbolic links are never followed. A file the server refuses, for example one that is not well-formed, is reported and the import goes on. The last line says what was done (`stored 17 documents, created 3 collections, skipped 1 file, 0 failed`); failures are listed on standard error. Exit codes: 0 when everything was imported, 1 when some files failed, 2 when the import could not run. Everything goes through the server with the user's own permissions. `\import` in the shell does the same, and embedding programs call `Session::import`.
+A folder's files are stored in the collection, and each sub-folder becomes a sub-collection of the same name, recursively. XML documents, schemas (`.xsd`, `.rng`, `.sch`) and stylesheets (`.xsl`, `.xslt`) are stored as XML, and XQuery and XPath files (`.xq`, `.xqy`, `.xquery`, `.xql`, `.xqm`, `.xpath`, `.xp`) byte for byte as binary resources, which needs a server on protocol 1.6; extensions are matched in any case (decision `folder-import`). Studio's **Upload folder** and the TypeScript client's `importFiles` take the same files. The collection and sub-collections are created when missing; the collection's parent must exist. Documents that exist are replaced, so importing the same folder again brings the database up to date with it. Other files are skipped, and symbolic links are never followed. A file the server refuses, for example one that is not well-formed, is reported and the import goes on. The last line says what was done (`stored 17 documents, created 3 collections, skipped 1 file, 0 failed`); failures are listed on standard error. Exit codes: 0 when everything was imported, 1 when some files failed, 2 when the import could not run. Everything goes through the server with the user's own permissions. `\import` in the shell does the same, and embedding programs call `Session::import`.
 
 An import that stored 16 MB of XML or more then compacts the database, if the user has `manage` on it, and prints a second line such as `compacted dict: 1204331 records, 137.4 MB -> 61.2 MB in 4.3 s` (decision `compaction-schedule`). `--compact` compacts after any import (an error without `manage`), and `--no-compact` never does.
 
