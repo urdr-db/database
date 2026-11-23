@@ -35,7 +35,7 @@ wrong type, and `FO…` inside a function.
 | --- | --- | --- |
 | `err:XPST0003` | The query is not valid XQuery: a typo, a missing bracket or quote. | Look at the line and column given. |
 | `err:XPST0008` | A variable or name is used that was never declared. | Check the spelling, or declare it (`declare variable $x external;`). |
-| `err:XPST0017` | No function of that name takes that many arguments. | Check the name, the prefix and the number of arguments. |
+| `err:XPST0017` | No function of that name takes that many arguments. | Check the name, the prefix and the number of arguments. Coming from eXist-db? Urdr has no `ft:query`: write `ft:search(//lemma, $q)` instead of `//lemma[ft:query(., $q)]` (see [Full-text search](full-text.md)). |
 | `err:XPDY0002` | A path such as `//book` has nothing to start from. | Pick a document with `\context`, the HTTP `context` field, or start from `doc(...)` or `collection(...)`. |
 | `err:XPTY0004` | A value has the wrong type, such as a sequence of several items where one is needed. | Narrow the value, for example with `[1]`, or convert it. |
 | `err:FORG0001` | A value cannot be converted, such as `xs:integer('twelve')`. | Check the data, or guard with `castable as`. |

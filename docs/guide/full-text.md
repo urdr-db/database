@@ -146,6 +146,9 @@ return <hit score="{ ft:score($hit) }">{ ft:snippet($hit, 'sea NOT storm') }</hi
 ```
 
 - `ft:search(nodes, query)` gives back the nodes that match, best first.
+  Coming from eXist-db: instead of filtering each node with
+  `//lemma[ft:query(., $q)]`, give all of them to one call,
+  `ft:search(//lemma, $q)`. Urdr has no `ft:query`.
   Each node is ranked on its own. `map { "limit": 20 }` keeps the best 20.
 - `ft:score(node)` is the score the search gave it (0 if it found
   nothing there).
@@ -170,8 +173,9 @@ with `urdr:FTQY0001`, which says what is wrong.
 
 **Using the index.** The search is fast when a full-text index answers it:
 search the index's units from `collection(...)` or `doc(...)`, and write
-the query as a string or pass it as an external variable. For an index
-whose units are `//term` and `//example`:
+the query as a string or pass it as an external variable (a default
+written as a string, `declare variable $q external := 'sea';`, works
+too). For an index whose units are `//term` and `//example`:
 
 ```xquery
 ft:search(collection("library/glossary")//term | collection("library/glossary")//example, '"open sea"')
