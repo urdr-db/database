@@ -94,11 +94,7 @@ impl AvailableDocuments for Available {
         // A document of a collection is the one `fn:doc` gives for its
         // document URI, so `doc(document-uri($d)) is $d` holds.
         let in_collection = self.collections.values().flatten().find_map(|i| match i {
-            Item::Node(n)
-                if n.tree()
-                    .document_uri(n.key())
-                    .is_some_and(|d| &*d == uri) =>
-            {
+            Item::Node(n) if n.tree().document_uri(n.key()).is_some_and(|d| &*d == uri) => {
                 Some(n.clone())
             }
             _ => None,

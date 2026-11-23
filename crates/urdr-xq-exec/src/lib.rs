@@ -147,26 +147,6 @@ impl DynamicError {
         }
     }
 
-    /// An error whose code may be any QName, as `fn:error` raises: the
-    /// static code is `err:FOER0000` and [`DynamicError::code_name`] gives
-    /// `code`.
-    #[must_use]
-    pub fn raised(
-        code: urdr_xdm::QName,
-        value: Sequence,
-        message: impl Into<String>,
-        span: Span,
-    ) -> Self {
-        Self {
-            namespace: ERR_NAMESPACE,
-            code: "FOER0000",
-            message: message.into(),
-            span,
-            raised: Some(Box::new(RaisedError { code, value })),
-            global: false,
-        }
-    }
-
     /// Wraps a data model error raised by the expression at `span`.
     #[must_use]
     pub fn from_xdm(e: &XdmError, span: Span) -> Self {
@@ -313,12 +293,41 @@ pub trait ModuleSource: fmt::Debug + Send + Sync {
     }
 }
 
+/// The most distinct error codes [`static_code`] keeps.
+const MAX_CODES: usize = 1024;
+
+/// An error code as a `'static` string, as [`DynamicError::code`] holds
+/// it, for codes known only when the query runs, such as an XSLT
+/// stylesheet's. Each distinct code is kept once; past [`MAX_CODES`] of
+/// them the answer is `FOER0000`, so that a stylesheet raising ever new
+/// codes cannot make a server keep ever more of them.
+#[must_use]
+pub fn static_code(code: &str) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static CODES: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut codes = CODES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(c) = codes.get(code) {
+        return c;
+    }
+    if codes.len() >= MAX_CODES {
+        return "FOER0000";
+    }
+    let leaked: &'static str = Box::leak(code.to_owned().into_boxed_str());
+    codes.insert(leaked);
+    leaked
+}
+
 /// Runs XSLT transformations for `fn:transform` (Functions and Operators
 /// 3.1, section 16.3.3). The XSLT processor sits above the evaluator, so
 /// the host supplies it.
 pub trait Transformer: fmt::Debug + Send + Sync {
     /// Runs the transformation `options` describes and returns the result
-    /// map. `base_uri` is the static base URI of the calling expression,
+    /// map. The evaluator applies the `post-process` option to the map
+    /// afterwards. `base_uri` is the static base URI of the calling expression,
     /// against which a relative `stylesheet-location` resolves.
     /// `interrupt` is the calling query's, so the transformation shares
     /// its time and memory limits.

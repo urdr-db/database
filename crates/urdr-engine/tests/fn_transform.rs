@@ -150,19 +150,59 @@ fn errors_have_the_fn_transform_codes() {
     assert_eq!(
         code(
             r#"fn:transform(map { "stylesheet-location": "/dict/xsl/text.xsl",
+                                  "package-name": "p" })"#
+        ),
+        "err:FOXT0002"
+    );
+    // An initial function needs its arguments.
+    assert_eq!(
+        code(
+            r#"fn:transform(map { "stylesheet-location": "/dict/xsl/text.xsl",
                                   "initial-function": QName("", "f") })"#
         ),
         "err:FOXT0002"
     );
-    let e = query(
+    // A property Urdr does not have.
+    assert_eq!(
+        code(
+            r#"fn:transform(map { "stylesheet-location": "/dict/xsl/text.xsl",
+                 "initial-template": QName("", "t"),
+                 "requested-properties": map {
+                   QName("http://www.w3.org/1999/XSL/Transform", "is-schema-aware"): true() } })"#
+        ),
+        "err:FOXT0001"
+    );
+    // A wrong stylesheet raises its own XSLT code.
+    assert_eq!(
+        code(
+            r#"fn:transform(map { "stylesheet-text": "<xsl:stylesheet version='3.0'
+             xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:bogus/></xsl:stylesheet>" })"#
+        ),
+        "err:XTSE0010"
+    );
+    // Text has no base URI: a relative include needs stylesheet-base-uri.
+    let include = r#"<xsl:stylesheet version='3.0'
+             xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>
+             <xsl:include href='common.xsl'/></xsl:stylesheet>"#;
+    assert_eq!(
+        code(&format!(
+            r#"fn:transform(map {{ "stylesheet-text": "{include}",
+                 "source-node": doc("/dict/entries/e1.xml") }})"#
+        )),
+        "err:XTSE0165"
+    );
+    let out = query(
         &engine,
         "admin",
-        r#"fn:transform(map { "stylesheet-text": "<xsl:stylesheet version='3.0'
-             xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:bogus/></xsl:stylesheet>" })"#,
+        &format!(
+            r#"fn:transform(map {{ "stylesheet-text": "{include}",
+                 "stylesheet-base-uri": "/dict/xsl/",
+                 "source-node": doc("/dict/entries/e1.xml"),
+                 "initial-template": QName("", "label") }})?output/string()"#
+        ),
     )
-    .unwrap_err();
-    assert_eq!(e.code.to_string(), "err:FOXT0003", "{e}");
-    assert!(e.message.contains("XTSE"), "{e}");
+    .unwrap();
+    assert_eq!(out, vec!["water".to_owned()]);
     // A query can catch the failure.
     let out = query(
         &engine,
@@ -172,6 +212,53 @@ fn errors_have_the_fn_transform_codes() {
     )
     .unwrap();
     assert_eq!(out, vec!["caught".to_owned()]);
+}
+
+#[test]
+fn initial_functions_parameters_and_post_processing() {
+    let (_dir, engine) = engine();
+    let out = query(
+        &engine,
+        "admin",
+        r#"let $sheet := <xsl:stylesheet version="3.0"
+               xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+               xmlns:f="urn:f">
+             <xsl:function name="f:pair" visibility="public">
+               <xsl:param name="a"/><xsl:param name="b"/>
+               <xsl:sequence select="$a + $b"/>
+             </xsl:function>
+             <xsl:template name="main">
+               <xsl:param name="p" select="'none'"/>
+               <xsl:param name="t" tunnel="yes" select="'none'"/>
+               <out><xsl:value-of select="$p, $t"/></out>
+             </xsl:template>
+           </xsl:stylesheet>
+           return (
+             fn:transform(map { "stylesheet-node": $sheet,
+                                "initial-function": QName("urn:f", "pair"),
+                                "function-params": [1, 2],
+                                "delivery-format": "raw" })?output,
+             fn:transform(map { "stylesheet-node": $sheet,
+                                "initial-template": QName("", "main"),
+                                "template-params": map { QName("", "p"): "given" },
+                                "tunnel-params": map { QName("", "t"): "tunnelled" } })?output/out/string(),
+             fn:transform(map { "stylesheet-node": $sheet,
+                                "initial-template": QName("", "main"),
+                                "delivery-format": "serialized",
+                                "serialization-params": map { "omit-xml-declaration": true() },
+                                "post-process": function($key, $value) {
+                                  $key || "=" || starts-with($value, "<out") } })?output
+           )"#,
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        vec![
+            "3".to_owned(),
+            "given tunnelled".to_owned(),
+            "output=true".to_owned(),
+        ]
+    );
 }
 
 #[test]

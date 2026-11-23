@@ -40,7 +40,9 @@ impl TransformHost for SuiteTransformer {
         _prepared: &Prepared,
         _base: &str,
     ) -> Result<Option<Arc<dyn AvailableDocuments>>, DynamicError> {
-        Ok(Some(Arc::clone(&self.available) as Arc<dyn AvailableDocuments>))
+        Ok(Some(
+            Arc::clone(&self.available) as Arc<dyn AvailableDocuments>
+        ))
     }
 }
 

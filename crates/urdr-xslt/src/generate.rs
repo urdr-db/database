@@ -761,7 +761,10 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         let public = functions.iter().any(|(fname, a, f)| {
             fname.as_ref() == Some(n)
                 && a == arity
-                && matches!(f.text("visibility").map(str::trim), Some("public" | "final"))
+                && matches!(
+                    f.text("visibility").map(str::trim),
+                    Some("public" | "final")
+                )
         });
         if !public {
             return Err(err(

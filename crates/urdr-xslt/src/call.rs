@@ -42,7 +42,8 @@ enum Delivery {
 }
 
 /// Options the specification defines that this processor does not
-/// support yet; asking for one is `FOXT0002`.
+/// support (packages); asking for one is `FOXT0002`. `post-process` is
+/// applied by the evaluator, which can call function items.
 const UNSUPPORTED: &[&str] = &[
     "package-name",
     "package-location",
@@ -55,9 +56,11 @@ const UNSUPPORTED: &[&str] = &[
 /// the call, against which a relative `stylesheet-location` resolves.
 ///
 /// # Errors
+/// `FOXT0001` for a requested property this processor does not have,
 /// `FOXT0002` for options that are wrong or not supported, `FOXT0003`
-/// when the stylesheet cannot be read or the transformation fails, and
-/// the query's stop errors when `interrupt` stops it.
+/// when the stylesheet cannot be read, the XSLT error code when the
+/// stylesheet is wrong or the transformation fails, and the query's stop
+/// errors when `interrupt` stops it.
 pub fn call_transform(
     options: &XdmMap,
     caller_base: Option<&str>,
@@ -109,12 +112,11 @@ pub fn call_transform(
     let sheet_node = node(get("stylesheet-node"), "stylesheet-node")?;
     let text = string(get("stylesheet-text"), "stylesheet-text")?;
     // A relative `stylesheet-base-uri` resolves against the call's base.
-    let given_base = string(get("stylesheet-base-uri"), "stylesheet-base-uri")?.map(|b| {
-        match caller_base {
+    let given_base =
+        string(get("stylesheet-base-uri"), "stylesheet-base-uri")?.map(|b| match caller_base {
             Some(c) => urdr_xml_parse::uri::resolve_reference(&b, c).unwrap_or(b),
             None => b,
-        }
-    });
+        });
     let (bytes, base) = match (location, sheet_node, text) {
         (Some(l), None, None) => {
             let uri = match caller_base {
@@ -428,17 +430,19 @@ fn failed(message: impl Into<String>) -> DynamicError {
 /// (`FOXT0003` is only for failures without a more specific code), and
 /// its place in the stylesheet in the message.
 fn xslt_error(e: XsltError) -> DynamicError {
+    let code = urdr_xq_exec::static_code(e.code());
     let mut message = e.message().to_owned();
+    if code != e.code() {
+        message = format!("{}: {message}", e.code());
+    }
     if let Some(l) = e.location() {
         message = format!("{message} (at {l})");
     }
-    let (namespace, prefix) = if URDR_CODES.contains(&e.code()) {
-        (urdr_xq_exec::URDR_NAMESPACE, "urdr")
+    if URDR_CODES.contains(&code) {
+        DynamicError::urdr(code, message, Span::default())
     } else {
-        (urdr_xq_exec::ERR_NAMESPACE, "err")
-    };
-    let code = urdr_xdm::QName::new(Some(namespace), Some(prefix), e.code());
-    DynamicError::raised(code, Sequence::empty(), message, Span::default())
+        DynamicError::w3c(code, message, Span::default())
+    }
 }
 
 /// Codes the evaluator raises in Urdr's own namespace.
@@ -528,7 +532,11 @@ fn qname_map(
     value: Option<&Sequence>,
     name: &str,
 ) -> Result<HashMap<QName, Sequence>, DynamicError> {
-    let wrong = || invalid(format!("the fn:transform option '{name}' must be a map with xs:QName keys"));
+    let wrong = || {
+        invalid(format!(
+            "the fn:transform option '{name}' must be a map with xs:QName keys"
+        ))
+    };
     let Some(value) = value else {
         return Ok(HashMap::new());
     };

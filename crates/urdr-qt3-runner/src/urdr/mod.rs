@@ -16,8 +16,8 @@
 //! cannot pass a test that expects "any error".
 
 pub(crate) mod available;
-mod transform;
 pub mod compare;
+mod transform;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
