@@ -36,8 +36,9 @@ Urdr as a Rust library can use it.
 | Users, roles and grants | yes | no | yes | yes |
 | Compact a database | `urdr compact`, `\compact` | no | yes | yes |
 | Back up, list, restore and delete backups | no | no | yes | no |
-| Declare a full-text index | no | no | yes | yes |
-| Declare a range index, collection settings | Rust API only | | | |
+| Declare a full-text index ([guide](full-text.md)) | `\create-fulltext-index` | no | yes | yes |
+| Declare a range index ([guide](indexes.md#range-indexes-declared)) | `\create-range-index` | no | yes | yes |
+| Turn a collection's value index off or on ([guide](indexes.md)) | `\value-index` | no | yes | yes |
 
 Missing entries are gaps in the tools, not in the server; they will be
 filled as the tools catch up. The shell reference

@@ -123,27 +123,15 @@ the back of a book, it lists, for every word, where it occurs, so a
 search reads only the paragraphs that match.
 
 An index belongs to a collection and names its **units**, the elements
-that are search results. The shell cannot declare one yet, so this
-example uses the TypeScript client (`npm install @urdr/client`). Save it
-as `make-index.mjs` next to `urdr-data` and run it with
-`node make-index.mjs`:
+that are search results. Declare one in the shell:
 
-```js
-import { readFileSync } from "node:fs";
-import { connect } from "@urdr/client";
-
-const db = await connect({
-  host: "localhost",
-  username: "admin",
-  password: process.env.URDR_PASSWORD,
-  ca: readFileSync("urdr-data/tls/server.crt", "utf8"),
-});
-await db.createFullTextIndex("edition", "letters", "text", {
-  units: ["//Q{http://www.tei-c.org/ns/1.0}p"],
-  language: "en",
-});
-db.close();
 ```
+urdr> \create-fulltext-index edition letters text //Q{http://www.tei-c.org/ns/1.0}p language=en
+```
+
+Studio's index screen (**Admin → Indexes**, **New full-text index**)
+and the clients (`createFullTextIndex` in TypeScript,
+`create_fulltext_index` in Rust) do the same.
 
 Note the unit `//Q{http://www.tei-c.org/ns/1.0}p`. An index definition
 has no namespace declarations, so a TEI element is written with its
