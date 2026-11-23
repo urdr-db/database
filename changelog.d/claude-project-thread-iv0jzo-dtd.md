@@ -1,1 +1,0 @@
-- `urdr-xml-validate`: DTD validation with `dtd::validate`, checking the validity constraints of XML 1.0 against the declarations that `urdr-xml-parse` now keeps (`doctype::DocumentType`, `parse_document`); 956 of 957 validity tests of the XML conformance suite pass (SA-10, decision `dtd-validation`).

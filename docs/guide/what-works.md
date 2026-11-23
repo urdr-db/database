@@ -20,6 +20,7 @@ Urdr as a Rust library can use it.
 | Show a query's plan (`explain`) | `\explain` | no | yes | yes |
 | Run an XSLT stylesheet ([guide](xslt.md)) | `\transform` | `/v1/transform` | yes | yes |
 | Check a document against XML Schema ([guide](validation.md)) | `\validate` | `/v1/validate` | yes | yes |
+| List what a document's schema allows ([guide](validation.md#what-a-schema-allows)) | `\describe-schema` | no | yes | yes |
 | Create and drop databases and collections | yes | yes | yes | yes |
 | Store, fetch and delete documents | yes | yes | yes | yes |
 | Save or delete only if unchanged since read | yes | `If-Match` | yes | yes |
@@ -72,11 +73,11 @@ filled as the tools catch up. The shell reference
   call `fn:transform` too, over stored stylesheets and documents.
 - **XML Schema validation** of stored documents and drafts works from
   every tool ([Checking documents against a schema](validation.md)).
-- **Other schema validation** (RELAX NG, Schematron, DTD) is being built.
-  RELAX NG, in XML and compact syntax, works in the Rust API
-  (`urdr_xml_validate::rng`; see
-  [`docs/xml/validation.md`](../xml/validation.md)), not yet from the
-  server.
+- **RELAX NG and Schematron** checks run in queries on the server, with
+  `validate:rng` and `validate:schematron`, from every tool
+  ([Checking documents against a schema](validation.md#relax-ng-and-schematron-in-queries)).
+  `\validate`, the HTTP API and Studio's check as you type use XML
+  Schema only so far. DTD validation is still being built.
 - **Schema-aware queries** (`import schema`, the `validate { }`
   expression, casts to a schema's types, `schema-element()`) work in the
   query engine, but only for programs that embed it and supply the

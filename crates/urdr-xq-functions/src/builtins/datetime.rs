@@ -18,18 +18,15 @@ pub(super) fn call(
     use AtomicType as T;
     let tz = cx.implicit_timezone();
     Some(match local {
-        "current-dateTime" => Ok(Sequence::one(datetime(
-            T::DateTimeStamp,
-            cx.current_datetime(),
-        ))),
-        "current-date" => Ok(Sequence::one(datetime(
-            T::Date,
-            temporal::date_part(cx.current_datetime()),
-        ))),
-        "current-time" => Ok(Sequence::one(datetime(
-            T::Time,
-            temporal::time_part(cx.current_datetime()),
-        ))),
+        "current-dateTime" => cx
+            .current_datetime()
+            .map(|now| Sequence::one(datetime(T::DateTimeStamp, now))),
+        "current-date" => cx
+            .current_datetime()
+            .map(|now| Sequence::one(datetime(T::Date, temporal::date_part(now)))),
+        "current-time" => cx
+            .current_datetime()
+            .map(|now| Sequence::one(datetime(T::Time, temporal::time_part(now)))),
         "implicit-timezone" => temporal::day_time(minutes_nanos(tz)).map(Sequence::one),
         _ if args.is_empty() => return None,
         "years-from-duration" => duration_part(&args[0], |m, _, _| m / 12),

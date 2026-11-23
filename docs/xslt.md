@@ -1,0 +1,114 @@
+# Inside XSLT (`urdr-xslt`)
+
+This page is for people changing Urdr's XSLT 3.0 support. To run
+stylesheets, see the guide page
+[Running XSLT stylesheets](guide/xslt.md). The plan and its acceptance
+tests are in `docs/work-packages/xslt.md`; conformance is measured with
+the W3C suite ([testing/xslt30](testing/xslt30.md)).
+
+## One engine for XQuery and XSLT
+
+XSLT and XQuery share most of their machinery: XPath expressions, the
+data model, the function library, serialization. Urdr has **one**
+runtime for both (architecture invariant 11). A stylesheet is not
+interpreted by an XSLT-only engine. It is **compiled into an XQuery
+syntax tree** that the shared analyzer, planner and evaluator then run
+(decision `xslt-shared-engine`).
+
+An everyday comparison: rather than hire a second cook who only reads
+French recipes, Urdr translates each French recipe into the kitchen's
+own format, so the one cook, and every trick the kitchen has learned,
+works for both. Concretely, stylesheets get the query planner's index
+use and optimizations for free, and a fix to the evaluator fixes both
+languages. Two alternatives were turned down. An interpreter calling the
+XPath evaluator per expression would have duplicated the runtime.
+Translating to XQuery *text* would have lost error positions and could
+not express modes, `next-match` or tunnel parameters cleanly.
+
+## The pipeline
+
+```text
+stylesheet text
+  └─ tree.rs         read each module with urdr-xml-parse, keep source positions
+  └─ compile.rs      static processing, includes/imports, element syntax checks
+       ├─ static_eval.rs  use-when, static parameters, shadow attributes
+       ├─ names.rs        the XSLT 3.0 element and attribute vocabulary
+       ├─ xpath.rs        every expression parsed by urdr-xq-syntax
+       └─ pattern.rs      match patterns, checked against the pattern grammar
+  └─ analyze.rs      whole-stylesheet checks: unique names, references resolve
+  └─ generate.rs     the stylesheet becomes an XQuery main module's syntax tree
+  └─ transform.rs    analyze, plan, evaluate on the shared engine;
+                     take out xsl:result-document outputs
+  └─ output.rs       xsl:output and character maps → serializer parameters
+```
+
+1. **Reading** (`tree.rs`). Each module is parsed with `urdr-xml-parse`.
+   Comments and processing instructions are dropped, and whitespace-only
+   text is stripped except inside `xsl:text` or under
+   `xml:space="preserve"`. Every element and attribute value keeps its
+   place in the text, so any later error can point there.
+2. **Static processing** (`compile.rs`, `static_eval.rs`), in document
+   order as the specification orders it. Shadow attributes (`_select`
+   and so on) are evaluated. Elements whose `use-when` is false are
+   dropped. Static parameters and variables are evaluated, on the shared
+   XPath engine. `xsl:include` and `xsl:import` bring in their modules,
+   imports with lower precedence.
+3. **Syntax checks** (`names.rs`). Every XSLT element is checked against
+   appendix D of the specification: where it may appear, its attributes
+   and their values, and its content. Errors carry W3C codes such as
+   `XTSE0010`.
+4. **Expressions** (`xpath.rs`, `pattern.rs`). Every expression, pattern,
+   sequence type and attribute value template is parsed by
+   `urdr-xq-syntax`. Their texts, scattered over attributes and modules,
+   are copied into one buffer and each is parsed from its own range of
+   it, so parser and analyzer spans map back to line and column in the
+   right module. A pattern is parsed as XPath and then checked against
+   the narrower pattern grammar.
+5. **Cross-checks** (`analyze.rs`): names that must be unique, references
+   that must resolve (templates, attribute sets, character maps, modes),
+   rules tying an element to its parent or siblings.
+6. **Generation** (`generate.rs`). This is where XSLT becomes XQuery:
+   - each **template** becomes a function in a private namespace, taking
+     the node it runs on, the focus position and size, a map of
+     parameters and a map of tunnel parameters;
+   - each **mode** becomes a dispatcher function that tries the rules'
+     patterns best first, then falls back to the mode's built-in rule;
+   - a template in a **union pattern** becomes one rule per alternative,
+     each with its own next rule, which is how `xsl:next-match` works;
+     named templates receive the caller's current mode and rule through
+     hidden entries in the tunnel map;
+   - `xsl:function`, global variables and parameters become prolog
+     declarations; sequence constructors become sequences, `let`
+     clauses and constructors;
+   - `xsl:key`, `xsl:attribute-set`, `xsl:for-each-group`, `xsl:iterate`,
+     `xsl:number` and `xsl:analyze-string` are generated from XQuery
+     templates with holes for the stylesheet's own expressions;
+   - `xsl:result-document` leaves a marker map in the result. Markers
+     rise past element constructors, and `transform.rs` lifts them out
+     as secondary results.
+7. **Running** (`transform.rs`). The generated module is analyzed,
+   planned and evaluated like any query. Source documents are built with
+   the stylesheet's `xsl:strip-space` rules applied while parsing
+   (`space.rs`), so stripped text nodes never exist and node identity and
+   document order stay as the parser made them.
+
+## `fn:transform` and the database
+
+`call.rs` implements `fn:transform` for queries. It reads the options
+map, compiles and runs the stylesheet, and builds the result map. It
+does not read anything itself: a **host** (`TransformHost`) supplies how
+modules and the documents a stylesheet names are read. In the server,
+the host is the engine (`urdr-engine`, `transform.rs`; see
+[engine](engine.md)). A stylesheet's base URI there is
+`urdr:/database/path`, so `xsl:import`, `xsl:include` and relative
+`doc()` resolve inside the database, with the caller's permissions. As
+for queries, every document a stylesheet names with a literal URI is read
+before it runs, in one snapshot per database.
+
+## Adding an instruction
+
+A new instruction usually touches `names.rs` (its syntax), `compile.rs`
+or `analyze.rs` (its static rules), and `generate.rs` (what query tree it
+becomes). If the query tree cannot express it, the missing piece goes
+into the shared engine, agreed with the query-engine work first, rather
+than into an XSLT-only path.

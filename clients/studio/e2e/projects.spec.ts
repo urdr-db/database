@@ -4,7 +4,10 @@
 // whose folders and XQuery, XPath, XML and XSLT files open in tabs of its
 // own, are kept as the user types, are there again after a reload, run
 // as their kind, and can be renamed and deleted.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { connect as connectClient } from "@urdr/client";
 import { choose } from "./controls";
 import { PASSWORD } from "./server";
 
@@ -65,7 +68,10 @@ async function replaceText(page: Page, box: "Query" | "Document", text: string) 
   await editor.click();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("Delete");
-  await editor.pressSequentially(text);
+  // XML is inserted whole, as a paste would, so the editor's closing of
+  // tags as they are typed does not double them.
+  if (box === "Document") await page.keyboard.insertText(text);
+  else await editor.pressSequentially(text);
 }
 
 test("keeps a project's folders and files in the browser and runs them as their kind", async ({ page }) => {
@@ -170,4 +176,74 @@ test("keeps a project's folders and files in the browser and runs them as their 
   await rail(page, "Query").click();
   await expect(panel(page)).toContainText("No project is open.");
   await expect(page.locator(".titlebar .title-project")).toHaveCount(0);
+});
+
+// Part 2: bookmarks to the database, and project files linked to stored
+// documents (ST-D16, ST-D17): Save to database creates the document, later
+// saves go to the link and are checked against the version last read.
+test("bookmarks places in the database, and saves linked files to it", async ({ page }) => {
+  const c = await connectClient({
+    port: Number(process.env.URDR_PORT),
+    ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+    username: "admin",
+    password: PASSWORD,
+  });
+  await c.createDatabase("papers");
+  await c.createCollection("papers", "letters");
+  await c.storeDocument("papers", "letters/l1.xml", "<letter n='1'><to>Ada</to></letter>");
+
+  await login(page);
+  await rail(page, "Projects").click();
+  await newProject(page, "Edition", "Quill", "Pine");
+
+  // Browse offers to bookmark a collection and a document in the open
+  // project, and to copy a document in, linked to where it came from.
+  await rail(page, "Browse").click();
+  await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "papers" }).click();
+  await page.getByRole("row", { name: /letters Collection/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Bookmark in Edition" }).click();
+  await page.getByRole("row", { name: /letters Collection/ }).click();
+  await page.getByRole("row", { name: /l1\.xml/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Bookmark in Edition" }).click();
+  await page.getByRole("row", { name: /l1\.xml/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy into Edition" }).click();
+
+  // The copy opens in Query, linked; the bookmarks are under the files.
+  await expect(queryTabs(page).filter({ hasText: "l1.xml" })).toHaveAttribute("aria-selected", "true");
+  await expect(tree(page).getByRole("button", { name: /l1\.xml/ }).getByLabel("Linked to the database")).toBeVisible();
+  const bookmarks = panel(page).getByRole("list", { name: "Bookmarks" });
+  await expect(bookmarks.getByRole("listitem")).toHaveText([/letters/, /l1\.xml/]);
+
+  // Saving goes to the link, checked against the version read.
+  await replaceText(page, "Document", "<letter n='1'><to>Ada Lovelace</to></letter>");
+  await page.getByRole("button", { name: "Save to database" }).click();
+  await expect(page.locator(".statusline")).toContainText("Saved to papers / letters/l1.xml");
+  expect(await c.retrieveDocumentText("papers", "letters/l1.xml")).toContain("Ada Lovelace");
+
+  // Someone else changes it: the next save asks before replacing.
+  await c.storeDocument("papers", "letters/l1.xml", "<letter n='1'><to>Charles</to></letter>");
+  await replaceText(page, "Document", "<letter n='1'><to>Ada, Countess</to></letter>");
+  await page.getByRole("button", { name: "Save to database" }).click();
+  await expect(dialog(page).getByRole("heading", { name: "The stored document has changed" })).toBeVisible();
+  await dialog(page).getByRole("button", { name: "Replace it" }).click();
+  await expect(page.locator(".statusline")).toContainText("Saved to papers / letters/l1.xml");
+  expect(await c.retrieveDocumentText("papers", "letters/l1.xml")).toContain("Countess");
+
+  // A new file's first save asks where, and creates the document.
+  await newFile(page, "l2", "XML");
+  await replaceText(page, "Document", "<letter n='2'/>");
+  await page.getByRole("button", { name: "Save to database" }).click();
+  await choose(dialog(page).getByLabel("Database", { exact: true }), "papers");
+  await dialog(page).getByLabel("Path in the database").fill("letters/l2.xml");
+  await dialog(page).getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".statusline")).toContainText("Saved to papers / letters/l2.xml");
+  expect(await c.retrieveDocumentText("papers", "letters/l2.xml")).toContain("n=\"2\"");
+
+  // A collection bookmark shows it in Browse; a document one opens it.
+  await bookmarks.getByRole("listitem").filter({ hasText: "letters" }).first().click();
+  await expect(page.getByRole("row", { name: /l2\.xml/ })).toBeVisible();
+  await rail(page, "Query").click();
+  await bookmarks.getByRole("listitem").filter({ hasText: "l1.xml" }).click();
+  await expect(page.getByRole("button", { name: /^Document papers \/ letters\/l1\.xml/ })).toBeVisible();
+  c.close();
 });

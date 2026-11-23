@@ -39,7 +39,7 @@ pub(crate) fn generator(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<It
         }
         None => None,
     };
-    let seed = seed.unwrap_or_else(|| hash(&format!("{:?}", cx.q.now)));
+    let seed = seed.unwrap_or_else(|| hash(&format!("{:?}", cx.q.now().ok())));
     Ok(vec![Item::Map(state_map(seed))])
 }
 

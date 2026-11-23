@@ -31,6 +31,8 @@ the file's folder.
 | `--allow-folder DIR` | `[sandbox] folders` | none | A folder queries may read and write. Repeatable. |
 | `--allow-host PATTERN` | `[sandbox] hosts` | none | A host queries may connect to: `example.org`, `*.example.org`, optionally `:PORT`. Repeatable. |
 | `--allow-program PATH` | `[sandbox] programs` | none | A program queries may run. Repeatable. |
+| `--allow-schema-host PATTERN` | `[schemas] hosts` | none | A web site the server may download schemas from when someone checks a document against a schema on the web: `tei-c.org`, `*.example.org`, optionally `:PORT`. Repeatable. HTTPS only; each schema is downloaded once and kept. Administrators can add more sites while the server runs. See [Checking documents against a schema](validation.md#schemas-on-the-web). |
+| `--max-schema-size SIZE` | `[schemas] max_file_size` | `32MiB` | Largest schema file the server downloads. A bigger one fails with `urdr:SCHM0001`. |
 | `--studio DIR` | `[studio] dir` | none (no Studio) | Serve Urðr Studio, the web app, under `/studio/` from this folder of a built Studio (`clients/studio/dist`, or the `urdr-studio-VERSION.zip` of a release). The files are read once, at start. The Docker image sets it. See [Using Studio](studio.md). |
 | `--allow-origin ORIGIN` | `[websocket] origins` | none | A web site, such as `https://studio.example.org`, whose pages may connect over WebSocket besides the server's own. Written `scheme://host[:port]` with nothing after it. Repeatable. See [Users, security and limits](security.md#which-web-pages-may-connect). |
 | `--log-file FILE` | `[log] file` | none (memory only) | Also append every login and request the server logs to this file, one JSON object per line. See [the request log](security.md#the-request-log). |
@@ -62,6 +64,10 @@ cache = "1GiB"
 folders = ["/srv/urdr/import"]
 hosts = ["*.example.org"]
 programs = []
+
+[schemas]
+hosts = ["tei-c.org", "www.tei-c.org"]
+max_file_size = "32MiB"
 
 [studio]
 dir = "/usr/share/urdr/studio"

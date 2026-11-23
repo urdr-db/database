@@ -4,6 +4,58 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.2.1
+
+- `studio`: the page no longer grows a window's height of empty space below the
+  app once an editor opens, so it never scrolls as a whole (ST-08).
+- `ci`: the Release workflow builds its tests with line tables only, as CI does, so the Linux test job no longer runs out of disk while linking (P1-26).
+- `urdr-engine`: download schemas named by an `https:` location hint from the
+  sites an administrator lists, once, and keep the copy for every later check;
+  unlisted sites, plain `http:` and addresses inside the server's network are
+  refused with `urdr:PERM0001`, downloads have size and time limits (SA-08).
+- `urdr-security`: the list of schema sites and the public-address check (SA-08).
+- `urdr-server`: `[schemas] hosts`, `--allow-schema-host` and
+  `--max-schema-size` (SA-08).
+- `urdr-engine`: administrators add and remove schema sites while the server
+  runs; the server keeps them, and the configuration's stay fixed (SA-08).
+- `urdr-protocol`: protocol 1.4 adds `ManageSchemas` and `SchemaState` (frame
+  types 95 and 112) to list the schema sites and downloaded copies, add and
+  remove sites, and refresh or remove copies (SA-08).
+- `urdr-studio`: **Admin › Schema sites** for administrators (SA-08).
+- `docs`: move the guide's maintenance notes and sync marker out of
+  `docs/guide/` to `docs/user-guide-maintenance.md`, so Studio's Guides
+  page no longer shows them.
+- `urdr-studio`: VS Code's editing keys in the editor: brackets and quotes
+  in pairs that wrap a selection, Emmet abbreviations on Ctrl/⌘E, tag pairs
+  renamed together, comment toggling, line moves and copies, several cursors,
+  find and replace and go to line (ST-12, decision ST-D14).
+- `urdr-studio`: suggestions while typing in the editor, as a drop-down with
+  the highlighted entry previewed as ghost text: keywords, the server's
+  built-in functions, the query's variables and functions, and databases,
+  collections and documents inside `collection()` and `doc()` in query tabs;
+  element, attribute and value names the document already uses in document
+  tabs (ST-11).
+- `urdr-xq-functions`: `BuiltinFunction::arities_in`, `variadic_from` and
+  `Namespace::prefix`, and a test that keeps Studio's list of functions
+  current (ST-11).
+- `studio`: the editor's panel has its soft border all the way round again:
+  rounded top corners beside the tabs, a top edge next to them, the open
+  tab outlined along its sides and curves, and rounded bottom corners
+  (ST-08).
+- `docs`: record decisions `studio-backends` and `server-settings`, taken
+  after an audit of what Urðr Studio can do on its own.
+- `docs`: record decisions `tool-parity`, `http-scope`, `stored-modules` and
+  `access-methods`, taken after an audit of what works without Urðr Studio,
+  and add the tool-parity rule to `CLAUDE.md`.
+- `urdr-xq-update`: updates follow `copy-namespaces no-inherit`. Inserted and replacing nodes no longer take the namespaces of their new parent, and a binding an update adds to an element no longer reaches its descendants. Inserted and replacing content is copied in the prolog's `copy-namespaces` mode, so `no-preserve` drops its unused namespaces. XQUTS: 705 of 712 applicable tests pass (from 692).
+- `urdr-xq-exec`: `castable as` raises the error of an operand that cannot be atomized (`FOTY0013` for a map or function item) instead of answering false, and `fn:number` does the same. In XQuery 1.0 mode, an untyped value passed as a user function's `xs:QName` argument is `XPTY0004`, and an option name without a prefix is `XPST0081`.
+- `urdr-xml-validate`: DTD validation with `dtd::validate`, checking the validity constraints of XML 1.0 against the declarations that `urdr-xml-parse` now keeps (`doctype::DocumentType`, `parse_document`); 956 of 957 validity tests of the XML conformance suite pass (SA-10, decision `dtd-validation`).
+- `urdr-studio`: the login screen's left half is now a viridian shimmer, a soft drifting glow seen through fine twinkling grain, instead of the marbled ink. A press or a drag swirls it rather than pushing out a round hole. The glow is drawn at an eighth of the resolution each way, so the shimmer renders at full resolution for about a quarter of what one full-resolution pass would cost.
+- `urdr-studio`: Projects: your own XQuery, XPath, XML and XSLT files, in
+  folders, kept in the browser apart from the database, opened in workbench
+  tabs and run as their kind (ST-13 part 1, decision `studio-projects`).
+
+
 ## 0.2.0
 
 - `urdr-protocol`: protocol 1.3 adds `ReadMetrics` and `Metrics` (frame types 93 and 94), which give administrators the server's counters (PR-03, decision `server-metrics`).

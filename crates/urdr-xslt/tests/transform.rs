@@ -288,3 +288,29 @@ fn build_tree() {
     let e = transform(&s, TransformOptions::default()).unwrap_err();
     assert_eq!(e.code(), "SENR0001");
 }
+
+#[test]
+fn current_datetime_comes_from_the_host() {
+    let options = TransformOptions {
+        current_datetime: Some(urdr_xdm::DateTime {
+            year: 2026,
+            month: 11,
+            day: 23,
+            hour: 12,
+            minute: 30,
+            second: 0,
+            nanosecond: 0,
+            timezone: Some(0),
+        }),
+        ..TransformOptions::default()
+    };
+    assert_eq!(
+        run_with(
+            r#"<xsl:template name="xsl:initial-template"><t>{current-dateTime()} {current-date()}</t></xsl:template>"#,
+            "",
+            options,
+        )
+        .unwrap(),
+        "<t>2026-11-23T12:30:00Z 2026-11-23Z</t>"
+    );
+}
