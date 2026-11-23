@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use urdr_xdm::NodeHandle;
 use urdr_xml_parse::{ParseOptions, parse_tree};
-use urdr_xml_validate::rng;
+use urdr_xml_validate::{rng, schematron};
 
 fn tei_dir() -> PathBuf {
     match std::env::var_os("URDR_TEI_DIR") {
@@ -86,4 +86,68 @@ fn tei_all_in_both_syntaxes_validates_the_fixture() {
     let took = fastest(&xml, &sermo);
     println!("validating the fixture against tei_all.rng: {took:?}");
     assert!(took < Duration::from_millis(100), "took {took:?}");
+}
+
+/// TEI's Schematron rules, embedded in `tei_all.rng`, run with the query
+/// engine's XPath: the fixture passes them, and a document that breaks
+/// three of them gets those three messages.
+#[test]
+fn tei_all_embedded_schematron_runs_on_the_fixture() {
+    let path = tei_dir().join("tei_all.rng");
+    if !path.is_file() {
+        eprintln!("SKIPPED: {} is missing", path.display());
+        return;
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    let rng_doc = parse_tree(&bytes, ParseOptions::default())
+        .unwrap()
+        .root_handle();
+    let schema =
+        schematron::load_embedded(&rng_doc, &urdr_xq_exec::SchemaXPath, &rng::NoResources).unwrap();
+    assert_eq!(schema.query_binding(), "xslt2");
+    let options = schematron::Options::default();
+    let report =
+        schematron::validate(&schema, &fixture("Sermo_de_die_iudicii.xml"), &options).unwrap();
+    let patterns = report
+        .entries
+        .iter()
+        .filter(|e| matches!(e, schematron::Entry::ActivePattern { .. }))
+        .count();
+    // Every pattern of the grammar runs: TEI 4.12 has more than 80.
+    assert!(patterns > 80, "{patterns} patterns");
+    assert_eq!(report.messages().count(), 0, "{}", report.to_svrl());
+
+    let broken = parse_tree(
+        br##"<TEI xmlns="http://www.tei-c.org/ns/1.0"><teiHeader/><text><body><p><ref target="#a" cRef="b">x</ref><date when="2020" notBefore="2019">d</date><l><l>v</l></l></p></body></text></TEI>"##,
+        ParseOptions::default(),
+    )
+    .unwrap()
+    .root_handle();
+    let report = schematron::validate(&schema, &broken, &options).unwrap();
+    let p = "/Q{http://www.tei-c.org/ns/1.0}TEI[1]/Q{http://www.tei-c.org/ns/1.0}text[1]\
+             /Q{http://www.tei-c.org/ns/1.0}body[1]/Q{http://www.tei-c.org/ns/1.0}p[1]";
+    let mut got: Vec<(String, String)> = report
+        .messages()
+        .map(|m| (m.location.replace(p, "…"), m.text.clone()))
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            (
+                "…/Q{http://www.tei-c.org/ns/1.0}date[1]".to_owned(),
+                "The @when attribute cannot be used with any other att.datable.w3c attributes."
+                    .to_owned()
+            ),
+            (
+                "…/Q{http://www.tei-c.org/ns/1.0}l[1]/Q{http://www.tei-c.org/ns/1.0}l[1]".to_owned(),
+                "Abstract model violation: Metrical lines (<l> elements) may not contain <l> or <lg> elements."
+                    .to_owned()
+            ),
+            (
+                "…/Q{http://www.tei-c.org/ns/1.0}ref[1]".to_owned(),
+                "Only one of the attributes @target and @cRef may be supplied on <ref>.".to_owned()
+            ),
+        ]
+    );
 }

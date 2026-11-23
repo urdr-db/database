@@ -4,5 +4,6 @@
 #![forbid(unsafe_code)]
 
 pub mod rng;
+pub mod schematron;
 pub mod xpath;
 pub mod xsd;
