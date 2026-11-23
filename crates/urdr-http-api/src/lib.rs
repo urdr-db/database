@@ -540,10 +540,7 @@ async fn retrieve(
     let step = api.txns.step(&caller.user, &headers, Some(&database))?;
     let session = api.engine.session(&caller.user);
     let (found, version) = blocking(move || match step {
-        Some((id, open)) => open.run(&id, |txn| {
-            txn.retrieve_document_versioned(&path)
-                .map(|(xml, version)| (Resource::Xml(xml), version))
-        }),
+        Some((id, open)) => open.run(&id, |txn| txn.retrieve_versioned(&path)),
         None => session.retrieve_versioned(&database, &path),
     })
     .await?;
@@ -711,19 +708,15 @@ async fn store(
     };
     let xml = is_xml(&headers);
     let step = api.txns.step(&caller.user, &headers, Some(&database))?;
-    if step.is_some() && !xml {
-        return Err(EngineError::new(
-            ErrorCode::NIMP0001,
-            "binary resources cannot be stored in a transaction yet",
-        )
-        .into());
-    }
     let session = api.engine.session(&caller.user);
     let data = body.to_vec();
     let version = blocking(move || {
         let stored = match step {
-            Some((id, open)) => open.run(&id, |txn| {
+            Some((id, open)) if xml => open.run(&id, |txn| {
                 txn.store_document_if(&path, mode, data, expected.as_ref())
+            }),
+            Some((id, open)) => open.run(&id, |txn| {
+                txn.store_binary_if(&path, mode, data, expected.as_ref())
             }),
             None if xml => {
                 session.store_document_if(&database, &path, mode, data, expected.as_ref())

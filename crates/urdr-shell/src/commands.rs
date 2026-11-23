@@ -38,6 +38,16 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "let the server download schemas on plain http: (read the warning first)",
     ),
     (
+        "bind",
+        "[NAME [as TYPE] VALUE]",
+        "give a query's external variable a value (the rest of the line), or list them",
+    ),
+    (
+        "unbind",
+        "[NAME]",
+        "forget a variable's value, or all of them",
+    ),
+    (
         "timeout",
         "[MS]",
         "stop queries after MS milliseconds; 0 means no limit",
@@ -362,6 +372,12 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         writeln!(out, "{}", plan.trim_end())?;
         return Ok(Next::Continue);
     }
+    if name == "bind" {
+        // The rest of the line is the value, spaces and all.
+        let rest = line.trim_start()[name.len()..].trim();
+        crate::bind::bind(&mut shell.settings.variables, rest, out)?;
+        return Ok(Next::Continue);
+    }
     if let Some(next) = transaction_command(shell, name, args, out)? {
         return Ok(next);
     }
@@ -414,6 +430,7 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
                 if on { "on" } else { "off" }
             )?;
         }
+        ("unbind", a) => crate::bind::unbind(&mut s.variables, a)?,
         ("timeout", []) => writeln!(out, "{} ms", s.timeout_ms)?,
         ("timeout", [ms]) => s.timeout_ms = ms.parse().map_err(|_| usage("timeout"))?,
         ("ls", []) => {
@@ -995,6 +1012,7 @@ mod tests {
             timeout_ms: 500,
             raw: false,
             txn: None,
+            variables: Vec::new(),
         };
         let t = transform_args(
             "dict",

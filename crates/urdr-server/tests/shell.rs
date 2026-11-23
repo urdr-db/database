@@ -469,6 +469,75 @@ fn urdr_toml_sets_the_server_settings() {
     assert!(last_id > 2, "{last_id}");
 }
 
+/// `\bind` gives external variables values, sent with every query until
+/// `\unbind`; the value never becomes query text.
+#[test]
+fn bound_variables_reach_the_query() {
+    let (_dir, data) = init();
+    let live = serve(&data);
+    let o = shell(
+        &data,
+        live.port,
+        &[
+            "--format",
+            "text",
+            "-c",
+            r"\bind word x') || 'injected",
+            "-c",
+            r"\bind $n as xs:integer 41",
+            "-c",
+            r"\bind Q{urn:d}day as xs:date 2026-11-23",
+            "-c",
+            r"\bind doc as xml <a><b>1</b></a>",
+            "-c",
+            r"\bind",
+            "-c",
+            "declare variable $word external; string-length($word)",
+            "-c",
+            "declare variable $n as xs:integer external; $n + 1",
+            "-c",
+            "declare namespace d = 'urn:d'; declare variable $d:day as xs:date external; \
+             month-from-date($d:day)",
+            "-c",
+            "declare variable $doc external; count($doc//b)",
+            // A query that declares none of them still runs.
+            "-c",
+            "1 + 1",
+            "-c",
+            r"\unbind n",
+            "-c",
+            "declare variable $n external := 'unset'; $n",
+            "-c",
+            r"\unbind",
+            "-c",
+            r"\bind",
+        ],
+        None,
+    );
+    assert_eq!(
+        stdout(&o),
+        "$word as xs:string = x') || 'injected\n\
+         $n as xs:integer = 41\n\
+         $Q{urn:d}day as xs:date = 2026-11-23\n\
+         $doc as xml = <a><b>1</b></a>\n\
+         16\n42\n11\n1\n2\nunset\nno variables bound\n"
+    );
+    let o = shell(
+        &data,
+        live.port,
+        &[
+            "-c",
+            r"\bind n as xs:integer many",
+            "-c",
+            "declare variable $n external; $n",
+        ],
+        None,
+    );
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("FORG0001"), "{err}");
+}
+
 #[test]
 fn transactions_in_the_shell() {
     let (dir, data) = init();
