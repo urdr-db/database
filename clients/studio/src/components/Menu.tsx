@@ -26,6 +26,34 @@ export interface MenuProps {
   onClose(): void;
 }
 
+/** Moves the highlight in a menu by the arrow, Home and End keys: the
+ * focused item is the highlighted one. With none yet, Down goes to the
+ * first item and Up to the last, as in a desktop menu. */
+export function menuKey(box: HTMLElement, e: { key: string; preventDefault(): void }): boolean {
+  const by = ({ ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity } as Record<string, number>)[e.key];
+  if (by === undefined) return false;
+  e.preventDefault();
+  const all = Array.from(box.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])'));
+  if (!all.length) return true;
+  const i = all.indexOf(document.activeElement as HTMLElement);
+  const next = by === Infinity || (i < 0 && by === -1) ? all.length - 1 : by === -Infinity || i < 0 ? 0 : (i + by + all.length) % all.length;
+  all[next]!.focus();
+  return true;
+}
+
+/** The highlight follows the pointer: the item under it takes the focus. */
+export function hoverItem(e: MouseEvent<HTMLElement>) {
+  const item = e.currentTarget;
+  if (item.getAttribute("aria-disabled") !== "true" && document.activeElement !== item) item.focus();
+}
+
+/** The pointer left the menu: nothing is highlighted, as in a desktop
+ * menu, and the keys still work from the menu itself. */
+export function leaveMenu(e: MouseEvent<HTMLElement>) {
+  const box = e.currentTarget;
+  if (box.contains(document.activeElement) && document.activeElement !== box) box.focus();
+}
+
 export function Menu({ label, items, x, y, onClose }: MenuProps) {
   const box = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState({ left: x, top: y });
@@ -36,19 +64,12 @@ export function Menu({ label, items, x, y, onClose }: MenuProps) {
     returnTo.current = document.activeElement;
     const r = box.current!.getBoundingClientRect();
     setAt(place(x, y, r.width, r.height));
-    box.current!.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')?.focus();
+    // Opened, nothing is highlighted until the pointer or a key moves.
+    box.current!.focus();
     return () => {
       if (returnTo.current instanceof HTMLElement && returnTo.current.isConnected) returnTo.current.focus();
     };
   }, [x, y]);
-
-  const move = (by: number) => {
-    const all = Array.from(box.current!.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])'));
-    if (!all.length) return;
-    const i = all.indexOf(document.activeElement as HTMLElement);
-    const next = by === Infinity ? all.length - 1 : by === -Infinity ? 0 : (i + by + all.length) % all.length;
-    all[next]!.focus();
-  };
 
   return createPortal(
     <div
@@ -56,14 +77,13 @@ export function Menu({ label, items, x, y, onClose }: MenuProps) {
       className="menu"
       role="menu"
       aria-label={label}
+      tabIndex={-1}
       style={{ left: at.left, top: at.top }}
       onContextMenu={(e) => e.preventDefault()}
+      onMouseLeave={leaveMenu}
       onKeyDown={(e) => {
-        const by = { ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity }[e.key];
-        if (by !== undefined) {
-          e.preventDefault();
-          move(by);
-        } else if (e.key === "Tab") {
+        if (menuKey(e.currentTarget, e)) return;
+        if (e.key === "Tab") {
           e.preventDefault();
           onClose();
         }
@@ -80,7 +100,7 @@ export function Menu({ label, items, x, y, onClose }: MenuProps) {
             tabIndex={-1}
             className="menu-item"
             aria-disabled={item.disabled || undefined}
-            onMouseMove={(e) => !item.disabled && document.activeElement !== e.currentTarget && e.currentTarget.focus()}
+            onMouseMove={hoverItem}
             onClick={() => {
               if (item.disabled) return;
               onClose();

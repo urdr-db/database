@@ -2260,6 +2260,12 @@ button:disabled {
   max-width: 360px;
 }
 
+/* A menu holds the focus while nothing in it is highlighted; it keeps its
+   float shadow then, not the focus glow. */
+.menu:focus-visible {
+  box-shadow: var(--float);
+}
+
 .listbox {
   max-height: min(320px, calc(100vh - 16px));
   overflow-y: auto;

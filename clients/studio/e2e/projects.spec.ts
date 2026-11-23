@@ -132,7 +132,16 @@ test("keeps a project's folders and files in the browser and runs them as their 
   await expect(queryTabs(page)).toHaveCount(1);
   await expect(queryTabs(page).filter({ hasText: "hello.xq" })).toHaveCount(0);
   await panel(page).getByRole("button", { name: "Project Maps" }).click();
-  await page.getByRole("menu", { name: "Switch project" }).getByRole("menuitem", { name: "Letters" }).click();
+  // As in a desktop menu: opened, nothing is highlighted (the open project
+  // has its check); the highlight follows the pointer and the arrow keys.
+  const switcher = page.getByRole("menu", { name: "Switch project" });
+  await expect(switcher).toBeFocused();
+  await switcher.getByRole("menuitem", { name: "Letters" }).hover();
+  await expect(switcher.getByRole("menuitem", { name: "Letters" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(switcher.getByRole("menuitem", { name: "Maps" })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await switcher.getByRole("menuitem", { name: "Letters" }).click();
   await expect(queryTabs(page).filter({ hasText: "hello.xq" })).toHaveCount(1);
 
   // A reload keeps the open project, its tree and its file tabs, with
