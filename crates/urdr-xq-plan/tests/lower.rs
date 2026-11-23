@@ -72,12 +72,23 @@ fn every_operator() {
 }
 
 #[test]
-fn unsupported_constructs_are_reported() {
-    // Schema validation needs schema support, which comes later.
-    let e = plan("validate { <a/> }").unwrap_err();
-    assert_eq!(e.prefixed_code(), "urdr:NIMP0001");
-    let e = plan("declare variable $x as xs:integer+ external := validate { 1 }; $x").unwrap_err();
-    assert_eq!(e.code, "NIMP0001");
+fn validate_is_planned() {
+    // Validation is planned (SA-06); without in-scope schemas a strict
+    // validation fails at run time with XQDY0084.
+    assert_eq!(
+        plan("validate { <a/> }").unwrap(),
+        "Validate\n  Element a\n"
+    );
+    assert!(
+        plan("validate lax { <a/> }")
+            .unwrap()
+            .starts_with("Validate lax")
+    );
+    assert!(
+        plan("validate type xs:anyType { <a/> }")
+            .unwrap()
+            .starts_with("Validate type")
+    );
 }
 
 #[test]
