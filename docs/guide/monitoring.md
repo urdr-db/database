@@ -73,4 +73,19 @@ start when the address is not a loopback one.
 | `urdr_http_request_duration_seconds` | histogram | |
 | `urdr_database_size_bytes` | gauge | `database` |
 
+## Is the server up?
+
+A container platform or a load balancer in front of Urdr asks a server
+every few seconds whether it is still answering, and stops sending users
+to one that is not: a **health check**. Ask `GET /v1/health` on the
+server's port; it answers `200` with `{"status": "ok"}` while the server
+is up. It needs no login and tells nothing else, so it is safe to leave
+open, and it is neither written to the request log nor counted in the
+metrics, so frequent checks do not crowd them out
+([HTTP API](../http-api.md#health-check)).
+
+```sh
+curl --cacert urdr-data/tls/server.crt https://localhost:7878/v1/health
+```
+
 Settings: [Configuration reference](configuration.md).

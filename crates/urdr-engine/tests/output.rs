@@ -148,3 +148,84 @@ fn bad_declarations_are_errors() {
     };
     assert_eq!(run(&s, &r).unwrap_err().code.local_name, "SEPM0016");
 }
+
+/// The whole result as one document (decision `http-scope`).
+fn document(s: &Session, query: &str) -> urdr_engine::OutputDocument {
+    let r = QueryRequest {
+        query: query.into(),
+        ..QueryRequest::default()
+    };
+    s.execute_document(&r, &CancelToken::new()).unwrap().0
+}
+
+#[test]
+fn a_whole_result_is_serialized_as_the_query_declares() {
+    let (_dir, s) = session();
+    let html = document(
+        &s,
+        r#"declare namespace output = "http://www.w3.org/2010/xslt-xquery-serialization";
+           declare option output:method "html";
+           declare option output:html-version "5";
+           <html><body><p>a<br/>b</p></body></html>"#,
+    );
+    assert_eq!(html.method, "html");
+    assert_eq!(html.media_type, "text/html");
+    assert_eq!(html.encoding, "UTF-8");
+    let text = String::from_utf8(html.data).unwrap();
+    assert!(text.starts_with("<!DOCTYPE html>"), "{text}");
+    assert!(text.contains("<p>a<br>b</p>"), "{text}");
+
+    // Adjacent atomic values are joined by a space, or the separator.
+    let t = document(
+        &s,
+        r#"declare namespace output = "http://www.w3.org/2010/xslt-xquery-serialization";
+           declare option output:method "text";
+           1 to 3"#,
+    );
+    assert_eq!((t.method, t.media_type.as_str()), ("text", "text/plain"));
+    assert_eq!(t.data, b"1 2 3");
+    let t = document(
+        &s,
+        r#"declare namespace output = "http://www.w3.org/2010/xslt-xquery-serialization";
+           declare option output:method "text";
+           declare option output:item-separator "&#10;";
+           declare option output:media-type "text/csv";
+           ("a,b", "1,2")"#,
+    );
+    assert_eq!(t.media_type, "text/csv");
+    assert_eq!(t.data, b"a,b\n1,2");
+
+    // Without a declaration: XML, without an XML declaration.
+    let x = document(&s, "<a/>, <b/>");
+    assert_eq!(
+        (x.method, x.media_type.as_str()),
+        ("xml", "application/xml")
+    );
+    assert_eq!(x.data, b"<a/><b/>");
+    let j = document(
+        &s,
+        r#"declare namespace output = "http://www.w3.org/2010/xslt-xquery-serialization";
+           declare option output:method "json";
+           map { "a": 1 }"#,
+    );
+    assert_eq!(j.media_type, "application/json");
+    assert_eq!(j.data, br#"{"a":1}"#);
+}
+
+#[test]
+fn a_whole_result_reports_serialization_errors() {
+    let (_dir, s) = session();
+    let r = QueryRequest {
+        query: "<e a='1'/>/@a".into(),
+        ..QueryRequest::default()
+    };
+    let e = s.execute_document(&r, &CancelToken::new()).unwrap_err();
+    assert_eq!(e.code.to_string(), "err:SENR0001", "{e:?}");
+    // Unlike items, one JSON document holds one item.
+    let r = QueryRequest {
+        query: DECLARES_JSON.into(),
+        ..QueryRequest::default()
+    };
+    let e = s.execute_document(&r, &CancelToken::new()).unwrap_err();
+    assert_eq!(e.code.to_string(), "err:SERE0023", "{e:?}");
+}

@@ -6,7 +6,7 @@
 
 ## Logging in
 
-Every request needs a user, sent in one of two ways:
+Every request but the health check needs a user, sent in one of two ways:
 
 - **HTTP Basic:** `Authorization: Basic base64(user:password)`. TLS protects the password on the way, and the server checks it against the stored SCRAM credential (`docs/security/authentication.md`). Each check costs some milliseconds of CPU, so for repeated requests use a token.
 - **A token:** `POST /v1/tokens` with Basic returns `{"token": "…", "expires_in": 3600}`. Send it as `Authorization: Bearer …` for an hour. Tokens live in the server's memory only. A restart, `DELETE /v1/tokens/current` with the token, a new password for the user, or dropping the user ends them. A user holds at most 20 tokens at once; a new one ends their oldest. The same tokens log in over Ratatoskr with the `TOKEN` login, and Ratatoskr's `CreateToken` makes tokens this API takes (decision `login-tokens`).
@@ -49,6 +49,7 @@ curl --cacert $CA -H "Authorization: Bearer $TOKEN" https://localhost:7878/v1/da
 | `POST /v1/databases/{database}/transactions` | Begin a transaction | `201`, JSON |
 | `POST /v1/transactions/{id}/commit` | Commit it | `204` |
 | `DELETE /v1/transactions/{id}` | Roll it back | `204` |
+| `GET /v1/health` | Whether the server is up; no login | `200`, JSON |
 
 `{path}` may contain `/`: `haller/1750` is a collection, `haller/1750/12.xml` a document in it.
 
@@ -120,6 +121,14 @@ The answer depends on `Accept`:
 
   Elements, documents (without their XML declaration), text, comments and processing instructions are written as they are. Attributes give their value. Atomic values, maps and arrays become escaped text.
 
+- **Raw** (`?output=raw`) is the whole result serialized as the query itself says, as one document, with the media type that goes with it (decision `http-scope`). It is for queries that make a page, a text or a CSV file: `declare option output:method "html"` answers `text/html; charset=UTF-8`, `"text"` answers `text/plain`, `"xml"` (also when the query declares no method) `application/xml`, `"json"` `application/json`; `declare option output:media-type` gives another type, and `output:encoding` another character set. `Accept`, `json` and `arrays` do not apply. Adjacent atomic values are joined by a space, or by `output:item-separator`; JSON output must be one item (`err:SERE0023` otherwise). Without `?output=raw` nothing changes. The answer carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, so that a browser that opens it does not run its scripts as the server's own page.
+
+  ```sh
+  curl --cacert $CA -u admin -H 'Content-Type: application/json' \
+    'https://localhost:7878/v1/query?output=raw' \
+    -d '{"query": "declare option output:method \"html\"; <html><body><h1>{count(collection(\"dict\")//entry)}</h1></body></html>"}'
+  ```
+
 The whole result is computed before the answer starts, under the server's memory and result-size limits (`docs/server.md`, "Limits").
 
 ## Transactions
@@ -185,6 +194,14 @@ The answer is the principal result as the stylesheet's output definition writes 
 ```
 
 `status` is `valid`, `invalid` or `no-schema`; with `no-schema`, `note` says why nothing was checked (the document names no schema, or names one that is not stored); otherwise it says what was left out, or is empty. Each issue's `language` is `xsd`, `relax-ng`, `schematron` or `dtd`, and its `severity` `error`, `warning` or `info`: Schematron checks marked as advice are warnings and information and leave the status `valid`. `languages` lists the languages checked. `http_schemas` lists plain `http:` schemas that were not downloaded because `allow_http` was not set and the server has no copy. A schema on the web is downloaded once from a site the administrator lists and kept (decision `schema-sources`); one on another site answers `403` with `urdr:PERM0001`, and one whose download fails `400` with `urdr:SCHM0001`. A path gives each element's position among its same-named siblings. A text that is not well-formed answers `400` with `urdr:DOC0001`, a schema that is not a usable schema `400` with `urdr:SCHM0001`, and a missing document `404`.
+
+## Health check
+
+`GET /v1/health` (or `HEAD`) answers `200` with `{"status": "ok"}` while the server is up, for containers and load balancers (decision `http-scope`). It needs no login and tells nothing else, not even the server's version. It is not written to the request log and not counted in the metrics, since a load balancer asks every few seconds. Like the rest of the API it is served over TLS, so a check from a load balancer either trusts the server's certificate or skips checking it for this one request.
+
+```sh
+curl --cacert $CA https://localhost:7878/v1/health
+```
 
 ## Errors
 

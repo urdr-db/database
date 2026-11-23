@@ -932,6 +932,37 @@ impl Session {
         })
     }
 
+    /// Runs a query like [`Session::execute_update`], and serializes its
+    /// whole result as one document, as Serialization 3.1 serializes a
+    /// query's output (decision `http-scope`): with the output method and
+    /// parameters the query declares (`declare option output:method
+    /// "html"`), or the request's, which win. Unlike the items of
+    /// [`Session::execute`], adjacent atomic values are joined by a space
+    /// (or `item-separator`) and the document is encoded as `encoding`
+    /// says. The [`OutputDocument`] has an empty `href`, and the media
+    /// type from `output:media-type` or the method's usual one. Also
+    /// returns how many stored documents the query changed.
+    ///
+    /// # Errors
+    /// As for [`Session::execute_update`]; a serialization error such as
+    /// `err:SENR0001`; `urdr:LIMT0002` if the document is larger than the
+    /// engine's result-size limit.
+    pub fn execute_document(
+        &self,
+        request: &QueryRequest,
+        cancel: &CancelToken,
+    ) -> Result<(OutputDocument, u64), EngineError> {
+        run::execute_document(
+            &self.engine.resources,
+            &self.user,
+            request,
+            self.engine.limits,
+            self.engine.implicit_timezone,
+            cancel,
+            None,
+        )
+    }
+
     /// Runs an XSLT stylesheet (decision `transform-request`): the stored
     /// stylesheet [`TransformRequest::stylesheet`], or the text sent with
     /// the request as if stored there, over the source document, with

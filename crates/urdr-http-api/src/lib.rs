@@ -64,7 +64,12 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/databases/{database}/transactions"),
     ("POST", "/v1/transactions/{id}/commit"),
     ("DELETE", "/v1/transactions/{id}"),
+    ("GET", "/v1/health"),
 ];
+
+/// The health check's path: it needs no login, and is neither logged nor
+/// counted, since load balancers ask for it every few seconds.
+pub const HEALTH_PATH: &str = "/v1/health";
 
 /// The API's state: the engine, the users and the tokens handed out.
 pub struct Api {
@@ -130,6 +135,7 @@ impl Api {
             .route(&r(15), post(txn::begin))
             .route(&r(16), post(txn::commit))
             .route(&r(17), axum::routing::delete(txn::rollback))
+            .route(&r(18), get(health))
             .fallback(not_found)
             .with_state(Arc::clone(self))
     }
@@ -245,8 +251,9 @@ impl HttpService {
                     Some(page) => Ok(page.into_response()),
                     None => {
                         let started = std::time::Instant::now();
+                        let health = request.uri().path() == HEALTH_PATH;
                         let answer = router.oneshot(request).await;
-                        if let (Some(observe), Ok(response)) = (&observer, &answer) {
+                        if let (Some(observe), Ok(response), false) = (&observer, &answer, health) {
                             observe(response.status().as_u16(), started.elapsed());
                         }
                         answer
@@ -333,6 +340,21 @@ fn answer(format: Format, json: String, xml: String) -> Response {
 
 fn json_list(items: &[String]) -> String {
     serde_json::Value::from(items.to_vec()).to_string()
+}
+
+/// `GET /v1/health`: the server is up and answering (decision
+/// `http-scope`). It needs no login and says nothing else, not even the
+/// server's version, so it tells someone who reaches the port nothing
+/// they could use.
+async fn health() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        r#"{"status":"ok"}"#,
+    )
+        .into_response()
 }
 
 async fn not_found() -> ApiError {
