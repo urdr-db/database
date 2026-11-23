@@ -324,20 +324,28 @@ fn is_node_subtype(a: &NodeTest, b: &NodeTest) -> bool {
         (N::Typed { test, .. }, N::Kind(_) | N::Name { .. } | N::Pi(_) | N::Document(_)) => {
             is_node_subtype(test, b)
         }
+        // `element(N1, T1)` is a subtype of `element(N2, T2)` when T1 is
+        // T2 or derived from it (XPath 3.1, section 2.5.6.2).
         (
             N::Typed {
                 test: ta,
                 namespace: na,
                 local: la,
                 nillable: xa,
+                ty: da,
             },
             N::Typed {
                 test: tb,
                 namespace: nb,
                 local: lb,
                 nillable: xb,
+                ty: db,
             },
-        ) if na == nb && la == lb => is_node_subtype(ta, tb) && (!xa || *xb),
+        ) if (na == nb && la == lb)
+            || matches!((da, db), (Some(x), Some(y)) if y.derives(&x.annotation())) =>
+        {
+            is_node_subtype(ta, tb) && (!xa || *xb)
+        }
         // Every type derives from `xs:anyType`: `element(N, xs:anyType?)`
         // is `element(N)`, which also allows nilled elements, and
         // `attribute(N, xs:anySimpleType)` is `attribute(N)`.
@@ -348,6 +356,7 @@ fn is_node_subtype(a: &NodeTest, b: &NodeTest) -> bool {
                 namespace,
                 local,
                 nillable,
+                ..
             },
         ) if &**namespace == urdr_xdm::XS_NAMESPACE
             && (&**local == "anyType"

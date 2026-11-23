@@ -1354,6 +1354,7 @@ fn matches(node: &NodeHandle, test: &NodeTest) -> bool {
             namespace,
             local,
             nillable,
+            ..
         } => {
             matches(node, test)
                 && (*nillable || node.nilled() != Some(true))

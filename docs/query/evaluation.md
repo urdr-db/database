@@ -843,7 +843,9 @@ catalogue card that points at the book on its shelf rather than copying it.
   union is a subtype of a type that admits each of its atomic members,
   and every element test is a subtype of `element(*, xs:anyType?)`
   (`element(N)` allows nilled elements, so it is no subtype of
-  `element(N, xs:anyType)`). `element(N, T)` and `attribute(N, T)` match by the
+  `element(N, xs:anyType)`). `element(N, T1)` is a subtype of
+  `element(N, T2)` when `T1` derives from `T2` in the schema, and the same
+  for attributes. `element(N, T)` and `attribute(N, T)` match by the
   node's type annotation. `schema-element(N)` matches an element named
   `N` or a member of `N`'s substitution group whose type is that
   declaration's type or derives from it (a member type of a union without

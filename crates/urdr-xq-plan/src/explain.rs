@@ -55,6 +55,7 @@ fn test_text(test: &NodeTest) -> String {
             namespace,
             local,
             nillable,
+            ..
         } => format!(
             "{} as Q{{{namespace}}}{local}{}",
             test_text(test),

@@ -283,3 +283,24 @@ fn validate_expression() {
     );
     assert_eq!(run("validate type t:nothing { <a/> }"), "XQST0104");
 }
+
+#[test]
+fn typed_node_tests_are_subtypes_by_derivation() {
+    // `t:tiny` derives from `t:small`, so a function that takes any
+    // `element(*, t:small)` also takes every `element(*, t:tiny)`.
+    assert_eq!(
+        run("function($e as element(*, t:small)) { 1 } \
+             instance of function(element(*, t:tiny)) as item()*"),
+        "true"
+    );
+    assert_eq!(
+        run("function($e as element(*, t:tiny)) { 1 } \
+             instance of function(element(*, t:small)) as item()*"),
+        "false"
+    );
+    assert_eq!(
+        run("function($e as attribute(*, t:small)) { 1 } \
+             instance of function(attribute(*, t:tiny)) as item()*"),
+        "true"
+    );
+}
