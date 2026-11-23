@@ -151,3 +151,84 @@ fn tei_all_embedded_schematron_runs_on_the_fixture() {
         ]
     );
 }
+
+/// What two SVRL reports must share: the active patterns, the fired rules
+/// and every message, in order. Namespace declarations, formatting and
+/// the `documents` attribute may differ.
+fn svrl_entries(svrl: &str) -> Vec<String> {
+    let doc = parse_tree(svrl.as_bytes(), ParseOptions::default())
+        .unwrap()
+        .root_handle();
+    let out = doc
+        .children()
+        .find(|c| c.kind() == urdr_xdm::NodeKind::Element)
+        .unwrap();
+    let attr = |n: &NodeHandle, name: &str| {
+        n.attributes()
+            .find(|a| a.name().is_some_and(|q| q.local_name() == name))
+            .map(|a| a.string_value())
+            .unwrap_or_default()
+    };
+    let mut entries = Vec::new();
+    for e in out
+        .children()
+        .filter(|c| c.kind() == urdr_xdm::NodeKind::Element)
+    {
+        let local = e.name().unwrap().local_name().to_owned();
+        let entry = match local.as_str() {
+            "active-pattern" => format!("pattern {}", attr(&e, "id")),
+            "fired-rule" => format!("rule {}", attr(&e, "context")),
+            "failed-assert" | "successful-report" => {
+                let text = e
+                    .children()
+                    .find(|c| c.name().is_some_and(|q| q.local_name() == "text"))
+                    .map(|t| t.string_value())
+                    .unwrap_or_default();
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                format!(
+                    "{local} {} [{}] role={} {text}",
+                    attr(&e, "location"),
+                    attr(&e, "test"),
+                    attr(&e, "role"),
+                )
+            }
+            _ => continue,
+        };
+        entries.push(entry);
+    }
+    entries
+}
+
+/// TEI's Schematron rules give the same SVRL as a reference processor
+/// (SchXslt 1.10.1 on Saxon-HE 12), recorded by
+/// `scripts/tei-schematron-golden.sh` in `tests/golden/tei-schematron/`.
+#[test]
+fn tei_all_embedded_schematron_matches_the_reference_svrl() {
+    let path = tei_dir().join("tei_all.rng");
+    if !path.is_file() {
+        eprintln!("SKIPPED: {} is missing", path.display());
+        return;
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    let rng_doc = parse_tree(&bytes, ParseOptions::default())
+        .unwrap()
+        .root_handle();
+    let schema =
+        schematron::load_embedded(&rng_doc, &urdr_xq_exec::SchemaXPath, &rng::NoResources).unwrap();
+    let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/tei-schematron");
+    let broken = std::fs::read(golden.join("broken.xml")).unwrap();
+    let broken = parse_tree(&broken, ParseOptions::default())
+        .unwrap()
+        .root_handle();
+    for (name, doc) in [
+        ("Sermo_de_die_iudicii", fixture("Sermo_de_die_iudicii.xml")),
+        ("broken", broken),
+    ] {
+        let report = schematron::validate(&schema, &doc, &schematron::Options::default()).unwrap();
+        let expected = std::fs::read_to_string(golden.join(format!("{name}.svrl"))).unwrap();
+        let expected = svrl_entries(&expected);
+        // Every pattern of the grammar is listed: TEI 4.12 has more than 80.
+        assert!(expected.len() > 80, "{name}: {} entries", expected.len());
+        assert_eq!(svrl_entries(&report.to_svrl()), expected, "{name}");
+    }
+}
