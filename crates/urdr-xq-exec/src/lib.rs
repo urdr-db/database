@@ -213,8 +213,11 @@ pub struct DynamicContext {
     /// UTC (decision `implicit-timezone`).
     pub implicit_timezone: i16,
     /// The current date and time that `fn:current-dateTime` and its
-    /// relatives return. `None` reads the system clock once when the
-    /// query starts. Either way the value is the same for the whole query.
+    /// relatives return. `None` reads the system clock the first time the
+    /// query asks for the time, so a query that never asks never reads it.
+    /// Either way the value is the same for the whole query. A platform
+    /// with no clock (WebAssembly in a browser) needs this set, or those
+    /// functions fail with `urdr:NIMP0001`.
     pub current_datetime: Option<urdr_xdm::DateTime>,
     /// Values of external variables, supplied by the host. An external
     /// variable with no entry here takes its default value, or raises

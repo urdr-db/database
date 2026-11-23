@@ -63,8 +63,17 @@ Exact quotients of two durations keep 18 decimal digits, like other
 
 The current date and time is fixed for a query, as the specification
 requires: `DynamicContext::current_datetime` supplies it, or, when that is
-`None`, the evaluator reads the system clock once as the query starts. It is
-given in the implicit timezone.
+`None`, the evaluator reads the system clock the first time the query asks for
+it, and every later call returns the same value. A query that never asks never
+reads the clock. It is given in the implicit timezone.
+
+A stylesheet gets the same through `TransformOptions::current_datetime` in
+`urdr-xslt`.
+
+WebAssembly in a browser (`wasm32-unknown-unknown`) has no clock that Rust's
+standard library can read. There the host must supply the time, or
+`fn:current-dateTime` and its relatives fail with `urdr:NIMP0001`. Queries that
+do not ask for the time are unaffected.
 
 ## Formatting
 
