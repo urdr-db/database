@@ -52,6 +52,7 @@ cat > schemas/letters.rng <<'XML'
       <attribute name="when">
         <choice><data type="date"/><data type="gYearMonth"/><data type="gYear"/></choice>
       </attribute>
+      <text/>
     </element>
   </define>
 </grammar>
@@ -73,7 +74,8 @@ XML
 
 The RELAX NG grammar accepts any element, except that a `date` must
 carry a `when` that is a date (`1820-03-14`), a month (`1820-03`) or a
-year (`1820`), the same forms TEI allows. `ns` on the `grammar` puts
+year (`1820`), the same forms TEI allows. Inside, a `date` may hold
+text, such as the date as the letter writes it. `ns` on the `grammar` puts
 every name in the TEI namespace.
 
 The Schematron schema has two rules. A `rule` picks elements with its
@@ -187,7 +189,9 @@ l003.xml  RELAX NG    the value 'spring 1821' of attribute 'when' is not valid
 ```
 
 `svrl` has to be declared, because SVRL is not one of Urdr's own
-prefixes. An empty answer means the corpus is clean.
+prefixes. An empty answer means the corpus is clean. The
+[XQuery Update tutorial](updates.md) fixes both letters, after which
+this query answers nothing.
 
 ## Things to know
 
@@ -210,6 +214,7 @@ for all of this, including XML Schema and `\validate`.
 
 ## Next
 
+- [Correct the letters](updates.md) with XQuery Update.
 - [Keep this check in a Studio project](studio-projects.md), one click
   from running.
 - [Turn the letters into HTML](xslt.md) with an XSLT stylesheet.
