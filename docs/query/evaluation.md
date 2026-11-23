@@ -444,7 +444,11 @@ and `group by` need every row first and collect them. `order by` is always
 stable. `group by` compares keys like `fn:deep-equal` (NaN equals NaN,
 values of types that cannot be compared are different keys); after
 grouping, every other variable of the FLWOR holds the values of all rows
-of its group. `group by $k as T := e` binds `$k` to the atomized value
+of its group. Groups are found through a hash of their keys (strings
+under the codepoint collation by their text, numbers by their value as
+a double), so grouping takes time in proportion to the rows rather than
+rows times groups; keys of other types, and strings under another
+collation, are still compared one by one. `group by $k as T := e` binds `$k` to the atomized value
 of `e`, which must match `T`, and all such bindings come before the
 grouping, so `group by $y := $y, $y := $y mod 2` groups on the second
 `$y` twice. A `for ... allowing empty` over an empty input checks the
@@ -845,9 +849,8 @@ properties, so atomizing them gives typed values. Errors:
 
 `lax` validates an element without a declaration as `xs:anyType` and its
 content laxly. Something the validator cannot check yet (schema location
-hints, for one) makes the expression fail with `urdr:NIMP0001`. Typed
-atomization of element-only content (`FOTY0012`) and construction mode
-`preserve` are not done yet.
+hints, for one) makes the expression fail with `urdr:NIMP0001`.
+Construction mode `preserve` is not done yet.
 
 `xs:numeric` (XPath 3.1, section 2.5.6) is the union of `xs:double`,
 `xs:float` and `xs:decimal`, with the types derived from them. It can be
@@ -975,7 +978,12 @@ a document nobody validated that is the string value as
 (`urdr_xml_validate::xsd::validate`) it is the values of the node's type,
 so `/root/n + 1` on an `xs:integer` element is integer arithmetic, and an
 element whose type allows only child elements has no typed value:
-atomizing it raises `FOTY0012`.
+atomizing it raises `FOTY0012`. The string functions that take an
+`xs:string?` argument atomize it too, so `string-length(.)` and
+`normalize-space(.)` on such an element raise `FOTY0012`, while
+`string-length()` and `normalize-space()` without an argument (and
+`string-length#0`, `normalize-space#0`) take `fn:string(.)`, the string
+value, which every node has.
 
 A running query can be stopped from outside through
 `DynamicContext::interrupt`: the client cancels it (`urdr:CANC0001`) or
