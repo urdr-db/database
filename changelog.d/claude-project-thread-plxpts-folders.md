@@ -1,0 +1,1 @@
+- `urdr-studio`: keep a project in a folder on disk (Chrome and Edge): open a folder as a project, or move a browser project into one; files changed on disk are picked up, and Studio asks before writing over them (ST-13).
