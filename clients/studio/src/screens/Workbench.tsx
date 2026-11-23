@@ -28,9 +28,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { createPortal } from "react-dom";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SourceSpan, type Transaction, type TransformOptions } from "@urdr/client";
+import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SchemaOutline, type SourceSpan, type Transaction, type TransformOptions } from "@urdr/client";
 import { ConfirmDialog } from "../components/Dialog";
-import { iconFor, Projects } from "../components/Projects";
+import { iconFor, ProjectTree } from "../components/Projects";
+import { storable, useSaveToDatabase } from "../components/SaveToDatabase";
 import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
 import { useContextMenu } from "../components/Menu";
@@ -44,12 +45,15 @@ import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
 import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
-import { fileKind, nameOf, readFile, within, writeFile, type FileRef } from "../lib/projects";
+import { fileKind, nameOf, readFile, within, writeFile, type FileRef, type Project } from "../lib/projects";
 import { tabName } from "../lib/tabname";
 import { isStylesheet, NEW_STYLESHEET, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
 /** Items shown before the user asks for all of them. */
 export const FIRST_ITEMS = 100;
+/** How long a document tab's schema outline is used before it is asked
+ * for again while the text is checked. */
+const OUTLINE_AGE = 30_000;
 
 const OUTPUTS: { value: OutputMethod | "auto"; label: string }[] = [
   { value: "auto", label: "Auto" },
@@ -253,12 +257,23 @@ export interface OpenRequest {
   edit?: DocumentRef;
   /** A new stylesheet tab, over `context` as its source document. */
   stylesheet?: boolean;
+  /** A file of the open project to open, or to switch to if open. */
+  file?: FileRef;
   /** Changes with every request. */
   n: number;
 }
 
 export interface WorkbenchProps {
   client: Client;
+  /** The open project: the explorer shows its files, and its tabs are
+   * its own (ST-D23). Without one, the tabs are the scratch space's. */
+  project?: Project;
+  /** Opens another project, or closes this one (undefined). */
+  onSwitchProject(id: string | undefined): void;
+  /** Goes to the Projects page, to create (`create`) or pick a project. */
+  onProjects(create?: boolean): void;
+  /** Shows a database or collection in Browse. */
+  onBrowse(database: string, path: string): void;
   open?: OpenRequest;
   /** Whether the user may save a document there. */
   canWrite(database: string, path: string): boolean;
@@ -271,7 +286,10 @@ export interface WorkbenchProps {
   onDisconnected(): void;
 }
 
-export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor, onLanguage, onDisconnected }: WorkbenchProps) {
+export function Workbench({ client, project, onSwitchProject, onProjects, onBrowse, open, canWrite, onReveal, onStatus, onCursor, onLanguage, onDisconnected }: WorkbenchProps) {
+  // A workbench belongs to one project for its whole life (App keeps one
+  // per project), so its tabs are read and kept under that project.
+  const [scope] = useState(project?.id);
   const view = useRef<EditorView | null>(null);
   const handlers = useRef<EditorHandlers>({ onRun() {}, onExplain() {}, onChange() {}, onCursor() {} });
   const docHandlers = useRef<DocumentHandlers>({ onSave() {}, onFormat() {}, onChange() {}, onCursor() {}, onProblems() {} });
@@ -281,6 +299,9 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   const aborts = useRef(new Map<number, AbortController>());
   /** Each document tab's text as the server has it. */
   const saved = useRef(new Map<number, string>());
+  /** Each document tab's schema outline for suggestions (ST-11 part 2):
+   * the schemas validation named when it was asked, and when. */
+  const outlines = useRef(new Map<number, { outline?: SchemaOutline; key: string; at: number; asking: boolean }>());
   const [closing, setClosing] = useState<number>();
   const [conflict, setConflict] = useState<number>();
   /** A tab with an open transaction that the user asked to close. */
@@ -289,7 +310,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   const beginButton = useRef<HTMLButtonElement>(null);
 
   const [tabs, setTabs] = useState<Tab[]>(() =>
-    loadTabs().map((t) => {
+    loadTabs(scope).map((t) => {
       states.current.set(t.id, editsXml(t) ? docState(t.id, t.text) : newState(t.text, extensions));
       const view = isXml(t) ? ("problems" as const) : ("results" as const);
       return { ...t, run: IDLE, explained: UNEXPLAINED, view, messages: [], loading: t.document || t.file ? "loading" : undefined };
@@ -330,9 +351,10 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
           const keep = !file && (!document || (document.dirty && text.length <= KEEP_UNSAVED));
           return { id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, file, text: keep ? text : "" };
         }),
+        scope,
       );
     }, 300);
-  }, []);
+  }, [scope]);
   useEffect(() => save(tabs), [tabs, save]);
   const activeRef = useRef(activeId);
   activeRef.current = activeId;
@@ -532,9 +554,9 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     for (const id of pending) void writeNow(id);
   };
 
-  /** Tabs of deleted files close; `path` undefined is the whole project. */
-  const fileDeleted = (project: string, path?: string) => {
-    const gone = (t: Tab) => t.file?.project === project && (path === undefined || within(t.file.path, path));
+  /** Tabs of deleted files close. */
+  const fileDeleted = (project: string, path: string) => {
+    const gone = (t: Tab) => t.file?.project === project && within(t.file.path, path);
     const all = tabsRef.current;
     if (!all.some(gone)) return;
     // The files are gone, so nothing is written for them any more.
@@ -589,6 +611,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     if (open && open.n !== opened.current) {
       opened.current = open.n;
       if (open.edit) openDocument(open.edit);
+      else if (open.file) openFile(open.file);
       else if (open.stylesheet) addStylesheet(NEW_STYLESHEET, open.context);
       else if (open.text === undefined) patch(active.id, () => ({ context: open.context }));
       else addTab(open.text, open.context);
@@ -613,6 +636,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     // A file tab's last changes go to its project first.
     if (tab?.file) void writeNow(id);
     saved.current.delete(id);
+    outlines.current.delete(id);
     aborts.current.get(id)?.abort();
     if (tabs.length === 1) {
       // The last tab is emptied, not closed; a document tab becomes a query.
@@ -949,6 +973,25 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     onStatus(`Kept in the project at ${clock()}`);
   };
 
+  const saver = useSaveToDatabase(client, canWrite, onStatus);
+
+  /** Saves a project file to the database: an open tab's text, written to
+   * the project first, or the file as kept. */
+  const saveFileToDatabase = async (ref: FileRef) => {
+    const tab = tabsRef.current.find((t) => t.file && sameFile(t.file, ref));
+    if (tab?.loading) return;
+    let text: string;
+    if (tab) {
+      text = tabText(tab.id);
+      await writeNow(tab.id);
+    } else {
+      const f = await readFile(ref);
+      if (!f) return;
+      text = f.text;
+    }
+    await saver.save(ref, text);
+  };
+
   docHandlers.current = {
     onSave: () => void (active.file ? keepFile() : saveDocument()),
     onFormat: formatDocument,
@@ -988,9 +1031,27 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
         schema = { status: "unchecked", schemas: [], note: e instanceof Error ? e.message : String(e) };
       }
       patch(id, () => ({ schema }));
+      refreshOutline(id, ref, text, schema.schemas.join("\n"));
       return problems;
     },
+    outline: (id) => outlines.current.get(id)?.outline,
   };
+
+  /** Asks the server for the outline of a document tab's schema when there
+   * is none yet, when validation names other schemas than it did, or when
+   * the outline is older than {@link OUTLINE_AGE}: a stored schema can
+   * change without the document's hints changing. */
+  function refreshOutline(id: number, ref: DocumentRef, text: string, key: string) {
+    const known = outlines.current.get(id);
+    if (known && (known.asking || (known.key === key && Date.now() - known.at < OUTLINE_AGE))) return;
+    outlines.current.set(id, { outline: known?.outline, key, at: Date.now(), asking: true });
+    client.describeSchema(ref.database, ref.path, text).then(
+      (outline) => outlines.current.set(id, { outline, key, at: Date.now(), asking: false }),
+      // An older server, or a schema that does not load: suggest from the
+      // document's own names, and ask again later.
+      () => outlines.current.set(id, { outline: undefined, key, at: Date.now(), asking: false }),
+    );
+  }
 
   const language = active.stylesheet ? "XSLT" : isXml(active) ? "XML" : active.file && fileKind(active.file.path) === "xpath" ? "XPath 3.1" : "XQuery 3.1";
   useEffect(() => onLanguage?.(language), [language, onLanguage]);
@@ -1078,7 +1139,18 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   return (
     <>
       <div className="panel explorer" style={{ flexBasis: explorerWidth }}>
-        <Projects active={active.file} onOpen={openFile} onMoved={fileMoved} onDeleted={fileDeleted} />
+        <ProjectTree
+          project={project}
+          active={active.file}
+          onOpen={openFile}
+          onMoved={fileMoved}
+          onDeleted={fileDeleted}
+          onSwitch={onSwitchProject}
+          onProjects={onProjects}
+          onOpenDocument={(database, path) => openDocument({ database, path })}
+          onBrowse={onBrowse}
+          onSaveToDatabase={(ref) => void saveFileToDatabase(ref)}
+        />
         <aside aria-label="History" className="explorer-part">
         <PanelHead label="History">{history.length > 0 && <HeadButton label="Clear" onClick={() => setHistory(clearHistory())} />}</PanelHead>
         {history.length === 0 && <div className="empty">Queries you run appear here.</div>}
@@ -1186,6 +1258,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
               tab={active}
               document={active.document}
               file={active.file}
+              onSaveToDatabase={active.file && storable(active.file.path) ? () => void saveFileToDatabase(active.file!) : undefined}
               readOnly={readOnly}
               onReveal={() => onReveal(active.document!)}
               onFormat={formatDocument}
@@ -1519,6 +1592,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
           Its transaction on {tabs.find((t) => t.id === closingTx)?.tx?.database} is still open. Closing the tab rolls it back, so none of its steps are saved. To keep them, commit first.
         </ConfirmDialog>
       )}
+      {saver.dialogs}
       {conflict !== undefined && (
         <ConfirmDialog
           title="The stored document has changed"
@@ -1554,6 +1628,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     return [
       t.id === activeId && { label: "Keep in the project now", hint: navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S", onSelect: () => void keepFile() },
       t.id === activeId && xml && { label: "Format", hint: "Shift+Alt+F", onSelect: formatDocument },
+      storable(t.file!.path) && { label: "Save to database", onSelect: () => void saveFileToDatabase(t.file!) },
       { label: xml ? "Copy text" : "Copy query", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
       { label: "Copy path", hint: t.file!.path, onSelect: () => void navigator.clipboard?.writeText(t.file!.path) },
       "-" as const,
@@ -1586,6 +1661,7 @@ function DocumentBar({
   tab,
   document: ref,
   file,
+  onSaveToDatabase,
   readOnly,
   onReveal,
   onFormat,
@@ -1602,6 +1678,8 @@ function DocumentBar({
   onReveal(): void;
   onFormat(): void;
   onSave(): void;
+  /** A project file's Save to database, where its kind can be stored. */
+  onSaveToDatabase?(): void;
   onProblems(): void;
   /** A stylesheet's pickers. */
   transform?: ReactNode;
@@ -1654,6 +1732,12 @@ function DocumentBar({
           <button type="button" className={run ? "btn" : "btn primary"} disabled={readOnly || tab.saving || !ref.dirty} onClick={onSave}>
             <Icon name="save" size={14} />
             {tab.saving ? "Saving…" : "Save"} <span className="kbd">{mac ? "⌘S" : "Ctrl S"}</span>
+          </button>
+        )}
+        {file && onSaveToDatabase && (
+          <button type="button" className="btn" title="Save this file to a document in the database" disabled={!!tab.loading} onClick={onSaveToDatabase}>
+            <Icon name="db" size={14} />
+            Save to database
           </button>
         )}
         {run}

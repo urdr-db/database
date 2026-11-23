@@ -30,8 +30,36 @@ select {
   color: inherit;
 }
 
+/* Studio behaves as a desktop app, not a web page (docs/studio/design.md,
+   "Desktop, not web"): controls keep the arrow, and only a link that opens
+   a page shows the hand. The interface's own words cannot be selected;
+   what the user works with (fields, the editor, results, messages, tables
+   and guides) can. */
 button {
+  cursor: default;
+}
+
+a[href] {
   cursor: pointer;
+}
+
+body {
+  user-select: none;
+}
+
+input,
+textarea,
+.cm-content,
+.result,
+.plan,
+.message,
+.output,
+.guide-text,
+.table td,
+.notice,
+.check-results,
+.admin-text {
+  user-select: text;
 }
 
 button:disabled {
@@ -39,9 +67,11 @@ button:disabled {
   opacity: 0.55;
 }
 
+/* Focus is a glow, never a coloured line: Studio's controls are rounded,
+   and no coloured border sits on a rounded corner (docs/studio/design.md). */
 :focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: none;
+  box-shadow: var(--focus-glow);
 }
 
 .sr-only {
@@ -100,7 +130,8 @@ button:disabled {
 
 .btn.primary {
   background: var(--accent);
-  border-color: var(--accent);
+  /* The fill shows through, so the button is solid to its edge. */
+  border-color: transparent;
   color: #fff;
 }
 
@@ -155,6 +186,22 @@ button:disabled {
   color: var(--faint);
 }
 
+/* A field's control takes the field's full width: an input, a drop-down,
+   a text area or an input with a prefix. */
+.field > .input,
+.field > .prefixed {
+  width: 100%;
+}
+
+/* Short related fields side by side (FieldRow): two equal columns, which
+   stack when there is no room for two of at least 160 px. */
+.field-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
 .input {
   height: 36px;
   padding: 0 12px;
@@ -167,8 +214,7 @@ button:disabled {
 }
 
 .input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-ring);
+  box-shadow: var(--focus-glow);
 }
 
 .input.small {
@@ -333,12 +379,6 @@ button:disabled {
   color: var(--muted);
 }
 
-.connect .pair {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
 .connect .actions {
   display: flex;
   gap: 8px;
@@ -462,7 +502,8 @@ button:disabled {
   gap: 8px;
 }
 
-/* Rounded, so no border: the ring shows the pick (docs/studio/design.md). */
+/* Rounded, so no border and no ring: the picked swatch shows its check (an
+   icon swatch, its solid fill), see docs/studio/design.md. */
 .swatch {
   height: 36px;
   border: 0;
@@ -471,15 +512,6 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: center;
-}
-
-.swatch[aria-checked="true"] {
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px currentColor;
-}
-
-.swatch:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
 }
 
 /* ---------- window frame ---------- */
@@ -537,8 +569,7 @@ button:disabled {
 }
 
 .search-field:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-ring);
+  box-shadow: var(--focus-glow);
 }
 
 .search-field input {
@@ -949,7 +980,7 @@ button:disabled {
   color: var(--text);
   font: inherit;
   outline: none;
-  box-shadow: 0 0 0 2px var(--accent-ring);
+  box-shadow: var(--focus-glow);
 }
 
 .tab + .tab:not([aria-selected="true"])::before,
@@ -1200,7 +1231,7 @@ button:disabled {
 
 .ptab[aria-selected="true"] {
   color: var(--text);
-  box-shadow: inset 0 -2px 0 var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent); /* square: results tabs have no radius */
 }
 
 .ptab .count {
@@ -1279,7 +1310,7 @@ button:disabled {
   background: transparent;
   padding: 0;
   text-align: left;
-  text-decoration: underline;
+  color: var(--accent);
 }
 
 .placeholder {
@@ -1339,7 +1370,6 @@ button:disabled {
 .code .cm-foldGutter .cm-gutterElement {
   padding: 0 2px;
   color: var(--faint);
-  cursor: pointer;
 }
 
 .code .cm-foldPlaceholder {
@@ -1357,7 +1387,8 @@ button:disabled {
 
 .cm-diagnostic {
   padding: 4px 8px;
-  border-left: 3px solid var(--danger);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
   font-family: var(--font-ui);
   font-size: var(--sm);
 }
@@ -1465,14 +1496,16 @@ button:disabled {
 
 .crumb {
   border: 0;
+  border-radius: 5px;
   background: transparent;
-  padding: 0;
+  padding: 1px 4px;
+  margin: 0 -4px;
   color: var(--muted);
 }
 
 .crumb:hover {
   color: var(--text);
-  text-decoration: underline;
+  background: var(--hover);
 }
 
 .crumbs .here {
@@ -1530,10 +1563,6 @@ button:disabled {
 .table .num {
   text-align: right;
   font-variant-numeric: tabular-nums;
-}
-
-.table tr.clickable {
-  cursor: pointer;
 }
 
 .table tr.clickable:hover td {
@@ -1695,8 +1724,12 @@ button:disabled {
   white-space: nowrap;
 }
 
-.prefixed .prefix + .input {
+.prefixed > .input {
   flex: 1;
+  min-width: 0;
+}
+
+.prefixed .prefix + .input {
   border-radius: 0 8px 8px 0;
 }
 
@@ -2142,8 +2175,7 @@ button:disabled {
 }
 
 .input.select[aria-expanded="true"] {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-ring);
+  box-shadow: var(--focus-glow);
 }
 
 .quiet.select[aria-expanded="true"] {
@@ -2551,7 +2583,7 @@ body[data-resizing="y"] {
 }
 
 .guides-list .search:focus-within {
-  box-shadow: 0 0 0 2px var(--accent-ring);
+  box-shadow: var(--focus-glow);
 }
 
 .guides-list .search input {
@@ -2997,4 +3029,199 @@ textarea.input.mono {
 
 .message .hint {
   color: var(--text);
+}
+
+/* ---------- projects (ST-13) ---------- */
+/* A project's icon on a tint of its colour. */
+.project-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: var(--project);
+  background: color-mix(in srgb, var(--project) 16%, transparent);
+}
+
+[data-theme="dark"] .project-mark {
+  color: color-mix(in srgb, var(--project) 55%, #fff);
+  background: color-mix(in srgb, var(--project) 30%, transparent);
+}
+
+.swatches.colours {
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+
+.icon-swatch {
+  color: var(--project);
+  background: color-mix(in srgb, var(--project) 12%, transparent);
+}
+
+.icon-swatch[aria-checked="true"] {
+  color: #fff;
+  background: var(--project);
+}
+
+.project-head {
+  gap: 6px;
+  padding-left: 0;
+}
+
+.project-switch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px 0 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.project-switch:hover {
+  background: var(--hover);
+}
+
+.project-switch .name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 8px;
+}
+
+.project-empty .buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.titlebar .title-project {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px 0 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--sm);
+}
+
+.titlebar .title-project:hover {
+  background: var(--hover);
+}
+
+.project-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.project-card {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 10px 12px 14px;
+}
+
+/* The open project: tinted in its colour, not a bar along its edge. */
+.project-card[aria-current="true"] {
+  background: color-mix(in srgb, var(--project) 14%, var(--line));
+}
+
+.project-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  padding: 0;
+}
+
+.project-open .text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.project-open .name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-open .meta {
+  font-size: var(--sm);
+  color: var(--muted);
+}
+
+.project-card .actions {
+  display: flex;
+  gap: 2px;
+}
+
+
+/* The open project fills the explorer down to History; right-click on its
+   empty space adds at the project's top. */
+.explorer-part.project-part {
+  flex: 1 0 auto;
+  min-height: 140px;
+}
+
+.project-tree {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 40px;
+}
+
+/* A project file linked to a stored document (ST-D16). */
+.row .link-mark {
+  margin-left: auto;
+  flex: none;
+  display: flex;
+  color: var(--faint);
+}
+
+.bookmarks {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* ---------- pressed ---------- */
+/* A step darker than hover, as a desktop control is while held. Last in
+   the file, so it wins over every hover. */
+.btn:active:not(:disabled),
+.btn.ghost:active:not(:disabled),
+.quiet:active,
+.pickers .quiet:active,
+.row:active,
+.saved-row:active,
+.home-row:active,
+.code-chip:active,
+.project-switch:active {
+  background: var(--pressed);
+}
+
+.btn.primary:active:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(0.92);
 }

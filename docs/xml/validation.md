@@ -306,6 +306,13 @@ Typed values follow the data model: element-only content has none
 `xs:anyType` content gives the string value as `xs:untypedAtomic`, a
 nilled element gives the empty sequence.
 
+The validated tree leaves out the text children of an element whose type
+has element-only content. They can only be whitespace (other text makes
+the element invalid), and construction from a PSVI ignores them (XDM 3.1,
+section 6.2.4). So `child::node()` of such an element gives no text nodes,
+and the string values of it and of every element around it do not
+contain that whitespace. Comments and processing instructions stay.
+
 A simple type counts as derived from a union only when the union has no
 facets of its own (§3.16.6.3): a restriction of a union may reject values
 its members accept.

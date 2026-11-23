@@ -124,25 +124,54 @@ XQuery (`.xq`), XPath (`.xpath`), XML (`.xml`) and XSLT (`.xsl`) files,
 in folders. Think of it as a drawer on your workbench. The database never
 sees it; it only sees what you later choose to save into it.
 
-The **Projects** panel sits above History on the Query page.
-
-- **New project** (the + button) makes one. **New file** and **New
-  folder** add to the project or folder you last clicked; right-click a
-  project, folder or file for the same, and for **Rename** and **Delete**.
-- A new file's **Kind** gives it an extension if its name has none. The
-  extension decides how its tab works: an XQuery or XPath file runs with
-  **Run** (an XPath file as XPath), an XML file is checked as you type and
-  can be formatted, and an XSLT file runs as a stylesheet.
-- Click a file to open it in a tab. What you type is kept in the project
-  a moment later; Ctrl+S (⌘S) keeps it at once. Renaming a file renames
-  its tab, and deleting it closes the tab.
+- **The Projects page** (the box icon on the left rail) lists your
+  projects. **New project** asks for a name, an icon and a colour; the
+  pencil changes them, and the bin deletes a project with its files.
+  Click a project to open it.
+- **Query shows one project at a time.** Its files are in the panel at
+  the top left, under the project's name, and its icon and colour show in
+  the title bar. Click the name to switch to another project, close it,
+  or go to all projects. With no project open, the panel offers to make
+  or open one.
+- **Each project has its own tabs.** Switching projects puts away one
+  project's tabs and brings back the other's, as you left them. Queries
+  with no project open have tabs of their own too.
+- **Files and folders.** **New file** and **New folder** in the panel
+  head add to the folder you last clicked; right-click a folder or file
+  for the same, and for **Rename** and **Delete**, and right-click the
+  empty space below the files to add at the top. A new file's **Kind**
+  gives it an extension if its name has none. The extension decides how
+  its tab works: an XQuery or XPath file runs with **Run** (an XPath file
+  as XPath), an XML file is checked as you type and can be formatted, and
+  an XSLT file runs as a stylesheet.
+- **Keeping.** What you type is kept in the project a moment later;
+  Ctrl+S (⌘S) keeps it at once. Renaming a file renames its tab, and
+  deleting it closes the tab.
+- **Bookmarks.** In Browse, right-click a database, a collection or an
+  XML document and choose **Bookmark in** the open project. Bookmarks are
+  listed under **In the database** in the project panel: a document's
+  opens it, and a database's or collection's opens it in Browse.
+  Right-click one to remove it. A bookmark only points at the database;
+  nothing is copied.
+- **Copy into the project.** Right-click an XML document in Browse and
+  choose **Copy into** the open project. The copy is a project file
+  linked to the stored document.
+- **Save to database.** An XML or XSLT file can be saved into a database
+  you may write to: **Save to database** on its tab bar, its tab menu or
+  its right-click menu. The first save asks for the database and path,
+  and does not replace a document already there without asking. After
+  that the file is linked (a small database mark shows it), and later
+  saves go to the same place. If someone saved or deleted the stored
+  document since you last read or saved it, Studio asks before replacing
+  it. **Unlink from the database** forgets the link; the stored document
+  stays. XQuery and XPath files cannot be saved to a database yet.
 
 Projects are kept in this browser, for the address Studio is opened
 from, and belong to the browser profile, not to an Urdr user: anyone using
 the same profile sees them, and logging in does not protect them. Studio
 asks the browser not to clear them when space runs low, but clearing the
-browser's site data deletes them. Saving project files into a database,
-bookmarks, zip export and folders on disk come next.
+browser's site data deletes them. Zip export and folders on disk come
+next.
 
 ## Opening the guide's examples
 
@@ -201,9 +230,16 @@ your query tabs. If it is open already, Studio switches to its tab.
   schema was checked, it reads **Well-formed** and says why, for example
   that the document names no schema or that it is not stored.
 - As you type, Studio suggests element names after `<`, attributes in a
-  tag and the values an attribute already has, from the names the
-  document already uses: under an element, the children that other
-  elements of that name have. Closing tags are offered after `</`.
+  tag and attribute values. When the document names its schema (as for
+  the schema check above, in XML Schema or RELAX NG's XML syntax), the
+  suggestions are what the schema allows: under an element, the children
+  it may have, written with the prefixes the document declares; on it,
+  its attributes, the required ones marked; and the values the schema
+  lists. Studio reads the schema again when it changes. Without a
+  schema, and for what a schema leaves open, the suggestions come from
+  the names the document already uses: under an element, the children
+  that other elements of that name have. Closing tags are offered after
+  `</`.
 - **Format** (Shift+Alt+F) puts each element of element-only content on
   its own line, indented. Text, mixed content such as
   `<p>Dear <name>Ada</name>,</p>` and elements with

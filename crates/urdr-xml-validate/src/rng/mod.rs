@@ -16,6 +16,7 @@
 mod compact;
 mod datatype;
 mod grammar;
+mod outline;
 mod pattern;
 mod syntax;
 mod validate;

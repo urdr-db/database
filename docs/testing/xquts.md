@@ -20,11 +20,11 @@ Pinned now: `00ab16bf152d0c9a6e6e531ce297a51b0a84a58b`. Its catalog (XQUTS 1.0.1
 
 ## How a test works
 
-A test case has one or more *states*, run in order on the same documents. State 0 is usually an updating query; its pending update list is applied to the documents, and state 1 runs a query that reads the changed documents and is compared with an expected result. A state may instead expect an error, and then changes nothing. Documents stored with `fn:put` can be read with `fn:doc` in later states.
+A test case has one or more *states*, run in order on the same documents. State 0 is usually an updating query; its pending update list is applied to the documents, and state 1 runs a query that reads the changed documents and is compared with an expected result. A state may instead expect an error, and then changes nothing. A state that lists both expected results and expected errors accepts any of them (maintainer's choice, 23 Nov 2026): the use cases list both where the answer depends on the data, and the next state then lists a result for each case, as QT3's `any-of` does. Documents stored with `fn:put` can be read with `fn:doc` in later states.
 
 External variables (`<input-file>`) are bound to the test case's copy of a source document, in its latest version; `<input-URI>` variables hold a source's `file:` URI. Every test case starts again from the files on disk.
 
-Results are compared as XML: the serialized result and the expected file are both parsed as the content of a wrapper element and compared node by node, for the `XML`, `Fragment` and `Text` comparisons alike. `Ignore` and `Inspect` only need the query to succeed.
+Results are compared as XML: the serialized result and the expected file are both parsed as the content of a wrapper element and compared node by node, for the `XML`, `Fragment` and `Text` comparisons alike. For `XML`, when both are well-formed documents they are compared as documents instead, so whitespace outside the document element (layout in the expected files) does not count. `Ignore` and `Inspect` only need the query to succeed.
 
 ## Running the suite
 
@@ -40,6 +40,6 @@ A group may depend on an optional feature. Urdr offers `revalidation:skip` and `
 
 ### Where Urdr stands
 
-On the pinned suite, with the in-memory update engine of U-02: 705 of 712 applicable tests pass (99.0%), 103 do not apply. The remaining failures: one `XUDY0023` namespace conflict, two `complex-deletes` tests, and four tests that expect a type error (`XPTY0004`, `*`).
+On the pinned suite, with the in-memory update engine of U-02: all 712 applicable tests pass, 103 do not apply.
 
 A document stored with `fn:put` is written out and read back, as a file would be, so a stored element becomes the document element of a new document.

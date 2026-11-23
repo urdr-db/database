@@ -180,6 +180,13 @@ impl<'a> Sources<'a> {
     /// The stored document at `path` (`/database/…`), as a tree whose base
     /// URI is that path.
     pub(crate) fn stored(&self, path: &str) -> Result<NodeHandle, EngineError> {
+        self.stored_as(path, path)
+    }
+
+    /// [`Sources::stored`], with `base` as the tree's base URI: RELAX NG
+    /// resolves references against a URI with a scheme, so its schemas
+    /// are read as `urdr:/database/…`.
+    pub(crate) fn stored_as(&self, path: &str, base: &str) -> Result<NodeHandle, EngineError> {
         let Some((database, doc_path)) = split(path) else {
             return Err(EngineError::new(
                 ErrorCode::RES0001,
@@ -187,7 +194,7 @@ impl<'a> Sources<'a> {
             ));
         };
         let doc = self.resources.document(self.user, database, doc_path)?;
-        let mut builder = TreeBuilder::new().with_document_uri(Some(path));
+        let mut builder = TreeBuilder::new().with_document_uri(Some(base));
         for e in doc.events() {
             builder
                 .event(e)

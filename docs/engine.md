@@ -1,0 +1,150 @@
+# The engine (`urdr-engine`)
+
+`urdr-engine` is Urdr as a library: everything the server does, minus the
+network. It opens databases, checks permissions, runs queries, updates,
+stylesheets and schema checks, and keeps transactions, backups and
+imports in order. The server (`urdr-server`) and the HTTP API
+(`urdr-http-api`) are thin layers that turn network messages into
+engine calls; a Rust program can embed the engine and make the same
+calls directly. It sits in layer 6, above storage and the query
+languages and below the network (see [the internals map](internals/README.md)).
+
+Its API is unstable until 1.0 (architecture invariant 20). The rustdoc,
+`cargo doc -p urdr-engine --open`, documents each type; this page explains
+how the pieces fit.
+
+## Engine, sessions and permissions
+
+```rust
+let engine = Engine::open(dir, Arc::new(access))?;   // the data directory's databases/
+let session = engine.session("ada");                  // one user
+session.execute(&request)?;                           // checked against ada's grants
+```
+
+- **`Engine`** owns the root folder of databases and the shared state:
+  the open databases, the users and grants (`AccessControl` from
+  `urdr-security`), the sandbox, query limits, the implicit timezone,
+  schema sites and the backups folder. Builder methods set each
+  (`with_sandbox`, `with_limits`, `with_backups`, `with_schema_sites`,
+  and so on). The server builds one `Engine` from its configuration.
+- **`Session`** is the engine seen by one user. Every method checks that
+  user's grants before it touches data (architecture invariant 14), and
+  a refusal is `urdr:PERM0001`. A session is cheap: the server makes one
+  per login.
+- **Errors** are `EngineError`, always with a W3C or Urdr code
+  (invariant 13); `error.rs` maps the lower layers' errors onto them.
+
+## One thread per database
+
+The storage layer's `urdr_txn::Database` is neither `Send` nor `Sync`: it
+must stay on one thread. So each open database gets a **worker thread**
+of its own (`worker.rs`). Callers on other threads send it jobs over a
+channel and wait for the answer. The worker runs one job at a time,
+start to finish.
+
+Think of it as one librarian per archive room. Anyone may queue at the
+door, but only the librarian walks the shelves. That sounds slow, but the
+expensive parts of most requests happen outside the room. Parsing a
+document to store, compiling a query and serializing results are done
+by the caller before or after its job, so many callers in parallel keep
+the worker busy with storage work only.
+
+Between jobs the worker also does upkeep:
+
+| What | When |
+| --- | --- |
+| Checkpoint (write cached pages and trim the log) | After a job once 256 MiB were logged since the last one, and after 30 s idle following a change |
+| Build value indexes a bulk import deferred | After 5 minutes idle, and when the database opens |
+| Roll back transactions left open | After their idle timeout (5 minutes by default) |
+| Compaction, when asked | Copies the database into `compact/`, closes it and reopens it on the copy |
+
+`resources.rs` keeps the map of open workers. Its lock is held only while
+a database is created, opened or dropped, never while a job runs.
+
+## How a query runs
+
+`run.rs` turns a `QueryRequest` into result items:
+
+1. **Analyze and plan**: parse (`urdr-xq-syntax`),
+   resolve names and types (`urdr-xq-analyze`), lower to a plan and pick
+   indexes (`urdr-xq-plan`). See [query/evaluation](query/evaluation.md).
+2. **Gather documents** (`available.rs`). The evaluator never waits for
+   storage, so everything a query reads is fetched first, in one snapshot
+   per database. The plan is searched for `doc()`, `collection()` and
+   `uri-collection()` calls with literal or external-variable arguments.
+   Index scans that start at such a call are answered from the path and
+   value indexes, and only documents with hits are read. When the query
+   provably looks only inside those hits, only the hit subtrees and their
+   ancestors are read (decision `partial-reads`). Everything else is read
+   whole, within the query's memory limit (`urdr:LIMT0001` before reading
+   otherwise).
+3. **Top-N shortcut** (`topn.rs`). For the exact shape
+   `(for $x in SCAN order by string($x) return $x)[position() le N]`,
+   the engine sorts index hits by their stored string values and hands
+   the evaluator only the first N.
+4. **Evaluate** (`urdr-xq-exec`) on the caller's thread, over the
+   documents gathered in step 2, and **serialize each item** as the
+   caller pulls it, so results stream out under the result-size limit.
+
+Only step 2 is a job on the database's worker; the rest runs on the
+caller's thread, so queries on one database evaluate in parallel.
+
+External variables arrive as protocol `Value`s and become XDM items in
+`vars.rs`.
+
+## Updates and transactions
+
+- **Update queries** (`update.rs`). An updating query reads one snapshot
+  and builds its pending update list like any query (`urdr-xq-update`).
+  Each document it changes becomes a new version, keeping the node
+  labels of the version it read. All are written in one transaction on
+  the worker. If any changed since the snapshot, the write is refused
+  with `urdr:TXN0001`, and nothing is saved. This is optimistic
+  concurrency: the query runs beside other work and is checked only when
+  it saves.
+- **Open transactions** (`transaction.rs`, `txns.rs`). `Session::begin`
+  starts a transaction that lives between requests. Its `urdr_txn::Txn`
+  stays on the worker in `OpenTxns`, by id, and each step is a job that
+  finds it there. A step that fails before writing leaves it open; one
+  that fails while writing rolls it all back, because half a step cannot
+  be undone. See [the user guide](guide/updates.md) and
+  [storage/mvcc](storage/mvcc.md).
+
+## Other services
+
+| Module | What it does | Decision |
+| --- | --- | --- |
+| `import.rs`, `bulk.rs` | Imports files and folders; a large import defers each collection's value index and builds it once at the end | 65, `bulk-import` |
+| `compact.rs` | Compaction on request and after large imports | 77, `compaction-schedule` |
+| `backup.rs` | Backups under `<backups>/<database>/<id>/`, made under a `~` name and renamed once durable, and restores into new databases | `database-backup` |
+| `format.rs` | The data-format version each database records in the tree `urdr.format`; opening another version is `urdr:STOR0002`; `Engine::upgrade` backs up and then runs each upgrade step as a compaction | `format-upgrade` |
+| `keys.rs`, `index_list.rs`, `fulltext.rs` | Declared range indexes (key expressions run by the evaluator), index listings, full-text index definitions | 51, 56, `list-indexes` |
+| `transform.rs` | XSLT over stored documents (`urdr-xslt`); a stylesheet's base URI is `urdr:/database/path`, so imports resolve inside the database | `transform-request` |
+| `validation.rs`, `outline.rs` | The `Validate` and `DescribeSchema` requests | `validate-request`, `describe-schema` |
+| `schemas.rs`, `fetch.rs`, `schema_store.rs` | Where schemas come from: stored documents, or web copies kept in `#schemas/` | `schema-sources` |
+| `names.rs` | Rules for database, collection and document names | 39 |
+
+### Schema downloads, in a little more detail
+
+Downloading from the web is the one place the engine reaches outside the
+data directory, so its safety checks sit in one short path (`fetch.rs`).
+The engine has its own small HTTP/1.1 client rather than a general one,
+so that every check is visible:
+
+- every address, the first and each redirect, must be `https:` on a site
+  the administrator listed (`SchemaSites::check`);
+- the host name is resolved once, every address it gives must be public
+  (no loopback, private or link-local), and the connection goes to one
+  of those checked addresses, never to the name again, so a DNS answer
+  cannot change between check and connect;
+- TLS comes from the embedding program through the `SchemaTls` trait, so
+  the engine links no TLS library itself (the server passes rustls with
+  the system roots);
+- the whole download has a time limit and a size limit, and compressed
+  answers are refused so the limit counts what is kept.
+
+A download is kept in `#schemas/` under the engine root, one file per
+copy plus `index.json`. Each file is written under a temporary name and
+renamed, so a crash leaves the old copy or the new one. The `#` keeps the
+folder from ever being taken for a database directory. Only an
+administrator's refresh downloads a schema again.

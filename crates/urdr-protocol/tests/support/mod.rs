@@ -80,6 +80,8 @@ pub fn message_from_json(type_name: &str, json: &Value) -> Message {
         v1::FrameType::Metrics => Message::Metrics(de(json)),
         v1::FrameType::ManageSchemas => Message::ManageSchemas(de(json)),
         v1::FrameType::SchemaState => Message::SchemaState(de(json)),
+        v1::FrameType::DescribeSchema => Message::DescribeSchema(de(json)),
+        v1::FrameType::SchemaOutline => Message::SchemaOutline(de(json)),
         v1::FrameType::ServerLog => Message::ServerLog(de(json)),
         v1::FrameType::BackupDatabase => Message::BackupDatabase(de(json)),
         v1::FrameType::DatabaseBackedUp => Message::DatabaseBackedUp(de(json)),

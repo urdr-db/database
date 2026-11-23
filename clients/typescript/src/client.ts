@@ -10,6 +10,7 @@ import {
   MESSAGE_SCHEMAS,
   PROTOCOL_VERSION,
   CONDITIONAL_STORE_MINOR,
+  DESCRIBE_SCHEMA_MINOR,
   TRANSACTIONS_MINOR,
   METRICS_MINOR,
   SCHEMAS_MINOR,
@@ -26,7 +27,7 @@ import { ConnectionClosedError, UrdrError } from "./errors.js";
 import { SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramClient, scramCredential } from "./scram.js";
 
 export const CLIENT_NAME = "@urdr/client";
-export const CLIENT_VERSION = "0.2.0";
+export const CLIENT_VERSION = "0.2.1";
 
 /** A byte stream to the server. */
 export interface Transport {
@@ -247,6 +248,45 @@ export interface ValidationReport {
   /** The schema documents used, such as `/archive/letters.xsd`. */
   schemas: string[];
   issues: ValidationIssue[];
+  note: string;
+}
+
+/** An attribute a schema allows on an element (decision `describe-schema`). */
+export interface OutlineAttribute {
+  namespace: string;
+  local: string;
+  /** Whether every declaration of the element requires it. */
+  required: boolean;
+  /** The values it may take; empty when it may take any. */
+  values: string[];
+}
+
+/** What a schema allows in an element of one name (decision `describe-schema`). */
+export interface OutlineElement {
+  namespace: string;
+  local: string;
+  /** Whether the element may be a document's root. */
+  top: boolean;
+  /** The children it may have, as `[namespace, local]` pairs. */
+  children: [string, string][];
+  /** Whether it may also have children the outline cannot list (wildcards). */
+  anyChildren: boolean;
+  /** Whether it may hold text. */
+  text: boolean;
+  /** The values its text may take; empty when any. */
+  textValues: string[];
+  attributes: OutlineAttribute[];
+  /** Whether it may also have attributes the outline cannot list. */
+  anyAttributes: boolean;
+}
+
+/** What {@link Client.describeSchema} found. */
+export interface SchemaOutline {
+  /** Whether a schema was named and found; when not, `note` says why. */
+  found: boolean;
+  /** The schema documents read, such as `/archive/letters.xsd`. */
+  schemas: string[];
+  elements: OutlineElement[];
   note: string;
 }
 
@@ -1078,6 +1118,86 @@ export class Client {
             if (f.type === v1.FrameType.RESOURCE_DONE) {
               if (report) resolve(report);
               else reject(new Error("the server answered Validate without a report"));
+              return true;
+            }
+            return false;
+          },
+          onError: reject,
+        },
+      );
+      try {
+        for (let at = piece; at < data.length; at += piece) {
+          this.send(id, v1.FrameType.DOCUMENT_DATA, {
+            data: data.subarray(at, at + piece),
+            continued: at + piece < data.length,
+          });
+        }
+      } catch (e) {
+        reject(e as Error);
+      }
+    });
+  }
+
+  /**
+   * Describes the schema of `content`, the document `path` of `database`
+   * as it would be stored, as an outline for an editor's suggestions
+   * (decision `describe-schema`): for each element name, the children,
+   * attributes and values the schema allows. The schema is found as
+   * {@link Client.validate} finds it, from `schema` or the document's
+   * location hints; XML Schema and RELAX NG (XML syntax) are read. Needs
+   * `read` on `path`'s collection and on the schema. A text that is not
+   * well-formed fails with `urdr:DOC0001`, an unusable schema with
+   * `urdr:SCHM0001`.
+   */
+  describeSchema(
+    database: string,
+    path: string,
+    content: string | Uint8Array,
+    options: { schema?: string } = {},
+  ): Promise<SchemaOutline> {
+    if ((this.welcome?.version?.minor ?? 0) < DESCRIBE_SCHEMA_MINOR) {
+      return Promise.reject(new Error("this server does not offer DescribeSchema (it needs protocol 1.5)"));
+    }
+    const data = typeof content === "string" ? new TextEncoder().encode(content) : content;
+    const piece = Math.max(1024, this.serverMaxFrame - PIECE_OVERHEAD);
+    return new Promise((resolve, reject) => {
+      let outline: SchemaOutline | undefined;
+      const id = this.request(
+        v1.FrameType.DESCRIBE_SCHEMA,
+        {
+          database,
+          path,
+          schema: options.schema ?? "",
+          data: data.subarray(0, piece),
+          continued: data.length > piece,
+        },
+        {
+          onFrame: (f) => {
+            if (f.type === v1.FrameType.SCHEMA_OUTLINE) {
+              const o = f.message as v1.SchemaOutline;
+              const elements = o.elements.map((e) => ({
+                namespace: e.name?.namespace ?? "",
+                local: e.name?.local ?? "",
+                top: e.top,
+                children: e.children.map((c): [string, string] => [c.namespace, c.local]),
+                anyChildren: e.anyChildren,
+                text: e.text,
+                textValues: [...e.textValues],
+                attributes: e.attributes.map((a) => ({
+                  namespace: a.name?.namespace ?? "",
+                  local: a.name?.local ?? "",
+                  required: a.required,
+                  values: [...a.values],
+                })),
+                anyAttributes: e.anyAttributes,
+              }));
+              if (outline) outline.elements.push(...elements);
+              else outline = { found: o.found, schemas: [...o.schemas], elements, note: o.note };
+              return false;
+            }
+            if (f.type === v1.FrameType.RESOURCE_DONE) {
+              if (outline) resolve(outline);
+              else reject(new Error("the server answered DescribeSchema without an outline"));
               return true;
             }
             return false;

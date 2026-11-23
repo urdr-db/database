@@ -1,18 +1,21 @@
 // Projects (ST-13 part 1, decision `studio-projects`): the user's own
-// files, kept in the browser apart from the database. A project holds
-// folders and XQuery, XPath, XML and XSLT files; they open in workbench
-// tabs, are kept as the user types, are there again after a reload, run
+// files, kept in the browser apart from the database. The Projects page
+// lists them with their icon and colour; Query shows one open project,
+// whose folders and XQuery, XPath, XML and XSLT files open in tabs of its
+// own, are kept as the user types, are there again after a reload, run
 // as their kind, and can be renamed and deleted.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { connect as connectClient } from "@urdr/client";
 import { choose } from "./controls";
 import { PASSWORD } from "./server";
 
 async function login(page: Page) {
   await page.goto("./");
   await page.evaluate(async () => {
-    localStorage.removeItem("urdr-studio.tabs");
+    for (const k of Object.keys(localStorage)) if (k.startsWith("urdr-studio.tabs") || k.startsWith("urdr-studio.project")) localStorage.removeItem(k);
     localStorage.removeItem("urdr-studio.history");
-    localStorage.removeItem("urdr-studio.projects-open");
     await new Promise((resolve) => {
       const req = indexedDB.deleteDatabase("urdr-studio");
       req.onsuccess = req.onerror = req.onblocked = resolve;
@@ -28,13 +31,23 @@ async function connect(page: Page) {
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
-  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Query", exact: true }).click();
 }
 
-const panel = (page: Page) => page.getByRole("complementary", { name: "Projects" });
-const tree = (page: Page) => page.getByRole("tree", { name: "Projects" });
+const rail = (page: Page, name: string) => page.getByRole("navigation", { name: "Main" }).getByRole("button", { name, exact: true });
+const panel = (page: Page) => page.locator(".page:not([hidden])").getByRole("complementary", { name: "Project" });
+const tree = (page: Page) => panel(page).getByRole("tree", { name: "Project files" });
+const cards = (page: Page) => page.getByRole("list", { name: "Projects" });
 const dialog = (page: Page) => page.getByRole("dialog");
-const queryTabs = (page: Page) => page.getByRole("tablist", { name: "Queries" }).getByRole("tab");
+const queryTabs = (page: Page) => page.locator(".page:not([hidden])").getByRole("tablist", { name: "Queries" }).getByRole("tab");
+
+async function newProject(page: Page, name: string, icon: string, colour: string) {
+  await page.getByRole("button", { name: "New project" }).first().click();
+  await dialog(page).getByLabel("Name").fill(name);
+  await dialog(page).getByRole("radio", { name: icon }).click();
+  await dialog(page).getByRole("radio", { name: colour }).click();
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+}
 
 async function newFile(page: Page, name: string, kind?: string) {
   await panel(page).getByRole("button", { name: "New file" }).click();
@@ -44,22 +57,38 @@ async function newFile(page: Page, name: string, kind?: string) {
   await expect(dialog(page)).toHaveCount(0);
 }
 
+/** Right-clicks the tree below its last row, to add at the top. */
+async function atTop(page: Page) {
+  const box = (await tree(page).boundingBox())!;
+  await tree(page).click({ position: { x: 5, y: box.height - 4 }, button: "right" });
+}
+
 async function replaceText(page: Page, box: "Query" | "Document", text: string) {
   const editor = page.getByRole("textbox", { name: box });
   await editor.click();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("Delete");
-  await editor.pressSequentially(text);
+  // XML is inserted whole, as a paste would, so the editor's closing of
+  // tags as they are typed does not double them.
+  if (box === "Document") await page.keyboard.insertText(text);
+  else await editor.pressSequentially(text);
 }
 
 test("keeps a project's folders and files in the browser and runs them as their kind", async ({ page }) => {
   await login(page);
-  await expect(panel(page).getByText("Make a project to start.")).toBeVisible();
-
+  // With no project open, Query offers to make one.
+  await rail(page, "Query").click();
+  await expect(panel(page)).toContainText("No project is open.");
   await panel(page).getByRole("button", { name: "New project" }).click();
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
   await dialog(page).getByLabel("Name").fill("Letters");
+  await dialog(page).getByRole("radio", { name: "Letter" }).click();
+  await dialog(page).getByRole("radio", { name: "Plum" }).click();
   await dialog(page).getByRole("button", { name: "Create" }).click();
-  await expect(tree(page).getByRole("button", { name: "Letters" })).toBeVisible();
+
+  // Creating opens it in Query, named in the panel and the title bar.
+  await expect(panel(page).getByRole("button", { name: "Project Letters" })).toBeVisible();
+  await expect(page.locator(".titlebar .title-project")).toHaveText("Letters");
 
   // A folder, and a file in it: the kind gives the extension.
   await panel(page).getByRole("button", { name: "New folder" }).click();
@@ -70,36 +99,53 @@ test("keeps a project's folders and files in the browser and runs them as their 
   await expect(queryTabs(page).filter({ hasText: "count.xpath" })).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".statusline")).toContainText("XPath 3.1");
 
-  // An XPath file runs as XPath: a bare path expression with `for`
-  // spelled XPath's way.
+  // An XPath file runs as XPath.
   await replaceText(page, "Query", "for $i in 1 to 3 return $i * 2");
   await page.keyboard.press("ControlOrMeta+Enter");
-  await expect(page.locator(".result pre")).toHaveText(["2", "4", "6"]);
+  await expect(page.locator(".page:not([hidden]) .result pre")).toHaveText(["2", "4", "6"]);
 
-  // XQuery and XML files at the top of the project.
-  await tree(page).getByRole("button", { name: "Letters" }).click();
-  await tree(page).getByRole("button", { name: "Letters" }).click();
-  await newFile(page, "hello.xq");
+  // XQuery and XML files at the top of the project (right-click on the
+  // tree's empty space adds there).
+  await atTop(page);
+  await page.getByRole("menuitem", { name: "New file…" }).click();
+  await dialog(page).getByLabel("Name").fill("hello.xq");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(tree(page).getByRole("button", { name: "hello.xq" })).toHaveAttribute("title", "hello.xq");
   await replaceText(page, "Query", '"hello"');
-  await newFile(page, "draft", "XML");
+  await atTop(page);
+  await page.getByRole("menuitem", { name: "New file…" }).click();
+  await dialog(page).getByLabel("Name").fill("draft");
+  await choose(dialog(page).getByLabel("Kind"), "XML");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
   await expect(page.locator(".statusline")).toContainText("XML");
   await replaceText(page, "Document", "<letter><to>Ada</to>");
   await expect(page.getByRole("button", { name: "Problems" })).toContainText("problem");
   await page.keyboard.press("ControlOrMeta+s");
   await expect(page.locator(".statusline")).toContainText("Kept in the project");
 
-  // A reload keeps the project, its tree and the open file tabs, with
+  // A second project has tabs of its own; switching back finds the
+  // first project's tabs as they were.
+  await rail(page, "Projects").click();
+  await newProject(page, "Maps", "Map", "Lake");
+  await expect(panel(page).getByRole("button", { name: "Project Maps" })).toBeVisible();
+  await expect(queryTabs(page)).toHaveCount(1);
+  await expect(queryTabs(page).filter({ hasText: "hello.xq" })).toHaveCount(0);
+  await panel(page).getByRole("button", { name: "Project Maps" }).click();
+  await page.getByRole("menu", { name: "Switch project" }).getByRole("menuitem", { name: "Letters" }).click();
+  await expect(queryTabs(page).filter({ hasText: "hello.xq" })).toHaveCount(1);
+
+  // A reload keeps the open project, its tree and its file tabs, with
   // their text read back from the project.
   await page.waitForTimeout(600);
   await page.reload();
   await connect(page);
+  await rail(page, "Query").click();
   await expect(tree(page).getByRole("button", { name: "queries" })).toBeVisible();
-  await expect(tree(page).getByRole("button", { name: "count.xpath" })).toBeVisible();
   await queryTabs(page).filter({ hasText: "hello.xq" }).click();
   await expect(page.getByRole("textbox", { name: "Query" })).toHaveText('"hello"');
   await page.getByRole("textbox", { name: "Query" }).click();
   await page.keyboard.press("ControlOrMeta+Enter");
-  await expect(page.locator(".result pre")).toHaveText([/hello/]);
+  await expect(page.locator(".page:not([hidden]) .result pre")).toHaveText([/hello/]);
   await tree(page).getByRole("button", { name: "draft.xml" }).click();
   await expect(page.getByRole("textbox", { name: "Document" })).toContainText("<letter><to>Ada</to>");
 
@@ -115,10 +161,89 @@ test("keeps a project's folders and files in the browser and runs them as their 
   await expect(tree(page).getByRole("button", { name: "letter.xml" })).toHaveCount(0);
   await expect(queryTabs(page).filter({ hasText: "letter.xml" })).toHaveCount(0);
 
-  // Deleting the project deletes its files and closes their tabs.
-  await tree(page).getByRole("button", { name: "Letters" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Delete…" }).click();
+  // The Projects page lists both, with file counts; editing changes the
+  // name and colour, and deleting the open project closes it.
+  await rail(page, "Projects").click();
+  await expect(cards(page).getByRole("listitem")).toHaveCount(2);
+  await expect(cards(page).getByRole("listitem", { name: "Letters" })).toContainText("2 files");
+  await cards(page).getByRole("button", { name: "Edit Maps" }).click();
+  await dialog(page).getByLabel("Name").fill("Old maps");
+  await dialog(page).getByRole("button", { name: "Save" }).click();
+  await expect(cards(page).getByRole("listitem", { name: "Old maps" })).toBeVisible();
+  await cards(page).getByRole("button", { name: "Delete Letters" }).click();
   await dialog(page).getByRole("button", { name: "Delete project" }).click();
-  await expect(panel(page).getByText("Make a project to start.")).toBeVisible();
-  await expect(queryTabs(page).filter({ hasText: /\.(xq|xpath)$/ })).toHaveCount(0);
+  await expect(cards(page).getByRole("listitem")).toHaveCount(1);
+  await rail(page, "Query").click();
+  await expect(panel(page)).toContainText("No project is open.");
+  await expect(page.locator(".titlebar .title-project")).toHaveCount(0);
+});
+
+// Part 2: bookmarks to the database, and project files linked to stored
+// documents (ST-D16, ST-D17): Save to database creates the document, later
+// saves go to the link and are checked against the version last read.
+test("bookmarks places in the database, and saves linked files to it", async ({ page }) => {
+  const c = await connectClient({
+    port: Number(process.env.URDR_PORT),
+    ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+    username: "admin",
+    password: PASSWORD,
+  });
+  await c.createDatabase("papers");
+  await c.createCollection("papers", "letters");
+  await c.storeDocument("papers", "letters/l1.xml", "<letter n='1'><to>Ada</to></letter>");
+
+  await login(page);
+  await rail(page, "Projects").click();
+  await newProject(page, "Edition", "Quill", "Pine");
+
+  // Browse offers to bookmark a collection and a document in the open
+  // project, and to copy a document in, linked to where it came from.
+  await rail(page, "Browse").click();
+  await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "papers" }).click();
+  await page.getByRole("row", { name: /letters Collection/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Bookmark in Edition" }).click();
+  await page.getByRole("row", { name: /letters Collection/ }).click();
+  await page.getByRole("row", { name: /l1\.xml/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Bookmark in Edition" }).click();
+  await page.getByRole("row", { name: /l1\.xml/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy into Edition" }).click();
+
+  // The copy opens in Query, linked; the bookmarks are under the files.
+  await expect(queryTabs(page).filter({ hasText: "l1.xml" })).toHaveAttribute("aria-selected", "true");
+  await expect(tree(page).getByRole("button", { name: /l1\.xml/ }).getByLabel("Linked to the database")).toBeVisible();
+  const bookmarks = panel(page).getByRole("list", { name: "Bookmarks" });
+  await expect(bookmarks.getByRole("listitem")).toHaveText([/letters/, /l1\.xml/]);
+
+  // Saving goes to the link, checked against the version read.
+  await replaceText(page, "Document", "<letter n='1'><to>Ada Lovelace</to></letter>");
+  await page.getByRole("button", { name: "Save to database" }).click();
+  await expect(page.locator(".statusline")).toContainText("Saved to papers / letters/l1.xml");
+  expect(await c.retrieveDocumentText("papers", "letters/l1.xml")).toContain("Ada Lovelace");
+
+  // Someone else changes it: the next save asks before replacing.
+  await c.storeDocument("papers", "letters/l1.xml", "<letter n='1'><to>Charles</to></letter>");
+  await replaceText(page, "Document", "<letter n='1'><to>Ada, Countess</to></letter>");
+  await page.getByRole("button", { name: "Save to database" }).click();
+  await expect(dialog(page).getByRole("heading", { name: "The stored document has changed" })).toBeVisible();
+  await dialog(page).getByRole("button", { name: "Replace it" }).click();
+  await expect(page.locator(".statusline")).toContainText("Saved to papers / letters/l1.xml");
+  expect(await c.retrieveDocumentText("papers", "letters/l1.xml")).toContain("Countess");
+
+  // A new file's first save asks where, and creates the document.
+  await newFile(page, "l2", "XML");
+  await replaceText(page, "Document", "<letter n='2'/>");
+  await page.getByRole("button", { name: "Save to database" }).click();
+  await choose(dialog(page).getByLabel("Database", { exact: true }), "papers");
+  await dialog(page).getByLabel("Path in the database").fill("letters/l2.xml");
+  await dialog(page).getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".statusline")).toContainText("Saved to papers / letters/l2.xml");
+  expect(await c.retrieveDocumentText("papers", "letters/l2.xml")).toContain("n=\"2\"");
+
+  // A collection bookmark shows it in Browse; a document one opens it.
+  await bookmarks.getByRole("listitem").filter({ hasText: "letters" }).first().click();
+  await expect(page.getByRole("row", { name: /l2\.xml/ })).toBeVisible();
+  await rail(page, "Query").click();
+  await bookmarks.getByRole("listitem").filter({ hasText: "l1.xml" }).click();
+  await expect(page.getByRole("button", { name: /^Document papers \/ letters\/l1\.xml/ })).toBeVisible();
+  c.close();
 });

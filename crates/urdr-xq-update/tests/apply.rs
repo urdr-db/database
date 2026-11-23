@@ -281,12 +281,21 @@ fn namespaces() {
         run(&d, pul),
         r#"<r xmlns:p="urn:one"><p:a/><q:b xmlns:q="urn:two"/></r>"#
     );
-    // Renaming an element away from its own prefix's namespace is fine.
+    // Renaming an element away from the namespace of a prefix it
+    // declares for its own name is fine.
+    let own = doc(r#"<r><p:a xmlns:p="urn:one"/></r>"#);
+    let pul = list([Primitive::Rename {
+        target: find(&own, "a"),
+        name: QName::new(Some("urn:two"), Some("p"), "a"),
+    }]);
+    assert!(run(&own, pul).contains(r#"<p:a xmlns:p="urn:two"/>"#));
+    // A prefix it inherits stays in its namespaces whatever it is called,
+    // so the new name may not give it another meaning.
     let pul = list([Primitive::Rename {
         target: a,
         name: QName::new(Some("urn:two"), Some("p"), "a"),
     }]);
-    assert!(run(&d, pul).contains(r#"<p:a xmlns:p="urn:two"/>"#));
+    assert_eq!(code(pul), "XUDY0023");
     // A prefix bound elsewhere in scope may not change meaning here.
     let pul = list([Primitive::Rename {
         target: b.clone(),

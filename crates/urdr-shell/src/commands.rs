@@ -97,6 +97,16 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "check a local file as if stored at PATH, without storing it",
     ),
     (
+        "describe-schema",
+        "DB PATH [SCHEMA]",
+        "list what a stored document's schema allows: elements, attributes, values",
+    ),
+    (
+        "describe-schema-file",
+        "FILE DB PATH [SCHEMA]",
+        "the same for a local file, read as if stored at PATH",
+    ),
+    (
         "import",
         "SOURCE DB COLLECTION",
         "store a file, or a folder's .xml files with sub-folders as sub-collections",
@@ -366,6 +376,25 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
             let p = p.trim_matches('/');
             print_report(&rt.block_on(client.validate(d, p, &data, schema))?, out)?;
         }
+        ("describe-schema", [d, p, schema @ ..]) if schema.len() <= 1 => {
+            let p = p.trim_matches('/');
+            let data = rt.block_on(client.retrieve_document(d, p))?;
+            let schema = schema.first().copied().unwrap_or("");
+            print_outline(
+                &rt.block_on(client.describe_schema(d, p, &data, schema))?,
+                out,
+            )?;
+        }
+        ("describe-schema-file", [file, d, p, schema @ ..]) if schema.len() <= 1 => {
+            let data =
+                std::fs::read(file).map_err(|e| ClientError::Config(format!("{file}: {e}")))?;
+            let schema = schema.first().copied().unwrap_or("");
+            let p = p.trim_matches('/');
+            print_outline(
+                &rt.block_on(client.describe_schema(d, p, &data, schema))?,
+                out,
+            )?;
+        }
         ("import", [source, d, c]) => {
             let report = rt.block_on(client.import(std::path::Path::new(source), d, c))?;
             crate::print_report(&report, out)?;
@@ -469,6 +498,74 @@ fn print_report(r: &v1::ValidationReport, out: &mut dyn Write) -> Result<(), Cli
     }
     if !r.schemas.is_empty() {
         writeln!(out, "schemas: {}", r.schemas.join(", "))?;
+    }
+    Ok(())
+}
+
+/// A schema outline, one block per element: its name (`Q{ns}local` in a
+/// namespace), then its children, attributes and text. Children and
+/// attributes in the element's own namespace, or in none, go by their
+/// local name.
+fn print_outline(o: &v1::SchemaOutline, out: &mut dyn Write) -> Result<(), ClientError> {
+    if !o.found {
+        writeln!(out, "no outline: {}", o.note)?;
+        return Ok(());
+    }
+    writeln!(out, "schemas: {}", o.schemas.join(", "))?;
+    let full = |n: Option<&v1::OutlineName>| {
+        n.map(|n| {
+            if n.namespace.is_empty() {
+                n.local.clone()
+            } else {
+                format!("Q{{{}}}{}", n.namespace, n.local)
+            }
+        })
+        .unwrap_or_default()
+    };
+    for e in &o.elements {
+        let ns = e.name.as_ref().map_or("", |n| n.namespace.as_str());
+        let short = |n: &v1::OutlineName| {
+            if n.namespace.is_empty() || n.namespace == ns {
+                n.local.clone()
+            } else {
+                full(Some(n))
+            }
+        };
+        let top = if e.top { " (root)" } else { "" };
+        writeln!(out, "{}{top}", full(e.name.as_ref()))?;
+        let mut children: Vec<String> = e.children.iter().map(short).collect();
+        if e.any_children {
+            children.push("*".into());
+        }
+        if !children.is_empty() {
+            writeln!(out, "  children: {}", children.join(", "))?;
+        }
+        let mut attributes: Vec<String> = e
+            .attributes
+            .iter()
+            .map(|a| {
+                let mut s = a.name.as_ref().map(short).unwrap_or_default();
+                if a.required {
+                    s.push_str(" (required)");
+                }
+                if !a.values.is_empty() {
+                    s.push_str(" = ");
+                    s.push_str(&a.values.join(" | "));
+                }
+                s
+            })
+            .collect();
+        if e.any_attributes {
+            attributes.push("*".into());
+        }
+        if !attributes.is_empty() {
+            writeln!(out, "  attributes: {}", attributes.join(", "))?;
+        }
+        if !e.text_values.is_empty() {
+            writeln!(out, "  text: {}", e.text_values.join(" | "))?;
+        } else if e.text {
+            writeln!(out, "  text")?;
+        }
     }
     Ok(())
 }
@@ -695,6 +792,66 @@ mod tests {
         assert_eq!(
             m.parameters[0].value.as_ref().unwrap().items[0].kind,
             Some(v1::value_item::Kind::String("Big Words".into()))
+        );
+    }
+
+    #[test]
+    fn outlines_print_one_block_per_element() {
+        let name = |ns: &str, local: &str| v1::OutlineName {
+            namespace: ns.into(),
+            local: local.into(),
+        };
+        let o = v1::SchemaOutline {
+            found: true,
+            schemas: vec!["/d/s/letters.xsd".into()],
+            elements: vec![
+                v1::OutlineElement {
+                    name: Some(name("urn:l", "letter")),
+                    top: true,
+                    children: vec![name("urn:l", "p"), name("urn:x", "note")],
+                    any_children: true,
+                    attributes: vec![
+                        v1::OutlineAttribute {
+                            name: Some(name("", "status")),
+                            required: true,
+                            values: vec!["draft".into(), "sent".into()],
+                        },
+                        v1::OutlineAttribute {
+                            name: Some(name("http://www.w3.org/XML/1998/namespace", "lang")),
+                            required: false,
+                            values: vec![],
+                        },
+                    ],
+                    ..Default::default()
+                },
+                v1::OutlineElement {
+                    name: Some(name("urn:l", "p")),
+                    text: true,
+                    ..Default::default()
+                },
+            ],
+            note: String::new(),
+        };
+        let mut out = Vec::new();
+        print_outline(&o, &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "schemas: /d/s/letters.xsd\n\
+             Q{urn:l}letter (root)\n  \
+             children: p, Q{urn:x}note, *\n  \
+             attributes: status (required) = draft | sent, Q{http://www.w3.org/XML/1998/namespace}lang\n\
+             Q{urn:l}p\n  \
+             text\n"
+        );
+        let mut out = Vec::new();
+        let none = v1::SchemaOutline {
+            note: "the document names no schema".into(),
+            ..Default::default()
+        };
+        print_outline(&none, &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "no outline: the document names no schema\n"
         );
     }
 

@@ -30,6 +30,13 @@ exist.
   Database items are read live when opened and need a connection. There
   is no offline copy of stored documents and no background sync: every
   write to the database is a click the user made.
+- **One project at a time.** The Projects page, on the rail beside Query,
+  lists every project as a card with its icon and colour, each picked from
+  a curated list (12 icons in Studio's icon style, and the six server
+  colours with two more). Opening one shows its files in Query's explorer;
+  its icon and colour mark it there and in the title bar. Each project
+  keeps its own tabs, so switching back finds them as they were; queries
+  outside any project live in a scratch space with no project open.
 - **Whose projects.** Browser storage belongs to the browser profile, so
   projects do too: everyone using that profile sees them. A login cannot
   truly guard browser storage, so projects are not split per Urdr user;

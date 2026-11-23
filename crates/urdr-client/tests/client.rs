@@ -694,6 +694,42 @@ async fn validating_a_text_against_its_schema() {
 }
 
 #[tokio::test]
+async fn describing_a_texts_schema() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("arch").await.unwrap();
+    db.create_collection("arch", "c").await.unwrap();
+    db.store_document(
+        "arch",
+        "c/s.xsd",
+        v1::StoreMode::Create,
+        br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+            <xs:element name="list"><xs:complexType><xs:sequence>
+              <xs:element name="e" type="xs:integer" maxOccurs="unbounded"/>
+            </xs:sequence></xs:complexType></xs:element></xs:schema>"#,
+    )
+    .await
+    .unwrap();
+    let o = db
+        .describe_schema("arch", "c/d.xml", b"<list/>", "s.xsd")
+        .await
+        .unwrap();
+    assert!(o.found, "{o:?}");
+    assert_eq!(o.schemas, ["/arch/c/s.xsd"]);
+    let names: Vec<&str> = o
+        .elements
+        .iter()
+        .filter_map(|e| e.name.as_ref().map(|n| n.local.as_str()))
+        .collect();
+    assert_eq!(names, ["e", "list"]);
+    let none = db
+        .describe_schema("arch", "c/d.xml", b"<list/>", "")
+        .await
+        .unwrap();
+    assert!(!none.found);
+}
+
+#[tokio::test]
 async fn saves_only_if_unchanged() {
     let server = start().await;
     let mut db = admin(&server).await;
