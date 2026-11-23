@@ -78,9 +78,12 @@ Once the text is well-formed, `xmlrefs.ts` checks its ids and references
 in the browser: duplicate and malformed `xml:id` and DTD `ID` values,
 `IDREF` and `IDREFS` targets declared in the internal subset, and TEI
 pointers (`#id`) within the document. It needs no server change. Its
-findings are merged with the server's, without the ones an XSD's
-`cvc-id` errors already report, and the same scan gives the ids that
-completion suggests in those attributes.
+findings are merged with the server's, without the ones it already
+covers: an XSD's `cvc-id` errors, and, when the report's languages
+(protocol 1.7) include `dtd`, everything about attributes the DTD
+declares. TEI pointers, and xml:id under RELAX NG (which checks the form
+of ids, not their targets), stay Studio's. The same scan gives the ids
+that completion suggests in those attributes.
 
 ## What stays in the browser
 
