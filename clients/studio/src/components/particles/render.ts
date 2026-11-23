@@ -46,14 +46,19 @@ precision highp float;
 uniform sampler2D uLight;
 uniform vec2 uSize;
 uniform float uGain;
-uniform vec3 uBg, uShadow, uGlow, uJade;
+uniform vec3 uBg, uShadow, uGlow, uJade, uVein, uCore;
 out vec4 o;
 void main() {
   vec2 l = texture(uLight, gl_FragCoord.xy / uSize).rg * uGain;
   float g = 1.0 - exp(-l.x);
   float e = 1.0 - exp(-l.y);
   vec3 col = uBg + mix(uShadow, uGlow, g) * g;
-  col += uJade * e * 0.8;
+  // Light from presses, drops and veins: bright green at its edges and a
+  // deep blue core where it is strongest, as in marbled ink.
+  float rim = smoothstep(0.04, 0.35, e);
+  float core = smoothstep(0.5, 0.92, e);
+  col += mix(uVein, uJade, 0.35) * rim * (1.0 - core * 0.6);
+  col = mix(col, uCore, core * 0.85);
   o = vec4(col, 1.0);
 }`;
 
@@ -62,6 +67,9 @@ export interface Palette {
   shadow: [number, number, number];
   glow: [number, number, number];
   jade: [number, number, number];
+  /** Bright vein green, and the deep blue at a vein's core. */
+  vein: [number, number, number];
+  core: [number, number, number];
 }
 
 /** The viridian of the design references (docs/studio/design.md). */
@@ -70,6 +78,8 @@ export const PALETTE: Palette = {
   shadow: [0.02, 0.16, 0.16],
   glow: [0.05, 0.5, 0.38],
   jade: [0.12, 0.62, 0.48],
+  vein: [0.075, 0.52, 0.25],
+  core: [0.05, 0.18, 0.43],
 };
 
 export interface Look {
@@ -206,6 +216,8 @@ export class Painter {
     gl.uniform3f(u("uShadow"), ...p.shadow);
     gl.uniform3f(u("uGlow"), ...p.glow);
     gl.uniform3f(u("uJade"), ...p.jade);
+    gl.uniform3f(u("uVein"), ...p.vein);
+    gl.uniform3f(u("uCore"), ...p.core);
     gl.bindVertexArray(this.quad);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);

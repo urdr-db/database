@@ -47,10 +47,19 @@ export interface Params {
   kickRadius: number;
   kickOut: number;
   glowTime: number;
+  /** Now and then, on its own: a soft drop (about every `dropEvery` s, at
+   * `dropStrength` of a press), and a bright vein (about every `flowEvery`
+   * s) of light given to the particles along a stretch `flowLength` long
+   * and `flowWidth` wide, which the current then carries. 0 turns one off. */
+  dropEvery: number;
+  dropStrength: number;
+  flowEvery: number;
+  flowLength: number;
+  flowWidth: number;
 }
 
 export const DEFAULTS: Params = {
-  radius: 9,
+  radius: 10.5,
   stiffness: 900,
   drag: 1.1,
   swirl: 16,
@@ -58,10 +67,15 @@ export const DEFAULTS: Params = {
   gather: 14,
   gatherScale: 420,
   pace: 1,
-  kick: 230,
+  kick: 285,
   kickRadius: 110,
   kickOut: 0.35,
-  glowTime: 1.6,
+  glowTime: 2,
+  dropEvery: 9,
+  dropStrength: 0.45,
+  flowEvery: 6,
+  flowLength: 380,
+  flowWidth: 45,
 };
 
 /** One travelling wave of a current. */
@@ -107,6 +121,13 @@ export class Sim {
   /** 0 to 1: particles fade in when added and out when dropped. */
   readonly fade: Float32Array;
 
+  private rnd: () => number;
+  /** Seconds until the next drop and vein of their own. */
+  private nextDrop: number;
+  private nextFlow: number;
+  /** How stirred the picture is by presses (1 right after one, fading by
+   * `glowTime`); drops and veins of their own leave it alone. */
+  private stir = 0;
   private swirlWaves: Wave[] = [];
   private gatherWaves: Wave[] = [];
   // The grid: for each cell, where its particles start in `order`.
@@ -139,6 +160,7 @@ export class Sim {
     this.order = new Int32Array(capacity);
     this.cellOf = new Int32Array(capacity);
     const rnd = random(seed);
+    this.rnd = rnd;
     for (let i = 0; i < capacity; i++) {
       this.x[i] = rnd() * W;
       this.y[i] = rnd() * H;
@@ -155,6 +177,8 @@ export class Sim {
     this.swirlWaves = waves(3);
     this.gatherWaves = waves(2);
     this.time = rnd() * 1000;
+    this.nextDrop = this.wait(this.params.dropEvery);
+    this.nextFlow = this.wait(this.params.flowEvery) * 0.3;
     this.target = Math.min(capacity, Math.max(0, Math.round(count)));
     this.live = this.target;
     this.fade.fill(1, 0, this.target);
@@ -176,6 +200,8 @@ export class Sim {
 
   setParams(params: Partial<Params>) {
     this.params = { ...this.params, ...params };
+    this.nextDrop = Math.min(this.nextDrop, this.wait(this.params.dropEvery));
+    this.nextFlow = Math.min(this.nextFlow, this.wait(this.params.flowEvery));
     this.grid();
   }
 
@@ -218,9 +244,16 @@ export class Sim {
     out.v = v + gv * p.gather;
   }
 
-  /** A press at (x, y): a kick out and around, and a little light. */
-  kickAt(x: number, y: number, strength = 1) {
+  /** A random wait around `every` seconds (from half to one and a half). */
+  private wait(every: number): number {
+    return every > 0 ? every * (0.5 + this.rnd()) : Infinity;
+  }
+
+  /** A press at (x, y): a kick out and around, and a little light. Drops
+   * of the simulation's own pass `press` false. */
+  kickAt(x: number, y: number, strength = 1, press = true) {
     const p = this.params;
+    if (press) this.stir = 1;
     const R = p.kickRadius;
     for (let i = 0; i < this.live; i++) {
       let dx = this.x[i]! - x;
@@ -242,6 +275,7 @@ export class Sim {
    * along with it. */
   stirAt(x: number, y: number, mx: number, my: number) {
     const R = this.params.kickRadius * 0.6;
+    this.stir = 1;
     for (let i = 0; i < this.live; i++) {
       const dx = this.x[i]! - x;
       const dy = this.y[i]! - y;
@@ -251,6 +285,29 @@ export class Sim {
       this.vx[i]! += (mx - this.vx[i]!) * w;
       this.vy[i]! += (my - this.vy[i]!) * w;
       this.energy[i] = Math.min(1.5, this.energy[i]! + w * 0.5);
+    }
+  }
+
+  /** A bright vein through (x, y), along the current there: the
+   * particles near a stretch `flowLength` long get light, fading towards
+   * the stretch's ends and sides, and the current carries them on. */
+  flowAt(x: number, y: number) {
+    const p = this.params;
+    const flow = { u: 0, v: 0 };
+    this.current(x, y, flow);
+    const speed = Math.hypot(flow.u, flow.v) || 1;
+    const ux = flow.u / speed;
+    const uy = flow.v / speed;
+    const half = p.flowLength / 2;
+    const w = p.flowWidth;
+    for (let i = 0; i < this.live; i++) {
+      const dx = this.x[i]! - x;
+      const dy = this.y[i]! - y;
+      const along = dx * ux + dy * uy;
+      const across = -dx * uy + dy * ux;
+      if (Math.abs(along) > half || Math.abs(across) > 3 * w) continue;
+      const f = Math.cos(((along / half) * Math.PI) / 2) ** 2 * Math.exp(-(across * across) / (2 * w * w));
+      this.energy[i] = Math.min(1.5, this.energy[i]! + 1.2 * f);
     }
   }
 
@@ -268,6 +325,18 @@ export class Sim {
     const cols = this.cols;
     const rows = this.rows;
     this.time += dt;
+    this.stir *= Math.exp(-dt / Math.max(0.05, p.glowTime));
+    // Drops and veins of the simulation's own.
+    this.nextDrop -= dt;
+    if (this.nextDrop <= 0) {
+      this.kickAt(this.rnd() * W, this.rnd() * H, p.dropStrength, false);
+      this.nextDrop = this.wait(p.dropEvery);
+    }
+    this.nextFlow -= dt;
+    if (this.nextFlow <= 0) {
+      this.flowAt(this.rnd() * W, this.rnd() * H);
+      this.nextFlow = this.wait(p.flowEvery);
+    }
 
     // Sort the particles into cells (a counting sort: count, add up, place).
     start.fill(0);
@@ -383,11 +452,9 @@ export class Sim {
     return n;
   }
 
-  /** The most light any particle still has from a press (0 when none):
-   * how stirred the picture is. */
+  /** How stirred the picture is by presses and drags: 1 right after one,
+   * fading to 0 by `glowTime`. */
   stirred(): number {
-    let most = 0;
-    for (let i = 0; i < this.live; i++) most = Math.max(most, this.energy[i]!);
-    return most;
+    return this.stir;
   }
 }

@@ -25,9 +25,9 @@ const RESOLUTION = 1;
 const STIRRED = 0.1;
 /** Light per particle at 4,000 particles; fewer particles each give more,
  * so the picture keeps its brightness as the count changes. */
-const LIGHT = 0.8;
+const LIGHT = 2.55;
 /** Sprite diameter, in picture units. */
-const SPRITE = 30;
+const SPRITE = 20;
 /** Particles for the still frame drawn with reduced motion. */
 const STILL_COUNT = 4000;
 
