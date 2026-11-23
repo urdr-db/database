@@ -135,6 +135,18 @@ fn fn_string(arg: &Sequence) -> XdmResult<String> {
                 "FOTY0013",
                 "a function item cannot be atomized",
             )),
+            // A node is atomized, so an element of element-only content
+            // has no value to take (FOTY0012), unlike in the forms without
+            // an argument, which take `fn:string(.)`.
+            Some(i @ Item::Node(_)) => {
+                let mut values = Vec::new();
+                super::atomize_item(i, &mut values)?;
+                match values.as_slice() {
+                    [] => Ok(String::new()),
+                    [v] => Ok(urdr_xsd_types::to_string(v)),
+                    _ => Err(super::type_error("expected at most one item")),
+                }
+            }
             i => i.map_or(Ok(String::new()), string_value),
         },
         _ => Err(super::type_error("expected at most one item")),

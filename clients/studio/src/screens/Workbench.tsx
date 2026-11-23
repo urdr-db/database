@@ -31,6 +31,7 @@ import type { EditorView } from "@codemirror/view";
 import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SchemaOutline, type SourceSpan, type Transaction, type TransformOptions } from "@urdr/client";
 import { ConfirmDialog } from "../components/Dialog";
 import { iconFor, ProjectTree } from "../components/Projects";
+import { storable, useSaveToDatabase } from "../components/SaveToDatabase";
 import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
 import { useContextMenu } from "../components/Menu";
@@ -256,6 +257,8 @@ export interface OpenRequest {
   edit?: DocumentRef;
   /** A new stylesheet tab, over `context` as its source document. */
   stylesheet?: boolean;
+  /** A file of the open project to open, or to switch to if open. */
+  file?: FileRef;
   /** Changes with every request. */
   n: number;
 }
@@ -269,6 +272,8 @@ export interface WorkbenchProps {
   onSwitchProject(id: string | undefined): void;
   /** Goes to the Projects page, to create (`create`) or pick a project. */
   onProjects(create?: boolean): void;
+  /** Shows a database or collection in Browse. */
+  onBrowse(database: string, path: string): void;
   open?: OpenRequest;
   /** Whether the user may save a document there. */
   canWrite(database: string, path: string): boolean;
@@ -281,7 +286,7 @@ export interface WorkbenchProps {
   onDisconnected(): void;
 }
 
-export function Workbench({ client, project, onSwitchProject, onProjects, open, canWrite, onReveal, onStatus, onCursor, onLanguage, onDisconnected }: WorkbenchProps) {
+export function Workbench({ client, project, onSwitchProject, onProjects, onBrowse, open, canWrite, onReveal, onStatus, onCursor, onLanguage, onDisconnected }: WorkbenchProps) {
   // A workbench belongs to one project for its whole life (App keeps one
   // per project), so its tabs are read and kept under that project.
   const [scope] = useState(project?.id);
@@ -606,6 +611,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, open, 
     if (open && open.n !== opened.current) {
       opened.current = open.n;
       if (open.edit) openDocument(open.edit);
+      else if (open.file) openFile(open.file);
       else if (open.stylesheet) addStylesheet(NEW_STYLESHEET, open.context);
       else if (open.text === undefined) patch(active.id, () => ({ context: open.context }));
       else addTab(open.text, open.context);
@@ -967,6 +973,25 @@ export function Workbench({ client, project, onSwitchProject, onProjects, open, 
     onStatus(`Kept in the project at ${clock()}`);
   };
 
+  const saver = useSaveToDatabase(client, canWrite, onStatus);
+
+  /** Saves a project file to the database: an open tab's text, written to
+   * the project first, or the file as kept. */
+  const saveFileToDatabase = async (ref: FileRef) => {
+    const tab = tabsRef.current.find((t) => t.file && sameFile(t.file, ref));
+    if (tab?.loading) return;
+    let text: string;
+    if (tab) {
+      text = tabText(tab.id);
+      await writeNow(tab.id);
+    } else {
+      const f = await readFile(ref);
+      if (!f) return;
+      text = f.text;
+    }
+    await saver.save(ref, text);
+  };
+
   docHandlers.current = {
     onSave: () => void (active.file ? keepFile() : saveDocument()),
     onFormat: formatDocument,
@@ -1114,7 +1139,18 @@ export function Workbench({ client, project, onSwitchProject, onProjects, open, 
   return (
     <>
       <div className="panel explorer" style={{ flexBasis: explorerWidth }}>
-        <ProjectTree project={project} active={active.file} onOpen={openFile} onMoved={fileMoved} onDeleted={fileDeleted} onSwitch={onSwitchProject} onProjects={onProjects} />
+        <ProjectTree
+          project={project}
+          active={active.file}
+          onOpen={openFile}
+          onMoved={fileMoved}
+          onDeleted={fileDeleted}
+          onSwitch={onSwitchProject}
+          onProjects={onProjects}
+          onOpenDocument={(database, path) => openDocument({ database, path })}
+          onBrowse={onBrowse}
+          onSaveToDatabase={(ref) => void saveFileToDatabase(ref)}
+        />
         <aside aria-label="History" className="explorer-part">
         <PanelHead label="History">{history.length > 0 && <HeadButton label="Clear" onClick={() => setHistory(clearHistory())} />}</PanelHead>
         {history.length === 0 && <div className="empty">Queries you run appear here.</div>}
@@ -1222,6 +1258,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, open, 
               tab={active}
               document={active.document}
               file={active.file}
+              onSaveToDatabase={active.file && storable(active.file.path) ? () => void saveFileToDatabase(active.file!) : undefined}
               readOnly={readOnly}
               onReveal={() => onReveal(active.document!)}
               onFormat={formatDocument}
@@ -1555,6 +1592,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, open, 
           Its transaction on {tabs.find((t) => t.id === closingTx)?.tx?.database} is still open. Closing the tab rolls it back, so none of its steps are saved. To keep them, commit first.
         </ConfirmDialog>
       )}
+      {saver.dialogs}
       {conflict !== undefined && (
         <ConfirmDialog
           title="The stored document has changed"
@@ -1590,6 +1628,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, open, 
     return [
       t.id === activeId && { label: "Keep in the project now", hint: navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S", onSelect: () => void keepFile() },
       t.id === activeId && xml && { label: "Format", hint: "Shift+Alt+F", onSelect: formatDocument },
+      storable(t.file!.path) && { label: "Save to database", onSelect: () => void saveFileToDatabase(t.file!) },
       { label: xml ? "Copy text" : "Copy query", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
       { label: "Copy path", hint: t.file!.path, onSelect: () => void navigator.clipboard?.writeText(t.file!.path) },
       "-" as const,
@@ -1622,6 +1661,7 @@ function DocumentBar({
   tab,
   document: ref,
   file,
+  onSaveToDatabase,
   readOnly,
   onReveal,
   onFormat,
@@ -1638,6 +1678,8 @@ function DocumentBar({
   onReveal(): void;
   onFormat(): void;
   onSave(): void;
+  /** A project file's Save to database, where its kind can be stored. */
+  onSaveToDatabase?(): void;
   onProblems(): void;
   /** A stylesheet's pickers. */
   transform?: ReactNode;
@@ -1690,6 +1732,12 @@ function DocumentBar({
           <button type="button" className={run ? "btn" : "btn primary"} disabled={readOnly || tab.saving || !ref.dirty} onClick={onSave}>
             <Icon name="save" size={14} />
             {tab.saving ? "Saving…" : "Save"} <span className="kbd">{mac ? "⌘S" : "Ctrl S"}</span>
+          </button>
+        )}
+        {file && onSaveToDatabase && (
+          <button type="button" className="btn" title="Save this file to a document in the database" disabled={!!tab.loading} onClick={onSaveToDatabase}>
+            <Icon name="db" size={14} />
+            Save to database
           </button>
         )}
         {run}

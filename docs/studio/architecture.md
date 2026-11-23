@@ -1,0 +1,119 @@
+# How Studio is built
+
+This page is for people changing Urðr Studio. Using it is covered by the
+guide page [Using Studio](../guide/studio.md), serving it by
+[running.md](running.md), and its look by [design.md](design.md). The
+plan is `docs/work-packages/studio.md`.
+
+## What it is
+
+Studio is a single-page web app in `clients/studio`, written in React
+and TypeScript and built with Vite. It has no server of its own. `npm run
+build` makes a folder of static files, and `urdr serve --studio DIR`
+serves that folder under `/studio/` on the database's own port. The
+files are read once at start (decision `studio-serving`).
+
+In the browser, Studio is just another client. It connects with the
+TypeScript client (`clients/typescript`, `connectWebSocket` from
+`browser.ts`) to `wss://HOST:7878/ratatoskr` and logs in with the
+user's password, using SCRAM-SHA-256, since a browser cannot read the
+TLS channel binding. Everything Studio can do, the server checks against
+that user's grants, exactly as for the shell. Studio hides what the user
+may not do (`lib/perms.ts`), but that is only courtesy: the server
+enforces it. That is also why each new feature must reach the Rust
+client and the shell too, not only Studio (decision `tool-parity`).
+
+## Layout of the code
+
+| Folder | What is there |
+| --- | --- |
+| `src/screens/` | One component per page: `Connect`, `Home`, `Workbench` (the query and document tabs), `Browse`, `Indexes`, `SchemaCheck`, `ProjectsPage`, `Logs`, `Metrics`, `Admin`, `Guides` |
+| `src/components/` | Shared pieces: dialogs, menus, splitters, the search box, the plan tree, the project tree |
+| `src/editor/` | Everything CodeMirror: the query editor, document tabs, completions, keys, highlighting, the in-browser XML check |
+| `src/lib/` | State and helpers without UI: saved servers, tabs and history, projects, permissions, plans, request logs, metrics, theme |
+| `src/guides/` | The user guide, bundled at build time and rendered as React |
+| `src/styles/` | `tokens.css` (the design values) and `app.css`; `scripts/check-css.mjs` checks them against design.md |
+| `e2e/` | Playwright tests against a real server |
+
+## The editor
+
+Studio has **one** CodeMirror view in the workbench. Each tab is an
+`EditorState` with its own extensions: query tabs get XQuery
+highlighting and completion, while document and stylesheet tabs get XML
+support from `documentEditor.ts`. Switching tabs swaps the state, so
+switching is cheap and each tab keeps its undo history.
+
+**Completions** (`complete.ts`) show a drop-down of what fits at the
+cursor, with the highlighted entry previewed as ghost text. What they
+offer depends on the tab:
+
+- **Query tabs** (`xqueryComplete.ts`): keywords; the server's built-in
+  functions from `functions.json`; the query's own functions and the
+  variables bound before the cursor; and inside the string of
+  `collection("…")` or `doc("…")`, the databases, collections and
+  documents the user may read. `functions.json` is generated from the
+  server's own function table, and the test `studio_catalog` in
+  `urdr-xq-functions` fails when the two drift apart.
+- **Document tabs** (`xmlComplete.ts`): when the server can describe
+  the document's schema (`DescribeSchema`, decision `describe-schema`),
+  the elements, attributes and values it allows. Besides those, and when
+  there is no schema, the names the document already uses. Closing tags
+  come from the syntax tree.
+
+There is no language server process. The crates `urdr-xq-lsp` and
+`urdr-xq-fmt` are placeholders for a later one. Completion runs in the
+browser on data the server sends.
+
+**Keys** (`keys.ts`, decision ST-D14) follow VS Code: wrapping pairs,
+Emmet on Ctrl/⌘E, paired tag renames, comments, line moves, several
+cursors, find and replace. While the editor has focus it takes keys the
+browser also uses (Ctrl/⌘ D, E, F, G, H, L). Elsewhere the browser keeps
+them.
+
+**Checking XML** (`xmlcheck.ts`). The browser's own XML parser checks
+well-formedness as you type, and the server's `Validate` request checks
+against the schema. The server parses again on save and refuses what is
+not well-formed, so the browser check only tells the user sooner.
+
+## What stays in the browser
+
+Studio stores nothing on the server that the user did not store on
+purpose:
+
+| What | Where | Module |
+| --- | --- | --- |
+| Saved servers: address, user, label, colour (never a password; the browser's password manager keeps that) | `localStorage` | `lib/servers.ts` |
+| Query tabs and history | `localStorage` | `lib/storage.ts` |
+| Panel sizes, theme | `localStorage` | `lib/layout.ts`, `lib/theme.ts` |
+| **Projects**: the user's own files and folders | IndexedDB, one record per file | `lib/projects.ts` (decision `studio-projects`) |
+| Studio's own request log | memory, while the page is open | `lib/requests.ts` |
+
+The server never sees a project. It sees only what the user later stores
+in a database, as an ordinary store.
+
+## Logs and metrics pages
+
+For administrators, the Logs page polls `readServerLog` and the metrics
+view polls `readMetrics`. Neither read is itself logged by the server,
+so polling does not fill the log with its own requests. Rates are worked
+out from the difference between two reads (`lib/metrics.ts`). Beside the
+server's log, Studio shows its own (`lib/requests.ts`): every request
+this page sent, with how long it took and how it ended.
+
+## The guide inside Studio
+
+`src/guides/content.ts` reads `docs/guide/` at build time. The guide's
+README fixes the order and the groups: a list item without a link is a
+group. `markdown.tsx` renders the Markdown as React elements, never as
+raw HTML. `examples.ts` finds the queries Studio can open in a new tab:
+code blocks marked `xquery`, and the first query typed in an `urdr>`
+shell session, with a `\context` carrying on to later blocks on the same
+page. That is why `docs/user-guide-maintenance.md` asks guide examples to
+use those two forms, and why maintainer notes stay out of `docs/guide/`.
+
+## Tests
+
+`npm run typecheck` and `npm run check-css` run on every build. The
+Playwright tests in `e2e/` start a real server (`global-setup.ts`) and
+drive each page in a browser: connecting, browsing, completion, editor
+keys, guides, logs and admin. Run them with `npm run e2e`.
