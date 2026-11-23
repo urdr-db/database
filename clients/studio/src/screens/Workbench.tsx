@@ -844,6 +844,13 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     onExplain: () => void execute("explain"),
     onChange: () => save(tabs),
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
+    lister: {
+      databases: () => client.listDatabases(),
+      collection: async (database, path) => {
+        const l = await client.listCollection(database, path);
+        return { collections: l.collections, documents: l.resources.filter((r) => r.kind === "xml").map((r) => r.name) };
+      },
+    },
   };
 
   useEffect(() => {

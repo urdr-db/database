@@ -1,0 +1,178 @@
+// Completion in the editor (ST-11): a drop-down of what fits at the
+// cursor, with the highlighted entry previewed as ghost text. Query tabs
+// suggest the server's functions, the query's own variables and
+// functions, and names on the server inside collection("…"); document
+// tabs suggest the element and attribute names the document uses.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import { connect } from "@urdr/client";
+import { PASSWORD } from "./server";
+
+function admin() {
+  return connect({
+    port: Number(process.env.URDR_PORT),
+    ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+    username: "admin",
+    password: PASSWORD,
+  });
+}
+
+async function login(page: Page) {
+  await page.goto("./");
+  await page.evaluate(() => {
+    localStorage.removeItem("urdr-studio.tabs");
+    localStorage.removeItem("urdr-studio.history");
+  });
+  await page.reload();
+  await page.getByLabel("Address").fill(`localhost:${process.env.URDR_PORT}`);
+  await page.getByLabel("User").fill("admin");
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+}
+
+const list = (page: Page) => page.getByRole("listbox");
+const option = (page: Page, name: string) =>
+  list(page)
+    .getByRole("option")
+    .filter({ has: page.locator(".cm-completionLabel").getByText(name, { exact: true }) });
+/** Takes the highlighted entry. The drop-down ignores keys for a moment
+ * after it opens, so that a key meant for the text does not take one. */
+async function take(page: Page, key = "Enter") {
+  await expect(list(page)).toBeVisible();
+  await page.waitForTimeout(150);
+  await page.keyboard.press(key);
+}
+const ghost = (page: Page) => page.locator(".cm-ghost");
+/** The editor's text, without the ghost text drawn in it. */
+const text = (page: Page, name: string) =>
+  page.getByRole("textbox", { name }).evaluate((el) => {
+    const copy = el.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll(".cm-ghost").forEach((g) => g.remove());
+    return [...copy.querySelectorAll(".cm-line")].map((l) => l.textContent).join("\n");
+  });
+
+async function query(page: Page, typed: string) {
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Query", exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "Query" });
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Delete");
+  await editor.pressSequentially(typed);
+}
+
+test("suggests functions with ghost text, and Tab takes one", async ({ page }) => {
+  await login(page);
+  await query(page, "subst");
+  await expect(option(page, "substring")).toBeVisible();
+  // The highlighted entry shows as ghost text after the cursor.
+  await expect(ghost(page)).toHaveText(/^ring/);
+  await expect(list(page).getByRole("option", { selected: true })).toContainText("argument");
+  await take(page, "Tab");
+  await expect(list(page)).toBeHidden();
+  await expect(ghost(page)).toHaveCount(0);
+  // The call's brackets come with it, the cursor between them.
+  await expect.poll(() => text(page, "Query")).toMatch(/^substring[\w-]*\(\)$/);
+  await page.keyboard.type('"abc", 2');
+  await expect.poll(() => text(page, "Query")).toMatch(/^substring[\w-]*\("abc", 2\)$/);
+
+  // A prefix lists its namespace's functions, Urdr's own among them.
+  await query(page, "ft:s");
+  await expect(option(page, "ft:search")).toBeVisible();
+  await expect(option(page, "ft:snippet")).toBeVisible();
+  await expect(option(page, "fn:")).toHaveCount(0);
+
+  // Esc closes the list and its ghost text.
+  await page.keyboard.press("Escape");
+  await expect(list(page)).toBeHidden();
+  await expect(ghost(page)).toHaveCount(0);
+});
+
+test("suggests the query's variables and functions", async ({ page }) => {
+  await login(page);
+  await query(page, "declare function local:twice($n) { $n * 2 };\nlet $total := 3\nfor $item at $i in (1, 2)\nreturn $");
+  await expect(option(page, "$total")).toBeVisible();
+  await expect(option(page, "$item")).toBeVisible();
+  await expect(option(page, "$i")).toBeVisible();
+  // A function's parameter is offered too, as the query has no scopes here.
+  await page.keyboard.type("to");
+  await expect(option(page, "$total")).toBeVisible();
+  await expect(option(page, "$item")).toHaveCount(0);
+  await take(page);
+  await page.keyboard.type(" + local:");
+  await expect(option(page, "local:twice")).toBeVisible();
+  await take(page);
+  await page.keyboard.type("$i");
+  await page.keyboard.press("Escape");
+  await expect.poll(() => text(page, "Query")).toMatch(/return \$total \+ local:twice\(\$i\)$/);
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page.locator(".result pre")).toHaveText(["5", "7"]);
+});
+
+test("suggests databases, collections and documents inside collection() and doc()", async ({ page }) => {
+  const c = await admin();
+  await c.createDatabase("completing");
+  await c.createCollection("completing", "letters");
+  await c.storeDocument("completing", "letters/haller.xml", "<letter/>");
+  await c.close();
+
+  await login(page);
+  await query(page, 'collection("compl');
+  await expect(option(page, "completing")).toBeVisible();
+  await take(page);
+  // Taking a database opens its collections at once.
+  await expect(option(page, "letters")).toBeVisible();
+  // collection() names collections, not documents.
+  await take(page);
+  await expect.poll(() => text(page, "Query")).toBe('collection("completing/letters/');
+  await page.keyboard.press("Escape");
+
+  await query(page, 'doc("completing/letters/');
+  await expect(option(page, "haller.xml")).toBeVisible();
+  await take(page);
+  await page.keyboard.type('")/*/name()');
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page.locator(".result pre")).toHaveText(["letter"]);
+});
+
+test("suggests the names a document already uses", async ({ page }) => {
+  const c = await admin();
+  await c.createDatabase("completing-xml");
+  await c.createCollection("completing-xml", "box");
+  await c.storeDocument("completing-xml", "box/one.xml", '<letters><letter n="1" type="draft"><p>Dear</p></letter></letters>');
+  await c.close();
+
+  await login(page);
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
+  await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "completing-xml" }).click();
+  await page.getByRole("row", { name: /box Collection/ }).click();
+  await page.getByRole("row", { name: /one\.xml/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit as XML" }).click();
+  const editor = page.getByRole("textbox", { name: "Document" });
+  await expect(editor).toContainText("Dear");
+
+  // Under <letters>, the children seen under it.
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.press("ArrowLeft");
+  for (let i = 0; i < "</letters>".length - 1; i++) await page.keyboard.press("ArrowLeft");
+  await page.keyboard.type("<");
+  await expect(option(page, "letter")).toBeVisible();
+  await expect(option(page, "p")).toHaveCount(0);
+  await expect(ghost(page)).toHaveText("letter");
+  await take(page);
+
+  // On <letter>, its attributes, and then the values they had.
+  await page.keyboard.type(" ");
+  await page.keyboard.press("ControlOrMeta+Space");
+  await expect(option(page, "n")).toBeVisible();
+  await expect(option(page, "type")).toBeVisible();
+  await page.keyboard.type("ty");
+  await take(page);
+  await expect(option(page, "draft")).toBeVisible();
+  await take(page);
+  await page.keyboard.press("Escape");
+  await expect.poll(() => text(page, "Document")).toContain('</letter><letter type="draft"');
+});

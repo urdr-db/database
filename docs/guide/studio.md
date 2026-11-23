@@ -70,6 +70,22 @@ A step with steps under it folds when you click it. **Show as text**
 shows the plan as the server writes it. **Messages** shows errors; an
 error with a position is also marked in the editor.
 
+### Suggestions while you type
+
+As you type, a list under the cursor offers what fits there, and the
+highlighted entry shows greyed after the cursor. **Enter** or **Tab**
+takes it, the arrow keys pick another, **Esc** closes the list and
+**Ctrl+Space** opens it when it is closed. In a query tab it offers:
+
+- XQuery keywords, and every built-in function the server has, with how
+  many arguments it takes: the functions of XQuery 3.1 (`fn:`, `math:`,
+  `map:`, `array:`) and Urðr's own (`ft:` for full text, `validate:`).
+  Taking a function puts in its brackets, the cursor between them.
+- After `$`, the variables bound before the cursor, and after `local:`,
+  the functions the query declares.
+- Inside the string of `collection("…")` or `doc("…")`, the databases,
+  collections and documents you may read, one level at a time.
+
 ### Changing documents with a query
 
 A query may change stored documents with XQuery Update (`insert node`,
@@ -157,6 +173,10 @@ your query tabs. If it is open already, Studio switches to its tab.
   schema was checked, it reads **Well-formed** and says why, for example
   that the document names no schema or that the schema is on the web,
   which Urðr does not fetch yet.
+- As you type, Studio suggests element names after `<`, attributes in a
+  tag and the values an attribute already has, from the names the
+  document already uses: under an element, the children that other
+  elements of that name have. Closing tags are offered after `</`.
 - **Format** (Shift+Alt+F) puts each element of element-only content on
   its own line, indented. Text, mixed content such as
   `<p>Dear <name>Ada</name>,</p>` and elements with
@@ -277,6 +297,8 @@ list on the left.
 | Keys | Does |
 |------|------|
 | Ctrl+K | Search Studio |
+| Ctrl+Space | Show suggestions |
+| Tab or Enter | Take the highlighted suggestion |
 | Ctrl+Enter | Run the query or stylesheet |
 | Ctrl+S | Save the document |
 | Shift+Alt+F | Format the document |

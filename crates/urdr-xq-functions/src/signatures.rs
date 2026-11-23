@@ -46,6 +46,20 @@ impl Namespace {
         }
     }
 
+    /// The prefix the namespace is usually bound to: `fn`, `math`, `map`,
+    /// `array`, `ft` or `validate`.
+    #[must_use]
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Namespace::Fn => "fn",
+            Namespace::Math => "math",
+            Namespace::Map => "map",
+            Namespace::Array => "array",
+            Namespace::Ft => "ft",
+            Namespace::Validate => "validate",
+        }
+    }
+
     /// The namespace with this URI, if built-in functions live there.
     #[must_use]
     pub fn from_uri(uri: &str) -> Option<Namespace> {
@@ -104,6 +118,19 @@ impl BuiltinFunction {
     #[must_use]
     pub fn available_in(&self, version: Version) -> bool {
         version >= self.since
+    }
+
+    /// The fixed numbers of arguments the function accepts in `version`,
+    /// smallest first; see also [`BuiltinFunction::variadic_from`].
+    #[must_use]
+    pub fn arities_in(&self, version: Version) -> Vec<usize> {
+        (0..32).filter(|&n| self.accepts_in(n, version)).collect()
+    }
+
+    /// The function accepts this many arguments or more (`fn:concat`).
+    #[must_use]
+    pub fn variadic_from(&self) -> Option<usize> {
+        self.variadic_from.map(usize::from)
     }
 
     /// Whether the function accepts `arity` arguments in `version`.

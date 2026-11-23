@@ -16,6 +16,8 @@ import { bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import type { SourceSpan } from "@urdr/client";
 import { highlighter, xqueryLanguage } from "./highlight";
+import { completion } from "./complete";
+import { xqueryCompletions, type Lister } from "./xqueryComplete";
 
 export const editorTheme = EditorView.theme({
   // The theme's classes also go on the box CodeMirror adds to <body> for
@@ -61,6 +63,8 @@ export interface EditorHandlers {
   onExplain(): void;
   onChange(text: string): void;
   onCursor(line: number, column: number): void;
+  /** Names on the server, for completion inside `collection("…")`. */
+  lister?: Lister;
 }
 
 /** The editor's extensions; handlers come through a ref so states stay valid. */
@@ -75,6 +79,7 @@ export function editorExtensions(handlers: { current: EditorHandlers }): Extensi
     bracketMatching(),
     lintGutter(),
     xqueryLanguage,
+    completion([xqueryCompletions(() => handlers.current.lister)]),
     syntaxHighlighting(highlighter),
     editorTheme,
     tooltips({ parent: document.body }),
