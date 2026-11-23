@@ -900,6 +900,9 @@ button:disabled {
   align-items: flex-end;
   min-width: 0;
   overflow: hidden;
+  /* Room for the open last tab's right curve, which would be clipped. */
+  padding-right: 9px;
+  margin-right: -9px;
 }
 
 .tab {
@@ -988,8 +991,39 @@ button:disabled {
   box-shadow: -4px 4px 0 4px var(--surface);
 }
 
+/* The open tab carries the panel's outline: up its sides, round its top,
+   and along the outward curves into the sheet's top edge. */
+.tab[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 8px;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.tab[aria-selected="true"] .flare.left {
+  width: 9px;
+  border: solid var(--border);
+  border-width: 0 1px 1px 0;
+}
+
+.tab[aria-selected="true"] .flare.right {
+  width: 9px;
+  border: solid var(--border);
+  border-width: 0 0 1px 1px;
+}
+
+/* The first tab sits on the panel's left edge, so its outline runs
+   straight down into the panel's border. */
 .tab[aria-selected="true"]:first-child .flare.left {
-  display: none;
+  left: 0;
+  width: 1px;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--border);
 }
 
 .tab .dirty {
