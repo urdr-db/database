@@ -18,12 +18,12 @@ import { Indexes } from "./Indexes";
 
 type Section = "account" | "users" | "roles" | "backups" | "schemas" | "indexes";
 
-const SECTIONS: { id: Section; label: string; icon: "user" | "users" | "shield" | "backup" | "download" | "index" }[] = [
+const SECTIONS: { id: Section; label: string; icon: "user" | "users" | "shield" | "backup" | "globe" | "index" }[] = [
   { id: "account", label: "My account", icon: "user" },
   { id: "users", label: "Users", icon: "users" },
   { id: "roles", label: "Roles", icon: "shield" },
   { id: "backups", label: "Backups", icon: "backup" },
-  { id: "schemas", label: "Schema sites", icon: "download" },
+  { id: "schemas", label: "Schema sites", icon: "globe" },
   { id: "indexes", label: "Indexes", icon: "index" },
 ];
 
@@ -163,13 +163,13 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
                 )}
                 {section === "users" && (
                   <button type="button" className="btn primary" onClick={() => setModal({ kind: "new-user" })}>
-                    <Icon name="plus" size={14} />
+                    <Icon name="user" badge="plus" size={14} />
                     New user
                   </button>
                 )}
                 {section === "roles" && (
                   <button type="button" className="btn primary" onClick={() => setModal({ kind: "new-role" })}>
-                    <Icon name="plus" size={14} />
+                    <Icon name="shield" badge="plus" size={14} />
                     New role
                   </button>
                 )}
@@ -186,7 +186,7 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
                       </button>
                     )}
                     <button type="button" className="btn primary" onClick={() => setModal({ kind: "add-site" })}>
-                      <Icon name="plus" size={14} />
+                      <Icon name="globe" badge="plus" size={14} />
                       Add site
                     </button>
                   </>
@@ -646,7 +646,7 @@ function Holder({
           </ul>
           <div>
             <button type="button" className="btn" onClick={onGrant}>
-              <Icon name="plus" size={14} />
+              <Icon name="key" badge="plus" size={14} />
               Add grant
             </button>
           </div>
@@ -841,7 +841,7 @@ function SchemaSites({
             <tr key={site}>
               <td>
                 <span className="cell-name">
-                  <Icon name="server" size={15} />
+                  <Icon name="globe" size={15} />
                   <span>{site}</span>
                 </span>
               </td>
@@ -859,7 +859,7 @@ function SchemaSites({
                         title="Remove site"
                         onClick={() => onRemoveSite(site)}
                       >
-                        <Icon name="trash" size={14} />
+                        <Icon name="x" size={14} />
                       </button>
                     </span>
                   )}

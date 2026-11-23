@@ -2791,7 +2791,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-fulltext-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "foldhash 0.2.0",
  "proptest",

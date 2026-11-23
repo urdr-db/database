@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import type { Client } from "@urdr/client";
 import { ORDER } from "../guides/content";
 import { below, useDismiss } from "../lib/dismiss";
-import { Icon, type IconName } from "./Icon";
+import { Icon, type Badge, type IconName } from "./Icon";
 
 /** One of Studio's commands. */
 export interface Command {
@@ -19,6 +19,8 @@ export interface Command {
   /** A shortcut, shown on the right. */
   hint?: string;
   icon: IconName;
+  /** What the command does to the thing its icon shows. */
+  badge?: Badge;
   run(): void;
 }
 
@@ -34,6 +36,7 @@ interface Result {
   key: string;
   group: string;
   icon: IconName;
+  badge?: Badge;
   label: ReactNode;
   hint?: string;
   run(): void;
@@ -176,11 +179,11 @@ export function Search({ client, commands, onBrowse, onGuide }: SearchProps) {
   const results = useMemo((): Result[] => {
     const out: Result[] = [];
     const found = best(commands, (c) => `${c.label} ${c.words ?? ""}`, q);
-    for (const c of found) out.push({ key: `c:${c.label}`, group: "Commands", icon: c.icon, label: c.label, hint: c.hint, run: c.run });
+    for (const c of found) out.push({ key: `c:${c.label}`, group: "Commands", icon: c.icon, badge: c.badge, label: c.label, hint: c.hint, run: c.run });
     const placeResult = (e: Entry): Result => ({
       key: `p:${full(e)}`,
       group: e.document ? "Documents" : e.path ? "Collections" : "Databases",
-      icon: e.document ? "file" : e.path ? "folder" : "db",
+      icon: e.document ? "xml" : e.path ? "folder" : "db",
       label: <span className="mono">{full(e)}</span>,
       hint: e.document ? "Preview" : "Browse",
       run: () => onBrowse(e.database, e.path, e.document),
@@ -277,7 +280,7 @@ export function Search({ client, commands, onBrowse, onGuide }: SearchProps) {
                   onMouseMove={() => setActive(i)}
                   onClick={() => pick(r)}
                 >
-                  <Icon name={r.icon} size={14} />
+                  <Icon name={r.icon} badge={r.badge} size={14} />
                   <span className="text">{r.label}</span>
                   {r.hint && <span className="hint">{r.hint}</span>}
                 </div>

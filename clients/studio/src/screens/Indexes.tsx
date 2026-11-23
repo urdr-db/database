@@ -273,7 +273,7 @@ function Detail({
         {mayManage && (
           <div>
             <button type="button" className="btn" onClick={onNew}>
-              <Icon name="plus" size={14} />
+              <Icon name="index" badge="plus" size={14} />
               New full-text index
             </button>
           </div>

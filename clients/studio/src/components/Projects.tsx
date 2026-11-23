@@ -242,7 +242,7 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
           <span>No project is open. A project keeps your own XQuery, XPath and XML files in this browser, apart from the database.</span>
           <span className="buttons">
             <button type="button" className="btn primary" onClick={() => onManage(true)}>
-              <Icon name="plus" size={14} />
+              <Icon name="project" badge="plus" size={14} />
               New project
             </button>
             <button type="button" className="btn" onClick={() => onManage()}>
@@ -307,7 +307,7 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
           <span className="name">{n.name}</span>
           {!n.folder && links.get(n.path) && (
             <span className="link-mark" title={`Linked to ${links.get(n.path)!.database} / ${links.get(n.path)!.path}`} aria-label="Linked to the database">
-              <Icon name="db" size={12} />
+              <Icon name="db" badge="link" size={13} />
             </span>
           )}
         </button>
@@ -349,8 +349,8 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
           )}
         </span>
         <span className="head-tools">
-          <HeadButton label="New file" icon="file" title="New file" onClick={() => setModal({ kind: "new-file", at })} />
-          <HeadButton label="New folder" icon="folder" title="New folder" onClick={() => setModal({ kind: "new-folder", at })} />
+          <HeadButton label="New file" icon="file" badge="plus" title="New file" onClick={() => setModal({ kind: "new-file", at })} />
+          <HeadButton label="New folder" icon="folder" badge="plus" title="New folder" onClick={() => setModal({ kind: "new-folder", at })} />
         </span>
       </div>
       <div
@@ -384,7 +384,7 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
                 }
               >
                 <span className="chev" aria-hidden="true" />
-                <Icon name={b.kind === "database" ? "db" : b.kind === "collection" ? "browse" : "xml"} size={15} />
+                <Icon name={b.kind === "database" ? "db" : b.kind === "collection" ? "folder" : "xml"} size={15} />
                 <span className="name">{bookmarkName(b)}</span>
                 <span className="meta">{b.kind === "database" ? "" : b.database}</span>
               </button>

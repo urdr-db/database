@@ -91,6 +91,26 @@ The mark is the World tree: Algiz above, its mirror below as roots, and a copper
 - **Scrollbars** are thin, in the `strong` colour on a clear track.
 - **The plan** is a tree of steps on rounded `line` fills with no border, joined by hairline guides, each step folding what is under it. A dot and the operator's name take the colour of what the step does: reads documents (`ok`), uses an index (`fn`), filters (copper), builds the result (`kw`); literals and variables stay muted. The legend is pinned under the plan, and "Show as text" shows the server's own text.
 
+## Icons
+
+Stroke icons on a 20 px grid, 1.5 px lines (`clients/studio/src/components/Icon.tsx`). One icon means one thing everywhere:
+
+| Thing | Icon |
+| --- | --- |
+| Database; Browse in the rail | `db` (a cylinder) |
+| Collection, project folder | `folder` |
+| Stored document, XML file | `xml` (a page with angle brackets) |
+| Project; Projects in the rail | `project` (a case) |
+| Query, query tab; Query in the rail | `query` (a prompt) |
+| XSLT stylesheet | `transform` |
+| User, role, permission (grant) | `user`, `shield`, `key` |
+| Schema site | `globe` |
+| Index | `index` |
+
+**Combined icons.** An action shows the thing it acts on with a badge in its bottom-right corner for what happens to it: `plus` makes one (New database is `db` + `plus`, New folder `folder` + `plus`, Add grant `key` + `plus`), `down` saves into it (Save to database), `link` ties to it (a project file linked to a stored document), `out` opens it elsewhere (Open in a new query), `check` says it passed (a document valid against its schema). The badge sits in a cut-out of the icon, so it reads at 14 px and needs no outline. A bare `plus` is never used.
+
+**Removing.** `trash` means data is destroyed (drop a database, delete a document, a backup, a downloaded schema); `x` removes something from a list or closes it (close a tab, forget a server, remove a role or a schema site, revoke a grant).
+
 ## Layout
 
 - **Window:** a title bar with "Urðr", the server's colour dot and its address on the left, the search in the middle and the user on the far right, with Disconnect; the icon rail (Query, Browse, Admin; the theme at the bottom; the mark goes home, it never disconnects); the status line, whose dot sits under the rail and whose text starts where the explorer's text starts.
